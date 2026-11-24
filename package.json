@@ -16,6 +16,7 @@
     "packages/apra-fleet-client",
     "packages/apra-fleet-workflow",
     "packages/apra-fleet-se",
+    "packages/apra-fleet-gateway",
     "packages/fleet-api-contract"
   ],
   "main": "dist/index.js",

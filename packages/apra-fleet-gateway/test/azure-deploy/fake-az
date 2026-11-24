@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Fake `az` for dry-running deploy/azure/*.sh. Never contacts Azure: logs its arguments to
+# $FAKE_AZ_LOG and prints canned output. Knobs: FAKE_APPS_EXIST=1 (apps already registered),
+# FAKE_RELAY_UNREG=1 (Microsoft.Relay not registered). Every id is a placeholder.
+LOG="${FAKE_AZ_LOG:-/dev/null}"
+echo "az $*" >> "$LOG"
+TENANT=11111111-1111-1111-1111-111111111111
+ME=22222222-2222-2222-2222-222222222222
+APIOBJ=33333333-3333-3333-3333-333333333333; APIAPP=44444444-4444-4444-4444-444444444444
+SPAOBJ=55555555-5555-5555-5555-555555555555; SPAAPP=66666666-6666-6666-6666-666666666666
+a="$*"
+case "$a" in
+  "version "*) echo "2.99.0" ;;
+  "account show "*) echo "$TENANT" ;;
+  "provider show "*Microsoft.Relay*) if [ "${FAKE_RELAY_UNREG:-0}" = 1 ]; then echo NotRegistered; else echo Registered; fi ;;
+  "provider register "*) ;;
+  "ad signed-in-user show "*) echo "$ME" ;;
+  "role assignment list "*) printf 'Contributor\nUser Access Administrator\n' ;;
+  "rest --method GET --url https://graph.microsoft.com/v1.0/policies/authorizationPolicy"*) echo true ;;
+  "rest --method GET --url https://graph.microsoft.com/v1.0/me/"*) ;;
+  "rest --method PATCH "*|"rest --method POST "*) echo '{}' ;;
+  "deployment sub what-if "*) printf 'Resource and property changes are indicated with these symbols:\n  + Create\n\n  + Microsoft.Resources/resourceGroups/<rg>\n  + Microsoft.Relay/namespaces/<ns>\n(fake what-if output)\n' ;;
+  "deployment sub create "*) echo '{"relayHost":{"type":"String","value":"fake.servicebus.windows.net"}}' ;;
+  "ad app list "*)
+    if [ "${FAKE_APPS_EXIST:-0}" = 1 ]; then
+      case "$a" in *gateway-api*) echo "[{\"id\":\"$APIOBJ\",\"appId\":\"$APIAPP\"}]" ;; *) echo "[{\"id\":\"$SPAOBJ\",\"appId\":\"$SPAAPP\"}]" ;; esac
+    else echo '[]'; fi ;;
+  "ad app show "*)
+    case "$a" in
+      *"$APIOBJ"*) echo '{"api":{"oauth2PermissionScopes":[{"id":"aaaaaaaa-0000-0000-0000-000000000001","value":"access_as_user","isEnabled":true,"type":"User"}],"preAuthorizedApplications":[]},"appRoles":[{"id":"aaaaaaaa-0000-0000-0000-000000000002","value":"fleet.admin","allowedMemberTypes":["User"]}]}' ;;
+      *) echo '{"spa":{"redirectUris":["https://old.example.com/"]},"requiredResourceAccess":[]}' ;;
+    esac ;;
+  "ad app create "*) echo "{\"id\":\"$APIOBJ\",\"appId\":\"$APIAPP\"}" ;;
+  "ad sp list "*) if [ "${FAKE_APPS_EXIST:-0}" = 1 ]; then echo 77777777-7777-7777-7777-777777777777; fi ;;
+  "ad sp create "*) echo 77777777-7777-7777-7777-777777777777 ;;
+  "ad user show "*) echo 88888888-8888-8888-8888-888888888888 ;;
+  *) echo "fake az: unhandled command: $a" >&2; exit 1 ;;
+esac
