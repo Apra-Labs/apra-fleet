@@ -27,6 +27,8 @@ talks to the identity provider; it only checks the gateway's signature with the 
 - [docs/security.md](docs/security.md): what is reachable anonymously, keys, cookies, CSRF, threat notes.
 - [deploy/azure/README.md](deploy/azure/README.md): scripted Azure Relay + Entra ID deployment (dry run by
   default).
+- [docs/trial-deployment-runbook.md](docs/trial-deployment-runbook.md): a first end-to-end trial in a
+  subscription you choose, step by step, with who does what.
 
 ## Quick start: on a LAN or behind your own reverse proxy
 
