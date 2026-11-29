@@ -254,9 +254,7 @@ owner's pid and a timestamp). The owner always releases it: in a `finally`, and 
 lock behind. Release is ownership-checked (the lock is deleted only when its pid and timestamp are
 the ones this attempt wrote), synchronous and error-swallowing, so a foreign lock is never removed.
 The exit listener cannot run when the process is killed at the OS level (for example `schtasks /End`
-of the Windows supervisor task), so the lock can still leak on that path. Because of that
-lock, the member-host harness treats a leaked `client-autostart.lock` as a data MISMATCH; only
-`service-notice.json` is ignored as transient.
+of the Windows supervisor task), so the lock can still leak on that path.
 
 ### Upgrading
 

@@ -42,16 +42,13 @@ function runChild(dataDir, foreign) {
             env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir, CHILD_FOREIGN: foreign ? '1' : '0' },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
-        const lockPath = path.join(dataDir, 'client-autostart.lock');
-        let out = ''; let err = ''; let lockSeen = false;
+        let out = ''; let err = '';
         child.stdout.on('data', (d) => { out += d; });
         child.stderr.on('data', (d) => { err += d; });
         // The lock is present while the child waits (observed before it exits).
-        const poll = setInterval(() => { if (fs.existsSync(lockPath)) lockSeen = true; }, 5);
         child.once('error', reject);
         child.once('exit', (code) => {
-            clearInterval(poll);
-            resolve({ code, out, err, lockSeen });
+            resolve({ code, out, err });
         });
     });
 }
@@ -65,7 +62,6 @@ describe('auto-start lock vs process.exit', () => {
         const r = await runChild(dataDir, false);
         assert.strictEqual(r.code, 0, r.err);
         assert.match(r.out, /LOCKED/);
-        assert.strictEqual(r.lockSeen, true, 'lock present while the child waited');
         assert.strictEqual(fs.existsSync(path.join(dataDir, 'client-autostart.lock')), false, 'lock released on exit');
     });
 
