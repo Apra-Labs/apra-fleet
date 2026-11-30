@@ -24,8 +24,11 @@ rollback paths from the latest release, on a disposable Windows VM.
 Passes: Q (quote-led commands), RF (replace-full), RB (rollback), RFS
 (replace-full refuses while a sprint runs, reason fleet-se-running, changing
 nothing; with only the idle supervisor left it stops it itself and replaces),
-RBS (the rollback's reinstall refuses with E-FLEET-SE-RUNNING under a
-supervisor, changing nothing, then succeeds once it is stopped).
+RBS (the rollback's reinstall, run alone over the member install: bare, a
+0.4.6+ release refuses it with E-MEMBER-HOST-FULL-INSTALL (N/A before 0.4.6);
+with --convert-member-host when the release knows it, it refuses with
+E-FLEET-SE-RUNNING under a supervisor; neither changes anything; the full
+rollback then succeeds once the supervisor is stopped).
 
 How the driver talks to the member:
 - Exit codes and output come from execute_command's structuredContent
@@ -41,6 +44,9 @@ How the driver talks to the member:
   lock, which the install guard counts) start detached via CreateProcess,
   breaking away from the SSH session's job when the job allows it (WMI is
   refused for a key-auth SSH user); a later session must still see them. The
+  supervisor gets `--foreground` when its serve.mjs supports it: node started
+  by the console-less cmd.exe gets a new console, which serve.mjs 0.4.6+
+  reads as interactive and would otherwise detach from. The
   rollback reinstalls with `--llm claude`, the member's provider, as the
   product's own rollback steps do. The candidate's own `fleet-se-check`,
   copied to the member home, detects them (the release binary has no such verb).

@@ -11,7 +11,9 @@
 // reinstall the previous version from the backup's binary. Every member command here is a
 // bash string for the Git Bash member shell.
 
-import { TRANSIENT_DATA_FILES, stateListing } from './scenarios.mjs';
+import { MEMBER_HOST_REFUSAL_CODE, TRANSIENT_DATA_FILES, stateListing } from './scenarios.mjs';
+
+export { MEMBER_HOST_REFUSAL_CODE };
 
 export const MEMBER_FLEET_DIR = '$HOME/.apra-fleet';
 export const BACKUP_GLOB = '$HOME/.apra-fleet-replace-backup-*';
@@ -42,16 +44,47 @@ function assertBackup(backupDir) {
 }
 
 /**
- * The ONE guarded rollback step, alone: the backup binary's reinstall. With a
+ * The ONE guarded rollback step: the backup binary's reinstall. With a
  * fleet-sprint supervisor running it must refuse (E-FLEET-SE-RUNNING) before it
- * changes anything, so the RBS refusal attempt runs only this -- never the
- * uninstall or the data restore that precede it in the full rollback.
+ * changes anything; RBS probes it alone (fleetSeRefusalProbeCommand) -- never
+ * the uninstall or the data restore that precede it in the full rollback.
  */
 export function guardedReinstallCommand(backupDir) {
   const b = assertBackup(backupDir);
   // --llm <the member's provider>, as the product's own rollback steps do
   // (buildReplaceFullInstallPlan). A release install takes no "none" provider.
   return `chmod +x '${b}/apra-fleet.exe' && '${b}/apra-fleet.exe' install --llm ${MEMBER_PROVIDER} --force`;
+}
+
+/** 0.4.6+ install refuses a full install over a member host (marker present) unless given this flag. */
+export const CONVERT_MEMBER_HOST_FLAG = '--convert-member-host';
+/** Printed instead of running the member-host probe when the backup binary has no member-host guard (0.4.5). */
+export const MEMBER_HOST_GUARD_ABSENT = 'MEMBER-HOST-GUARD-ABSENT';
+// The flag's name is in the binary's own text only from 0.4.6 on; 0.4.5 rejects unknown flags.
+const knowsConvertFlag = b => `grep -q -a -e '${CONVERT_MEMBER_HOST_FLAG}' '${b}/apra-fleet.exe'`;
+
+/**
+ * The RBS fleet-se refusal probe: guardedReinstallCommand alone, run while the
+ * replace-full member install (and its marker) is still in place. A 0.4.6+
+ * binary's member-host guard runs before the fleet-se guard, so the probe
+ * passes --convert-member-host when the binary knows it, to reach the fleet-se
+ * guard. The real rollback does not need it: it uninstalls the member install
+ * and restores the old data/ (no marker) first.
+ */
+export function fleetSeRefusalProbeCommand(backupDir) {
+  const b = assertBackup(backupDir);
+  const install = `'${b}/apra-fleet.exe' install --llm ${MEMBER_PROVIDER} --force`;
+  return `chmod +x '${b}/apra-fleet.exe' && if ${knowsConvertFlag(b)}; then ${install} ${CONVERT_MEMBER_HOST_FLAG}; else ${install}; fi`;
+}
+
+/**
+ * The same reinstall WITHOUT --convert-member-host: a 0.4.6+ binary must refuse
+ * it with MEMBER_HOST_REFUSAL_CODE. Prints MEMBER_HOST_GUARD_ABSENT (and runs
+ * nothing) for a binary without the guard.
+ */
+export function memberHostRefusalProbeCommand(backupDir) {
+  const b = assertBackup(backupDir);
+  return `chmod +x '${b}/apra-fleet.exe' && if ${knowsConvertFlag(b)}; then '${b}/apra-fleet.exe' install --llm ${MEMBER_PROVIDER} --force; else echo ${MEMBER_HOST_GUARD_ABSENT}; fi`;
 }
 
 /** Where replace-full moved the old data/ (`<home>/.apra-fleet/data.replaced-<stamp>`, the backup's stamp). */
