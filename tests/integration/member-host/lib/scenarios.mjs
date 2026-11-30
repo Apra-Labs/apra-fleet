@@ -8,6 +8,8 @@ import { QUOTE_LED_CASES } from './commands.mjs';
 
 /** The install guard's refusal (the release binary's `install`, RBS). */
 export const REFUSAL_CODE = 'E-FLEET-SE-RUNNING';
+/** 0.4.6+ install's refusal of a full install over a member host (RBS, the bare reinstall). */
+export const MEMBER_HOST_REFUSAL_CODE = 'E-MEMBER-HOST-FULL-INSTALL';
 /** update_member's structuredContent.reason when replace-full refuses under a running sprint (RFS). */
 export const REPLACE_REFUSAL_REASON = 'fleet-se-running';
 
@@ -147,6 +149,17 @@ export function stateListing(listing) {
   return [...(listing ?? [])].filter(x => !TRANSIENT_DATA_FILES.includes(x)).sort();
 }
 
+/** ts-task-started keyline when the task could not start (SKIPPED, with the schtasks output as the reason). */
+export const TASK_SKIPPED = 'TASK-SKIPPED';
+
+/**
+ * The step is recorded SKIPPED (ENV-LIMITED in the verdict, listed at the top
+ * of the report): the harness user is a key-auth SSH user with no interactive
+ * logon, so a run-only-when-logged-on task may never start. Not a PASS (nothing
+ * was proven) and not a FAIL (the product did not misbehave).
+ */
+export const KNOWN_GAP_TASK_NOT_RUN = 'SKIPPED (the Task Scheduler task could not start for the SSH-only member user: no interactive logon on this host; schtasks output in the step and the report notes)';
+
 /**
  * The passes, in run order. `expected` is the outcome the driver must observe;
  * `refusalKeepsState` marks passes that must prove NO destructive change on
@@ -213,14 +226,15 @@ export const PASSES = Object.freeze([
   },
   {
     id: 'RBS', title: 'rollback with a supervisor running',
-    expected: `the rollback's guarded reinstall (the release binary's install, run alone, so nothing before it can destroy state) refuses with ${REFUSAL_CODE} and makes no destructive change; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
+    expected: `the rollback's guarded reinstall (the release binary's install, run alone over the member install, so nothing before it can destroy state): bare, a 0.4.6+ release refuses it with ${MEMBER_HOST_REFUSAL_CODE}; with --convert-member-host (0.4.6+) or bare (older) it refuses with ${REFUSAL_CODE} under the supervisor; each refusal makes no destructive change; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
     refusalKeepsState: true,
     refusalCode: REFUSAL_CODE,
     requires: 'RFS',
     steps: [
       { id: 'rbs-backup', title: 'the replace-full backup (data/, fleet.key, old binary) is found on the member', expect: { exit: 0 } },
+      { id: 'rbs-member-host-refused', title: `the bare reinstall over the member install refused with ${MEMBER_HOST_REFUSAL_CODE}, nothing changed (N/A before 0.4.6)`, expect: { exit: 0, keyline: `^${MEMBER_HOST_REFUSAL_CODE}$` } },
       { id: 'rbs-supervisor-started', title: 'fleet-sprint supervisor running on the member host', expect: { exit: 0 } },
-      { id: 'rbs-refused', title: `the rollback's guarded reinstall, run alone, refused with ${REFUSAL_CODE}`, expect: { exit: 0, keyline: `^${REFUSAL_CODE}$` } },
+      { id: 'rbs-refused', title: `the rollback's guarded reinstall, run alone (with --convert-member-host on 0.4.6+), refused with ${REFUSAL_CODE}`, expect: { exit: 0, keyline: `^${REFUSAL_CODE}$` } },
       { id: 'rbs-unchanged', title: 'binary version, data dir listing and fleet.key hash unchanged after the refusal', expect: { exit: 0, keyline: '^UNCHANGED$' } },
       { id: 'rbs-supervisor-stopped', title: 'supervisor stopped', expect: { exit: 0 } },
       { id: 'rbs-rollback', title: 'full rollback succeeds after the supervisor is stopped, each step gated on the previous one', expect: { exit: 0 } },
@@ -229,7 +243,64 @@ export const PASSES = Object.freeze([
       { id: 'rbs-key', title: 'fleet.key hash equals the one taken before replace-full', expect: { exit: 0, keyline: '^MATCH$' } },
     ],
   },
+  {
+    // Runs after RBS and installs the CANDIDATE on the member itself (its
+    // serve.mjs carries the detach launcher under test), so it needs no earlier
+    // pass and leaves no state the RF/RB/RFS/RBS baselines depend on (each of
+    // those reinstalls its own baseline with --force).
+    id: 'DS', title: 'supervisor started through the detach launch path',
+    expected: 'serve.mjs --detach (explicit, so the detach branch really runs, unlike the RFS/RBS foreground launch) returns after /api/health answers; the launcher printed "supervisor started: pid N", supervisor-launch.log exists, and the /api/health pid equals N (the child), not the launcher pid; stopped afterwards',
+    refusalKeepsState: false,
+    steps: [
+      { id: 'ds-candidate-installed', title: 'the candidate installed on the member (full install, fleet-sprint runtime included)', expect: { exit: 0 } },
+      { id: 'ds-detach-started', title: 'serve.mjs --detach: launcher output "supervisor started: pid N", supervisor-launch.log exists, /api/health pid equals N', expect: { exit: 0, keyline: '^DETACH-OK$' } },
+      { id: 'ds-supervisor-stopped', title: 'supervisor stopped, baseline clean', expect: { exit: 0 } },
+    ],
+  },
+  {
+    id: 'TS', title: 'supervisor started by a Task Scheduler (schtasks) task',
+    expected: 'a one-shot task (schtasks /Create /SC ONCE, /Run, /Delete) as the member user runs serve.mjs with no flag and the supervisor comes up; where the SSH-only member user has no interactive logon and the task cannot start, the step is recorded SKIPPED (ENV-LIMITED) with the schtasks output, not PASS and not FAIL',
+    refusalKeepsState: false,
+    steps: [
+      { id: 'ts-candidate-installed', title: 'the candidate installed on the member (full install, fleet-sprint runtime included)', expect: { exit: 0 } },
+      {
+        id: 'ts-task-started', title: 'schtasks one-shot task started the supervisor (seen by fleet-se-check in a later session)', expect: { exit: 0, keyline: '^TASK-UP$' },
+        envLimited: [{ platforms: ['windows'], keyline: `^${TASK_SKIPPED}$`, note: KNOWN_GAP_TASK_NOT_RUN }],
+      },
+      { id: 'ts-supervisor-stopped', title: 'supervisor stopped, baseline clean', expect: { exit: 0 } },
+      { id: 'ts-task-deleted', title: 'the task and its script removed (schtasks /Delete)', expect: { exit: 0 } },
+    ],
+  },
 ]);
+
+/**
+ * The ts-task-started verdict from the three outputs the driver collects:
+ * createRunText (`TS-CREATE rc=... / TS-RUN rc=...` lines), stateText
+ * (`TS-STATE ...`, read by taskRunState) and checkText (fleet-se-check after
+ * waiting for /api/health). Returns { exit, keyline, observed }:
+ * - TASK-UP (exit 0): fleet-se-check sees a supervisor (PASS);
+ * - TASK-SKIPPED (exit 0): creation refused, /Run failed, or the task never ran
+ *   (Last Result one of TASK_NEVER_RAN_CODES) and no supervisor is up; the
+ *   observed text is the schtasks output (the reason);
+ * - TASK-FAIL (exit 1): anything else (no create line, or the task ran but no
+ *   supervisor came up).
+ */
+export function supervisorTaskOutcome(createRunText, stateText = '', checkText = '') {
+  const t = String(createRunText ?? '').replace(/\r/g, '');
+  const brief = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const create = /^TS-CREATE rc=(-?\d+)\s*(.*)$/m.exec(t);
+  if (!create) return { exit: 1, keyline: 'TASK-FAIL', observed: `no TS-CREATE line from the driver command: ${brief(t.slice(-200)) || '(no output)'}` };
+  if (Number(create[1]) !== 0) return { exit: 0, keyline: TASK_SKIPPED, observed: `schtasks /Create refused (rc ${create[1]}): ${brief(create[2])}` };
+  const run = /^TS-RUN rc=(-?\d+)\s*(.*)$/m.exec(t);
+  if (!run) return { exit: 1, keyline: 'TASK-FAIL', observed: 'the task was created but no TS-RUN line was printed' };
+  if (Number(run[1]) !== 0) return { exit: 0, keyline: TASK_SKIPPED, observed: `schtasks /Run failed (rc ${run[1]}): ${brief(run[2])}` };
+  const sup = String(checkText ?? '').replace(/\r/g, '').split('\n').map(l => /^FLEET_SE supervisor pid=(\d+) port=(\d+)/.exec(l.trim())).find(Boolean);
+  if (sup) return { exit: 0, keyline: 'TASK-UP', observed: `task ran; fleet-se-check: supervisor pid=${sup[1]} port=${sup[2]}` };
+  const st = taskRunState(stateText);
+  const state = brief(String(stateText ?? '').replace(/^TS-STATE\s*/m, ''));
+  if (st.state === 'never-ran') return { exit: 0, keyline: TASK_SKIPPED, observed: `the task never ran (Last Result ${st.code}): ${state}` };
+  return { exit: 1, keyline: 'TASK-FAIL', observed: `the task ${st.state} (Last Result ${st.code ?? 'unreadable'}) but no supervisor came up: ${state}` };
+}
 
 export const PASS_IDS = Object.freeze(PASSES.map(p => p.id));
 

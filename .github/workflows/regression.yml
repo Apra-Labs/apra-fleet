@@ -288,14 +288,14 @@ jobs:
           -KeyDir "${{ runner.temp }}/member-host-ssh"
           -InfoFile "${{ runner.temp }}/member-host-info.json"
 
-      - name: Run the member-host passes (Q, RF, RB, RFS, RBS)
+      - name: Run the member-host passes (Q, RF, RB, RFS, RBS, DS, TS)
         shell: bash
         run: >-
           node tests/integration/member-host/run.mjs
           --binary "candidate/apra-fleet-installer-win-x64.exe"
           --setup-info "${{ runner.temp }}/member-host-info.json"
           --i-am-disposable
-          --passes Q,RF,RB,RFS,RBS
+          --passes Q,RF,RB,RFS,RBS,DS,TS
           --out "${{ runner.temp }}/mh-out"
 
       - name: Report summary

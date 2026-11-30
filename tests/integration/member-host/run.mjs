@@ -4,7 +4,7 @@
 //   node tests/integration/member-host/run.mjs --plan
 //       List the passes and their expected outcomes. No VM changes, no network.
 //   node tests/integration/member-host/run.mjs --binary <candidate installer>
-//        --setup-info <info.json> --i-am-disposable [--passes Q,RF,RB,RFS,RBS] [--out <dir>]
+//        --setup-info <info.json> --i-am-disposable [--passes Q,RF,RB,RFS,RBS,DS,TS] [--out <dir>]
 //       Run the passes against the localhost OpenSSH + Git Bash member host that
 //       setup-openssh-gitbash.ps1 prepared (Windows, CI=true, disposable only).
 //
@@ -13,7 +13,10 @@
 // changes nothing, then stops the idle supervisor itself and replaces), RBS
 // (the rollback's guarded reinstall refuses with E-FLEET-SE-RUNNING under a
 // supervisor and changes nothing, then the rollback succeeds once it is
-// stopped). Every spawned process gets HOME / USERPROFILE / GIT_CONFIG_GLOBAL
+// stopped), DS (the supervisor started through serve.mjs --detach, proven by
+// the launcher's "supervisor started: pid N" line, supervisor-launch.log and
+// an /api/health pid equal to N), TS (the supervisor started by a schtasks
+// one-shot task; SKIPPED where the SSH-only user cannot run it). Every spawned process gets HOME / USERPROFILE / GIT_CONFIG_GLOBAL
 // pointed at a temp sandbox (lib/sandbox.mjs); nothing is written outside it
 // except the --out directory. Exit: 0 PASS, 1 FAIL, 2 usage/refusal, 3
 // INCONCLUSIVE (stale or missing release baseline). ASCII only.
@@ -28,15 +31,20 @@ import {
   QUOTE_LED_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
   CHECK_BIN, NODE_PATH_COMMAND, SUPERVISOR_COPY_DIR, detachedLaunchCommand, launchedPid, standInSprintCommandLine,
   sprintLockCommand, sprintStopCommand, fleetSeCheckCommand, waitSupervisorUpCommand, supervisorStopCommand,
-  parseFleetSe, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
+  parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
   supervisorCopyCommand, supervisorDiagCommand, gitBashPath,
+  candidateInstallCommand, detachSupervisorStartCommand, detachEvidenceCommand, detachOutcome,
+  supervisorTaskCreateRunCommand, supervisorTaskStateCommand, supervisorTaskDeleteCommand,
 } from './lib/commands.mjs';
 import {
+  TASK_SKIPPED, supervisorTaskOutcome,
   PASS_IDS, REFUSAL_CODE, compareSnapshots, planPasses, resolveBaseline, toolListKeyline, namedServerLog, serverLogCrashed, taskRunState,
   SERVER_NOT_STARTED, SERVER_CRASHED,
 } from './lib/scenarios.mjs';
 import { assertInside, resolveSandbox, sandboxEnv } from './lib/sandbox.mjs';
-import { MEMBER_PROVIDER, guardedReinstallCommand, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSucceeded } from './lib/rollback.mjs';
+import {
+  MEMBER_PROVIDER, CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_GUARD_ABSENT, MEMBER_HOST_REFUSAL_CODE, fleetSeRefusalProbeCommand, memberHostRefusalProbeCommand,
+  listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSucceeded } from './lib/rollback.mjs';
 import { toolResult, execOutcome } from './lib/mcp-result.mjs';
 import { buildReport } from './lib/report.mjs';
 import { resolveLatestRelease, releaseAssetUrl } from '../fresh-install/lib/baseline.mjs';
@@ -321,9 +329,9 @@ async function realRun(o) {
           sprintPid = launchedPid(l.stdout);
           if (sprintPid) {
             const w = await exec(sprintLockCommand(sprintPid), 60);
-            const f = parseFleetSe(w.stdout);
-            sprintSeen = f.sprints.includes(sprintPid);
-            rec('RFS', 'rfs-sprint-started', 'stand-in sprint + lock, fleet-se-check', sprintSeen ? 0 : 1, '', tail(out(w)));
+            const det = sprintDetectionOutcome(w.stdout, sprintPid);
+            sprintSeen = det.seen;
+            rec('RFS', 'rfs-sprint-started', 'stand-in sprint + lock, fleet-se-check', det.exit, '', det.observed || tail(out(w)));
             if (!sprintSeen) {
               // What the guard's command-line probe (Get-CimInstance) gets in this session.
               const c = await exec(cimProbeCommand(sprintPid), 60);
@@ -356,6 +364,39 @@ async function realRun(o) {
         const gone = await fleetSe();
         rec('RFS', 'rfs-supervisor-gone', 'fleet-se-check after the replacement', gone.found.ok && !gone.found.supervisor ? 0 : 1, '', tail(out(gone.r)));
         await versionStep('RFS');
+      } else if (pass === 'DS' || pass === 'TS') {
+        const lc = pass.toLowerCase();
+        // The candidate itself goes on the member (its serve.mjs carries the
+        // detach launcher under test); the release baseline's would not.
+        const inst = await exec(candidateInstallCommand(), 600);
+        rec(pass, `${lc}-candidate-installed`, 'candidate install --force on the member', inst.exitCode, '', tail(out(inst)));
+        if (inst.exitCode !== 0 || !memberNode) {
+          driverErrors[pass] = inst.exitCode !== 0 ? `the candidate install on the member failed: ${tail(out(inst), 200)}` : 'node not found on the member';
+        } else if (pass === 'DS') {
+          // --detach is passed explicitly so detachSupervisor runs whatever the
+          // host's TTY heuristic decides; the launcher output goes to a file via a node wrapper.
+          const launch = await exec(detachSupervisorStartCommand({ node: memberNode, home: info.home }), 60);
+          const evidence = launchedPid(launch.stdout) ? await exec(detachEvidenceCommand(), 180) : { stdout: '' };
+          const d = detachOutcome(out(launch), evidence.stdout);
+          if (d.exit !== 0) {
+            const diag = await exec(supervisorDiagCommand(launchedPid(launch.stdout)), 60);
+            notes.push(`DS: detach not proven; launch said: ${launchFailureLine(out(launch))} || launcher output: ${diagLine(evidence.stdout, 600)} || ${diagLine(out(diag), 1200)}`);
+          }
+          rec('DS', 'ds-detach-started', 'serve.mjs --detach, launcher output + supervisor-launch.log + /api/health pid', d.exit, d.keyline, d.observed);
+          await stopSupervisor('DS');
+        } else {
+          const created = await exec(supervisorTaskCreateRunCommand({ node: memberNode, home: info.home }), 120);
+          const createdTs = created.stdout;
+          const ranOk = /^TS-RUN rc=0\b/m.test(createdTs);
+          const check = ranOk ? await exec(waitSupervisorUpCommand(60), 120) : { stdout: '' };
+          const state = await exec(supervisorTaskStateCommand(), 60);
+          const t = supervisorTaskOutcome(createdTs, state.stdout, check.stdout);
+          if (t.keyline === TASK_SKIPPED) notes.push(`TS: ${TASK_SKIPPED}: ${t.observed}; task state: ${diagLine(state.stdout, 400)}`);
+          rec('TS', 'ts-task-started', 'schtasks /Create /SC ONCE, /Run, then fleet-se-check in a later session', t.exit, t.keyline, t.observed);
+          await stopSupervisor('TS');
+          const del = await exec(supervisorTaskDeleteCommand({ home: info.home }), 60);
+          rec('TS', 'ts-task-deleted', 'schtasks /Delete', /TS-DELETE rc=0\b/.test(del.stdout) || /TS-DELETE rc=1 .*cannot find/i.test(del.stdout) ? 0 : 1, '', tail(del.stdout, 200));
+        }
       } else if (pass === 'RB' || pass === 'RBS') {
         const lc = pass.toLowerCase();
         const backup = await findBackup(pass);
@@ -365,7 +406,19 @@ async function realRun(o) {
           // full rollback are not guarded and would destroy state. The
           // supervisor runs from RFS's copy of the release's fleet-sprint (the
           // member install has none).
-          const probe = guardedReinstallCommand(backup);
+          // 0.4.6+: the bare reinstall over the member install is refused by
+          // the member-host guard first (N/A for a release without it).
+          const mhProbe = memberHostRefusalProbeCommand(backup);
+          const mhPre = await snapshot();
+          const mh = await exec(mhProbe, 300);
+          if (out(mh).includes(MEMBER_HOST_GUARD_ABSENT)) {
+            (recordsByPass.RBS ??= []).push({ pass: 'RBS', id: 'rbs-member-host-refused', cmd: mhProbe, exit: 0, keyline: '', observed: '', na: `the ${baseline.tag} binary has no ${CONVERT_MEMBER_HOST_FLAG} member-host guard` });
+          } else {
+            const cmp = compareSnapshots(mhPre, await snapshot());
+            const keyline = !out(mh).includes(MEMBER_HOST_REFUSAL_CODE) ? 'NOT-REFUSED' : cmp.unchanged ? MEMBER_HOST_REFUSAL_CODE : 'CHANGED';
+            rec('RBS', 'rbs-member-host-refused', mhProbe, 0, keyline, `${tail(out(mh), 240)}${cmp.unchanged ? '' : ` | ${cmp.diffs.join('; ')}`}`);
+          }
+          const probe = fleetSeRefusalProbeCommand(backup);
           if (await startSupervisor('RBS', true)) {
             const pre = await snapshot();
             const refused = await exec(probe, 300);

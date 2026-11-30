@@ -62,7 +62,7 @@ One control plane. Any device. Any model. Any workflow. Any domain.
 
 | Pillar | Concretely |
 |---|---|
-| **Any device** | Register any Windows / macOS / Linux machine (local or over SSH) as a fleet member in one command. Cloud members auto-start on demand. Windows members are fully supported for dispatch, command execution, and background long-running tasks (launched detached via WMI). Windows spawns resolve commands by absolute path only, install refuses while an apra-fleet server runs from the install prefix, and replace-full and uninstall refuse before removing anything when they detect another process holding the installed exe ([what is detected](docs/install.md#what-the-automated-replace-full-does-on-windows-and-with-a-supervisor)). |
+| **Any device** | Register any Windows / macOS / Linux machine (local or over SSH) as a fleet member in one command. Cloud members auto-start on demand. Windows members are fully supported for dispatch, command execution, and background long-running tasks (launched detached via WMI). Windows spawns resolve commands by absolute path only, install refuses while an apra-fleet server runs from the install prefix, and replace-full and uninstall refuse before removing anything when they detect another process holding the installed exe ([what is detected](docs/install.md#what-the-automated-replace-full-does-on-windows-and-with-a-supervisor)). Process command lines are read natively first and through WMI only as a fallback, so the install/stop guards work in non-admin SSH sessions ([details](docs/windows-process-commandline.md)). |
 | **Any model** | Claude, Codex, Copilot, Antigravity, local models (any OpenAI-compatible endpoint via OpenCode) -- mixed freely. Tier-based routing (cheap / standard / premium) keeps cost governance built in. Cross-provider review is a quality mechanism: a different model, with different blind spots, checks every change. |
 | **Any workflow** | Workflows are durable programs, not prompt chains: multi-hour, resumable, observable, with member reservations and atomic state. Write your own; ship it to the fleet. |
 | **Any domain** | Not just software development. The pattern fits wherever work decomposes into agent-sized pieces that need orchestration and an audit trail: nightly retail replenishment (reconcile inventory deltas, draft purchase orders for sign-off), logistics exception handling (triage a delayed shipment, re-book, notify), healthcare intake (summarize referrals, check completeness, route), back-office runs (invoice matching, compliance evidence collection). Software engineering is the vertical running today -- your domain is a workflow away. |
@@ -1743,6 +1743,8 @@ Where the backup is depends on who did the replacement:
   if it was moved; the old data was moved to
   `<home>/.apra-fleet/data.replaced-<stamp>`.
 
+First stop any running fleet-sprint supervisor: the reinstall below refuses with `E-FLEET-SE-RUNNING` while one runs.
+
 Run `apra-fleet uninstall --force --yes` for the member install, then make
 sure `<home>/.apra-fleet/data` holds the old data:
 - `data/` was never moved aside (the failure came before the move, so there
@@ -1755,8 +1757,7 @@ Restore `fleet.key` to `<home>/.apra-fleet/fleet.key` if the backup has one
 and the member has none, then reinstall the PREVIOUS version from the binary copy in the
 backup, e.g.
 `'<home>/.apra-fleet-replace-backup-<stamp>/apra-fleet' install --llm <provider> --force`
-(`apra-fleet.exe` on Windows). A running fleet-sprint supervisor makes that
-install refuse with `E-FLEET-SE-RUNNING`: stop it first. If the failure came
+(`apra-fleet.exe` on Windows). If the failure came
 before the uninstall, just run `'<home>/.apra-fleet/bin/apra-fleet' start`.
 
 ### Evidence

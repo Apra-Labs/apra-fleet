@@ -138,11 +138,14 @@ export function credentialSet(
   network_policy: 'allow' | 'confirm' | 'deny',
   allowedMembers: string[] | '*' = '*',
   ttl_seconds?: number,
+  absoluteExpiresAt?: string,
 ): CredentialMeta {
   const created_at = new Date().toISOString();
-  const expiresAt = ttl_seconds !== undefined
-    ? new Date(Date.now() + ttl_seconds * 1000).toISOString()
-    : undefined;
+  const expiresAt = absoluteExpiresAt !== undefined
+    ? absoluteExpiresAt
+    : ttl_seconds !== undefined
+      ? new Date(Date.now() + ttl_seconds * 1000).toISOString()
+      : undefined;
 
   if (persist) {
     const file = loadCredentialFile();

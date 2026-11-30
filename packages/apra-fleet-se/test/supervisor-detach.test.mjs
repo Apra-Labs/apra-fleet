@@ -138,3 +138,39 @@ test('--detach with the port taken by another process exits non-zero naming the 
         await new Promise((resolve) => { other.close(resolve); });
     }
 });
+
+test('resolveDetachTimeoutMs default exceeds the fleet autostart timeout, scales with it, and the explicit override wins', async () => {
+    const { resolveDetachTimeoutMs, DETACH_WAIT_MARGIN_MS } = await import('../src/supervisor/detach.mjs');
+    const { AUTOSTART_TIMEOUT_MS } = await import('@apralabs/apra-fleet-client/server-resolution');
+    assert.ok(DETACH_WAIT_MARGIN_MS > 0);
+    assert.ok(resolveDetachTimeoutMs({}) > AUTOSTART_TIMEOUT_MS + DETACH_WAIT_MARGIN_MS - 1);
+    assert.equal(resolveDetachTimeoutMs({}), AUTOSTART_TIMEOUT_MS + DETACH_WAIT_MARGIN_MS);
+    assert.equal(resolveDetachTimeoutMs({ APRA_FLEET_AUTOSTART_TIMEOUT_MS: '90000' }), 90000 + DETACH_WAIT_MARGIN_MS);
+    assert.equal(resolveDetachTimeoutMs({ APRA_FLEET_AUTOSTART_TIMEOUT_MS: '90000', FLEET_SE_DETACH_TIMEOUT_MS: '5000' }), 5000);
+});
+
+test('a detach timeout names the remedies and the log path, returns exit 1 and kills the child', async () => {
+    const { detachSupervisor } = await import('../src/supervisor/detach.mjs');
+    const dataDir = await mkTmp('detach-timeout-');
+    const scriptDir = await mkTmp('detach-stub-');
+    // A stub that never binds the port: it just stays alive.
+    const scriptPath = path.join(scriptDir, 'never-binds.mjs');
+    await fsp.writeFile(scriptPath, 'console.log(process.pid); setInterval(() => {}, 1000);\n');
+    const port = await getFreePort();
+    const errs = [];
+    const r = await detachSupervisor({
+        argv: [], scriptPath, dataDir, port, timeoutMs: 400, pollMs: 50,
+        out: () => {}, err: (s) => errs.push(s),
+    });
+    assert.equal(r.exitCode, 1);
+    const msg = errs.join('\n');
+    assert.match(msg, /--foreground/);
+    assert.match(msg, /FLEET_SE_DETACH_TIMEOUT_MS/);
+    assert.match(msg, /apra-fleet start/);
+    assert.match(msg, /supervisor-launch\.log/);
+    const logText = await fsp.readFile(path.join(dataDir, 'logs', 'supervisor-launch.log'), 'utf8');
+    const childPid = Number(logText.trim().split(/\s+/)[0]);
+    assert.ok(Number.isInteger(childPid) && childPid > 0, `child pid in log: ${logText}`);
+    for (let i = 0; i < 40 && alive(childPid); i += 1) await sleep(50);
+    assert.equal(alive(childPid), false, 'child must be killed on timeout');
+});

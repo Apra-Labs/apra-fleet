@@ -78,6 +78,22 @@
         "asset": "apra-fleet-installer-darwin-arm64",
         "sha256": "858697d11ac9395d6bda811e148f64142d3c535a7a7009e1225e482bc87d4e93"
       }
+    },
+    "v0.4.6": {
+      "repo": "Apra-Labs/apra-fleet",
+      "version": "v0.4.6_4faa8c",
+      "windows": {
+        "asset": "apra-fleet-installer-win-x64.exe",
+        "sha256": "d2ddfc588701d04013768d6bc01a1ff466ddd8e10b49cfebef269565f5527d36"
+      },
+      "linux": {
+        "asset": "apra-fleet-installer-linux-x64",
+        "sha256": "cb6f39a011c5140ef4bae8eb2fb9cca5a506289fd5dbd5e113e3e692bac5c483"
+      },
+      "macos": {
+        "asset": "apra-fleet-installer-darwin-arm64",
+        "sha256": "2f4dcf9ba38df0db2b7564e683b6e52e79fde2e1fbfcfd4ec2aba65ee3333948"
+      }
     }
   }
 }

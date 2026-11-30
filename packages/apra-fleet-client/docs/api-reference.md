@@ -1147,7 +1147,9 @@ Resolution order:
    (`mode: 'http'`, `started: true`). The started server is detached and
    outlives the client. Racing clients share
    `<data dir>/client-autostart.lock` (one runs start, others wait for
-   `/health`). Loop guard: `<data dir>/client-autostart.json` allows 3
+   `/health`); the lock is also released when the client process exits
+   mid auto-start (an exit hook removes it, only while this process still
+   owns it). Loop guard: `<data dir>/client-autostart.json` allows 3
    auto-starts per 10 minutes, then `FleetAutoStartError` `AUTOSTART_LIMIT`
    naming the newest server log. Version match: only a candidate whose
    version equals the apra-fleet version this client ships with

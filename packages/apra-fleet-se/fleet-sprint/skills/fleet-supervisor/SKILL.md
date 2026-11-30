@@ -28,7 +28,12 @@ process's own pid (an answer from some other process holding the port does not
 count -- there is no fallback port), prints the pid and port, and exits 0. On a
 timeout, a port already taken, or an early exit it kills the child it started,
 prints the reason plus the launch log path
-(`<dataDir>/logs/supervisor-launch.log`) and exits non-zero. All other options
+(`<dataDir>/logs/supervisor-launch.log`) and exits non-zero. The wait defaults
+to the fleet-server autostart timeout (45s, `APRA_FLEET_AUTOSTART_TIMEOUT_MS`)
+plus 30s, because the supervisor binds its port only after the fleet server is
+reachable; override it with `FLEET_SE_DETACH_TIMEOUT_MS` (ms). A timeout names
+the remedies: rerun with `--foreground`, raise `FLEET_SE_DETACH_TIMEOUT_MS`, or
+start the fleet server first with `apra-fleet start`. All other options
 (`--port`, `--beads-dir`, ...) are passed through. `--detach` forces this
 behaviour even without a terminal (e.g. from an agent or script whose output is
 piped).
