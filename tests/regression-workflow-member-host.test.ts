@@ -16,7 +16,7 @@ const ROOT = path.join(__dirname, '..');
 const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'regression.yml');
 const RETRY = path.join(ROOT, '.github', 'workflows', 'regression-macos-retry.yml');
 const DRIVER = path.join(ROOT, 'tests', 'integration', 'member-host', 'run.mjs');
-const PASSES = ['Q', 'RF', 'RB', 'RFS', 'RBS'];
+const PASSES = ['Q', 'RF', 'RB', 'RFS', 'RBS', 'DS', 'TS'];
 
 type Step = { name?: string; run?: string; if?: string; uses?: string; with?: Record<string, unknown> };
 type Job = { 'runs-on'?: unknown; 'timeout-minutes'?: unknown; strategy?: { matrix?: Record<string, unknown> }; steps?: Step[] };

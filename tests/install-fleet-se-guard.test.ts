@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { runInstall, _setSeaOverride, _setManifestOverride, _setFleetSeProbes, _resetFleetSeProbes, _setLiveServerProbe } from '../src/cli/install.js';
+import { processCommandLine } from '../src/utils/process-utils.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, INSTALLED_SERVE_SCRIPT, type FleetSeProbes } from '../src/cli/fleet-se-guard.js';
 
 // Upgrading under a running fleet-sprint supervisor/sprint breaks them with
@@ -93,6 +94,15 @@ describe('detectRunningFleetSe', () => {
     const r = await detectRunningFleetSe({ ...fakeProbes({ locks: { 'a.lock': '111' }, alive: [] }), commandLine });
     expect(r.sprints).toEqual([]);
     expect(commandLine).not.toHaveBeenCalled();
+  });
+
+  it('with both Windows readers (native and WMI) yielding null the guard still reports an unverified sprint', async () => {
+    const readers = { platform: 'win32' as const, native: vi.fn(() => null), wmi: vi.fn(() => null) };
+    const probes = { ...fakeProbes({ locks: { 'a.lock': '111' }, alive: [111] }), commandLine: (pid: number) => processCommandLine(pid, readers) };
+    const r = await detectRunningFleetSe(probes);
+    expect(readers.native).toHaveBeenCalledWith(111);
+    expect(readers.wmi).toHaveBeenCalledWith(111);
+    expect(r.sprints).toEqual([{ pid: 111, lockFile: path.join(LOCK_DIR, 'a.lock'), unverified: true }]);
   });
 
   it('an unverified lock pid that the supervisor names as its sprint child is verified', async () => {

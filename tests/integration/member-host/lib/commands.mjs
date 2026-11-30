@@ -187,14 +187,15 @@ export function supervisorServePath(home, fromCopy) {
  * (0.4.6+) would otherwise detach (its launcher kills the child when /api/health
  * is not up within its timeout). Older serve.mjs rejects the flag.
  */
-export function supervisorCommandLine({ node, serve, home, foreground = false }) {
+export function supervisorCommandLine({ node, serve, home, foreground = false, args = [], logName = 'supervisor.log' }) {
   const env = {
     USERPROFILE: home, HOME: home,
     APPDATA: winJoin(home, 'AppData', 'Roaming'), LOCALAPPDATA: winJoin(home, 'AppData', 'Local'),
     TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
   };
   const sets = Object.entries(env).map(([k, v]) => `set "${k}=${v}"`).join(' && ');
-  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}"${foreground === 'slot' ? FLAG_SLOT : foreground ? ` ${SUPERVISOR_FOREGROUND_FLAG}` : ''} > "${winJoin(home, 'supervisor.log')}" 2>&1"`;
+  const extra = args.length ? ` ${args.join(' ')}` : '';
+  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}"${foreground === 'slot' ? FLAG_SLOT : foreground ? ` ${SUPERVISOR_FOREGROUND_FLAG}` : ''}${extra} > "${winJoin(home, logName)}" 2>&1"`;
 }
 export const SUPERVISOR_FOREGROUND_FLAG = '--foreground';
 
@@ -214,6 +215,170 @@ export function supervisorStartCommand({ node, home, fromCopy = false }) {
 }
 /** Largest supervisorStartCommand the harness sends (a Git Bash member's `bash -c` argv corrupts past ~8KB). */
 export const SUPERVISOR_START_MAX_CHARS = 7000;
+
+// ---------------------------------------------------------------------------
+// DS: the supervisor started through the DETACH code path. --detach is passed
+// explicitly, so DS exercises detachSupervisor whatever the TTY heuristic would
+// decide on the host (RFS/RBS launches do see a console, hence their
+// --foreground slot); only TS covers the no-flag default. The launcher's output
+// goes through a node wrapper into a real file: cmd.exe runs DETACHED_PROCESS,
+// so node gets a fresh console and a `> file` redirect would stay empty.
+// detachOutcome proves the detach branch ran from facts that must ALL hold.
+// ---------------------------------------------------------------------------
+
+/** The launcher's own stdout/stderr (written by the wrapper below), under the member home. */
+export const DETACH_LAUNCH_OUT = 'supervisor-detach-launch.txt';
+/** The launcher's success line (src/supervisor/detach.mjs); it carries the CHILD's pid. */
+export const DETACH_STARTED_RE = /supervisor started: pid (\d+)/;
+const DETACH_LAUNCH_LOG = '$HOME/.apra-fleet-se/logs/supervisor-launch.log';
+
+/**
+ * Runs `serve.mjs <args>` with stdout and stderr on a real file (argv: out
+ * file, then the child command). No double quotes or cmd metacharacters, so it
+ * travels intact inside the cmd.exe /s /c "..." line.
+ */
+export const DETACH_WRAPPER_JS = "const fs=require('fs');const fd=fs.openSync(process.argv[1],'w');" +
+  "const r=require('child_process').spawnSync(process.execPath,process.argv.slice(2),{stdio:['ignore',fd,fd]});process.exit(r.status?r.status:0)";
+
+/** The detach launch's command line: the wrapper running serve.mjs with an explicit --detach (and the harness port). */
+export function detachSupervisorCommandLine({ node, serve, home }) {
+  const env = {
+    USERPROFILE: home, HOME: home,
+    APPDATA: winJoin(home, 'AppData', 'Roaming'), LOCALAPPDATA: winJoin(home, 'AppData', 'Local'),
+    TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
+  };
+  const sets = Object.entries(env).map(([k, v]) => `set "${k}=${v}"`).join(' && ');
+  return `cmd.exe /d /s /c "${sets} && "${node}" -e "${DETACH_WRAPPER_JS}" "${winJoin(home, DETACH_LAUNCH_OUT)}" "${serve}" --detach --port ${SUPERVISOR_PORT}"`;
+}
+
+/** Launches `serve.mjs --detach` from the SSH session (same entry-missing message as supervisorStartCommand). */
+export function detachSupervisorStartCommand({ node, home, fromCopy = false }) {
+  const serve = supervisorServePath(home, fromCopy);
+  const bashServe = gitBashPath(serve);
+  return `rm -f "$HOME/${DETACH_LAUNCH_OUT}"; if [ ! -f "${bashServe}" ]; then echo "${SUPERVISOR_MISSING_MARKER}: ${bashServe} does not exist on the member (the install shipped no fleet-sprint runtime; install without --workflows none)"; exit 1; fi; ` +
+    detachedLaunchCommand(detachSupervisorCommandLine({ node, serve, home }), home);
+}
+
+/**
+ * Evidence for the detach branch, read in a LATER session: waits for the
+ * launcher's output to carry its success (or its error) line, then prints it
+ * between markers, whether supervisor-launch.log exists, and the pid
+ * /api/health answers with.
+ */
+export function detachEvidenceCommand(seconds = 120) {
+  const f = `"$HOME/${DETACH_LAUNCH_OUT}"`;
+  const pidSed = "sed -n 's/.*\"pid\": *\\([0-9][0-9]*\\).*/\\1/p'";
+  return `i=0; while [ "$i" -lt ${seconds} ] && ! grep -q -e 'supervisor started: pid' -e 'fleet-se serve --detach' ${f} 2>/dev/null; do sleep 1; i=$((i+1)); done; ` +
+    `echo LAUNCHER-OUTPUT-BEGIN; cat ${f} 2>&1; echo LAUNCHER-OUTPUT-END; ` +
+    `if [ -f "${DETACH_LAUNCH_LOG}" ]; then echo DETACH-LOG exists; else echo DETACH-LOG missing; fi; ` +
+    `printf 'HEALTH-PID %s\\n' "$(curl -s -m 3 http://127.0.0.1:${SUPERVISOR_PORT}/api/health | ${pidSed} | head -1)"; exit 0`;
+}
+
+/** { childPid, launchLogExists, healthPid } from detachEvidenceCommand output (null / false where absent). */
+export function parseDetachEvidence(text) {
+  const t = String(text ?? '').replace(/\r/g, '');
+  const started = DETACH_STARTED_RE.exec(t);
+  const health = /^HEALTH-PID (\d+)\s*$/m.exec(t);
+  return {
+    childPid: started ? Number(started[1]) : null,
+    launchLogExists: /^DETACH-LOG exists\s*$/m.test(t),
+    healthPid: health ? Number(health[1]) : null,
+  };
+}
+
+/**
+ * The detach step's verdict. PASS (exit 0, keyline DETACH-OK) only when ALL of:
+ * the launch printed a pid, the launcher printed `supervisor started: pid N`,
+ * supervisor-launch.log exists, and /api/health's pid equals N (the detached
+ * child the launcher printed). A launch that printed no such line is DETACH-FAIL.
+ * (The pid the launch command reports is the cmd.exe wrapper's, not the node
+ * launcher's, so it is not compared.)
+ */
+export function detachOutcome(launchText, evidenceText = '') {
+  const t = String(launchText ?? '');
+  const missing = t.split(/\r?\n/).find(l => l.includes(SUPERVISOR_MISSING_MARKER));
+  if (missing) return { exit: 1, keyline: 'DETACH-FAIL', observed: missing.trim() };
+  const launcherPid = launchedPid(t);
+  if (!launcherPid) return { exit: 1, keyline: 'DETACH-FAIL', observed: launchFailureLine(t) };
+  const ev = parseDetachEvidence(evidenceText);
+  const problems = [];
+  if (!ev.childPid) problems.push('the launcher printed no "supervisor started: pid" line (the detach branch did not run)');
+  if (!ev.launchLogExists) problems.push('supervisor-launch.log does not exist');
+  if (ev.healthPid === null) problems.push('/api/health answered with no pid');
+  else if (ev.childPid && ev.healthPid !== ev.childPid) {
+    problems.push(`/api/health pid ${ev.healthPid} is not the child pid ${ev.childPid}`);
+  }
+  return {
+    exit: problems.length ? 1 : 0,
+    keyline: problems.length ? 'DETACH-FAIL' : 'DETACH-OK',
+    observed: problems.length ? problems.join('; ') : `child pid ${ev.childPid} = /api/health pid; supervisor-launch.log exists`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// TS: the supervisor started by a Task Scheduler task (one-shot, as the member
+// user, no flag). The SSH harness user has no interactive logon, so the task
+// may never start: that outcome is TASK-SKIPPED (supervisorTaskOutcome in
+// scenarios.mjs), not PASS and not FAIL.
+// ---------------------------------------------------------------------------
+
+export const SUPERVISOR_TASK_NAME = 'ApraFleetSupervisorMhTest';
+export const SUPERVISOR_TASK_SCRIPT = 'supervisor-task.cmd';
+
+/**
+ * Writes <home>\supervisor-task.cmd (the profile variables, then node
+ * serve.mjs with NO flag, output to <home>\supervisor-task.log), registers it
+ * with `schtasks /Create ... /SC ONCE` as the member user and `/Run`s it.
+ * Prints `TS-CREATE rc=<n> <output>` and, when created, `TS-RUN rc=<n>
+ * <output>`. PowerShell (encoded), so Git Bash cannot path-mangle the switches.
+ */
+export function supervisorTaskCreateRunCommand({ node, home, fromCopy = false }) {
+  const serve = supervisorServePath(home, fromCopy);
+  const env = {
+    USERPROFILE: home, HOME: home,
+    APPDATA: winJoin(home, 'AppData', 'Roaming'), LOCALAPPDATA: winJoin(home, 'AppData', 'Local'),
+    TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
+  };
+  const lines = ['@echo off', ...Object.entries(env).map(([k, v]) => `set "${k}=${v}"`),
+    `"${node}" "${serve}" > "${winJoin(home, 'supervisor-task.log')}" 2>&1`];
+  const squash = "-join ' ; '";
+  return powershellEncoded([
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$f = ${psq(winJoin(home, SUPERVISOR_TASK_SCRIPT))}`,
+    `Set-Content -LiteralPath $f -Encoding ASCII -Value @(${lines.map(psq).join(', ')})`,
+    `$c = schtasks.exe /Create /TN ${SUPERVISOR_TASK_NAME} /TR ('"' + $f + '"') /SC ONCE /ST 23:59 /F 2>&1 | Out-String; $rc = $LASTEXITCODE`,
+    `'TS-CREATE rc=' + $rc + ' ' + (($c -split '\\r?\\n' | Where-Object { $_.Trim() }) ${squash})`,
+    `if ($rc -eq 0) { $r = schtasks.exe /Run /TN ${SUPERVISOR_TASK_NAME} 2>&1 | Out-String; $rc2 = $LASTEXITCODE; 'TS-RUN rc=' + $rc2 + ' ' + (($r -split '\\r?\\n' | Where-Object { $_.Trim() }) ${squash}) }`,
+    'exit 0',
+  ].join('; '));
+}
+
+/** `TS-STATE <Status ; Last Result ...>` of the task (a later session; read by taskRunState). */
+export function supervisorTaskStateCommand() {
+  return powershellEncoded([
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$t = schtasks.exe /Query /TN ${SUPERVISOR_TASK_NAME} /V /FO LIST 2>&1 | ForEach-Object { "$_" } | Out-String`,
+    "$keep = $t -split '\\r?\\n' | Where-Object { $_ -match '^(Status|Last Run Time|Last Result|Logon Mode|Run As User|ERROR)' } | ForEach-Object { $_ -replace '\\s{2,}', ' ' }",
+    "'TS-STATE ' + ($keep -join ' ; ')",
+    'exit 0',
+  ].join('; '));
+}
+
+/** Deletes the task and its script (always run, even when the task never started). */
+export function supervisorTaskDeleteCommand({ home }) {
+  return powershellEncoded([
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$d = schtasks.exe /Delete /TN ${SUPERVISOR_TASK_NAME} /F 2>&1 | Out-String; $rc = $LASTEXITCODE`,
+    "'TS-DELETE rc=' + $rc + ' ' + (($d -split '\\r?\\n' | Where-Object { $_.Trim() }) -join ' ; ')",
+    `Remove-Item -LiteralPath ${psq(winJoin(home, SUPERVISOR_TASK_SCRIPT))} -Force -ErrorAction SilentlyContinue`,
+    'exit 0',
+  ].join('; '));
+}
+
+/** Installs the candidate (copied to the member home as CHECK_BIN) on the member: DS/TS exercise ITS serve.mjs, not the release's. */
+export function candidateInstallCommand() {
+  return `chmod +x "$HOME/${CHECK_BIN}" && "$HOME/${CHECK_BIN}" install --force`;
+}
 
 /**
  * The supervisor-started step: the launch printed a pid AND, in a LATER
@@ -298,7 +463,21 @@ export function parseFleetSe(stdout) {
     ok: lines.includes('FLEET_SE_CHECK ok'),
     supervisor: sup ? { pid: Number(sup[1]), port: Number(sup[2]) } : null,
     sprints: lines.map(l => /^FLEET_SE sprint pid=(\d+)/.exec(l)).filter(Boolean).map(m => Number(m[1])),
+    unverified: lines.map(l => /^FLEET_SE sprint pid=(\d+) (?:.* )?unverified\b/.exec(l)).filter(Boolean).map(m => Number(m[1])),
   };
+}
+
+/**
+ * Verdict for the stand-in sprint detection step. The candidate reads command
+ * lines without WMI, so a sprint it sees but cannot verify (`unverified`) means
+ * that reader regressed and the guard fell back to failing closed: exit 1.
+ */
+export function sprintDetectionOutcome(stdout, pid) {
+  const f = parseFleetSe(stdout);
+  const seen = f.sprints.includes(pid);
+  const unverified = seen && f.unverified.includes(pid);
+  return { seen, unverified, exit: seen && !unverified ? 0 : 1,
+    observed: unverified ? `sprint pid ${pid} seen but unverified: the WMI-free command-line reader did not identify it` : '' };
 }
 
 /** Whether replace-full's result says it stopped the idle supervisor (src/services/member-fleet-install.ts). */
