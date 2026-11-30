@@ -20,6 +20,7 @@ import {
 import {
   baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, idleSupervisorStoppedNote,
   sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE, SUPERVISOR_FOREGROUND_FLAG,
+  FLAG_SLOT, SUPERVISOR_START_MAX_CHARS, launchedPid,
 } from './integration/member-host/lib/commands.mjs';
 
 const pins = JSON.parse(JSON.stringify({
@@ -542,13 +543,15 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
     const installed = supervisorStartCommand({ node, home });
     expect(installed).toContain('[ ! -f "/c/Users/fleetmember/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs" ]');
     const encoded = [...installed.matchAll(/EncodedCommand ([A-Za-z0-9+/=]+)/g)].map(m => Buffer.from(m[1], 'base64').toString('utf16le'));
-    expect(encoded).toHaveLength(2);
-    const [ps, psOld] = encoded;
+    // One launcher: the command must stay under what a Git Bash member's `bash -c` carries intact.
+    expect(encoded).toHaveLength(1);
+    expect(installed.length).toBeLessThan(SUPERVISOR_START_MAX_CHARS);
+    expect(supervisorStartCommand({ node, home, fromCopy: true }).length).toBeLessThan(SUPERVISOR_START_MAX_CHARS);
+    const [ps] = encoded;
     // --foreground only when serve.mjs knows it (0.4.6+ detaches on a console, which a console-less cmd.exe gives node).
-    expect(installed).toContain(`if grep -q -e '${SUPERVISOR_FOREGROUND_FLAG}' "/c/Users/fleetmember/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs"; then`);
-    expect(ps).toContain('serve.mjs" --foreground > "C:\\Users\\fleetmember\\supervisor.log"');
-    expect(psOld).toContain('serve.mjs" > "C:\\Users\\fleetmember\\supervisor.log"');
-    expect(psOld).not.toContain('--foreground');
+    expect(ps).toContain(`Select-String -LiteralPath 'C:\\Users\\fleetmember\\.apra-fleet\\workflows\\fleet-sprint\\bin\\serve.mjs' -SimpleMatch -Quiet -Pattern '${SUPERVISOR_FOREGROUND_FLAG}'`);
+    expect(ps).toContain(`serve.mjs"${FLAG_SLOT} > "C:\\Users\\fleetmember\\supervisor.log"`);
+    expect(ps).toContain(`.Replace('${FLAG_SLOT}', $fs)`);
     expect(ps).toMatch(/Add-Type -TypeDefinition/);
     expect(ps).toContain('0x01000000u, 0u'); // CREATE_BREAKAWAY_FROM_JOB, then without it
     expect(ps).not.toMatch(/Invoke-CimMethod/); // refused with Access denied for a key-auth SSH user
@@ -636,4 +639,50 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  // execute_command hands a POSIX-shell member `eval '<command>'` (src/tools/execute-command.ts).
+  const asExecuteCommand = (cmd: string) => `eval '${cmd.replace(/'/g, "'\\''")}'`;
+
+  it.skipIf(!(process.platform === 'linux' || process.platform === 'darwin'))('on a real bash, eval-wrapped as execute_command sends it, the start command parses and hands powershell.exe the whole encoded launcher', () => {
+    const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-sup-')));
+    try {
+      const bin = path.join(tmpHome, '.apra-fleet', 'workflows', 'fleet-sprint', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'serve.mjs'), '// --foreground\n');
+      const stubDir = path.join(tmpHome, 'stub');
+      fs.mkdirSync(stubDir);
+      const got = path.join(tmpHome, 'encoded.txt');
+      fs.writeFileSync(path.join(stubDir, 'powershell.exe'), `#!/bin/sh\nprintf '%s' "$4" > '${got}'\necho "LAUNCHED rc=0 pid=4242 breakaway=yes"\n`, { mode: 0o755 });
+      const cmd = supervisorStartCommand({ node: 'node', home: tmpHome });
+      const r = spawnSync('bash', ['-c', asExecuteCommand(cmd)], { env: { ...process.env, HOME: tmpHome, PATH: `${stubDir}:${process.env.PATH}` }, encoding: 'utf8' });
+      expect(r.stderr).toBe('');
+      expect(r.status).toBe(0);
+      expect(launchedPid(r.stdout)).toBe(4242);
+      expect(fs.readFileSync(got, 'utf8')).toBe(/EncodedCommand ([A-Za-z0-9+/=]+)/.exec(cmd)![1]);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('on Windows, eval-wrapped through Git Bash, the launcher starts serve.mjs with --foreground only when serve.mjs knows the flag', () => {
+    const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-sup-')));
+    try {
+      const bin = path.join(tmpHome, '.apra-fleet', 'workflows', 'fleet-sprint', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      const argvFile = path.join(tmpHome, 'argv.json');
+      for (const knowsFlag of [true, false]) {
+        fs.rmSync(argvFile, { force: true });
+        fs.writeFileSync(path.join(bin, 'serve.mjs'),
+          `${knowsFlag ? '// --foreground\n' : ''}import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n`);
+        const r = spawnSync('bash', ['-c', asExecuteCommand(supervisorStartCommand({ node: process.execPath, home: tmpHome }))], { encoding: 'utf8' });
+        expect(r.status, r.stderr).toBe(0);
+        expect(launchedPid(r.stdout)).not.toBeNull();
+        const deadline = Date.now() + 20000;
+        while (!fs.existsSync(argvFile) && Date.now() < deadline) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
+        expect(JSON.parse(fs.readFileSync(argvFile, 'utf8'))).toEqual(knowsFlag ? ['--foreground'] : []);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }, 60000);
 });

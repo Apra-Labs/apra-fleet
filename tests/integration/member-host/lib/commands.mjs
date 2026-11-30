@@ -144,13 +144,21 @@ const LAUNCHER_CS = [
  * Starts `commandLine` detached from the SSH session (see LAUNCHER_CS) and
  * prints `LAUNCHED rc=<n> pid=<pid> breakaway=yes|no`. Whether it outlived
  * the session is checked by the caller in a LATER execute_command.
+ * With `flagIfIn` ({ file, flag }), FLAG_SLOT in `commandLine` becomes
+ * " <flag>" when `file` contains `flag`, else "" (decided on the member).
  */
-export function detachedLaunchCommand(commandLine, cwd) {
+export function detachedLaunchCommand(commandLine, cwd, { flagIfIn } = {}) {
+  const cmd = flagIfIn
+    ? `$fs = ''; if (Select-String -LiteralPath ${psq(flagIfIn.file)} -SimpleMatch -Quiet -Pattern ${psq(flagIfIn.flag)}) { $fs = ${psq(` ${flagIfIn.flag}`)} }; ` +
+      `$cmd = ${psq(commandLine)}.Replace(${psq(FLAG_SLOT)}, $fs); `
+    : `$cmd = ${psq(commandLine)}; `;
   return powershellEncoded(
-    `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition ${psq(LAUNCHER_CS)}; ` +
-    `$line = [MhLaunch]::Run(${psq(commandLine)}, ${psq(cwd)}); Write-Output $line; if ($line -notmatch '^LAUNCHED rc=0 ') { exit 1 }`,
+    `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition ${psq(LAUNCHER_CS)}; ${cmd}` +
+    `$line = [MhLaunch]::Run($cmd, ${psq(cwd)}); Write-Output $line; if ($line -notmatch '^LAUNCHED rc=0 ') { exit 1 }`,
   );
 }
+/** Placeholder that detachedLaunchCommand's flagIfIn fills. */
+export const FLAG_SLOT = '@@FLAG@@';
 
 /** pid of a detachedLaunchCommand run, or null when it did not start. */
 export function launchedPid(stdout) {
@@ -173,7 +181,8 @@ export function supervisorServePath(home, fromCopy) {
  * profile variables are set explicitly (not left to whatever environment the
  * launch inherits), so it uses the member's own data dirs.
  * Output goes to <home>\supervisor.log.
- * `foreground` adds --foreground: node started by a console-less cmd.exe gets
+ * `foreground`: true adds --foreground; 'slot' leaves FLAG_SLOT for
+ * detachedLaunchCommand's flagIfIn to fill on the member. Why: node started by a console-less cmd.exe gets
  * a new console, so its stdio reads as a TTY and a serve.mjs that supports it
  * (0.4.6+) would otherwise detach (its launcher kills the child when /api/health
  * is not up within its timeout). Older serve.mjs rejects the flag.
@@ -185,7 +194,7 @@ export function supervisorCommandLine({ node, serve, home, foreground = false })
     TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
   };
   const sets = Object.entries(env).map(([k, v]) => `set "${k}=${v}"`).join(' && ');
-  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}"${foreground ? ` ${SUPERVISOR_FOREGROUND_FLAG}` : ''} > "${winJoin(home, 'supervisor.log')}" 2>&1"`;
+  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}"${foreground === 'slot' ? FLAG_SLOT : foreground ? ` ${SUPERVISOR_FOREGROUND_FLAG}` : ''} > "${winJoin(home, 'supervisor.log')}" 2>&1"`;
 }
 export const SUPERVISOR_FOREGROUND_FLAG = '--foreground';
 
@@ -193,15 +202,18 @@ export const SUPERVISOR_FOREGROUND_FLAG = '--foreground';
  * Launches the supervisor detached from the SSH session. When the entry
  * script is absent (a core-only install, or no copy) it says so, naming the
  * path, instead of a generic failure. --foreground is passed only when that
- * serve.mjs knows it (it may be the baseline release's).
+ * serve.mjs knows it (it may be the baseline release's). That check runs
+ * inside the one encoded launcher: two launchers made the command ~10.6KB,
+ * past the ~8KB a member's `bash -c` receives intact (it arrived cut off).
  */
 export function supervisorStartCommand({ node, home, fromCopy = false }) {
   const serve = supervisorServePath(home, fromCopy);
   const bashServe = gitBashPath(serve);
-  const launch = foreground => detachedLaunchCommand(supervisorCommandLine({ node, serve, home, foreground }), home);
   return `if [ ! -f "${bashServe}" ]; then echo "${SUPERVISOR_MISSING_MARKER}: ${bashServe} does not exist on the member (the install shipped no fleet-sprint runtime; install without --workflows none)"; exit 1; fi; ` +
-    `if grep -q -e '${SUPERVISOR_FOREGROUND_FLAG}' "${bashServe}"; then ${launch(true)}; else ${launch(false)}; fi`;
+    detachedLaunchCommand(supervisorCommandLine({ node, serve, home, foreground: 'slot' }), home, { flagIfIn: { file: serve, flag: SUPERVISOR_FOREGROUND_FLAG } });
 }
+/** Largest supervisorStartCommand the harness sends (a Git Bash member's `bash -c` argv corrupts past ~8KB). */
+export const SUPERVISOR_START_MAX_CHARS = 7000;
 
 /**
  * The supervisor-started step: the launch printed a pid AND, in a LATER
