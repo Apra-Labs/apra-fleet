@@ -288,7 +288,7 @@ jobs:
           -KeyDir "${{ runner.temp }}/member-host-ssh"
           -InfoFile "${{ runner.temp }}/member-host-info.json"
 
-      - name: Run the member-host passes (Q, RF, RB, RFS, RBS)
+      - name: Run the member-host passes (Q, RF, RB, RFS, RBS, DS, TS)
         shell: bash
         run: >-
           node tests/integration/member-host/run.mjs

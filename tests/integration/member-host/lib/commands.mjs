@@ -428,7 +428,21 @@ export function parseFleetSe(stdout) {
     ok: lines.includes('FLEET_SE_CHECK ok'),
     supervisor: sup ? { pid: Number(sup[1]), port: Number(sup[2]) } : null,
     sprints: lines.map(l => /^FLEET_SE sprint pid=(\d+)/.exec(l)).filter(Boolean).map(m => Number(m[1])),
+    unverified: lines.map(l => /^FLEET_SE sprint pid=(\d+) (?:.* )?unverified\b/.exec(l)).filter(Boolean).map(m => Number(m[1])),
   };
+}
+
+/**
+ * Verdict for the stand-in sprint detection step. The candidate reads command
+ * lines without WMI, so a sprint it sees but cannot verify (`unverified`) means
+ * that reader regressed and the guard fell back to failing closed: exit 1.
+ */
+export function sprintDetectionOutcome(stdout, pid) {
+  const f = parseFleetSe(stdout);
+  const seen = f.sprints.includes(pid);
+  const unverified = seen && f.unverified.includes(pid);
+  return { seen, unverified, exit: seen && !unverified ? 0 : 1,
+    observed: unverified ? `sprint pid ${pid} seen but unverified: the WMI-free command-line reader did not identify it` : '' };
 }
 
 /** Whether replace-full's result says it stopped the idle supervisor (src/services/member-fleet-install.ts). */

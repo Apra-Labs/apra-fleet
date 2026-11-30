@@ -43,9 +43,6 @@ burns the ladder.
   wait. `FLEET_SE_DETACH_TIMEOUT_MS` overrides it. The timeout error names
   `--foreground`, the override variable and `apra-fleet start`, gives the
   supervisor-launch log path, and kills the child.
-- Known gap: the member-host detach integration pass starts the supervisor in a
-  member home with no beads folder, so it never takes the slow-autostart path
-  the wait is sized for. It proves the launcher, the log and the health pid only.
 - Coordination clients (dolt-mutex acquire, id allocate) retry only
   `ECONNREFUSED` (read from the error cause chain) for a bounded budget (default
   120 s, `FLEET_SPRINT_SUPERVISOR_WAIT_MS`). Any other transport failure throws

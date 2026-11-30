@@ -18,7 +18,7 @@ import {
   ROLLBACK_OK, dataAsidePath, guardedReinstallCommand, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSteps, rollbackSucceeded,
 } from './integration/member-host/lib/rollback.mjs';
 import {
-  baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, idleSupervisorStoppedNote,
+  baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote,
   sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE,
 } from './integration/member-host/lib/commands.mjs';
 
@@ -611,8 +611,14 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
 
   it('parses fleet-se-check and recognizes the replace-full idle-supervisor note', () => {
     expect(parseFleetSe('FLEET_SE_CHECK ok\r\nFLEET_SE supervisor pid=10 port=8787\nFLEET_SE sprint pid=42 id=x\n'))
-      .toEqual({ ok: true, supervisor: { pid: 10, port: 8787 }, sprints: [42] });
+      .toEqual({ ok: true, supervisor: { pid: 10, port: 8787 }, sprints: [42], unverified: [] });
     expect(parseFleetSe('Error: unknown option').ok).toBe(false);
+    expect(parseFleetSe('FLEET_SE sprint pid=42 unverified lock=/t/x\nFLEET_SE sprint pid=43 id=y\n').unverified).toEqual([42]);
+    // A sprint the candidate sees but cannot verify means its WMI-free reader regressed.
+    expect(sprintDetectionOutcome('FLEET_SE sprint pid=42 lock=/t/x\n', 42)).toMatchObject({ seen: true, unverified: false, exit: 0 });
+    expect(sprintDetectionOutcome('FLEET_SE sprint pid=42 unverified lock=/t/x\n', 42)).toMatchObject({ seen: true, unverified: true, exit: 1 });
+    expect(sprintDetectionOutcome('FLEET_SE sprint pid=42 unverified lock=/t/x\n', 42).observed).toMatch(/unverified/);
+    expect(sprintDetectionOutcome('FLEET_SE_CHECK ok\n', 42)).toMatchObject({ seen: false, exit: 1 });
     expect(idleSupervisorStoppedNote('...; the idle fleet-sprint supervisor (port 8787) was stopped in step 0; it was started by hand')).toBe(true);
     expect(idleSupervisorStoppedNote('replaced the apra-fleet v0.4.5 full install')).toBe(false);
   });

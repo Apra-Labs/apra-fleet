@@ -31,7 +31,7 @@ import {
   QUOTE_LED_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
   CHECK_BIN, NODE_PATH_COMMAND, SUPERVISOR_COPY_DIR, detachedLaunchCommand, launchedPid, standInSprintCommandLine,
   sprintLockCommand, sprintStopCommand, fleetSeCheckCommand, waitSupervisorUpCommand, supervisorStopCommand,
-  parseFleetSe, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
+  parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
   supervisorCopyCommand, supervisorDiagCommand, gitBashPath,
   candidateInstallCommand, detachSupervisorStartCommand, detachEvidenceCommand, detachOutcome,
   supervisorTaskCreateRunCommand, supervisorTaskStateCommand, supervisorTaskDeleteCommand,
@@ -327,9 +327,9 @@ async function realRun(o) {
           sprintPid = launchedPid(l.stdout);
           if (sprintPid) {
             const w = await exec(sprintLockCommand(sprintPid), 60);
-            const f = parseFleetSe(w.stdout);
-            sprintSeen = f.sprints.includes(sprintPid);
-            rec('RFS', 'rfs-sprint-started', 'stand-in sprint + lock, fleet-se-check', sprintSeen ? 0 : 1, '', tail(out(w)));
+            const det = sprintDetectionOutcome(w.stdout, sprintPid);
+            sprintSeen = det.seen;
+            rec('RFS', 'rfs-sprint-started', 'stand-in sprint + lock, fleet-se-check', det.exit, '', det.observed || tail(out(w)));
             if (!sprintSeen) {
               // What the guard's command-line probe (Get-CimInstance) gets in this session.
               const c = await exec(cimProbeCommand(sprintPid), 60);
