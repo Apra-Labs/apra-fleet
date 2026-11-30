@@ -17,18 +17,87 @@ export function isApraFleetCommandLine(cmd: string): boolean {
   return /apra-fleet/i.test(cmd) || /dist[\\/]index\.js/i.test(cmd);
 }
 
-/** The command line of a live pid, or null when it cannot be read. */
-export function processCommandLine(pid: number): string | null {
+// Non-WMI Windows reader. NtQueryInformationProcess with
+// ProcessCommandLineInformation (class 60, Windows 8.1+) on a handle opened
+// with only PROCESS_QUERY_LIMITED_INFORMATION works for the same user's
+// processes without admin and avoids a PEB walk and the WOW64 bitness
+// problem. WMI (Get-CimInstance Win32_Process) is Access denied for a key-auth
+// SSH user, which is why this runs first. Prints the command line, or nothing.
+const NATIVE_CMDLINE_CS = [
+  'using System; using System.Runtime.InteropServices;',
+  'public static class FleetCmd {',
+  '  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);',
+  '  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);',
+  '  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);',
+  '  public static string Read(int pid) {',
+  '    IntPtr h = OpenProcess(0x1000, false, pid);',
+  '    if (h == IntPtr.Zero) return null;',
+  '    try {',
+  '      int need; NtQueryInformationProcess(h, 60, IntPtr.Zero, 0, out need);',
+  '      if (need <= 0 || need > 1048576) return null;',
+  '      IntPtr buf = Marshal.AllocHGlobal(need);',
+  '      try {',
+  '        int ret; if (NtQueryInformationProcess(h, 60, buf, need, out ret) != 0) return null;',
+  '        int bytes = (ushort)Marshal.ReadInt16(buf, 0);',
+  '        IntPtr str = Marshal.ReadIntPtr(buf, IntPtr.Size);',
+  '        return bytes == 0 ? null : Marshal.PtrToStringUni(str, bytes / 2);',
+  '      } finally { Marshal.FreeHGlobal(buf); }',
+  '    } finally { CloseHandle(h); }',
+  '  }',
+  '}',
+].join('\n');
+
+/** The command line of a live Windows pid read without WMI, or null (no such pid, access denied, PowerShell missing). */
+export function processCommandLineNative(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  const opts = { encoding: 'utf8' as const, stdio: 'pipe' as const, windowsHide: true, timeout: 10_000 };
-  // powershell.exe is resolved to an absolute path (never the cwd). A missing
-  // PowerShell lands in the catch like any other unreadable command line:
-  // callers (isApraFleetProcess) then fall back to the tasklist image name.
+  // The pid is interpolated only after the integer check above. The script is
+  // delivered base64 (UTF-16LE) via -EncodedCommand, never as quoted -Command text.
+  const script = `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition @'
+${NATIVE_CMDLINE_CS}
+'@; $c = [FleetCmd]::Read(${pid}); if ($c) { [Console]::Out.Write($c) }`;
   try {
-    const out = process.platform === 'win32'
-      ? execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], opts)
-      : execFileSync('ps', ['-p', String(pid), '-o', 'command='], opts);
+    const out = execFileSync(windowsExecutable('powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 15_000 });
+    const trimmed = String(out).trim();
+    return trimmed === '' ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function processCommandLineWmi(pid: number): string | null {
+  try {
+    const out = execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+    { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000 });
+    const trimmed = String(out).trim();
+    return trimmed === '' ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+
+export interface CommandLineReaders {
+  platform: NodeJS.Platform;
+  native: (pid: number) => string | null;
+  wmi: (pid: number) => string | null;
+}
+
+/**
+ * The command line of a live pid, or null when it cannot be read. On win32:
+ * the non-WMI native reader first, then Get-CimInstance (WMI) only when that
+ * returned null, then null. Elsewhere: `ps`. Callers fail closed on null.
+ */
+export function processCommandLine(
+  pid: number,
+  readers: CommandLineReaders = { platform: process.platform, native: processCommandLineNative, wmi: processCommandLineWmi },
+): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (readers.platform === 'win32') return readers.native(pid) ?? readers.wmi(pid);
+  try {
+    const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='],
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000 });
     const trimmed = String(out).trim();
     return trimmed === '' ? null : trimmed;
   } catch {
@@ -76,8 +145,8 @@ export interface FleetIdentityProbes {
  * GitHub #584 review: before force-killing the pid recorded in server.json,
  * confirm it is still an apra-fleet server -- pids are reused, and the port
  * owner may be a foreign app. true / false, or null when it cannot be told.
- * On Windows, when the command line is unreadable (Get-CimInstance returned
- * nothing), fall back to the tasklist image name.
+ * On Windows, when the command line is unreadable (neither the native reader nor Get-CimInstance returned
+ * anything), fall back to the tasklist image name.
  */
 export function isApraFleetProcess(
   pid: number,
