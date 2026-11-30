@@ -21,21 +21,29 @@ import { execFileSync } from 'node:child_process';
 // Environment vs real failure. The fleet's child is the real one, but two things
 // about this runner must not decide the result, and a timeout must read as one:
 // - Its npx install is pre-installed in beforeAll. npx keys its install dir by the
-//   exact spec string, so ANALYZER's install is never the child's, and the child's
-//   env (the MCP SDK's short default list) can also select another npm cache. Left
-//   alone, the child cold-installs inside its connect handshake.
+//   exact spec string, so the product's floating minimum (gitnexus@>=x) is replaced
+//   here by one exact pin used by the child, the pre-install and the CLI half
+//   (ANALYZER), which share one install and cannot read the index as different
+//   versions. The child's env (the MCP SDK's short default list) can also select
+//   another npm cache. Left alone, the child cold-installs inside its connect handshake.
 // - Connect and calls get CHILD_TIMEOUT_MS instead of the SDK's 60 s default, through
 //   a subclass of the real client: there is no product option for this.
 // A child failure surfaces with its reason: the offline text says TIMEOUT or failed,
 // with the child's stderr, and payloadOf prints all of it.
 
-const ANALYZER = 'gitnexus@1.6.12';
 const EDITED_FILE = 'src/services/tool-scope.ts';
-const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[] }));
+const MAX_CANDIDATES = 50;
+const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[], PIN: 'gitnexus@1.6.12' }));
+const ANALYZER = child.PIN;
 
 vi.mock('../src/tools/code-intelligence-reindex.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/tools/code-intelligence-reindex.js')>();
-  return { ...actual, maybeScheduleReindex: () => false };
+  return {
+    ...actual,
+    maybeScheduleReindex: () => false,
+    GITNEXUS_PACKAGE_SPEC: child.PIN,
+    GITNEXUS_ANALYZE_ARGS: ['-y', child.PIN, 'analyze', '--index-only', '--force'],
+  };
 });
 vi.mock('@modelcontextprotocol/sdk/client/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@modelcontextprotocol/sdk/client/index.js')>();
@@ -191,20 +199,32 @@ describe('corrupt-index detector on a real gitnexus index', () => {
 
     const now = new Set(functionIds().keys());
     const names = [...healthy.values()];
-    const lost = [...healthy].find(([id, name]) =>
-      !now.has(id) && !id.includes(EDITED_FILE) && /^[A-Za-z_]\w+$/.test(name) && names.filter((n) => n === name).length === 1);
-    expect(lost, 'a symbol of an unedited file lost its row').toBeTruthy();
-    const name = lost![1];
+    const candidates = [...healthy].filter(([id, n]) =>
+      !now.has(id) && !id.includes(EDITED_FILE) && /^[A-Za-z_]\w+$/.test(n) && names.filter((x) => x === n).length === 1);
+    expect(candidates.length, 'a symbol of an unedited file lost its row').toBeGreaterThan(0);
 
-    const corrupt = payloadOf(await context(name));
-    expect(corrupt.error).toBe(`Symbol '${name}' not found`);
+    // The CLI and the child can read a corrupt index differently, so ask the child
+    // about each lost candidate until it reports one missing.
+    let name = '';
+    let corrupt: Record<string, unknown> | undefined;
+    let tried = 0;
+    const answers: string[] = [];
+    for (const [, candidate] of candidates.slice(0, MAX_CANDIDATES)) {
+      tried++;
+      schedule.mockClear();
+      const answer = payloadOf(await context(candidate));
+      if (answer.error === `Symbol '${candidate}' not found`) { name = candidate; corrupt = answer; break; }
+      answers.push(`${candidate}: ${String(answer.error ?? answer.status)}`);
+    }
+    console.log(`[real-gitnexus] lost candidate ${name || '(none)'} chosen after ${tried} of ${candidates.length} tried`);
+    expect(corrupt, `no lost candidate was reported missing by the child: tried ${tried} of ${candidates.length}; answers: ${JSON.stringify(answers)}; child call failures: ${JSON.stringify(child.failures)}`).toBeTruthy();
     // The count itself is not stable across readers of a corrupt index (seen:
     // 9291 from the CLI, 8299 from the MCP child), so only its sign is asserted.
     // The detector's cypher check fails open: without this list, a child failure
     // there would read as the detector not flagging.
-    expect(corrupt.index_integrity, `child call failures so far: ${JSON.stringify(child.failures)}`).toMatchObject({ corrupt: true, rebuild: { started: true } });
-    expect((corrupt.index_integrity as { damaged_rows: number }).damaged_rows).toBeGreaterThan(0);
-    expect(corrupt.confidence).toBe('LOW');
+    expect(corrupt!.index_integrity, `child call failures so far: ${JSON.stringify(child.failures)}`).toMatchObject({ corrupt: true, rebuild: { started: true } });
+    expect((corrupt!.index_integrity as { damaged_rows: number }).damaged_rows).toBeGreaterThan(0);
+    expect(corrupt!.confidence).toBe('LOW');
     expect(schedule).toHaveBeenCalledWith(repo);
 
     schedule.mockClear();
