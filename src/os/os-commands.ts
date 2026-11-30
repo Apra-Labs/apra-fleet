@@ -49,6 +49,27 @@ export function unsetEnvSedExpr(name: string, opts?: UnsetEnvOptions): string {
 }
 
 /**
+ * POSIX members keep a persisted var in its own owner-only file (mode 0600,
+ * dir 0700), never in a shared shell profile (often 0644): the profile holds
+ * only envSourceLine(), which carries the path and no secret. `$HOME` stays
+ * literal -- the member's shell expands it.
+ */
+export const FLEET_ENV_DIR = '$HOME/.apra-fleet/env';
+
+/** The profile line that loads NAME's owner-only file (no value in it). */
+export function envSourceLine(name: string): string {
+  if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
+  const f = `"${FLEET_ENV_DIR}/${name}"`;
+  return `if [ -r ${f} ]; then . ${f}; fi # ${FLEET_ENV_MARKER}`;
+}
+
+/** sed address+command that removes envSourceLine(name) (exact name: the closing quote ends it). */
+export function envSourceLineSedExpr(name: string): string {
+  if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
+  return `/\\.apra-fleet\\/env\\/${name}".*# ${FLEET_ENV_MARKER}/d`;
+}
+
+/**
  * apra-fleet-lmtg.2: fork descriptor threaded through buildAgentPromptCommand
  * so both POSIX and Windows builders can emit a provider's fork invocation
  * (source-seeded, new-session-id output) instead of the ordinary
@@ -142,9 +163,10 @@ export interface OsCommands {
   persistEnvFileContent(name: string, value: string): string;
   persistEnvFromFile(name: string, filePath: string): string;
   /**
-   * Commands that remove a persisted env var. POSIX shells: by default only
-   * the profile lines carrying FLEET_ENV_MARKER (a hand-written export of the
-   * same NAME is left in place); `{ all: true }` removes every
+   * Commands that remove a persisted env var. POSIX shells: the owner-only
+   * env file and its profile source line always go; of the export lines, by
+   * default only those carrying FLEET_ENV_MARKER (a hand-written export of
+   * the same NAME is left in place); `{ all: true }` removes every
    * `export NAME=` line. Windows PowerShell persists to a User env var, which
    * cannot carry a marker -- `all` has no effect there and the caller must
    * decide (from its own delivery record) whether to unset at all.
@@ -187,9 +209,12 @@ export interface OsCommands {
    * given fleet helpers for their scopes, through the GIT_CONFIG_PARAMETERS
    * environment variable (the form `git -c` itself uses). Per scope an empty
    * value first resets the inherited helper list, then the helpers follow in
-   * the given order -- git uses the first that answers. '' for no helpers.
+   * the given order -- git uses the first that answers. `resetScopes` are
+   * scopes that get ONLY the empty reset value, placed before every helper
+   * group (an empty value clears the whole list built so far, so a reset after
+   * a member group would wipe it). '' for no helpers and no resets.
    */
-  gitCredentialEnvPrefix(helpers: GitCredentialHelperRegistration[], memberId: string): string;
+  gitCredentialEnvPrefix(helpers: GitCredentialHelperRegistration[], memberId: string, resetScopes?: string[]): string;
   /**
    * Runs the credential helper gitCredentialHelperWrite() deployed, so its
    * `password=<token>` line reaches stdout (apra-fleet-3swo.7.3). `path` is the
@@ -407,6 +432,20 @@ export function groupGitCredentialHelpers(helpers: GitCredentialHelperRegistrati
  * Returns one GIT_CONFIG_PARAMETERS word for a helper at `<home>/<file>`,
  * given `home2` (the twice-escaped home, as the member shell expands it).
  */
+/**
+ * The GIT_CONFIG_PARAMETERS words that only reset `scopes` (validated like a
+ * helper scope), in order. Each needs no escaping inside the member shell's
+ * double quotes.
+ */
+export function gitResetParamWords(scopes: string[] | undefined): string[] {
+  return (scopes ?? []).map(scopeUrl => {
+    if (!isSafeGitCredentialScope(scopeUrl)) {
+      throw new Error(`Refusing to reset git credential helpers for unsafe scope URL '${scopeUrl}'.`);
+    }
+    return `'credential.${scopeUrl}.helper='`;
+  });
+}
+
 export function gitHelperParamWord(scopeUrl: string, home2: string, file: string): string {
   return `'credential.${scopeUrl}.helper=!'\\''${home2}/${file}'\\'''`;
 }
