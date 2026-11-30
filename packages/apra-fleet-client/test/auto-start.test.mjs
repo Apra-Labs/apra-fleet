@@ -56,6 +56,67 @@ describe('autoStartFleetServer', () => {
         assert.strictEqual(fs.existsSync(path.join(dataDir, 'client-autostart.lock')), false, 'lock released');
     });
 
+    describe('lock release and exit hook', () => {
+        const lockPath = () => path.join(dataDir, 'client-autostart.lock');
+        const base = (w, extra = {}) => ({
+            env, checkRunningInstance: w.probe, runStart: w.runStart, healthVersion: w.healthVersion,
+            startCommand: { command: 'x', args: ['start'] }, timeoutMs: 5000, ...extra,
+        });
+
+        test('success releases the lock and leaves the exit listener count unchanged', async () => {
+            const before = process.listenerCount('exit');
+            await autoStartFleetServer(base(world()));
+            assert.strictEqual(fs.existsSync(lockPath()), false);
+            assert.strictEqual(process.listenerCount('exit'), before);
+        });
+
+        test('timeout releases the lock and leaves the exit listener count unchanged', async () => {
+            const before = process.listenerCount('exit');
+            const w = world({ startsServer: false });
+            await assert.rejects(autoStartFleetServer(base(w, { timeoutMs: 600 })), (e) => e.code === 'AUTOSTART_TIMEOUT');
+            assert.strictEqual(fs.existsSync(lockPath()), false);
+            assert.strictEqual(process.listenerCount('exit'), before);
+        });
+
+        test('an error thrown under the lock releases it and leaves the listener count unchanged', async () => {
+            const before = process.listenerCount('exit');
+            const w = world();
+            await assert.rejects(autoStartFleetServer(base(w, { runStart: () => { throw new Error('boom'); } })), /boom/);
+            assert.strictEqual(fs.existsSync(lockPath()), false);
+            assert.strictEqual(process.listenerCount('exit'), before);
+        });
+
+        test("another client's lock written during the attempt is left in place", async () => {
+            const w = world();
+            const foreign = { pid: process.pid + 1, at: 12345 };
+            await autoStartFleetServer(base(w, {
+                runStart: (...a) => {
+                    fs.writeFileSync(lockPath(), JSON.stringify(foreign));
+                    return w.runStart(...a);
+                },
+            }));
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(lockPath(), 'utf8')), foreign);
+        });
+
+        test('the registered exit listener removes this process lock', async () => {
+            let hook = null;
+            const w = world();
+            let seen = null;
+            await autoStartFleetServer(base(w, {
+                onExit: (fn) => { hook = fn; },
+                offExit: () => {},
+                runStart: (...a) => {
+                    assert.ok(hook, 'registered before start');
+                    assert.strictEqual(fs.existsSync(lockPath()), true);
+                    hook();
+                    seen = fs.existsSync(lockPath());
+                    return w.runStart(...a);
+                },
+            }));
+            assert.strictEqual(seen, false, 'exit listener released the lock');
+        });
+    });
+
     test('two concurrent clients on a gone server start exactly one server', async () => {
         const w = world({ upAfterMs: 700 });
         const deps = { env, checkRunningInstance: w.probe, runStart: w.runStart, healthVersion: w.healthVersion, startCommand: { command: 'x', args: ['start'] }, timeoutMs: 8000 };

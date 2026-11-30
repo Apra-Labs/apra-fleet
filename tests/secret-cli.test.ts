@@ -36,6 +36,7 @@ vi.mock('node:readline', () => ({
 
 vi.mock('../src/utils/collect-secret.js', () => ({
   collectSecret: mockCollectSecret,
+  NON_TTY_SET_MESSAGE: 'x secret --set needs a terminal to read the value. Add -y to pipe stdin.',
 }));
 
 vi.mock('../src/services/auth-socket.js', () => ({
@@ -85,8 +86,15 @@ let exitSpy: ReturnType<typeof vi.spyOn>;
 let logSpy: ReturnType<typeof vi.spyOn>;
 let errSpy: ReturnType<typeof vi.spyOn>;
 
+const origIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+function setStdinTTY(v: boolean | undefined) {
+  Object.defineProperty(process.stdin, 'isTTY', { value: v, configurable: true, writable: true });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // --set without -y needs a terminal; default to a TTY like an interactive run.
+  setStdinTTY(true);
 
   exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: number) => {
     throw new ExitError(code ?? 0);
@@ -109,6 +117,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (origIsTTY) Object.defineProperty(process.stdin, 'isTTY', origIsTTY);
+  else delete (process.stdin as any).isTTY;
   exitSpy.mockRestore();
   logSpy.mockRestore();
   errSpy.mockRestore();
@@ -477,5 +487,22 @@ describe('runSecret --update', () => {
     expect(exitSpy).toHaveBeenCalledWith(1);
     const msg = errSpy.mock.calls.flat().join('\n');
     expect(msg).toContain('Invalid TTL');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Non-TTY guard (test E)
+// ---------------------------------------------------------------------------
+
+describe('runSecret --set without a terminal and without -y', () => {
+  it('exits 1 mentioning -y and never prompts or stores', async () => {
+    setStdinTTY(false);
+    await expect(runSecret(['--set', 'tok', '--persist'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const out = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(out).toContain('-y');
+    expect(mockCollectSecret).not.toHaveBeenCalled();
+    expect(mockCredentialSet).not.toHaveBeenCalled();
+    expect(mockNetConnect).not.toHaveBeenCalled();
   });
 });
