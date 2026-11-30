@@ -1,0 +1,114 @@
+/**
+ * buildSupervisorStop (replace-full step 0): the Windows PowerShell form stops
+ * the supervisor with the graceful POST /api/shutdown first and ends the
+ * scheduled task (schtasks /End) only as a fallback when /api/health still
+ * answers. The behavioural cases run the REAL emitted script in powershell
+ * with function stubs shadowing Get-ScheduledTask, Invoke-RestMethod,
+ * Invoke-WebRequest, Start-Sleep and schtasks.exe, so no real task or
+ * supervisor is involved; every stub call is appended to a log in a temp dir.
+ */
+import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { buildSupervisorStop } from '../src/services/member-fleet-install.js';
+
+const PORT = '8788';
+
+function psAvailable(): boolean {
+  if (process.platform !== 'win32') return false;
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { encoding: 'utf8' });
+  return !r.error && r.status === 0;
+}
+const hasPs = psAvailable();
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-sup-stop-'));
+afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+describe('buildSupervisorStop: graceful shutdown precedes schtasks /End (order)', () => {
+  it('the windows PowerShell form posts /api/shutdown before schtasks /End, which sits in a branch guarded by the health probe', () => {
+    const ps = buildSupervisorStop('windows', 'powershell5' as never, PORT).manual;
+    const post = ps.indexOf('/api/shutdown');
+    const end = ps.indexOf('schtasks.exe /End');
+    expect(post).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(-1);
+    expect(post).toBeLessThan(end);
+    // Exactly one /End, reached only through the "health still answers" guard.
+    expect(ps.split('schtasks.exe /End')).toHaveLength(2);
+    const guard = ps.indexOf('if ($alive');
+    expect(guard).toBeGreaterThan(post);
+    expect(guard).toBeLessThan(end);
+    expect(ps.slice(guard, end)).not.toContain('}');
+  });
+
+  it('the Git Bash form (decoded -EncodedCommand) has the same order', () => {
+    const forms = buildSupervisorStop('windows', 'gitbash' as never, PORT);
+    // The Git Bash plain form is a posix string that runs powershell.exe -EncodedCommand.
+    const outer = forms.manual;
+    const m = /powershell\.exe -NoProfile -NonInteractive -EncodedCommand (\S+)/.exec(outer);
+    expect(m, outer.slice(0, 120)).not.toBeNull();
+    const text = Buffer.from(m![1], 'base64').toString('utf16le');
+    const post = text.indexOf('/api/shutdown');
+    const end = text.indexOf('schtasks.exe /End');
+    expect(post).toBeGreaterThan(-1);
+    expect(post).toBeLessThan(end);
+    expect(text.indexOf('if ($alive')).toBeLessThan(end);
+  });
+});
+
+interface StopRun { stdout: string; log: string[] }
+
+/** Run the emitted windows stop script with stubs. `task` null = no task registered. */
+export function runStop(name: string, opts: { task: string | null; healthDownAfterPost: boolean; healthDownAfterEnd?: boolean; pid?: string | null }): StopRun {
+  const logFile = path.join(tmp, `${name}.log`);
+  const script = path.join(tmp, `${name}.ps1`);
+  const stubs = [
+    `$global:posted = $false; $global:ended = $false`,
+    `function Add-Log($m) { Add-Content -LiteralPath $env:STUB_LOG -Value $m }`,
+    `function Start-Sleep { param($Seconds) }`,
+    `function Get-ScheduledTask { param($TaskName, $ErrorAction) Add-Log 'Get-ScheduledTask'; if ($env:STUB_TASK -eq '<none>') { throw 'no such task' }; [pscustomobject]@{ State = $env:STUB_TASK } }`,
+    `function Invoke-RestMethod { param($Method, $Uri, $ContentType, $Body, $TimeoutSec) ` +
+      `if ($Method -eq 'Post') { Add-Log ('POST ' + $Uri); $global:posted = $true; return }; ` +
+      `Add-Log ('GET ' + $Uri); if ($env:STUB_PID -eq '<fail>') { throw 'health failed' }; if ($env:STUB_PID -eq '<none>') { return [pscustomobject]@{ ok = $true } }; [pscustomobject]@{ pid = $env:STUB_PID } }`,
+    `function Invoke-WebRequest { param($Uri, $TimeoutSec, [switch]$UseBasicParsing) ` +
+      `if (($env:STUB_DOWN_AFTER_POST -eq '1' -and $global:posted) -or ($env:STUB_DOWN_AFTER_END -eq '1' -and $global:ended)) { throw 'down' }; Add-Log ('HEALTH ' + $Uri) }`,
+    `function schtasks.exe { Add-Log ('schtasks ' + ($args -join ' ')); if ($args -contains '/End') { $global:ended = $true } }`,
+  ].join('\n');
+  const stop = buildSupervisorStop('windows', 'powershell5' as never, PORT).manual;
+  fs.writeFileSync(script, `${stubs}\n${stop}\n`, 'utf8');
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      STUB_LOG: logFile,
+      STUB_TASK: opts.task ?? '<none>',
+      STUB_PID: opts.pid === undefined ? '4242' : (opts.pid === null ? '<none>' : opts.pid),
+      STUB_DOWN_AFTER_POST: opts.healthDownAfterPost ? '1' : '0',
+      STUB_DOWN_AFTER_END: opts.healthDownAfterEnd === false ? '0' : '1',
+    },
+  });
+  const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+  return { stdout: r.stdout, log };
+}
+
+describe.skipIf(!hasPs)('buildSupervisorStop: real emitted script with stubs (Windows only)', () => {
+  it('case A: task Running and health goes down after the shutdown POST -> no schtasks /End, via task', () => {
+    const r = runStop('caseA', { task: 'Running', healthDownAfterPost: true });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+    expect(r.log.some(l => l.startsWith('POST ') && l.endsWith('/api/shutdown'))).toBe(true);
+    expect(r.log.filter(l => l.startsWith('schtasks'))).toEqual([]);
+  });
+
+  it('case B: task Running and health keeps answering -> schtasks /End runs after the shutdown POST, via task', () => {
+    const r = runStop('caseB', { task: 'Running', healthDownAfterPost: false });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+    const post = r.log.findIndex(l => l.startsWith('POST '));
+    const end = r.log.findIndex(l => l.startsWith('schtasks') && l.includes('/End'));
+    expect(post).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(post);
+    // Every health probe in the first wait precedes the /End.
+    expect(r.log.slice(post + 1, end).every(l => l.startsWith('HEALTH '))).toBe(true);
+    expect(r.log.filter(l => l.includes('/End'))).toHaveLength(1);
+  });
+});
