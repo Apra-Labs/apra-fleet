@@ -1,7 +1,7 @@
 import net from 'node:net';
 import readline from 'node:readline';
 import { getSocketPath } from '../services/auth-socket.js';
-import { collectSecret } from '../utils/collect-secret.js';
+import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
 import { credentialSet, credentialList, credentialDelete, credentialUpdate, type CredentialUpdatePatch } from '../services/credential-store.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -295,6 +295,20 @@ async function handleSet(args: string[]): Promise<void> {
     process.exit(1);
   }
 
+  if (!nonInteractive && !process.stdin.isTTY) {
+    console.error(NON_TTY_SET_MESSAGE);
+    process.exit(1);
+    return;
+  }
+
+  // Snapshot an existing persistent record's restrictions BEFORE contacting the
+  // auth socket, so a record written during this invocation is not mistaken
+  // for a pre-existing one.
+  let existing: ReturnType<typeof credentialList>[number] | undefined;
+  try {
+    existing = credentialList().find((c) => c.name === name && c.scope === 'persistent');
+  } catch { /* unreadable store: treat as new */ }
+
   let secretValue: string;
   if (nonInteractive) {
     secretValue = await new Promise<string>((resolve, reject) => {
@@ -385,9 +399,9 @@ async function handleSet(args: string[]): Promise<void> {
 
     // Persist mode: store the secret
     try {
-      credentialSet(name, persistValue, true, 'allow');
+      const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret stored for ${name}.`);
-      console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -395,13 +409,48 @@ async function handleSet(args: string[]): Promise<void> {
   } else if (persist) {
     // OOB delivery + persist: store the secret
     try {
-      credentialSet(name, persistValue, true, 'allow');
+      const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret also stored for future use.`);
-      console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
     }
   }
   persistValue = '';
+}
+
+/**
+ * Store a persistent secret. When a persistent record already existed, keep its
+ * network policy, allowed members and (still-future) expiry. Returns true when
+ * existing restrictions were kept (so the caller skips the default-policy hint).
+ */
+function storeSecret(
+  name: string,
+  value: string,
+  existing: ReturnType<typeof credentialList>[number] | undefined,
+): boolean {
+  if (!existing) {
+    credentialSet(name, value, true, 'allow');
+    return false;
+  }
+  let expiresAt: string | undefined;
+  let expiredAt: string | undefined;
+  if (existing.expiresAt) {
+    if (new Date(existing.expiresAt).getTime() > Date.now()) expiresAt = existing.expiresAt;
+    else expiredAt = existing.expiresAt;
+  }
+  credentialSet(name, value, true, existing.network_policy, existing.allowedMembers, undefined, expiresAt);
+  const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
+  console.error(
+    `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
+    `Use apra-fleet secret --update ${name} to change them.`,
+  );
+  if (expiredAt) {
+    console.error(
+      `  ! WARNING: the old expiry (${expiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
+      `To set one: apra-fleet secret --update ${name} --ttl SECONDS`,
+    );
+  }
+  return true;
 }

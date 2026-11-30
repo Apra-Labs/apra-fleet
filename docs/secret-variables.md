@@ -49,3 +49,5 @@ cat ~/.token | apra-fleet secret --set deploy_key --persist -y
 ```
 
 The `-y` flag bypasses OOB terminal launch entirely - the value is read from stdin and stored directly. This is safe in CI because stdin is already a controlled, non-LLM channel. The same success message is returned: `[OK] github_pat stored [persistent]. Use {{secret.github_pat}} in commands.`
+
+Re-setting an existing persistent secret with `--set NAME --persist` keeps its network policy, allowed members and (unexpired) expiry; only the value changes. Use `apra-fleet secret --update NAME` to change them. Without `-y`, `--set` needs a terminal; piped or headless runs must pass `-y`.
