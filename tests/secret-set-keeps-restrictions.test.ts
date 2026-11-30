@@ -136,7 +136,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(r.expiresAt).toBeUndefined();
     const out = stderr();
     expect(out).toContain('Network policy: allow');
-    expect(out).toContain('expired and already removed');
+    expect(out).toContain('Stored as a new secret');
     expect(out).not.toContain('Kept existing restrictions');
   });
 });

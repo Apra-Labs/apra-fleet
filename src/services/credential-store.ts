@@ -334,7 +334,7 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
  * Returns:
  *   - { plaintext, meta } on success
  *   - { denied } if callingMember is not in allowedMembers
- *   - { expired } if the credential has passed its TTL (entry is also deleted)
+ *   - { expired } if the credential has passed its TTL (the entry is kept, with its policy and members)
  *   - null if the credential does not exist
  */
 export function credentialResolve(
@@ -349,9 +349,6 @@ export function credentialResolve(
 
     // TTL check
     if (persistent.expiresAt && Date.now() > new Date(persistent.expiresAt).getTime()) {
-      delete file.credentials[name];
-      saveCredentialFile(file);
-      sessionStore.delete(name);
       return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
     }
 
@@ -379,7 +376,6 @@ export function credentialResolve(
 
     // TTL check
     if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
-      sessionStore.delete(name);
       return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
     }
 
@@ -520,35 +516,4 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
   }
 
   return null;
-}
-
-/**
- * Purge expired credentials from the persistent store.
- * Called at server startup to clean up stale entries.
- */
-export function purgeExpiredCredentials(): void {
-  let file: CredentialFile;
-  try {
-    file = loadCredentialFile();
-  } catch {
-    return;
-  }
-
-  const now = Date.now();
-  let changed = false;
-  for (const [name, record] of Object.entries(file.credentials)) {
-    if (record.expiresAt && now > new Date(record.expiresAt).getTime()) {
-      delete file.credentials[name];
-      sessionStore.delete(name);
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    try {
-      saveCredentialFile(file);
-    } catch {
-      // best-effort
-    }
-  }
 }

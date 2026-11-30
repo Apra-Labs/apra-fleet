@@ -401,7 +401,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret stored for ${name}.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -411,7 +411,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret also stored for future use.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
