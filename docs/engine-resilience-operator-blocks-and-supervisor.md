@@ -35,6 +35,17 @@ burns the ladder.
   opts out; `--detach` together with `--foreground` is refused. The detached
   child is always started with an explicit `--foreground`. Non-TTY service
   managers keep running in the foreground.
+- The launcher waits for `/api/health` to report the child's pid. The default
+  wait is the fleet-server autostart timeout (`APRA_FLEET_AUTOSTART_TIMEOUT_MS`,
+  read with the same rule as the client's auto-start) plus a 30 s margin: the
+  child's startup (backlog-member setup) can autostart the fleet server before
+  it binds its port, and one deadline covers both the lock wait and the start
+  wait. `FLEET_SE_DETACH_TIMEOUT_MS` overrides it. The timeout error names
+  `--foreground`, the override variable and `apra-fleet start`, gives the
+  supervisor-launch log path, and kills the child.
+- Known gap: the member-host detach integration pass starts the supervisor in a
+  member home with no beads folder, so it never takes the slow-autostart path
+  the wait is sized for. It proves the launcher, the log and the health pid only.
 - Coordination clients (dolt-mutex acquire, id allocate) retry only
   `ECONNREFUSED` (read from the error cause chain) for a bounded budget (default
   120 s, `FLEET_SPRINT_SUPERVISOR_WAIT_MS`). Any other transport failure throws
