@@ -376,7 +376,8 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 |------|------|----------|-------------|
 | member identifier | string | yes | `member_id` or `member_name` |
 | `command` | string | yes | The shell command to execute |
-| `timeout_s` | number | no | Default: 120 (2 minutes). Max time to wait for the command to finish |
+| `timeout_s` | number | no | Default: 120 (2 minutes). **Inactivity timeout** -- resets on every stdout/stderr chunk, so a command that keeps printing runs past it; not a total limit (relay members: see below) |
+| `max_total_s` | number | no | Hard wall-clock ceiling in seconds, max 2147483. The command is killed after this total time regardless of output; the call returns an error with reason `max_total_time`. Omitted = no total limit (relay members: see below). Refused with `long_running` |
 | `run_from` | string | no | Override directory to run from. Defaults to member's registered work folder |
 | `long_running` | boolean | no | Default `false`. Run as a background task and return a `task_id` for `monitor_task` |
 | `max_retries` | number | no | Default 3 (0-10). Max crash retries; `long_running` only |
@@ -391,6 +392,12 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 5. Returns stdout, stderr, and exit code.
 
 **Output:** Exit code followed by stdout (and stderr prefixed with `[stderr]` if present).
+
+**Timeout semantics and known limits:**
+
+- `timeout_s` is purely an inactivity timer on the member. A chatty command is never killed by it; use `max_total_s` when a hard cap is needed.
+- Relay members: the server waits for the relayed result with a total deadline. Without `max_total_s` that deadline is `timeout_s`, so the call fails with reason `timeout` after `timeout_s` in total even while output flows; the command keeps running on the member until it exits or goes silent for `timeout_s`. With `max_total_s` the member kills the command at `max_total_s`, the server waits 15s longer for that result, and either way the call fails with reason `max_total_time`.
+- When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
 
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
 

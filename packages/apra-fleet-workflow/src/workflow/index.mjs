@@ -409,7 +409,8 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {string} [member_name] - Apra-fleet member to dispatch to
  * @property {string} [member_id] - Specific member UUID
  * @property {Record<string, string>} [substitutions] - Template substitutions for command
- * @property {number} [timeout_s] - Execution timeout
+ * @property {number} [timeout_s] - Inactivity timeout (resets on every output chunk; not a total limit)
+ * @property {number} [max_total_s] - Hard wall-clock ceiling for the command (reason max_total_time); refused with long_running
  * @property {boolean} [long_running] - Run as background task
  * @property {number} [timeoutMs] - Client-side McpClient.request() timeout override (ms),
  *   passed through to ApraFleet.executeCommand. Not sent to the server. See AgentOptions
@@ -1847,6 +1848,7 @@ export class FleetWorkflow extends EventEmitter {
             member_name: opts.member_name,
             member_id: opts.member_id,
             timeout_s: opts.timeout_s,
+            max_total_s: opts.max_total_s,
             long_running: opts.long_running,
             // apra-fleet-unw.5: opts pass-through only, no control-flow change here.
             timeoutMs: opts.timeoutMs,

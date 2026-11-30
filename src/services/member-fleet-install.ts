@@ -1866,6 +1866,13 @@ async function ensureOnce(agent: Agent, deps: MemberFleetInstallDeps, force: boo
     const installerPath = memberJoin(targetOs, shell, stagingDir, anyBasename(localPath));
     const run = await deps.exec(agent, buildInstallCommand(installerPath, provider, targetOs, shell), INSTALL_TIMEOUT_MS);
     if (run.code !== 0) {
+      // The installer may already have replaced the binary before it failed
+      // (e.g. E-MEMBER-AUTOSTART), so the pre-install probe is stale: report
+      // only what is on disk NOW, and no version at all when it cannot be read.
+      const onDiskVersionAfterRun = async (): Promise<string | undefined> => {
+        const now = await probeMemberFleetVersion(agent, binPath, deps);
+        return now.kind === 'installed' ? now.version : undefined;
+      };
       const tail = (run.stderr.trim() || run.stdout.trim()).slice(-400);
       // A refusal means the running server has no member-install marker: a
       // human full install or an unmarked older member install. The fleet
@@ -1875,10 +1882,10 @@ async function ensureOnce(agent: Agent, deps: MemberFleetInstallDeps, force: boo
           state: 'unavailable',
           reason: 'full-install-running',
           detail: `a running apra-fleet server on the member was not started by a member install and was left running: ${tail}. ${buildFullInstallReplaceHint({ home, targetOs, shell, provider, installer: { staged: true, path: installerPath } })}`,
-          version: priorVersion,
+          version: await onDiskVersionAfterRun(),
         };
       }
-      return { state: 'unavailable', reason: 'install-failed', detail: `installer exited ${run.code}: ${tail}`, version: priorVersion };
+      return { state: 'unavailable', reason: 'install-failed', detail: `installer exited ${run.code}: ${tail}`, version: await onDiskVersionAfterRun() };
     }
   } finally {
     if (downloaded) deps.removeLocal(localPath);
@@ -1891,7 +1898,8 @@ async function ensureOnce(agent: Agent, deps: MemberFleetInstallDeps, force: boo
       state: 'unavailable',
       reason: 'install-unverified',
       detail: `after install the member ${seen}; expected >= ${orchestratorVersion}`,
-      version: priorVersion,
+      // The installer ran, so report what is on disk NOW, not the pre-install probe.
+      version: after.kind === 'installed' ? after.version : undefined,
     };
   }
   return { state: 'available', version: after.version, installed: true, source: source.kind, binPath, ...(sameCoreFallback ? { sameCoreFallback } : {}) };
@@ -2550,7 +2558,7 @@ async function probeRemote(
     // configured for the old provider).
     else if (!r.version || forceInstall || INSTALL_FAIL_CLOSED.has(r.reason)) {
       const detail = r.version
-        ? `${(r.detail ?? r.reason).replace(/\.\s*$/, '')}; the member still has apra-fleet ${r.version}, which was not used`
+        ? `${(r.detail ?? r.reason).replace(/\.\s*$/, '')}; the member has apra-fleet ${r.version} on disk, which was not used`
         : r.detail;
       return unavailable(r.reason, detail, { ...(r.version ? { version: r.version } : {}), ...(r.manualSteps ? { manualInstall: r.manualSteps } : {}) });
     }

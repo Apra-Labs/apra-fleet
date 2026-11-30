@@ -19,7 +19,6 @@ export default {
     "assets/marketing/hero-banner-light.svg": 5,
     "docs/site/assets/topo-dark.svg": 2,
     "docs/site/assets/topo-light.svg": 2,
-    "hooks/post-register-member.sh": 3,
     "packages/apra-fleet-se/apra-pm/docs/auto-sprint-slides.html": 13,
     "packages/apra-fleet-se/test/azure-devops-real-e2e.test.mjs": 1,
     "packages/apra-fleet-se/test/final-review-auth-self-heal.test.mjs": 2,

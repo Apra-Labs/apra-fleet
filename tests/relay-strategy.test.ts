@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getStrategy } from '../src/services/strategy.js';
-import { RelayStrategy } from '../src/services/relay-strategy.js';
+import { RelayStrategy, RELAY_MAX_TOTAL_GRACE_MS } from '../src/services/relay-strategy.js';
+import { classifyExecFailure } from '../src/tools/execute-command.js';
 import { setRelayContext, getRelayContext } from '../src/services/relay-context.js';
 import { PendingRelayRequests } from '../src/services/relay-request.js';
 import type { Agent } from '../src/types.js';
@@ -96,6 +97,70 @@ describe('RelayStrategy', () => {
 
     registry.resolveFromEnvelope({ correlation_id: submitted[0].envelope_id, payload: { status: 'member_not_found' } });
     await expect(resultPromise).rejects.toThrow(/member_not_found/);
+  });
+
+  describe('execCommand deadlines (origin-side wait)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    function relayCtx() {
+      const submitted: any[] = [];
+      const registry = new PendingRelayRequests();
+      setRelayContext({
+        deps: {
+          workspaceId: 'ws-1', originMemberId: 'me',
+          submitEnvelope: async (env) => { submitted.push(env); return { ok: true, status: 202 }; },
+          now: () => Date.now(),
+        },
+        registry,
+      });
+      return { submitted, registry };
+    }
+
+    it('with maxTotalMs, waits a grace margin past it so the member\'s max-total error still arrives', async () => {
+      vi.useFakeTimers();
+      const { submitted, registry } = relayCtx();
+      const p = new RelayStrategy(makeRelayAgent()).execCommand('chatty', 1000, 2000);
+      p.catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(submitted.length).toBe(1);
+      expect(submitted[0].payload).toMatchObject({ timeoutMs: 1000, maxTotalMs: 2000 });
+
+      // Past the member's deadline the origin is still waiting.
+      await vi.advanceTimersByTimeAsync(2000 + RELAY_MAX_TOTAL_GRACE_MS - 1);
+      expect(registry.size).toBe(1);
+      registry.resolveFromEnvelope({
+        correlation_id: submitted[0].envelope_id,
+        payload: { status: 'error', error: 'Command exceeded max total time of 2000ms' },
+      });
+      const err = await p.then(() => null, e => e);
+      expect(classifyExecFailure(err)).toBe('max_total_time');
+    });
+
+    it('with maxTotalMs and no result even after the grace margin, the failure maps to max_total_time', async () => {
+      vi.useFakeTimers();
+      const { submitted } = relayCtx();
+      const p = new RelayStrategy(makeRelayAgent()).execCommand('chatty', 1000, 2000);
+      p.catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(submitted.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000 + RELAY_MAX_TOTAL_GRACE_MS);
+      const err = await p.then(() => null, e => e);
+      expect(err.message).toMatch(/exceeded max total time of 2000ms/);
+      expect(classifyExecFailure(err)).toBe('max_total_time');
+    });
+
+    it('without maxTotalMs, timeoutMs is a TOTAL deadline at the origin and maps to timeout', async () => {
+      vi.useFakeTimers();
+      const { submitted } = relayCtx();
+      const p = new RelayStrategy(makeRelayAgent()).execCommand('chatty', 1000);
+      p.catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(submitted.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      const err = await p.then(() => null, e => e);
+      expect(err.message).toMatch(/timed out/);
+      expect(classifyExecFailure(err)).toBe('timeout');
+    });
   });
 
   it('receiveFiles/deleteFiles are honest about not being supported yet (no pull-direction wire-protocol kind exists)', async () => {
