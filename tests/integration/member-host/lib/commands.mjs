@@ -217,22 +217,38 @@ export function supervisorStartCommand({ node, home, fromCopy = false }) {
 export const SUPERVISOR_START_MAX_CHARS = 7000;
 
 // ---------------------------------------------------------------------------
-// DS: the supervisor started through the DETACH code path. The RFS/RBS launch
-// above redirects stdout to a file, so serve.mjs sees no TTY and picks
-// FOREGROUND: detach.mjs never runs. DS therefore passes --detach explicitly
-// (the same path as the default interactive-console detach) and proves the
-// detach branch ran from facts that must ALL hold (detachOutcome).
+// DS: the supervisor started through the DETACH code path. --detach is passed
+// explicitly, so DS exercises detachSupervisor whatever the TTY heuristic would
+// decide on the host (RFS/RBS launches do see a console, hence their
+// --foreground slot); only TS covers the no-flag default. The launcher's output
+// goes through a node wrapper into a real file: cmd.exe runs DETACHED_PROCESS,
+// so node gets a fresh console and a `> file` redirect would stay empty.
+// detachOutcome proves the detach branch ran from facts that must ALL hold.
 // ---------------------------------------------------------------------------
 
-/** The launcher's own stdout/stderr (cmd redirect), under the member home. */
+/** The launcher's own stdout/stderr (written by the wrapper below), under the member home. */
 export const DETACH_LAUNCH_OUT = 'supervisor-detach-launch.txt';
 /** The launcher's success line (src/supervisor/detach.mjs); it carries the CHILD's pid. */
 export const DETACH_STARTED_RE = /supervisor started: pid (\d+)/;
 const DETACH_LAUNCH_LOG = '$HOME/.apra-fleet-se/logs/supervisor-launch.log';
 
-/** The detach launch's command line: serve.mjs with an explicit --detach (and the harness port). */
+/**
+ * Runs `serve.mjs <args>` with stdout and stderr on a real file (argv: out
+ * file, then the child command). No double quotes or cmd metacharacters, so it
+ * travels intact inside the cmd.exe /s /c "..." line.
+ */
+export const DETACH_WRAPPER_JS = "const fs=require('fs');const fd=fs.openSync(process.argv[1],'w');" +
+  "const r=require('child_process').spawnSync(process.execPath,process.argv.slice(2),{stdio:['ignore',fd,fd]});process.exit(r.status?r.status:0)";
+
+/** The detach launch's command line: the wrapper running serve.mjs with an explicit --detach (and the harness port). */
 export function detachSupervisorCommandLine({ node, serve, home }) {
-  return supervisorCommandLine({ node, serve, home, args: ['--detach', '--port', String(SUPERVISOR_PORT)], logName: DETACH_LAUNCH_OUT });
+  const env = {
+    USERPROFILE: home, HOME: home,
+    APPDATA: winJoin(home, 'AppData', 'Roaming'), LOCALAPPDATA: winJoin(home, 'AppData', 'Local'),
+    TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
+  };
+  const sets = Object.entries(env).map(([k, v]) => `set "${k}=${v}"`).join(' && ');
+  return `cmd.exe /d /s /c "${sets} && "${node}" -e "${DETACH_WRAPPER_JS}" "${winJoin(home, DETACH_LAUNCH_OUT)}" "${serve}" --detach --port ${SUPERVISOR_PORT}"`;
 }
 
 /** Launches `serve.mjs --detach` from the SSH session (same entry-missing message as supervisorStartCommand). */
@@ -274,8 +290,9 @@ export function parseDetachEvidence(text) {
  * The detach step's verdict. PASS (exit 0, keyline DETACH-OK) only when ALL of:
  * the launch printed a pid, the launcher printed `supervisor started: pid N`,
  * supervisor-launch.log exists, and /api/health's pid equals N (the detached
- * child) and is not the launcher's pid. A launch that printed no such line, or
- * that answered with the launcher's own pid, is DETACH-FAIL.
+ * child the launcher printed). A launch that printed no such line is DETACH-FAIL.
+ * (The pid the launch command reports is the cmd.exe wrapper's, not the node
+ * launcher's, so it is not compared.)
  */
 export function detachOutcome(launchText, evidenceText = '') {
   const t = String(launchText ?? '');
@@ -286,16 +303,15 @@ export function detachOutcome(launchText, evidenceText = '') {
   const ev = parseDetachEvidence(evidenceText);
   const problems = [];
   if (!ev.childPid) problems.push('the launcher printed no "supervisor started: pid" line (the detach branch did not run)');
-  else if (ev.childPid === launcherPid) problems.push(`the printed child pid ${ev.childPid} is the launcher's own pid`);
   if (!ev.launchLogExists) problems.push('supervisor-launch.log does not exist');
   if (ev.healthPid === null) problems.push('/api/health answered with no pid');
   else if (ev.childPid && ev.healthPid !== ev.childPid) {
-    problems.push(`/api/health pid ${ev.healthPid} is not the child pid ${ev.childPid}${ev.healthPid === launcherPid ? ' (it is the launcher pid)' : ''}`);
-  } else if (!ev.childPid && ev.healthPid === launcherPid) problems.push("/api/health answered with the launcher's own pid");
+    problems.push(`/api/health pid ${ev.healthPid} is not the child pid ${ev.childPid}`);
+  }
   return {
     exit: problems.length ? 1 : 0,
     keyline: problems.length ? 'DETACH-FAIL' : 'DETACH-OK',
-    observed: problems.length ? problems.join('; ') : `launcher pid ${launcherPid}; child pid ${ev.childPid} = /api/health pid; supervisor-launch.log exists`,
+    observed: problems.length ? problems.join('; ') : `child pid ${ev.childPid} = /api/health pid; supervisor-launch.log exists`,
   };
 }
 

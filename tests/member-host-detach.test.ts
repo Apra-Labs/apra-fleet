@@ -4,11 +4,15 @@
  * VM. The live harness only runs with CI=true on a disposable host.
  */
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { buildReport } from './integration/member-host/lib/report.mjs';
 import { planPasses, supervisorTaskOutcome, TASK_SKIPPED } from './integration/member-host/lib/scenarios.mjs';
 import {
   detachSupervisorStartCommand, detachSupervisorCommandLine, detachOutcome, parseDetachEvidence, DETACH_LAUNCH_OUT,
-  supervisorTaskCreateRunCommand, SUPERVISOR_TASK_NAME, supervisorStartCommand,
+  supervisorTaskCreateRunCommand, SUPERVISOR_TASK_NAME, supervisorStartCommand, detachedLaunchCommand, launchedPid, SUPERVISOR_START_MAX_CHARS,
 } from './integration/member-host/lib/commands.mjs';
 
 describe('member-host detach pass (DS)', () => {
@@ -36,14 +40,40 @@ describe('member-host detach pass (DS)', () => {
 
   it('the launch command line carries an explicit --detach and the port; the RFS/RBS line does not', () => {
     const line = detachSupervisorCommandLine({ node, serve: 'S', home });
-    expect(line).toContain(`"S" --detach --port 8787 > "C:\\Users\\mh\\${DETACH_LAUNCH_OUT}"`);
+    expect(line).toContain(`"C:\\Users\\mh\\${DETACH_LAUNCH_OUT}" "S" --detach --port 8787"`);
+    expect(line).not.toContain('>'); // a cmd redirect stays empty under DETACHED_PROCESS; the wrapper writes the file
     const cmd = detachSupervisorStartCommand({ node, home });
     // The command line travels inside the encoded PowerShell launcher.
     const decode = (c: string) => Buffer.from(c.split('-EncodedCommand ')[1], 'base64').toString('utf16le');
     expect(decode(cmd)).toContain('--detach --port 8787');
     expect(decode(cmd)).toContain('serve.mjs');
     expect(decode(supervisorStartCommand({ node, home }))).not.toContain('--detach');
+    expect(cmd.length).toBeLessThan(SUPERVISOR_START_MAX_CHARS);
   });
+
+  // The real launcher (detached cmd.exe, node on a fresh console) against a stub
+  // serve.mjs that prints the started line: the evidence file must receive it.
+  it.runIf(process.platform === 'win32')('the DS launch writes the launcher output to the evidence file (real launch, stub serve.mjs)', async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mh-ds-')));
+    try {
+      const serve = path.join(dir, 'serve.mjs');
+      fs.writeFileSync(serve, "console.log('supervisor started: pid 4242, port ' + process.argv.slice(2).join(' '));\n");
+      const launch = detachedLaunchCommand(detachSupervisorCommandLine({ node: process.execPath, serve, home: dir }), dir);
+      const r = spawnSync(launch, { shell: true, encoding: 'utf8' });
+      expect(launchedPid(r.stdout)).not.toBeNull();
+      const file = path.join(dir, DETACH_LAUNCH_OUT);
+      let text = '';
+      for (let i = 0; i < 100 && !/supervisor started/.test(text); i += 1) {
+        await new Promise(res => setTimeout(res, 200));
+        try { text = fs.readFileSync(file, 'utf8'); } catch { /* not yet */ }
+      }
+      expect(text).toMatch(/supervisor started: pid 4242/);
+      expect(text).toContain('--detach --port 8787');
+      expect(parseDetachEvidence(`LAUNCHER-OUTPUT-BEGIN\n${text}\nLAUNCHER-OUTPUT-END`).childPid).toBe(4242);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it('passes only with the launcher line, supervisor-launch.log and a health pid equal to the child pid', () => {
     expect(detachOutcome(startOut, evidence({ child: 222, health: 222 }))).toMatchObject({ exit: 0, keyline: 'DETACH-OK' });
@@ -55,12 +85,11 @@ describe('member-host detach pass (DS)', () => {
     expect(r.observed).toMatch(/no "supervisor started: pid" line/);
   });
 
-  it('fails when /api/health answers with the launcher pid, or with a pid other than the child', () => {
-    const own = detachOutcome(startOut, evidence({ child: 222, health: 111 }));
-    expect(own.exit).toBe(1);
-    expect(own.observed).toMatch(/launcher pid/);
+  it('fails when /api/health answers with a pid other than the printed child pid', () => {
+    const other = detachOutcome(startOut, evidence({ child: 222, health: 111 }));
+    expect(other.exit).toBe(1);
+    expect(other.observed).toMatch(/not the child pid 222/);
     expect(detachOutcome(startOut, evidence({ child: 222, health: 333 })).exit).toBe(1);
-    expect(detachOutcome(startOut, evidence({ child: 111, health: 111 })).observed).toMatch(/launcher's own pid/);
     expect(detachOutcome(startOut, evidence({ child: null, health: 111 })).exit).toBe(1);
   });
 

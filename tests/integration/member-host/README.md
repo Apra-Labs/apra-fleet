@@ -31,9 +31,10 @@ E-FLEET-SE-RUNNING under a supervisor; neither changes anything; the full
 rollback then succeeds once the supervisor is stopped).
 DS (the supervisor started through the DETACH code path: the candidate is
 installed on the member, then `serve.mjs --detach --port 8787` is launched with its
-output redirected to a file. The RFS/RBS launch redirects stdout, so serve.mjs
-sees no TTY and runs in the foreground; detach.mjs would never run, so DS passes
-`--detach` explicitly. It passes only when the launcher printed
+output written to a file by a small node wrapper (a `> file` redirect stays empty
+under the detached cmd.exe, whose node gets a fresh console). DS passes `--detach`
+explicitly so the detach launcher runs whatever the host's TTY check decides; the
+no-flag default is covered only by TS. It passes only when the launcher printed
 `supervisor started: pid N`, `~/.apra-fleet-se/logs/supervisor-launch.log` exists
 and the `/api/health` pid equals N, the detached child, not the launcher pid. The
 member server typically cannot start on this host, which is the slow-autostart

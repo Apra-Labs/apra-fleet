@@ -373,8 +373,8 @@ async function realRun(o) {
         if (inst.exitCode !== 0 || !memberNode) {
           driverErrors[pass] = inst.exitCode !== 0 ? `the candidate install on the member failed: ${tail(out(inst), 200)}` : 'node not found on the member';
         } else if (pass === 'DS') {
-          // --detach is passed explicitly: the redirected launch of RFS/RBS has
-          // no TTY and would run in the foreground, never reaching detach.mjs.
+          // --detach is passed explicitly so detachSupervisor runs whatever the
+          // host's TTY heuristic decides; the launcher output goes to a file via a node wrapper.
           const launch = await exec(detachSupervisorStartCommand({ node: memberNode, home: info.home }), 60);
           const evidence = launchedPid(launch.stdout) ? await exec(detachEvidenceCommand(), 180) : { stdout: '' };
           const d = detachOutcome(out(launch), evidence.stdout);
