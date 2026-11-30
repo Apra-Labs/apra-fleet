@@ -15,11 +15,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildReport } from './integration/member-host/lib/report.mjs';
 import {
-  ROLLBACK_OK, dataAsidePath, guardedReinstallCommand, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSteps, rollbackSucceeded,
+  ROLLBACK_OK, dataAsidePath, guardedReinstallCommand, fleetSeRefusalProbeCommand, memberHostRefusalProbeCommand, CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_GUARD_ABSENT, MEMBER_HOST_REFUSAL_CODE, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSteps, rollbackSucceeded,
 } from './integration/member-host/lib/rollback.mjs';
 import {
   baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote,
-  sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE,
+  sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE, SUPERVISOR_FOREGROUND_FLAG,
+  FLAG_SLOT, SUPERVISOR_START_MAX_CHARS, launchedPid,
 } from './integration/member-host/lib/commands.mjs';
 
 const pins = JSON.parse(JSON.stringify({
@@ -346,6 +347,40 @@ describe('rollback (RB / RBS)', () => {
     const probe = guardedReinstallCommand(B);
     expect(probe).toBe(`chmod +x '${B}/apra-fleet.exe' && '${B}/apra-fleet.exe' install --llm claude --force`);
     expect(probe).not.toMatch(/uninstall|rm -rf|cp /);
+    // The RBS probes are that same reinstall alone: the fleet-se one adds --convert-member-host only
+    // when the binary knows it (0.4.5 rejects unknown flags); the member-host one never adds it.
+    const knows = `if grep -q -a -e '${CONVERT_MEMBER_HOST_FLAG}' '${B}/apra-fleet.exe'; then`;
+    const fleetSe = fleetSeRefusalProbeCommand(B);
+    expect(fleetSe).toBe(`chmod +x '${B}/apra-fleet.exe' && ${knows} '${B}/apra-fleet.exe' install --llm claude --force ${CONVERT_MEMBER_HOST_FLAG}; else '${B}/apra-fleet.exe' install --llm claude --force; fi`);
+    const memberHost = memberHostRefusalProbeCommand(B);
+    expect(memberHost).toBe(`chmod +x '${B}/apra-fleet.exe' && ${knows} '${B}/apra-fleet.exe' install --llm claude --force; else echo ${MEMBER_HOST_GUARD_ABSENT}; fi`);
+    for (const p of [fleetSe, memberHost]) expect(p).not.toMatch(/uninstall|rm -rf|cp /);
+    // The real rollback's reinstall stays bare (it runs after the member install is gone).
+    expect(rollbackSteps(B)[3]).not.toContain(CONVERT_MEMBER_HOST_FLAG);
+    expect(MEMBER_HOST_REFUSAL_CODE).toBe('E-MEMBER-HOST-FULL-INSTALL');
+  });
+
+  it.skipIf(!(process.platform === 'linux' || process.platform === 'darwin'))('on a real bash, eval-wrapped as execute_command sends them, the RBS probes pass --convert-member-host only to a binary that knows it', () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-rbs-')));
+    try {
+      const backup = path.join(tmp, '.apra-fleet-replace-backup-20261125T010203Z');
+      fs.mkdirSync(backup);
+      const exe = path.join(backup, 'apra-fleet.exe');
+      const run = (cmd: string) => spawnSync('bash', ['-c', `eval '${cmd.replace(/'/g, "'\\''")}'`], { encoding: 'utf8' });
+      for (const knowsFlag of [true, false]) {
+        // A stub binary: prints its argv; carries the flag's name in its text only when it "knows" it.
+        fs.writeFileSync(exe, `#!/bin/sh\n${knowsFlag ? `# ${CONVERT_MEMBER_HOST_FLAG}\n` : ''}echo "ARGS $*"\n`);
+        const fleetSe = run(fleetSeRefusalProbeCommand(backup));
+        expect(fleetSe.stderr).toBe('');
+        expect(fleetSe.status).toBe(0);
+        expect(fleetSe.stdout.trim()).toBe(`ARGS install --llm claude --force${knowsFlag ? ` ${CONVERT_MEMBER_HOST_FLAG}` : ''}`);
+        const memberHost = run(memberHostRefusalProbeCommand(backup));
+        expect(memberHost.stderr).toBe('');
+        expect(memberHost.stdout.trim()).toBe(knowsFlag ? 'ARGS install --llm claude --force' : MEMBER_HOST_GUARD_ABSENT);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('success needs both a clean exit and the final marker (a mid-chain failure is never masked)', () => {
@@ -398,7 +433,7 @@ describe('rollback (RB / RBS)', () => {
   it('RB and RBS both check version, data and key; RBS proves the refusal changed nothing first', () => {
     const ids = (id: string) => PASSES.find((p: { id: string }) => p.id === id)!.steps.map((s: { id: string }) => s.id);
     expect(ids('RB')).toEqual(['rb-backup', 'rb-rollback', 'rb-version', 'rb-data', 'rb-key']);
-    expect(ids('RBS')).toEqual(['rbs-backup', 'rbs-supervisor-started', 'rbs-refused', 'rbs-unchanged', 'rbs-supervisor-stopped', 'rbs-rollback', 'rbs-version', 'rbs-data', 'rbs-key']);
+    expect(ids('RBS')).toEqual(['rbs-backup', 'rbs-member-host-refused', 'rbs-supervisor-started', 'rbs-refused', 'rbs-unchanged', 'rbs-supervisor-stopped', 'rbs-rollback', 'rbs-version', 'rbs-data', 'rbs-key']);
   });
 
   it('the driver wires them: guarded probe under the supervisor, gated rollback after, checks against the pre-replace snapshot', () => {
@@ -408,7 +443,7 @@ describe('rollback (RB / RBS)', () => {
     expect(src).toMatch(/restoreChecks\(\{ preReplace: preReplaceBy\[pass === 'RB' \? 'RF' : 'RFS'\]/);
     const start = src.indexOf("await startSupervisor('RBS'");
     // The probe command is built before the start (the skip record names it); it RUNS after.
-    expect(src).toMatch(/const probe = guardedReinstallCommand\(backup\);/);
+    expect(src).toMatch(/const probe = fleetSeRefusalProbeCommand\(backup\);/);
     const probe = src.indexOf('await exec(probe, 300)', start);
     const stop = src.indexOf("await stopSupervisor('RBS')", start);
     const full = src.indexOf('rollbackCommand(backup)', start);
@@ -416,6 +451,11 @@ describe('rollback (RB / RBS)', () => {
     expect(probe).toBeGreaterThan(start);
     expect(stop).toBeGreaterThan(probe);
     expect(full).toBeGreaterThan(stop);
+    // The bare member-host probe runs before the supervisor starts; a release without the guard records N/A.
+    const mh = src.indexOf('await exec(mhProbe, 300)');
+    expect(mh).toBeGreaterThan(0);
+    expect(mh).toBeLessThan(start);
+    expect(src).toMatch(/includes\(MEMBER_HOST_GUARD_ABSENT\)\) \{\s*\(recordsByPass\.RBS \?\?= \[\]\)\.push\(\{ pass: 'RBS', id: 'rbs-member-host-refused'[^\n]*na: /);
     // The rollback's success is its real exit code (structuredContent), not the MCP isError.
     expect(src).toMatch(/rollbackSucceeded\(\{ isError: r\.exitCode !== 0, text: r\.stdout \}\) \? 0 : 1/);
   });
@@ -541,7 +581,16 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
   it('the supervisor starts detached (job breakaway first), from the installed tree or the RBS copy, with the member profile env', () => {
     const installed = supervisorStartCommand({ node, home });
     expect(installed).toContain('[ ! -f "/c/Users/fleetmember/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs" ]');
-    const ps = Buffer.from(/EncodedCommand (\S+)/.exec(installed)![1], 'base64').toString('utf16le');
+    const encoded = [...installed.matchAll(/EncodedCommand ([A-Za-z0-9+/=]+)/g)].map(m => Buffer.from(m[1], 'base64').toString('utf16le'));
+    // One launcher: the command must stay under what a Git Bash member's `bash -c` carries intact.
+    expect(encoded).toHaveLength(1);
+    expect(installed.length).toBeLessThan(SUPERVISOR_START_MAX_CHARS);
+    expect(supervisorStartCommand({ node, home, fromCopy: true }).length).toBeLessThan(SUPERVISOR_START_MAX_CHARS);
+    const [ps] = encoded;
+    // --foreground only when serve.mjs knows it (0.4.6+ detaches on a console, which a console-less cmd.exe gives node).
+    expect(ps).toContain(`Select-String -LiteralPath 'C:\\Users\\fleetmember\\.apra-fleet\\workflows\\fleet-sprint\\bin\\serve.mjs' -SimpleMatch -Quiet -Pattern '${SUPERVISOR_FOREGROUND_FLAG}'`);
+    expect(ps).toContain(`serve.mjs"${FLAG_SLOT} > "C:\\Users\\fleetmember\\supervisor.log"`);
+    expect(ps).toContain(`.Replace('${FLAG_SLOT}', $fs)`);
     expect(ps).toMatch(/Add-Type -TypeDefinition/);
     expect(ps).toContain('0x01000000u, 0u'); // CREATE_BREAKAWAY_FROM_JOB, then without it
     expect(ps).not.toMatch(/Invoke-CimMethod/); // refused with Access denied for a key-auth SSH user
@@ -565,6 +614,7 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
     expect(ps).not.toMatch(/Cim/);
     expect(d).toContain('$HOME/supervisor.log');
     expect(d).toContain('$HOME/.apra-fleet-se/logs/supervisor.log');
+    expect(d).toContain('$HOME/.apra-fleet-se/logs/supervisor-launch.log');
     expect(supervisorDiagCommand(null)).toMatch(/^echo "PID-NONE/);
   });
 
@@ -634,4 +684,50 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
   });
+
+  // execute_command hands a POSIX-shell member `eval '<command>'` (src/tools/execute-command.ts).
+  const asExecuteCommand = (cmd: string) => `eval '${cmd.replace(/'/g, "'\\''")}'`;
+
+  it.skipIf(!(process.platform === 'linux' || process.platform === 'darwin'))('on a real bash, eval-wrapped as execute_command sends it, the start command parses and hands powershell.exe the whole encoded launcher', () => {
+    const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-sup-')));
+    try {
+      const bin = path.join(tmpHome, '.apra-fleet', 'workflows', 'fleet-sprint', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'serve.mjs'), '// --foreground\n');
+      const stubDir = path.join(tmpHome, 'stub');
+      fs.mkdirSync(stubDir);
+      const got = path.join(tmpHome, 'encoded.txt');
+      fs.writeFileSync(path.join(stubDir, 'powershell.exe'), `#!/bin/sh\nprintf '%s' "$4" > '${got}'\necho "LAUNCHED rc=0 pid=4242 breakaway=yes"\n`, { mode: 0o755 });
+      const cmd = supervisorStartCommand({ node: 'node', home: tmpHome });
+      const r = spawnSync('bash', ['-c', asExecuteCommand(cmd)], { env: { ...process.env, HOME: tmpHome, PATH: `${stubDir}:${process.env.PATH}` }, encoding: 'utf8' });
+      expect(r.stderr).toBe('');
+      expect(r.status).toBe(0);
+      expect(launchedPid(r.stdout)).toBe(4242);
+      expect(fs.readFileSync(got, 'utf8')).toBe(/EncodedCommand ([A-Za-z0-9+/=]+)/.exec(cmd)![1]);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('on Windows, eval-wrapped through Git Bash, the launcher starts serve.mjs with --foreground only when serve.mjs knows the flag', () => {
+    const tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-sup-')));
+    try {
+      const bin = path.join(tmpHome, '.apra-fleet', 'workflows', 'fleet-sprint', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      const argvFile = path.join(tmpHome, 'argv.json');
+      for (const knowsFlag of [true, false]) {
+        fs.rmSync(argvFile, { force: true });
+        fs.writeFileSync(path.join(bin, 'serve.mjs'),
+          `${knowsFlag ? '// --foreground\n' : ''}import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n`);
+        const r = spawnSync('bash', ['-c', asExecuteCommand(supervisorStartCommand({ node: process.execPath, home: tmpHome }))], { encoding: 'utf8' });
+        expect(r.status, r.stderr).toBe(0);
+        expect(launchedPid(r.stdout)).not.toBeNull();
+        const deadline = Date.now() + 20000;
+        while (!fs.existsSync(argvFile) && Date.now() < deadline) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
+        expect(JSON.parse(fs.readFileSync(argvFile, 'utf8'))).toEqual(knowsFlag ? ['--foreground'] : []);
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }, 60000);
 });

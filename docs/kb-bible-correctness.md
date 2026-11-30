@@ -68,7 +68,17 @@ dropped from the branch bible (a withdrawal, committed in the same call) with a
 WARN that names the id and its changed files. An id the base bible does not
 carry (this branch alone added it) is then removed with no tombstone (a
 follow-up restore), so a later sprint can capture it again; an id the base
-carries keeps its withdrawal. The KB entry itself is neither deleted nor demoted. A drifted hash is never kept, and an entry is re-stamped
+carries keeps its withdrawal. The KB entry itself is neither deleted nor demoted.
+The restore counts as done only when `kb_bible_commit` lists the id in its
+restored answer; otherwise the engine logs it as not performed and keeps the
+withdrawal and its tombstone (this fails closed, and the tombstone then blocks a
+re-capture of that id after the merge). If the base bible cannot be read (no
+merge-base commit, a non-Set answer, or an error), every withdrawal is kept and
+the log names the maintainer, the repo, the reason and the kept ids. A
+withdrawal is reported as withdrawn only when it is neither still queued nor
+refused by the tool; otherwise the end-of-run report says it is not in a pushed
+bible commit.
+A drifted hash is never kept, and an entry is re-stamped
 only on a re-verification. If the recheck cannot reach `kb_bible_commit` (no
 maintainer, a busy maintainer, a failed pull or push), a WARN names the
 unchecked ids and says they need re-checking before the branch merges (the
@@ -126,3 +136,23 @@ The reverification expiry runs after the apply step. If the reviewer's promote
 is still queued (pull failed or maintainer busy), the id is reported
 dropped/withdrawn although the later commit merges it. The bible ends correct;
 only the report wording is wrong.
+
+## Final-review knowledge block excludes demotion candidates
+
+The final reviewer is offered a list of CONFIRMED entries to re-verify for
+possible demotion. The same entries must not also appear in that reviewer's
+KNOWLEDGE BANK block, or the reviewer is shown each claim twice (once as
+trusted context, once as a claim under test).
+
+`kbKnowledgeBlock` accepts an optional `excludeIds` (a Set or an array), and
+`blockFor` in the injection layer passes it through. Entries are removed by id
+from the raw entry list before the CONFIRMED filter and the
+`KB_MAX_KNOWLEDGE_ENTRIES` cap, so a removed entry frees its slot for another
+entry. Matching is on raw entries, never rendered text, because a rendered row
+carries its id only when its summary was cut.
+
+Only the final-review phase passes it, built from its demotion candidates, on
+both the injection path and the legacy priming path. Every other role keeps the
+default behaviour. If all entries are removed, the injection path renders the
+"No relevant CONFIRMED knowledge-bank entries" variant and the legacy path
+renders no block; an empty JSON list is never emitted.

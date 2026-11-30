@@ -42,7 +42,9 @@ import {
   SERVER_NOT_STARTED, SERVER_CRASHED,
 } from './lib/scenarios.mjs';
 import { assertInside, resolveSandbox, sandboxEnv } from './lib/sandbox.mjs';
-import { MEMBER_PROVIDER, guardedReinstallCommand, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSucceeded } from './lib/rollback.mjs';
+import {
+  MEMBER_PROVIDER, CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_GUARD_ABSENT, MEMBER_HOST_REFUSAL_CODE, fleetSeRefusalProbeCommand, memberHostRefusalProbeCommand,
+  listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSucceeded } from './lib/rollback.mjs';
 import { toolResult, execOutcome } from './lib/mcp-result.mjs';
 import { buildReport } from './lib/report.mjs';
 import { resolveLatestRelease, releaseAssetUrl } from '../fresh-install/lib/baseline.mjs';
@@ -404,7 +406,19 @@ async function realRun(o) {
           // full rollback are not guarded and would destroy state. The
           // supervisor runs from RFS's copy of the release's fleet-sprint (the
           // member install has none).
-          const probe = guardedReinstallCommand(backup);
+          // 0.4.6+: the bare reinstall over the member install is refused by
+          // the member-host guard first (N/A for a release without it).
+          const mhProbe = memberHostRefusalProbeCommand(backup);
+          const mhPre = await snapshot();
+          const mh = await exec(mhProbe, 300);
+          if (out(mh).includes(MEMBER_HOST_GUARD_ABSENT)) {
+            (recordsByPass.RBS ??= []).push({ pass: 'RBS', id: 'rbs-member-host-refused', cmd: mhProbe, exit: 0, keyline: '', observed: '', na: `the ${baseline.tag} binary has no ${CONVERT_MEMBER_HOST_FLAG} member-host guard` });
+          } else {
+            const cmp = compareSnapshots(mhPre, await snapshot());
+            const keyline = !out(mh).includes(MEMBER_HOST_REFUSAL_CODE) ? 'NOT-REFUSED' : cmp.unchanged ? MEMBER_HOST_REFUSAL_CODE : 'CHANGED';
+            rec('RBS', 'rbs-member-host-refused', mhProbe, 0, keyline, `${tail(out(mh), 240)}${cmp.unchanged ? '' : ` | ${cmp.diffs.join('; ')}`}`);
+          }
+          const probe = fleetSeRefusalProbeCommand(backup);
           if (await startSupervisor('RBS', true)) {
             const pre = await snapshot();
             const refused = await exec(probe, 300);

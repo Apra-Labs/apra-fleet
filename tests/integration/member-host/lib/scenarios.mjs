@@ -8,6 +8,8 @@ import { QUOTE_LED_CASES } from './commands.mjs';
 
 /** The install guard's refusal (the release binary's `install`, RBS). */
 export const REFUSAL_CODE = 'E-FLEET-SE-RUNNING';
+/** 0.4.6+ install's refusal of a full install over a member host (RBS, the bare reinstall). */
+export const MEMBER_HOST_REFUSAL_CODE = 'E-MEMBER-HOST-FULL-INSTALL';
 /** update_member's structuredContent.reason when replace-full refuses under a running sprint (RFS). */
 export const REPLACE_REFUSAL_REASON = 'fleet-se-running';
 
@@ -224,14 +226,15 @@ export const PASSES = Object.freeze([
   },
   {
     id: 'RBS', title: 'rollback with a supervisor running',
-    expected: `the rollback's guarded reinstall (the release binary's install, run alone, so nothing before it can destroy state) refuses with ${REFUSAL_CODE} and makes no destructive change; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
+    expected: `the rollback's guarded reinstall (the release binary's install, run alone over the member install, so nothing before it can destroy state): bare, a 0.4.6+ release refuses it with ${MEMBER_HOST_REFUSAL_CODE}; with --convert-member-host (0.4.6+) or bare (older) it refuses with ${REFUSAL_CODE} under the supervisor; each refusal makes no destructive change; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
     refusalKeepsState: true,
     refusalCode: REFUSAL_CODE,
     requires: 'RFS',
     steps: [
       { id: 'rbs-backup', title: 'the replace-full backup (data/, fleet.key, old binary) is found on the member', expect: { exit: 0 } },
+      { id: 'rbs-member-host-refused', title: `the bare reinstall over the member install refused with ${MEMBER_HOST_REFUSAL_CODE}, nothing changed (N/A before 0.4.6)`, expect: { exit: 0, keyline: `^${MEMBER_HOST_REFUSAL_CODE}$` } },
       { id: 'rbs-supervisor-started', title: 'fleet-sprint supervisor running on the member host', expect: { exit: 0 } },
-      { id: 'rbs-refused', title: `the rollback's guarded reinstall, run alone, refused with ${REFUSAL_CODE}`, expect: { exit: 0, keyline: `^${REFUSAL_CODE}$` } },
+      { id: 'rbs-refused', title: `the rollback's guarded reinstall, run alone (with --convert-member-host on 0.4.6+), refused with ${REFUSAL_CODE}`, expect: { exit: 0, keyline: `^${REFUSAL_CODE}$` } },
       { id: 'rbs-unchanged', title: 'binary version, data dir listing and fleet.key hash unchanged after the refusal', expect: { exit: 0, keyline: '^UNCHANGED$' } },
       { id: 'rbs-supervisor-stopped', title: 'supervisor stopped', expect: { exit: 0 } },
       { id: 'rbs-rollback', title: 'full rollback succeeds after the supervisor is stopped, each step gated on the previous one', expect: { exit: 0 } },

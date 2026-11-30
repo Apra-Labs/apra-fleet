@@ -248,6 +248,14 @@ reconnect. A fleet-sprint launched then fails fast with that message (supervisor
 returns 503 with it; a sprint child prints it on stderr). See
 `packages/apra-fleet-client/docs/api-reference.md`.
 
+The client serialises concurrent starters with a lock file (`client-autostart.lock`, holding the
+owner's pid and a timestamp). The owner always releases it: in a `finally`, and also from a process
+`exit` listener, so a client that calls `process.exit` while waiting for `/health` does not leave the
+lock behind. Release is ownership-checked (the lock is deleted only when its pid and timestamp are
+the ones this attempt wrote), synchronous and error-swallowing, so a foreign lock is never removed.
+The exit listener cannot run when the process is killed at the OS level (for example `schtasks /End`
+of the Windows supervisor task), so the lock can still leak on that path.
+
 ### Upgrading
 
 - Windows: re-run `apra-fleet install` to get the new task definition (hidden launcher, revive
