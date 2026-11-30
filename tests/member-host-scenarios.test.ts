@@ -19,7 +19,7 @@ import {
 } from './integration/member-host/lib/rollback.mjs';
 import {
   baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, idleSupervisorStoppedNote,
-  sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE,
+  sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE, SUPERVISOR_FOREGROUND_FLAG,
 } from './integration/member-host/lib/commands.mjs';
 
 const pins = JSON.parse(JSON.stringify({
@@ -541,7 +541,14 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
   it('the supervisor starts detached (job breakaway first), from the installed tree or the RBS copy, with the member profile env', () => {
     const installed = supervisorStartCommand({ node, home });
     expect(installed).toContain('[ ! -f "/c/Users/fleetmember/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs" ]');
-    const ps = Buffer.from(/EncodedCommand (\S+)/.exec(installed)![1], 'base64').toString('utf16le');
+    const encoded = [...installed.matchAll(/EncodedCommand ([A-Za-z0-9+/=]+)/g)].map(m => Buffer.from(m[1], 'base64').toString('utf16le'));
+    expect(encoded).toHaveLength(2);
+    const [ps, psOld] = encoded;
+    // --foreground only when serve.mjs knows it (0.4.6+ detaches on a console, which a console-less cmd.exe gives node).
+    expect(installed).toContain(`if grep -q -e '${SUPERVISOR_FOREGROUND_FLAG}' "/c/Users/fleetmember/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs"; then`);
+    expect(ps).toContain('serve.mjs" --foreground > "C:\\Users\\fleetmember\\supervisor.log"');
+    expect(psOld).toContain('serve.mjs" > "C:\\Users\\fleetmember\\supervisor.log"');
+    expect(psOld).not.toContain('--foreground');
     expect(ps).toMatch(/Add-Type -TypeDefinition/);
     expect(ps).toContain('0x01000000u, 0u'); // CREATE_BREAKAWAY_FROM_JOB, then without it
     expect(ps).not.toMatch(/Invoke-CimMethod/); // refused with Access denied for a key-auth SSH user
@@ -565,6 +572,7 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
     expect(ps).not.toMatch(/Cim/);
     expect(d).toContain('$HOME/supervisor.log');
     expect(d).toContain('$HOME/.apra-fleet-se/logs/supervisor.log');
+    expect(d).toContain('$HOME/.apra-fleet-se/logs/supervisor-launch.log');
     expect(supervisorDiagCommand(null)).toMatch(/^echo "PID-NONE/);
   });
 

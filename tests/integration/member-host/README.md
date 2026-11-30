@@ -41,6 +41,9 @@ How the driver talks to the member:
   lock, which the install guard counts) start detached via CreateProcess,
   breaking away from the SSH session's job when the job allows it (WMI is
   refused for a key-auth SSH user); a later session must still see them. The
+  supervisor gets `--foreground` when its serve.mjs supports it: node started
+  by the console-less cmd.exe gets a new console, which serve.mjs 0.4.6+
+  reads as interactive and would otherwise detach from. The
   rollback reinstalls with `--llm claude`, the member's provider, as the
   product's own rollback steps do. The candidate's own `fleet-se-check`,
   copied to the member home, detects them (the release binary has no such verb).

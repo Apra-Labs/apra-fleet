@@ -173,27 +173,34 @@ export function supervisorServePath(home, fromCopy) {
  * profile variables are set explicitly (not left to whatever environment the
  * launch inherits), so it uses the member's own data dirs.
  * Output goes to <home>\supervisor.log.
+ * `foreground` adds --foreground: node started by a console-less cmd.exe gets
+ * a new console, so its stdio reads as a TTY and a serve.mjs that supports it
+ * (0.4.6+) would otherwise detach (its launcher kills the child when /api/health
+ * is not up within its timeout). Older serve.mjs rejects the flag.
  */
-export function supervisorCommandLine({ node, serve, home }) {
+export function supervisorCommandLine({ node, serve, home, foreground = false }) {
   const env = {
     USERPROFILE: home, HOME: home,
     APPDATA: winJoin(home, 'AppData', 'Roaming'), LOCALAPPDATA: winJoin(home, 'AppData', 'Local'),
     TEMP: winJoin(home, 'AppData', 'Local', 'Temp'), TMP: winJoin(home, 'AppData', 'Local', 'Temp'),
   };
   const sets = Object.entries(env).map(([k, v]) => `set "${k}=${v}"`).join(' && ');
-  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}" > "${winJoin(home, 'supervisor.log')}" 2>&1"`;
+  return `cmd.exe /d /s /c "${sets} && "${node}" "${serve}"${foreground ? ` ${SUPERVISOR_FOREGROUND_FLAG}` : ''} > "${winJoin(home, 'supervisor.log')}" 2>&1"`;
 }
+export const SUPERVISOR_FOREGROUND_FLAG = '--foreground';
 
 /**
  * Launches the supervisor detached from the SSH session. When the entry
  * script is absent (a core-only install, or no copy) it says so, naming the
- * path, instead of a generic failure.
+ * path, instead of a generic failure. --foreground is passed only when that
+ * serve.mjs knows it (it may be the baseline release's).
  */
 export function supervisorStartCommand({ node, home, fromCopy = false }) {
   const serve = supervisorServePath(home, fromCopy);
   const bashServe = gitBashPath(serve);
+  const launch = foreground => detachedLaunchCommand(supervisorCommandLine({ node, serve, home, foreground }), home);
   return `if [ ! -f "${bashServe}" ]; then echo "${SUPERVISOR_MISSING_MARKER}: ${bashServe} does not exist on the member (the install shipped no fleet-sprint runtime; install without --workflows none)"; exit 1; fi; ` +
-    detachedLaunchCommand(supervisorCommandLine({ node, serve, home }), home);
+    `if grep -q -e '${SUPERVISOR_FOREGROUND_FLAG}' "${bashServe}"; then ${launch(true)}; else ${launch(false)}; fi`;
 }
 
 /**
@@ -333,7 +340,8 @@ export function cimProbeCommand(pid) {
  * launched pid is still alive (Get-Process, not CIM), the size of the
  * redirect log <home>/supervisor.log, its tail, and the tail of the
  * supervisor's own log (~/.apra-fleet-se/logs/supervisor.log; the harness
- * launches it without FLEET_SE_DATA_DIR).
+ * launches it without FLEET_SE_DATA_DIR) and of its detach launch log
+ * (supervisor-launch.log, written only when serve.mjs detached itself).
  */
 export function supervisorDiagCommand(pid) {
   const alive = pid && Number(pid) > 0
@@ -342,7 +350,8 @@ export function supervisorDiagCommand(pid) {
   const own = '"$HOME/.apra-fleet-se/logs/supervisor.log"';
   return `${alive}` +
     'printf "REDIRECT-LOG %s\\n" "$(wc -c "$HOME/supervisor.log" 2>&1)";tail -n 5 "$HOME/supervisor.log" 2>&1 | sed "s/^/REDIRECT-TAIL /"; ' +
-    `tail -n 8 ${own} 2>&1 | sed "s/^/OWN-LOG /"; exit 0`;
+    `tail -n 8 ${own} 2>&1 | sed "s/^/OWN-LOG /"; ` +
+    'tail -n 5 "$HOME/.apra-fleet-se/logs/supervisor-launch.log" 2>&1 | sed "s/^/DETACH-LOG /"; exit 0';
 }
 
 /** One report-note line from a diagnostic's output (single line, CLIXML noise dropped, bounded). */
