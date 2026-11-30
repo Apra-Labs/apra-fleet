@@ -289,6 +289,20 @@ function tryLock(file, now) {
     }
 }
 
+/**
+ * Remove the lock file only when this process still owns it (same pid and the
+ * same `at` this attempt wrote): a lock another client wrote after a stale-lock
+ * cleanup is never removed. Synchronous and never throws, so it is safe in an
+ * 'exit' listener.
+ */
+function releaseOwnLock(file, at) {
+    try {
+        const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!cur || cur.pid !== process.pid || cur.at !== at) return;
+        fs.unlinkSync(file);
+    } catch { /* gone, unreadable or raced: best-effort */ }
+}
+
 function lockIsStale(file, now, maxAgeMs) {
     try {
         const { pid, at } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -357,6 +371,7 @@ function defaultRunStart(command, args, env) {
  *           startCommand?: {command: string, args: string[]},
  *           runStart?: (command: string, args: string[], env: object) => {done: Promise<{code: number, output: string}>, kill?: () => void},
  *           now?: () => number, sleep?: (ms: number) => Promise<void>,
+ *           onExit?: (fn: () => void) => void, offExit?: (fn: () => void) => void,
  *           timeoutMs?: number, maxStarts?: number, windowMs?: number }} deps
  * @returns {Promise<{running: true, url: string, pid: number, started: boolean}>}
  *   started=false when another client started it while this one waited.
@@ -387,7 +402,9 @@ export async function autoStartFleetServer(deps) {
     );
 
     // Racing clients: exactly one runs `start`; the others wait for /health.
-    while (!tryLock(lockFile, now())) {
+    let lockAt = now();
+    while (!tryLock(lockFile, lockAt)) {
+        lockAt = now();
         const inst = await probe({ env });
         if (inst && inst.running) return { ...inst, started: false };
         if (inst && inst.state === 'unresponsive') throw unresponsive(inst);
@@ -404,6 +421,12 @@ export async function autoStartFleetServer(deps) {
         }
         await sleep(POLL_MS);
     }
+
+    // process.exit skips the finally below: release the lock from an exit hook too.
+    const onExit = deps.onExit || ((fn) => process.on('exit', fn));
+    const offExit = deps.offExit || ((fn) => process.removeListener('exit', fn));
+    const exitRelease = () => releaseOwnLock(lockFile, lockAt);
+    onExit(exitRelease);
 
     let child = null; // the 'start' process (it exits on its own after launching the server)
     try {
@@ -455,6 +478,7 @@ export async function autoStartFleetServer(deps) {
             { code: 'AUTOSTART_TIMEOUT', details: { log, start: startResult } },
         );
     } finally {
-        try { fs.unlinkSync(lockFile); } catch { /* already gone */ }
+        try { offExit(exitRelease); } catch { /* best-effort */ }
+        releaseOwnLock(lockFile, lockAt);
     }
 }
