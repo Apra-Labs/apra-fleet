@@ -18,7 +18,7 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('Usage:');
     console.error('  apra-fleet secret --set <name> [--persist] [-y]');
     console.error('  apra-fleet secret --list');
-    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     console.error('  apra-fleet secret --delete <name>');
     console.error('  apra-fleet secret --delete --all');
     console.error('  apra-fleet secret --confirm <credential-name>');
@@ -164,7 +164,7 @@ async function handleList(): Promise<void> {
 async function handleUpdate(args: string[]): Promise<void> {
   const name = args[0];
   if (!name) {
-    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     process.exit(1);
   }
 
@@ -177,11 +177,12 @@ async function handleUpdate(args: string[]): Promise<void> {
   const patch: CredentialUpdatePatch = {};
 
   // Parse --allow or --deny
-  if (args.includes('--allow')) {
-    patch.network_policy = 'allow';
-  } else if (args.includes('--deny')) {
-    patch.network_policy = 'deny';
+  const policyFlags = ['--allow', '--deny', '--confirm'].filter((f) => args.includes(f));
+  if (policyFlags.length > 1) {
+    console.error(`[FAIL] Conflicting policy flags: ${policyFlags.join(' and ')} - pass only one`);
+    process.exit(1);
   }
+  if (policyFlags.length === 1) patch.network_policy = policyFlags[0].slice(2) as 'allow' | 'deny' | 'confirm';
 
   // Parse --members
   const membersIdx = args.indexOf('--members');
@@ -193,15 +194,15 @@ async function handleUpdate(args: string[]): Promise<void> {
   const ttlIdx = args.indexOf('--ttl');
   if (ttlIdx !== -1 && ttlIdx + 1 < args.length) {
     const ttlSeconds = parseInt(args[ttlIdx + 1], 10);
-    if (isNaN(ttlSeconds) || ttlSeconds <= 0) {
-      console.error('✗ Invalid TTL: must be a positive number');
+    if (isNaN(ttlSeconds) || ttlSeconds < 0) {
+      console.error('✗ Invalid TTL: must be a positive number, or 0 to clear the expiry');
       process.exit(1);
     }
-    patch.expiresAt = Date.now() + ttlSeconds * 1000;
+    patch.expiresAt = ttlSeconds === 0 ? null : Date.now() + ttlSeconds * 1000;
   }
 
   if (Object.keys(patch).length === 0) {
-    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --members, --ttl');
+    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --confirm, --members, --ttl (0 clears the expiry)');
     process.exit(1);
   }
 
@@ -444,7 +445,7 @@ function storeSecret(
   const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
   console.error(
     `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
-    `Use apra-fleet secret --update ${name} to change policy, members or TTL; it cannot clear a TTL or set the confirm policy - for that, run apra-fleet secret --delete ${name} then --set again.`,
+    `Use apra-fleet secret --update ${name} to change policy, members or TTL; --ttl 0 clears the expiry and --confirm sets the confirm policy.`,
   );
   if (expiredAt) {
     console.error(
