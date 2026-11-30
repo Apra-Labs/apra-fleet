@@ -90,7 +90,7 @@ export default {
     "tests/cloud-provider.test.ts": 7,
     "tests/code-intelligence.test.ts": 6,
     "tests/cost.test.ts": 5,
-    "tests/credential-scoping-ttl.test.ts": 3,
+    "tests/credential-scoping-ttl.test.ts": 2,
     "tests/credential-store-and-execute.test.ts": 13,
     "tests/credential-store-update.test.ts": 9,
     "tests/credential-validation.test.ts": 1,
