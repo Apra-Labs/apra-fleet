@@ -401,7 +401,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret stored for ${name}.`);
-      if (!kept) console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -411,7 +411,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret also stored for future use.`);
-      if (!kept) console.error(`  ℹ Network policy: allow. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -444,7 +444,7 @@ function storeSecret(
   const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
   console.error(
     `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
-    `Use apra-fleet secret --update ${name} to change them.`,
+    `Use apra-fleet secret --update ${name} to change policy, members or TTL; it cannot clear a TTL or set the confirm policy - for that, run apra-fleet secret --delete ${name} then --set again.`,
   );
   if (expiredAt) {
     console.error(

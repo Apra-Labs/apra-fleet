@@ -92,6 +92,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(credentialResolve(NAME, 'spark')).toMatchObject({ plaintext: 'new-value' });
     const out = stderr();
     expect(out).toContain('Kept existing restrictions');
+    expect(out).toContain('secret --delete');
     expect(out).toContain('policy=deny');
     expect(out).toContain('members=spark');
     expect(out).not.toContain('Network policy: allow');
@@ -135,6 +136,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(r.expiresAt).toBeUndefined();
     const out = stderr();
     expect(out).toContain('Network policy: allow');
+    expect(out).toContain('expired and already removed');
     expect(out).not.toContain('Kept existing restrictions');
   });
 });
