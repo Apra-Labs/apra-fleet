@@ -215,7 +215,7 @@ export const PASSES = Object.freeze([
   },
   {
     id: 'RBS', title: 'rollback with a supervisor running',
-    expected: `the rollback's guarded reinstall (the release binary's install, run alone over the member install, so nothing before it can destroy state): bare, a 0.4.6+ release refuses it with ${MEMBER_HOST_REFUSAL_CODE}; with --convert-member-host (0.4.6+) or bare (older) it refuses with ${REFUSAL_CODE} under the supervisor; neither changes anything; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
+    expected: `the rollback's guarded reinstall (the release binary's install, run alone over the member install, so nothing before it can destroy state): bare, a 0.4.6+ release refuses it with ${MEMBER_HOST_REFUSAL_CODE}; with --convert-member-host (0.4.6+) or bare (older) it refuses with ${REFUSAL_CODE} under the supervisor; each refusal makes no destructive change; after the supervisor is stopped the full gated rollback succeeds and restores the release version, the data dir and fleet.key`,
     refusalKeepsState: true,
     refusalCode: REFUSAL_CODE,
     requires: 'RFS',
