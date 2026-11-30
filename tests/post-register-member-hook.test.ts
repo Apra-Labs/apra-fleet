@@ -44,7 +44,7 @@ describe('post-register-member hook', () => {
   });
 
   it.skipIf(!hasBash)('emits the onboarding decision JSON on success', () => {
-    const r = runHook('✅ Member registered successfully!\nID: abc');
+    const r = runHook(String.fromCodePoint(0x2705) + ' Member registered successfully!\nID: abc');
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.decision).toBe('block');
