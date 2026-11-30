@@ -258,7 +258,9 @@ An "At log on" task starts `node` in a console window, which counts as an
 interactive console: the task's process detaches the supervisor (so closing
 that window does not stop it) and the task itself then ends with exit 0 while
 the supervisor keeps running. Check it with `GET /api/health`, not the task's
-"Running" status.
+"Running" status. A member replace-full that has to stop this supervisor
+restarts it afterwards with `schtasks /Run /TN "ApraFleetSupervisor"`, even
+when the task itself is no longer Running.
 
 **Option B -- a Windows service via NSSM** (runs even with nobody logged
 in; requires NSSM installed and on PATH):

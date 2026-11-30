@@ -979,7 +979,8 @@ export interface ReplaceFullInstallPlan {
   rollbackFor: Record<ReplaceStepName | 'verify', string[]>;
   /** The supervisor restart, run after a successful install and version check
    *  (wrapped for the member's shell), and its plain form for the owner; null
-   *  when no supervisor was stopped or it was started by hand. */
+   *  when no supervisor was stopped or no restart route was found (no Windows
+   *  scheduled task, no linux unit). */
   supervisorRestart: { command: string; manual: string } | null;
 }
 
@@ -1004,8 +1005,16 @@ function memberForms(targetOs: TargetOS, shell: MemberShell, posixForm: string, 
 /**
  * Stop the idle fleet-sprint supervisor listening on `port`, tolerant of every
  * part failing (the re-check that follows decides). Windows order: decide how
- * it runs (via task | manual, from Get-ScheduledTask) and print
- * SUPERVISOR_VIA_SENTINEL, then the graceful POST /api/shutdown, then wait (up
+ * it runs (via task | manual): via is task when
+ * Get-ScheduledTask finds the task AND either its State is Running or
+ * /api/health answers with an integer pid (the documented At log on recipe
+ * detaches the supervisor and the task itself ends with exit 0, so a live
+ * supervisor can have a task that is no longer Running). The process command
+ * line is deliberately not read (WMI is unavailable in the non-admin SSH
+ * session). Accepted trade-off: a registered task with a hand-started
+ * supervisor is restarted through the registered task, the owner's own launch
+ * of the same supervisor, which is safer than leaving it down. No task means
+ * manual. Order: print the sentinel, then the graceful POST /api/shutdown, then wait (up
  * to 30s) until /api/health stops answering. Only when /api/health still
  * answers after that wait and the scheduled task is still Running is the task
  * ended (schtasks /End), followed by a short bounded wait. schtasks /End kills
@@ -1021,8 +1030,10 @@ function memberForms(targetOs: TargetOS, shell: MemberShell, posixForm: string, 
 export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port: string): MemberCommandForms {
   const base = `http://localhost:${port}/api`;
   const ps =
-    // Part 1: decide 'via' (no side effects).
-    `$via = 'manual'; $running = $false; try { $t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; if ([string]$t.State -eq 'Running') { $via = 'task'; $running = $true } } catch {}; ` +
+    // Part 1: decide 'via' (no side effects). The pid is only integer-checked, never placed in a command.
+    `$via = 'manual'; $running = $false; $exists = $false; try { $t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; $exists = $true; if ([string]$t.State -eq 'Running') { $running = $true } } catch {}; ` +
+    `$pidOk = $false; try { $h = Invoke-RestMethod -Uri '${base}/health' -TimeoutSec 2; if ([string]$h.pid -match '^[0-9]+$') { $pidOk = $true } } catch {}; ` +
+    `if ($exists -and ($running -or $pidOk)) { $via = 'task' }; ` +
     `Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via); ` +
     // Part 2: stop order -- graceful shutdown first, schtasks /End only as a fallback.
     `try { Invoke-RestMethod -Method Post -Uri '${base}/shutdown' -ContentType 'application/json' -Body '{}' -TimeoutSec 10 | Out-Null } catch {}; ` +
@@ -1042,7 +1053,10 @@ export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port
  * Restart the supervisor the way step 0 found it: run the scheduled task, or
  * put the user unit file back (step 3 moved it into the backup), re-enable and
  * start it. Null for one started by hand (no generic way to restart it) and
- * on a platform with neither.
+ * on a platform with neither. On Windows via is 'task' whenever the scheduled
+ * task exists and the supervisor was Running or answered /api/health with an
+ * integer pid (see buildSupervisorStop), including an At log on task that has
+ * already ended after detaching the supervisor.
  */
 function buildSupervisorRestart(
   targetOs: TargetOS, shell: MemberShell, via: SupervisorRunVia | undefined, unit: string, backupUnit: string, unitDir: string,
