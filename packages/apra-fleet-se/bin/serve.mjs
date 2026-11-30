@@ -118,7 +118,10 @@ Options:
                             by another process, or an early child exit it kills
                             the child it started, prints the reason and the log
                             path (<dataDir>/logs/supervisor-launch.log) and exits
-                            non-zero. All other options are passed through.
+                            non-zero. The wait defaults to the fleet-server
+                            autostart timeout (45s, APRA_FLEET_AUTOSTART_TIMEOUT_MS)
+                            plus 30s; override it with FLEET_SE_DETACH_TIMEOUT_MS
+                            (ms). All other options are passed through.
                             This is the default on an interactive console.
       --foreground          Run in the foreground of this process even on an
                             interactive console (e.g. for debugging); it then
@@ -129,6 +132,8 @@ Options:
 Environment:
   FLEET_SE_DATA_DIR                 Service data dir (ledger/history/logs and
                                     child-id-allocator.json).
+  FLEET_SE_DETACH_TIMEOUT_MS        --detach wait (ms) for the child's /api/health.
+                                    Default: fleet autostart timeout + 30s.
   FLEET_SE_HEARTBEAT_INTERVAL_MS    Interval (ms) between supervisor.json liveness
                                     writes in the data dir. Default: 15000.
   FLEET_SE_SWEEP_OWNER_DATA_DIR     Scope the dolt-orphan-sweep to ephemeral
