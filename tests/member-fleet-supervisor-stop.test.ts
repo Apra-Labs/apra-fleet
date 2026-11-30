@@ -112,3 +112,47 @@ describe.skipIf(!hasPs)('buildSupervisorStop: real emitted script with stubs (Wi
     expect(r.log.filter(l => l.includes('/End'))).toHaveLength(1);
   });
 });
+
+describe.skipIf(!hasPs)('buildSupervisorStop: via is decided by task existence plus an integer health pid (Windows only)', () => {
+  it('1: task exists but is not Running and /api/health answers pid 4242 -> via task', () => {
+    const r = runStop('via1', { task: 'Ready', healthDownAfterPost: true, pid: '4242' });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+    expect(r.log.filter(l => l.startsWith('schtasks'))).toEqual([]);
+  });
+
+  it('2: a non-integer pid is manual and the injected text reaches no command', () => {
+    const r = runStop('via2', { task: 'Ready', healthDownAfterPost: true, pid: '1; Remove-Item x' });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ manual');
+    expect(r.stdout).not.toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+    expect(r.log.join('\n')).not.toContain('Remove-Item');
+  });
+
+  it('3: no pid in the health reply, or a failing health call -> manual', () => {
+    for (const [name, pid] of [['via3a', null], ['via3b', '<fail>']] as const) {
+      const r = runStop(name, { task: 'Ready', healthDownAfterPost: true, pid });
+      expect(r.stdout, name).toContain('__APRA_FLEET_SUPERVISOR_VIA__ manual');
+    }
+  });
+
+  it('4: no ApraFleetSupervisor task -> manual, even with a valid pid', () => {
+    const r = runStop('via4', { task: null, healthDownAfterPost: true, pid: '4242' });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ manual');
+  });
+
+  it('5: task Running -> task (the old rule is kept), even without a pid', () => {
+    const r = runStop('via5', { task: 'Running', healthDownAfterPost: true, pid: null });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+  });
+});
+
+describe('buildSupervisorStop: no process command line readers (all platforms)', () => {
+  it('6: the emitted script uses no Get-CimInstance, Get-WmiObject or Win32_Process', () => {
+    for (const [osName, shell] of [['windows', 'powershell5'], ['windows', 'gitbash'], ['linux', 'bash'], ['macos', 'zsh']] as const) {
+      const forms = buildSupervisorStop(osName, shell as never, PORT);
+      let text = forms.manual;
+      const m = /-EncodedCommand (\S+)/.exec(text);
+      if (m) text += '\n' + Buffer.from(m[1], 'base64').toString('utf16le');
+      for (const bad of ['Get-CimInstance', 'Get-WmiObject', 'Win32_Process']) expect(text, `${osName}/${shell} ${bad}`).not.toContain(bad);
+    }
+  });
+});

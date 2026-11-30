@@ -813,6 +813,20 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
     });
   }
 
+  for (const p of [WINDOWS, GITBASH]) {
+    it(`${p.shell}: with supervisor-stop reporting task, the final command of a successful replace-full is the plan's schtasks /Run`, async () => {
+      const h = harness(p, { supervisorLine: IDLE, supervisorVia: 'task' });
+      const r = await ensureMemberFleetInstall(agentFor(p), h.deps, { replaceFull: true });
+      expect(r).toMatchObject({ state: 'available', installed: true });
+      const plan = buildReplaceFullInstallPlan({
+        home: p.home, targetOs: p.os, shell: p.shell as never, provider: 'claude', installerPath: 'unused', stamp: STAMP, supervisor: { port: '8788', via: 'task' },
+      });
+      expect(flat([plan.supervisorRestart!.manual])[0]).toContain("schtasks.exe /Run /TN 'ApraFleetSupervisor'");
+      expect(stepOf(h.log.at(-1)!)).toBe('supervisor-restart');
+      expect(h.log.at(-1)).toBe(decodePowerShellEncodedCommand(plan.supervisorRestart!.command));
+    });
+  }
+
   it('linux: the fleet-supervisor user unit is stopped in step 0 and put back, enabled and started after', async () => {
     const h = harness(LINUX, { supervisorLine: IDLE });
     const r = await ensureMemberFleetInstall(agentFor(LINUX), h.deps, { replaceFull: true });
