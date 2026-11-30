@@ -393,6 +393,12 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 **Output:** Exit code followed by stdout (and stderr prefixed with `[stderr]` if present).
 
+**Timeout semantics and known limits:**
+
+- `timeout_s` is purely an inactivity timer. A chatty command is never killed by it; use `max_total_s` when a hard cap is needed.
+- `max_total_s` has no upper bound check. Values of about 2147484 seconds or more overflow Node's timer limit, so the timer fires almost immediately and kills the command. Keep it below that.
+- When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
+
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
 
 **`long_running` and secrets (launch-time resolution):** each `{{secret.NAME}}` in a `long_running` command (and its `restart_command`) is resolved ONCE, at launch, and baked into the task wrapper on the member. A running process cannot receive a new value, so rotating or deleting the secret afterwards does not reach the task: it keeps the old value until it is restarted. After rotating a secret that a `long_running` task uses, restart that task. `monitor_task` reports such a change (see below), and `credential_store_set` (overwriting the name with a different value) and `credential_store_delete` append a warning naming the bound task ids. The fleet server tracks these bindings in memory only, so after a server restart no warning can be produced -- the restart rule still applies.
