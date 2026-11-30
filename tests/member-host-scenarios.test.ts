@@ -30,14 +30,14 @@ const pins = JSON.parse(JSON.stringify({
 }));
 
 describe('member-host scenario plan', () => {
-  it('lists exactly Q, RF, RB, RFS, RBS in order', () => {
-    expect(PASS_IDS).toEqual(['Q', 'RF', 'RB', 'RFS', 'RBS']);
-    expect(planPasses().map((p: { id: string }) => p.id)).toEqual(['Q', 'RF', 'RB', 'RFS', 'RBS']);
+  it('lists exactly Q, RF, RB, RFS, RBS, DS, TS in order', () => {
+    expect(PASS_IDS).toEqual(['Q', 'RF', 'RB', 'RFS', 'RBS', 'DS', 'TS']);
+    expect(planPasses().map((p: { id: string }) => p.id)).toEqual(['Q', 'RF', 'RB', 'RFS', 'RBS', 'DS', 'TS']);
   });
 
   it('RFS expects replace-full refused (reason fleet-se-running) and RBS the install guard (E-FLEET-SE-RUNNING), both with no destructive change; the others refuse nothing', () => {
     const plan = planPasses() as Array<{ id: string; refusalWithoutDestructiveChange: boolean; refusalCode: string | null }>;
-    const codes: Record<string, string | null> = { Q: null, RF: null, RB: null, RFS: 'fleet-se-running', RBS: 'E-FLEET-SE-RUNNING' };
+    const codes: Record<string, string | null> = { Q: null, RF: null, RB: null, RFS: 'fleet-se-running', RBS: 'E-FLEET-SE-RUNNING', DS: null, TS: null };
     for (const p of plan) {
       expect(p.refusalWithoutDestructiveChange, p.id).toBe(codes[p.id] !== null);
       expect(p.refusalCode, p.id).toBe(codes[p.id]);

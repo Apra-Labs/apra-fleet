@@ -26,6 +26,21 @@ Passes: Q (quote-led commands), RF (replace-full), RB (rollback), RFS
 nothing; with only the idle supervisor left it stops it itself and replaces),
 RBS (the rollback's reinstall refuses with E-FLEET-SE-RUNNING under a
 supervisor, changing nothing, then succeeds once it is stopped).
+DS (the supervisor started through the DETACH code path: the candidate is
+installed on the member, then `serve.mjs --detach --port 8787` is launched with its
+output redirected to a file. The RFS/RBS launch redirects stdout, so serve.mjs
+sees no TTY and runs in the foreground; detach.mjs would never run, so DS passes
+`--detach` explicitly. It passes only when the launcher printed
+`supervisor started: pid N`, `~/.apra-fleet-se/logs/supervisor-launch.log` exists
+and the `/api/health` pid equals N, the detached child, not the launcher pid. The
+member server typically cannot start on this host, which is the slow-autostart
+condition the detach wait is sized for: a degraded backlog member is fine. The
+supervisor is stopped afterwards.) TS (the supervisor started by a Task Scheduler
+task: `schtasks /Create /SC ONCE`, `/Run`, then `/Delete`, the action running
+serve.mjs with no flag. The SSH-only member user has no interactive logon, so the
+task may never start: then the step is recorded SKIPPED, shown as ENV-LIMITED
+with the schtasks output as the reason and listed at the top of the report, not
+PASS and not FAIL). DS and TS run after RBS and need no earlier pass.
 
 How the driver talks to the member:
 - Exit codes and output come from execute_command's structuredContent

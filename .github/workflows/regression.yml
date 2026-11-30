@@ -295,7 +295,7 @@ jobs:
           --binary "candidate/apra-fleet-installer-win-x64.exe"
           --setup-info "${{ runner.temp }}/member-host-info.json"
           --i-am-disposable
-          --passes Q,RF,RB,RFS,RBS
+          --passes Q,RF,RB,RFS,RBS,DS,TS
           --out "${{ runner.temp }}/mh-out"
 
       - name: Report summary
