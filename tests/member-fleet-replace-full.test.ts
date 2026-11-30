@@ -790,7 +790,7 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
 
   for (const p of [WINDOWS, GITBASH]) {
     const label = p.shell ?? p.os;
-    it(`${label}: the ApraFleetSupervisor task is ended before the server stop, the replacement proceeds, and the task is run again after the version check`, async () => {
+    it(`${label}: the supervisor is shut down gracefully (the ApraFleetSupervisor task ended only as a fallback) before the server stop, the replacement proceeds, and the task is run again after the version check`, async () => {
       const h = harness(p, { supervisorLine: IDLE });
       const r = await ensureMemberFleetInstall(agentFor(p), h.deps, { replaceFull: true });
       expect(r).toMatchObject({ state: 'available', installed: true, version: ORCH });
@@ -801,8 +801,8 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
       expect(stop).toContain("schtasks.exe /End /TN 'ApraFleetSupervisor'");
       expect(stop).toContain("Invoke-RestMethod -Method Post -Uri 'http://localhost:8788/api/shutdown' -ContentType 'application/json' -Body '{}'");
       expect(stop).toContain("'http://localhost:8788/api/health'");
-      // The task is ended BEFORE the graceful shutdown (it would respawn the supervisor).
-      expect(stop.indexOf('schtasks.exe /End')).toBeLessThan(stop.indexOf('/api/shutdown'));
+      // The graceful shutdown comes first; the task is ended only as a fallback.
+      expect(stop.indexOf('/api/shutdown')).toBeLessThan(stop.indexOf('schtasks.exe /End'));
       const restartCmd = flat([h.log.find(c => stepOf(c) === 'supervisor-restart')!])[0];
       expect(restartCmd).toContain("Get-ScheduledTask -TaskName 'ApraFleetSupervisor'");
       expect(restartCmd).toContain("schtasks.exe /Run /TN 'ApraFleetSupervisor'");

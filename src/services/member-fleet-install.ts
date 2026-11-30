@@ -1003,22 +1003,31 @@ function memberForms(targetOs: TargetOS, shell: MemberShell, posixForm: string, 
 
 /**
  * Stop the idle fleet-sprint supervisor listening on `port`, tolerant of every
- * part failing (the re-check that follows decides). Order: first whatever
- * would respawn it -- the Windows scheduled task (schtasks /End) or the linux
- * user unit (systemctl --user stop) when it is what runs it -- then the
- * graceful POST /api/shutdown, then wait (up to 30s) until /api/health stops
- * answering. Prints SUPERVISOR_VIA_SENTINEL and how it ran (task | unit |
- * manual), so the restart can bring it back the same way. A Git Bash member
- * runs the PowerShell form through powershell.exe -EncodedCommand (task
- * state needs Get-ScheduledTask). Never ends a session it is pasted into.
+ * part failing (the re-check that follows decides). Windows order: decide how
+ * it runs (via task | manual, from Get-ScheduledTask) and print
+ * SUPERVISOR_VIA_SENTINEL, then the graceful POST /api/shutdown, then wait (up
+ * to 30s) until /api/health stops answering. Only when /api/health still
+ * answers after that wait and the scheduled task is still Running is the task
+ * ended (schtasks /End), followed by a short bounded wait. schtasks /End kills
+ * node at the OS level without running its exit listeners, so a supervisor that
+ * exits on the graceful shutdown must never be hit by it (its own
+ * client-autostart.lock release would not run). Linux order: the user unit
+ * (systemctl --user stop, which sends SIGTERM that node handles) when it is
+ * what runs it, then the same POST and wait; the sentinel prints how it ran
+ * (task | unit | manual), so the restart can bring it back the same way. A Git
+ * Bash member runs the PowerShell form through powershell.exe -EncodedCommand
+ * (task state needs Get-ScheduledTask). Never ends a session it is pasted into.
  */
 export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port: string): MemberCommandForms {
   const base = `http://localhost:${port}/api`;
   const ps =
-    `$via = 'manual'; try { $t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; if ([string]$t.State -eq 'Running') { $via = 'task'; schtasks.exe /End /TN '${SUPERVISOR_TASK_NAME}' | Out-Null } } catch {}; ` +
+    // Part 1: decide 'via' (no side effects).
+    `$via = 'manual'; $running = $false; try { $t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; if ([string]$t.State -eq 'Running') { $via = 'task'; $running = $true } } catch {}; ` +
     `Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via); ` +
+    // Part 2: stop order -- graceful shutdown first, schtasks /End only as a fallback.
     `try { Invoke-RestMethod -Method Post -Uri '${base}/shutdown' -ContentType 'application/json' -Body '{}' -TimeoutSec 10 | Out-Null } catch {}; ` +
-    `for ($i = 0; $i -lt 30; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { break } }; ` +
+    `$alive = $true; for ($i = 0; $i -lt 30; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { $alive = $false; break } }; ` +
+    `if ($alive -and $running) { try { schtasks.exe /End /TN '${SUPERVISOR_TASK_NAME}' | Out-Null } catch {}; for ($i = 0; $i -lt 5; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { break } } }; ` +
     `$global:LASTEXITCODE = 0`;
   const posix = targetOs === 'windows'
     ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(ps, 'utf16le').toString('base64')}`
