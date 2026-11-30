@@ -15,7 +15,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildReport } from './integration/member-host/lib/report.mjs';
 import {
-  ROLLBACK_OK, dataAsidePath, guardedReinstallCommand, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSteps, rollbackSucceeded,
+  ROLLBACK_OK, dataAsidePath, guardedReinstallCommand, fleetSeRefusalProbeCommand, memberHostRefusalProbeCommand, CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_GUARD_ABSENT, MEMBER_HOST_REFUSAL_CODE, listBackupsCommand, pickNewestBackup, restoreChecks, rollbackCommand, rollbackSteps, rollbackSucceeded,
 } from './integration/member-host/lib/rollback.mjs';
 import {
   baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, idleSupervisorStoppedNote,
@@ -347,6 +347,40 @@ describe('rollback (RB / RBS)', () => {
     const probe = guardedReinstallCommand(B);
     expect(probe).toBe(`chmod +x '${B}/apra-fleet.exe' && '${B}/apra-fleet.exe' install --llm claude --force`);
     expect(probe).not.toMatch(/uninstall|rm -rf|cp /);
+    // The RBS probes are that same reinstall alone: the fleet-se one adds --convert-member-host only
+    // when the binary knows it (0.4.5 rejects unknown flags); the member-host one never adds it.
+    const knows = `if grep -q -a -e '${CONVERT_MEMBER_HOST_FLAG}' '${B}/apra-fleet.exe'; then`;
+    const fleetSe = fleetSeRefusalProbeCommand(B);
+    expect(fleetSe).toBe(`chmod +x '${B}/apra-fleet.exe' && ${knows} '${B}/apra-fleet.exe' install --llm claude --force ${CONVERT_MEMBER_HOST_FLAG}; else '${B}/apra-fleet.exe' install --llm claude --force; fi`);
+    const memberHost = memberHostRefusalProbeCommand(B);
+    expect(memberHost).toBe(`chmod +x '${B}/apra-fleet.exe' && ${knows} '${B}/apra-fleet.exe' install --llm claude --force; else echo ${MEMBER_HOST_GUARD_ABSENT}; fi`);
+    for (const p of [fleetSe, memberHost]) expect(p).not.toMatch(/uninstall|rm -rf|cp /);
+    // The real rollback's reinstall stays bare (it runs after the member install is gone).
+    expect(rollbackSteps(B)[3]).not.toContain(CONVERT_MEMBER_HOST_FLAG);
+    expect(MEMBER_HOST_REFUSAL_CODE).toBe('E-MEMBER-HOST-FULL-INSTALL');
+  });
+
+  it.skipIf(!(process.platform === 'linux' || process.platform === 'darwin'))('on a real bash, eval-wrapped as execute_command sends them, the RBS probes pass --convert-member-host only to a binary that knows it', () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'member-host-rbs-')));
+    try {
+      const backup = path.join(tmp, '.apra-fleet-replace-backup-20261125T010203Z');
+      fs.mkdirSync(backup);
+      const exe = path.join(backup, 'apra-fleet.exe');
+      const run = (cmd: string) => spawnSync('bash', ['-c', `eval '${cmd.replace(/'/g, "'\\''")}'`], { encoding: 'utf8' });
+      for (const knowsFlag of [true, false]) {
+        // A stub binary: prints its argv; carries the flag's name in its text only when it "knows" it.
+        fs.writeFileSync(exe, `#!/bin/sh\n${knowsFlag ? `# ${CONVERT_MEMBER_HOST_FLAG}\n` : ''}echo "ARGS $*"\n`);
+        const fleetSe = run(fleetSeRefusalProbeCommand(backup));
+        expect(fleetSe.stderr).toBe('');
+        expect(fleetSe.status).toBe(0);
+        expect(fleetSe.stdout.trim()).toBe(`ARGS install --llm claude --force${knowsFlag ? ` ${CONVERT_MEMBER_HOST_FLAG}` : ''}`);
+        const memberHost = run(memberHostRefusalProbeCommand(backup));
+        expect(memberHost.stderr).toBe('');
+        expect(memberHost.stdout.trim()).toBe(knowsFlag ? 'ARGS install --llm claude --force' : MEMBER_HOST_GUARD_ABSENT);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('success needs both a clean exit and the final marker (a mid-chain failure is never masked)', () => {
@@ -399,7 +433,7 @@ describe('rollback (RB / RBS)', () => {
   it('RB and RBS both check version, data and key; RBS proves the refusal changed nothing first', () => {
     const ids = (id: string) => PASSES.find((p: { id: string }) => p.id === id)!.steps.map((s: { id: string }) => s.id);
     expect(ids('RB')).toEqual(['rb-backup', 'rb-rollback', 'rb-version', 'rb-data', 'rb-key']);
-    expect(ids('RBS')).toEqual(['rbs-backup', 'rbs-supervisor-started', 'rbs-refused', 'rbs-unchanged', 'rbs-supervisor-stopped', 'rbs-rollback', 'rbs-version', 'rbs-data', 'rbs-key']);
+    expect(ids('RBS')).toEqual(['rbs-backup', 'rbs-member-host-refused', 'rbs-supervisor-started', 'rbs-refused', 'rbs-unchanged', 'rbs-supervisor-stopped', 'rbs-rollback', 'rbs-version', 'rbs-data', 'rbs-key']);
   });
 
   it('the driver wires them: guarded probe under the supervisor, gated rollback after, checks against the pre-replace snapshot', () => {
@@ -409,7 +443,7 @@ describe('rollback (RB / RBS)', () => {
     expect(src).toMatch(/restoreChecks\(\{ preReplace: preReplaceBy\[pass === 'RB' \? 'RF' : 'RFS'\]/);
     const start = src.indexOf("await startSupervisor('RBS'");
     // The probe command is built before the start (the skip record names it); it RUNS after.
-    expect(src).toMatch(/const probe = guardedReinstallCommand\(backup\);/);
+    expect(src).toMatch(/const probe = fleetSeRefusalProbeCommand\(backup\);/);
     const probe = src.indexOf('await exec(probe, 300)', start);
     const stop = src.indexOf("await stopSupervisor('RBS')", start);
     const full = src.indexOf('rollbackCommand(backup)', start);
@@ -417,6 +451,11 @@ describe('rollback (RB / RBS)', () => {
     expect(probe).toBeGreaterThan(start);
     expect(stop).toBeGreaterThan(probe);
     expect(full).toBeGreaterThan(stop);
+    // The bare member-host probe runs before the supervisor starts; a release without the guard records N/A.
+    const mh = src.indexOf('await exec(mhProbe, 300)');
+    expect(mh).toBeGreaterThan(0);
+    expect(mh).toBeLessThan(start);
+    expect(src).toMatch(/includes\(MEMBER_HOST_GUARD_ABSENT\)\) \{\s*\(recordsByPass\.RBS \?\?= \[\]\)\.push\(\{ pass: 'RBS', id: 'rbs-member-host-refused'[^\n]*na: /);
     // The rollback's success is its real exit code (structuredContent), not the MCP isError.
     expect(src).toMatch(/rollbackSucceeded\(\{ isError: r\.exitCode !== 0, text: r\.stdout \}\) \? 0 : 1/);
   });

@@ -24,8 +24,11 @@ rollback paths from the latest release, on a disposable Windows VM.
 Passes: Q (quote-led commands), RF (replace-full), RB (rollback), RFS
 (replace-full refuses while a sprint runs, reason fleet-se-running, changing
 nothing; with only the idle supervisor left it stops it itself and replaces),
-RBS (the rollback's reinstall refuses with E-FLEET-SE-RUNNING under a
-supervisor, changing nothing, then succeeds once it is stopped).
+RBS (the rollback's reinstall, run alone over the member install: bare, a
+0.4.6+ release refuses it with E-MEMBER-HOST-FULL-INSTALL (N/A before 0.4.6);
+with --convert-member-host when the release knows it, it refuses with
+E-FLEET-SE-RUNNING under a supervisor; neither changes anything; the full
+rollback then succeeds once the supervisor is stopped).
 
 How the driver talks to the member:
 - Exit codes and output come from execute_command's structuredContent
