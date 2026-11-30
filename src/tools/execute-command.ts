@@ -27,11 +27,14 @@ export function resolveTilde(p: string): string {
   return p;
 }
 
+/** Largest max_total_s whose millisecond value still fits Node's 32-bit timer (2^31-1 ms). */
+export const MAX_TOTAL_S_LIMIT = 2147483;
+
 export const executeCommandSchema = z.object({
   ...memberIdentifier,
   command: z.string().describe('The shell command to execute'),
-  timeout_s: z.number().default(120).describe('Inactivity timeout in seconds (default: 120s / 2 minutes). The timer resets on every stdout/stderr chunk, so it is NOT a total time limit: a command that keeps printing runs past it. Use max_total_s for a hard wall-clock ceiling.'),
-  max_total_s: z.number().positive().optional().describe('Hard wall-clock ceiling in seconds -- the command is killed after this total elapsed time regardless of output activity, and the call returns an error with reason max_total_time. If omitted, there is no total time limit (only the timeout_s inactivity timeout applies). Not supported with long_running.'),
+  timeout_s: z.number().default(120).describe('Inactivity timeout in seconds (default: 120s / 2 minutes). The timer resets on every stdout/stderr chunk, so it is NOT a total time limit: on local and SSH members a command that keeps printing runs past it. Exception: on a relay member without max_total_s, the call fails with reason timeout once timeout_s has elapsed in total, even while output flows (the command itself is not killed by that). Use max_total_s for a hard wall-clock ceiling.'),
+  max_total_s: z.number().positive().max(MAX_TOTAL_S_LIMIT).optional().describe(`Hard wall-clock ceiling in seconds (max ${MAX_TOTAL_S_LIMIT}) -- the command is killed after this total elapsed time regardless of output activity, and the call returns an error with reason max_total_time. If omitted, there is no total time limit on local and SSH members (only the timeout_s inactivity timeout applies; relay members: see timeout_s). Not supported with long_running.`),
   run_from: z.string().optional().describe("Override directory to run from. Defaults to member's registered work folder — rarely needed."),
   long_running: z.boolean().optional().default(false).describe('Run as background task; returns task_id for use with monitor_task'),
   max_retries: z.number().int().min(0).max(10).optional().default(3).describe('Max crash retries (long_running only)'),

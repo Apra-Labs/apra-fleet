@@ -137,5 +137,9 @@ describe('execute_command max_total_s', () => {
     expect(max_total_s.description).toMatch(/hard/i);
     expect(executeCommandSchema.safeParse({ member_id: 'x', command: 'ls' }).success).toBe(true);
     expect(executeCommandSchema.safeParse({ member_id: 'x', command: 'ls', max_total_s: 0 }).success).toBe(false);
+    // Upper bound: the ms value must fit Node's 32-bit timer, else it fires at once.
+    expect(executeCommandSchema.safeParse({ member_id: 'x', command: 'ls', max_total_s: 2147483 }).success).toBe(true);
+    expect(executeCommandSchema.safeParse({ member_id: 'x', command: 'ls', max_total_s: 2147484 }).success).toBe(false);
+    expect(max_total_s.description).toContain('2147483');
   });
 });

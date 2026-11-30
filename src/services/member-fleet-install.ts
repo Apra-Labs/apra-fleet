@@ -1898,7 +1898,8 @@ async function ensureOnce(agent: Agent, deps: MemberFleetInstallDeps, force: boo
       state: 'unavailable',
       reason: 'install-unverified',
       detail: `after install the member ${seen}; expected >= ${orchestratorVersion}`,
-      version: priorVersion,
+      // The installer ran, so report what is on disk NOW, not the pre-install probe.
+      version: after.kind === 'installed' ? after.version : undefined,
     };
   }
   return { state: 'available', version: after.version, installed: true, source: source.kind, binPath, ...(sameCoreFallback ? { sameCoreFallback } : {}) };

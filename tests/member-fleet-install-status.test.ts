@@ -42,7 +42,7 @@ interface World {
   claudeJson: Record<string, unknown> | null;
   listTools: string[];
   /** Installer outcome: 'ok' upgrades; 'killed' exits 143 (Terminated); 'no-upgrade' exits 0 but leaves the old version. */
-  installer?: 'ok' | 'killed' | 'no-upgrade' | 'replaced-then-autostart-fail' | 'replaced-then-unreadable';
+  installer?: 'ok' | 'killed' | 'no-upgrade' | 'other-outdated' | 'replaced-then-autostart-fail' | 'replaced-then-unreadable';
   /** Set by the installer double: later --version probes fail. */
   probeBroken?: boolean;
   /** The installer is a release asset to download; 'timeout' makes the download time out. */
@@ -103,6 +103,8 @@ function deps(world: World, local?: { connect: (id: string) => Promise<MemberSes
           return { stdout: 'Registered service detected -- stopping it through the service manager.\n', stderr: 'Terminated', code: 143 };
         }
         if (world.installer === 'no-upgrade') return ok('installed');
+        // Exits 0 but leaves a third, still-outdated version on disk.
+        if (world.installer === 'other-outdated') { world.installed = 'v0.4.1'; return ok('installed'); }
         // The installer replaces the binary, THEN fails (E-MEMBER-AUTOSTART).
         if (world.installer === 'replaced-then-autostart-fail' || world.installer === 'replaced-then-unreadable') {
           world.installed = VERSION; world.marker = true;
@@ -358,6 +360,17 @@ describe('a failed member install is reported as such', () => {
     expect(s.detail).toContain(`reports ${OLD}`);
     expect(s.detail).toContain('which was not used');
     expect(world.execLog.some(c => c.includes("'register-member'"))).toBe(false);
+  });
+
+  it('installer exits 0 but leaves a third, still-outdated version: install-unverified names the on-disk version, not the pre-install one', async () => {
+    const agent = remoteClaude();
+    const world = newWorld({ installed: OLD, installer: 'other-outdated', register: 'long-error' });
+    world.claudeJson = entryFor(agent);
+    const s = await probeMemberFleetMcp(agent, deps(world), { install: true });
+    expect(s).toMatchObject({ state: 'unavailable', reason: 'install-unverified', version: 'v0.4.1' });
+    expect(s.detail).toContain('reports v0.4.1');
+    expect(s.detail).toContain('has apra-fleet v0.4.1 on disk, which was not used');
+    expect(s.detail).not.toContain(`apra-fleet ${OLD}`);
   });
 
   it('installer replaces the binary then fails (E-MEMBER-AUTOSTART): names the on-disk version, never the pre-install one', async () => {
