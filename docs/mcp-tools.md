@@ -376,7 +376,8 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 |------|------|----------|-------------|
 | member identifier | string | yes | `member_id` or `member_name` |
 | `command` | string | yes | The shell command to execute |
-| `timeout_s` | number | no | Default: 120 (2 minutes). Max time to wait for the command to finish |
+| `timeout_s` | number | no | Default: 120 (2 minutes). **Inactivity timeout** -- resets on every stdout/stderr chunk, so a command that keeps printing runs past it; not a total limit |
+| `max_total_s` | number | no | Hard wall-clock ceiling in seconds. The command is killed after this total time regardless of output; the call returns an error with reason `max_total_time`. Omitted = no total limit. Refused with `long_running` |
 | `run_from` | string | no | Override directory to run from. Defaults to member's registered work folder |
 | `long_running` | boolean | no | Default `false`. Run as a background task and return a `task_id` for `monitor_task` |
 | `max_retries` | number | no | Default 3 (0-10). Max crash retries; `long_running` only |

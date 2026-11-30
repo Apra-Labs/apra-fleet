@@ -30,7 +30,8 @@ export function resolveTilde(p: string): string {
 export const executeCommandSchema = z.object({
   ...memberIdentifier,
   command: z.string().describe('The shell command to execute'),
-  timeout_s: z.number().default(120).describe('Timeout in seconds (default: 120s / 2 minutes)'),
+  timeout_s: z.number().default(120).describe('Inactivity timeout in seconds (default: 120s / 2 minutes). The timer resets on every stdout/stderr chunk, so it is NOT a total time limit: a command that keeps printing runs past it. Use max_total_s for a hard wall-clock ceiling.'),
+  max_total_s: z.number().positive().optional().describe('Hard wall-clock ceiling in seconds -- the command is killed after this total elapsed time regardless of output activity, and the call returns an error with reason max_total_time. If omitted, there is no total time limit (only the timeout_s inactivity timeout applies). Not supported with long_running.'),
   run_from: z.string().optional().describe("Override directory to run from. Defaults to member's registered work folder — rarely needed."),
   long_running: z.boolean().optional().default(false).describe('Run as background task; returns task_id for use with monitor_task'),
   max_retries: z.number().int().min(0).max(10).optional().default(3).describe('Max crash retries (long_running only)'),
@@ -338,6 +339,9 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   // -- Long-running background task path --
   if (input.long_running) {
+    if (input.max_total_s !== undefined) {
+      return '[FAIL] max_total_s cannot be combined with long_running=true: a long_running task is a detached background task with no total time limit. Remove max_total_s, or run the command in the foreground (long_running=false).';
+    }
     const agentOsVal = getAgentOS(agent);
 
     const longRunningOsWarning = (agentOsVal !== 'linux' && agentOsVal !== 'windows')
@@ -525,7 +529,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const timeoutMs = (input.timeout_s ?? 120) * 1000;
     // The member's git credential helpers are registered for this one command
     // through its environment (src/services/vcs-git-env.ts).
-    const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, undefined, onPidCaptured);
+    const maxTotalMs = input.max_total_s !== undefined ? input.max_total_s * 1000 : undefined;
+    const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
     stagedEnvConsumed = result.code === 0;
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent
 
