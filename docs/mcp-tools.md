@@ -41,6 +41,15 @@ this pair as "member identifier" rather than repeating it.
 
 **Credential store:** `credential_store_set`, `credential_store_list`,
 `credential_store_update`, `credential_store_delete`.
+Re-set rule for `credential_store_set` (shared with `apra-fleet secret --set`):
+re-setting a name that already exists in the same tier (`persist` true ->
+persistent, false -> session) keeps its `network_policy`, `members` and a
+still-future expiry for every field not passed; an already-passed expiry is
+dropped and the result says so. A new name gets `confirm`, `*` and no expiry
+(the CLI's new-name defaults are `allow` and `*`). The result text says when
+existing restrictions were kept. A session set (`persist` false) is refused
+(error, nothing stored) when the persistent tier holds an expired record for
+the name. See [secret-variables.md](secret-variables.md).
 
 **Messaging:** `send_email`, `send_message`, `report_status`, `respond_to_message`.
 `send_message` with `probe: true` sends nothing and reports whether a session

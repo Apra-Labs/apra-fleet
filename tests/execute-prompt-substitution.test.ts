@@ -30,7 +30,6 @@ vi.mock('../src/services/credential-store.js', () => ({
   credentialList: vi.fn(),
   credentialDelete: vi.fn(),
   credentialUpdate: vi.fn(),
-  purgeExpiredCredentials: vi.fn(),
 }));
 
 const successResponse = JSON.stringify({ result: 'done', session_id: 'sess-x' });
