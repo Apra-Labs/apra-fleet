@@ -295,6 +295,22 @@ describe('register_member: OOB store vs expired persistent record', () => {
     expect(getAllAgents().length).toBe(before);
   });
 
+  it('registers a delivery validator that refuses a session-tier value while an expired persistent record exists', async () => {
+    let validator: ((persist: boolean) => string | null) | undefined;
+    mockCollectOobApiKey.mockImplementationOnce(async (_name, _tool, opts) => {
+      validator = opts?.validator;
+      return { fallback: 'cancelled' };
+    });
+
+    await registerMember(input('validator-wiring', '/home/testuser/git/race3'));
+
+    expect(typeof validator).toBe('function');
+    expect(validator!(false)).toBeNull(); // no expired record yet
+    credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+    expect(validator!(false)).toContain('was NOT stored');
+    expect(validator!(true)).toBeNull();
+  });
+
   it('registers and replaces the persistent record when persist=true is chosen in the same race', async () => {
     mockCollectOobApiKey.mockImplementationOnce(async () => {
       credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());

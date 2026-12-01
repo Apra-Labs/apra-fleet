@@ -313,6 +313,58 @@ describe('runSecret --set', () => {
     expect(msg).toContain('delivered');
   });
 
+  it('prints the server refusal and exits 1 when a live server answers ok:false (refused)', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: "Secret 'my_secret' was NOT stored: expired persistent record" });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain("[FAIL] Secret 'my_secret' was NOT stored: expired persistent record");
+    expect(msg).not.toContain('delivered');
+    expect(msg).not.toContain('No waiting request');
+  });
+
+  it('a refused delivery with --persist is not stored locally either', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: 'refused by the waiting request' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret', '--persist'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(mockCredentialSetKeepingRestrictions).not.toHaveBeenCalled();
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('[FAIL] refused by the waiting request');
+    expect(msg).not.toContain('delivered');
+  });
+
+  it('a live server with no waiting request still lets --persist store locally', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'no_pending', error: 'No pending auth for my_secret' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await runSecret(['--set', 'my_secret', '--persist']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
+  });
+
+  it('a live server with no waiting request and no --persist prints the server error and exits 1', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'no_pending', error: 'No pending auth for my_secret' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('[FAIL] No pending auth for my_secret');
+    expect(msg).not.toContain('delivered');
+  });
+
   it('regression: persists the real value (not empty string) when OOB delivery AND --persist both succeed', async () => {
     // Reproduces the bug where secretValue was wiped for the socket send
     // before the later credentialSet() call read it back, silently
