@@ -64,7 +64,7 @@ function stepOf(c: string): Step | null {
   return null;
 }
 
-function harness(p: Platform, opts: { marker?: MarkerMode; failStep?: Step; serverStaysUp?: boolean; supervisorLine?: string; exeLocked?: boolean; supervisorSurvivesStop?: boolean; supervisorVia?: 'task' | 'unit' | 'manual'; supervisorGone?: boolean } = {}) {
+function harness(p: Platform, opts: { marker?: MarkerMode; failStep?: Step; serverStaysUp?: boolean; supervisorLine?: string; exeLocked?: boolean; supervisorSurvivesStop?: boolean; supervisorVia?: 'task' | 'unit' | 'manual'; supervisorGone?: boolean; supervisorNoHealth?: boolean } = {}) {
   const log: string[] = [];
   const events: string[] = [];
   const w = { installed: OLD as string | null, marker: opts.marker ?? 'absent' as MarkerMode, checks: 0, supervisorUp: true };
@@ -93,6 +93,8 @@ function harness(p: Platform, opts: { marker?: MarkerMode; failStep?: Step; serv
         // supervisorGone models the old uninstall having already deleted the task / unit file.
         if (step === 'supervisor') return ok(opts.supervisorGone ? '' : '__APRA_FLEET_SUPERVISOR_MOVED__\n');
         if (step === 'supervisor-restart' && opts.supervisorGone) return ok('__APRA_FLEET_SUPERVISOR_GONE__\n');
+        // The Windows task restart prints whether /api/health answered after schtasks /Run (exit 0 either way).
+        if (step === 'supervisor-restart' && p.os === 'windows') return ok(opts.supervisorNoHealth ? '__APRA_FLEET_SUPERVISOR_NO_HEALTH__\n' : '__APRA_FLEET_SUPERVISOR_UP__\n');
         return ok('');
       }
       if (c.includes('member-install.json')) {
@@ -797,14 +799,14 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
       expect(steps(h)).toEqual(['supervisor-check', 'supervisor-stop', 'supervisor-recheck', 'stop', 'stop-check', 'backup', 'exe-check', 'uninstall', 'move-data', 'install', 'supervisor-restart']);
       const cmds = flat(h.log);
       const stop = cmds.find(c => c.includes('__APRA_FLEET_SUPERVISOR_VIA__') && c.includes('Get-ScheduledTask'))!;
-      expect(stop).toContain("Get-ScheduledTask -TaskName 'ApraFleetSupervisor'");
+      expect(stop).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName 'ApraFleetSupervisor'");
       expect(stop).toContain("schtasks.exe /End /TN 'ApraFleetSupervisor'");
       expect(stop).toContain("Invoke-RestMethod -Method Post -Uri 'http://localhost:8788/api/shutdown' -ContentType 'application/json' -Body '{}'");
       expect(stop).toContain("'http://localhost:8788/api/health'");
       // The graceful shutdown comes first; the task is ended only as a fallback.
       expect(stop.indexOf('/api/shutdown')).toBeLessThan(stop.indexOf('schtasks.exe /End'));
       const restartCmd = flat([h.log.find(c => stepOf(c) === 'supervisor-restart')!])[0];
-      expect(restartCmd).toContain("Get-ScheduledTask -TaskName 'ApraFleetSupervisor'");
+      expect(restartCmd).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName 'ApraFleetSupervisor'");
       expect(restartCmd).toContain("schtasks.exe /Run /TN 'ApraFleetSupervisor'");
       if (r.state !== 'available') throw new Error('unreachable');
       expect(r.replaced?.notes).toEqual(['the idle fleet-sprint supervisor (port 8788) was stopped in step 0 and restarted after the install (the ApraFleetSupervisor scheduled task)']);
@@ -814,16 +816,18 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
   }
 
   for (const p of [WINDOWS, GITBASH]) {
-    it(`${p.shell}: with supervisor-stop reporting task, the final command of a successful replace-full is the plan's schtasks /Run`, async () => {
-      const h = harness(p, { supervisorLine: IDLE, supervisorVia: 'task' });
+    it(`${p.shell}: schtasks /Run exits 0 but /api/health never answers -> a warning with the manual command, not "restarted"`, async () => {
+      const h = harness(p, { supervisorLine: IDLE, supervisorNoHealth: true });
       const r = await ensureMemberFleetInstall(agentFor(p), h.deps, { replaceFull: true });
       expect(r).toMatchObject({ state: 'available', installed: true });
-      const plan = buildReplaceFullInstallPlan({
-        home: p.home, targetOs: p.os, shell: p.shell as never, provider: 'claude', installerPath: 'unused', stamp: STAMP, supervisor: { port: '8788', via: 'task' },
-      });
-      expect(flat([plan.supervisorRestart!.manual])[0]).toContain("schtasks.exe /Run /TN 'ApraFleetSupervisor'");
-      expect(stepOf(h.log.at(-1)!)).toBe('supervisor-restart');
-      expect(h.log.at(-1)).toBe(decodePowerShellEncodedCommand(plan.supervisorRestart!.command));
+      if (r.state !== 'available') throw new Error('unreachable');
+      const notes = r.replaced?.notes ?? [];
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).not.toContain('restarted after the install');
+      expect(notes[0]).toMatch(/^warning: .*restarting it \(the ApraFleetSupervisor scheduled task\) failed \(schtasks \/Run exited 0 but the supervisor did not answer http:\/\/localhost:8788\/api\/health within 30s;/);
+      expect(flat([notes[0]])[0]).toMatch(/restart it on the member with: [\s\S]*schtasks\.exe \/Run \/TN 'ApraFleetSupervisor'/);
+      const restartCmd = flat([h.log.find(c => stepOf(c) === 'supervisor-restart')!])[0];
+      expect(restartCmd).toContain("Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:8788/api/health'");
     });
   }
 

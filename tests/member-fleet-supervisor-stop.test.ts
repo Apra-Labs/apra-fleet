@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { buildSupervisorStop } from '../src/services/member-fleet-install.js';
+import { buildSupervisorStop, buildReplaceFullInstallPlan } from '../src/services/member-fleet-install.js';
 
 const PORT = '8788';
 
@@ -67,14 +67,14 @@ describe('buildSupervisorStop: graceful shutdown precedes schtasks /End (order)'
 interface StopRun { stdout: string; log: string[] }
 
 /** Run the emitted windows stop script with stubs. `task` null = no task registered. */
-export function runStop(name: string, opts: { task: string | null; healthDownAfterPost: boolean; healthDownAfterEnd?: boolean; pid?: string | null }): StopRun {
+export function runStop(name: string, opts: { task: string | null; healthDownAfterPost: boolean; healthDownAfterEnd?: boolean; pid?: string | null; taskUser?: string }): StopRun {
   const logFile = path.join(tmp, `${name}.log`);
   const script = path.join(tmp, `${name}.ps1`);
   const stubs = [
     `$global:posted = $false; $global:ended = $false`,
     `function Add-Log($m) { Add-Content -LiteralPath $env:STUB_LOG -Value $m }`,
     `function Start-Sleep { param($Seconds) }`,
-    `function Get-ScheduledTask { param($TaskName, $ErrorAction) Add-Log 'Get-ScheduledTask'; if ($env:STUB_TASK -eq '<none>') { throw 'no such task' }; [pscustomobject]@{ State = $env:STUB_TASK } }`,
+    `function Get-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction) Add-Log ('Get-ScheduledTask path=' + $TaskPath); if ($env:STUB_TASK -eq '<none>') { throw 'no such task' }; [pscustomobject]@{ State = $env:STUB_TASK; Principal = [pscustomobject]@{ UserId = $env:STUB_TASK_USER } } }`,
     `function Invoke-RestMethod { param($Method, $Uri, $ContentType, $Body, $TimeoutSec) ` +
       `if ($Method -eq 'Post') { Add-Log ('POST ' + $Uri); $global:posted = $true; return }; ` +
       `Add-Log ('GET ' + $Uri); if ($env:STUB_PID -eq '<fail>') { throw 'health failed' }; if ($env:STUB_PID -eq '<none>') { return [pscustomobject]@{ ok = $true } }; [pscustomobject]@{ pid = $env:STUB_PID } }`,
@@ -92,6 +92,8 @@ export function runStop(name: string, opts: { task: string | null; healthDownAft
       ...process.env,
       STUB_LOG: logFile,
       STUB_TASK: opts.task ?? '<none>',
+      // Default: the task's principal is the current user, in DOMAIN\user form.
+      STUB_TASK_USER: opts.taskUser ?? `SOMEDOMAIN\\${process.env.USERNAME ?? ''}`,
       STUB_PID: opts.pid === undefined ? '4242' : (opts.pid === null ? '<none>' : opts.pid),
       STUB_DOWN_AFTER_POST: opts.healthDownAfterPost ? '1' : '0',
       STUB_DOWN_AFTER_END: opts.healthDownAfterEnd === false ? '0' : '1',
@@ -155,6 +157,63 @@ describe.skipIf(!hasPs)('buildSupervisorStop: via is decided by task existence p
   it('5: task Running -> task (the old rule is kept), even without a pid', () => {
     const r = runStop('via5', { task: 'Running', healthDownAfterPost: true, pid: null });
     expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ task');
+  });
+
+  it('7: the lookup is pinned to the root task folder', () => {
+    const r = runStop('via7', { task: 'Ready', healthDownAfterPost: true, pid: '4242' });
+    expect(r.log.filter(l => l.startsWith('Get-ScheduledTask'))).toEqual(['Get-ScheduledTask path=\\']);
+  });
+
+  it('8: a task whose principal is another user -> manual, and it is never ended', () => {
+    const r = runStop('via8', { task: 'Running', healthDownAfterPost: false, pid: '4242', taskUser: 'SOMEDOMAIN\\someone-else' });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_VIA__ manual');
+    expect(r.log.filter(l => l.startsWith('schtasks'))).toEqual([]);
+  });
+});
+
+/** Run the emitted windows task restart (as powershell -EncodedCommand, like a Git Bash member) with stubs. */
+function runRestart(name: string, opts: { runRc: number; healthUp: boolean }): { stdout: string; status: number | null; log: string[] } {
+  const logFile = path.join(tmp, `${name}.log`);
+  const stubs = [
+    `function Add-Log($m) { Add-Content -LiteralPath $env:STUB_LOG -Value $m }`,
+    `function Start-Sleep { param($Seconds) }`,
+    `function Get-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction) Add-Log ('Get-ScheduledTask path=' + $TaskPath); [pscustomobject]@{ State = 'Ready' } }`,
+    `function Invoke-WebRequest { param($Uri, $TimeoutSec, [switch]$UseBasicParsing) Add-Log ('HEALTH ' + $Uri); if ($env:STUB_UP -ne '1') { throw 'down' } }`,
+    `function schtasks.exe { Add-Log ('schtasks ' + ($args -join ' ')); cmd.exe /c exit ([int]$env:STUB_RUN_RC) }`,
+  ].join('\n');
+  const plan = buildReplaceFullInstallPlan({
+    home: 'C:\\Users\\u', targetOs: 'windows', shell: 'powershell5' as never, provider: 'claude', installerPath: 'unused', stamp: '20260101T000000Z', supervisor: { port: PORT, via: 'task' },
+  });
+  const script = `${stubs}\n${plan.supervisorRestart!.manual}`;
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    encoding: 'utf8', timeout: PS_TIMEOUT_MS, killSignal: 'SIGKILL',
+    env: { ...process.env, STUB_LOG: logFile, STUB_UP: opts.healthUp ? '1' : '0', STUB_RUN_RC: String(opts.runRc) },
+  });
+  if (r.error || r.status === null) throw new Error(`restart script ${name} did not finish: ${r.error?.message ?? r.signal}`);
+  const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+  return { stdout: r.stdout, status: r.status, log };
+}
+
+describe.skipIf(!hasPs)('task restart: schtasks /Run exit 0 is not success until /api/health answers (Windows only)', () => {
+  it('health never answers -> NO_HEALTH, never UP, after a bounded number of probes', () => {
+    const r = runRestart('rs1', { runRc: 0, healthUp: false });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_NO_HEALTH__');
+    expect(r.stdout).not.toContain('__APRA_FLEET_SUPERVISOR_UP__');
+    expect(r.log.filter(l => l.startsWith('HEALTH '))).toHaveLength(30);
+    expect(r.log).toContain('Get-ScheduledTask path=\\');
+  });
+
+  it('health answers -> UP after one probe', () => {
+    const r = runRestart('rs2', { runRc: 0, healthUp: true });
+    expect(r.stdout).toContain('__APRA_FLEET_SUPERVISOR_UP__');
+    expect(r.log.filter(l => l.startsWith('HEALTH '))).toEqual([`HEALTH http://localhost:${PORT}/api/health`]);
+  });
+
+  it('a failing /Run exits non-zero and never probes health', () => {
+    const r = runRestart('rs3', { runRc: 1, healthUp: true });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).not.toContain('__APRA_FLEET_SUPERVISOR_UP__');
+    expect(r.log.filter(l => l.startsWith('HEALTH '))).toEqual([]);
   });
 });
 

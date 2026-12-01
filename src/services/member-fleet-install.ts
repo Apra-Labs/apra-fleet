@@ -934,6 +934,12 @@ export const SUPERVISOR_MOVED_SENTINEL = '__APRA_FLEET_SUPERVISOR_MOVED__';
 /** Tag the supervisor restart prints when the task / unit file it would start no longer exists. */
 export const SUPERVISOR_GONE_SENTINEL = '__APRA_FLEET_SUPERVISOR_GONE__';
 
+/** Tags the Windows task restart prints after schtasks /Run: /api/health answered, or did not within the wait. */
+export const SUPERVISOR_UP_SENTINEL = '__APRA_FLEET_SUPERVISOR_UP__';
+export const SUPERVISOR_NO_HEALTH_SENTINEL = '__APRA_FLEET_SUPERVISOR_NO_HEALTH__';
+/** How long (about, in seconds) the task restart waits for /api/health. */
+const SUPERVISOR_RESTART_WAIT_S = 30;
+
 /** What a successful replacement removed and where the backup is. */
 export interface ReplacedFullInstall {
   /** The replaced install's version. */
@@ -1006,7 +1012,8 @@ function memberForms(targetOs: TargetOS, shell: MemberShell, posixForm: string, 
  * Stop the idle fleet-sprint supervisor listening on `port`, tolerant of every
  * part failing (the re-check that follows decides). Windows order: decide how
  * it runs (via task | manual): via is task when
- * Get-ScheduledTask finds the task AND either its State is Running or
+ * Get-ScheduledTask finds the task (root folder, principal is the current
+ * user) AND either its State is Running or
  * /api/health answers with an integer pid (the documented At log on recipe
  * detaches the supervisor and the task itself ends with exit 0, so a live
  * supervisor can have a task that is no longer Running). The process command
@@ -1031,7 +1038,8 @@ export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port
   const base = `http://localhost:${port}/api`;
   const ps =
     // Part 1: decide 'via' (no side effects). The pid is only integer-checked, never placed in a command.
-    `$via = 'manual'; $running = $false; $exists = $false; try { $t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; $exists = $true; if ([string]$t.State -eq 'Running') { $running = $true } } catch {}; ` +
+    // The task counts only in the root folder and when it runs as the current user.
+    `$via = 'manual'; $running = $false; $exists = $false; try { $t = Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; $u = [string]$t.Principal.UserId; if ($u -and $u.Split('\\')[-1] -eq $env:USERNAME) { $exists = $true; if ([string]$t.State -eq 'Running') { $running = $true } } } catch {}; ` +
     `$pidOk = $false; try { $h = Invoke-RestMethod -Uri '${base}/health' -TimeoutSec 2; if ([string]$h.pid -match '^[0-9]+$') { $pidOk = $true } } catch {}; ` +
     `if ($exists -and ($running -or $pidOk)) { $via = 'task' }; ` +
     `Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via); ` +
@@ -1056,18 +1064,28 @@ export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port
  * on a platform with neither. On Windows via is 'task' whenever the scheduled
  * task exists and the supervisor was Running or answered /api/health with an
  * integer pid (see buildSupervisorStop), including an At log on task that has
- * already ended after detaching the supervisor.
+ * already ended after detaching the supervisor. The task restart then waits
+ * (bounded) for /api/health and prints whether it answered.
  */
 function buildSupervisorRestart(
-  targetOs: TargetOS, shell: MemberShell, via: SupervisorRunVia | undefined, unit: string, backupUnit: string, unitDir: string,
+  targetOs: TargetOS, shell: MemberShell, via: SupervisorRunVia | undefined, unit: string, backupUnit: string, unitDir: string, port: string,
 ): MemberCommandForms | null {
   if (via === 'task' && targetOs === 'windows') {
     // The old binary's uninstall deletes this task (and workflows/, which a
     // member install does not bring back) when the supervisor ran from the
     // installed tree, so the task may be gone: say so instead of failing.
+    // schtasks /Run exits 0 when it only attempted the start (e.g. a "run
+    // only when user is logged on" task with no logon session), so success
+    // is SUPERVISOR_UP_SENTINEL: /api/health answered within the bounded wait.
+    // A failed /Run ends on cmd.exe /c exit so the exit code stays non-zero
+    // without `exit` (which would end a session the manual form is pasted into).
     const ps =
-      `$t = Get-ScheduledTask -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction SilentlyContinue; ` +
-      `if ($t) { schtasks.exe /Run /TN '${SUPERVISOR_TASK_NAME}' } else { Write-Output '${SUPERVISOR_GONE_SENTINEL}'; $global:LASTEXITCODE = 0 }`;
+      `$t = Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction SilentlyContinue; ` +
+      `if ($t) { schtasks.exe /Run /TN '${SUPERVISOR_TASK_NAME}'; $rc = $LASTEXITCODE; if ($rc -eq 0) { ` +
+      `$up = $false; $deadline = (Get-Date).AddSeconds(${SUPERVISOR_RESTART_WAIT_S + 15}); ` +
+      `for ($i = 0; $i -lt ${SUPERVISOR_RESTART_WAIT_S} -and (Get-Date) -lt $deadline; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:${port}/api/health' -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 } }; ` +
+      `if ($up) { Write-Output '${SUPERVISOR_UP_SENTINEL}' } else { Write-Output '${SUPERVISOR_NO_HEALTH_SENTINEL}' } } else { cmd.exe /c exit $rc } } ` +
+      `else { Write-Output '${SUPERVISOR_GONE_SENTINEL}'; $global:LASTEXITCODE = 0 }`;
     return memberForms(targetOs, shell,
       `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(ps, 'utf16le').toString('base64')}`,
       ps);
@@ -1146,7 +1164,7 @@ export function buildReplaceFullInstallPlan(opts: {
   const supervisorCheck = buildInstallCommandFor(installerPath, ['fleet-se-check'], targetOs, shell);
   const supervisorStop = supervisor ? buildSupervisorStop(targetOs, shell, supervisor.port) : null;
   const unitDir = j('.config', 'systemd', 'user');
-  const supervisorRestart = supervisor ? buildSupervisorRestart(targetOs, shell, supervisor.via, unit, backupUnit, unitDir) : null;
+  const supervisorRestart = supervisor ? buildSupervisorRestart(targetOs, shell, supervisor.via, unit, backupUnit, unitDir, supervisor.port) : null;
   const steps: ReplaceFullInstallPlan['steps'] = [
     { name: 'supervisor-check', command: supervisorCheck },
     ...(supervisorStop
@@ -1459,6 +1477,10 @@ async function replaceFullInstall(
         if (rr.code !== 0) failure = `exited ${rr.code}: ${(rr.stderr.trim() || rr.stdout.trim()).slice(-300)}`;
       } catch (err: unknown) {
         failure = err instanceof Error ? err.message : String(err);
+      }
+      // A task start counts only when the supervisor then answered /api/health.
+      if (failure === null && supervisor.via === 'task' && !rrStdout.includes(SUPERVISOR_GONE_SENTINEL) && !rrStdout.includes(SUPERVISOR_UP_SENTINEL)) {
+        failure = `schtasks /Run exited 0 but the supervisor did not answer http://localhost:${supervisor.port}/api/health within ${SUPERVISOR_RESTART_WAIT_S}s; the task may not have run, e.g. a "run only when user is logged on" task with no logon session`;
       }
       if (failure === null && rrStdout.includes(SUPERVISOR_GONE_SENTINEL)) {
         notes.push(`the idle fleet-sprint supervisor (port ${supervisor.port}) was stopped in step 0 and was NOT restarted: ${how} no longer exists. The full install's uninstall removed it together with the installed fleet-sprint (workflows/), and a member install does not carry fleet-sprint, so the supervisor went away with the full install. Nothing to run here; install fleet-sprint on this member again only if a supervisor is wanted`);
