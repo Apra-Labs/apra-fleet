@@ -425,8 +425,8 @@ const DEFERRED_START_POLL_MS = 100;
 
 /**
  * PowerShell that first writes the start marker (proof it really runs), then
- * waits for this PID to exit and removes dir (retrying briefly). The marker is
- * left for the launching process to consume.
+ * waits for this PID to exit and removes dir (retrying briefly). It then removes the
+ * marker (a launcher that saw it has already consumed it).
  */
 export function deferredDeleteScript(pid: number, dir: string, markerPath: string): string {
   const q = (v: string): string => v.replace(/'/g, "''");
@@ -436,6 +436,7 @@ export function deferredDeleteScript(pid: number, dir: string, markerPath: strin
     `for ($i = 0; $i -lt 30; $i++) {`,
     `  try { Remove-Item -LiteralPath '${q(dir)}' -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
     `}`,
+    `Remove-Item -LiteralPath '${q(markerPath)}' -Force -ErrorAction SilentlyContinue`,
   ].join('\n');
 }
 

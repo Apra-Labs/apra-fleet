@@ -1015,6 +1015,8 @@ describe('uninstall', () => {
       expect(script).toContain(config.BIN_DIR);
       // The marker is written BEFORE the wait, so it proves the script really ran.
       expect(script.indexOf(marker)).toBeLessThan(script.indexOf('Wait-Process'));
+      // ...and removed again at the very end.
+      expect(script.lastIndexOf(marker)).toBeGreaterThan(script.indexOf('Remove-Item -LiteralPath'));
       const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
       expect(out).toContain(exePath);
       expect(out).toContain(`Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`);
