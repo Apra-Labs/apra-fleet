@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync, execFileSync, spawn } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import * as readline from 'node:readline/promises';
-import { runUninstall } from '../src/cli/uninstall.js';
+import { runUninstall, deferredDeleteScript } from '../src/cli/uninstall.js';
 import * as config from '../src/cli/config.js';
 import * as install from '../src/cli/install.js';
 import { serverVersion } from '../src/version.js';
@@ -995,24 +995,26 @@ describe('uninstall', () => {
     it('win32 + EPERM only on process.execPath: removes the rest, spawns a deferred delete, exits 0', async () => {
       setProcess('win32');
       const { remove, removed } = failing({ [exePath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const consoleSpy = vi.spyOn(console, 'log');
 
-      await runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} });
+      await runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} });
 
       for (const p of [doltPath, path.join(config.BIN_DIR, 'other.dll'), config.HOOKS_DIR, config.SCRIPTS_DIR]) {
         expect(removed).toContain(p);
       }
       expect(vi.mocked(fs.unlinkSync)).toHaveBeenCalledWith(path.join(config.FLEET_BASE, 'data', 'install-config.json'));
-      expect(spawnDetached).toHaveBeenCalledTimes(1);
-      const [cmd, args] = spawnDetached.mock.calls[0];
-      expect(cmd).toBe(FAKE_POWERSHELL);
-      // A Windows path: path.win32 so the check holds on POSIX runners too.
-      expect(path.win32.isAbsolute(cmd)).toBe(true);
-      const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+      expect(startDeferredDelete).toHaveBeenCalledTimes(1);
+      const [pid, dir, marker] = startDeferredDelete.mock.calls[0] as unknown as [number, string, string];
+      expect(pid).toBe(process.pid);
+      expect(dir).toBe(config.BIN_DIR);
+      expect(path.isAbsolute(marker)).toBe(true);
+      const script = deferredDeleteScript(pid, dir, marker);
       expect(script).toContain(`Wait-Process -Id ${process.pid}`);
       expect(script).toContain(config.BIN_DIR);
+      // The marker is written BEFORE the wait, so it proves the script really ran.
+      expect(script.indexOf(marker)).toBeLessThan(script.indexOf('Wait-Process'));
       const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
       expect(out).toContain(exePath);
       expect(out).toContain(`Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`);
@@ -1020,17 +1022,50 @@ describe('uninstall', () => {
       expect(process.exit).not.toHaveBeenCalled();
     });
 
-    it('win32 default spawn is detached and hidden', async () => {
+    function runFailing(deferred: (...a: any[]) => any) {
       setProcess('win32');
-      const { remove } = failing({ [exePath]: 'EBUSY' });
-      const unref = vi.fn();
-      vi.mocked(spawn).mockReturnValue({ unref } as any);
+      const { remove } = failing({ [exePath]: 'EPERM' });
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const consoleSpy = vi.spyOn(console, 'log');
+      return {
+        run: () => runUninstall(['--yes'], { remove, startDeferredDelete: deferred as any, sleep: () => {} }),
+        out: () => consoleSpy.mock.calls.map(c => c.join(' ')).join('\n'),
+        err: () => errSpy.mock.calls.map(c => c.join(' ')).join('\n'),
+      };
+    }
+    const manualCmd = () => `Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`;
+    const keptBlock = (text: string) => (text.split('Kept (intentionally):')[1] ?? '').split(/\r?\n\r?\n/)[0];
+    const BACKGROUND_LINE ='A background process will remove';
 
-      await runUninstall(['--yes'], { remove, sleep: () => {} });
+    for (const [label, deferred] of [
+      ['launch throws', () => { throw new Error('WMI launch failed'); }],
+      ['non-zero ReturnValue (launcher throws)', () => { throw new Error('Win32_Process.Create failed with code 9'); }],
+      ['marker never appears', () => ({ started: false, detail: 'no start marker' })],
+    ] as Array<[string, () => unknown]>) {
+      it(`win32 deferred delete not started (${label}): manual command, no background line, exit 1, bin reported once`, async () => {
+        const h = runFailing(vi.fn(deferred));
+        await expect(h.run()).rejects.toThrow('exit');
+        expect(process.exit).toHaveBeenCalledWith(1);
+        const all = h.out() + '\n' + h.err();
+        expect(all).toContain(manualCmd());
+        expect(all).not.toContain(BACKGROUND_LINE);
+        expect(all).not.toContain('Uninstall complete.');
+        expect(all).toContain('NOT removed');
+        // bin/ is not repeated under the Kept section.
+        const kept = keptBlock(h.out());
+        expect(kept).not.toContain(config.BIN_DIR);
+      });
+    }
 
-      expect(spawn).toHaveBeenCalledWith(FAKE_POWERSHELL, expect.arrayContaining(['-EncodedCommand']),
-        expect.objectContaining({ detached: true, windowsHide: true }));
-      expect(unref).toHaveBeenCalled();
+    it('win32 deferred delete started: background line printed, exit 0, bin not repeated under Kept', async () => {
+      const h = runFailing(vi.fn(() => ({ started: true })));
+      await h.run();
+      expect(process.exit).not.toHaveBeenCalled();
+      expect(h.out()).toContain(BACKGROUND_LINE);
+      expect(h.out()).toContain(manualCmd());
+      expect(h.out()).toContain('Uninstall complete.');
+      const kept = keptBlock(h.out());
+      expect(kept).not.toContain(config.BIN_DIR);
     });
 
     it('win32: process.execPath in a different case / separator style still counts as the locked exe', async () => {
@@ -1038,12 +1073,12 @@ describe('uninstall', () => {
       // execPath's case can differ from the readdir join that names the failure.
       Object.defineProperty(process, 'execPath', { value: exePath.toUpperCase().replace(/\\/g, '/'), configurable: true });
       const { remove } = failing({ [exePath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} });
+      await runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} });
 
-      expect(spawnDetached).toHaveBeenCalledTimes(1);
+      expect(startDeferredDelete).toHaveBeenCalledTimes(1);
       expect(errSpy).not.toHaveBeenCalled();
       expect(process.exit).not.toHaveBeenCalled();
     });
@@ -1051,13 +1086,13 @@ describe('uninstall', () => {
     it('win32 + EPERM on a different BIN_DIR file: retried, reported, exit 1, the rest still removed', async () => {
       setProcess('win32');
       const { remove, removed } = failing({ [doltPath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await expect(runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} })).rejects.toThrow('exit');
+      await expect(runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} })).rejects.toThrow('exit');
 
       expect(remove.mock.calls.filter(c => c[0] === doltPath).length).toBeGreaterThan(1);
-      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(startDeferredDelete).not.toHaveBeenCalled();
       expect(process.exit).toHaveBeenCalledWith(1);
       expect(errSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain(doltPath);
       for (const p of [exePath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
@@ -1085,11 +1120,11 @@ describe('uninstall', () => {
       it('win32 full uninstall: exits 1 naming the exe and the holder; no service, workflow, skill, hook, setting or BIN_DIR entry is touched', async () => {
         const probeLocked = vi.fn((p: string) => busy(p));
         const remove = vi.fn();
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const sleep = vi.fn();
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await expect(runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, spawnDetached, sleep })).rejects.toThrow('exit');
+        await expect(runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, startDeferredDelete, sleep })).rejects.toThrow('exit');
 
         expect(process.exit).toHaveBeenCalledWith(1);
         expect(probeLocked).toHaveBeenCalledWith(exePath);
@@ -1097,7 +1132,7 @@ describe('uninstall', () => {
         expect(probeLocked).toHaveBeenCalledTimes(3);
         expect(sleep).toHaveBeenCalledTimes(2);
         assertNothingRemoved(remove);
-        expect(spawnDetached).not.toHaveBeenCalled();
+        expect(startDeferredDelete).not.toHaveBeenCalled();
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain(exePath);
         expect(err).toContain('EBUSY');
@@ -1140,13 +1175,13 @@ describe('uninstall', () => {
         Object.defineProperty(process, 'execPath', { value: exePath, configurable: true });
         const probeLocked = vi.fn((p: string) => busy(p));
         const { remove, removed } = failing({ [exePath]: 'EPERM' });
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, spawnDetached, sleep: () => {} });
+        await runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, startDeferredDelete, sleep: () => {} });
 
         expect(probeLocked).not.toHaveBeenCalled();
-        expect(spawnDetached).toHaveBeenCalledTimes(1);
+        expect(startDeferredDelete).toHaveBeenCalledTimes(1);
         for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
         expect(mcpSvcMgr.unregister).toHaveBeenCalled();
         expect(errSpy).not.toHaveBeenCalled();
@@ -1160,17 +1195,17 @@ describe('uninstall', () => {
           { pid: 999, exePath: path.join(os.tmpdir(), 'other', 'apra-fleet.exe') },
         ]);
         const remove = vi.fn();
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const sleep = vi.fn();
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await expect(runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, spawnDetached, sleep })).rejects.toThrow('exit');
+        await expect(runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, startDeferredDelete, sleep })).rejects.toThrow('exit');
 
         expect(process.exit).toHaveBeenCalledWith(1);
         expect(runningProcesses).toHaveBeenCalledTimes(3);
         expect(sleep).toHaveBeenCalledTimes(2);
         assertNothingRemoved(remove);
-        expect(spawnDetached).not.toHaveBeenCalled();
+        expect(startDeferredDelete).not.toHaveBeenCalled();
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain('E-UNINSTALL-EXE-IN-USE');
         expect(err).toContain('pid 4321');
@@ -1189,14 +1224,14 @@ describe('uninstall', () => {
           ...(++calls === 1 ? [{ pid: 4321, exePath }] : []),
         ]);
         const { remove, removed } = failing({ [exePath]: 'EPERM' });
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, spawnDetached, sleep: () => {} });
+        await runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, startDeferredDelete, sleep: () => {} });
 
         expect(runningProcesses).toHaveBeenCalledTimes(2);
         expect(process.exit).not.toHaveBeenCalled();
-        expect(spawnDetached).toHaveBeenCalledTimes(1);
+        expect(startDeferredDelete).toHaveBeenCalledTimes(1);
         for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
       });
 
@@ -1206,7 +1241,7 @@ describe('uninstall', () => {
         ['win32', ['--yes', '--llm', 'claude']],
       ] as const)('%s %j: the probe is not run (only a real full Windows uninstall decides removability)', async (platform, args) => {
         const probeLocked = vi.fn((p: string) => busy(p));
-        await runUninstall([...args], { platform, probeLocked, remove: vi.fn(), spawnDetached: vi.fn(), sleep: () => {} }).catch(() => {});
+        await runUninstall([...args], { platform, probeLocked, remove: vi.fn(), startDeferredDelete: vi.fn(), sleep: () => {} }).catch(() => {});
         expect(probeLocked).not.toHaveBeenCalled();
       });
     });
@@ -1214,12 +1249,12 @@ describe('uninstall', () => {
     it.each(['EPERM', 'EIO'])('non-Windows %s on the exe: exit 1, other targets still removed, no deferred delete', async (code) => {
       setProcess('linux');
       const { remove, removed } = failing({ [exePath]: code });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await expect(runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} })).rejects.toThrow('exit');
+      await expect(runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} })).rejects.toThrow('exit');
 
-      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(startDeferredDelete).not.toHaveBeenCalled();
       expect(process.exit).toHaveBeenCalledWith(1);
       for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
     });

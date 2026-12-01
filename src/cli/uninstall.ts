@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import * as readlinePromises from 'node:readline/promises';
 import { serverVersion } from '../version.js';
 import { windowsExecutable } from '../os/windows-executable.js';
@@ -278,8 +278,11 @@ function printKeptSection(
   keptUserWorkflows: string[],
   keptSupervisorRegs: SupervisorRegistration[],
   claudeModPlanned: boolean,
+  reportedElsewhere: string[] = [],
 ): void {
-  const plannedRemovals = new Set<string>();
+  // Names reported once already (bin/ when its deferred removal is pending or
+  // failed) are never repeated under Kept.
+  const plannedRemovals = new Set<string>(reportedElsewhere);
   if (dryRun) {
     for (const p of [BIN_DIR, HOOKS_DIR, SCRIPTS_DIR, NODE_MODULES_DIR, SCHEMAS_DIR]) plannedRemovals.add(path.basename(p));
     if (claudeModPlanned) plannedRemovals.add(path.basename(claudePluginsDir()));
@@ -328,8 +331,12 @@ function printKeptSection(
 export interface UninstallDeps {
   /** Remove one path (recursive, forced). Default: fs.rmSync. */
   remove?: (p: string) => void;
-  /** Launch a command detached and hidden. Default: child_process.spawn + unref. */
-  spawnDetached?: (cmd: string, args: string[]) => void;
+  /**
+   * Start the deferred removal of `dir` once `pid` exits and confirm it began
+   * (marker file written at `markerPath`). Returns started:false (with detail)
+   * when it did not start; may also throw. Default: launchDeferredDelete.
+   */
+  startDeferredDelete?: (pid: number, dir: string, markerPath: string) => DeferredDeleteResult;
   /** Pause between removal retries. Default: a short synchronous wait. */
   sleep?: (ms: number) => void;
   /** Host platform. Default: process.platform. */
@@ -351,11 +358,6 @@ const LOCK_RETRY_MS = 500;
 
 function defaultRemove(p: string): void {
   fs.rmSync(p, { recursive: true, force: true });
-}
-
-function defaultSpawnDetached(cmd: string, args: string[]): void {
-  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
 }
 
 function defaultSleep(ms: number): void {
@@ -413,15 +415,60 @@ function errCode(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | undefined)?.code;
 }
 
-/** PowerShell that waits for this PID to exit, then removes dir (retrying briefly). */
-function deferredDeleteScript(pid: number, dir: string): string {
-  const q = dir.replace(/'/g, "''");
+export interface DeferredDeleteResult {
+  started: boolean;
+  detail?: string;
+}
+
+const DEFERRED_START_WAIT_MS = 10000;
+const DEFERRED_START_POLL_MS = 100;
+
+/**
+ * PowerShell that first writes the start marker (proof it really runs), then
+ * waits for this PID to exit and removes dir (retrying briefly). The marker is
+ * left for the launching process to consume.
+ */
+export function deferredDeleteScript(pid: number, dir: string, markerPath: string): string {
+  const q = (v: string): string => v.replace(/'/g, "''");
   return [
+    `Set-Content -LiteralPath '${q(markerPath)}' -Value 'started'`,
     `try { Wait-Process -Id ${pid} -ErrorAction SilentlyContinue } catch {}`,
     `for ($i = 0; $i -lt 30; $i++) {`,
-    `  try { Remove-Item -LiteralPath '${q}' -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
+    `  try { Remove-Item -LiteralPath '${q(dir)}' -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
     `}`,
   ].join('\n');
+}
+
+function encodePs(script: string): string {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+/**
+ * Launch the deferred delete through WMI (Win32_Process.Create), which -- like
+ * execute_command's long_running tasks -- creates the process outside the
+ * caller's job object, so it survives this process exiting. Throws on a
+ * non-zero ReturnValue, then waits a bounded time for the child's start marker.
+ * Windows only. Removes the marker once seen.
+ */
+export function launchDeferredDelete(pid: number, dir: string, markerPath: string): DeferredDeleteResult {
+  const ps = windowsExecutable('powershell.exe');
+  const q = (v: string): string => v.replace(/'/g, "''");
+  const innerArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(pid, dir, markerPath))];
+  const commandLine = `"${ps}" ${innerArgs.join(' ')}`;
+  const launcher = [
+    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' }`,
+    `if ($r.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($r.ReturnValue)"; exit 1 }`,
+  ].join('\n');
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(launcher)],
+    { stdio: 'pipe', windowsHide: true, timeout: 30000 });
+  for (let waited = 0; waited <= DEFERRED_START_WAIT_MS; waited += DEFERRED_START_POLL_MS) {
+    if (fs.existsSync(markerPath)) {
+      try { fs.unlinkSync(markerPath); } catch { /* best effort */ }
+      return { started: true };
+    }
+    defaultSleep(DEFERRED_START_POLL_MS);
+  }
+  return { started: false, detail: `the deferred delete process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s` };
 }
 
 /**
@@ -733,6 +780,7 @@ Options:
 
   const removalFailures: RemovalFailure[] = [];
   let deferredDelete: { dir: string; command: string } | null = null;
+  let binDeferred: { dir: string; command: string } | null = null;
   if (!dryRun && isFullUninstall) {
     const remove = deps.remove ?? defaultRemove;
     const sleep = deps.sleep ?? defaultSleep;
@@ -783,20 +831,30 @@ Options:
       && removalFailures.every(f => sameWin32Path(f.path, process.execPath) && (errCode(f.error) === 'EPERM' || errCode(f.error) === 'EBUSY'));
     if (lockedExeOnly) {
       const manual = `Remove-Item -LiteralPath '${BIN_DIR.replace(/'/g, "''")}' -Recurse -Force`;
+      binDeferred = { dir: BIN_DIR, command: manual };
+      const markerPath = path.join(os.tmpdir(), `apra-fleet-uninstall-${process.pid}-${Date.now()}.started`);
+      let failure: unknown = null;
       try {
-        const encoded = Buffer.from(deferredDeleteScript(process.pid, BIN_DIR), 'utf16le').toString('base64');
-        (deps.spawnDetached ?? defaultSpawnDetached)(windowsExecutable('powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded]);
-        deferredDelete = { dir: BIN_DIR, command: manual };
-        removalFailures.length = 0;
+        const res = (deps.startDeferredDelete ?? launchDeferredDelete)(process.pid, BIN_DIR, markerPath);
+        if (res.started) {
+          deferredDelete = binDeferred;
+          removalFailures.length = 0;
+        } else {
+          failure = new Error(res.detail ?? 'the deferred delete process did not start');
+        }
       } catch (e) {
-        removalFailures.push({ path: 'deferred-delete', error: e });
+        failure = e;
+      }
+      if (failure) {
+        removalFailures.length = 0;
+        removalFailures.push({ path: BIN_DIR, error: new Error(`NOT removed: ${failure instanceof Error ? failure.message : String(failure)}`) });
       }
     }
   }
 
   if (isFullUninstall) {
-    printKeptSection(dryRun, keptUserWorkflows, supervisorCleanup.kept, claudeModPlanned);
+    printKeptSection(dryRun, keptUserWorkflows, supervisorCleanup.kept, claudeModPlanned,
+      binDeferred ? [path.basename(BIN_DIR)] : []);
   }
 
   // One final status line: "Uninstall complete." only when nothing failed;
@@ -829,6 +887,10 @@ Options:
       console.error('\nUninstall incomplete: the following path(s) could not be removed:');
       for (const f of removalFailures) {
         console.error(`  - ${f.path}: ${f.error instanceof Error ? f.error.message : String(f.error)}`);
+      }
+      if (binDeferred && removalFailures.some(f => f.path === binDeferred!.dir)) {
+        console.error('  Remove it manually with:');
+        console.error(`    ${binDeferred.command}`);
       }
     }
     process.exit(1);
