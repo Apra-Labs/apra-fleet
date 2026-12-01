@@ -1966,6 +1966,23 @@
       "updated_at": "2026-09-25T22:26:30.685Z"
     },
     {
+      "id": "5b374615-551c-4a6d-b5c8-e1da84bee48b",
+      "type": "learning",
+      "title": "spawnSync in vitest tests needs an explicit timeout or a hang defeats per-test timeouts",
+      "summary": "tests/member-fleet-supervisor-stop.test.ts runs the emitted PowerShell with spawnSync and no timeout. spawnSync blocks the worker event loop, so vitest's per-test timeout cannot fire, and a stalled child holds the whole vitest stage until the run-all-tests wall-clock kill.",
+      "symbols": [],
+      "source_files": [
+        "tests/member-fleet-supervisor-stop.test.ts",
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T03:43:28.541Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "bfa7ff7a8eba998363f061237c9934491ce0e637",
+        "tests/member-fleet-supervisor-stop.test.ts": "55ae47dd785a741005bbc7933748a20287da889c"
+      }
+    },
+    {
       "id": "5b8dec9a-f054-4867-8422-a7cb3e008952",
       "type": "learning",
       "title": "dist-pm does not prune orphaned dist/agents schemas, so the dist staleness guard can fail in a way dist-pm cannot fix",
