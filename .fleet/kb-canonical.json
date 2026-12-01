@@ -5073,6 +5073,31 @@
       }
     },
     {
+      "id": "eac37735-d547-41b4-979f-f7c7623a3fea",
+      "type": "knowledge",
+      "title": "A terminal closed after an OOB refusal returns the refusal via lastRefusal",
+      "summary": "submitPassword records a validator refusal on the pending entry (lastRefusal). When the spawned terminal ends without a delivery, collectOobInput returns that refusal with refused:true instead of the generic cancelled message; register_member appends 'Member was NOT registered.'.",
+      "symbols": [
+        "collectOobInput",
+        "submitPassword",
+        "OobCollectResult",
+        "SERVER_LAUNCHED_FLAG",
+        "waitForEnterToClose"
+      ],
+      "source_files": [
+        "src/services/auth-socket.ts",
+        "src/cli/secret.ts",
+        "src/tools/register-member.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T23:14:49.868Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "498224406a88854ef04d12ac263351dfd5476e8e",
+        "src/services/auth-socket.ts": "e422de6d92c6797c535d7d765ff73d3f1d436454",
+        "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+      }
+    },
+    {
       "id": "eb76e49e-0a86-41ea-822d-16bb77d9e3b8",
       "type": "knowledge",
       "title": "needs-external-evidence count sees a gap bug only via integ bugsFiled",
