@@ -640,9 +640,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T05:52:54.736Z",
       "source_file_hashes": {
-        "src/services/credential-store.ts": "79a3c6b1afabf3be5149692f03dec39866dc14bf",
-        "src/tools/credential-store-set.ts": "85d0d96da81436962e8331265336a6eeb441f143",
-        "tests/credential-store-set-keeps-restrictions.test.ts": "a3dff491fd857ad49716f67ce65f659742f1c110"
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2",
+        "tests/credential-store-set-keeps-restrictions.test.ts": "9f096accaa4dd290e9062af487de2ba10748f48f"
       }
     },
     {
@@ -3936,8 +3936,8 @@
       "updated_at": "2026-12-01T04:02:37.972Z",
       "source_file_hashes": {
         "src/cli/secret.ts": "d183616be7797ca57155c3fa689a5f0dac8e1cd1",
-        "src/services/credential-store.ts": "79a3c6b1afabf3be5149692f03dec39866dc14bf",
-        "src/tools/credential-store-set.ts": "85d0d96da81436962e8331265336a6eeb441f143"
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2"
       }
     },
     {
