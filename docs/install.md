@@ -568,6 +568,8 @@ following so the manual steps above are not needed in the common cases:
   replacement refuse up front. Every rollback from step 2 onward begins with the
   supervisor stop and ends with its restart. If the old uninstall already
   removed the task or unit, the restart reports that as a note, not a failure.
+  - *Linux stop.* The user unit is stopped, then `POST /api/shutdown` and a
+    wait for `/api/health` to stop answering.
   - *Windows stop order.* The stop is graceful first: `POST /api/shutdown`
     (the supervisor treats an unsigned loopback caller as the local admin), then
     a wait of up to 30s for `/api/health` to stop answering. `schtasks /End` runs
