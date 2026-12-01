@@ -3994,6 +3994,30 @@
       }
     },
     {
+      "id": "bfa6c813-acc1-48aa-8d60-1ce818b0bb86",
+      "type": "learning",
+      "title": "Git Bash cannot source /dev/stdin when stdin is a Windows pipe; use eval \"$(cat)\"",
+      "summary": "Under Git for Windows bash (msys 5.2.37), '. /dev/stdin' and '. /proc/self/fd/0' fail with 'No such file or directory' when stdin is a Windows pipe. 'eval \"$(cat)\"' reads the whole payload to EOF and runs it in the same bash process. Remote oversized Git Bash commands are delivered this way over the SSH channel stdin.",
+      "symbols": [
+        "remoteExecDelivery",
+        "GITBASH_STDIN_EVAL_COMMAND",
+        "GITBASH_INLINE_COMMAND_MAX_BYTES",
+        "execCommand"
+      ],
+      "source_files": [
+        "src/services/gitbash-command-delivery.ts",
+        "src/services/ssh.ts",
+        "tests/ssh-gitbash-stdin-delivery.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T13:46:54.295Z",
+      "source_file_hashes": {
+        "src/services/gitbash-command-delivery.ts": "377ea6b4da55d73fefa3d7d90f31d5d21ac6b65b",
+        "src/services/ssh.ts": "11eaeb236357a5c30ddc98cfef0438e9ffff831e",
+        "tests/ssh-gitbash-stdin-delivery.test.ts": "f83bed4e9232bb854e391c60af7f846562df70d8"
+      }
+    },
+    {
       "id": "bfcfe1fe-571d-4f3a-a0ce-04fedcd7a088",
       "type": "learning",
       "title": "APRA_TEST_SUITES_JSON narrowing leaks into run-all-tests-suite-enumeration test",
