@@ -135,9 +135,54 @@ function preinstallChildPackage(): void {
   }
 }
 
+let cypherSeq = 0;
+
+function excerpt(text: string): string {
+  return text.length <= 1000 ? text : `${text.slice(0, 500)} ... [${text.length - 1000} chars omitted] ... ${text.slice(-500)}`;
+}
+
+function extractJsonObject(text: string): { markdown: string } | undefined {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < start) return undefined;
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as { markdown: string };
+  } catch {
+    return undefined;
+  }
+}
+
+// gitnexus prints a cypher result with one fs.writeSync(1, ...). On a pipe that can
+// come back partial or fail with EAGAIN for a large payload (the result then goes to
+// stderr or is cut short), so stdout and stderr go to regular files in the scratch dir.
 function cypherRows(query: string): Array<Record<string, string>> {
-  const out = gitnexus('cypher', query);
-  const parsed = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)) as { markdown: string };
+  const outFile = path.join(scratch, `cypher-${++cypherSeq}.out`);
+  const errFile = path.join(scratch, `cypher-${cypherSeq}.err`);
+  const outFd = fs.openSync(outFile, 'w');
+  const errFd = fs.openSync(errFile, 'w');
+  let failure = '';
+  try {
+    const quoted = process.platform === 'win32' && /\s/.test(query) ? `"${query}"` : query;
+    execFileSync(npx, ['-y', ANALYZER, 'cypher', quoted], {
+      cwd: repo, timeout: 480_000, stdio: ['ignore', outFd, errFd],
+      shell: process.platform === 'win32', windowsHide: true,
+    });
+  } catch (err) {
+    failure = `gitnexus cypher exited abnormally: ${(err as Error).message}\n`;
+  } finally {
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
+  }
+  const stdout = fs.readFileSync(outFile, 'utf8');
+  const stderr = fs.readFileSync(errFile, 'utf8');
+  const parsed = extractJsonObject(stdout) ?? extractJsonObject(stderr);
+  if (!parsed || typeof parsed.markdown !== 'string') {
+    throw new Error(
+      `${failure}no complete JSON result from gitnexus cypher.\nquery: ${query}\n` +
+      `stdout bytes: ${Buffer.byteLength(stdout)}\nstdout: ${excerpt(stdout)}\n` +
+      `stderr bytes: ${Buffer.byteLength(stderr)}\nstderr: ${excerpt(stderr)}`,
+    );
+  }
   return parseMarkdownTable(parsed.markdown);
 }
 
