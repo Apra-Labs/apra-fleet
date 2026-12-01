@@ -188,7 +188,7 @@ function descendants(root) {
 }
 
 // Budgets scale with test concurrency. The fake sync outlives the WORST-CASE
-// (largest scaling) heartbeat wait + kill deadline by at least 20s, so a
+// (largest scaling) heartbeat wait + kill deadline by at least 60s, so a
 // broken killPid cannot pass merely because the fake finished on its own.
 const KILL_TEST_TIMEOUT_MS = scaledTimeout(120_000);
 const FIRST_HEARTBEAT_WAIT_MS = scaledTimeout(30_000);
