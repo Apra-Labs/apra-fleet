@@ -1798,7 +1798,9 @@ export class ApraFleet {
      * members and a still-future expiry (an already-passed expiry is dropped
      * and the result text says so). For a new name the defaults are
      * network_policy 'confirm', members '*' and no expiry. The result text
-     * says when existing restrictions were kept.
+     * says when existing restrictions were kept. A session set (persist
+     * false) returns an error result and stores nothing when the persistent
+     * tier holds an expired record for the name.
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'confirm'|'deny', members?: string,
      *           ttl_seconds?: number }} options

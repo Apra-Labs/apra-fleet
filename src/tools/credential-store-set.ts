@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import { collectOobApiKey } from '../services/auth-socket.js';
 import { decryptPassword } from '../utils/crypto.js';
-import { credentialSetKeepingRestrictions, getTasksHoldingStaleSecret, staleTaskNotice } from '../services/credential-store.js';
+import { credentialSetKeepingRestrictions, getTasksHoldingStaleSecret, sessionSetBlockedByExpiredPersistent, staleTaskNotice } from '../services/credential-store.js';
 import { logLine } from '../utils/log-helpers.js';
 
 export const credentialStoreSetSchema = z.object({
   name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('Credential name (alphanumeric, underscores, hyphens, max 64 chars)'),
   prompt: z.string().describe('Prompt to display to the user when collecting the secret'),
-  persist: z.boolean().default(false).describe('If true, encrypt and persist the credential across server restarts'),
+  persist: z.boolean().default(false).describe(
+    'If true, encrypt and persist the credential across server restarts. ' +
+    'A session set (false) is refused when the persistent tier holds an expired record for the name: re-set with persist=true, or delete it first.'
+  ),
   network_policy: z.enum(['allow', 'confirm', 'deny']).optional().describe(
     'Network egress policy: "allow" = always proceed, "confirm" = prompt before network commands, "deny" = block network commands. ' +
     'Omitted: a new name gets "confirm"; re-setting an existing name (same tier) keeps its current policy.'
@@ -24,7 +27,12 @@ export const credentialStoreSetSchema = z.object({
 
 export type CredentialStoreSetInput = z.infer<typeof credentialStoreSetSchema>;
 
-export async function credentialStoreSet(input: CredentialStoreSetInput): Promise<string> {
+export async function credentialStoreSet(input: CredentialStoreSetInput): Promise<string | { text: string; isError: true }> {
+  // Refused before collecting the value, so the user is not asked for a
+  // secret that could never be used (an expired persistent record would hide it).
+  const blocked = sessionSetBlockedByExpiredPersistent(input.name, input.persist ?? false);
+  if (blocked) return { text: `ERROR: ${blocked}`, isError: true };
+
   const result = await collectOobApiKey(input.name, 'credential_store_set', { prompt: input.prompt });
 
   if (result.fallback) return result.fallback;
@@ -40,13 +48,19 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   // Shared re-set rule (same helper as `apra-fleet secret --set`): omitted
   // fields keep the existing record's values in that tier; a new name gets
   // confirm and all members.
-  const { meta, kept, droppedExpiredAt } = credentialSetKeepingRestrictions(
-    input.name,
-    plaintext,
-    persist,
-    { network_policy: input.network_policy, allowedMembers, ttl_seconds: input.ttl_seconds },
-    { network_policy: 'confirm', allowedMembers: '*' },
-  );
+  let stored: ReturnType<typeof credentialSetKeepingRestrictions>;
+  try {
+    stored = credentialSetKeepingRestrictions(
+      input.name,
+      plaintext,
+      persist,
+      { network_policy: input.network_policy, allowedMembers, ttl_seconds: input.ttl_seconds },
+      { network_policy: 'confirm', allowedMembers: '*' },
+    );
+  } catch (err) {
+    return { text: `ERROR: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+  }
+  const { meta, kept, droppedExpiredAt } = stored;
   logLine('credential_store_set', `name=${input.name} persist=${persist}`);
   let restrictions = '';
   if (kept) {

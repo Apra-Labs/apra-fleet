@@ -183,4 +183,18 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(r.expiresAt).toBe(exp);
     expect(stderr()).toContain('--allow');
   });
+
+  it('--set without --persist over an expired persistent record still delivers (the OOB terminal of a persist=true request)', async () => {
+    const exp = seed(-60);
+    feedStdin('new-value');
+    mockNetConnect.mockImplementation((_p: string, cb: () => void) => {
+      const s = okSocket();
+      process.nextTick(cb);
+      return s;
+    });
+    await runSecret(['--set', NAME, '-y']);
+    expect(mockNetConnect).toHaveBeenCalled();
+    expect(stderr()).toContain('Secret delivered');
+    expect(rec()!.expiresAt).toBe(exp);
+  });
 });
