@@ -53,6 +53,8 @@
  * @param {{ verdict: string, reopenIds?: string[], replanIds?: string[], newTasks?: object[] }} verdict
  * @returns {boolean}
  */
+import { sanitizePrText } from './sprint-report.mjs';
+
 export function isReviewerContractViolation(verdict) {
     return verdict.verdict === 'CHANGES_NEEDED'
         && (!verdict.reopenIds || verdict.reopenIds.length === 0)
@@ -387,6 +389,57 @@ export function normalizeReviewerVerdict(verdict, o = {}) {
         }
     }
     return { ...verdict, reopenIds, reopenReasons, reopenRefused };
+}
+
+/**
+ * The first sentence of `text`: up to the first sentence-ending period, `!` or
+ * `?` followed by whitespace or the end of the text, capped at `max` chars.
+ *
+ * @param {unknown} text
+ * @param {number} [max]
+ * @returns {string}
+ */
+export function firstSentence(text, max = 200) {
+    const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+    const m = /^.*?[.!?](?=\s|$)/.exec(flat);
+    const sentence = m ? m[0] : flat;
+    return sentence.length > max ? `${sentence.slice(0, max - 3)}...` : sentence;
+}
+
+/**
+ * The reopen command for one bead of a per-round reviewer or Re-Review
+ * verdict: reopens the bead and APPENDS (never replaces) its own sanitized
+ * reason to its notes. A reason that sanitizes to empty still reopens the
+ * bead with a generic note -- a reopen is never lost for lack of a reason.
+ *
+ * @param {{ id: string, reason?: string }} entry
+ * @param {{ noteLabel: string, label: string }} site - e.g. { noteLabel: 'Re-Review C2', label: 'per re-review verdict' }
+ * @returns {{ cmd: string, label: string }}
+ */
+export function buildReasonedReopenCommand({ id, reason }, { noteLabel, label }) {
+    const safe = sanitizePrText(reason) || 'no usable reason was recorded by the reviewer';
+    return {
+        cmd: `bd update ${id} --status=open --append-notes "[${noteLabel}] Reopened -- ${safe}"`,
+        label: `Reopen ${id} ${label}`,
+    };
+}
+
+/**
+ * Records one applied reviewer / Re-Review reopen in the run's reopen log
+ * (sprintState.reopenLog) and logs a WARN line naming the bead and the first
+ * sentence of its reason.
+ *
+ * @param {object|undefined} sprintState
+ * @param {{ id: string, reason?: string }} entry
+ * @param {{ site: string, cycle: number, logPrefix: string, log: (msg: string) => void }} o
+ */
+export function recordReopenApplied(sprintState, { id, reason }, { site, cycle, logPrefix, log }) {
+    const safe = sanitizePrText(reason);
+    if (sprintState) {
+        if (!Array.isArray(sprintState.reopenLog)) sprintState.reopenLog = [];
+        sprintState.reopenLog.push({ id, reason: safe, site, cycle });
+    }
+    log(`WARN: ${logPrefix} ${id}: ${firstSentence(safe) || 'no reason recorded'}`);
 }
 
 /**
