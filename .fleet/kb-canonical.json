@@ -623,6 +623,29 @@
       "updated_at": "2026-09-25T22:26:27.578Z"
     },
     {
+      "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
+      "type": "knowledge",
+      "title": "credential_store_set network_policy/members have no zod default; omission means keep on re-set",
+      "summary": "credentialStoreSetSchema declares network_policy and members as optional with no zod default, so omitting them is observable. Tests or wrappers that expected the parsed input to contain confirm and * must instead check the stored record.",
+      "symbols": [
+        "credentialStoreSetSchema",
+        "credentialStoreSet",
+        "credentialSetKeepingRestrictions"
+      ],
+      "source_files": [
+        "src/tools/credential-store-set.ts",
+        "src/services/credential-store.ts",
+        "tests/credential-store-set-keeps-restrictions.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T05:52:54.736Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "79a3c6b1afabf3be5149692f03dec39866dc14bf",
+        "src/tools/credential-store-set.ts": "85d0d96da81436962e8331265336a6eeb441f143",
+        "tests/credential-store-set-keeps-restrictions.test.ts": "a3dff491fd857ad49716f67ce65f659742f1c110"
+      }
+    },
+    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
