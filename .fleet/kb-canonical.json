@@ -3894,6 +3894,30 @@
       }
     },
     {
+      "id": "bbc08510-41ce-4c90-bfa8-c41b0435d53d",
+      "type": "knowledge",
+      "title": "credentialSetKeepingRestrictions is the single re-set rule for secret --set and credential_store_set",
+      "summary": "Both entry points store via credentialSetKeepingRestrictions in credential-store.ts: omitted network_policy/members/expiry keep the same-tier record's values, an already-passed expiry is dropped and returned as droppedExpiredAt, and a new name gets the caller's defaults (CLI allow/*, MCP confirm/*).",
+      "symbols": [
+        "credentialSetKeepingRestrictions",
+        "findCredentialInTier",
+        "credentialStoreSet",
+        "storeSecret"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/credential-store-set.ts",
+        "src/cli/secret.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T04:02:37.972Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "d183616be7797ca57155c3fa689a5f0dac8e1cd1",
+        "src/services/credential-store.ts": "79a3c6b1afabf3be5149692f03dec39866dc14bf",
+        "src/tools/credential-store-set.ts": "85d0d96da81436962e8331265336a6eeb441f143"
+      }
+    },
+    {
       "id": "bbf7c355-39f9-48a9-9ff8-74e7821b61f8",
       "type": "knowledge",
       "title": "Verify holds by below-goal open children are reported, not relaxed",
