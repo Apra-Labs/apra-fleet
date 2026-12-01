@@ -16,9 +16,16 @@ import { buildSupervisorStop } from '../src/services/member-fleet-install.js';
 
 const PORT = '8788';
 
+// spawnSync blocks the vitest worker's event loop, so the per-test timeout
+// cannot fire while it runs: every spawnSync here carries its own bound.
+const PS_TIMEOUT_MS = 60_000;
+
 function psAvailable(): boolean {
   if (process.platform !== 'win32') return false;
-  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { encoding: 'utf8' });
+  // A timeout (r.error set, status null) is treated as "no powershell": skip.
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
+    encoding: 'utf8', timeout: PS_TIMEOUT_MS, killSignal: 'SIGKILL',
+  });
   return !r.error && r.status === 0;
 }
 const hasPs = psAvailable();
@@ -79,6 +86,8 @@ export function runStop(name: string, opts: { task: string | null; healthDownAft
   fs.writeFileSync(script, `${stubs}\n${stop}\n`, 'utf8');
   const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
     encoding: 'utf8',
+    timeout: PS_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
     env: {
       ...process.env,
       STUB_LOG: logFile,
@@ -88,6 +97,10 @@ export function runStop(name: string, opts: { task: string | null; healthDownAft
       STUB_DOWN_AFTER_END: opts.healthDownAfterEnd === false ? '0' : '1',
     },
   });
+  if (r.error || r.status === null || r.status !== 0) {
+    const why = r.error ? `error ${r.error.message}` : (r.status === null ? `killed by ${r.signal ?? 'unknown signal'} (timeout ${PS_TIMEOUT_MS} ms?)` : `exit ${r.status}`);
+    throw new Error(`stop script ${name} failed: ${why}\nstderr: ${(r.stderr ?? '').trim()}\nstdout: ${(r.stdout ?? '').trim()}`);
+  }
   const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean) : [];
   return { stdout: r.stdout, log };
 }
