@@ -215,13 +215,13 @@ Do NOT run any bd commands. Return your structured output ONLY -- do not write a
   verdict: "APPROVED" or "CHANGES_NEEDED"
   notes: <human-readable notes: one finding per task, referencing the task ID and what
   acceptance criterion was not met>
-  reopenIds: ["<id1>", "<id2>"]
+  reopenIds: [{"id": "<id1>", "reason": "<why this task needs rework>"}, {"id": "<id2>", "reason": "<...>"}]
   newTasks: [{"title": "fix: <finding>", "description": "<detail>", "priority": "P2"}]
   (newTasks entries use {title, description, priority-as-string} -- the exact shape in
   agents/schemas/reviewer-output.json)
 
 On APPROVED: reopenIds and newTasks are both empty arrays.
-On CHANGES NEEDED: reopenIds lists every task that failed its acceptance criteria;
+On CHANGES NEEDED: reopenIds lists every task that failed its acceptance criteria, each with its own reason;
 newTasks lists out-of-scope findings that need a new tracked task (may be []).
 Both fields must be present and contain valid JSON arrays when verdict is CHANGES NEEDED.
 
@@ -236,7 +236,7 @@ beads updates itself -- the reviewer is a pure reader of beads:
 
 1. Read the `verdict` field (`APPROVED` or `CHANGES_NEEDED`).
 2. On CHANGES NEEDED:
-   - Read `reopenIds`. For each id: `bd update <id> --status=open --notes="<relevant finding from notes>"`.
+   - Read `reopenIds`. For each entry: `bd update <id> --status=open --append-notes="<entry reason>"`.
      Reopened tasks return to `bd ready` next iteration.
    - Read `newTasks`. For each entry:
      `bd create "<title>" -p <priority> --parent <sprint-id> --assignee <track> --description="<description>"`.
