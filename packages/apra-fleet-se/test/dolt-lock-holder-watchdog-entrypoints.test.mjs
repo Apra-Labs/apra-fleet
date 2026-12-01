@@ -7,7 +7,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { bdSyncCommandFor, unwrapSyncHeartbeat, syncIdOf } from '../fleet-sprint/bd-sync-command.mjs';
+import { bdSyncCommandFor, unwrapSyncHeartbeat, syncIdOf, withSyncHeartbeat, bdSyncIdFor } from '../fleet-sprint/bd-sync-command.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 
 import { buildLockHolderProbe, parseLockHolderProbe, BEADS_LOCK_FILES } from '../fleet-sprint/beads-lock-probe.mjs';
@@ -271,4 +271,57 @@ test('POSIX: the generated probe names the child process holding a beads gate lo
     let alive = true;
     try { process.kill(child.pid, 0); } catch { alive = false; }
     assert.strictEqual(alive, false, 'holder process is gone');
+});
+
+test('POSIX: the probe marks the bd started by the real wrapped sync command as own, and a plain holder as not', { skip: POSIX_SKIP }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beads-lock-own-'));
+    const work = path.join(root, 'work');
+    const bin = path.join(root, 'bin');
+    const lockRel = BEADS_LOCK_FILES[0];
+    const release = path.join(root, 'release');
+    fs.mkdirSync(path.dirname(path.join(work, lockRel)), { recursive: true });
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(work, lockRel), '');
+    // Both holders open the lock and exit on their own once `release` exists
+    // (bounded at 30s), so nothing is left behind even if an assertion fails.
+    const holdJs = `const fs=require('fs');fs.openSync(${JSON.stringify(lockRel)},'r+');process.stdout.write('held\\n');`
+        + `const t0=Date.now();setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})||Date.now()-t0>30000)process.exit(0);},100);`;
+    // A fake `bd` on PATH: the wrapped command runs `bd dolt pull` as-is.
+    fs.writeFileSync(path.join(bin, 'bd'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e ${JSON.stringify(holdJs)}\n`, { mode: 0o755 });
+    const target = { os: process.platform === 'darwin' ? 'darwin' : 'linux', shell: '' };
+    const syncId = bdSyncIdFor('m1', "D-pull for 'm1'", 'bd dolt pull');
+    const wrapped = withSyncHeartbeat('bd dolt pull', target, { intervalS: 1, capS: 60, syncId });
+    const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    const own = spawn('/bin/sh', ['-c', wrapped], { cwd: work, env, stdio: ['ignore', 'pipe', 'inherit'] });
+    const foreign = spawn(process.execPath, ['-e', holdJs], { cwd: work, stdio: ['ignore', 'pipe', 'inherit'] });
+    const exited = (child) => new Promise((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.once('exit', resolve)));
+    try {
+        for (const child of [own, foreign]) {
+            await new Promise((resolve, reject) => {
+                child.stdout.on('data', (d) => { if (String(d).includes('held')) resolve(); });
+                child.once('error', reject);
+                child.once('exit', (code) => reject(new Error(`holder exited early (${code})`)));
+            });
+        }
+        const output = execFileSync('/bin/sh', ['-c', buildLockHolderProbe(target, { syncId })], { cwd: work, encoding: 'utf8' });
+        const parsed = parseLockHolderProbe(output);
+        assert.strictEqual(parsed.noLookup, null, output);
+        const foreignHolder = parsed.holders.find((h) => h.pid === foreign.pid);
+        assert.ok(foreignHolder, `the plain holder pid ${foreign.pid} is listed: ${output}`);
+        assert.strictEqual(foreignHolder.own, undefined, `the plain holder is not own: ${output}`);
+        const ownHolders = parsed.holders.filter((h) => h.own);
+        assert.strictEqual(ownHolders.length, 1, `exactly the wrapped sync's bd is own: ${output}`);
+        assert.notStrictEqual(ownHolders[0].pid, foreign.pid);
+        assert.match(ownHolders[0].commandLine, /node|-e/);
+    } finally {
+        fs.writeFileSync(release, '');
+        await Promise.all([exited(own), exited(foreign)]);
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+    assert.strictEqual(fs.existsSync(root), false, 'temp dir removed');
+    for (const pid of [own.pid, foreign.pid]) {
+        let alive = true;
+        try { process.kill(pid, 0); } catch { alive = false; }
+        assert.strictEqual(alive, false, `pid ${pid} is gone`);
+    }
 });
