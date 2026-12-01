@@ -1602,6 +1602,35 @@
       }
     },
     {
+      "id": "4da2a339-5ff5-4a26-8b44-2fc106373470",
+      "type": "knowledge",
+      "title": "bd sync commands carry a deterministic per-step sync id the lock probe matches for own holders",
+      "summary": "runDoltStep tags each wrapped bd sync command with FLEET_SPRINT_BD_SYNC_ID=<bdSyncIdFor(member,label,cmd)> as a literal assignment. The lock-holder probe, built with that id, prints OWN<TAB>pid for a holder whose own or ancestor command line (Linux: also environment) contains the id. The id is deterministic so journal replay keys stay stable.",
+      "symbols": [
+        "bdSyncIdFor",
+        "withSyncHeartbeat",
+        "syncIdOf",
+        "buildLockHolderProbe",
+        "parseLockHolderProbe",
+        "probeLockHolders",
+        "awaitSyncAttempt"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/test/dolt-lock-holder-watchdog.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T09:23:40.955Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs": "e4e15b0ecb183a455d55627e55ec695ac75b00f5",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs": "0ddb66e35316d5c4e65d24f60d90592ab29a6e0f",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "473db59a7db683a62d935e1ae7d6d5ecfcd8b339",
+        "packages/apra-fleet-se/test/dolt-lock-holder-watchdog.test.mjs": "8e1437551f92c52166f5ed89f7426055f4a31038"
+      }
+    },
+    {
       "id": "4e315af5-d8ab-460e-850a-36d1d38ce19a",
       "type": "knowledge",
       "title": "runner.js's re-export of fatal-diagnostics.mjs is load-bearing for abort.mjs, not just compatibility sugar",
