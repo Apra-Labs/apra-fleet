@@ -70,7 +70,7 @@ import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { capabilities as vcsCapabilities } from '../vcs-module.mjs';
 import { raiseVcsPrForMember } from '../vcs-auth.mjs';
 import { PR_RESPONSE_UNMAPPED } from '../vcs-providers/index.mjs';
-import { buildSprintPrBody, buildSprintPrTitle, buildKbChangesSection, sprintPrTitleFor } from '../pr-body.mjs';
+import { buildSprintPrBody, buildSprintPrTitle, buildKbChangesSection, buildReopenedSection, sprintPrTitleFor } from '../pr-body.mjs';
 import { DoltSync } from '../dolt-sync.mjs';
 
 /** Reason recorded when beads changes still have not reached the shared remote
@@ -177,6 +177,8 @@ export async function runPublishPrPhase({
     // kbWork.kbChangesOnMerge() -- the final review's demotion outcome plus
     // the withdrawn tombstones the branch carries, or null.
     kbChanges = null,
+    // sprintState.reopenLog: the reviewer / Re-Review reopens applied this run.
+    reopenLog = [],
 }) {
     phase(`Publish PR C${finalCycleLabel}`);
     // The branch push is the LAST step of a sprint that has already done all of
@@ -369,7 +371,7 @@ export async function runPublishPrPhase({
             setAside,
             waited,
             costAnalysis,
-            sections: kbChangesSection ? [kbChangesSection] : [],
+            sections: [buildReopenedSection(reopenLog), kbChangesSection].filter(Boolean),
             previousBody,
             ...(limits.descriptionMaxLength ? { maxLength: limits.descriptionMaxLength } : {}),
             ...(limits.commentMaxLength ? { commentMaxLength: limits.commentMaxLength } : {}),

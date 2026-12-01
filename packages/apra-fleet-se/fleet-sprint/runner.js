@@ -1934,6 +1934,8 @@ async function runSprintCycle(context) {
     // handler can seal the bible commit: an aborted sprint commits nothing
     // further to the bible.
     context.kbWork = kbWork;
+    // Read by main()'s abort path: the reopens applied so far, for the [ABORTED] PR body.
+    context.reopenLog = sprintState.reopenLog;
     // Engine-side KNOWLEDGE BANK injection: applied to every dispatched member
     // (the maintainer is the knowledge source; a member's own KB is not primed).
     if (typeof validated.goal === 'string' && validated.goal.trim() && !isPriorityTierToken(validated.goal.trim())) {
@@ -5185,6 +5187,7 @@ async function runSprintCycle(context) {
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbChanges: await kbChangesForPrBody(kbWork, log),
+        reopenLog: sprintState.reopenLog,
     });
 
     // Final summary line: a skipped PR must not read as a clean success.
@@ -5382,6 +5385,7 @@ export async function main(context) {
                     // one's) committed travel with the branch: the
                     // [ABORTED] body must list them.
                     kbChanges: await kbChangesForPrBody(runContext.kbWork, log),
+                    reopenLog: runContext.reopenLog,
                 });
             } catch (finalizeErr) {
                 log(
