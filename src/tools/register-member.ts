@@ -10,7 +10,7 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -236,6 +236,9 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       const oob = await collectOobApiKey(name, 'register_member', { askPersist: true });
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
+      // The persistent tier may have gained an expired record during the OOB wait.
+      const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
+      if (blocked) return `❌ ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
       credentialSet(name, plaintext, !!oob.persist, 'deny');
       resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);

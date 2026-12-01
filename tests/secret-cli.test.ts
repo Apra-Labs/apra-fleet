@@ -239,6 +239,19 @@ describe('runSecret --list', () => {
     const output = logSpy.mock.calls.map(c => c[0]).join('\n');
     expect(output).toContain('—');
   });
+
+  it('marks only past expiries with [expired]', async () => {
+    mockCredentialList.mockReturnValue([
+      { name: 'old_tok', scope: 'persistent', network_policy: 'confirm', created_at: '', allowedMembers: '*', expiresAt: new Date(Date.now() - 3600_000).toISOString() },
+      { name: 'new_tok', scope: 'persistent', network_policy: 'confirm', created_at: '', allowedMembers: '*', expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+      { name: 'none_tok', scope: 'session', network_policy: 'confirm', created_at: '', allowedMembers: '*' },
+    ]);
+    await runSecret(['--list']);
+    const lines = logSpy.mock.calls.map(c => String(c[0]));
+    expect(lines.find(l => l.includes('old_tok'))).toContain('[expired]');
+    expect(lines.find(l => l.includes('new_tok'))).not.toContain('[expired]');
+    expect(lines.find(l => l.includes('none_tok'))).not.toContain('[expired]');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -498,6 +511,24 @@ describe('runSecret --update', () => {
     expect(exitSpy).toHaveBeenCalledWith(1);
     const msg = errSpy.mock.calls.flat().join('\n');
     expect(msg).toContain('Invalid TTL');
+  });
+
+  it.each(['0abc', '1.5', '10s', '-1', ''])('rejects --ttl %j with exit 1 and no update', async (bad) => {
+    await expect(runSecret(['--update', 'my_token', '--ttl', bad])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errSpy.mock.calls.flat().join(' ')).toContain('Invalid TTL');
+    expect(mockCredentialUpdate).not.toHaveBeenCalled();
+  });
+
+  it('--ttl 0 clears the expiry', async () => {
+    await runSecret(['--update', 'my_token', '--ttl', '0']);
+    expect(mockCredentialUpdate).toHaveBeenCalledWith('my_token', expect.objectContaining({ expiresAt: null }));
+  });
+
+  it('--ttl 60 sets the expiry', async () => {
+    await runSecret(['--update', 'my_token', '--ttl', '60']);
+    const patch = mockCredentialUpdate.mock.calls[0][1];
+    expect(patch.expiresAt).toBeGreaterThan(Date.now() + 50 * 1000);
   });
 });
 

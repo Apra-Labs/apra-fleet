@@ -144,7 +144,8 @@ async function handleList(): Promise<void> {
 
   for (const cred of credentials) {
     const membersStr = Array.isArray(cred.allowedMembers) ? cred.allowedMembers.join(',') : cred.allowedMembers;
-    const expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    let expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    if (cred.expiresAt && Date.now() > new Date(cred.expiresAt).getTime()) expiresStr += ' [expired]';
     rows.push([cred.name, cred.scope, cred.network_policy, membersStr, expiresStr]);
   }
 
@@ -193,9 +194,10 @@ async function handleUpdate(args: string[]): Promise<void> {
   // Parse --ttl
   const ttlIdx = args.indexOf('--ttl');
   if (ttlIdx !== -1 && ttlIdx + 1 < args.length) {
-    const ttlSeconds = parseInt(args[ttlIdx + 1], 10);
-    if (isNaN(ttlSeconds) || ttlSeconds < 0) {
-      console.error('✗ Invalid TTL: must be a positive number, or 0 to clear the expiry');
+    const ttlRaw = args[ttlIdx + 1];
+    const ttlSeconds = /^[0-9]+$/.test(ttlRaw) ? Number(ttlRaw) : NaN;
+    if (!Number.isSafeInteger(ttlSeconds)) {
+      console.error(`[FAIL] Invalid TTL '${ttlRaw}': must be a whole number of seconds, or 0 to clear the expiry`);
       process.exit(1);
     }
     patch.expiresAt = ttlSeconds === 0 ? null : Date.now() + ttlSeconds * 1000;

@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec } from './test-helpers.js';
 import { registerMember } from '../src/tools/register-member.js';
 import { encryptPassword } from '../src/utils/crypto.js';
-import { credentialResolve, credentialDelete, credentialSet } from '../src/services/credential-store.js';
+import { getAllAgents } from '../src/services/registry.js';
+import { credentialResolve, credentialDelete, credentialSet, findCredentialInTier } from '../src/services/credential-store.js';
 import type { SSHExecResult } from '../src/types.js';
 
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
@@ -244,5 +245,67 @@ describe('register_member: named credential auto-create (Test 4)', () => {
 
     expect(result).toContain('Terminal unavailable');
     expect(result).not.toContain('✅');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Expired-persistent race during the OOB wait
+// ---------------------------------------------------------------------------
+
+describe('register_member: OOB store vs expired persistent record', () => {
+  const NAME = 'RaceCred';
+  const PAST = () => new Date(Date.now() - 3600_000).toISOString();
+
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockImplementation(makeConfigAwareExec());
+    credentialDelete(NAME);
+  });
+
+  afterEach(() => {
+    credentialDelete(NAME);
+    restoreRegistry();
+  });
+
+  const input = (friendly_name: string, work_folder: string) => ({
+    friendly_name,
+    member_type: 'remote' as const,
+    host: '192.168.1.102',
+    username: 'akhil',
+    work_folder,
+    auth_type: 'password' as const,
+    password: `{{secret.${NAME}}}`,
+  });
+
+  it('refuses a session-tier store when an expired persistent record appears during the OOB wait', async () => {
+    // Planted INSIDE the mock: a pre-seeded record would be rejected earlier by credentialResolve.
+    mockCollectOobApiKey.mockImplementationOnce(async () => {
+      credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+      return { password: encryptPassword('new-value'), persist: false };
+    });
+    const before = getAllAgents().length;
+
+    const result = await registerMember(input('race-session', '/home/testuser/git/race1'));
+
+    expect(result).toContain('was NOT stored');
+    expect(result).toContain('Member was NOT registered.');
+    expect(findCredentialInTier(NAME, false)).toBeUndefined();
+    expect(getAllAgents().length).toBe(before);
+  });
+
+  it('registers and replaces the persistent record when persist=true is chosen in the same race', async () => {
+    mockCollectOobApiKey.mockImplementationOnce(async () => {
+      credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+      return { password: encryptPassword('new-value'), persist: true };
+    });
+
+    const result = await registerMember(input('race-persist', '/home/testuser/git/race2'));
+
+    expect(result).toContain('✅ Member registered successfully');
+    const stored = credentialResolve(NAME);
+    expect(stored).toHaveProperty('plaintext', 'new-value');
+    expect((stored as any).meta.scope).toBe('persistent');
   });
 });
