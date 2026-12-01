@@ -87,6 +87,13 @@ The section is printed on real and `--dry-run` runs alike. It is printed only fo
 
 On Windows the `bin/` directory holds the running executable, so it cannot be deleted in-process. Uninstall hands the delete to a deferred PowerShell process that waits for the uninstaller's pid to exit, then removes `bin/`.
 
+Safe with a chained reinstall (`uninstall && install --force`, the rollback path):
+
+- Before the launch, the running exe is renamed to a unique `apra-fleet.exe.<pid>-<ms>.uninstalling` inside `bin/` (a running exe can be renamed, not deleted), and its size and last-write time are captured.
+- The deferred script deletes only that renamed file, and only while its size and last-write time still match. A reinstall's own `apra-fleet.exe` never shares its path (a same-version reinstall copies the exe with its size and last-write time intact, so those alone could not tell the two apart).
+- `bin/` is then removed non-recursively, and only while it is empty. A refilled `bin/` is left alone.
+- If the rename fails, nothing is launched: `bin/` is reported as `NOT removed` with the manual command and exit 1.
+
 Launch design:
 
 - The deferred process is started through WMI (`Invoke-CimMethod Win32_Process.Create`), not a detached `spawn`. A WMI-created process lives outside the caller's job object, so it survives the caller (and any job-kill of an agent or CI session) exiting. A non-zero `ReturnValue` is treated as a launch failure.
@@ -94,7 +101,7 @@ Launch design:
 - Honest reporting: the "background process will remove bin/" message, exit 0 and "Uninstall complete." are printed only when the process verifiably started. If the launch throws or the marker never appears, `bin/` is reported as `NOT removed: <reason>`, the exact manual `Remove-Item` command is printed, and the exit code is 1. `bin/` is reported in that one place only, not repeated under Kept.
 - Known limitation: a deferred process that starts later than the 10 second budget is reported as NOT removed (exit 1) even though it may delete `bin/` afterwards. This fails safe: it never claims success it has not verified.
 
-Tests: the launcher has mocked failure-mode cases, and a real-spawn test launches the actual delete and checks the directory survives while the waited-on pid is alive and disappears after it exits.
+Tests: the launcher has mocked failure-mode cases and script-shape checks (no recursive remove, identity check present). Real-spawn tests (Windows) launch the actual delete and check that: `bin/` survives while the waited-on pid is alive and disappears after it exits; a `bin/` refilled with an identical-copy exe plus a sibling survives; a changed exe is not deleted; and the launcher run inside a kill-on-close job object still completes after the job is closed.
 
 ### anythingRemoved tracking
 

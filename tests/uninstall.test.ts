@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import * as readline from 'node:readline/promises';
-import { runUninstall, deferredDeleteScript } from '../src/cli/uninstall.js';
+import { runUninstall, deferredDeleteScript, unixNsToFileTime, type DeferredDeleteTarget } from '../src/cli/uninstall.js';
 import * as config from '../src/cli/config.js';
 import * as install from '../src/cli/install.js';
 import { serverVersion } from '../src/version.js';
@@ -975,6 +975,11 @@ describe('uninstall', () => {
       vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) => (
         p === config.BIN_DIR ? ['apra-fleet.exe', 'dolt.exe', 'other.dll'] : []
       )) as any);
+      // The running exe is renamed aside, then stat'ed for its identity.
+      vi.mocked(fs.renameSync).mockImplementation(() => {});
+      vi.spyOn(fs, 'statSync').mockImplementation(((p: any) => (
+        String(p).endsWith('.uninstalling') ? { size: 4242n, mtimeNs: 1_700_000_000_123_456_700n } : undefined
+      )) as any);
       vi.spyOn(console, 'log').mockImplementation(() => {});
     });
 
@@ -1006,17 +1011,24 @@ describe('uninstall', () => {
       }
       expect(vi.mocked(fs.unlinkSync)).toHaveBeenCalledWith(path.join(config.FLEET_BASE, 'data', 'install-config.json'));
       expect(startDeferredDelete).toHaveBeenCalledTimes(1);
-      const [pid, dir, marker] = startDeferredDelete.mock.calls[0] as unknown as [number, string, string];
-      expect(pid).toBe(process.pid);
-      expect(dir).toBe(config.BIN_DIR);
-      expect(path.isAbsolute(marker)).toBe(true);
-      const script = deferredDeleteScript(pid, dir, marker);
+      const target = startDeferredDelete.mock.calls[0][0] as unknown as DeferredDeleteTarget;
+      expect(target.pid).toBe(process.pid);
+      expect(target.binDir).toBe(config.BIN_DIR);
+      expect(path.isAbsolute(target.markerPath)).toBe(true);
+      // The running exe was renamed to a unique name inside bin/ BEFORE the
+      // launch, and the target is that moved file with its captured identity.
+      expect(path.dirname(target.exePath)).toBe(config.BIN_DIR);
+      expect(path.basename(target.exePath)).toMatch(new RegExp(`^apra-fleet\\.exe\\.${process.pid}-\\d+\\.uninstalling$`));
+      expect(vi.mocked(fs.renameSync)).toHaveBeenCalledWith(exePath, target.exePath);
+      expect(target.size).toBe(4242n);
+      expect(target.lastWriteFileTime).toBe(unixNsToFileTime(1_700_000_000_123_456_700n));
+      const script = deferredDeleteScript(target);
       expect(script).toContain(`Wait-Process -Id ${process.pid}`);
       expect(script).toContain(config.BIN_DIR);
       // The marker is written BEFORE the wait, so it proves the script really ran.
-      expect(script.indexOf(marker)).toBeLessThan(script.indexOf('Wait-Process'));
+      expect(script.indexOf(target.markerPath)).toBeLessThan(script.indexOf('Wait-Process'));
       // ...and removed again at the very end.
-      expect(script.lastIndexOf(marker)).toBeGreaterThan(script.indexOf('Remove-Item -LiteralPath'));
+      expect(script.lastIndexOf(target.markerPath)).toBeGreaterThan(script.indexOf('Remove-Item -LiteralPath $exe'));
       const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
       expect(out).toContain(exePath);
       expect(out).toContain(`Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`);
@@ -1098,6 +1110,58 @@ describe('uninstall', () => {
       expect(process.exit).toHaveBeenCalledWith(1);
       expect(errSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain(doltPath);
       for (const p of [exePath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
+    });
+
+    it('win32: the running exe cannot be moved aside: NOT removed, manual command, exit 1, nothing launched', async () => {
+      vi.mocked(fs.renameSync).mockImplementation(() => { throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' }); });
+      const deferred = vi.fn(() => ({ started: true }));
+      const h = runFailing(deferred);
+      await expect(h.run()).rejects.toThrow('exit');
+      expect(deferred).not.toHaveBeenCalled();
+      expect(process.exit).toHaveBeenCalledWith(1);
+      const all = h.out() + '\n' + h.err();
+      expect(all).toContain('NOT removed');
+      expect(all).toContain(manualCmd());
+      expect(all).not.toContain('Uninstall complete.');
+    });
+
+    describe('deferredDeleteScript never deletes a reinstall chained after the uninstall', () => {
+      const target: DeferredDeleteTarget = {
+        pid: 4321,
+        binDir: "C:\\Users\\o'brien\\.apra-fleet\\bin",
+        exePath: "C:\\Users\\o'brien\\.apra-fleet\\bin\\apra-fleet.exe.4321-1.uninstalling",
+        size: 4242n,
+        lastWriteFileTime: 133000000001234567n,
+        markerPath: 'C:\\Temp\\m.started',
+      };
+      const script = deferredDeleteScript(target);
+
+      it('has no recursive removal anywhere', () => {
+        expect(script).not.toMatch(/-Recurse/i);
+        expect(script).not.toMatch(/Delete\(\$bin,\s*\$true\)/i);
+      });
+
+      it('deletes only the moved-aside exe, and only while its size and last-write time match', () => {
+        expect(script).toContain("$exe = 'C:\\Users\\o''brien\\.apra-fleet\\bin\\apra-fleet.exe.4321-1.uninstalling'");
+        expect(script).toContain('$f.Length -ne 4242');
+        expect(script).toContain('$f.LastWriteTimeUtc.ToFileTimeUtc() -ne 133000000001234567');
+        // The identity check precedes the only Remove-Item of a bin/ file.
+        expect(script.indexOf('ToFileTimeUtc()')).toBeLessThan(script.indexOf('Remove-Item -LiteralPath $exe'));
+        const removes = script.split('\n').filter(l => /Remove-Item/.test(l));
+        expect(removes).toHaveLength(2); // the exe, and the marker
+        expect(removes.every(l => l.includes('$exe') || l.includes(target.markerPath))).toBe(true);
+      });
+
+      it('removes bin/ non-recursively and only while it is empty', () => {
+        expect(script).toContain("$bin = 'C:\\Users\\o''brien\\.apra-fleet\\bin'");
+        expect(script).toContain('[System.IO.Directory]::Delete($bin, $false)');
+        expect(script.indexOf('Get-ChildItem -LiteralPath $bin')).toBeLessThan(script.indexOf('[System.IO.Directory]::Delete'));
+      });
+
+      it('unixNsToFileTime matches the Windows FILETIME epoch', () => {
+        expect(unixNsToFileTime(0n)).toBe(116444736000000000n);
+        expect(unixNsToFileTime(1_000_000_123n)).toBe(116444736010000001n);
+      });
     });
 
     describe('installed exe held by ANOTHER process: refused before anything is removed', () => {

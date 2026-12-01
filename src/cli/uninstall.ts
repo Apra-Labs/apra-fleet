@@ -332,11 +332,12 @@ export interface UninstallDeps {
   /** Remove one path (recursive, forced). Default: fs.rmSync. */
   remove?: (p: string) => void;
   /**
-   * Start the deferred removal of `dir` once `pid` exits and confirm it began
-   * (marker file written at `markerPath`). Returns started:false (with detail)
-   * when it did not start; may also throw. Default: launchDeferredDelete.
+   * Start the deferred removal of the moved-aside exe, then of the (empty)
+   * bin dir, once target.pid exits, and confirm it began (marker file written
+   * at target.markerPath). Returns started:false (with detail) when it did not
+   * start; may also throw. Default: launchDeferredDelete.
    */
-  startDeferredDelete?: (pid: number, dir: string, markerPath: string) => DeferredDeleteResult;
+  startDeferredDelete?: (target: DeferredDeleteTarget) => DeferredDeleteResult;
   /** Pause between removal retries. Default: a short synchronous wait. */
   sleep?: (ms: number) => void;
   /** Host platform. Default: process.platform. */
@@ -424,24 +425,76 @@ const DEFERRED_START_WAIT_MS = 10000;
 const DEFERRED_START_POLL_MS = 100;
 
 /**
- * PowerShell that first writes the start marker (proof it really runs), then
- * waits for this PID to exit and removes dir (retrying briefly). It then removes the
- * marker (a launcher that saw it has already consumed it).
+ * What the deferred delete may remove. `exePath` is the running exe AFTER it
+ * was renamed to a unique name inside `binDir`, so a reinstall that writes a
+ * fresh apra-fleet.exe into the same bin/ never shares its path (a same-version
+ * reinstall copies the exe with copyFileSync, which keeps size AND last-write
+ * time, so size+time alone could not tell the two apart). `size` and
+ * `lastWriteFileTime` (Windows FILETIME, 100ns since 1601 UTC) are the moved
+ * file's identity, captured before the launch.
  */
-export function deferredDeleteScript(pid: number, dir: string, markerPath: string): string {
+export interface DeferredDeleteTarget {
+  pid: number;
+  binDir: string;
+  exePath: string;
+  size: bigint;
+  lastWriteFileTime: bigint;
+  markerPath: string;
+}
+
+/** Unix-epoch nanoseconds -> Windows FILETIME (what PowerShell's ToFileTimeUtc() returns). */
+export function unixNsToFileTime(ns: bigint): bigint {
+  return ns / 100n + 116444736000000000n;
+}
+
+/**
+ * PowerShell that first writes the start marker (proof it really runs), then
+ * waits for this PID to exit. It deletes ONLY target.exePath, and only while
+ * its size and last-write time still match; then it removes bin/
+ * NON-recursively and only while bin/ is empty. A reinstall chained right
+ * after the uninstaller (`uninstall && install --force`) therefore survives:
+ * none of its files is deleted and a non-empty bin/ is left alone. Finally the
+ * marker is removed (a launcher that saw it has already consumed it).
+ */
+export function deferredDeleteScript(t: DeferredDeleteTarget): string {
   const q = (v: string): string => v.replace(/'/g, "''");
   return [
-    `Set-Content -LiteralPath '${q(markerPath)}' -Value 'started'`,
-    `try { Wait-Process -Id ${pid} -ErrorAction SilentlyContinue } catch {}`,
+    `Set-Content -LiteralPath '${q(t.markerPath)}' -Value 'started'`,
+    `try { Wait-Process -Id ${t.pid} -ErrorAction SilentlyContinue } catch {}`,
+    `$exe = '${q(t.exePath)}'`,
+    `$bin = '${q(t.binDir)}'`,
     `for ($i = 0; $i -lt 30; $i++) {`,
-    `  try { Remove-Item -LiteralPath '${q(dir)}' -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
+    `  $f = Get-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue`,
+    `  if (-not $f) { break }`,
+    `  if ($f.Length -ne ${t.size} -or $f.LastWriteTimeUtc.ToFileTimeUtc() -ne ${t.lastWriteFileTime}) { break }`,
+    `  try { Remove-Item -LiteralPath $exe -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
     `}`,
-    `Remove-Item -LiteralPath '${q(markerPath)}' -Force -ErrorAction SilentlyContinue`,
+    `for ($i = 0; $i -lt 10; $i++) {`,
+    `  if (-not (Test-Path -LiteralPath $bin)) { break }`,
+    `  if (@(Get-ChildItem -LiteralPath $bin -Force -ErrorAction SilentlyContinue).Count -gt 0) { break }`,
+    `  try { [System.IO.Directory]::Delete($bin, $false); break } catch { Start-Sleep -Seconds 1 }`,
+    `}`,
+    `Remove-Item -LiteralPath '${q(t.markerPath)}' -Force -ErrorAction SilentlyContinue`,
   ].join('\n');
 }
 
 function encodePs(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+/**
+ * The PowerShell launcher launchDeferredDelete runs: it creates the deferred
+ * delete process through WMI and fails (exit 1) on a non-zero ReturnValue.
+ */
+export function deferredDeleteLauncherScript(target: DeferredDeleteTarget): string {
+  const ps = windowsExecutable('powershell.exe');
+  const q = (v: string): string => v.replace(/'/g, "''");
+  const innerArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(target))];
+  const commandLine = `"${ps}" ${innerArgs.join(' ')}`;
+  return [
+    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' }`,
+    `if ($r.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($r.ReturnValue)"; exit 1 }`,
+  ].join('\n');
 }
 
 /**
@@ -451,16 +504,10 @@ function encodePs(script: string): string {
  * non-zero ReturnValue, then waits a bounded time for the child's start marker.
  * Windows only. Removes the marker once seen.
  */
-export function launchDeferredDelete(pid: number, dir: string, markerPath: string): DeferredDeleteResult {
+export function launchDeferredDelete(target: DeferredDeleteTarget): DeferredDeleteResult {
+  const { markerPath } = target;
   const ps = windowsExecutable('powershell.exe');
-  const q = (v: string): string => v.replace(/'/g, "''");
-  const innerArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(pid, dir, markerPath))];
-  const commandLine = `"${ps}" ${innerArgs.join(' ')}`;
-  const launcher = [
-    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' }`,
-    `if ($r.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($r.ReturnValue)"; exit 1 }`,
-  ].join('\n');
-  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(launcher)],
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(deferredDeleteLauncherScript(target))],
     { stdio: 'pipe', windowsHide: true, timeout: 30000 });
   for (let waited = 0; waited <= DEFERRED_START_WAIT_MS; waited += DEFERRED_START_POLL_MS) {
     if (fs.existsSync(markerPath)) {
@@ -836,7 +883,16 @@ Options:
       const markerPath = path.join(os.tmpdir(), `apra-fleet-uninstall-${process.pid}-${Date.now()}.started`);
       let failure: unknown = null;
       try {
-        const res = (deps.startDeferredDelete ?? launchDeferredDelete)(process.pid, BIN_DIR, markerPath);
+        // Move the running exe aside first (a running exe can be renamed, not
+        // deleted): a reinstall chained after this uninstall then writes its
+        // own apra-fleet.exe, which the deferred delete never touches.
+        const pending = path.join(BIN_DIR, `${path.basename(process.execPath)}.${process.pid}-${Date.now()}.uninstalling`);
+        fs.renameSync(process.execPath, pending);
+        const st = fs.statSync(pending, { bigint: true });
+        const res = (deps.startDeferredDelete ?? launchDeferredDelete)({
+          pid: process.pid, binDir: BIN_DIR, exePath: pending,
+          size: st.size, lastWriteFileTime: unixNsToFileTime(st.mtimeNs), markerPath,
+        });
         if (res.started) {
           deferredDelete = binDeferred;
           removalFailures.length = 0;
