@@ -72,7 +72,7 @@ function captureIo() {
   return { io: { log: (m: string) => out.push(m), error: (m: string) => err.push(m) }, out, err };
 }
 
-describe('kb_setup tool_profile', () => {
+describe('kb_setup tool_profile', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes developer and leaves the existing provider settings intact', async () => {
     writeConfig({ provider: 'http', url: 'https://kb.example.test', token_ref: '{{secret.KB_TOKEN}}', request_timeout_ms: 9000, bible: { autoCommit: false } });
     const result = JSON.parse(await kbSetup({ tool_profile: 'developer' }, { folder: tmpDir }));

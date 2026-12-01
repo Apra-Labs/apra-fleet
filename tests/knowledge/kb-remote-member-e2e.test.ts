@@ -99,7 +99,7 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 }, GIT_HEAVY_TIMEOUT_MS);
 
-describe('remote-member KB scoping end-to-end (apra-fleet-b4g.11)', () => {
+describe('remote-member KB scoping end-to-end (apra-fleet-b4g.11)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('same database, correct anchor, no false staling, freshness still works', async () => {
     const remoteUrl = `git@github.com:acme/remote-e2e-${tok}.git`;
     // Real local clone standing in for the LOCAL counterpart of the repo.
