@@ -303,6 +303,55 @@ function releaseOwnLock(file, at) {
     } catch { /* gone, unreadable or raced: best-effort */ }
 }
 
+/**
+ * Windows console-close signals: SIGHUP when the console window closes,
+ * SIGBREAK on Ctrl+Break. The OS force-kills the process shortly after, often
+ * before the 'exit' event fires, so an 'exit' hook alone leaks the lock.
+ */
+export const AUTOSTART_CONSOLE_CLOSE_SIGNALS = ['SIGHUP', 'SIGBREAK'];
+// Windows signal numbers (os.constants.signals on win32), used for the
+// default-equivalent exit code 128 + n when no other listener handles the signal.
+const CONSOLE_CLOSE_SIGNAL_NUMBERS = { SIGHUP: 1, SIGBREAK: 21 };
+
+/**
+ * On win32 only: while this attempt holds the lock, release it synchronously
+ * when a console-close signal arrives. A signal listener suppresses Node's
+ * default terminate, so when this listener is the only one for that signal it
+ * ends the process itself with the default-equivalent code (128 + n); when
+ * other listeners exist (e.g. a supervisor's exit logging) it leaves the stop
+ * to them. Returns the function that removes the listeners again.
+ *
+ * @param {() => void} release synchronous, never throws
+ * @param {{ platform?: string, proc?: { on: Function, removeListener: Function,
+ *           listenerCount: (event: string) => number, exit: (code: number) => void } }} deps
+ * @returns {() => void}
+ */
+function holdConsoleCloseRelease(release, deps) {
+    const platform = deps.platform || process.platform;
+    if (platform !== 'win32') return () => {};
+    const proc = deps.proc || process;
+    const listeners = [];
+    const remove = () => {
+        for (const [sig, fn] of listeners.splice(0)) {
+            try { proc.removeListener(sig, fn); } catch { /* best-effort */ }
+        }
+    };
+    for (const sig of AUTOSTART_CONSOLE_CLOSE_SIGNALS) {
+        const fn = () => {
+            release();
+            remove();
+            // Never change whether the process stops: with no other listener
+            // left, do what Node's default action would have done.
+            let others = 0;
+            try { others = proc.listenerCount(sig); } catch { /* treat as none */ }
+            if (others === 0) proc.exit(128 + CONSOLE_CLOSE_SIGNAL_NUMBERS[sig]);
+        };
+        proc.on(sig, fn);
+        listeners.push([sig, fn]);
+    }
+    return remove;
+}
+
 function lockIsStale(file, now, maxAgeMs) {
     try {
         const { pid, at } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -372,6 +421,8 @@ function defaultRunStart(command, args, env) {
  *           runStart?: (command: string, args: string[], env: object) => {done: Promise<{code: number, output: string}>, kill?: () => void},
  *           now?: () => number, sleep?: (ms: number) => Promise<void>,
  *           onExit?: (fn: () => void) => void, offExit?: (fn: () => void) => void,
+ *           platform?: string,
+ *           proc?: { on: Function, removeListener: Function, listenerCount: (event: string) => number, exit: (code: number) => void },
  *           timeoutMs?: number, maxStarts?: number, windowMs?: number }} deps
  * @returns {Promise<{running: true, url: string, pid: number, started: boolean}>}
  *   started=false when another client started it while this one waited.
@@ -427,6 +478,9 @@ export async function autoStartFleetServer(deps) {
     const offExit = deps.offExit || ((fn) => process.removeListener('exit', fn));
     const exitRelease = () => releaseOwnLock(lockFile, lockAt);
     onExit(exitRelease);
+    // Windows console close / Ctrl+Break: the forced kill can land before the
+    // 'exit' event, so release from the signal itself (win32 only).
+    const offConsoleClose = holdConsoleCloseRelease(exitRelease, deps);
 
     let child = null; // the 'start' process (it exits on its own after launching the server)
     try {
@@ -479,6 +533,7 @@ export async function autoStartFleetServer(deps) {
         );
     } finally {
         try { offExit(exitRelease); } catch { /* best-effort */ }
+        offConsoleClose();
         releaseOwnLock(lockFile, lockAt);
     }
 }

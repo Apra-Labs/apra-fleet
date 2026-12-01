@@ -3333,6 +3333,27 @@
       }
     },
     {
+      "id": "9d4c1147-e571-449b-9aa6-5ca32cceb995",
+      "type": "knowledge",
+      "title": "auto-start.mjs releases the client lock on Windows SIGHUP/SIGBREAK, exits only as sole listener",
+      "summary": "On win32, while autoStartFleetServer holds client-autostart.lock, it listens for SIGHUP and SIGBREAK and releases the lock synchronously. It calls proc.exit(128+n) only when no other listener remains for that signal, so a host like the supervisor keeps control of its own stop. deps.platform also selects the binary name in resolveFleetStartCommand.",
+      "symbols": [
+        "autoStartFleetServer",
+        "holdConsoleCloseRelease",
+        "AUTOSTART_CONSOLE_CLOSE_SIGNALS"
+      ],
+      "source_files": [
+        "packages/apra-fleet-client/src/client/auto-start.mjs",
+        "packages/apra-fleet-client/test/auto-start-console-close.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-11-30T21:33:28.738Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-client/src/client/auto-start.mjs": "e47491504eac8e4ff2fde01aebd2ed9b9f7ef632",
+        "packages/apra-fleet-client/test/auto-start-console-close.test.mjs": "88b954f89bf85bf4250c3726475e6da05074949e"
+      }
+    },
+    {
       "id": "9db85b59-1883-43cf-8357-717914e3c8b9",
       "type": "knowledge",
       "title": "The needs_decision pause keeps member reservations; only a pause that released re-reserves on resume",
@@ -5600,6 +5621,15 @@
       "note": "The summary's last clause is false: waitOrOperatorResume in usage-limit-controller.mjs now wakes on a 'stop' outcome of the pause-end handle too, logs the stop and throws CancelledError (entry 21942bb3 states the current behaviour).",
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/usage-limit-controller.mjs"
+      ]
+    },
+    {
+      "id": "5b374615-551c-4a6d-b5c8-e1da84bee48b",
+      "at": "2026-12-01T07:15:09.608Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: the reviewer refused its re-verification: At HEAD 228a7c78, tests/member-fleet-supervisor-stop.test.ts passes timeout: PS_TIMEOUT_MS (60000) and killSignal SIGKILL to every spawnSync (psAvailable and runStop), and turns a timeout into a thrown error. The entry's claim that the file runs the PowerShell with spawnSync and no timeout no longer holds.",
+      "evidence_files": [
+        "tests/member-fleet-supervisor-stop.test.ts"
       ]
     },
     {
