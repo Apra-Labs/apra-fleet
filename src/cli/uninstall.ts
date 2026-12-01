@@ -827,7 +827,7 @@ Options:
   }
 
   const removalFailures: RemovalFailure[] = [];
-  let deferredDelete: { dir: string; command: string } | null = null;
+  let deferredDelete: { dir: string; file: string; command: string } | null = null;
   let binDeferred: { dir: string; command: string } | null = null;
   if (!dryRun && isFullUninstall) {
     const remove = deps.remove ?? defaultRemove;
@@ -894,7 +894,9 @@ Options:
           size: st.size, lastWriteFileTime: unixNsToFileTime(st.mtimeNs), markerPath,
         });
         if (res.started) {
-          deferredDelete = binDeferred;
+          // The hint names only the moved-aside file: after a chained
+          // reinstall bin/ is legitimately there and must not be wiped.
+          deferredDelete = { dir: BIN_DIR, file: pending, command: `Remove-Item -LiteralPath '${pending.replace(/'/g, "''")}' -Force` };
           removalFailures.length = 0;
         } else {
           failure = new Error(res.detail ?? 'the deferred delete process did not start');
@@ -928,8 +930,8 @@ Options:
 
   if (deferredDelete) {
     console.log(`\nThe running executable (${process.execPath}) cannot be deleted while it runs.`);
-    console.log(`  A background process will remove ${deferredDelete.dir} once this command exits.`);
-    console.log('  If it is still there later, remove it manually with:');
+    console.log(`  It was moved aside to ${deferredDelete.file}; a background process will delete that file once this command exits, then remove ${deferredDelete.dir} if it is empty.`);
+    console.log('  If that file is still there later, delete it with:');
     console.log(`    ${deferredDelete.command}`);
   }
 

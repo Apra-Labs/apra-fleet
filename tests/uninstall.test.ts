@@ -1031,7 +1031,10 @@ describe('uninstall', () => {
       expect(script.lastIndexOf(target.markerPath)).toBeGreaterThan(script.indexOf('Remove-Item -LiteralPath $exe'));
       const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
       expect(out).toContain(exePath);
-      expect(out).toContain(`Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`);
+      // The hint deletes only the moved-aside file, never bin/ recursively:
+      // after a chained reinstall bin/ is legitimately there.
+      expect(out).toContain(`Remove-Item -LiteralPath '${target.exePath}' -Force`);
+      expect(out).not.toContain('-Recurse');
       expect(errSpy).not.toHaveBeenCalled();
       expect(process.exit).not.toHaveBeenCalled();
     });
@@ -1049,7 +1052,7 @@ describe('uninstall', () => {
     }
     const manualCmd = () => `Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`;
     const keptBlock = (text: string) => (text.split('Kept (intentionally):')[1] ?? '').split(/\r?\n\r?\n/)[0];
-    const BACKGROUND_LINE ='A background process will remove';
+    const BACKGROUND_LINE = 'a background process will delete that file';
 
     for (const [label, deferred] of [
       ['launch throws', () => { throw new Error('WMI launch failed'); }],
@@ -1076,7 +1079,8 @@ describe('uninstall', () => {
       await h.run();
       expect(process.exit).not.toHaveBeenCalled();
       expect(h.out()).toContain(BACKGROUND_LINE);
-      expect(h.out()).toContain(manualCmd());
+      expect(h.out()).not.toContain(manualCmd());
+      expect(h.out()).toMatch(/Remove-Item -LiteralPath '[^']*apra-fleet\.exe\.\d+-\d+\.uninstalling' -Force/);
       expect(h.out()).toContain('Uninstall complete.');
       const kept = keptBlock(h.out());
       expect(kept).not.toContain(config.BIN_DIR);
