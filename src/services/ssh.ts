@@ -10,6 +10,7 @@ import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../util
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { remoteExecDelivery, type RemoteExecDelivery } from './gitbash-command-delivery.js';
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -254,6 +255,16 @@ export async function openPooledChannel<T>(
   }
 }
 
+/**
+ * End the exec channel's stdin, first writing the command payload when
+ * remoteExecDelivery moved it there (oversized Git Bash command). Commands
+ * that read stdin (e.g. claude -p) still get EOF right after it.
+ */
+function endExecStdin(stream: ClientChannel, delivery: RemoteExecDelivery): void {
+  if (delivery.stdinPayload !== undefined) stream.write(delivery.stdinPayload);
+  stream.end();
+}
+
 function openExec(client: Client, command: string): Promise<ClientChannel> {
   return new Promise<ClientChannel>((resolve, reject) => {
     client.exec(command, (err, stream) => {
@@ -342,7 +353,8 @@ export async function execCommand(
     // before the kill is sent (a PID kill works over any connection to the
     // member), and a refused open retries once on a fresh connection.
     // stdin EOF + a safety close so this channel can never outlive the kill.
-    openPooledChannel(agent, (c) => openExec(c, killCmd)).then(({ channel: killStream, release }) => {
+    const killDelivery = remoteExecDelivery(agent, killCmd);
+    openPooledChannel(agent, (c) => openExec(c, killDelivery.wire)).then(({ channel: killStream, release }) => {
       let done = false;
       const finish = (): void => {
         if (done) return;
@@ -355,7 +367,7 @@ export async function execCommand(
         finish();
       }, 30000);
       killTimer.unref();
-      try { killStream.end(); } catch { /* best-effort */ }
+      try { endExecStdin(killStream, killDelivery); } catch { /* best-effort */ }
       killStream.on('data', () => {});
       killStream.stderr?.on('data', () => {});
       killStream.on('close', finish);
@@ -403,7 +415,10 @@ export async function execCommand(
       maxTotalTimer.unref();
     }
 
-    openPooledChannel(agent, (c) => openExec(c, command)).then((lease) => {
+    // Oversized commands for a Windows Git Bash member travel on the channel
+    // stdin, never in the exec request (see GITBASH_INLINE_COMMAND_MAX_BYTES).
+    const delivery = remoteExecDelivery(agent, command);
+    openPooledChannel(agent, (c) => openExec(c, delivery.wire)).then((lease) => {
       const stream = lease.channel;
       if (settled) {
         // A timer settled this call before the channel opened: nobody will
@@ -417,7 +432,8 @@ export async function execCommand(
       releaseChannel = lease.release;
 
       // Close stdin so commands that read from it (e.g. claude -p) get EOF
-      stream.end();
+      // (after the command payload, when it travels on stdin).
+      endExecStdin(stream, delivery);
 
       let stdout = '';
       let stderr = '';
