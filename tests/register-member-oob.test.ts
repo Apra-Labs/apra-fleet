@@ -319,7 +319,7 @@ describe('register_member: OOB store vs expired persistent record', () => {
 
     const result = await registerMember(input('race-persist', '/home/testuser/git/race2'));
 
-    expect(result).toContain('✅ Member registered successfully');
+    expect(result).toContain('Member registered successfully');
     const stored = credentialResolve(NAME);
     expect(stored).toHaveProperty('plaintext', 'new-value');
     expect((stored as any).meta.scope).toBe('persistent');

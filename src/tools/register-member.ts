@@ -243,7 +243,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
       // Kept after delivery: the persistent record can expire after the validator ran.
       const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
-      if (blocked) return `❌ ${blocked} Member was NOT registered.`;
+      if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
       credentialSet(name, plaintext, !!oob.persist, 'deny');
       resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
