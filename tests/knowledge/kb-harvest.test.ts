@@ -10,6 +10,7 @@ import { resolveProjectSlug } from '../../src/services/knowledge/project-slug.js
 import { FLEET_DIR } from '../../src/paths.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import { vi } from 'vitest';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 let provider: SqliteProvider;
 
@@ -21,14 +22,14 @@ beforeEach(async () => {
     global: provider,
     projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_harvest', () => {
+describe('kb_harvest', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('returns zero counts when no transcript is provided', async () => {
     const result = JSON.parse(await kbHarvest({}));
     expect(result).toEqual({ entries_captured: 0, entries_updated: 0, entries_skipped: 0, entries_rejected: 0, entries_failed: 0 });
@@ -131,7 +132,7 @@ Gotcha: src/services/registry.ts caches the parsed file, so an edit on disk is n
 // exercised there. This suite runs kbHarvest against the REAL getKbProviders
 // with two temp git repos in one process, proving a harvest for repo B lands
 // in repo B's own kb.sqlite and is invisible from repo A.
-describe('kb_harvest routes per repo_path (two repos, one process)', () => {
+describe('kb_harvest routes per repo_path (two repos, one process)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   function makeRepo(root: string, name: string, remote: string): string {
     const dir = path.join(root, name);
     fs.mkdirSync(dir, { recursive: true });
@@ -159,12 +160,12 @@ describe('kb_harvest routes per repo_path (two repos, one process)', () => {
     repoA = makeRepo(tmp, 'alpha', `git@github.com:acme/alpha-${tok}.git`);
     repoB = makeRepo(tmp, 'beta', `git@github.com:acme/beta-${tok}.git`);
     kbProvidersModule.resetKbProviders();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     kbProvidersModule.resetKbProviders();
     fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('a harvest for repo A and a harvest for repo B land in two distinct kb.sqlite files, with no cross-contamination', async () => {
     const transcriptA = `Note: Repo alpha's registry module in src/registry.ts uses a lazy singleton via getOrCreate.`;

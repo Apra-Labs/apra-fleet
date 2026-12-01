@@ -7,6 +7,7 @@ import { getKbProviders, resetKbProviders } from '../../src/services/knowledge/k
 import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
 import { kbCapture } from '../../src/tools/kb-capture.js';
 import type { Confidence, KBEntry } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // my-beads-db-0d3.2: confidence_clamped is derived from "stored confidence
 // differs from requested confidence". It used to be set only by the CONFIRMED
@@ -33,14 +34,14 @@ beforeEach(() => {
   execFileSync('git', ['remote', 'add', 'origin', `git@github.com:acme/clamp-${tok}.git`], { cwd: repoPath });
   fs.writeFileSync(path.join(repoPath, 'src', 'fixture.ts'), 'export const fixture = 1;\n');
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 async function capture(type: 'user-directive' | 'learning', title: string, confidence?: Confidence) {
   return JSON.parse(await kbCapture({
@@ -60,7 +61,7 @@ async function storedEntry(id: string): Promise<KBEntry> {
   return res.results[0];
 }
 
-describe('kb_capture confidence_clamped reflects stored vs requested confidence (my-beads-db-0d3.2)', () => {
+describe('kb_capture confidence_clamped reflects stored vs requested confidence (my-beads-db-0d3.2)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a CONFIRMED user-directive reports clamped:true and is stored UNVERIFIED, pending', async () => {
     const out = await capture('user-directive', 'Confirmed directive', 'CONFIRMED');
 

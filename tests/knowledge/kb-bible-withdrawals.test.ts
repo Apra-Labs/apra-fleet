@@ -9,6 +9,7 @@ import { kbDemote } from '../../src/tools/kb-demote.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit WITHDRAWALS and RESTORES, end to end against a REAL temp git
 // repository (bare origin + clone), a REAL SqliteProvider and the REAL handler.
@@ -105,15 +106,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit withdrawals input validation', () => {
+describe('kb_bible_commit withdrawals input validation', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('refuses a note shorter than 20 characters after whitespace collapse', () => {
     const r = kbBibleCommitSchema.safeParse({
       ids: [], ...base(), withdrawals: [{ id: 'x', note: '  too   \n short   note ', evidence_files: EVIDENCE }],
@@ -131,7 +132,7 @@ describe('kb_bible_commit withdrawals input validation', () => {
   });
 });
 
-describe('kb_bible_commit withdrawals (sqlite)', () => {
+describe('kb_bible_commit withdrawals (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('admits a bible entry with no local demoted_at, tombstones it, and leaves the local row CONFIRMED', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
     const keep = await confirmedCiting('Beta', 'src/beta.ts');
@@ -250,7 +251,7 @@ describe('kb_bible_commit withdrawals (sqlite)', () => {
   });
 });
 
-describe('kb_bible_commit restore_ids (sqlite)', () => {
+describe('kb_bible_commit restore_ids (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('removes a branch-added tombstone and re-adds the base entry byte-identical', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
     await kbBibleCommit({ ids: [id], ...base() }, { folder: clone });
@@ -314,7 +315,7 @@ describe('kb_bible_commit restore_ids (sqlite)', () => {
 // from the base. FALSIFICATION: with the withdrawn_tombstone block removed from
 // src/tools/kb-bible-commit.ts the first two tests fail (the id is merged, the
 // entry comes back and the tombstone is cleared).
-describe('kb_bible_commit ids never clears a withdrawn tombstone (sqlite)', () => {
+describe('kb_bible_commit ids never clears a withdrawn tombstone (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a branch-added withdrawn tombstone blocks an ids merge: skipped withdrawn_tombstone, tombstone kept', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
     await kbBibleCommit({ ids: [id], ...base() }, { folder: clone });

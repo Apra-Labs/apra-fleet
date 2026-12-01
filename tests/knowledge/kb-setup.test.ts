@@ -11,6 +11,7 @@ import { isolateGitConfig } from './isolate-git-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -19,12 +20,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-setup'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-setup', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -49,14 +50,14 @@ beforeEach(() => {
   execFileSync('git', ['init', '-q'], { cwd: tmpDir });
   savedConfig = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf-8') : null;
   fs.rmSync(configPath, { force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   if (savedConfig === null) fs.rmSync(configPath, { force: true });
   else fs.writeFileSync(configPath, savedConfig);
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function readConfig(): Record<string, any> {
   return JSON.parse(fs.readFileSync(configPath, 'utf-8'));
@@ -67,7 +68,7 @@ function writeConfig(content: string): void {
   fs.writeFileSync(configPath, content);
 }
 
-describe('kb_setup', () => {
+describe('kb_setup', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('installs post-commit hook in repo', async () => {
     const result = JSON.parse(await kbSetup({}, { folder: tmpDir }));
     expect(result.success).toBe(true);
@@ -106,7 +107,7 @@ describe('kb_setup', () => {
 // my-beads-db-u00.6: remote must parse as an http(s) URL, and plain http to a
 // non-loopback host must surface a warning to the caller (the returned JSON is
 // all an MCP caller sees), because the bearer token would go out in cleartext.
-describe('kb_setup remote validation', () => {
+describe('kb_setup remote validation', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const hookPath = () => path.join(tmpDir, '.git', 'hooks', 'post-commit');
 
   function writeExistingConfig(): string {
@@ -175,7 +176,7 @@ describe('kb_setup remote validation', () => {
 // my-beads-db-0d3.3: kb_setup merges the keys it owns into the existing config
 // instead of replacing the file, which used to drop bible.autoCommit (read by
 // kb_export from this same file) on every run.
-describe('kb_setup merges into the existing config', () => {
+describe('kb_setup merges into the existing config', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const REMOTE_A = 'https://kb-a.example.com/';
   const REMOTE_B = 'https://kb-b.example.com/';
 

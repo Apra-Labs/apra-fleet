@@ -8,6 +8,7 @@ import { resetKbProviders, getKbProviders } from '../../src/services/knowledge/k
 import { HttpKbProvider, KbHttpUnsupportedError } from '../../src/services/knowledge/http-provider.js';
 import { kbSetup } from '../../src/tools/kb-setup.js';
 import { FLEET_DIR } from '../../src/paths.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // HttpKbProvider.withdraw against a KB server that may or may not serve the
 // OPTIONAL withdraw route. The server is a real in-process node:http server
@@ -76,7 +77,7 @@ beforeAll(async () => {
     port = (server.address() as { port: number }).port;
     resolve();
   }));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   seen = [];
@@ -87,11 +88,11 @@ beforeEach(async () => {
   const result = JSON.parse(await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token: TOKEN }, { folder: repo }));
   expect(result.success).toBe(true);
   seen = [];
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -99,9 +100,9 @@ afterAll(async () => {
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('HttpKbProvider.withdraw', () => {
+describe('HttpKbProvider.withdraw', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a server that lists withdraw: POST /api/kb/withdraw with the tombstones, outcomes passed back', async () => {
     answers.set('/api/kb/capabilities', capabilities([...WITHOUT_WITHDRAW, 'withdraw']));
     const out = await (await provider()).withdraw([

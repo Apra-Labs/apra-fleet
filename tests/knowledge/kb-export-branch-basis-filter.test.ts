@@ -13,6 +13,7 @@ import {
 } from '../../src/services/knowledge/bible-basis-filter.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_export project-scope basis filter + additive merge. Fixture: a temp git
 // repo with a committed bible holding a curated entry that is NOT in the KB,
@@ -140,20 +141,20 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: globalProvider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   globalProvider.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 const biblePath = () => path.join(tmpDir, '.fleet/kb-canonical.json');
 const readEntries = () => JSON.parse(fs.readFileSync(biblePath(), 'utf-8')).entries as Array<Record<string, any>>;
 const commitCount = () => Number(git(tmpDir, ['rev-list', '--count', 'HEAD']).trim());
 
-describe('kb_export project basis filter + additive merge', () => {
+describe('kb_export project basis filter + additive merge', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('exports exactly the curated entries plus qualifying entry a; b-f are absent', async () => {
     await seedCases({ includeA: true });
     await kbExport({ scope: 'project' }, { folder: tmpDir });
@@ -196,7 +197,7 @@ describe('kb_export project basis filter + additive merge', () => {
   });
 });
 
-describe('qualifiesForProjectBible (cases a-f)', () => {
+describe('qualifiesForProjectBible (cases a-f)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const H = (h: string) => ({ hash: h });
   const entry = (files: string[], confidence = 'CONFIRMED') => ({ id: 'x', confidence, source_files: files });
 

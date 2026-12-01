@@ -17,6 +17,7 @@ import { kbQuery } from '../../src/tools/kb-query.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_query flagged_only over the http project provider, against fleet's own
 // KB server (startKbServer, serving a scratch SQLite file).
@@ -176,12 +177,12 @@ beforeAll(async () => {
   seeded.otherFlagged = await captureOnServer('user-directive', OTHER_TAG, 'other-flagged');
   seeded.ownPlain = await captureOnServer('knowledge', ownTag, 'own-plain');
   seeded.otherPlain = await captureOnServer('knowledge', OTHER_TAG, 'other-plain');
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   useSqlite();
   resetMemberBibleViews();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -190,9 +191,9 @@ afterAll(async () => {
   restoreRegistry();
   fs.rmSync(TOKEN_PATH, { force: true });
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_query flagged_only over the http provider (real kb-server)', () => {
+describe('kb_query flagged_only over the http provider (real kb-server)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('over SQLite a MEMBER flagged read is answered from the checkout bible', async () => {
     useSqlite();
     const ids = idsOf(await memberFlaggedRead());

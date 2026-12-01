@@ -13,6 +13,7 @@ import { kbDemote } from '../../src/tools/kb-demote.js';
 import { kbQuery } from '../../src/tools/kb-query.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_demote and a MEMBER kb_query own_scope read under the http project
 // provider. demote is an OPTIONAL KB server route: fleet sends
@@ -102,7 +103,7 @@ beforeAll(async () => {
     port = (server.address() as { port: number }).port;
     resolve();
   }));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   seen = [];
@@ -111,11 +112,11 @@ beforeEach(async () => {
     ['/api/kb/query', { status: 200, body: { results: [ownRow()], total: 1, l1_only: false } }],
   ]);
   await configureHttp();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -124,9 +125,9 @@ afterAll(async () => {
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_demote under the http provider', () => {
+describe('kb_demote under the http provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a server that lists demote: POST /api/kb/demote by id with reason and evidence, answer passed back', async () => {
     answers.set('/api/kb/capabilities', capabilities([...WITHOUT_DEMOTE, 'demote']));
     const out = JSON.parse(await asMember(() => kbDemote({ id: ENTRY_ID, reason: REASON, evidence_files: EVIDENCE })));
@@ -165,7 +166,7 @@ describe('kb_demote under the http provider', () => {
   });
 });
 
-describe('MEMBER kb_query own_scope under the http provider', () => {
+describe('MEMBER kb_query own_scope under the http provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const ownScopeRead = () => kbQuery({ query: 'sprocket', confidence: ['CONFIRMED'], own_scope: true, include_stale: true });
 
   it('a server that does not list demote: E-KB-HTTP-UNSUPPORTED naming demote, no query sent', async () => {

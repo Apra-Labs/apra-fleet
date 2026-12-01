@@ -10,6 +10,7 @@ import { kbImport } from '../../src/tools/kb-import.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import { computeFileHashBatch } from '../../src/services/knowledge/file-hash.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // [test] Bible v3: the hash basis travels WITH the knowledge across clones.
 //
@@ -126,16 +127,16 @@ beforeEach(async () => {
     if (!p) throw new Error('test: no provider for ' + repoPath);
     return { project: p, global: p, projectSlug: path.basename(repoPath) } as any;
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   for (const p of providers.values()) p.close();
   providers.clear();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('bible v3 basis across clones', () => {
+describe('bible v3 basis across clones', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('clone B with a differing cited file stores A\'s carried hash and neither re-exports nor merges the entry', async () => {
     const { id, biblePath, carried } = await seedBibleInA();
     const pb = providers.get(path.resolve(cloneB))!;

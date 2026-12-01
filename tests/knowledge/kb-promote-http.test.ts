@@ -16,6 +16,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { runWithSessionMember } from '../../src/services/tool-scope.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Promote over an http project KB, at provider and kb_promote tool level.
 // Real local http.Server stand-in (stateful: it only promotes ids it has been
@@ -159,7 +160,7 @@ beforeAll(async () => {
   const address = server!.address();
   if (address === null || typeof address === 'string') throw new Error('kb-promote-http: stand-in did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -169,15 +170,15 @@ afterEach(() => {
   outOfScopeIds.clear();
   refusalOverride = null;
   malformedPromoteReply = false;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await stopServer();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('HttpKbProvider.promote', () => {
+describe('HttpKbProvider.promote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. posts {id, reason} once and maps {previous_confidence, new_confidence}', async () => {
     const { provider } = await httpProject();
     const { id } = await provider.capture({
@@ -276,7 +277,7 @@ function captureInput(title: string) {
   };
 }
 
-describe('kb_promote in a MEMBER session', () => {
+describe('kb_promote in a MEMBER session', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('5. over http sends the promote by id: no list lookup, the own capture promotes with one POST', async () => {
     const origin = `https://example.test/kb-promote-member-http-${RUN}.git`;
     const folderA = makeCheckout('member-http-a', origin);

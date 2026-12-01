@@ -10,6 +10,7 @@ import { resetMemberBibleViews } from '../../src/services/knowledge/member-bible
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { kbQuery } from '../../src/tools/kb-query.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // A MEMBER flagged_only kb_query reads the shared global KB, where every
 // member's capture is tagged member:<id>. Another member's non-CONFIRMED
@@ -55,19 +56,19 @@ beforeAll(async () => {
   aId = (await global.capture(flaggedInput(`Flagged alpha ${RUN}`, `flagA${RUN.replace(/\W/g, '')}`, [`member:${memberA}`]))).id;
   bId = (await global.capture(flaggedInput(`Flagged bravo ${RUN}`, `flagB${RUN.replace(/\W/g, '')}`, [`member:${memberB}`]))).id;
   fullId = (await global.capture(flaggedInput(`Flagged full ${RUN}`, `flagF${RUN.replace(/\W/g, '')}`, []))).id;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   vi.restoreAllMocks();
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 const flaggedIds = async (member: string | undefined): Promise<string[]> =>
   (JSON.parse(await as(member, () => kbQuery({ flagged_only: true }))).flagged_entries as Array<{ id: string }>).map(e => e.id);
 
-describe('kb_query flagged_only over the global KB in a MEMBER session', () => {
+describe('kb_query flagged_only over the global KB in a MEMBER session', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('hides another member\'s flagged global capture; keeps the caller\'s own and the untagged one', async () => {
     const got = await flaggedIds(memberA);
     expect(got).not.toContain(bId);

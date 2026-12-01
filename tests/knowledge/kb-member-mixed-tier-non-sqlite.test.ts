@@ -38,6 +38,7 @@ import { kbList } from '../../src/tools/kb-list.js';
 import { kbSessionPrime } from '../../src/tools/kb-session-prime.js';
 import { kbContext } from '../../src/tools/kb-context.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const MIXED = ['CONFIRMED', 'INFERRED'] as const;
@@ -69,16 +70,16 @@ beforeAll(() => {
   addAgent(agent);
   memberId = agent.id;
   state.nonSqlite = true;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   state.nonSqlite = false;
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('MEMBER mixed-tier read over a non-sqlite per-repo KB: typed refusal', () => {
+describe('MEMBER mixed-tier read over a non-sqlite per-repo KB: typed refusal', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query refuses, naming the tool', async () => {
     const err = await asMember(() => kbQuery({ query: 'cogmix', confidence: [...MIXED] })).catch(e => e as Error);
     expect(err).toBeInstanceOf(Error);

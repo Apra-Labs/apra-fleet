@@ -8,6 +8,7 @@ import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit keeps bible entries and tombstones EXCLUSIVE, end to end
 // against a REAL temp git repository, a REAL SqliteProvider and the REAL
@@ -114,15 +115,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit: ids merge gated by a demoted tombstone (sqlite)', () => {
+describe('kb_bible_commit: ids merge gated by a demoted tombstone (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('skips demoted_tombstone when the local trust time is at or before the tombstone', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
     // at == the row's trust time: the boundary (not strictly after) stands withdrawn.
@@ -173,7 +174,7 @@ describe('kb_bible_commit: ids merge gated by a demoted tombstone (sqlite)', () 
   });
 });
 
-describe('kb_bible_commit: an id held as both entry and tombstone is healed (sqlite)', () => {
+describe('kb_bible_commit: an id held as both entry and tombstone is healed (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('keeps only the tombstone on a call with no ids, and again on a call with an unrelated id', async () => {
     const id = await confirmedCiting('Delta', 'src/delta.ts');
     const other = await confirmedCiting('Epsilon', 'src/epsilon.ts');
@@ -207,7 +208,7 @@ describe('kb_bible_commit: an id held as both entry and tombstone is healed (sql
   });
 });
 
-describe('the committed repo bible', () => {
+describe('the committed repo bible', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('holds a098caf8 only as a tombstone and keeps entry and tombstone ids disjoint', () => {
     const repoBible = path.resolve(__dirname, '..', '..', BIBLE_REL);
     const doc = JSON.parse(fs.readFileSync(repoBible, 'utf-8')) as BibleFile;

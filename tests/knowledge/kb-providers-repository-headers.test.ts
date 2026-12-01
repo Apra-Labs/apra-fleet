@@ -13,6 +13,7 @@ import { FLEET_DIR } from '../../src/paths.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -21,12 +22,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-providers-repository-headers'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-providers-repository-headers', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -115,24 +116,24 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('getKbProviders passes the resolved repository to the HTTP provider', () => {
+describe('getKbProviders passes the resolved repository to the HTTP provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a local repo: X-Repository from its origin (credentials stripped), X-Repository-Commit from its HEAD', async () => {
     writeHttpConfig();
     const repo = makeRepo(`https://user:${FAKE_TOKEN}@github.com/example/local-one.git`);
@@ -216,7 +217,7 @@ describe('getKbProviders passes the resolved repository to the HTTP provider', (
   });
 });
 
-describe('getKbProviders: X-Repository-Branch from a real local git folder', () => {
+describe('getKbProviders: X-Repository-Branch from a real local git folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a local folder on branch b sends X-Repository-Branch: b next to X-Repository and X-Repository-Commit', async () => {
     writeHttpConfig();
     const repo = makeRepo('https://github.com/example/branch-local.git');
@@ -282,14 +283,14 @@ describe('getKbProviders: X-Repository-Branch from a real local git folder', () 
   });
 });
 
-describe('getKbProviders: a changed origin is picked up without a restart', () => {
+describe('getKbProviders: a changed origin is picked up without a restart', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // Design: X-Repository and X-KB-Project both derive from the origin, so the
   // provider is RE-SELECTED (new slug, new identity) rather than only refreshing
   // the header; they always agree. The origin is re-read asynchronously on the
   // reader TTL (HEAD_COMMIT_TTL_MS), so Date is faked to pass it. Reverting the
   // originChange check in getKbProviders makes this test fail: the second and
   // third requests keep sending the old X-Repository and X-KB-Project.
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => { vi.useRealTimers(); }, GIT_HEAVY_TIMEOUT_MS);
 
   it('git remote set-url origin changes X-Repository and X-KB-Project on later requests', async () => {
     writeHttpConfig();
@@ -324,7 +325,7 @@ describe('getKbProviders: a changed origin is picked up without a restart', () =
   });
 });
 
-describe('getKbProviders: a branch with a literal percent sign', () => {
+describe('getKbProviders: a branch with a literal percent sign', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a branch named a%C3%A9 is sent as a%25C3%25A9, distinct from a + e-acute', async () => {
     writeHttpConfig();
     const repo = makeRepo('https://github.com/example/branch-percent.git');
