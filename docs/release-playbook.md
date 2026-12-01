@@ -100,4 +100,11 @@ there (its installer digests from
 `gh api repos/Apra-Labs/apra-fleet/releases/tags/vX.Y.Z --jq '.assets[] | "\(.name) \(.digest)"'`)
 in a PR to main.
 
+## 7. Move main to the next patch version
+
+Right after the tag, bump `package.json`, `package-lock.json` and
+`version.json` on main to the next patch (X.Y.Z+1) in a PR. Main pushes
+publish prereleases named `v<version.json>_<sha>`; without the bump they are
+labelled with the version just released.
+
 Done.
