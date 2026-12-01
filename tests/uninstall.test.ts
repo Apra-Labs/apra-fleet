@@ -1071,8 +1071,25 @@ describe('uninstall', () => {
         // bin/ is not repeated under the Kept section.
         const kept = keptBlock(h.out());
         expect(kept).not.toContain(config.BIN_DIR);
+        // The moved-aside exe is put back: a failed uninstall never leaves
+        // the install without its apra-fleet.exe.
+        const renames = vi.mocked(fs.renameSync).mock.calls.map(c => [String(c[0]), String(c[1])]);
+        expect(renames).toHaveLength(2);
+        expect(renames[0][0]).toBe(exePath);
+        expect(renames[1]).toEqual([renames[0][1], exePath]);
       });
     }
+
+    it('win32 deferred delete started through the detached fallback: says WMI was not available and why, exit 0', async () => {
+      const h = runFailing(vi.fn(() => ({ started: true, fallbackReason: 'Win32_Process.Create: Access denied' })));
+      await h.run();
+      expect(process.exit).not.toHaveBeenCalled();
+      expect(h.out()).toContain(BACKGROUND_LINE);
+      expect(h.out()).toContain('WMI was not available -- Win32_Process.Create: Access denied');
+      expect(h.out()).toContain('Uninstall complete.');
+      // Not put back: the background process deletes it.
+      expect(vi.mocked(fs.renameSync)).toHaveBeenCalledTimes(1);
+    });
 
     it('win32 deferred delete started: background line printed, exit 0, bin not repeated under Kept', async () => {
       const h = runFailing(vi.fn(() => ({ started: true })));

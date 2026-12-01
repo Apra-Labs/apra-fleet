@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import * as readlinePromises from 'node:readline/promises';
 import { serverVersion } from '../version.js';
 import { windowsExecutable } from '../os/windows-executable.js';
@@ -419,6 +419,12 @@ function errCode(e: unknown): string | undefined {
 export interface DeferredDeleteResult {
   started: boolean;
   detail?: string;
+  /**
+   * Set when the process started, but not through WMI: why WMI was not used.
+   * The fallback is a detached child, which a session that kills its
+   * processes on exit (some SSH servers) may end before it deletes.
+   */
+  fallbackReason?: string;
 }
 
 const DEFERRED_START_WAIT_MS = 10000;
@@ -482,41 +488,100 @@ function encodePs(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
+function deferredDeleteArgs(target: DeferredDeleteTarget): string[] {
+  return ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(target))];
+}
+
 /**
- * The PowerShell launcher launchDeferredDelete runs: it creates the deferred
- * delete process through WMI and fails (exit 1) on a non-zero ReturnValue.
+ * The PowerShell launcher launchDeferredDelete runs first: it creates the
+ * deferred delete process through WMI. Any failure (WMI access denied -- the
+ * case for a non-admin key-auth SSH user -- or a non-zero ReturnValue) prints
+ * one plain line on stderr and exits 1.
  */
 export function deferredDeleteLauncherScript(target: DeferredDeleteTarget): string {
   const ps = windowsExecutable('powershell.exe');
   const q = (v: string): string => v.replace(/'/g, "''");
-  const innerArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(target))];
-  const commandLine = `"${ps}" ${innerArgs.join(' ')}`;
+  const commandLine = `"${ps}" ${deferredDeleteArgs(target).join(' ')}`;
   return [
-    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' }`,
-    `if ($r.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($r.ReturnValue)"; exit 1 }`,
+    `try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' } -ErrorAction Stop }`,
+    `catch { [Console]::Error.WriteLine("Win32_Process.Create: $($_.Exception.Message)"); exit 1 }`,
+    `if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine("Win32_Process.Create failed with code $($r.ReturnValue)"); exit 1 }`,
   ].join('\n');
 }
 
-/**
- * Launch the deferred delete through WMI (Win32_Process.Create), which -- like
- * execute_command's long_running tasks -- creates the process outside the
- * caller's job object, so it survives this process exiting. Throws on a
- * non-zero ReturnValue, then waits a bounded time for the child's start marker.
- * Windows only. Removes the marker once seen.
- */
-export function launchDeferredDelete(target: DeferredDeleteTarget): DeferredDeleteResult {
-  const { markerPath } = target;
-  const ps = windowsExecutable('powershell.exe');
-  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(deferredDeleteLauncherScript(target))],
-    { stdio: 'pipe', windowsHide: true, timeout: 30000 });
+/** A short, single-line reason from a failed launcher (its stderr, never the encoded command line). */
+function launcherFailure(e: unknown): string {
+  const err = e as { stderr?: Buffer | string; status?: number | null; message?: string } | undefined;
+  const stderr = String(err?.stderr ?? '').replace(/\s+/g, ' ').trim();
+  if (stderr) return stderr.slice(0, 300);
+  if (err && typeof err.status === 'number') return `the WMI launcher exited ${err.status}`;
+  return String(err?.message ?? e).split('\n')[0].slice(0, 300);
+}
+
+function waitForMarker(markerPath: string): boolean {
   for (let waited = 0; waited <= DEFERRED_START_WAIT_MS; waited += DEFERRED_START_POLL_MS) {
     if (fs.existsSync(markerPath)) {
       try { fs.unlinkSync(markerPath); } catch { /* best effort */ }
-      return { started: true };
+      return true;
     }
     defaultSleep(DEFERRED_START_POLL_MS);
   }
-  return { started: false, detail: `the deferred delete process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s` };
+  return false;
+}
+
+export interface DeferredLaunchers {
+  /** Start the deferred delete through WMI; throws on failure. */
+  wmi: (target: DeferredDeleteTarget) => void;
+  /** Start it as a detached child; throws on failure. */
+  detached: (target: DeferredDeleteTarget) => void;
+}
+
+export const defaultDeferredLaunchers: DeferredLaunchers = {
+  wmi: (target) => {
+    execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(deferredDeleteLauncherScript(target))],
+      { stdio: 'pipe', windowsHide: true, timeout: 30000 });
+  },
+  detached: (target) => {
+    // Through `cmd /c start`: a powershell.exe spawned directly with
+    // detached:true (DETACHED_PROCESS, no console) exits 0 without running
+    // its -EncodedCommand; `start` gives it its own (minimized) console. The
+    // arguments are plain (paths without spaces, base64), so verbatim is safe.
+    const ps = windowsExecutable('powershell.exe');
+    const line = `/d /s /c "start "" /min "${ps}" ${deferredDeleteArgs(target).join(' ')}"`;
+    const child = spawn(windowsExecutable('cmd.exe'), [line], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+    child.unref();
+  },
+};
+
+/**
+ * Start the deferred delete and wait a bounded time for its start marker.
+ * Windows only. Removes the marker once seen.
+ *
+ * First through WMI (Win32_Process.Create), which -- like execute_command's
+ * long_running tasks -- creates the process outside the caller's job object,
+ * so it survives the caller's session ending. WMI is Access denied for a
+ * non-admin user reached over key-auth SSH, so when WMI fails (or its process
+ * never confirms) a detached child is started instead and the WMI reason is
+ * returned as fallbackReason. That child outlives this process; a session that
+ * kills its processes on exit may end it early, which leaves only the
+ * moved-aside exe behind (a reinstall clears it).
+ */
+export function launchDeferredDelete(target: DeferredDeleteTarget, launchers: DeferredLaunchers = defaultDeferredLaunchers): DeferredDeleteResult {
+  let wmiReason: string;
+  try {
+    launchers.wmi(target);
+    if (waitForMarker(target.markerPath)) return { started: true };
+    wmiReason = `the WMI-started process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s`;
+  } catch (e) {
+    wmiReason = launcherFailure(e);
+  }
+  try {
+    launchers.detached(target);
+  } catch (e) {
+    return { started: false, detail: `WMI: ${wmiReason}; detached start: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (waitForMarker(target.markerPath)) return { started: true, fallbackReason: wmiReason };
+  return { started: false, detail: `WMI: ${wmiReason}; the detached process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s` };
 }
 
 /**
@@ -827,7 +892,7 @@ Options:
   }
 
   const removalFailures: RemovalFailure[] = [];
-  let deferredDelete: { dir: string; file: string; command: string } | null = null;
+  let deferredDelete: { dir: string; file: string; command: string; fallbackReason?: string } | null = null;
   let binDeferred: { dir: string; command: string } | null = null;
   if (!dryRun && isFullUninstall) {
     const remove = deps.remove ?? defaultRemove;
@@ -882,12 +947,14 @@ Options:
       binDeferred = { dir: BIN_DIR, command: manual };
       const markerPath = path.join(os.tmpdir(), `apra-fleet-uninstall-${process.pid}-${Date.now()}.started`);
       let failure: unknown = null;
+      let movedTo: string | null = null;
       try {
         // Move the running exe aside first (a running exe can be renamed, not
         // deleted): a reinstall chained after this uninstall then writes its
         // own apra-fleet.exe, which the deferred delete never touches.
         const pending = path.join(BIN_DIR, `${path.basename(process.execPath)}.${process.pid}-${Date.now()}.uninstalling`);
         fs.renameSync(process.execPath, pending);
+        movedTo = pending;
         const st = fs.statSync(pending, { bigint: true });
         const res = (deps.startDeferredDelete ?? launchDeferredDelete)({
           pid: process.pid, binDir: BIN_DIR, exePath: pending,
@@ -896,7 +963,7 @@ Options:
         if (res.started) {
           // The hint names only the moved-aside file: after a chained
           // reinstall bin/ is legitimately there and must not be wiped.
-          deferredDelete = { dir: BIN_DIR, file: pending, command: `Remove-Item -LiteralPath '${pending.replace(/'/g, "''")}' -Force` };
+          deferredDelete = { dir: BIN_DIR, file: pending, command: `Remove-Item -LiteralPath '${pending.replace(/'/g, "''")}' -Force`, fallbackReason: res.fallbackReason };
           removalFailures.length = 0;
         } else {
           failure = new Error(res.detail ?? 'the deferred delete process did not start');
@@ -905,6 +972,13 @@ Options:
         failure = e;
       }
       if (failure) {
+        // Nothing will delete the moved-aside exe: put it back, so a failed
+        // uninstall never leaves the install without its apra-fleet.exe.
+        if (movedTo) {
+          try { fs.renameSync(movedTo, process.execPath); } catch (e) {
+            failure = new Error(`${failure instanceof Error ? failure.message : String(failure)}; the executable stays at ${movedTo} (moving it back failed: ${e instanceof Error ? e.message : String(e)})`);
+          }
+        }
         removalFailures.length = 0;
         removalFailures.push({ path: BIN_DIR, error: new Error(`NOT removed: ${failure instanceof Error ? failure.message : String(failure)}`) });
       }
@@ -931,6 +1005,7 @@ Options:
   if (deferredDelete) {
     console.log(`\nThe running executable (${process.execPath}) cannot be deleted while it runs.`);
     console.log(`  It was moved aside to ${deferredDelete.file}; a background process will delete that file once this command exits, then remove ${deferredDelete.dir} if it is empty.`);
+    if (deferredDelete.fallbackReason) console.log(`  (Started as a detached process: WMI was not available -- ${deferredDelete.fallbackReason}. A session that ends its processes on exit may stop it early; a reinstall removes the leftover file.)`);
     console.log('  If that file is still there later, delete it with:');
     console.log(`    ${deferredDelete.command}`);
   }

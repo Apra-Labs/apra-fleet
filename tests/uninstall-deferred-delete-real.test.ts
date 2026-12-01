@@ -1,9 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { launchDeferredDelete, deferredDeleteLauncherScript, unixNsToFileTime, type DeferredDeleteTarget } from '../src/cli/uninstall.js';
+import { launchDeferredDelete, deferredDeleteLauncherScript, defaultDeferredLaunchers, unixNsToFileTime, type DeferredDeleteTarget } from '../src/cli/uninstall.js';
 
 // Exercises the REAL deferred-delete launcher (WMI launch + marker handshake)
 // and the real PowerShell script, not a mock: the shipped bug was that every
@@ -141,5 +141,72 @@ describe.skipIf(process.platform !== 'win32')('launchDeferredDelete (real, Windo
     await new Promise(r => setTimeout(r, 8000));
     expect(fs.existsSync(target.exePath)).toBe(true);
     expect(fs.existsSync(bin)).toBe(true);
+  }, 60000);
+});
+
+// The launch order: WMI first, a detached child when WMI fails. WMI is Access
+// denied for a non-admin key-auth SSH user, which the member-host harness hits.
+describe('launchDeferredDelete launch order', () => {
+  let marker: string | undefined;
+  afterEach(() => { if (marker) fs.rmSync(marker, { force: true }); marker = undefined; });
+
+  const target = (): DeferredDeleteTarget => {
+    marker = path.join(os.tmpdir(), `apra-deferred-order-${process.pid}-${Date.now()}.started`);
+    return { pid: 1, binDir: 'C:\\x\\bin', exePath: 'C:\\x\\bin\\apra-fleet.exe.1-1.uninstalling', size: 1n, lastWriteFileTime: 1n, markerPath: marker };
+  };
+  const startsProcess = (t: DeferredDeleteTarget) => { fs.writeFileSync(t.markerPath, 'started'); };
+  // What execFileSync throws: the message embeds the whole (huge) command line.
+  const wmiDenied = () => { throw Object.assign(new Error('Command failed: powershell.exe -EncodedCommand JAByACAAPQAgAEkAbgB2AG8AawBl'), { status: 1, stderr: Buffer.from('Win32_Process.Create: Access denied \r\n') }); };
+
+  it('WMI works: started, no fallback, detached never tried', () => {
+    const detached = vi.fn(startsProcess);
+    const res = launchDeferredDelete(target(), { wmi: startsProcess, detached });
+    expect(res).toEqual({ started: true });
+    expect(detached).not.toHaveBeenCalled();
+    expect(fs.existsSync(marker!)).toBe(false);
+  });
+
+  it('WMI denied: the detached child starts it; the reason is the launcher stderr, never the encoded command', () => {
+    const res = launchDeferredDelete(target(), { wmi: wmiDenied, detached: startsProcess });
+    expect(res.started).toBe(true);
+    expect(res.fallbackReason).toBe('Win32_Process.Create: Access denied');
+  });
+
+  it('both fail: not started, both reasons named', () => {
+    const res = launchDeferredDelete(target(), { wmi: wmiDenied, detached: () => { throw new Error('spawn EPERM'); } });
+    expect(res.started).toBe(false);
+    expect(res.detail).toBe('WMI: Win32_Process.Create: Access denied; detached start: spawn EPERM');
+    expect(res.detail).not.toContain('JAByA');
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('launchDeferredDelete detached fallback (real, Windows)', () => {
+  let tmp: string | undefined;
+  let helper: ChildProcess | undefined;
+  afterEach(() => {
+    try { helper?.kill(); } catch { /* already gone */ }
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+    tmp = helper = undefined;
+  });
+
+  it('with WMI unavailable, the real detached child removes the moved-aside exe and the empty bin/', async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apra-deferred-fallback-'));
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(bin);
+    const exePath = path.join(bin, 'apra-fleet.exe.1-1.uninstalling');
+    fs.writeFileSync(exePath, 'old');
+    const st = fs.statSync(exePath, { bigint: true });
+    const markerPath = path.join(os.tmpdir(), `apra-deferred-fallback-${process.pid}-${Date.now()}.started`);
+    helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore', windowsHide: true });
+    const exited = new Promise<void>(res => helper!.once('exit', () => res()));
+    const res = launchDeferredDelete(
+      { pid: helper.pid!, binDir: bin, exePath, size: st.size, lastWriteFileTime: unixNsToFileTime(st.mtimeNs), markerPath },
+      { wmi: () => { throw Object.assign(new Error('x'), { stderr: 'Win32_Process.Create: Access denied' }); }, detached: defaultDeferredLaunchers.detached },
+    );
+    expect(res).toEqual({ started: true, fallbackReason: 'Win32_Process.Create: Access denied' });
+    await exited;
+    const deadline = Date.now() + 30000;
+    while (fs.existsSync(bin) && Date.now() < deadline) await new Promise(r => setTimeout(r, 250));
+    expect(fs.existsSync(bin)).toBe(false);
   }, 60000);
 });
