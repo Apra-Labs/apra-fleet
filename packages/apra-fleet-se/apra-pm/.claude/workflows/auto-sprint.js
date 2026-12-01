@@ -1550,8 +1550,32 @@ const REVIEW_SCHEMA = {
     },
     "reopenIds": {
       "type": "array",
+      "description": "Beads to reopen for rework. Each entry is an object {id, reason}: the bead id and the reason THIS bead is reopened, both required. A bare bead id string is still accepted for one release only; it takes the verdict notes as its reason.",
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "reason"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The bead id to reopen."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Why this bead is reopened: what is wrong or missing in its work."
+              }
+            }
+          }
+        ]
       }
     },
     "replanIds": {
@@ -4022,7 +4046,11 @@ while (cycleCount < maxCycles) {
       // beads (agents/reviewer.md: never bd update/close/create) -- the WORKFLOW owns
       // the reopen/create transitions, otherwise CHANGES_NEEDED tasks stay closed and
       // the next iteration exits Develop as if the review had passed.
-      const _reopenAll = Array.isArray(review && review.reopenIds) ? review.reopenIds : [];
+      // A reopenIds entry is {id, reason} or (for one release) a bare bead id
+      // string; only the id is used here. A malformed entry yields no id.
+      const _reopenAll = (Array.isArray(review && review.reopenIds) ? review.reopenIds : [])
+        .map(e => (typeof e === 'string' ? e.trim() : (e && typeof e.id === 'string' ? e.id.trim() : '')))
+        .filter(Boolean);
       const _reopenIds = _reopenAll.filter(id => workedIds.includes(id));
       if (_reopenAll.length > _reopenIds.length) {
         log(`Reviewer listed ${_reopenAll.length - _reopenIds.length} reopenId(s) outside this iteration's worked tasks -- ignored`);

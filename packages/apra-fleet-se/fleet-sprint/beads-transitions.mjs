@@ -329,6 +329,67 @@ export function parseBareIdEntry(entry) {
 }
 
 /**
+ * The per-round reviewer's and Re-Review's reopen-entry parser. A reopenIds
+ * entry is either a bead id string (accepted for one release; it takes the
+ * verdict's blanket notes as its reason, empty allowed) or `{id, reason}`
+ * with BOTH fields required and non-empty -- an object missing either is
+ * refused, exactly like parseIdWithReasonEntry.
+ *
+ * @param {unknown} entry
+ * @param {unknown} blanketNotes - the verdict's notes, the reason of a bare-string entry
+ * @returns {{ id: string, reason: string }|{ error: string }}
+ */
+export function parseReviewerReopenEntry(entry, blanketNotes) {
+    if (typeof entry === 'string') {
+        const id = entry.trim();
+        if (!id) return { error: `expected a bead id string -- ${JSON.stringify(entry)}` };
+        return { id, reason: typeof blanketNotes === 'string' ? blanketNotes.trim() : '' };
+    }
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) return parseIdWithReasonEntry(entry);
+    return { error: `expected a bead id string or an {id, reason} entry -- ${JSON.stringify(entry)}` };
+}
+
+/**
+ * Normalize a per-round reviewer or Re-Review verdict ONCE, where it is
+ * received (runner.js dispatchReview), so every downstream consumer sees one
+ * shape:
+ *   - `reopenIds`: the accepted bead ids, as plain strings, in verdict order;
+ *   - `reopenReasons`: id -> reason (first entry wins for a repeated id);
+ *   - `reopenRefused`: the error text of every refused entry (each also
+ *     logged as SKIPPED -- a refused entry is never reopened).
+ * Idempotent: a string id already carrying a reason in `reopenReasons` keeps
+ * it. Returns a NEW object; a non-object verdict is returned unchanged.
+ *
+ * @param {object} verdict
+ * @param {{ log?: (msg: string) => void, logPrefix?: string }} [o]
+ * @returns {object}
+ */
+export function normalizeReviewerVerdict(verdict, o = {}) {
+    if (!verdict || typeof verdict !== 'object') return verdict;
+    const { log = null, logPrefix = 'Reviewer reopenIds' } = o;
+    const raw = Array.isArray(verdict.reopenIds) ? verdict.reopenIds : [];
+    const prior = verdict.reopenReasons && typeof verdict.reopenReasons === 'object' ? verdict.reopenReasons : {};
+    const reopenIds = [];
+    const reopenReasons = {};
+    const reopenRefused = [];
+    for (const entry of raw) {
+        const parsed = parseReviewerReopenEntry(entry, verdict.notes);
+        if (parsed.error) {
+            reopenRefused.push(parsed.error);
+            if (log) log(`${logPrefix}: SKIPPED ${parsed.error}`);
+            continue;
+        }
+        reopenIds.push(parsed.id);
+        if (!Object.prototype.hasOwnProperty.call(reopenReasons, parsed.id)) {
+            const kept = typeof entry === 'string' && Object.prototype.hasOwnProperty.call(prior, parsed.id)
+                && typeof prior[parsed.id] === 'string';
+            reopenReasons[parsed.id] = kept ? prior[parsed.id] : parsed.reason;
+        }
+    }
+    return { ...verdict, reopenIds, reopenReasons, reopenRefused };
+}
+
+/**
  * Final Review's reopen-entry parser: `{id, reason}` with BOTH fields
  * required. Unlike the per-round reviewer's single blanket `notes` string
  * shared across every id, each Final Review entry carries its OWN reason, so
