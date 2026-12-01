@@ -168,6 +168,103 @@ export function credentialSet(
   return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
 }
 
+/**
+ * Metadata of the record stored under `name` in one tier (persistent when
+ * `persist`, otherwise session), or undefined. Expired records are returned
+ * as-is: nothing is deleted.
+ */
+export function findCredentialInTier(name: string, persist: boolean): CredentialMeta | undefined {
+  if (persist) {
+    const record = loadCredentialFile().credentials[name];
+    if (!record) return undefined;
+    return {
+      name: record.name,
+      scope: 'persistent',
+      network_policy: record.network_policy,
+      created_at: record.created_at,
+      allowedMembers: record.allowedMembers ?? '*',
+      expiresAt: record.expiresAt,
+    };
+  }
+  const entry = sessionStore.get(name);
+  if (!entry) return undefined;
+  return {
+    name: entry.name,
+    scope: 'session',
+    network_policy: entry.network_policy,
+    created_at: entry.created_at,
+    allowedMembers: entry.allowedMembers,
+    expiresAt: entry.expiresAt,
+  };
+}
+
+/** Fields a caller set explicitly on a (re-)set; undefined means "not passed". */
+export interface CredentialSetOverrides {
+  network_policy?: 'allow' | 'confirm' | 'deny';
+  allowedMembers?: string[] | '*';
+  ttl_seconds?: number;
+}
+
+/** Values used for omitted fields when the name is new in that tier. */
+export interface CredentialSetDefaults {
+  network_policy: 'allow' | 'confirm' | 'deny';
+  allowedMembers: string[] | '*';
+}
+
+export interface CredentialSetKeepingResult {
+  meta: CredentialMeta;
+  /** True when an existing record in the tier supplied at least one omitted field. */
+  kept: boolean;
+  /** The existing record's expiry, when it had already passed and was not carried over. */
+  droppedExpiredAt?: string;
+}
+
+/**
+ * The one re-set rule shared by `apra-fleet secret --set` and
+ * credential_store_set: store `plaintext` under `name` in the tier chosen by
+ * `persist`. For every field the caller did not pass explicitly, an existing
+ * record in that tier keeps its network policy, allowed members and
+ * still-future expiry; an expiry that has already passed is dropped and
+ * reported in droppedExpiredAt. With no existing record, `defaults` apply
+ * (and no expiry unless ttl_seconds is passed).
+ *
+ * `existing` lets a caller pass a snapshot taken earlier (null = the snapshot
+ * found no record); when omitted the tier is looked up now.
+ */
+export function credentialSetKeepingRestrictions(
+  name: string,
+  plaintext: string,
+  persist: boolean,
+  overrides: CredentialSetOverrides,
+  defaults: CredentialSetDefaults,
+  existing?: CredentialMeta | null,
+): CredentialSetKeepingResult {
+  const prior = existing === undefined ? findCredentialInTier(name, persist) : (existing ?? undefined);
+  let kept = false;
+  let droppedExpiredAt: string | undefined;
+
+  let network_policy = overrides.network_policy;
+  if (network_policy === undefined) {
+    if (prior) { network_policy = prior.network_policy; kept = true; } else network_policy = defaults.network_policy;
+  }
+  let allowedMembers = overrides.allowedMembers;
+  if (allowedMembers === undefined) {
+    if (prior) { allowedMembers = prior.allowedMembers; kept = true; } else allowedMembers = defaults.allowedMembers;
+  }
+  let absoluteExpiresAt: string | undefined;
+  if (overrides.ttl_seconds === undefined && prior?.expiresAt) {
+    if (isExpired(prior.expiresAt)) {
+      droppedExpiredAt = prior.expiresAt;
+    } else {
+      absoluteExpiresAt = prior.expiresAt;
+      kept = true;
+    }
+  }
+
+  const meta = credentialSet(name, plaintext, persist, network_policy, allowedMembers, overrides.ttl_seconds, absoluteExpiresAt);
+  return droppedExpiredAt !== undefined ? { meta, kept, droppedExpiredAt } : { meta, kept };
+}
+
 export function credentialList(): CredentialMeta[] {
   const results: CredentialMeta[] = [];
 

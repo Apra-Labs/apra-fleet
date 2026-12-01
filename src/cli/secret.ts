@@ -2,7 +2,7 @@ import net from 'node:net';
 import readline from 'node:readline';
 import { getSocketPath } from '../services/auth-socket.js';
 import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
-import { credentialSet, credentialList, credentialDelete, credentialUpdate, type CredentialUpdatePatch } from '../services/credential-store.js';
+import { credentialList, credentialDelete, credentialUpdate, credentialSetKeepingRestrictions, findCredentialInTier, type CredentialMeta, type CredentialUpdatePatch } from '../services/credential-store.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -305,9 +305,9 @@ async function handleSet(args: string[]): Promise<void> {
   // Snapshot an existing persistent record's restrictions BEFORE contacting the
   // auth socket, so a record written during this invocation is not mistaken
   // for a pre-existing one.
-  let existing: ReturnType<typeof credentialList>[number] | undefined;
+  let existing: CredentialMeta | null = null;
   try {
-    existing = credentialList().find((c) => c.name === name && c.scope === 'persistent');
+    existing = findCredentialInTier(name, true) ?? null;
   } catch { /* unreadable store: treat as new */ }
 
   let secretValue: string;
@@ -422,34 +422,29 @@ async function handleSet(args: string[]): Promise<void> {
 }
 
 /**
- * Store a persistent secret. When a persistent record already existed, keep its
- * network policy, allowed members and (still-future) expiry. Returns true when
- * existing restrictions were kept (so the caller skips the default-policy hint).
+ * Store a persistent secret through the shared re-set rule
+ * (credentialSetKeepingRestrictions): an existing persistent record keeps its
+ * network policy, allowed members and (still-future) expiry; a new name gets
+ * allow and all members. Returns true when existing restrictions were kept (so
+ * the caller skips the default-policy hint).
  */
 function storeSecret(
   name: string,
   value: string,
-  existing: ReturnType<typeof credentialList>[number] | undefined,
+  existing: CredentialMeta | null,
 ): boolean {
-  if (!existing) {
-    credentialSet(name, value, true, 'allow');
-    return false;
-  }
-  let expiresAt: string | undefined;
-  let expiredAt: string | undefined;
-  if (existing.expiresAt) {
-    if (new Date(existing.expiresAt).getTime() > Date.now()) expiresAt = existing.expiresAt;
-    else expiredAt = existing.expiresAt;
-  }
-  credentialSet(name, value, true, existing.network_policy, existing.allowedMembers, undefined, expiresAt);
-  const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
+  const { meta, kept, droppedExpiredAt } = credentialSetKeepingRestrictions(
+    name, value, true, {}, { network_policy: 'allow', allowedMembers: '*' }, existing,
+  );
+  if (!kept && droppedExpiredAt === undefined) return false;
+  const members = Array.isArray(meta.allowedMembers) ? meta.allowedMembers.join(',') : meta.allowedMembers;
   console.error(
-    `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
+    `  Kept existing restrictions: policy=${meta.network_policy}, members=${members}, expires=${meta.expiresAt ?? 'never'}. ` +
     `Use apra-fleet secret --update ${name} to change policy, members or TTL; --ttl 0 clears the expiry and --confirm sets the confirm policy.`,
   );
-  if (expiredAt) {
+  if (droppedExpiredAt) {
     console.error(
-      `  ! WARNING: the old expiry (${expiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
+      `  ! WARNING: the old expiry (${droppedExpiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
       `To set one: apra-fleet secret --update ${name} --ttl SECONDS`,
     );
   }

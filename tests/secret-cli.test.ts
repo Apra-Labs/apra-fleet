@@ -15,6 +15,8 @@ const {
   mockCredentialList,
   mockCredentialDelete,
   mockCredentialSet,
+  mockCredentialSetKeepingRestrictions,
+  mockFindCredentialInTier,
   mockCredentialUpdate,
 } = vi.hoisted(() => ({
   mockNetConnect: vi.fn(),
@@ -23,6 +25,8 @@ const {
   mockCredentialList: vi.fn(),
   mockCredentialDelete: vi.fn(),
   mockCredentialSet: vi.fn(),
+  mockCredentialSetKeepingRestrictions: vi.fn(),
+  mockFindCredentialInTier: vi.fn(),
   mockCredentialUpdate: vi.fn(),
 }));
 
@@ -47,6 +51,8 @@ vi.mock('../src/services/credential-store.js', () => ({
   credentialList: mockCredentialList,
   credentialDelete: mockCredentialDelete,
   credentialSet: mockCredentialSet,
+  credentialSetKeepingRestrictions: mockCredentialSetKeepingRestrictions,
+  findCredentialInTier: mockFindCredentialInTier,
   credentialUpdate: mockCredentialUpdate,
 }));
 
@@ -105,6 +111,11 @@ beforeEach(() => {
   mockCredentialList.mockReturnValue([]);
   mockCredentialDelete.mockReturnValue(true);
   mockCredentialSet.mockReturnValue({ name: 'x', scope: 'session', network_policy: 'deny', created_at: '', allowedMembers: '*' });
+  mockFindCredentialInTier.mockReturnValue(undefined);
+  mockCredentialSetKeepingRestrictions.mockReturnValue({
+    meta: { name: 'x', scope: 'persistent', network_policy: 'allow', created_at: '', allowedMembers: '*' },
+    kept: false,
+  });
   mockCredentialUpdate.mockReturnValue({ members: '*', network_policy: 'allow' });
   mockCollectSecret.mockResolvedValue('my-secret-value');
 
@@ -273,7 +284,7 @@ describe('runSecret --set', () => {
   it('stores credential when no server but --persist is given', async () => {
     mockNetConnect.mockImplementation(() => makeErrorSocket());
     await runSecret(['--set', 'my_secret', '--persist']);
-    expect(mockCredentialSet).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, 'allow');
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
@@ -300,7 +311,7 @@ describe('runSecret --set', () => {
     });
     await runSecret(['--set', 'my_secret', '--persist']);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(mockCredentialSet).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, 'allow');
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
   });
 
   describe('runSecret --set with -y (stdin)', () => {
@@ -330,7 +341,7 @@ describe('runSecret --set', () => {
 
       await runPromise;
 
-      expect(mockCredentialSet).toHaveBeenCalledWith('stdin_secret', 'secret-from-stdin', true, 'allow');
+      expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('stdin_secret', 'secret-from-stdin', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
       expect(mockCollectSecret).not.toHaveBeenCalled();
     });
 
@@ -364,7 +375,7 @@ describe('runSecret --set', () => {
 
       await runPromise;
 
-      expect(mockCredentialSet).toHaveBeenCalledWith('chunk_secret', 'part1-part2', true, 'allow');
+      expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('chunk_secret', 'part1-part2', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
     });
   });
 });
@@ -502,7 +513,7 @@ describe('runSecret --set without a terminal and without -y', () => {
     const out = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(out).toContain('-y');
     expect(mockCollectSecret).not.toHaveBeenCalled();
-    expect(mockCredentialSet).not.toHaveBeenCalled();
+    expect(mockCredentialSetKeepingRestrictions).not.toHaveBeenCalled();
     expect(mockNetConnect).not.toHaveBeenCalled();
   });
 });
