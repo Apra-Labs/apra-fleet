@@ -3146,6 +3146,30 @@
       "updated_at": "2026-09-30T23:07:12.100Z"
     },
     {
+      "id": "96ddadc7-93e6-4293-a9a1-d068739e01bc",
+      "type": "knowledge",
+      "title": "Windows uninstall claims deferred bin removal only after a start-marker handshake",
+      "summary": "runUninstall reports that a background process will remove bin/ only when launchDeferredDelete (WMI Win32_Process.Create plus a JS-chosen start-marker file, polled for up to 10s) returns started:true. A throw or started:false reports bin/ as NOT removed, prints the manual Remove-Item command and exits 1.",
+      "symbols": [
+        "launchDeferredDelete",
+        "deferredDeleteScript",
+        "runUninstall",
+        "printKeptSection"
+      ],
+      "source_files": [
+        "src/cli/uninstall.ts",
+        "tests/uninstall.test.ts",
+        "tests/uninstall-deferred-delete-real.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T14:46:26.101Z",
+      "source_file_hashes": {
+        "src/cli/uninstall.ts": "6425792a23f2cbe08afdebec8a82c5c6f1bf314d",
+        "tests/uninstall-deferred-delete-real.test.ts": "2bcbc8f9bf45c69584d5a493214fbecf23f32b17",
+        "tests/uninstall.test.ts": "daa99cd44929ec218de8483b7dd638d5302e9bf5"
+      }
+    },
+    {
       "id": "976bb7cc-ec9b-400f-88c6-69cdab551bb3",
       "type": "knowledge",
       "title": "bd --db <dir> leaves <dir>.gate.lock beside the directory (embedded mode)",
