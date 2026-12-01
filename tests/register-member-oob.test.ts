@@ -311,6 +311,42 @@ describe('register_member: OOB store vs expired persistent record', () => {
     expect(validator!(true)).toBeNull();
   });
 
+  it('a spawned terminal that exits after a refused delivery returns the refusal, not cancelled', async () => {
+    // Real collectOobApiKey/submitPassword with a fake terminal: it plants the
+    // expired persistent record during the wait, delivers a session-tier value
+    // (refused by the validator register_member registered), then exits 1 as
+    // the CLI does after printing the refusal.
+    const actual = await vi.importActual<typeof import('../src/services/auth-socket.js')>('../src/services/auth-socket.js');
+    let ack: { ok: boolean; reason?: string } | undefined;
+    mockCollectOobApiKey.mockImplementationOnce((name, tool, opts) => actual.collectOobApiKey(name, tool, {
+      ...opts,
+      waitTimeoutMs: 10_000,
+      launchFn: (n: string, _extra: string[] | undefined, onExit: (code: number | null) => void) => {
+        setTimeout(() => {
+          credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+          ack = actual.submitPassword(n, 'new-value', false);
+          onExit(1);
+        }, 10);
+        return 'launched';
+      },
+    }));
+    const before = getAllAgents().length;
+
+    try {
+      const result = await registerMember(input('refused-terminal', '/home/testuser/git/race4'));
+
+      expect(ack).toMatchObject({ ok: false, reason: 'refused' });
+      expect(result).toContain('was NOT stored');
+      expect(result).toContain('Member was NOT registered.');
+      expect(result).not.toContain('Password entry cancelled');
+      expect(getAllAgents().length).toBe(before);
+      expect(findCredentialInTier(NAME, false)).toBeUndefined();
+      expect(credentialResolve(NAME)).not.toHaveProperty('plaintext', 'new-value');
+    } finally {
+      await actual.cleanupAuthSocket();
+    }
+  });
+
   it('registers and replaces the persistent record when persist=true is chosen in the same race', async () => {
     mockCollectOobApiKey.mockImplementationOnce(async () => {
       credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());

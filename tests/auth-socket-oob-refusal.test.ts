@@ -178,6 +178,46 @@ describe('OOB submit refused by the pending request validator', () => {
     expect(decryptPassword(await waiting)).toBe('new-value');
   });
 
+  // The CLI prints a refusal and exits 1, so the terminal ends with a non-zero
+  // exit and no delivery. The tool must get the refusal, not 'cancelled'.
+  it('a terminal that exits non-zero after a refused submit returns the refusal text, not the cancelled message', async () => {
+    let ack: ReturnType<typeof submitPassword> | undefined;
+    const launchFn = (name: string, _extra: string[] | undefined, onExit: (code: number | null) => void) => {
+      setTimeout(() => {
+        ack = submitPassword(name, 'new-value', false); // refused: expired persistent record
+        onExit(1);
+      }, 10);
+      return 'launched';
+    };
+
+    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 10_000 });
+
+    expect(ack?.ok).toBe(false);
+    expect(ack?.reason).toBe('refused');
+    expect(result.password).toBeUndefined();
+    expect(result.refused).toBe(true);
+    expect(result.fallback).toContain('was NOT stored');
+    expect(result.fallback).toContain(ack!.error!);
+    expect(result.fallback).not.toContain('Password entry cancelled');
+    expect(hasPendingAuth(NAME)).toBe(false);
+    expect(findCredentialInTier(NAME, false)).toBeUndefined();
+  });
+
+  it('a terminal that exits non-zero with no refusal still returns the generic cancelled message', async () => {
+    const launchFn = (_name: string, _extra: string[] | undefined, onExit: (code: number | null) => void) => {
+      setTimeout(() => onExit(1), 10);
+      return 'launched';
+    };
+
+    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 10_000 });
+
+    expect(result.password).toBeUndefined();
+    expect(result.refused).toBeUndefined();
+    expect(result.fallback).toContain('Password entry cancelled');
+    expect(result.fallback).not.toContain('was NOT stored');
+    expect(hasPendingAuth(NAME)).toBe(false);
+  });
+
   it('an unknown name is reported as no_pending (not refused)', () => {
     const res = submitPassword('NoSuchRequest', 'v', false);
     expect(res.ok).toBe(false);

@@ -327,6 +327,56 @@ describe('runSecret --set', () => {
     expect(msg).not.toContain('No waiting request');
   });
 
+  describe('server-launched refusal pauses before exit', () => {
+    const REFUSAL = "Secret 'my_secret' was NOT stored: expired persistent record";
+    let pressEnter: (() => void) | undefined;
+    let questionMock: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      pressEnter = undefined;
+      mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+        const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: REFUSAL });
+        if (connectCb) process.nextTick(connectCb);
+        return socket;
+      });
+      // 'Persist this secret?' is answered at once; 'Press Enter to close'
+      // stays unanswered until the test presses Enter.
+      questionMock = vi.fn((prompt: string, cb: (ans: string) => void) => {
+        if (prompt.includes('Press Enter to close')) pressEnter = () => cb('');
+        else cb('n');
+      });
+      mockReadlineCreateInterface.mockReturnValue({ question: questionMock, close: vi.fn(), on: vi.fn() });
+    });
+
+    for (const flag of ['--ask-persist', '--launched-by-server']) {
+      it(`with ${flag}: prints [FAIL] <error>, then waits for Enter before exiting 1`, async () => {
+        const run = runSecret(['--set', 'my_secret', flag]);
+        const settled = run.then(() => 'resolved', (e) => e);
+        for (let i = 0; i < 100 && !pressEnter; i++) await new Promise((r) => setTimeout(r, 5));
+
+        expect(pressEnter).toBeTypeOf('function');
+        const msg = errSpy.mock.calls.flat().join('\n');
+        expect(msg).toContain(`[FAIL] ${REFUSAL}`);
+        expect(msg).not.toContain('delivered');
+        await new Promise((r) => setTimeout(r, 20));
+        expect(exitSpy).not.toHaveBeenCalled(); // still waiting for Enter
+
+        pressEnter!();
+        const outcome = await settled;
+        expect(outcome).toBeInstanceOf(ExitError);
+        expect(exitSpy).toHaveBeenCalledWith(1);
+      });
+    }
+
+    it('a manual secret --set answered ok:false exits 1 without the pause', async () => {
+      await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(questionMock.mock.calls.some((c) => String(c[0]).includes('Press Enter to close'))).toBe(false);
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain(`[FAIL] ${REFUSAL}`);
+    });
+  });
+
   it('a refused delivery with --persist is not stored locally either', async () => {
     mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
       const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: 'refused by the waiting request' });

@@ -141,6 +141,42 @@ describe('credentialStoreSet', () => {
     credentialDelete('default_cred');
   });
 
+  it('a spawned terminal that exits after a refused delivery returns the refusal, not cancelled', async () => {
+    // Real collectOobApiKey/submitPassword with a fake terminal: the expired
+    // persistent record appears during the wait (the pre-collection check has
+    // already passed), the session-tier delivery is refused, then the terminal
+    // exits 1 as the CLI does after printing the refusal.
+    const actual = await vi.importActual<typeof import('../src/services/auth-socket.js')>('../src/services/auth-socket.js');
+    const NAME = 'refused_terminal_cred';
+    const PAST = new Date(Date.now() - 3600_000).toISOString();
+    let ack: { ok: boolean; reason?: string } | undefined;
+    vi.mocked(authSocket.collectOobApiKey).mockImplementationOnce((name, tool, opts) => actual.collectOobApiKey(name, tool, {
+      ...opts,
+      waitTimeoutMs: 10_000,
+      launchFn: (n, _extra, onExit) => {
+        setTimeout(() => {
+          credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST);
+          ack = actual.submitPassword(n, 'new-value', false);
+          onExit(1);
+        }, 10);
+        return 'launched';
+      },
+    }));
+
+    try {
+      const result = await credentialStoreSet({ name: NAME, persist: false });
+
+      expect(ack).toMatchObject({ ok: false, reason: 'refused' });
+      expect(typeof result).toBe('string');
+      expect(result as string).toContain('was NOT stored');
+      expect(result as string).not.toContain('Password entry cancelled');
+      expect(credentialResolve(NAME)).not.toHaveProperty('plaintext', 'new-value');
+    } finally {
+      credentialDelete(NAME);
+      await actual.cleanupAuthSocket();
+    }
+  });
+
   it('registers a delivery validator that checks the tier input.persist names, not the delivered flag', async () => {
     const validators: Record<string, (persist: boolean) => string | null> = {};
     vi.mocked(authSocket.collectOobApiKey).mockImplementation(async (name: string, _tool: string, opts?: any) => {
