@@ -1719,12 +1719,14 @@ following so the manual steps above are not needed in the common cases:
     a forced one. The documented At-log-on task runs node directly with no
     respawn loop.
   - *Windows restart.* A supervisor counts as task-managed when the scheduled
-    task exists and either its State is Running or `/api/health` reports an
+    task exists in the root task folder, runs as the same user, and either its State is Running or `/api/health` reports an
     all-digit pid. The pid is only matched against a digit pattern and never put
     into a command; no process command line is read. Without the task the
     supervisor is treated as manually started. Replace-full restarts a
     task-managed supervisor with `schtasks /Run` even when the task is no longer
-    Running. Trade-off: a registered task plus a supervisor started by hand is
+    Running, then waits up to 30s for `/api/health`; if the supervisor does not
+    answer (e.g. a log-on task with no logon session over SSH), it reports the
+    manual restart command instead of "restarted". Trade-off: a registered task plus a supervisor started by hand is
     restarted through the task.
   - *Console close.* On Windows the member client's auto-start lock holder
     listens for SIGHUP and SIGBREAK while it holds the lock, releasing it only
