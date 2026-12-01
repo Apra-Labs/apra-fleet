@@ -21,7 +21,7 @@ import {
     DOLT_LOCK_PROBE_AFTER_MS,
 } from '../fleet-sprint/dolt-sync.mjs';
 import { DoltLockHeldError, DoltSyncError, DOLT_BEADS_LOCK_HELD_CODE } from '../fleet-sprint/errors.mjs';
-import { bdSyncCommandFor, unwrapSyncHeartbeat } from '../fleet-sprint/bd-sync-command.mjs';
+import { bdSyncCommandFor, unwrapSyncHeartbeat, syncIdOf } from '../fleet-sprint/bd-sync-command.mjs';
 
 // ---------------------------------------------------------------------------
 // Probe command strings per member OS/shell
@@ -128,19 +128,29 @@ async function flush() {
 function silentMember({ target, probeOutput }) {
     const calls = [];
     let release = null;
-    const probe = buildLockHolderProbe(target);
+    // The probe carries the sync id of the attempt it watches.
+    const probes = new Set();
+    let probeIndex = 0;
     const command = async (wire, opts) => {
+        const id = syncIdOf(wire);
+        if (id) probes.add(buildLockHolderProbe(target, { syncId: id }));
         const cmd = unwrapSyncHeartbeat(wire); // the bd command inside the heartbeat wrapper
         calls.push(cmd);
         if (cmd.includes('bd config get sync.remote')) return { ok: true, output: JSON.stringify({ value: SYNC_REMOTE }), error: null };
-        if (cmd === probe) return { ok: true, output: probeOutput, error: null };
+        if (probes.has(cmd)) {
+            // An array answers successive probes in turn (the last one repeats).
+            const out = Array.isArray(probeOutput) ? probeOutput[Math.min(probeIndex, probeOutput.length - 1)] : probeOutput;
+            probeIndex += 1;
+            return { ok: true, output: out, error: null };
+        }
         if (/bd dolt pull$/.test(cmd)) return new Promise((resolve) => { release = () => resolve({ ok: true, output: '', error: null }); });
         return { ok: true, output: '', error: null };
     };
     return {
         command,
         calls,
-        probeCalls: () => calls.filter((c) => c === probe).length,
+        isProbe: (c) => probes.has(c),
+        probeCalls: () => calls.filter((c) => probes.has(c)).length,
         syncCalls: () => calls.filter((c) => /bd dolt pull$/.test(c)),
         release: () => release(),
     };
@@ -192,6 +202,10 @@ describe('lock-holder watchdog on a silent D-pull', () => {
         await flush();
         clock = 61_000;
         timer.timers[0].fn();
+        await flush();
+        assert.strictEqual(timer.timers.length, 2, 'one re-probe armed for the foreign holder');
+        clock = 71_000;
+        timer.timers[1].fn();
         const err = await pull;
         assert.ok(err instanceof DoltLockHeldError, `expected DoltLockHeldError, got ${err && err.name}: ${err && err.message}`);
         assert.ok(err instanceof DoltSyncError);
@@ -210,9 +224,8 @@ describe('lock-holder watchdog on a silent D-pull', () => {
     // (7s, as in the incident). The elapsed time must be read AFTER the probe.
     function slowProbeMember(target, probeOutput, clockRef) {
         const m = silentMember({ target, probeOutput });
-        const probe = buildLockHolderProbe(target);
         const inner = m.command;
-        return { ...m, command: async (cmd, opts) => { if (cmd === probe) clockRef.advance(7_000); return inner(cmd, opts); } };
+        return { ...m, command: async (cmd, opts) => { if (m.isProbe(cmd)) clockRef.advance(7_000); return inner(cmd, opts); } };
     }
 
     test('own pull whose age runs ahead of the pre-probe clock by the probe latency keeps waiting', async () => {
@@ -235,12 +248,19 @@ describe('lock-holder watchdog on a silent D-pull', () => {
         const target = { os: 'linux', shell: '' };
         const c = { t: 0, advance(ms) { this.t += ms; } };
         const timer = fakeTimer();
-        // attempt is 68s after the probe; holder is 80s old.
-        const m = slowProbeMember(target, 'HOLDER\t31337\t01:20\t.beads/embeddeddolt.gate.lock\tbd dolt pull\n', c);
+        // attempt is 68s after the probe; holder is 80s old. At the re-probe
+        // (85s after the probe) the same holder is 97s old.
+        const m = slowProbeMember(target, [
+            'HOLDER\t31337\t01:20\t.beads/embeddeddolt.gate.lock\tbd dolt pull\n',
+            'HOLDER\t31337\t01:37\t.beads/embeddeddolt.gate.lock\tbd dolt pull\n',
+        ], c);
         const pull = doltPullBefore('m1', { command: m.command, remoteTipFingerprint: false, memberTarget: target, now: () => c.t, lockProbeTimer: timer }).then(() => null, (e) => e);
         await flush();
         c.t = 61_000;
         timer.timers[0].fn();
+        await flush();
+        c.t = 78_000;
+        timer.timers[1].fn(); // the re-probe names the same holder
         const err = await pull;
         assert.ok(err instanceof DoltLockHeldError, 'got ' + (err && err.name));
         assert.match(err.message, /pid 31337/);
@@ -280,7 +300,7 @@ describe('lock-holder watchdog on a silent D-pull', () => {
         assert.strictEqual(result.ok, true);
         assert.strictEqual(timer.timers.length, 1);
         assert.strictEqual(timer.timers[0].cleared, true, 'the watchdog is disarmed when the sync finishes');
-        assert.ok(!calls.includes(buildLockHolderProbe(target)), 'no probe');
+        assert.ok(!calls.some((c) => c.includes('HOLDER')), 'no probe');
         assert.deepStrictEqual(calls.filter((c) => /bd dolt/.test(c)), [bdSyncCommandFor('bd dolt pull', target)]);
     });
 });

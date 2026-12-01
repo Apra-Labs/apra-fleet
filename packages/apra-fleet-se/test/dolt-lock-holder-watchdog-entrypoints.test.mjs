@@ -7,7 +7,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { bdSyncCommandFor, unwrapSyncHeartbeat } from '../fleet-sprint/bd-sync-command.mjs';
+import { bdSyncCommandFor, unwrapSyncHeartbeat, syncIdOf } from '../fleet-sprint/bd-sync-command.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 
 import { buildLockHolderProbe, parseLockHolderProbe, BEADS_LOCK_FILES } from '../fleet-sprint/beads-lock-probe.mjs';
@@ -54,12 +54,15 @@ function scriptedMember({ target, op, script, probeOutput }) {
     const pendingReleases = [];
     let attempts = 0;
     let pushed = 0;
-    const probe = buildLockHolderProbe(target);
+    // The probe carries the sync id of the attempt it watches.
+    const probes = new Set();
     const command = async (wire) => {
+        const id = syncIdOf(wire);
+        if (id) probes.add(buildLockHolderProbe(target, { syncId: id }));
         const cmd = unwrapSyncHeartbeat(wire); // the bd command inside the heartbeat wrapper
         calls.push(cmd);
         if (cmd.includes('bd config get sync.remote')) return { ok: true, output: JSON.stringify({ value: SYNC_REMOTE }), error: null };
-        if (cmd === probe) return { ok: true, output: probeOutput, error: null };
+        if (probes.has(cmd)) return { ok: true, output: probeOutput, error: null };
         if (cmd.includes('ls-remote')) return { ok: true, output: `${(pushed > 0 ? 'b' : 'a').repeat(40)}\trefs/dolt/data\n`, error: null };
         if (cmd.endsWith(`bd dolt ${op}`)) {
             const step = script[Math.min(attempts, script.length - 1)];
@@ -74,7 +77,7 @@ function scriptedMember({ target, op, script, probeOutput }) {
     };
     return {
         command,
-        probeCalls: () => calls.filter((c) => c === probe).length,
+        probeCalls: () => calls.filter((c) => probes.has(c)).length,
         syncCalls: () => calls.filter((c) => c.endsWith(`bd dolt ${op}`)),
         releaseAll: () => { while (pendingReleases.length) pendingReleases.shift()(); },
     };
@@ -96,13 +99,15 @@ describe('watchdog through the entry points', () => {
         // Attempt 1 hangs then fails transiently; attempt 2 hangs then succeeds.
         let hangRelease = [];
         const calls = [];
-        const probe = buildLockHolderProbe(target);
+        const probes = new Set();
         let attempts = 0;
         const command = async (wire) => {
+            const id = syncIdOf(wire);
+            if (id) probes.add(buildLockHolderProbe(target, { syncId: id }));
             const cmd = unwrapSyncHeartbeat(wire);
             calls.push(cmd);
             if (cmd.includes('bd config get sync.remote')) return { ok: true, output: JSON.stringify({ value: SYNC_REMOTE }), error: null };
-            if (cmd === probe) return { ok: true, output: `HOLDER\t${4000 + attempts}\t00:59\t.beads/embeddeddolt.gate.lock\tbd dolt pull\n`, error: null };
+            if (probes.has(cmd)) return { ok: true, output: `HOLDER\t${4000 + attempts}\t00:59\t.beads/embeddeddolt.gate.lock\tbd dolt pull\n`, error: null };
             if (cmd.endsWith('bd dolt pull')) {
                 attempts += 1;
                 const result = attempts === 1 ? { ok: false, output: '', error: CONNECTION_RESET } : { ok: true, output: '', error: null };
@@ -116,7 +121,7 @@ describe('watchdog through the entry points', () => {
             clock += 61_000;
             timer.fireArmed();
             await flush();
-            assert.strictEqual(calls.filter((c) => c === probe).length, attempt, `exactly one probe after attempt ${attempt} went silent`);
+            assert.strictEqual(calls.filter((c) => probes.has(c)).length, attempt, `exactly one probe after attempt ${attempt} went silent`);
             hangRelease.shift()();
         }
         assert.strictEqual((await pull).ok, true);
@@ -140,6 +145,9 @@ describe('watchdog through the entry points', () => {
         await flush();
         clock = 61_000;
         timer.fireArmed();
+        await flush();
+        clock = 71_000;
+        timer.fireArmed(); // the one re-probe still names the same holder
         const err = await push;
         assert.ok(err instanceof DoltLockHeldError, `got ${err && err.name}: ${err && err.message}`);
         assert.strictEqual(err.code, 'DOLT_BEADS_LOCK_HELD');
@@ -173,6 +181,9 @@ describe('watchdog through the entry points', () => {
         await flush();
         clock = 61_000;
         timer.fireArmed();
+        await flush();
+        clock = 71_000;
+        timer.fireArmed(); // the one re-probe still names the same holder
         const err = await push;
         assert.ok(err instanceof DoltLockHeldError, `got ${err && err.name}`);
         assert.deepStrictEqual(events, ['acquire'], 'held while within the bound');
@@ -196,6 +207,8 @@ describe('watchdog through the entry points', () => {
         await flush();
         clock = 61_000;
         timer.fireArmed();
+        await flush();
+        timer.fireArmed(); // the re-probe
         await push;
         assert.ok(logs.some((l) => /keeping the push mutex until that command ends \(at most 660s\)/.test(l)), logs.join('\n'));
         m.releaseAll();

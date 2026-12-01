@@ -41,6 +41,8 @@
 //
 // ASCII only.
 
+import { createHash } from 'node:crypto';
+
 /** GOMAXPROCS for a bd sync process on a Windows member. */
 export const WINDOWS_BD_GOMAXPROCS = '1';
 
@@ -194,24 +196,66 @@ function wholeSeconds(n) {
     return String(Math.max(1, Math.floor(Number(n) || 1)));
 }
 
+// ---------------------------------------------------------------------------
+// Sync id: positive identification of the engine's own bd sync process
+// ---------------------------------------------------------------------------
+//
+// The lock-holder watchdog (dolt-sync.mjs) must tell the engine's OWN bd sync
+// process apart from a foreign lock holder. Process age alone cannot do that
+// reliably (see the DIAGNOSIS notes in dolt-sync.mjs), so every wrapped sync
+// command carries a sync id as a LITERAL environment assignment in front of
+// the bd command (BD_SYNC_ID_ENV=<id>): it is part of the command string, so
+// it shows up verbatim on the command line of the shell that runs the sync
+// (the bd process's parent), and bd and its children inherit it in their
+// environment. Nothing is expanded; the id is built here in JS.
+//
+// The id is DETERMINISTIC per (member, step label, logical command), not
+// random: the workflow journal keys a command by a hash of its text, so a
+// random id would make every sync command diverge on a resumed run. It is the
+// same for every attempt of one step, so a still-running earlier attempt of
+// the same step (the engine's own process, older than the current attempt)
+// is recognized as own too.
+
+/** The environment variable carrying the sync id. */
+export const BD_SYNC_ID_ENV = 'FLEET_SPRINT_BD_SYNC_ID';
+
+/** Shape of a sync id: safe as a literal in POSIX sh, PowerShell and -like. */
+export const BD_SYNC_ID_RE = /^bdsync-[0-9a-f]{12}$/;
+
+/**
+ * The sync id of one bd sync step (see the notes above).
+ *
+ * @param {string} member
+ * @param {string} label - the step label, e.g. "D-pull for 'm1'"
+ * @param {string} cmd - the logical command, e.g. 'bd dolt pull'
+ * @returns {string}
+ */
+export function bdSyncIdFor(member, label, cmd) {
+    const h = createHash('sha256').update(`${member}\0${label}\0${cmd}`).digest('hex');
+    return `bdsync-${h.slice(0, 12)}`;
+}
+
 /**
  * Wrap a bd sync command with the heartbeat (see the notes above).
  *
  * @param {string} cmd - the logical command, e.g. 'bd dolt push'
  * @param {{ os?: string, shell?: string }|string|null|undefined} target
- * @param {{ intervalS: number, capS: number }} opts
+ * @param {{ intervalS: number, capS: number, syncId?: string|null }} opts -
+ *   `syncId` (see bdSyncIdFor) is carried as a literal BD_SYNC_ID_ENV
+ *   assignment; an id that does not match BD_SYNC_ID_RE is ignored
  * @returns {string|null} the wrapped member-bound string, or null when no
  *   wrapper can be built (unresolved OS, or an unexpected command shape)
  */
-export function withSyncHeartbeat(cmd, target, { intervalS, capS }) {
+export function withSyncHeartbeat(cmd, target, { intervalS, capS, syncId }) {
     const { os, shell } = normalizeMemberTarget(target);
     if (!os) return null;
     const tokens = String(cmd || '').trim().split(/\s+/);
     if (!tokens[0] || !tokens.every((t) => SAFE_TOKEN_RE.test(t))) return null;
     const interval = wholeSeconds(intervalS);
     const cap = wholeSeconds(capS);
+    const id = typeof syncId === 'string' && BD_SYNC_ID_RE.test(syncId) ? syncId : null;
     if (os === 'windows' && shell !== 'gitbash') {
-        const env = bdSyncEnvFor(os);
+        const env = id ? [[BD_SYNC_ID_ENV, id], ...bdSyncEnvFor(os)] : bdSyncEnvFor(os);
         const [exe, ...args] = tokens;
         const argList = args.length > 0 ? ` -ArgumentList @(${args.map((a) => `'${a}'`).join(',')})` : '';
         return [
@@ -228,7 +272,7 @@ export function withSyncHeartbeat(cmd, target, { intervalS, capS }) {
             `exit $bdSyncProc.ExitCode`,
         ].join(' ');
     }
-    const issued = bdSyncCommandFor(tokens.join(' '), { os, shell });
+    const issued = (id ? `${BD_SYNC_ID_ENV}=${id} ` : '') + bdSyncCommandFor(tokens.join(' '), { os, shell });
     // The heartbeat's sleep has its stdio detached, so a heartbeat subshell
     // killed mid-sleep leaves nothing holding the command's output open.
     return '{ ' + issued + ' & bdsync_pid=$!; '
@@ -242,9 +286,10 @@ const PWSH_HEARTBEAT_RE = /^((?:\$env:[A-Za-z_][A-Za-z0-9_]*='[^']*'; )*)\$bdSyn
 
 /**
  * The command inside a withSyncHeartbeat() wrapper -- exactly what
- * bdSyncCommandFor() returns for the same command and target -- or the input
- * unchanged when it is not a wrapped command. logicalBdCommand() calls this
- * first, so a wrapped D-pull is still a D-pull to every classifier.
+ * bdSyncCommandFor() returns for the same command and target (a sync id
+ * assignment is dropped) -- or the input unchanged when it is not a wrapped
+ * command. logicalBdCommand() calls this first, so a wrapped D-pull is still
+ * a D-pull to every classifier.
  *
  * @param {string} cmdStr
  * @returns {string}
@@ -252,13 +297,27 @@ const PWSH_HEARTBEAT_RE = /^((?:\$env:[A-Za-z_][A-Za-z0-9_]*='[^']*'; )*)\$bdSyn
 export function unwrapSyncHeartbeat(cmdStr) {
     if (typeof cmdStr !== 'string' || !cmdStr.includes(SYNC_HEARTBEAT_PREFIX)) return cmdStr;
     const posix = POSIX_HEARTBEAT_RE.exec(cmdStr);
-    if (posix) return posix[1].trim();
+    if (posix) return posix[1].trim().replace(POSIX_SYNC_ID_RE, '');
     const pwsh = PWSH_HEARTBEAT_RE.exec(cmdStr);
     if (pwsh) {
         const args = (pwsh[3] || '').split(',').map((a) => a.trim().replace(/^'|'$/g, '')).filter(Boolean);
-        return pwsh[1] + [pwsh[2], ...args].join(' ');
+        return pwsh[1].replace(PWSH_SYNC_ID_RE, '') + [pwsh[2], ...args].join(' ');
     }
     return cmdStr;
+}
+
+const POSIX_SYNC_ID_RE = new RegExp(`^${BD_SYNC_ID_ENV}=\\S+\\s+`);
+const PWSH_SYNC_ID_RE = new RegExp(`\\$env:${BD_SYNC_ID_ENV}='[^']*'; `);
+
+/**
+ * The sync id a wrapped sync command carries (see bdSyncIdFor), or null.
+ * @param {string} cmdStr
+ * @returns {string|null}
+ */
+export function syncIdOf(cmdStr) {
+    if (typeof cmdStr !== 'string') return null;
+    const m = new RegExp(`(?:^|[\\s{;])(?:\\$env:)?${BD_SYNC_ID_ENV}='?(bdsync-[0-9a-f]{12})'?`).exec(cmdStr);
+    return m ? m[1] : null;
 }
 
 /**
