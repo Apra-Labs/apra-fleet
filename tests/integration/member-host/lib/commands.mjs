@@ -5,6 +5,8 @@
 // base64 + eval, so the member must receive the exact argv. Each case echoes
 // its argv back so the driver can compare it byte for byte.
 
+import { createHash } from 'node:crypto';
+
 export const QUOTE_LED_CASES = Object.freeze([
   {
     id: 'single-quoted-path',
@@ -19,6 +21,39 @@ export const QUOTE_LED_CASES = Object.freeze([
     expected: 'a "quoted" b|c',
   },
 ]);
+
+/**
+ * A long command of exactly `totalBytes` ASCII bytes: one double-quoted
+ * string that holds almost all of it, then a line printing the string's
+ * length and sha256. Remote Git Bash members used to receive commands over
+ * ~8KB truncated; both sizes (after the base64 + eval wrap) exceed the 4KB
+ * inline limit, so they travel on the SSH channel's stdin.
+ */
+export function longCommand(totalBytes) {
+  const prefix = 's="';
+  const suffix = '"; printf \'%s %s\\n\' "${#s}" "$(printf \'%s\' "$s" | sha256sum | cut -d\' \' -f1)"';
+  const n = totalBytes - prefix.length - suffix.length;
+  let payload = '';
+  for (let i = 0; payload.length < n; i++) payload += `w${String(i).padStart(5, '0')} it's-${i % 7} `;
+  payload = payload.slice(0, n);
+  const command = prefix + payload + suffix;
+  const expected = `${payload.length} ${createHash('sha256').update(payload, 'utf8').digest('hex')}`;
+  return { command, expected, quoteOpen: prefix.length - 1, quoteClose: prefix.length + payload.length };
+}
+
+/**
+ * Long-command cases for the Q pass. Each echoes "<length> <sha256>" of its
+ * quoted string, so a truncated or reordered payload is caught without
+ * printing 12KB back. `label` is what the report records instead of the
+ * whole command.
+ */
+export const LONG_COMMAND_CASES = Object.freeze([
+  { id: 'long-6kb', title: 'a ~6KB command reaches the member intact', bytes: 6 * 1024 },
+  { id: 'long-12kb', title: 'a ~12KB command with a quoted string crossing the 8KB mark reaches the member intact', bytes: 12 * 1024 },
+].map(c => {
+  const { command, expected } = longCommand(c.bytes);
+  return Object.freeze({ ...c, command, expected, label: `long command (${command.length} bytes)` });
+}));
 
 /** Compare what the member echoed with the case's expected argv echo (trailing newlines ignored). */
 export function verifyEcho(testCase, output) {
