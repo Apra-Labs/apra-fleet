@@ -50,6 +50,82 @@
 
 import { decideEnsureBranchAction } from '../branch-ensure.mjs';
 
+// Unmerged-index heal. A member checkout left with unmerged (conflicted) paths
+// by a previous sprint passes a reuse checkout unnoticed, then every doer
+// streak fails with 'Cannot save the current index state'. Every command is ONE
+// git invocation (no `&&`, no shell expansion): members may run PowerShell.
+const UNMERGED_STASH_MESSAGE_PREFIX = 'fleet-sprint[';
+const IN_PROGRESS_OPERATIONS = [
+    { ref: 'MERGE_HEAD', quit: 'git merge --quit' },
+    { ref: 'REBASE_HEAD', quit: 'git rebase --quit' },
+    { ref: 'CHERRY_PICK_HEAD', quit: 'git cherry-pick --quit' },
+];
+
+function unmergedPaths(output) {
+    // `git ls-files -u` lines: "<mode> <sha> <stage>\t<path>" (one per stage).
+    const paths = [];
+    for (const line of String(output || '').split('\n')) {
+        const tab = line.indexOf('\t');
+        if (tab < 0) continue;
+        const p = line.slice(tab + 1).trim();
+        if (p && !paths.includes(p)) paths.push(p);
+    }
+    return paths;
+}
+
+async function healUnmergedIndex({ command, log, member, branch }) {
+    const readUnmerged = (label) => command('git ls-files -u', {
+        member_name: member, silent: true, failSoft: true, label,
+    });
+    const probe = await readUnmerged(`Probe for unmerged (conflicted) index paths on member '${member}'`);
+    if (!probe.ok) {
+        throw new Error(
+            `Ensure Sprint Branch: could not read the index on member '${member}' ` +
+            `(${probe.error || 'unknown error'}) -- aborting.`
+        );
+    }
+    const paths = unmergedPaths(probe.output);
+    if (paths.length === 0) return;
+
+    log(
+        `WARN Ensure Sprint Branch: member '${member}' has unmerged (conflicted) paths from a previous run: ` +
+        `${paths.join(', ')} -- preserving them (with conflict markers) in a named stash before branch ensure.`
+    );
+    const manualFix = 'resolve or stash the conflicted files on the member and relaunch';
+    const fail = (why) => new Error(
+        `Ensure Sprint Branch: could not heal the unmerged index on member '${member}' (${why}). ` +
+        `Unmerged paths: ${paths.join(', ')}. Manual fix: ${manualFix}. No content was discarded.`
+    );
+    try {
+        await command('git add -A', {
+            member_name: member, silent: true,
+            label: `Mark conflicted files resolved (keeping conflict markers) on member '${member}'`,
+        });
+        await command(
+            `git stash push -u -m "${UNMERGED_STASH_MESSAGE_PREFIX}${branch}] auto-stash of unmerged (conflicted) files before branch ensure"`,
+            { member_name: member, silent: true, label: `Stash unmerged (conflicted) files on member '${member}'` }
+        );
+        for (const op of IN_PROGRESS_OPERATIONS) {
+            const present = await command(`git rev-parse -q --verify ${op.ref}`, {
+                member_name: member, silent: true, failSoft: true,
+                label: `Probe for in-progress ${op.ref} on member '${member}'`,
+            });
+            if (present.ok) {
+                await command(op.quit, {
+                    member_name: member, silent: true,
+                    label: `Clear in-progress operation (${op.ref}) keeping the work tree on member '${member}'`,
+                });
+            }
+        }
+    } catch (err) {
+        throw fail(err && err.message ? err.message : String(err));
+    }
+    const after = await readUnmerged(`Re-check unmerged index paths after heal on member '${member}'`);
+    if (!after.ok || unmergedPaths(after.output).length > 0) {
+        throw fail(after.ok ? 'the index is still unmerged after the heal' : (after.error || 'index re-read failed'));
+    }
+}
+
 /**
  * Runs the Ensure Sprint Branch phase: fetch base and the sprint branch on
  * every ensure-set member, decide per member whether to reuse an existing
@@ -245,6 +321,7 @@ export async function runEnsureSprintBranchPhase({
         // bead that is still open (a future streak redoes it properly), so
         // preserve it in a named stash and proceed -- never abort the sprint
         // over it, and never discard it. A clean tree issues no extra commands.
+        await healUnmergedIndex({ command, log, member, branch: validated.branch });
         const checkoutResult = await command(
             checkoutCommand,
             {

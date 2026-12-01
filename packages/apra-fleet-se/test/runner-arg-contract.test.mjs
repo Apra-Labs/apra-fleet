@@ -685,7 +685,10 @@ describe('runner.js mock-level execution', () => {
         assert.ok(spy.commandLog[firstGitIdx + 2].includes('git rev-parse --verify --quiet refs/heads/auto-sprint/reach-test'));
         assert.ok(spy.commandLog[firstGitIdx + 3].includes('git merge-base --is-ancestor'));
         assert.ok(spy.commandLog[firstGitIdx + 4].includes('git merge-base --is-ancestor'));
-        assert.ok(spy.commandLog[firstGitIdx + 5].includes('git checkout -B auto-sprint/reach-test origin/auto-sprint/reach-test'));
+        // Unmerged-index heal probe (one read-only `git ls-files -u`, clean here)
+        // sits between the tip comparison and the checkout.
+        assert.ok(spy.commandLog[firstGitIdx + 5].includes('git ls-files -u'));
+        assert.ok(spy.commandLog[firstGitIdx + 6].includes('git checkout -B auto-sprint/reach-test origin/auto-sprint/reach-test'));
         // apra-fleet-eft.64.1: the Publish PR step now resolves+classifies
         // `git remote get-url origin` (isHostedGithubRemote()) between the
         // push and PR creation -- this spy answers it with a hosted GitHub
