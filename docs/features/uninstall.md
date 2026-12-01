@@ -83,6 +83,19 @@ A full uninstall ends by listing what it deliberately did not remove, so the use
 
 The section is printed on real and `--dry-run` runs alike. It is printed only for a full uninstall (`--llm all` and `--skill all`, the defaults). Any narrower scope (`--llm <provider>` or `--skill <name>`) omits it, since most of the install is intentionally still present.
 
+### Windows: deleting the running binary directory (deferred delete)
+
+On Windows the `bin/` directory holds the running executable, so it cannot be deleted in-process. Uninstall hands the delete to a deferred PowerShell process that waits for the uninstaller's pid to exit, then removes `bin/`.
+
+Launch design:
+
+- The deferred process is started through WMI (`Invoke-CimMethod Win32_Process.Create`), not a detached `spawn`. A WMI-created process lives outside the caller's job object, so it survives the caller (and any job-kill of an agent or CI session) exiting. A non-zero `ReturnValue` is treated as a launch failure.
+- Start-marker handshake: the deferred script writes a start marker file before it begins waiting, and removes that marker when it finishes. The launcher waits up to 10 seconds for the marker. Only a seen marker counts as "started".
+- Honest reporting: the "background process will remove bin/" message, exit 0 and "Uninstall complete." are printed only when the process verifiably started. If the launch throws or the marker never appears, `bin/` is reported as `NOT removed: <reason>`, the exact manual `Remove-Item` command is printed, and the exit code is 1. `bin/` is reported in that one place only, not repeated under Kept.
+- Known limitation: a deferred process that starts later than the 10 second budget is reported as NOT removed (exit 1) even though it may delete `bin/` afterwards. This fails safe: it never claims success it has not verified.
+
+Tests: the launcher has mocked failure-mode cases, and a real-spawn test launches the actual delete and checks the directory survives while the waited-on pid is alive and disappears after it exits.
+
 ### anythingRemoved tracking
 
 The footer message is gated on whether the command actually found and removed anything. If no fleet installation is found for the specified scope, the command reports "Nothing to remove" rather than a misleading "Uninstall complete".

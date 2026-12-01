@@ -60,3 +60,9 @@ should fail fast.
 - Tests that exercise scheduled-task XML or launcher generation must not
   write into the working directory: assert by name that no such file appears in
   the cwd and that launcher paths are absolute and inside the tmp dir.
+- Process-tree walks in tests (e.g. the dolt-sync-heartbeat kill-path test) take
+  one process-table snapshot per walk (`Get-CimInstance` on Windows, `ps -A` on
+  POSIX) and walk it in JS, rather than spawning a query per node, which is far
+  too slow on a loaded Windows host. The fake child's sleep is kept longer than
+  the worst-case heartbeat wait plus kill deadline by more than 60s, so a kill
+  that does nothing still fails the test instead of passing by timeout.
