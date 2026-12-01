@@ -33,7 +33,12 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   const blocked = sessionSetBlockedByExpiredPersistent(input.name, input.persist ?? false);
   if (blocked) return { text: `ERROR: ${blocked}`, isError: true };
 
-  const result = await collectOobApiKey(input.name, 'credential_store_set', { prompt: input.prompt });
+  // The value is stored in the tier input.persist names (the delivered persist
+  // flag is ignored here), so the validator checks that tier, not the flag.
+  const result = await collectOobApiKey(input.name, 'credential_store_set', {
+    prompt: input.prompt,
+    validator: () => sessionSetBlockedByExpiredPersistent(input.name, input.persist ?? false),
+  });
 
   if (result.fallback) return result.fallback;
   if (!result.password) return `❌ No secret received for ${input.name}. Please try again.`;

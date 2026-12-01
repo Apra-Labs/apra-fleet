@@ -233,10 +233,15 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         continue;
       }
       // Credential not found — auto-create via OOB
-      const oob = await collectOobApiKey(name, 'register_member', { askPersist: true });
+      // The validator refuses a delivery whose tier choice cannot be stored, so the
+      // operator sees the refusal at delivery time instead of 'delivered'.
+      const oob = await collectOobApiKey(name, 'register_member', {
+        askPersist: true,
+        validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
+      });
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
-      // The persistent tier may have gained an expired record during the OOB wait.
+      // Kept after delivery: the persistent record can expire after the validator ran.
       const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
       if (blocked) return `❌ ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);

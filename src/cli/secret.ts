@@ -352,7 +352,17 @@ async function handleSet(args: string[]): Promise<void> {
   // the OOB delivery succeeded) still has a value to store instead of
   // silently persisting an empty string.
   let persistValue = secretValue;
-  const waitForServer = new Promise<boolean>((resolve) => {
+  // Outcomes: 'delivered'; 'no_server' (nothing answered on the socket);
+  // 'no_pending' (a live server has no request waiting for this name -- with
+  // --persist the value is still stored locally below); 'refused' (a live
+  // server answered ok:false for any other reason, e.g. the waiting request
+  // refused the value). A refusal is printed and never reported as delivered.
+  type ServerOutcome =
+    | { kind: 'delivered' }
+    | { kind: 'no_server' }
+    | { kind: 'no_pending'; error: string }
+    | { kind: 'refused'; error: string };
+  const waitForServer = new Promise<ServerOutcome>((resolve) => {
     const client = net.connect(sockPath, () => {
       const msg = JSON.stringify({ type: 'auth', member_name: name, password: secretValue, persist: finalPersist }) + '\n';
       secretValue = '';
@@ -370,33 +380,47 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          resolve(true);
+          resolve({ kind: 'delivered' });
         } else {
-          resolve(false);
+          const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
+          // An older server sends no reason; its no-pending text is recognised.
+          const noPending = resp.reason === 'no_pending'
+            || (resp.reason === undefined && error.startsWith('No pending auth for '));
+          resolve(noPending ? { kind: 'no_pending', error } : { kind: 'refused', error });
         }
       } catch {
-        console.error('✗ Invalid response from server.');
-        resolve(false);
+        resolve({ kind: 'refused', error: 'Invalid response from server.' });
       }
       client.end();
     });
 
     client.on('error', () => {
       // No server listening: handle based on persist flag
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
 
     client.on('close', () => {
       // If we haven't resolved yet, the server wasn't listening
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
   });
 
-  const delivered = await waitForServer;
+  const outcome = await waitForServer;
+  const delivered = outcome.kind === 'delivered';
+
+  if (outcome.kind === 'refused') {
+    persistValue = '';
+    console.error(`[FAIL] ${outcome.error}`);
+    process.exit(1);
+  }
 
   if (!delivered) {
     if (!persist) {
-      console.error(`ℹ No waiting request — use --persist to store.`);
+      if (outcome.kind === 'no_pending') {
+        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value; use --persist to store it.`);
+      } else {
+        console.error(`[INFO] No waiting request -- use --persist to store.`);
+      }
       process.exit(1);
     }
 

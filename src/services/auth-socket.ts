@@ -17,11 +17,32 @@ const SOCKET_PATH = path.join(FLEET_DIR, 'auth.sock');
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB — reject oversized messages
 
+/**
+ * Checks a delivered value before it is accepted for a pending request.
+ * Called with the effective persist flag (the one delivered with the value,
+ * else the pending entry's); returns refusal text, or null to accept.
+ */
+export type OobSubmitValidator = (persist: boolean) => string | null;
+
+/**
+ * Why submitPassword refused a value: `no_pending` = nothing is waiting for
+ * this name (a CLI with --persist may still store it locally); `refused` = a
+ * request is waiting but its validator rejected the value.
+ */
+export type SubmitRefusalReason = 'no_pending' | 'refused';
+
+export interface SubmitResult {
+  ok: boolean;
+  error?: string;
+  reason?: SubmitRefusalReason;
+}
+
 interface PendingAuth {
   encryptedPassword?: string;
   createdAt: number;
   spawned_pid?: number;
   persist?: boolean;
+  validator?: OobSubmitValidator;
 }
 
 interface PasswordWaiter {
@@ -145,7 +166,7 @@ export async function ensureAuthSocket(): Promise<void> {
   return tryListen(maxRetries);
 }
 
-export function createPendingAuth(memberName: string): void {
+export function createPendingAuth(memberName: string, opts?: { validator?: OobSubmitValidator }): void {
   // Clean expired entries
   const now = Date.now();
   for (const [name, entry] of pendingRequests) {
@@ -153,7 +174,7 @@ export function createPendingAuth(memberName: string): void {
       pendingRequests.delete(name);
     }
   }
-  pendingRequests.set(memberName, { createdAt: now });
+  pendingRequests.set(memberName, { createdAt: now, ...(opts?.validator ? { validator: opts.validator } : {}) });
 }
 
 export function getPendingPassword(memberName: string): string | null {
@@ -175,10 +196,26 @@ export function getPendingPassword(memberName: string): string | null {
  * immediately, store it on the pending entry, and resolve any waiting tool
  * handler. Shared by the socket handler (CLI entry) and the browser fallback
  * (local web UI entry) so both delivery paths behave identically.
+ *
+ * When the pending request carries a validator, it runs first with the
+ * effective persist flag. On refusal NOTHING changes: the value is not
+ * encrypted or kept, the waiter stays pending and the spawned terminal is not
+ * killed, so the operator can deliver again (e.g. with --persist) or cancel.
  */
-export function submitPassword(memberName: string, plaintext: string, persist?: boolean): { ok: boolean; error?: string } {
+export function submitPassword(memberName: string, plaintext: string, persist?: boolean): SubmitResult {
   const pending = pendingRequests.get(memberName);
-  if (!pending) return { ok: false, error: `No pending auth for ${memberName}` };
+  if (!pending) return { ok: false, error: `No pending auth for ${memberName}`, reason: 'no_pending' };
+  if (pending.validator) {
+    const effectivePersist = persist !== undefined ? !!persist : !!pending.persist;
+    let refusal: string | null;
+    try {
+      refusal = pending.validator(effectivePersist);
+    } catch (err) {
+      // A throwing validator refuses (fail closed), never accepts.
+      refusal = (err instanceof Error ? err.message : String(err)) || 'Value refused by the waiting request.';
+    }
+    if (refusal) return { ok: false, error: refusal, reason: 'refused' };
+  }
   // Encrypt immediately; plaintext is never stored or logged.
   pending.encryptedPassword = encryptPassword(plaintext);
   if (persist !== undefined) pending.persist = !!persist;
@@ -310,7 +347,7 @@ async function collectOobInput(
   mode: 'password' | 'api-key' | 'confirm',
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[] },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; validator?: OobSubmitValidator },
 ): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
@@ -336,7 +373,7 @@ async function collectOobInput(
   }
 
   await ensureAuthSocket();
-  createPendingAuth(memberName);
+  createPendingAuth(memberName, { validator: _opts?.validator });
 
   // Tear-down for the local browser UI if it ends up being the active
   // collector; called on every exit path. A holder object (rather than a bare
@@ -458,12 +495,15 @@ export async function collectOobPassword(
 
 /**
  * Collect an API key out-of-band.
+ * `validator` (optional) is checked on every delivery before the value is
+ * accepted; a refusal is sent back to the delivering CLI/browser and the
+ * request stays open (see submitPassword).
  * @see collectOobInput
  */
 export async function collectOobApiKey(
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; validator?: OobSubmitValidator },
 ): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
   const additionalArgs = _opts?.askPersist ? ['--ask-persist'] : [];
   return collectOobInput('api-key', memberName, toolName, { ...(_opts ?? {}), additionalArgs });
