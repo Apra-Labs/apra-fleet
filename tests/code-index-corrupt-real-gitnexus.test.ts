@@ -21,21 +21,29 @@ import { execFileSync } from 'node:child_process';
 // Environment vs real failure. The fleet's child is the real one, but two things
 // about this runner must not decide the result, and a timeout must read as one:
 // - Its npx install is pre-installed in beforeAll. npx keys its install dir by the
-//   exact spec string, so ANALYZER's install is never the child's, and the child's
-//   env (the MCP SDK's short default list) can also select another npm cache. Left
-//   alone, the child cold-installs inside its connect handshake.
+//   exact spec string, so the product's floating minimum (gitnexus@>=x) is replaced
+//   here by one exact pin used by the child, the pre-install and the CLI half
+//   (ANALYZER), which share one install and cannot read the index as different
+//   versions. The child's env (the MCP SDK's short default list) can also select
+//   another npm cache. Left alone, the child cold-installs inside its connect handshake.
 // - Connect and calls get CHILD_TIMEOUT_MS instead of the SDK's 60 s default, through
 //   a subclass of the real client: there is no product option for this.
 // A child failure surfaces with its reason: the offline text says TIMEOUT or failed,
 // with the child's stderr, and payloadOf prints all of it.
 
-const ANALYZER = 'gitnexus@1.6.12';
 const EDITED_FILE = 'src/services/tool-scope.ts';
-const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[] }));
+const MAX_CANDIDATES = 50;
+const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[], PIN: 'gitnexus@1.6.12' }));
+const ANALYZER = child.PIN;
 
 vi.mock('../src/tools/code-intelligence-reindex.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/tools/code-intelligence-reindex.js')>();
-  return { ...actual, maybeScheduleReindex: () => false };
+  return {
+    ...actual,
+    maybeScheduleReindex: () => false,
+    GITNEXUS_PACKAGE_SPEC: child.PIN,
+    GITNEXUS_ANALYZE_ARGS: ['-y', child.PIN, 'analyze', '--index-only', '--force'],
+  };
 });
 vi.mock('@modelcontextprotocol/sdk/client/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@modelcontextprotocol/sdk/client/index.js')>();
@@ -127,9 +135,54 @@ function preinstallChildPackage(): void {
   }
 }
 
+let cypherSeq = 0;
+
+function excerpt(text: string): string {
+  return text.length <= 1000 ? text : `${text.slice(0, 500)} ... [${text.length - 1000} chars omitted] ... ${text.slice(-500)}`;
+}
+
+function extractJsonObject(text: string): { markdown: string } | undefined {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < start) return undefined;
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as { markdown: string };
+  } catch {
+    return undefined;
+  }
+}
+
+// gitnexus prints a cypher result with one fs.writeSync(1, ...). On a pipe that can
+// come back partial or fail with EAGAIN for a large payload (the result then goes to
+// stderr or is cut short), so stdout and stderr go to regular files in the scratch dir.
 function cypherRows(query: string): Array<Record<string, string>> {
-  const out = gitnexus('cypher', query);
-  const parsed = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)) as { markdown: string };
+  const outFile = path.join(scratch, `cypher-${++cypherSeq}.out`);
+  const errFile = path.join(scratch, `cypher-${cypherSeq}.err`);
+  const outFd = fs.openSync(outFile, 'w');
+  const errFd = fs.openSync(errFile, 'w');
+  let failure = '';
+  try {
+    const quoted = process.platform === 'win32' && /\s/.test(query) ? `"${query}"` : query;
+    execFileSync(npx, ['-y', ANALYZER, 'cypher', quoted], {
+      cwd: repo, timeout: 480_000, stdio: ['ignore', outFd, errFd],
+      shell: process.platform === 'win32', windowsHide: true,
+    });
+  } catch (err) {
+    failure = `gitnexus cypher exited abnormally: ${(err as Error).message}\n`;
+  } finally {
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
+  }
+  const stdout = fs.readFileSync(outFile, 'utf8');
+  const stderr = fs.readFileSync(errFile, 'utf8');
+  const parsed = extractJsonObject(stdout) ?? extractJsonObject(stderr);
+  if (!parsed || typeof parsed.markdown !== 'string') {
+    throw new Error(
+      `${failure}no complete JSON result from gitnexus cypher.\nquery: ${query}\n` +
+      `stdout bytes: ${Buffer.byteLength(stdout)}\nstdout: ${excerpt(stdout)}\n` +
+      `stderr bytes: ${Buffer.byteLength(stderr)}\nstderr: ${excerpt(stderr)}`,
+    );
+  }
   return parseMarkdownTable(parsed.markdown);
 }
 
@@ -191,20 +244,32 @@ describe('corrupt-index detector on a real gitnexus index', () => {
 
     const now = new Set(functionIds().keys());
     const names = [...healthy.values()];
-    const lost = [...healthy].find(([id, name]) =>
-      !now.has(id) && !id.includes(EDITED_FILE) && /^[A-Za-z_]\w+$/.test(name) && names.filter((n) => n === name).length === 1);
-    expect(lost, 'a symbol of an unedited file lost its row').toBeTruthy();
-    const name = lost![1];
+    const candidates = [...healthy].filter(([id, n]) =>
+      !now.has(id) && !id.includes(EDITED_FILE) && /^[A-Za-z_]\w+$/.test(n) && names.filter((x) => x === n).length === 1);
+    expect(candidates.length, 'a symbol of an unedited file lost its row').toBeGreaterThan(0);
 
-    const corrupt = payloadOf(await context(name));
-    expect(corrupt.error).toBe(`Symbol '${name}' not found`);
+    // The CLI and the child can read a corrupt index differently, so ask the child
+    // about each lost candidate until it reports one missing.
+    let name = '';
+    let corrupt: Record<string, unknown> | undefined;
+    let tried = 0;
+    const answers: string[] = [];
+    for (const [, candidate] of candidates.slice(0, MAX_CANDIDATES)) {
+      tried++;
+      schedule.mockClear();
+      const answer = payloadOf(await context(candidate));
+      if (answer.error === `Symbol '${candidate}' not found`) { name = candidate; corrupt = answer; break; }
+      answers.push(`${candidate}: ${String(answer.error ?? answer.status)}`);
+    }
+    console.log(`[real-gitnexus] lost candidate ${name || '(none)'} chosen after ${tried} of ${candidates.length} tried`);
+    expect(corrupt, `no lost candidate was reported missing by the child: tried ${tried} of ${candidates.length}; answers: ${JSON.stringify(answers)}; child call failures: ${JSON.stringify(child.failures)}`).toBeTruthy();
     // The count itself is not stable across readers of a corrupt index (seen:
     // 9291 from the CLI, 8299 from the MCP child), so only its sign is asserted.
     // The detector's cypher check fails open: without this list, a child failure
     // there would read as the detector not flagging.
-    expect(corrupt.index_integrity, `child call failures so far: ${JSON.stringify(child.failures)}`).toMatchObject({ corrupt: true, rebuild: { started: true } });
-    expect((corrupt.index_integrity as { damaged_rows: number }).damaged_rows).toBeGreaterThan(0);
-    expect(corrupt.confidence).toBe('LOW');
+    expect(corrupt!.index_integrity, `child call failures so far: ${JSON.stringify(child.failures)}`).toMatchObject({ corrupt: true, rebuild: { started: true } });
+    expect((corrupt!.index_integrity as { damaged_rows: number }).damaged_rows).toBeGreaterThan(0);
+    expect(corrupt!.confidence).toBe('LOW');
     expect(schedule).toHaveBeenCalledWith(repo);
 
     schedule.mockClear();

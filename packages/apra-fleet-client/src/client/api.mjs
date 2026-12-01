@@ -248,7 +248,11 @@
  * @property {string} [member_name] - Friendly name of the member
  * @property {string} [restart_command] - Command for retry runs, e.g. checkpoint resume
  * @property {string} [run_from] - Override directory to run from
- * @property {number} [timeout_s] - Timeout in seconds (default: 120)
+ * @property {number} [timeout_s] - Inactivity timeout in seconds (default: 120). Resets on every
+ *   stdout/stderr chunk, so it is NOT a total limit; use max_total_s for that.
+ * @property {number} [max_total_s] - Hard wall-clock ceiling in seconds (max 2147483): the command is killed
+ *   after this total elapsed time regardless of output, and the result reason is
+ *   'max_total_time'. Omitted = no total limit. Refused together with long_running.
  * @property {number} [timeoutMs] - Client-side request timeout override (ms). Not sent to
  *   the server; consumed locally by McpClient.request(). When omitted, a default is derived
  *   from timeout_s (see deriveTimeoutMs in this file).
@@ -1792,6 +1796,15 @@ export class ApraFleet {
     /**
      * Collect a secret from the user out-of-band and store it in the fleet
      * credential store. The secret value never passes through the caller.
+     * Re-set rule (same as `apra-fleet secret --set`): when `name` already
+     * exists in the chosen tier (persist true -> persistent, false -> session),
+     * every omitted field keeps the existing record's value -- network_policy,
+     * members and a still-future expiry (an already-passed expiry is dropped
+     * and the result text says so). For a new name the defaults are
+     * network_policy 'confirm', members '*' and no expiry. The result text
+     * says when existing restrictions were kept. A session set (persist
+     * false) returns an error result and stores nothing when the persistent
+     * tier holds an expired record for the name.
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'confirm'|'deny', members?: string,
      *           ttl_seconds?: number }} options

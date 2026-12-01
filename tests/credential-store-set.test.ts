@@ -118,24 +118,25 @@ describe('credentialStoreSet', () => {
     credentialDelete('ttl_cred');
   });
 
-  it('uses default values for persist and network_policy', async () => {
+  it('a new name with network_policy and members omitted gets confirm and all members', async () => {
     const encrypted = encryptPassword('default-secret');
     vi.mocked(authSocket.collectOobApiKey).mockResolvedValue({ password: encrypted });
 
-    // Explicitly provide values that would be defaulted by Zod in production
+    // network_policy and members carry no zod default any more (omission means
+    // "keep on re-set"); the confirm / "*" defaults apply only to a new name.
     const result = await credentialStoreSet({
       name: 'default_cred',
       prompt: 'test',
       persist: false,
-      network_policy: 'confirm',
-      members: '*'
     });
 
     expect(result).toContain('default_cred stored [session]');
+    expect(result).not.toContain('Kept existing restrictions');
     const resolved = credentialResolve('default_cred');
     expect(resolved).not.toBeNull();
     if (resolved && 'meta' in resolved) {
       expect(resolved.meta.network_policy).toBe('confirm');
+      expect(resolved.meta.allowedMembers).toBe('*');
     }
     credentialDelete('default_cred');
   });

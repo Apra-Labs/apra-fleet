@@ -92,7 +92,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(credentialResolve(NAME, 'spark')).toMatchObject({ plaintext: 'new-value' });
     const out = stderr();
     expect(out).toContain('Kept existing restrictions');
-    expect(out).toContain('secret --delete');
+    expect(out).toContain('--ttl 0');
     expect(out).toContain('policy=deny');
     expect(out).toContain('members=spark');
     expect(out).not.toContain('Network policy: allow');
@@ -136,7 +136,65 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(r.expiresAt).toBeUndefined();
     const out = stderr();
     expect(out).toContain('Network policy: allow');
-    expect(out).toContain('expired and already removed');
+    expect(out).toContain('Stored as a new secret');
     expect(out).not.toContain('Kept existing restrictions');
+  });
+
+  it('expired record: resolve twice stays expired and the record keeps deny and members', () => {
+    credentialSet(NAME, 'old-value', true, 'deny', ['a', 'b'], -60);
+    expect('expired' in credentialResolve(NAME)!).toBe(true);
+    expect('expired' in credentialResolve(NAME)!).toBe(true);
+    const r = rec()!;
+    expect(r.network_policy).toBe('deny');
+    expect(r.allowedMembers).toEqual(['a', 'b']);
+  });
+
+  it('expired record: CLI re-set keeps deny and members, drops expiry, warns, no new-secret message', async () => {
+    credentialSet(NAME, 'old-value', true, 'deny', ['a', 'b'], -60);
+    credentialResolve(NAME);
+    feedStdin('fresh');
+    await runSecret(['--set', NAME, '--persist', '-y']);
+    const r = rec()!;
+    expect(r.network_policy).toBe('deny');
+    expect(r.allowedMembers).toEqual(['a', 'b']);
+    expect(r.expiresAt).toBeUndefined();
+    const out = stderr();
+    expect(out).toMatch(/expiry/i);
+    expect(out).not.toContain('Stored as a new secret');
+  });
+
+  it('--update --ttl 0 clears expiresAt', async () => {
+    seed(3600);
+    await runSecret(['--update', NAME, '--ttl', '0']);
+    expect(rec()!.expiresAt).toBeUndefined();
+  });
+
+  it('--update --confirm sets the confirm policy', async () => {
+    seed(3600);
+    await runSecret(['--update', NAME, '--confirm']);
+    expect(rec()!.network_policy).toBe('confirm');
+  });
+
+  it('--update --allow --confirm exits non-zero and changes nothing', async () => {
+    const exp = seed(3600);
+    await expect(runSecret(['--update', NAME, '--allow', '--confirm'])).rejects.toMatchObject({ code: 1 });
+    const r = rec()!;
+    expect(r.network_policy).toBe('deny');
+    expect(r.expiresAt).toBe(exp);
+    expect(stderr()).toContain('--allow');
+  });
+
+  it('--set without --persist over an expired persistent record still delivers (the OOB terminal of a persist=true request)', async () => {
+    const exp = seed(-60);
+    feedStdin('new-value');
+    mockNetConnect.mockImplementation((_p: string, cb: () => void) => {
+      const s = okSocket();
+      process.nextTick(cb);
+      return s;
+    });
+    await runSecret(['--set', NAME, '-y']);
+    expect(mockNetConnect).toHaveBeenCalled();
+    expect(stderr()).toContain('Secret delivered');
+    expect(rec()!.expiresAt).toBe(exp);
   });
 });

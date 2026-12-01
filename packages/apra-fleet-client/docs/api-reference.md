@@ -359,11 +359,12 @@ Calls `execute_command` -- runs a shell command on a member. Same
 | `command` | `string` | (A referenced `{{secret.NAME}}` with `network_policy: deny` blocks the call when `command` or `restart_command` uses a network tool (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or a git network subcommand: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`; local git such as `status`/`log`/`commit`/`diff` is allowed. `confirm` (the default) asks for approval only when `command` itself uses one of the network tools; the git-subcommand and `restart_command` checks are deny-only.) The shell command to execute. Multi-line commands and heredocs are supported; on POSIX members (linux, macos, windows Git Bash) the whole command runs inside the member work folder (or `run_from`), and a syntax error in it is reported as `eval: line N: ...` on stderr. |
 | `long_running` | `boolean?` | Run as a background task. Supported on linux and windows (windows launches detached via `Invoke-CimMethod Win32_Process.Create`, session 0); darwin gets an advisory warning only. |
 | `max_retries` | `number?` | Max crash retries (long-running only). |
+| `max_total_s` | `number?` | Hard wall-clock ceiling in seconds (max 2147483): the command is killed after this total time regardless of output, and the result reason is `max_total_time`. Omitted = no total limit. Refused together with `long_running`. The derived client timeout prefers it over `timeout_s`. |
 | `member_id` | `string?` | UUID of the member. |
 | `member_name` | `string?` | Friendly name of the member. |
 | `restart_command` | `string?` | Command for retry runs, e.g. checkpoint resume. |
 | `run_from` | `string?` | Override directory to run from. |
-| `timeout_s` | `number?` | Timeout in seconds (default: 120). |
+| `timeout_s` | `number?` | Inactivity timeout in seconds (default: 120). Resets on every stdout/stderr chunk, so it is NOT a total limit -- except on a relay member without `max_total_s`, where the call fails after `timeout_s` in total. |
 | `timeoutMs` | `number?` | Client-side request timeout override (ms). |
 | `signal` | `AbortSignal?` | Client-side cancellation only. |
 

@@ -2,7 +2,7 @@ import net from 'node:net';
 import readline from 'node:readline';
 import { getSocketPath } from '../services/auth-socket.js';
 import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
-import { credentialSet, credentialList, credentialDelete, credentialUpdate, type CredentialUpdatePatch } from '../services/credential-store.js';
+import { credentialList, credentialDelete, credentialUpdate, credentialSetKeepingRestrictions, findCredentialInTier, type CredentialMeta, type CredentialUpdatePatch } from '../services/credential-store.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -18,7 +18,7 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('Usage:');
     console.error('  apra-fleet secret --set <name> [--persist] [-y]');
     console.error('  apra-fleet secret --list');
-    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     console.error('  apra-fleet secret --delete <name>');
     console.error('  apra-fleet secret --delete --all');
     console.error('  apra-fleet secret --confirm <credential-name>');
@@ -164,7 +164,7 @@ async function handleList(): Promise<void> {
 async function handleUpdate(args: string[]): Promise<void> {
   const name = args[0];
   if (!name) {
-    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     process.exit(1);
   }
 
@@ -177,11 +177,12 @@ async function handleUpdate(args: string[]): Promise<void> {
   const patch: CredentialUpdatePatch = {};
 
   // Parse --allow or --deny
-  if (args.includes('--allow')) {
-    patch.network_policy = 'allow';
-  } else if (args.includes('--deny')) {
-    patch.network_policy = 'deny';
+  const policyFlags = ['--allow', '--deny', '--confirm'].filter((f) => args.includes(f));
+  if (policyFlags.length > 1) {
+    console.error(`[FAIL] Conflicting policy flags: ${policyFlags.join(' and ')} - pass only one`);
+    process.exit(1);
   }
+  if (policyFlags.length === 1) patch.network_policy = policyFlags[0].slice(2) as 'allow' | 'deny' | 'confirm';
 
   // Parse --members
   const membersIdx = args.indexOf('--members');
@@ -193,15 +194,15 @@ async function handleUpdate(args: string[]): Promise<void> {
   const ttlIdx = args.indexOf('--ttl');
   if (ttlIdx !== -1 && ttlIdx + 1 < args.length) {
     const ttlSeconds = parseInt(args[ttlIdx + 1], 10);
-    if (isNaN(ttlSeconds) || ttlSeconds <= 0) {
-      console.error('✗ Invalid TTL: must be a positive number');
+    if (isNaN(ttlSeconds) || ttlSeconds < 0) {
+      console.error('✗ Invalid TTL: must be a positive number, or 0 to clear the expiry');
       process.exit(1);
     }
-    patch.expiresAt = Date.now() + ttlSeconds * 1000;
+    patch.expiresAt = ttlSeconds === 0 ? null : Date.now() + ttlSeconds * 1000;
   }
 
   if (Object.keys(patch).length === 0) {
-    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --members, --ttl');
+    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --confirm, --members, --ttl (0 clears the expiry)');
     process.exit(1);
   }
 
@@ -304,9 +305,9 @@ async function handleSet(args: string[]): Promise<void> {
   // Snapshot an existing persistent record's restrictions BEFORE contacting the
   // auth socket, so a record written during this invocation is not mistaken
   // for a pre-existing one.
-  let existing: ReturnType<typeof credentialList>[number] | undefined;
+  let existing: CredentialMeta | null = null;
   try {
-    existing = credentialList().find((c) => c.name === name && c.scope === 'persistent');
+    existing = findCredentialInTier(name, true) ?? null;
   } catch { /* unreadable store: treat as new */ }
 
   let secretValue: string;
@@ -401,7 +402,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret stored for ${name}.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -411,7 +412,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret also stored for future use.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -421,34 +422,29 @@ async function handleSet(args: string[]): Promise<void> {
 }
 
 /**
- * Store a persistent secret. When a persistent record already existed, keep its
- * network policy, allowed members and (still-future) expiry. Returns true when
- * existing restrictions were kept (so the caller skips the default-policy hint).
+ * Store a persistent secret through the shared re-set rule
+ * (credentialSetKeepingRestrictions): an existing persistent record keeps its
+ * network policy, allowed members and (still-future) expiry; a new name gets
+ * allow and all members. Returns true when existing restrictions were kept (so
+ * the caller skips the default-policy hint).
  */
 function storeSecret(
   name: string,
   value: string,
-  existing: ReturnType<typeof credentialList>[number] | undefined,
+  existing: CredentialMeta | null,
 ): boolean {
-  if (!existing) {
-    credentialSet(name, value, true, 'allow');
-    return false;
-  }
-  let expiresAt: string | undefined;
-  let expiredAt: string | undefined;
-  if (existing.expiresAt) {
-    if (new Date(existing.expiresAt).getTime() > Date.now()) expiresAt = existing.expiresAt;
-    else expiredAt = existing.expiresAt;
-  }
-  credentialSet(name, value, true, existing.network_policy, existing.allowedMembers, undefined, expiresAt);
-  const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
-  console.error(
-    `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
-    `Use apra-fleet secret --update ${name} to change policy, members or TTL; it cannot clear a TTL or set the confirm policy - for that, run apra-fleet secret --delete ${name} then --set again.`,
+  const { meta, kept, droppedExpiredAt } = credentialSetKeepingRestrictions(
+    name, value, true, {}, { network_policy: 'allow', allowedMembers: '*' }, existing,
   );
-  if (expiredAt) {
+  if (!kept && droppedExpiredAt === undefined) return false;
+  const members = Array.isArray(meta.allowedMembers) ? meta.allowedMembers.join(',') : meta.allowedMembers;
+  console.error(
+    `  Kept existing restrictions: policy=${meta.network_policy}, members=${members}, expires=${meta.expiresAt ?? 'never'}. ` +
+    `Use apra-fleet secret --update ${name} to change policy, members or TTL; --ttl 0 clears the expiry and --confirm sets the confirm policy.`,
+  );
+  if (droppedExpiredAt) {
     console.error(
-      `  ! WARNING: the old expiry (${expiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
+      `  ! WARNING: the old expiry (${droppedExpiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
       `To set one: apra-fleet secret --update ${name} --ttl SECONDS`,
     );
   }

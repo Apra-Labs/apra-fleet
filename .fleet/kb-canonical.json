@@ -623,6 +623,29 @@
       "updated_at": "2026-09-25T22:26:27.578Z"
     },
     {
+      "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
+      "type": "knowledge",
+      "title": "credential_store_set network_policy/members have no zod default; omission means keep on re-set",
+      "summary": "credentialStoreSetSchema declares network_policy and members as optional with no zod default, so omitting them is observable. Tests or wrappers that expected the parsed input to contain confirm and * must instead check the stored record.",
+      "symbols": [
+        "credentialStoreSetSchema",
+        "credentialStoreSet",
+        "credentialSetKeepingRestrictions"
+      ],
+      "source_files": [
+        "src/tools/credential-store-set.ts",
+        "src/services/credential-store.ts",
+        "tests/credential-store-set-keeps-restrictions.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T05:52:54.736Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2",
+        "tests/credential-store-set-keeps-restrictions.test.ts": "9f096accaa4dd290e9062af487de2ba10748f48f"
+      }
+    },
+    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
@@ -3912,6 +3935,30 @@
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "44925dff3bcf127bdd594bfd28c1eb12b749a5b5",
         "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "31f45bc59b6e32ddb5a032ad3766c032ea42870f",
         "packages/apra-fleet-se/test/mock-sprint-permission-denied-review-gap.test.mjs": "19d24cdfe587f8b98f3eb7e59debf836169805fc"
+      }
+    },
+    {
+      "id": "bbc08510-41ce-4c90-bfa8-c41b0435d53d",
+      "type": "knowledge",
+      "title": "credentialSetKeepingRestrictions is the single re-set rule for secret --set and credential_store_set",
+      "summary": "Both entry points store via credentialSetKeepingRestrictions in credential-store.ts: omitted network_policy/members/expiry keep the same-tier record's values, an already-passed expiry is dropped and returned as droppedExpiredAt, and a new name gets the caller's defaults (CLI allow/*, MCP confirm/*).",
+      "symbols": [
+        "credentialSetKeepingRestrictions",
+        "findCredentialInTier",
+        "credentialStoreSet",
+        "storeSecret"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/credential-store-set.ts",
+        "src/cli/secret.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T04:02:37.972Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "d183616be7797ca57155c3fa689a5f0dac8e1cd1",
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2"
       }
     },
     {

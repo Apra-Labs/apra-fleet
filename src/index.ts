@@ -310,7 +310,6 @@ async function startStdioServer() {
   const { idleManager } = await import('./services/cloud/idle-manager.js');
   const { cleanupStaleTasks } = await import('./services/task-cleanup.js');
   const { checkForUpdate } = await import('./services/update-check.js');
-  const { purgeExpiredCredentials } = await import('./services/credential-store.js');
   const { getStallDetector } = await import('./services/stall/index.js');
 
   // serverVersion is "v0.0.1_abc123" -- strip 'v' prefix for semver-like version field
@@ -365,7 +364,6 @@ async function startStdioServer() {
   idleManager.start();
   void cleanupStaleTasks();
   reconcileStartupBusy();
-  purgeExpiredCredentials();
   void checkForUpdate();
 
   // GitHub #562: leave a trace when the event loop freezes.
@@ -440,7 +438,6 @@ async function startHttpServer() {
   const { idleManager } = await import('./services/cloud/idle-manager.js');
   const { cleanupStaleTasks } = await import('./services/task-cleanup.js');
   const { checkForUpdate } = await import('./services/update-check.js');
-  const { purgeExpiredCredentials } = await import('./services/credential-store.js');
   const { getStallDetector } = await import('./services/stall/index.js');
   const { cleanupAuthSocket } = await import('./services/auth-socket.js');
   const { setHttpHandle } = await import('./tools/shutdown-server.js');
@@ -534,7 +531,6 @@ async function startHttpServer() {
   idleManager.start();
   void cleanupStaleTasks();
   reconcileStartupBusy();
-  purgeExpiredCredentials();
   void checkForUpdate();
 
   // GitHub #562: leave a trace when the event loop freezes.
