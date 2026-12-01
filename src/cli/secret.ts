@@ -274,6 +274,11 @@ async function handleSet(args: string[]): Promise<void> {
   const name = args[0];
   const persist = args.includes('--persist');
   const askPersist = args.includes('--ask-persist');
+  // Set when the fleet server opened this terminal for a waiting request
+  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts; --ask-persist is also
+  // only passed by the server). A refusal then waits for Enter before exiting
+  // so the operator can read it; a manual run never pauses.
+  const serverLaunched = askPersist || args.includes('--launched-by-server');
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
@@ -290,7 +295,7 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  const knownFlagExact = new Set(['--persist', '--ask-persist', '-y', '--prompt']);
+  const knownFlagExact = new Set(['--persist', '--ask-persist', '--launched-by-server', '-y', '--prompt']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
     if (knownFlagExact.has(a)) continue;
@@ -411,6 +416,7 @@ async function handleSet(args: string[]): Promise<void> {
   if (outcome.kind === 'refused') {
     persistValue = '';
     console.error(`[FAIL] ${outcome.error}`);
+    if (serverLaunched) await waitForEnterToClose();
     process.exit(1);
   }
 
@@ -445,6 +451,25 @@ async function handleSet(args: string[]): Promise<void> {
     }
   }
   persistValue = '';
+}
+
+/**
+ * Hold a server-launched window open until the operator presses Enter (or
+ * stdin ends), so a refusal printed just before exit can be read.
+ */
+function waitForEnterToClose(): Promise<void> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      rl.close();
+      resolve();
+    };
+    rl.on('close', finish);
+    rl.question('Press Enter to close', () => finish());
+  });
 }
 
 /**

@@ -17,6 +17,9 @@ const SOCKET_PATH = path.join(FLEET_DIR, 'auth.sock');
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB — reject oversized messages
 
+/** Appended to `secret --set` when the server launches it for an OOB request. */
+export const SERVER_LAUNCHED_FLAG = '--launched-by-server';
+
 /**
  * Checks a delivered value before it is accepted for a pending request.
  * Called with the effective persist flag (the one delivered with the value,
@@ -43,6 +46,13 @@ interface PendingAuth {
   spawned_pid?: number;
   persist?: boolean;
   validator?: OobSubmitValidator;
+  /**
+   * Text of the most recent validator refusal for this request. When the
+   * spawned terminal then exits without a delivery (the CLI prints the refusal
+   * and exits 1), collectOobInput returns it instead of the generic
+   * cancelled message, so the tool reports the real reason.
+   */
+  lastRefusal?: string;
 }
 
 interface PasswordWaiter {
@@ -214,7 +224,10 @@ export function submitPassword(memberName: string, plaintext: string, persist?: 
       // A throwing validator refuses (fail closed), never accepts.
       refusal = (err instanceof Error ? err.message : String(err)) || 'Value refused by the waiting request.';
     }
-    if (refusal) return { ok: false, error: refusal, reason: 'refused' };
+    if (refusal) {
+      pending.lastRefusal = refusal;
+      return { ok: false, error: refusal, reason: 'refused' };
+    }
   }
   // Encrypt immediately; plaintext is never stored or logged.
   pending.encryptedPassword = encryptPassword(plaintext);
@@ -332,6 +345,19 @@ export function cleanupAuthSocket(): Promise<void> {
   return closingPromise;
 }
 
+/**
+ * Outcome of an out-of-band collection: the encrypted value (with the
+ * delivered persist flag), or a fallback message for the tool to return.
+ * `refused` is set when the fallback carries a validator refusal (the
+ * terminal ended after the waiting request refused the delivered value).
+ */
+export interface OobCollectResult {
+  password?: string;
+  fallback?: string;
+  persist?: boolean;
+  refused?: true;
+}
+
 type OobLaunchFn = (
   name: string,
   extraArgs: string[] | undefined,
@@ -348,7 +374,7 @@ async function collectOobInput(
   memberName: string,
   toolName: string,
   _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; validator?: OobSubmitValidator },
-): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
+): Promise<OobCollectResult> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
 
@@ -359,6 +385,16 @@ async function collectOobInput(
 
   const timeoutMessage = `❌ Password entry timed out for ${memberName}. Call ${toolName} again to retry.`;
   const cancelledMessage = `❌ Password entry cancelled. Call ${toolName} again to retry.`;
+  // The terminal ended without a delivery. When the waiting request refused a
+  // delivered value, that refusal is why (the CLI printed it and exited 1), so
+  // it is returned instead of the generic cancelled text. Read before the
+  // pending entry is deleted.
+  const cancelledResult = (): { fallback: string; refused?: true } => {
+    const refusal = pendingRequests.get(memberName)?.lastRefusal;
+    return refusal
+      ? { fallback: `[FAIL] ${refusal} Call ${toolName} again to retry.`, refused: true }
+      : { fallback: cancelledMessage };
+  };
 
   // Re-entrant case
   if (hasPendingAuth(memberName)) {
@@ -435,11 +471,12 @@ async function collectOobInput(
         webUi.close?.();
         return { password: pw, persist };
       } catch {
+        const cancelled = cancelledResult();
         const waiter = passwordWaiters.get(memberName);
         if (waiter) { clearTimeout(waiter.timer); passwordWaiters.delete(memberName); }
         pendingRequests.delete(memberName);
         webUi.close?.();
-        return { fallback: cancelledMessage };
+        return cancelled;
       }
     }
 
@@ -463,6 +500,7 @@ async function collectOobInput(
     webUi.close?.();
     return { password: raceResult as string, persist };
   } catch (err: any) {
+    const cancelled = cancelledResult();
     // Clean up the pending request if the user cancelled.
     const waiter = passwordWaiters.get(memberName);
     if (waiter) {
@@ -473,7 +511,7 @@ async function collectOobInput(
     webUi.close?.();
 
     if (err.message === 'cancelled') {
-      return { fallback: cancelledMessage };
+      return cancelled;
     }
     // It must be a timeout from waitForPassword
     return { fallback: timeoutMessage };
@@ -489,7 +527,7 @@ export async function collectOobPassword(
   memberName: string,
   toolName: string,
   _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string },
-): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
+): Promise<OobCollectResult> {
   return collectOobInput('password', memberName, toolName, _opts);
 }
 
@@ -504,7 +542,7 @@ export async function collectOobApiKey(
   memberName: string,
   toolName: string,
   _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; validator?: OobSubmitValidator },
-): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
+): Promise<OobCollectResult> {
   const additionalArgs = _opts?.askPersist ? ['--ask-persist'] : [];
   return collectOobInput('api-key', memberName, toolName, { ...(_opts ?? {}), additionalArgs });
 }
@@ -555,6 +593,9 @@ function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string
     if (extra.includes('--ask-persist')) {
       cmdArgs.push('--ask-persist');
     }
+    // Marks the CLI as server-launched: on a refusal it waits for Enter before
+    // exiting so the operator can read the reason in the spawned window.
+    cmdArgs.push(SERVER_LAUNCHED_FLAG);
   }
 
   // SEA binary: process.execPath is the binary itself

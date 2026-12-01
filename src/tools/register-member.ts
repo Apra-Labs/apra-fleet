@@ -239,6 +239,9 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         askPersist: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
       });
+      // A refusal fallback (the terminal ended after the validator refused the
+      // delivered value) carries the refusal text; say the member was not added.
+      if (oob.refused && oob.fallback) return `${oob.fallback} Member was NOT registered.`;
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
       // Kept after delivery: the persistent record can expire after the validator ran.
