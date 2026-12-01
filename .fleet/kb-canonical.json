@@ -2681,6 +2681,26 @@
       "updated_at": "2026-09-25T22:26:32.922Z"
     },
     {
+      "id": "7ff6e3d3-bfb7-4b86-b464-c1d728d381b7",
+      "type": "learning",
+      "title": "Cross-tier refusal: session set refused when persistent tier holds an expired record",
+      "summary": "Refines credentialSetKeepingRestrictions single re-set rule: a session-tier set is refused, nothing written, when the persistent tier holds an expired record for the name; register_member's OOB store applies the same check.",
+      "symbols": [
+        "sessionSetBlockedByExpiredPersistent",
+        "credentialSetKeepingRestrictions"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/register-member.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T17:23:44.204Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/register-member.ts": "7b63fc3535e22ff670baf7e67a942490282da6cf"
+      }
+    },
+    {
       "id": "81df596b-4490-4862-8cef-3ad5ee7c0785",
       "type": "knowledge",
       "title": "fleet_status kb credential health is per host, read from kb-http-auth-state by URL",
