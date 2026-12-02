@@ -160,11 +160,14 @@ test('removeRetiredAssets() clears an upgraded Claude config dir and keeps every
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
 });
 
-test('install main() runs removeRetiredAssets() on the install path', () => {
+test('install main() runs removeRetiredAssets() before the already-installed exit', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'install.mjs'), 'utf-8');
   const main = src.slice(src.indexOf('function main('));
-  const installPath = main.slice(main.indexOf("console.log(`Installing pm for"));
-  assert.match(installPath, /removeRetiredAssets\(cfg\)/);
+  const installPath = main.slice(main.indexOf('const skillSrc ='));
+  const cleanup = installPath.indexOf('removeRetiredAssets(cfg)');
+  const earlyExit = installPath.indexOf('pm already installed at');
+  assert.ok(cleanup >= 0, 'install path must call removeRetiredAssets(cfg)');
+  assert.ok(earlyExit >= 0 && cleanup < earlyExit, 'cleanup must run before the already-installed exit');
 });
 
 test('uninstall() is a safe no-op when nothing was ever installed', () => {

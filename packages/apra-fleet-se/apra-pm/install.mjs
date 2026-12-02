@@ -694,6 +694,14 @@ function main() {
   const agentsDest = path.join(cfg.configDir, 'agents');
   const settingsFile = path.join(cfg.configDir, cfg.settingsFile);
 
+  // Retired assets an older release installed (claude-only; no-op elsewhere).
+  // Removed before the already-installed check so an upgraded user who re-runs
+  // install without --force still loses the stale copies.
+  const retired = removeRetiredAssets(cfg);
+  if (retired.workflow || retired.skillDir || retired.permsRemoved) {
+    console.log('Removed assets left by an older release.');
+  }
+
   if (fs.existsSync(skillDest) && !args.force) {
     console.error(`pm already installed at ${skillDest} (use --force to reinstall)`);
     process.exit(1);
@@ -776,12 +784,7 @@ function main() {
     console.log('        Bash(*) required for fire-and-forget log/feedback writes in the develop loop');
   }
 
-  // 4) retired assets an older release installed (claude-only; no-op elsewhere).
-  //    cost.js needs no step of its own: it is part of skills/pm (step 1).
-  const retired = removeRetiredAssets(cfg);
-  if (retired.workflow || retired.skillDir || retired.permsRemoved) {
-    console.log('  [4/4] retired -> removed assets left by an older release');
-  }
+  // cost.js needs no step of its own: it is part of skills/pm (step 1).
 
   // beads check -- install automatically if missing, then check the pin
   console.log('');

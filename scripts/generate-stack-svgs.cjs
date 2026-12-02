@@ -141,9 +141,9 @@ function generateDarkSVG() {
 
     <!-- Component 2: apra-fleet-client (LINKED: packages/apra-fleet-client/docs/overview.md) -->
     <a href="packages/apra-fleet-client/docs/overview.md" target="_blank">
-      <rect x="500" y="0" width="480" height="72" rx="10" fill="url(#cardBgDark)" stroke="#06B6D4" stroke-width="2"/>
-      <text x="520" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="800" fill="#38BDF8">apra-fleet-client</text>
-      <text x="520" y="48" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="500" fill="#94A3B8">Thin client wrapper for fleet MCP tools &amp; RPC</text>
+      <rect x="110" y="0" width="870" height="72" rx="10" fill="url(#cardBgDark)" stroke="#06B6D4" stroke-width="2"/>
+      <text x="130" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="800" fill="#38BDF8">apra-fleet-client</text>
+      <text x="130" y="48" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="500" fill="#94A3B8">Thin client wrapper for fleet MCP tools &amp; RPC</text>
     </a>
 
     <!-- Component 3: apra-pm (LINKED: packages/apra-fleet-se/apra-pm/README.md) -->
@@ -485,9 +485,9 @@ function generateLightSVG() {
 
     <!-- Component 2: apra-fleet-client (LINKED: packages/apra-fleet-client/docs/overview.md) -->
     <a href="packages/apra-fleet-client/docs/overview.md" target="_blank">
-      <rect x="500" y="0" width="480" height="72" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="2" filter="url(#shadowLightCard)"/>
-      <text x="520" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="800" fill="#0369A1">apra-fleet-client</text>
-      <text x="520" y="48" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="500" fill="#64748B">Thin client wrapper for fleet MCP tools &amp; RPC</text>
+      <rect x="110" y="0" width="870" height="72" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="2" filter="url(#shadowLightCard)"/>
+      <text x="130" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="800" fill="#0369A1">apra-fleet-client</text>
+      <text x="130" y="48" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="500" fill="#64748B">Thin client wrapper for fleet MCP tools &amp; RPC</text>
     </a>
 
     <!-- Component 3: apra-pm (LINKED: packages/apra-fleet-se/apra-pm/README.md) -->
