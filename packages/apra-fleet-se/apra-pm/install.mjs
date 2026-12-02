@@ -82,6 +82,26 @@ function checkBeads(deps = {}) {
   return 0;
 }
 
+/**
+ * The install-completion line. A bd version mismatch (nonzero checkBeads code)
+ * is a failed install: no 'pm installed.', a summary naming the fix command, and
+ * exit code 1. Returns true when the install succeeded (caller prints usage).
+ */
+function reportInstallCompletion(beadsExit, deps = {}) {
+  const log = deps.log ?? (m => console.log(m));
+  const error = deps.error ?? (m => console.error(m));
+  const pkg = deps.pkg ?? BEADS_PACKAGE;
+  const setExit = deps.setExitCode ?? (c => { process.exitCode = c; });
+  log('');
+  if (beadsExit !== 0) {
+    error(`pm install FAILED: beads (bd) is not the pinned version. Run:  npm install -g ${pkg}  then re-run this installer.`);
+    setExit(1);
+    return false;
+  }
+  log('pm installed.');
+  return true;
+}
+
 // --- provider config -------------------------------------------------------
 // Each provider gets a config dir; the skill lands in <configDir>/skills/pm,
 // the agents in <configDir>/agents, and permissions merge into settings.json.
@@ -825,9 +845,7 @@ function main() {
   // beads check -- install automatically if missing, then check the pin
   console.log('');
   const beadsExit = checkBeads();
-  if (beadsExit !== 0) process.exitCode = beadsExit;
-  console.log('');
-  console.log('pm installed.');
+  if (!reportInstallCompletion(beadsExit)) return;
   console.log('');
   if (args.llm === 'claude') {
     console.log('  Claude Code: /auto-sprint BD-1              (uses current branch)');
@@ -844,4 +862,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   main();
 }
 
-export { checkBeads, checkBeadsVersion, claudeOnlyPermissions, requiredPermissions, mergePermissions, uninstall, providerConfig, argsSkillSrc, argsSkillDest, ARGS_SKILL_NAME, resolveAgentConditionals, copyDirResolved, transformAgentForAgy, transformAgentForOpenCode };
+export { checkBeads, reportInstallCompletion, checkBeadsVersion, claudeOnlyPermissions, requiredPermissions, mergePermissions, uninstall, providerConfig, argsSkillSrc, argsSkillDest, ARGS_SKILL_NAME, resolveAgentConditionals, copyDirResolved, transformAgentForAgy, transformAgentForOpenCode };

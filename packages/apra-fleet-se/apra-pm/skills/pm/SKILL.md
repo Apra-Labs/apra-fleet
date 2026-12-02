@@ -237,7 +237,10 @@ R2. **Project sandboxing** -- every narrative artifact (requirements.md, design.
     and in fleet mode status.md) lives inside the track's worktree and nowhere else,
     and task state lives in the project's single beads DB. Never write project files
     outside a track's worktree or in the skill folder.
-R3. On session start: re-derive position from beads and git -- they are the
+R3. On session start: first run `bd version`; if its major.minor differs from the
+    pinned `@beads/bd@1.3.4` (1.3), or bd is missing or its output is unparseable,
+    **STOP** and tell the user to run `npm install -g @beads/bd@1.3.4` (reason: an older bd re-imports a stale .beads/issues.jsonl on git checkout/merge and silently reverts closed tasks; a newer bd migrates the shared beads DB one way. Patch versions inside the pinned minor are accepted.)
+    Only then re-derive position from beads and git -- they are the
     single source of truth; there is no status file to consult in local mode
     (see `sprint.md` Recovery). **[Fleet mode]** additionally keep status.md
     current whenever a dispatch completes or a member reports back (mode and
