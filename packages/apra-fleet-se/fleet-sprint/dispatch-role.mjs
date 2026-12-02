@@ -151,6 +151,30 @@ function instantRetryBackoff() {
     return process.env.APRA_FLEET_MOCK_INSTANT_RETRY_BACKOFF === '1';
 }
 
+/**
+ * A 'busy' rejection whose holder is a dispatch that outlived its MCP caller
+ * (the server keeps a dispatch running when its caller's session is closed
+ * or evicted, e.g. after a client reconnect): the record the server attached
+ * ({ tool, inv, sessionId?, ... }), else null. Such a member is not wedged --
+ * it is finishing work, often this very ladder's own earlier attempt -- so
+ * the ladder waits for it instead of burning attempts on busy rejections.
+ */
+export function detachedBusyOf(err) {
+    const d = err instanceof AgentDispatchError && err.details && err.details.reason === 'busy'
+        ? err.details.detachedDispatch : null;
+    return d && typeof d === 'object' ? d : null;
+}
+
+/** How often a ladder re-tries a member held by a detached dispatch. */
+export const DETACHED_BUSY_POLL_MS = 30_000;
+
+/** True for a dispatch failure that left the dispatch's fate unknown (the
+ *  connection died while it ran): the dispatch may still be running. */
+function isUnsettledDispatchFailure(err) {
+    return err instanceof FleetTransportError
+        || (err instanceof AgentDispatchError && err.details && err.details.reason === 'transport_failure');
+}
+
 // -----------------------------------------------------------------------------
 // Policy -> runtime resolution. Each function turns ONE policy field into the
 // value the dispatch actually needs, and throws (rather than defaulting) when
@@ -973,6 +997,8 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // (session_not_found -- e.g. the member restarted during the wait), the
     // role starts a FRESH session with its FULL prompt instead, and says so:
     // the short resume prompt is meaningless without the old context.
+    // Also used after waiting out a dispatch whose caller disconnected, to
+    // continue that dispatch's session.
     const redispatchViaUsageLimitResume = async (attemptOpts, sessionId) => {
         const secondary = policy.secondary;
         const shortCircuit = await runPreDispatchSteps(ctx, secondary, member, opts, { resumeAttempt: 1 });
@@ -985,8 +1011,8 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 && resumeErr.details && resumeErr.details.reason === 'session_not_found';
             if (!sessionNotFound) throw resumeErr;
             ctx.log(
-                `${roleLabel}: the server reported session_not_found for session '${sessionId}' after the usage-limit ` +
-                'wait -- starting a FRESH session with the full role prompt instead.'
+                `${roleLabel}: the server reported session_not_found for session '${sessionId}' after the ` +
+                'wait for the member -- starting a FRESH session with the full role prompt instead.'
             );
             return runDispatch(secondary, opts.prompt, opts.label ?? opts.resumeLabel, attemptOpts, { resumeAttempt: 1, freshSession: true });
         }
@@ -1047,6 +1073,16 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // its own heals for the per-ladder cap.
     let permissionHeals = 0;
     let permissionHealRedispatch = false;
+    // A member held by a dispatch whose caller disconnected: how long this
+    // ladder has waited for it (bounded by the role's own total budget), and
+    // whether this ladder itself lost track of a running dispatch (a transport
+    // failure) -- only then is the detached session presumed to be its own
+    // and resumed; otherwise the ladder waits and re-runs its own dispatch.
+    // Wall clock since the first such rejection (each re-dispatch may itself
+    // busy-wait inside agent()), plus the poll sleeps skipped in instant mode.
+    let detachedWaitStartedAt = null;
+    let detachedSkippedMs = 0;
+    let sawUnsettledDispatch = false;
     // retry.unmappableRefusalResume: whether this ladder already spent its
     // one same-session resume after an unmappable refusal, and the pending
     // resume ({ sessionId, actions }) for the next loop pass.
@@ -1211,6 +1247,52 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             break;
         } catch (err) {
             lastErr = err;
+            if (isUnsettledDispatchFailure(err)) sawUnsettledDispatch = true;
+
+            // The member is busy finishing a dispatch whose caller went away.
+            // Busy rejections cost no LLM call, so wait for it -- polling, not
+            // charged to the ladder, bounded by this role's own total budget
+            // (the server bounds that dispatch by the same kind of budget).
+            // When this ladder lost track of a running dispatch and the role
+            // can resume, continue THAT session (its result lives there)
+            // rather than redoing the work in a new one.
+            const detachedHolder = detachedBusyOf(err);
+            if (detachedHolder) {
+                // The role's total budget, else its inactivity budget; a role
+                // with neither does not wait.
+                const budgetS = policy.timeouts
+                    ? (resolveBudget(ctx, policy.timeouts.maxTotalS) ?? resolveBudget(ctx, policy.timeouts.timeoutS))
+                    : undefined;
+                const maxWaitMs = budgetS ? (budgetS * 1000) + DETACHED_BUSY_POLL_MS : 0;
+                if (detachedWaitStartedAt === null) detachedWaitStartedAt = Date.now();
+                const detachedWaitedMs = Date.now() - detachedWaitStartedAt + detachedSkippedMs;
+                if (detachedWaitedMs < maxWaitMs) {
+                    const sid = typeof detachedHolder.sessionId === 'string' && detachedHolder.sessionId ? detachedHolder.sessionId : null;
+                    const canResume = sawUnsettledDispatch && Boolean(sid) && retry.resumeAttempts > 0
+                        && policy.secondary && policy.secondary.kind === 'max-turns-resume';
+                    if (detachedWaitedMs === 0) {
+                        ctx.log(
+                            `${roleLabel}: member '${member}' is still running an earlier dispatch whose caller disconnected` +
+                            `${detachedHolder.inv ? ` (log inv=${detachedHolder.inv})` : ''}; waiting for it to end (polling every ` +
+                            `${DETACHED_BUSY_POLL_MS / 1000}s, up to ${Math.round(maxWaitMs / 1000)}s, not charged to the retry ladder), then ` +
+                            (canResume ? `resuming its session '${sid}'.` : 're-running this dispatch.')
+                        );
+                    }
+                    if (instantRetryBackoff()) detachedSkippedMs += DETACHED_BUSY_POLL_MS;
+                    else await new Promise((resolve) => setTimeout(resolve, DETACHED_BUSY_POLL_MS));
+                    if (canResume) {
+                        usageLimitRedispatch = 'resume';
+                        usageLimitSessionId = sid;
+                    }
+                    permissionHealRedispatch = true;
+                    attempt -= 1;
+                    continue;
+                }
+                ctx.log(
+                    `${roleLabel}: member '${member}' was still busy with a dispatch whose caller disconnected after waiting ` +
+                    `${Math.round(detachedWaitedMs / 1000)}s -- treating this as a failed attempt.`
+                );
+            }
 
             // A rejected-but-schema-valid result is NOT a degrade: the
             // dispatch worked, its answer was unusable. Retry the whole

@@ -175,6 +175,11 @@
  *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
  *   result (including a 'max_total_time' that stopped a running dispatch);
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
+ * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
+ *   an execute_prompt whose MCP caller disconnected and that is still running:
+ *   { tool, inv, disconnectedAt, sessionId? } (sessionId: the session it runs in, when known).
+ *   Wait for it to end, then resume that session by explicit id rather than redoing the work.
+ *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.detachedDispatch`.
  * @property {string} [response] - The LLM's actual reply text on success.
  * @property {string} [sessionId] - The session id this dispatch landed on, when known --
  *   present on success AND on a 'usage_limit' or typed-failure result ('max_turns_exhausted',
