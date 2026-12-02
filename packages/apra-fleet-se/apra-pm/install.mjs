@@ -20,7 +20,7 @@ const HOME = os.homedir();
 
 // Beads npm package to install. Must equal BEADS_PACKAGE in src/cli/beads-pin.ts.
 // This installer is plain build-free Node and cannot import the TS module directly.
-const BEADS_PACKAGE = '@beads/bd@1.3.0';
+const BEADS_PACKAGE = '@beads/bd@1.3.4';
 
 // --- beads (bd) version check ----------------------------------------------
 // bd must match the pin's major.minor: bd 1.4.0 migrates the shared beads
