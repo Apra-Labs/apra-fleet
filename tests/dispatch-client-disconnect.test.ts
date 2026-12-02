@@ -56,6 +56,14 @@ import type { ToolScope } from '../src/services/tool-scope.js';
 import { addAgent } from '../src/services/registry.js';
 import { getDetached, runningDetached } from '../src/services/detached-dispatch.js';
 import { getStoredPid } from '../src/utils/agent-helpers.js';
+// @ts-expect-error -- plain .mjs module without typings
+import { StreamableHttpTransport } from '../packages/apra-fleet-client/src/client/transport.mjs';
+// @ts-expect-error -- plain .mjs module without typings
+import { ReconnectingHttpTransport } from '../packages/apra-fleet-client/src/client/reconnecting-transport.mjs';
+
+async function initializedNotice(t: { send: (m: unknown) => Promise<void> }): Promise<void> {
+  await t.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+}
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretHeaders } from './test-helpers.js';
 
 const MCP_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
@@ -233,6 +241,36 @@ describe('execute_command over real Streamable HTTP: caller disconnect vs explic
     await waitFor(killed, 'kill command sent to the member');
     await waitFor(() => !!getDetached(memberId)?.finishedAt, 'detached record ended');
     expect(getDetached(memberId)).toMatchObject({ tool: 'execute_command', outcome: 'failed', exitCode: 137 });
+  });
+
+  // The fleet client releasing a session cancels ITS OWN unanswered calls
+  // first, so programmatic callers keep kill-and-retry semantics.
+  it('(f) fleet client close() cancels its in-flight call, so the server kills it', async () => {
+    const { handle } = await startServer();
+    const t = new StreamableHttpTransport(handle.url, { headers: memberSecretHeaders() });
+    await t.start();
+    await initializedNotice(t);
+    await t.send({ jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'execute_command', arguments: { member_id: memberId, command: 'echo LONG_RUNNING_MARKER', timeout_s: 600 } } });
+    await waitFor(() => ctl.settle !== null, 'dispatch running on the member');
+    await t.close();
+    await waitFor(killed, 'kill command sent to the member');
+    expect(getDetached(memberId)).toBeUndefined();
+  });
+
+  it('(g) fleet client reconnect releases the old session and cancels its in-flight call first', async () => {
+    const { handle } = await startServer();
+    const rt = new ReconnectingHttpTransport(handle.url, { options: { headers: memberSecretHeaders() }, relocate: async () => handle.url });
+    await rt.start();
+    const oldSid = rt.sessionId as string;
+    await initializedNotice(rt);
+    await rt.send({ jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'execute_command', arguments: { member_id: memberId, command: 'echo LONG_RUNNING_MARKER', timeout_s: 600 } } });
+    await waitFor(() => ctl.settle !== null, 'dispatch running on the member');
+    await rt._reconnect(); // what the next send does after the old connection died
+    expect(rt.sessionId).not.toBe(oldSid);
+    expect(handle.sessions.has(oldSid)).toBe(false);
+    await waitFor(killed, 'kill command sent to the member');
+    expect(getDetached(memberId)).toBeUndefined();
+    await rt.close();
   });
 
   it('an explicit cancel still aborts extra.signal for other tools', async () => {
