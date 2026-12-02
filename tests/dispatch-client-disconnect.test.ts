@@ -1,0 +1,196 @@
+// A long execute_command over the REAL Streamable HTTP server (createHttpTransport
+// + the real registerAllTools) must survive its caller going away, and must
+// still stop on an explicit client cancel (notifications/cancelled, e.g. Esc).
+//
+// The MCP SDK aborts every in-flight request handler when the server-side
+// transport closes (Protocol._onclose), exactly as it does for an explicit
+// notifications/cancelled. Which client-side events close that transport:
+//   (a) the POST response stream / socket drops   -> NOT closed (stream only)
+//   (b) the client DELETEs the session             -> closed (a reconnecting
+//       client releases its old session this way)
+//   (c) the stream drops, then the idle sweep runs -> closed (eviction)
+//   (d) notifications/cancelled for the request    -> explicit cancel
+// Only (d) may kill the member process.
+//
+// The member strategy is faked: the dispatched command reports a pid (as the
+// real FLEET_PID marker does) and then waits; a kill command for that pid is
+// recorded and settles it, as killing the real process would.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const ctl = vi.hoisted(() => ({
+  commands: [] as string[],
+  settle: null as null | ((code: number) => void),
+}));
+
+vi.mock('../src/services/strategy.js', async () => {
+  const { setStoredPid, clearStoredPid } = await import('../src/utils/agent-helpers.js');
+  return {
+    getStrategy: (agent: { id: string }) => ({
+      execCommand: (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+        ctl.commands.push(cmd);
+        if (cmd.includes('LONG_RUNNING_MARKER')) {
+          setStoredPid(agent.id, 4242);
+          onPid?.(4242);
+          return new Promise((resolve) => {
+            ctl.settle = (code) => {
+              clearStoredPid(agent.id);
+              resolve({ stdout: code === 0 ? 'finished' : '', stderr: '', code });
+            };
+          });
+        }
+        if (cmd.includes('4242')) ctl.settle?.(137); // the kill
+        return Promise.resolve({ stdout: '', stderr: '', code: 0 });
+      },
+      testConnection: async () => ({ ok: true, latencyMs: 1 }),
+      transferFiles: async () => ({ success: [], failed: [] }),
+      close: () => {},
+    }),
+  };
+});
+
+import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
+import { registerAllTools } from '../src/services/tool-registry.js';
+import { addAgent } from '../src/services/registry.js';
+import { getDetached, runningDetached } from '../src/services/detached-dispatch.js';
+import { getStoredPid } from '../src/utils/agent-helpers.js';
+import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretHeaders } from './test-helpers.js';
+
+const MCP_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+const IDLE_MS = 1000;
+const handles: HttpTransportHandle[] = [];
+
+async function waitFor(cond: () => boolean, what: string, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+async function startServer() {
+  let clock = 1_000_000;
+  const handle = await createHttpTransport({
+    registerTools: registerAllTools,
+    preferredPort: 0,
+    sessionIdleMs: IDLE_MS,
+    idleSweepIntervalMs: 60 * 60 * 1000,
+    now: () => clock,
+  });
+  handles.push(handle);
+  return { handle, advance: (ms: number) => { clock += ms; } };
+}
+
+async function post(url: string, sid: string | undefined, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers: { ...MCP_HEADERS, ...memberSecretHeaders(), ...(sid ? { 'mcp-session-id': sid } : {}) },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+async function initialize(url: string): Promise<string> {
+  const res = await post(url, undefined, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'disconnect-test', version: '1' } } });
+  expect(res.status).toBe(200);
+  const sid = res.headers.get('mcp-session-id')!;
+  await res.text();
+  await (await post(url, sid, { jsonrpc: '2.0', method: 'notifications/initialized' })).text();
+  return sid;
+}
+
+/** Starts the long execute_command; resolves once the member reported its pid. */
+async function startLongCommand(url: string, sid: string, memberId: string) {
+  const abort = new AbortController();
+  const res = post(url, sid, {
+    jsonrpc: '2.0', id: 7, method: 'tools/call',
+    params: { name: 'execute_command', arguments: { member_id: memberId, command: 'echo LONG_RUNNING_MARKER', timeout_s: 600 } },
+  }, abort.signal);
+  await waitFor(() => ctl.settle !== null, 'dispatch running on the member');
+  return { abort, res };
+}
+
+const killed = () => ctl.commands.some((c) => c.includes('4242'));
+
+let memberId: string;
+beforeEach(() => {
+  backupAndResetRegistry();
+  ctl.commands = [];
+  ctl.settle = null;
+  const member = makeTestLocalAgent({ friendlyName: 'disconnect-member' });
+  addAgent(member);
+  memberId = member.id;
+});
+
+afterEach(async () => {
+  ctl.settle?.(0);
+  for (const h of handles.splice(0)) {
+    try { await h.close(); } catch { /* ignore */ }
+  }
+  restoreRegistry();
+});
+
+describe('execute_command over real Streamable HTTP: caller disconnect vs explicit cancel', () => {
+  it('(a) a dropped response stream does not close the session or kill the dispatch', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort, res } = await startLongCommand(handle.url, sid, memberId);
+    await res; // headers arrived: the SSE stream is open
+    abort.abort(); // the socket drops
+    await waitFor(() => handle.sessions.get(sid)?.openRequests === 0, 'server saw the stream close');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(handle.sessions.has(sid)).toBe(true);
+    expect(killed()).toBe(false);
+  });
+
+  it('(b) the client releasing its session (HTTP DELETE) does not kill the dispatch', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort } = await startLongCommand(handle.url, sid, memberId);
+    const del = await fetch(handle.url, { method: 'DELETE', headers: { ...memberSecretHeaders(), 'mcp-session-id': sid } });
+    expect(del.status).toBe(200);
+    abort.abort();
+    await waitFor(() => !handle.sessions.has(sid), 'session closed');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(killed()).toBe(false);
+
+    // Visible while it runs, recorded when it ends; nothing left held.
+    expect(runningDetached(memberId)?.tool).toBe('execute_command');
+    ctl.settle!(0);
+    await waitFor(() => !!getDetached(memberId)?.finishedAt, 'detached outcome recorded');
+    expect(getDetached(memberId)).toMatchObject({ tool: 'execute_command', outcome: 'ok', exitCode: 0 });
+    expect(getStoredPid(memberId)).toBeUndefined();
+  });
+
+  it('(c) idle eviction after the stream dropped does not kill the dispatch', async () => {
+    const { handle, advance } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort, res } = await startLongCommand(handle.url, sid, memberId);
+    await res;
+    abort.abort();
+    await waitFor(() => handle.sessions.get(sid)?.openRequests === 0, 'server saw the stream close');
+    advance(IDLE_MS + 1);
+    expect(handle.sweepIdleSessions()).toBe(1);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(killed()).toBe(false);
+  });
+
+  it('(d) an explicit notifications/cancelled still kills the dispatch', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort } = await startLongCommand(handle.url, sid, memberId);
+    await (await post(handle.url, sid, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7, reason: 'user pressed Esc' } })).text();
+    await waitFor(killed, 'kill command sent to the member');
+    abort.abort();
+    expect(handle.sessions.has(sid)).toBe(true);
+    expect(getDetached(memberId)).toBeUndefined();
+  });
+
+  it('(d2) an explicit cancel without a reason still kills the dispatch', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort } = await startLongCommand(handle.url, sid, memberId);
+    await (await post(handle.url, sid, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } })).text();
+    await waitFor(killed, 'kill command sent to the member');
+    abort.abort();
+  });
+});

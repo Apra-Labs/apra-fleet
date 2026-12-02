@@ -117,3 +117,5 @@ Callers that set only `timeout_s` behave identically to before (activity-based k
 Always call `TaskStop` on the dispatching background agent **after** calling `stop_prompt`.
 
 The next `execute_prompt` call after a `stop_prompt` proceeds immediately.
+
+An explicit MCP cancel (Esc) also kills the member process. A caller disconnect does not: the dispatch continues, bounded as usual, and `member_detail` reports it (`session.detachedDispatch`) -- see [mcp-tools.md](../mcp-tools.md#stop_prompt).

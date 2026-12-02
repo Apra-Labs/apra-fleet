@@ -25,6 +25,8 @@ import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
 import { clearStoredPid } from '../utils/agent-helpers.js';
 import { tryKillPid, isPidAlive } from '../utils/pid-helpers.js';
+import { watchCaller } from '../services/mcp-client-cancel.js';
+import { markDetached, finishDetached, runningDetached } from '../services/detached-dispatch.js';
 import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
 import { hasSecretToken } from '../services/secret-token.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
@@ -906,8 +908,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       getStallDetector().remove(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
     } else {
+      const detached = runningDetached(agent.id);
       return {
-        text: `[FAIL] execute_prompt is already running for "${agent.friendlyName}". Wait for the current call to finish before sending another.`,
+        text: detached
+          ? `[FAIL] execute_prompt is already running for "${agent.friendlyName}": an earlier ${detached.tool} whose caller disconnected (${detached.disconnectedAt}, log inv=${detached.inv}) is still running. Wait for it to finish (member_detail shows its outcome; resume: true continues its session) or end it with stop_prompt.`
+          : `[FAIL] execute_prompt is already running for "${agent.friendlyName}". Wait for the current call to finish before sending another.`,
         structuredContent: { isError: true, reason: 'busy' },
       };
     }
@@ -1734,19 +1739,31 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     }
   };
 
-  const abortHandler = () => {
-    scope.abort('cancelled by MCP client');
-    tryKillPid(agent, strategy, cmds).catch(() => {});
-  };
-  extra?.signal?.addEventListener('abort', abortHandler);
+  // An explicit client cancel (notifications/cancelled, e.g. Esc) stops the
+  // dispatch. A caller that went away without cancelling (its MCP session was
+  // closed or evicted -- the SDK aborts extra.signal for that too) does NOT:
+  // the turn runs on, still bounded by the stall detector, timeout_s /
+  // max_total_s and stop_prompt, and its outcome is kept for member_detail.
+  const caller = watchCaller(extra, {
+    onCancel: () => {
+      scope.warn('cancelled by MCP client -- stopping the dispatch');
+      tryKillPid(agent, strategy, cmds).catch(() => {});
+    },
+    onDisconnect: () => {
+      scope.warn('MCP client disconnected -- the dispatch continues on the member');
+      markDetached(agent.id, 'execute_prompt', scope.getInv());
+    },
+  });
+  const cancelSignal = caller.signal;
 
-  // apra-fleet-3c9.1: the signal handed to execCommand fires on EITHER the MCP
-  // client's cancellation OR a confirmed stall (stallAbortController). Merging
-  // them means a stall aborts the pending dispatch exactly as a client cancel
-  // would, while a live (non-stalled) dispatch -- whose controller is never
-  // aborted -- is left completely untouched.
-  const dispatchSignal = extra?.signal
-    ? AbortSignal.any([extra.signal, stallAbortController.signal])
+  // apra-fleet-3c9.1: the signal handed to execCommand fires on EITHER an
+  // explicit client cancel OR a confirmed stall (stallAbortController).
+  // Merging them means a stall aborts the pending dispatch exactly as a client
+  // cancel would, while a live (non-stalled) dispatch -- whose controller is
+  // never aborted -- is left completely untouched. A caller disconnect is in
+  // neither, so it never aborts the dispatch.
+  const dispatchSignal = cancelSignal
+    ? AbortSignal.any([cancelSignal, stallAbortController.signal])
     : stallAbortController.signal;
 
   // GitHub #563 review: when the inactivity window is as long as the attempt's
@@ -1998,7 +2015,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // retries' bounded, single-attempt shape. Skip the retry if the client
       // itself cancelled the request -- there is nothing to recover from a
       // deliberate cancellation.
-      if (extra?.signal?.aborted) throw dispatchErr;
+      if (cancelSignal?.aborted) throw dispatchErr;
       // apra-fleet-3c9.1: a stall-triggered abort is terminal. onStall already
       // killed the remote process and its session is gone, so retrying in a
       // fresh session would just re-dispatch onto a member we just tore down.
@@ -2435,14 +2452,14 @@ session: ${parsed.sessionId}`;
     // NOT the MCP client). Surface it as a typed 'stalled' error so the dispatch
     // settles here -- well under the client hard timeout -- instead of being
     // mislabeled dispatch_failed or waiting out the full deadline.
-    if (stallAbortController.signal.aborted && !extra?.signal?.aborted && (stallReason as StallReason) === 'agent_never_started') {
+    if (stallAbortController.signal.aborted && !cancelSignal?.aborted && (stallReason as StallReason) === 'agent_never_started') {
       _epError = 'dispatch aborted: agent never started (session log never appeared)';
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted: the agent never started -- its session log never appeared at the expected path within the inactivity threshold (timeout_s). Its process was killed and the dispatch cancelled.`,
         structuredContent: { isError: true, reason: 'agent_never_started' },
       };
     }
-    if (stallAbortController.signal.aborted && !extra?.signal?.aborted) {
+    if (stallAbortController.signal.aborted && !cancelSignal?.aborted) {
       _epError = 'dispatch aborted by confirmed stall';
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted after a confirmed stall -- the remote turn made no progress for the stall threshold, its process was killed, and the in-flight dispatch was cancelled immediately rather than waiting out the client timeout.`,
@@ -2462,7 +2479,17 @@ session: ${parsed.sessionId}`;
       structuredContent: { isError: true, reason: 'dispatch_failed', ...sessionIdField(_epParsedSid) },
     };
   } finally {
-    extra?.signal?.removeEventListener('abort', abortHandler);
+    caller.detach();
+    if (caller.state() === 'disconnected') {
+      const end = {
+        outcome: _epExitCode === 0 ? 'ok' as const : 'failed' as const,
+        ...(typeof _epExitCode === 'number' ? { exitCode: _epExitCode } : {}),
+        ...(_epExitCode === 'error' ? { reason: (_epError ?? 'exception').slice(0, 200) } : {}),
+        sessionId: _epParsedSid,
+      };
+      finishDetached(agent.id, scope.getInv(), end);
+      logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${'exitCode' in end ? ` exit=${end.exitCode}` : ''}${end.sessionId ? ` session=${end.sessionId}` : ''}`, agent, scope.getInv());
+    }
     const _epTok = _epUsage ? ` in=${_epUsage.input_tokens} out=${_epUsage.output_tokens} cache_read=${_epUsage.cache_read_input_tokens ?? 0} cache_write=${_epUsage.cache_creation_input_tokens ?? 0}` : '';
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);

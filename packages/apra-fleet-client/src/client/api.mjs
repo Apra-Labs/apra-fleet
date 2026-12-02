@@ -543,7 +543,10 @@
  *   stored dispatch pid) or "fleet-process" (the member-side probe found a fleet-launched CLI process
  *   -- argv carries the dispatch prompt file plus this member's session id or quoted work folder;
  *   busyPid = the matched pid). busyPid is null when no pid was captured. Processes of the same CLI
- *   name that fleet did not launch never make a member busy.
+ *   name that fleet did not launch never make a member busy. detachedDispatch (when present): the
+ *   latest execute_prompt/execute_command whose MCP caller disconnected and that kept running --
+ *   { tool, inv, disconnectedAt, finishedAt?, outcome?: 'ok'|'failed', exitCode?, reason?, sessionId? };
+ *   finishedAt is absent while it still runs. No output. In server memory only.
  * @property {Object} [resources] - System resource snapshot: { cpu, memory, disk, gpu }
  * @property {string} [branch] - Current git branch in `folder`, when it is a git repo
  * @property {Object} [cloud] - Cloud instance details, for cloud-backed members only

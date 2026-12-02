@@ -447,6 +447,8 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 
 `stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
 
+**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process. A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector, `timeout_s`/`max_total_s` and `stop_prompt`, and releases its busy lock and temp files when it ends. Its outcome is shown in `member_detail` (`session.detachedDispatch`), a busy rejection names it while it runs, and a finished `execute_prompt` left its session stored, so `resume: true` continues it.
+
 ### `monitor_task`
 
 Reports the state of a `long_running` task started by `execute_command`.
@@ -687,7 +689,7 @@ Deep-dive status for a single member -- connectivity, provider CLI, session stat
 Assembles a multi-section report covering:
 - **Connectivity:** SSH status, latency in ms, and auth method.
 - **LLM CLI:** Installed semver string and authentication method.
-- **Session:** Active session ID and last-used timestamp.
+- **Session:** Active session ID and last-used timestamp. `session.detachedDispatch` (when present): the latest `execute_prompt`/`execute_command` whose caller disconnected -- `{ tool, inv, disconnectedAt, finishedAt?, outcome?, exitCode?, reason?, sessionId? }`, no output; `finishedAt` absent while it still runs. In memory, cleared by a server restart.
 - **System Resources:** CPU load, memory usage, and working folder disk space.
 - **Git:** Current branch in the member's working folder.
 - **Token Usage:** Accumulated lifetime token totals.

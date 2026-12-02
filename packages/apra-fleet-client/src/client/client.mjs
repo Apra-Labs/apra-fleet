@@ -64,9 +64,10 @@ export class McpClient {
      * NOTE: this is a *client-side* timeout/abort only. It stops the client
      * from waiting forever and frees local resources, but it cannot cancel
      * the remote job -- the fleet-server process keeps running the request
-     * it already accepted. True remote cancellation (and idempotency keys
-     * to make retries safe) require fleet-server changes, which are out of
-     * scope here (external repo, apra-fleet.exe).
+     * it already accepted, also when this client then closes or reconnects
+     * (a released session does not kill an execute_prompt/execute_command;
+     * member_detail reports it as session.detachedDispatch, stop_prompt
+     * ends it).
      */
     async request(method, params, opts = {}) {
         const id = this.nextId++;
