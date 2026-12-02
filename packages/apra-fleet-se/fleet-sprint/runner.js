@@ -102,7 +102,7 @@ import {
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget } from './sprint-args.mjs';
-import { verifyBeadsIdentity, createBeadsIdentityProber, BEADS_READING_ROLES } from './beads-identity-check.mjs';
+import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
@@ -2930,6 +2930,12 @@ async function runSprintCycle(context) {
     // launch is refused when the clone holds unpushed work
     // (beads-flatten-recovery.mjs). Commands built per member OS/shell.
     await gitSync.syncBeadsBefore(backlogMember, { readinessGate: true, flattenRecovery: memberSeCommands, settle: buildSettleCallback(backlogMember, { command, log, shell: preflightSettleShell }) });
+
+    // One-time is_blocked repair on every beads-reading clone, now that all of
+    // them are set up and pulled: a bd 1.3 schema migration can mark unblocked
+    // beads blocked, hiding them from `bd ready`. Marker-recorded per clone,
+    // a failure only warns (see ensureBlockedRecomputed).
+    await (context.ensureBlockedRecomputed ?? ensureBlockedRecomputed)({ command, members: beadsSetupMembers, memberShell: memberSeCommands, log });
 
     // =======================
     // 0. Git Setup: ensure the sprint branch exists off base_branch
