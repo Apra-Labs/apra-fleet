@@ -40,7 +40,7 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
     validator: () => sessionSetBlockedByExpiredPersistent(input.name, input.persist ?? false),
   });
 
-  if (result.fallback) return result.fallback;
+  if (result.fallback) return result.refused ? { text: result.fallback, isError: true } : result.fallback;
   if (!result.password) return `❌ No secret received for ${input.name}. Please try again.`;
 
   const plaintext = decryptPassword(result.password);

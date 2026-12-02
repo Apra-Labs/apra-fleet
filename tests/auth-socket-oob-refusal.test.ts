@@ -203,6 +203,27 @@ describe('OOB submit refused by the pending request validator', () => {
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
   });
 
+  it('a refusal followed by a wait timeout (terminal left at its pause) reports the refusal, not timed out', async () => {
+    const launchFn = (name: string) => {
+      setTimeout(() => { submitPassword(name, 'new-value', false); }, 10); // refused; window stays open
+      return 'launched';
+    };
+
+    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 200 });
+
+    expect(result.refused).toBe(true);
+    expect(result.fallback).toContain('was NOT stored');
+    expect(result.fallback).not.toContain('timed out');
+    expect(hasPendingAuth(NAME)).toBe(false);
+  });
+
+  it('a wait timeout with no refusal still reports timed out', async () => {
+    const launchFn = () => 'launched';
+    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 100 });
+    expect(result.refused).toBeUndefined();
+    expect(result.fallback).toContain('timed out');
+  });
+
   it('a terminal that exits non-zero with no refusal still returns the generic cancelled message', async () => {
     const launchFn = (_name: string, _extra: string[] | undefined, onExit: (code: number | null) => void) => {
       setTimeout(() => onExit(1), 10);

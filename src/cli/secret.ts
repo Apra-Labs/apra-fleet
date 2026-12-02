@@ -416,7 +416,9 @@ async function handleSet(args: string[]): Promise<void> {
   if (outcome.kind === 'refused') {
     persistValue = '';
     console.error(`[FAIL] ${outcome.error}`);
-    if (serverLaunched) await waitForEnterToClose();
+    // Pause only for an attended window: with no TTY on stdin there is nobody
+    // to press Enter (readline on an ended stdin would never settle).
+    if (serverLaunched && process.stdin.isTTY) await waitForEnterToClose();
     process.exit(1);
   }
 

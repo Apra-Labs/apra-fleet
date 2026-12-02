@@ -167,9 +167,10 @@ describe('credentialStoreSet', () => {
       const result = await credentialStoreSet({ name: NAME, persist: false });
 
       expect(ack).toMatchObject({ ok: false, reason: 'refused' });
-      expect(typeof result).toBe('string');
-      expect(result as string).toContain('was NOT stored');
-      expect(result as string).not.toContain('Password entry cancelled');
+      expect(result).toMatchObject({ isError: true });
+      const text = (result as { text: string }).text;
+      expect(text).toContain('was NOT stored');
+      expect(text).not.toContain('Password entry cancelled');
       expect(credentialResolve(NAME)).not.toHaveProperty('plaintext', 'new-value');
     } finally {
       credentialDelete(NAME);

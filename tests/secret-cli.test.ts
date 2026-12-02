@@ -334,6 +334,7 @@ describe('runSecret --set', () => {
 
     beforeEach(() => {
       pressEnter = undefined;
+      setStdinTTY(true); // an attended window
       mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
         const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: REFUSAL });
         if (connectCb) process.nextTick(connectCb);
@@ -365,6 +366,29 @@ describe('runSecret --set', () => {
         const outcome = await settled;
         expect(outcome).toBeInstanceOf(ExitError);
         expect(exitSpy).toHaveBeenCalledWith(1);
+      });
+    }
+
+    for (const flag of ['--ask-persist', '--launched-by-server']) {
+      it(`with ${flag} and stdin not a TTY: no pause, exits 1`, async () => {
+        // -y reads the value from stdin, which is piped (not a TTY).
+        const stdinMock = new EventEmitter() as any;
+        stdinMock.setEncoding = vi.fn();
+        stdinMock.resume = vi.fn();
+        stdinMock.pause = vi.fn();
+        stdinMock.isTTY = false;
+        vi.stubGlobal('process', { ...process, stdin: stdinMock });
+        try {
+          const run = runSecret(['--set', 'my_secret', '-y', flag]);
+          const settled = run.then(() => 'resolved', (e) => e);
+          process.nextTick(() => { stdinMock.emit('data', 'piped-value'); stdinMock.emit('end'); });
+          expect(await settled).toBeInstanceOf(ExitError);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        expect(questionMock.mock.calls.some((c) => String(c[0]).includes('Press Enter to close'))).toBe(false);
+        expect(errSpy.mock.calls.flat().join(' ')).toContain(`[FAIL] ${REFUSAL}`);
       });
     }
 

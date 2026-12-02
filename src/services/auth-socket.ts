@@ -261,8 +261,14 @@ export function waitForPassword(memberName: string, timeoutMs: number = OOB_TIME
       passwordWaiters.delete(memberName);
       const pending = pendingRequests.get(memberName);
       if (pending?.spawned_pid) killProcess(pending.spawned_pid);
+      // Read the recorded refusal before the entry is deleted: a refused
+      // terminal left at its pause (or an abandoned web form) times out, and
+      // the refusal is the real reason.
+      const refusal = pending?.lastRefusal;
       pendingRequests.delete(memberName);
-      reject(new Error(`Password entry timed out for ${memberName}`));
+      const err: Error & { refusal?: string } = new Error(`Password entry timed out for ${memberName}`);
+      if (refusal) err.refusal = refusal;
+      reject(err);
     }, timeoutMs);
 
     passwordWaiters.set(memberName, { resolve, reject, timer });
@@ -389,8 +395,8 @@ async function collectOobInput(
   // delivered value, that refusal is why (the CLI printed it and exited 1), so
   // it is returned instead of the generic cancelled text. Read before the
   // pending entry is deleted.
-  const cancelledResult = (): { fallback: string; refused?: true } => {
-    const refusal = pendingRequests.get(memberName)?.lastRefusal;
+  const cancelledResult = (recorded?: string): { fallback: string; refused?: true } => {
+    const refusal = recorded ?? pendingRequests.get(memberName)?.lastRefusal;
     return refusal
       ? { fallback: `[FAIL] ${refusal} Call ${toolName} again to retry.`, refused: true }
       : { fallback: cancelledMessage };
@@ -403,8 +409,8 @@ async function collectOobInput(
     try {
       // Another process already launched the terminal, just wait for the result.
       return { password: await waitForPassword(memberName, waitTimeoutMs ?? OOB_TIMEOUT_MS) };
-    } catch {
-      return { fallback: timeoutMessage };
+    } catch (err: any) {
+      return err?.refusal ? cancelledResult(err.refusal) : { fallback: timeoutMessage };
     }
   }
 
@@ -513,8 +519,9 @@ async function collectOobInput(
     if (err.message === 'cancelled') {
       return cancelled;
     }
-    // It must be a timeout from waitForPassword
-    return { fallback: timeoutMessage };
+    // It must be a timeout from waitForPassword; a refusal recorded before it
+    // fired is the real reason.
+    return err.refusal ? cancelledResult(err.refusal) : { fallback: timeoutMessage };
   }
 }
 
