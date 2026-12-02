@@ -1266,6 +1266,21 @@
       }
     },
     {
+      "id": "3b17f34a-6437-4ceb-9cdf-ae858abf2fd3",
+      "type": "learning",
+      "title": "Full npm test can time out on a loaded Windows host; scope vitest via APRA_TEST_SUITES_JSON",
+      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. A targeted run still goes through the bounded, sandboxed runner when APRA_TEST_SUITES_JSON names an npm exec vitest run with explicit files.",
+      "symbols": [],
+      "source_files": [
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T20:57:11.670Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "bfa7ff7a8eba998363f061237c9934491ce0e637"
+      }
+    },
+    {
       "id": "3fe69283-7266-44c7-9f6d-d376847b4873",
       "type": "knowledge",
       "title": "A hostVerifier throw reaches connectWithTOFU as the client 'error' event, so the TOFU heal path is the single host-key re-accept point",
