@@ -204,7 +204,7 @@ describe('run-all-tests.mjs wall-clock bound (apra-fleet-qe83.3)', () => {
     expect(await waitForReadyFile(readyFile1)).toBe(true);
 
     // Race the runner's own exit against a generous outer deadline (well
-    // past APRA_TEST_TIMEOUT_MS=1500, to leave headroom for process-table
+    // past APRA_TEST_TIMEOUT_MS=4000, to leave headroom for process-table
     // scans/taskkill) -- this must resolve via the runner exiting on its
     // own, not the outer deadline, or the fix regressed.
     const timedOut = await Promise.race([
