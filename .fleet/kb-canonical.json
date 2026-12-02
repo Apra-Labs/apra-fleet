@@ -1122,25 +1122,6 @@
       "updated_at": "2026-09-25T22:26:43.002Z"
     },
     {
-      "id": "304fb583-7651-44f4-a038-61bf9927db8b",
-      "type": "learning",
-      "title": "Changing doer-output.json requires regenerating auto-sprint.js schemas and the happy-path golden",
-      "summary": "Editing agents/schemas/doer-output.json breaks the apra-pm auto-sprint schema drift test and the mock-sprint-happy-path golden transcript, which embeds the schema in the doer prompt.",
-      "symbols": [],
-      "source_files": [
-        "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs",
-        "packages/apra-fleet-se/test/golden-transcript.test.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-10-22T05:09:50.606Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json": "58fffe7c86aa875100bc8b66769c43a462cc3111",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs": "eaca88fa5ff10f41b4acd11099776d9e78415b0e",
-        "packages/apra-fleet-se/test/golden-transcript.test.mjs": "9ec222f8856aa6a5935b49d144ae6caf2fd05ee9"
-      }
-    },
-    {
       "id": "31c92717-bded-496b-8a7b-a5f511e028f3",
       "type": "learning",
       "title": "New fleet-sprint modules must be registered in guarded-modules.mjs",
@@ -3841,26 +3822,6 @@
       }
     },
     {
-      "id": "b6f81e56-5051-4387-8fb4-96b2a897b36a",
-      "type": "learning",
-      "title": "auto-sprint.js is a script body: compile it as an AsyncFunction, not node --check",
-      "summary": "The shipped auto-sprint.js uses top-level await and top-level return, and its only export is export const meta on line 1. node --check rejects it even when the code is valid. apra-pm/test/auto-sprint-whole-file-parse.test.mjs compiles the whole file as an async function body.",
-      "symbols": [
-        "logWorktreeRefusals",
-        "compileWorkflowBody"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-whole-file-parse.test.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-25T10:54:32.220Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js": "25beed97d8956ef3638e47828fc2a6e47d264730",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-whole-file-parse.test.mjs": "1eed66ad08264ab9224b03f89c8b44f47650dcac"
-      }
-    },
-    {
       "id": "b7ec6763-407e-4ca3-8cf7-91183e33e39f",
       "type": "knowledge",
       "title": "Bitbucket git helper uses fixed username x-bitbucket-api-token-auth; verification is REST Bearer plus git ls-remote",
@@ -5693,6 +5654,16 @@
       ]
     },
     {
+      "id": "304fb583-7651-44f4-a038-61bf9927db8b",
+      "at": "2026-12-02T20:44:27.364Z",
+      "reason": "withdrawn",
+      "note": "The workflow this entry described was retired and its files were removed from the repository.",
+      "evidence_files": [
+        "tests/retired-name-guard.test.ts",
+        "docs/mock-sprint-family-consolidation.md"
+      ]
+    },
+    {
       "id": "5b374615-551c-4a6d-b5c8-e1da84bee48b",
       "at": "2026-12-01T07:15:09.608Z",
       "reason": "withdrawn",
@@ -5715,6 +5686,16 @@
       "id": "a098caf8-263f-4b72-b5a7-55fc3d290a07",
       "at": "2026-11-18T03:14:58.284Z",
       "reason": "demoted"
+    },
+    {
+      "id": "b6f81e56-5051-4387-8fb4-96b2a897b36a",
+      "at": "2026-12-02T20:44:27.364Z",
+      "reason": "withdrawn",
+      "note": "The workflow this entry described was retired and its files were removed from the repository.",
+      "evidence_files": [
+        "tests/retired-name-guard.test.ts",
+        "docs/install.md"
+      ]
     }
   ]
 }
