@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { parse as parseToml } from 'smol-toml';
 import { runInstall } from '../src/cli/install.js';
+import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-pm-assets.js';
 import { normalizeCommandSurfaceOutput, readCommandSurfaceFixture } from './helpers/regression-command-surface.js';
 
 vi.mock('node:os', () => ({
@@ -928,36 +929,24 @@ describe('runInstall multi-provider', () => {
     }
   });
 
-  // ── Phase D1: cost.js, auto-sprint workflow, claude-only perms ──────────
+  // -- Phase D1: retired PM assets, claude-only perms --
+  // cost.js now ships inside skills/pm (copied with the skill). Older
+  // releases also installed a claude-only workflow, a helper skill and three
+  // allow entries for them; an upgraded user re-runs install, which must
+  // delete all of it.
 
-  // Mock auto-sprint.js content with required PURE_FUNCTIONS markers.
-  // Does NOT contain agent() or phase() calls (pure JS only).
-  const MOCK_AUTO_SPRINT_JS = [
-    '// preamble',
-    '',
-    '// PURE_FUNCTIONS_BEGIN -- extracted by test/sprint-cost.test.mjs via vm; keep this block self-contained',
-    'const DEFAULT_CALIBRATION = { tokensPerDollar: 1000 };',
-    'function computeSprintQuote(tokens) { return tokens * 0.001; }',
-    'function computeSprintAnalysis(data) { return data; }',
-    'function accumulateBucketTokens(bucket, tokens) { return bucket + tokens; }',
-    'function computeUpdatedCalibration(cal, data) { return cal; }',
-    'function buildSprintSummary(data) { return data; }',
-    'function buildExecutionSummary(data) { return data; }',
-    'function reviewerModelFor(model) { return model; }',
-    '// PURE_FUNCTIONS_END',
-    '',
-    '// workflow orchestration code (no agent() or phase() calls here)',
-  ].join('\n');
-
-  // Helper: set up fileState + mocks that expose auto-sprint.js for cost extraction.
-  function setupWorkflowMocks() {
+  // Helper: a config dir that already holds the retired assets and allow entries.
+  function setupRetiredMocks(configDir: string, settingsFile: string) {
     const fileState = new Map<string, string>();
+    const retired = retiredPmAssetPaths(configDir);
+    const present = new Set([retired.workflow, retired.skillDir]);
+    fileState.set(settingsFile, JSON.stringify({ permissions: { allow: ['Bash(npm:*)', ...RETIRED_PM_PERMISSIONS] } }));
 
     vi.mocked(fs.existsSync).mockImplementation((p: any) => {
       const ps = p.toString();
       if (ps.includes('version.json')) return true;
       if (ps.includes('hooks-config.json')) return true;
-      if (ps.includes('auto-sprint.js')) return true;
+      if (present.has(ps)) return true;
       if (fileState.has(ps)) return true;
       return false;
     });
@@ -967,7 +956,6 @@ describe('runInstall multi-provider', () => {
       if (fileState.has(ps)) return fileState.get(ps)!;
       if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
       if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-      if (ps.includes('auto-sprint.js')) return MOCK_AUTO_SPRINT_JS;
       return '';
     });
 
@@ -980,117 +968,49 @@ describe('runInstall multi-provider', () => {
       if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
     });
 
-    return fileState;
+    return { fileState, retired };
   }
 
-  it('cost.js is written to skillsDir for all providers when PM is installed', async () => {
-    const providerSkillsDirs: Array<[string, string]> = [
-      ['claude',   path.join(mockHome, '.claude', 'skills', 'pm', 'cost.js')],
-      ['agy',      path.join(mockHome, '.gemini', 'antigravity-cli', 'skills', 'pm', 'cost.js')],
-      ['opencode', path.join(mockHome, '.config', 'opencode', 'skills', 'pm', 'cost.js')],
-    ];
+  const removedPaths = () => vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
 
-    for (const [llm, expectedCostJsPath] of providerSkillsDirs) {
-      vi.clearAllMocks();
-      vi.mocked(os.homedir).mockReturnValue(mockHome);
-
-      const fileState = setupWorkflowMocks();
-
-      await runInstall(['--llm', llm]);
-
-      expect(fileState.has(expectedCostJsPath), `cost.js missing for ${llm}`).toBe(true);
-    }
-  });
-
-  it('cost.js contains computeSprintQuote and has no agent()/phase() calls', async () => {
-    const fileState = setupWorkflowMocks();
+  it('claude install deletes the retired workflow, helper skill and allow entries, keeping Bash(*) and user entries', async () => {
+    const configDir = path.join(mockHome, '.claude');
+    const settingsFile = path.join(configDir, 'settings.json');
+    const { fileState, retired } = setupRetiredMocks(configDir, settingsFile);
 
     await runInstall([]);
 
-    const costJsPath = path.join(mockHome, '.claude', 'skills', 'pm', 'cost.js');
-    const content = fileState.get(costJsPath);
-    expect(content).toBeDefined();
-    expect(content).toContain('computeSprintQuote');
-    expect(content).toContain('buildExecutionSummary');
-    expect(content).not.toMatch(/\bagent\s*\(/);
-    expect(content).not.toMatch(/\bphase\s*\(/);
-  });
-
-  it('auto-sprint.js is copied to ~/.claude/workflows/ after claude+PM install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall([]);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(true);
-    expect(fileState.get(workflowDest)).toContain('PURE_FUNCTIONS_BEGIN');
-  });
-
-  it('auto-sprint.js is NOT written to ~/.claude/workflows/ for opencode install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'opencode']);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
-  });
-
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are in claude settings.json allow list', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall([]);
-
-    const claudeSettings = path.join(mockHome, '.claude', 'settings.json');
-    const content = fileState.get(claudeSettings);
-    expect(content).toBeDefined();
-    const parsed = JSON.parse(content!);
-    const allow: string[] = parsed?.permissions?.allow ?? [];
+    expect(removedPaths()).toContain(retired.workflow);
+    expect(removedPaths()).toContain(retired.skillDir);
+    const allow: string[] = JSON.parse(fileState.get(settingsFile)!).permissions.allow;
     expect(allow).toContain('Bash(*)');
-    expect(allow).toContain('Skill(auto-sprint)');
-    expect(allow).toContain('Workflow(auto-sprint)');
+    expect(allow).toContain('Bash(npm:*)');
+    for (const p of RETIRED_PM_PERMISSIONS) expect(allow).not.toContain(p);
   });
 
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are absent from opencode settings', async () => {
-    const fileState = setupWorkflowMocks();
+  it('claude install with --skill fleet still deletes the retired assets', async () => {
+    const configDir = path.join(mockHome, '.claude');
+    const { retired } = setupRetiredMocks(configDir, path.join(configDir, 'settings.json'));
 
-    await runInstall(['--llm', 'opencode']);
+    await runInstall(['--skill', 'fleet']);
 
-    const opencodeSettings = path.join(mockHome, '.config', 'opencode', 'opencode.json');
-    const content = fileState.get(opencodeSettings);
-    // opencode.json has no top-level permissions key at all
-    if (content) {
-      const parsed = JSON.parse(content);
-      expect(parsed).not.toHaveProperty('permissions');
-      const allow: string[] = parsed?.permissions?.allow ?? [];
-      expect(allow).not.toContain('Skill(auto-sprint)');
-      expect(allow).not.toContain('Workflow(auto-sprint)');
-    }
-    // No claude workflows written either
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
+    expect(removedPaths()).toContain(retired.workflow);
+    expect(removedPaths()).toContain(retired.skillDir);
   });
 
-  it('auto-sprint.js is NOT written to ~/.claude/workflows/ for agy install', async () => {
-    const fileState = setupWorkflowMocks();
+  it.each([
+    ['agy', path.join('/mock/home', '.gemini', 'antigravity-cli')],
+    ['opencode', path.join('/mock/home', '.config', 'opencode')],
+  ])('%s install does not touch the retired claude paths', async (llm, configDir) => {
+    const claudeDir = path.join(mockHome, '.claude');
+    setupRetiredMocks(claudeDir, path.join(claudeDir, 'settings.json'));
 
-    await runInstall(['--llm', 'agy']);
+    await runInstall(['--llm', llm]);
 
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
-  });
-
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are absent from agy settings', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'agy']);
-
-    const agySettings = path.join(mockHome, '.gemini', 'antigravity-cli', 'settings.json');
-    const content = fileState.get(agySettings);
-    if (content) {
-      const parsed = JSON.parse(content);
-      const allow: string[] = parsed?.permissions?.allow ?? [];
-      expect(allow).not.toContain('Skill(auto-sprint)');
-      expect(allow).not.toContain('Workflow(auto-sprint)');
+    const claudeRetired = retiredPmAssetPaths(claudeDir);
+    const providerRetired = retiredPmAssetPaths(configDir);
+    for (const p of [claudeRetired.workflow, claudeRetired.skillDir, providerRetired.workflow, providerRetired.skillDir]) {
+      expect(removedPaths()).not.toContain(p);
     }
   });
 

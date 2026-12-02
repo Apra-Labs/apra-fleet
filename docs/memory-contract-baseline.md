@@ -4,7 +4,7 @@
 Establish the baseline commit against which all memory-contract/v1 changes are measured.
 
 ## Baseline Commit
-- **Verified Baseline SHA**: `a400c809` (auto-sprint merge commit)
+- **Verified Baseline SHA**: `a400c809` (sprint-engine merge commit)
 - **Provenance SHA**: `94bc1368` (PR #305 merge commit: Code intelligence, code index, and knowledge bible consolidation)
 - **Date of Provenance**: 2026-08-18
 - **Branch**: main at a400c809, includes PR #305 merge commit

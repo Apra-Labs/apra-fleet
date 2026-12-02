@@ -23,25 +23,25 @@ function freshLockDir() {
 
 describe('sprintLockKey', () => {
     test('is stable regardless of members[] input order', () => {
-        const a = sprintLockKey('auto-sprint/x', ['alice', 'bob']);
-        const b = sprintLockKey('auto-sprint/x', ['bob', 'alice']);
+        const a = sprintLockKey('fleet-sprint/x', ['alice', 'bob']);
+        const b = sprintLockKey('fleet-sprint/x', ['bob', 'alice']);
         assert.equal(a, b);
     });
 
     test('deduplicates repeated member entries', () => {
-        const a = sprintLockKey('auto-sprint/x', ['alice', 'alice', 'bob']);
-        const b = sprintLockKey('auto-sprint/x', ['alice', 'bob']);
+        const a = sprintLockKey('fleet-sprint/x', ['alice', 'alice', 'bob']);
+        const b = sprintLockKey('fleet-sprint/x', ['alice', 'bob']);
         assert.equal(a, b);
     });
 
     test('differs for a different branch or a different member set', () => {
-        const base = sprintLockKey('auto-sprint/x', ['alice']);
-        assert.notEqual(base, sprintLockKey('auto-sprint/y', ['alice']));
-        assert.notEqual(base, sprintLockKey('auto-sprint/x', ['bob']));
+        const base = sprintLockKey('fleet-sprint/x', ['alice']);
+        assert.notEqual(base, sprintLockKey('fleet-sprint/y', ['alice']));
+        assert.notEqual(base, sprintLockKey('fleet-sprint/x', ['bob']));
     });
 
     test('sanitizes filesystem-unsafe characters out of the key', () => {
-        const key = sprintLockKey('auto-sprint/weird branch:name', ['a/b']);
+        const key = sprintLockKey('fleet-sprint/weird branch:name', ['a/b']);
         assert.doesNotMatch(key, /[/\\: ]/);
     });
 });
@@ -49,7 +49,7 @@ describe('sprintLockKey', () => {
 describe('acquireSprintLock', () => {
     test('acquires a fresh lock and writes this process pid into the pidfile', () => {
         const lockDir = freshLockDir();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/fresh', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/fresh', members: ['local'], lockDir });
         assert.ok(fs.existsSync(lock.path));
         assert.equal(fs.readFileSync(lock.path, 'utf8').trim(), String(process.pid));
         lock.release();
@@ -58,10 +58,10 @@ describe('acquireSprintLock', () => {
 
     test('a second acquire for the SAME (branch, members) while the first is still held throws SprintLockHeldError', () => {
         const lockDir = freshLockDir();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/dup', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/dup', members: ['local'], lockDir });
         try {
             assert.throws(
-                () => acquireSprintLock({ branch: 'auto-sprint/dup', members: ['local'], lockDir, readCommandLine: engineCmd('auto-sprint/dup') }),
+                () => acquireSprintLock({ branch: 'fleet-sprint/dup', members: ['local'], lockDir, readCommandLine: engineCmd('fleet-sprint/dup') }),
                 (err) => err instanceof SprintLockHeldError
                     && err.code === 'SPRINT_LOCK_HELD'
                     && err.existingPid === process.pid,
@@ -73,10 +73,10 @@ describe('acquireSprintLock', () => {
 
     test('member order/duplication does not evade the lock -- same effective sprint identity still conflicts', () => {
         const lockDir = freshLockDir();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/dup2', members: ['alice', 'bob'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/dup2', members: ['alice', 'bob'], lockDir });
         try {
             assert.throws(
-                () => acquireSprintLock({ branch: 'auto-sprint/dup2', members: ['bob', 'alice'], lockDir, readCommandLine: engineCmd('auto-sprint/dup2') }),
+                () => acquireSprintLock({ branch: 'fleet-sprint/dup2', members: ['bob', 'alice'], lockDir, readCommandLine: engineCmd('fleet-sprint/dup2') }),
                 (err) => err instanceof SprintLockHeldError,
             );
         } finally {
@@ -86,8 +86,8 @@ describe('acquireSprintLock', () => {
 
     test('a DIFFERENT branch or member set acquires independently -- no false cross-sprint block', () => {
         const lockDir = freshLockDir();
-        const lockA = acquireSprintLock({ branch: 'auto-sprint/indep-a', members: ['local'], lockDir });
-        const lockB = acquireSprintLock({ branch: 'auto-sprint/indep-b', members: ['local'], lockDir });
+        const lockA = acquireSprintLock({ branch: 'fleet-sprint/indep-a', members: ['local'], lockDir });
+        const lockB = acquireSprintLock({ branch: 'fleet-sprint/indep-b', members: ['local'], lockDir });
         assert.notEqual(lockA.path, lockB.path);
         lockA.release();
         lockB.release();
@@ -95,7 +95,7 @@ describe('acquireSprintLock', () => {
 
     test('release() is idempotent -- calling it twice never throws', () => {
         const lockDir = freshLockDir();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/idempotent-release', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/idempotent-release', members: ['local'], lockDir });
         lock.release();
         assert.doesNotThrow(() => lock.release());
     });
@@ -110,13 +110,13 @@ describe('acquireSprintLock', () => {
         assert.ok(Number.isInteger(deadPid) && deadPid > 0, 'expected spawnSync to report a pid');
 
         fs.mkdirSync(lockDir, { recursive: true });
-        const key = sprintLockKey('auto-sprint/stale', ['local']);
+        const key = sprintLockKey('fleet-sprint/stale', ['local']);
         const lockPath = path.join(lockDir, `${key}.lock`);
         fs.writeFileSync(lockPath, String(deadPid));
 
         // Must NOT throw -- the dead pid is reclaimed and this call proceeds
         // to acquire the lock cleanly under the CURRENT process's pid.
-        const lock = acquireSprintLock({ branch: 'auto-sprint/stale', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/stale', members: ['local'], lockDir });
         assert.equal(fs.readFileSync(lock.path, 'utf8').trim(), String(process.pid));
         lock.release();
     });
@@ -124,38 +124,38 @@ describe('acquireSprintLock', () => {
     test('an unreadable/corrupt pidfile is treated as stale and reclaimed, not a false block', () => {
         const lockDir = freshLockDir();
         fs.mkdirSync(lockDir, { recursive: true });
-        const key = sprintLockKey('auto-sprint/corrupt', ['local']);
+        const key = sprintLockKey('fleet-sprint/corrupt', ['local']);
         const lockPath = path.join(lockDir, `${key}.lock`);
         fs.writeFileSync(lockPath, 'not-a-pid');
 
-        const lock = acquireSprintLock({ branch: 'auto-sprint/corrupt', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/corrupt', members: ['local'], lockDir });
         assert.equal(fs.readFileSync(lock.path, 'utf8').trim(), String(process.pid));
         lock.release();
     });
 
     test('after release(), the SAME (branch, members) can be re-acquired immediately', () => {
         const lockDir = freshLockDir();
-        const first = acquireSprintLock({ branch: 'auto-sprint/reacquire', members: ['local'], lockDir });
+        const first = acquireSprintLock({ branch: 'fleet-sprint/reacquire', members: ['local'], lockDir });
         first.release();
-        const second = acquireSprintLock({ branch: 'auto-sprint/reacquire', members: ['local'], lockDir });
+        const second = acquireSprintLock({ branch: 'fleet-sprint/reacquire', members: ['local'], lockDir });
         assert.doesNotThrow(() => second.release());
     });
 
     test('SprintLockHeldError carries branch/members/existingPid on .details for a caller to log/inspect', () => {
         const lockDir = freshLockDir();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/details', members: ['local', 'other'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/details', members: ['local', 'other'], lockDir });
         try {
             let caught = null;
             try {
-                acquireSprintLock({ branch: 'auto-sprint/details', members: ['local', 'other'], lockDir, readCommandLine: engineCmd('auto-sprint/details') });
+                acquireSprintLock({ branch: 'fleet-sprint/details', members: ['local', 'other'], lockDir, readCommandLine: engineCmd('fleet-sprint/details') });
             } catch (err) {
                 caught = err;
             }
             assert.ok(caught instanceof SprintLockHeldError);
-            assert.equal(caught.branch, 'auto-sprint/details');
+            assert.equal(caught.branch, 'fleet-sprint/details');
             assert.deepEqual(caught.members, ['local', 'other']);
             assert.equal(caught.existingPid, process.pid);
-            assert.equal(caught.details.branch, 'auto-sprint/details');
+            assert.equal(caught.details.branch, 'fleet-sprint/details');
         } finally {
             lock.release();
         }
@@ -170,10 +170,10 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
 
     test('a live pid whose command line is unrelated is reclaimed and a log line names the old pid and reason', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'auto-sprint/recycled'), String(process.pid));
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/recycled'), String(process.pid));
         const logs = [];
         const lock = acquireSprintLock({
-            branch: 'auto-sprint/recycled', members: ['local'], lockDir,
+            branch: 'fleet-sprint/recycled', members: ['local'], lockDir,
             readCommandLine: () => 'C:\\Windows\\System32\\conhost.exe 0xffffffff',
             log: (l) => logs.push(l),
         });
@@ -185,29 +185,29 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
 
     test('a live engine for the same branch is refused with SprintLockHeldError', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'auto-sprint/live'), String(process.pid));
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/live'), String(process.pid));
         assert.throws(
-            () => acquireSprintLock({ branch: 'auto-sprint/live', members: ['local'], lockDir,
-                readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch auto-sprint/live --members local' }),
+            () => acquireSprintLock({ branch: 'fleet-sprint/live', members: ['local'], lockDir,
+                readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/live --members local' }),
             (err) => err instanceof SprintLockHeldError && err.existingPid === process.pid,
         );
     });
 
     test('an engine command line for a DIFFERENT branch is a recycled pid: reclaimed', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'auto-sprint/mine'), String(process.pid));
-        const lock = acquireSprintLock({ branch: 'auto-sprint/mine', members: ['local'], lockDir,
-            readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch auto-sprint/other', log: () => {} });
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/mine'), String(process.pid));
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/mine', members: ['local'], lockDir,
+            readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/other', log: () => {} });
         lock.release();
     });
 
     for (const [label, reader] of [['returns null', () => null], ['throws', () => { throw new Error('boom'); }]]) {
         test(`an unreadable command line (reader ${label}) fails closed, naming the lock path and that identity could not be verified`, () => {
             const lockDir = mk();
-            const lp = lockFile(lockDir, 'auto-sprint/unreadable');
+            const lp = lockFile(lockDir, 'fleet-sprint/unreadable');
             fs.writeFileSync(lp, String(process.pid));
             assert.throws(
-                () => acquireSprintLock({ branch: 'auto-sprint/unreadable', members: ['local'], lockDir, readCommandLine: reader }),
+                () => acquireSprintLock({ branch: 'fleet-sprint/unreadable', members: ['local'], lockDir, readCommandLine: reader }),
                 (err) => err instanceof SprintLockHeldError && err.message.includes(lp) && /identity could not be verified/.test(err.message),
             );
             assert.ok(fs.existsSync(lp), 'the lock must be left in place');
@@ -216,14 +216,14 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
 
     test('the written lock first line parses with parseInt to the pid; a legacy bare-pid lock is still honoured', () => {
         const lockDir = mk();
-        const lock = acquireSprintLock({ branch: 'auto-sprint/format', members: ['local'], lockDir });
+        const lock = acquireSprintLock({ branch: 'fleet-sprint/format', members: ['local'], lockDir });
         assert.equal(parseInt(fs.readFileSync(lock.path, 'utf8'), 10), process.pid);
         lock.release();
-        const lp = lockFile(lockDir, 'auto-sprint/legacy');
+        const lp = lockFile(lockDir, 'fleet-sprint/legacy');
         fs.writeFileSync(lp, `${process.pid}\n`);
         assert.throws(
-            () => acquireSprintLock({ branch: 'auto-sprint/legacy', members: ['local'], lockDir,
-                readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch auto-sprint/legacy' }),
+            () => acquireSprintLock({ branch: 'fleet-sprint/legacy', members: ['local'], lockDir,
+                readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/legacy' }),
             (err) => err instanceof SprintLockHeldError && err.existingPid === process.pid,
         );
     });

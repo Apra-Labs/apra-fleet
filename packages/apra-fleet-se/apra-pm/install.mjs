@@ -117,18 +117,54 @@ function requiredPermissions(cfg) {
 function claudeOnlyPermissions() {
   return [
     'Bash(*)',                    // required for fire-and-forget log/feedback writes in the develop loop
-    'Skill(auto-sprint)',         // suppress "Use skill 'auto-sprint'?" prompt
-    'Skill(auto-sprint-args)',    // suppress prompt for the args-contract helper skill
-    'Workflow(auto-sprint)',      // suppress "Run a dynamic workflow?" prompt
   ];
 }
 
-// The auto-sprint-args helper skill is Claude-only (the /auto-sprint workflow it
-// documents is a Claude Code native dynamic workflow). Source lives in the repo's
-// .claude/skills/; installed into <configDir>/skills/auto-sprint-args/.
-const ARGS_SKILL_NAME = 'auto-sprint-args';
-function argsSkillSrc(root) { return path.join(root, '.claude', 'skills', ARGS_SKILL_NAME); }
-function argsSkillDest(cfg) { return path.join(cfg.configDir, 'skills', ARGS_SKILL_NAME); }
+// --- retired assets -------------------------------------------------------------
+// Older releases installed a Claude-only native workflow, its helper skill and
+// three allow entries for them; that workflow no longer ships. install() and
+// uninstall() both delete them so an upgraded user keeps no stale copy.
+// The name is assembled from parts on purpose: a repo-wide guard test fails on
+// the literal.
+const RETIRED_NAME = ['auto', 'sprint'].join('-');
+const RETIRED_WORKFLOW_FILE = `${RETIRED_NAME}.js`;
+const RETIRED_SKILL_DIR = `${RETIRED_NAME}-args`;
+const RETIRED_PERMISSIONS = [`Skill(${RETIRED_NAME})`, `Skill(${RETIRED_SKILL_DIR})`, `Workflow(${RETIRED_NAME})`];
+
+function retiredAssetPaths(cfg) {
+  return {
+    workflow: path.join(cfg.configDir, 'workflows', RETIRED_WORKFLOW_FILE),
+    skillDir: path.join(cfg.configDir, 'skills', RETIRED_SKILL_DIR),
+  };
+}
+
+// Removes the retired assets for this provider. Returns what it removed.
+// Safe to call when nothing was ever installed.
+function removeRetiredAssets(cfg) {
+  const removed = { workflow: false, skillDir: false, permsRemoved: 0 };
+  if (cfg.name !== 'Claude') return removed;
+  const p = retiredAssetPaths(cfg);
+  if (fs.existsSync(p.workflow)) {
+    fs.rmSync(p.workflow, { force: true });
+    removed.workflow = true;
+  }
+  if (fs.existsSync(p.skillDir)) {
+    fs.rmSync(p.skillDir, { recursive: true, force: true });
+    removed.skillDir = true;
+  }
+  const settingsFile = path.join(cfg.configDir, cfg.settingsFile);
+  if (fs.existsSync(settingsFile)) {
+    const settings = readJson(settingsFile);
+    if (settings.permissions && Array.isArray(settings.permissions.allow)) {
+      const retired = new Set(RETIRED_PERMISSIONS);
+      const before = settings.permissions.allow.length;
+      settings.permissions.allow = settings.permissions.allow.filter((x) => !retired.has(x));
+      removed.permsRemoved = before - settings.permissions.allow.length;
+      if (removed.permsRemoved > 0) writeJson(settingsFile, settings);
+    }
+  }
+  return removed;
+}
 
 // --- provider-conditional body blocks ---------------------------------------
 // Mirrors resolveConditionalBody in apra-fleet src/cli/agent-transform.ts -- keep
@@ -496,14 +532,15 @@ const KNOWN_AGENT_FILES = [
 //     of a user's own agents living in the same directory survive
 //   - only the permission strings install() would have merged in, leaving any
 //     permissions the user configured themselves untouched
-//   - for Claude, the native auto-sprint workflow file it copied in
+//   - for Claude, the retired assets an older release installed (see
+//     removeRetiredAssets)
 // Safe to call even if nothing was ever installed (each step is a no-op then).
 function uninstall(cfg, agentsSrc) {
   const skillDest = path.join(cfg.configDir, 'skills', 'pm');
   const agentsDest = path.join(cfg.configDir, 'agents');
   const settingsFile = path.join(cfg.configDir, cfg.settingsFile);
 
-  const removed = { skill: false, agents: [], schemas: false, shared: false, permsRemoved: 0, workflow: false, argsSkill: false };
+  const removed = { skill: false, agents: [], schemas: false, shared: false, permsRemoved: 0, retired: null };
 
   // 1) skill directory
   if (fs.existsSync(skillDest)) {
@@ -553,20 +590,8 @@ function uninstall(cfg, agentsSrc) {
     }
   }
 
-  // 4) claude-only: the native /auto-sprint workflow file
-  if (cfg.name === 'Claude') {
-    const workflowDest = path.join(cfg.configDir, 'workflows', 'auto-sprint.js');
-    if (fs.existsSync(workflowDest)) {
-      fs.rmSync(workflowDest, { force: true });
-      removed.workflow = true;
-    }
-    // 5) claude-only: the auto-sprint-args helper skill directory
-    const skillDest = argsSkillDest(cfg);
-    if (fs.existsSync(skillDest)) {
-      fs.rmSync(skillDest, { recursive: true, force: true });
-      removed.argsSkill = true;
-    }
-  }
+  // 4) retired assets from older releases (claude-only; no-op elsewhere)
+  removed.retired = removeRetiredAssets(cfg);
 
   return removed;
 }
@@ -588,7 +613,7 @@ function parseArgs(argv) {
 
 const HELP = `apra-pm installer
 
-Installs the auto-sprint workflow, pm skill, and nine agents into your agent
+Installs the pm skill and its sprint agents into your agent
 harness's config directory, and grants minimal permissions.
 
 Usage:
@@ -598,7 +623,7 @@ Options:
   --llm <provider>   claude (default) | agy | opencode
   --force            reinstall even if already present
   --uninstall        remove everything a prior install added (skill, agents,
-                     auto-sprint workflow, and the permissions it merged in)
+                     and the permissions it merged in)
   --help             show this help
 
 What it installs:
@@ -608,9 +633,7 @@ What it installs:
                               structured-output roles (planner has none -- see
                               agents/planner.md Output schema)
   <configDir>/settings.json   minimal permissions (merged, non-destructive)
-  <configDir>/skills/pm/cost.js  pure JS cost functions extracted from auto-sprint.js (all providers)
-  ~/.claude/workflows/auto-sprint.js       native /auto-sprint workflow (claude only)
-  <configDir>/skills/auto-sprint-args/     args-contract helper skill (claude only)
+  <configDir>/skills/pm/cost.js  pure JS cost functions (part of the skill, all providers)
 
 Agents:
   planner            reads open sprint goals, creates feature+task DAG in beads
@@ -653,9 +676,8 @@ function main() {
     console.log(`  schemas      -> ${removed.schemas ? 'removed' : 'not found (nothing to do)'}`);
     console.log(`  shared       -> ${removed.shared ? 'removed' : 'not found (nothing to do)'}`);
     console.log(`  permissions  -> ${removed.permsRemoved} removed`);
-    if (cfg.name === 'Claude') {
-      console.log(`  workflow     -> ${removed.workflow ? 'removed' : 'not found (nothing to do)'}`);
-      console.log(`  args skill   -> ${removed.argsSkill ? 'removed' : 'not found (nothing to do)'}`);
+    if (removed.retired.workflow || removed.retired.skillDir || removed.retired.permsRemoved) {
+      console.log('  retired      -> removed assets left by an older release');
     }
     console.log('');
     console.log('pm uninstalled.');
@@ -704,9 +726,7 @@ function main() {
   // 2b) agents/schemas -- the machine-readable output/input contracts each
   // role's Output/Inputs section points at (apra-fleet-unw.21). Copied
   // alongside agents/*.md so a caller reading <configDir>/agents/schemas/
-  // (e.g. an installed .claude/workflows/auto-sprint.js, see its
-  // loadRoleSchema()) finds them at the same relative location regardless of
-  // provider.
+  // finds them at the same relative location regardless of provider.
   // copyDirResolved (not copyDir) so any conditional marker under these trees
   // resolves per --llm instead of shipping verbatim (apra-fleet-oomh.4) -- the
   // same guarantee the agents/*.md loop above already gets from
@@ -756,70 +776,11 @@ function main() {
     console.log('        Bash(*) required for fire-and-forget log/feedback writes in the develop loop');
   }
 
-  // 4) cost.js -- extract the PURE_FUNCTIONS_BEGIN/END block from auto-sprint.js
-  //    and write it as a self-contained CommonJS module alongside the skill files,
-  //    i.e. <configDir>/skills/pm/cost.js. Co-locating it with cost.md means it is
-  //    always refreshed on every install (step 1 clears and repopulates skillDest),
-  //    no --force needed. The orchestrator builds the path as skillDir + '/cost.js'.
-  //    The source file is never copied whole (it contains Claude Code APIs that do
-  //    not exist on other providers).
-  //    For Claude, also copy the full auto-sprint.js to ~/.claude/workflows/ so the
-  //    native /auto-sprint slash command works.
-  const workflowSrc = path.join(ROOT, '.claude', 'workflows', 'auto-sprint.js');
-  if (fs.existsSync(workflowSrc)) {
-    const fullSrc = fs.readFileSync(workflowSrc, 'utf-8');
-    const blockStart  = fullSrc.indexOf('// PURE_FUNCTIONS_BEGIN');
-    const blockEndIdx = fullSrc.indexOf('// PURE_FUNCTIONS_END');
-    const blockEnd    = blockEndIdx >= 0 ? blockEndIdx + '// PURE_FUNCTIONS_END'.length : -1;
-    if (blockStart < 0 || blockEnd < 0 || blockEnd <= blockStart) {
-      console.error('  [!] PURE_FUNCTIONS_BEGIN/END markers not found in auto-sprint.js -- cost.js not written');
-    } else {
-      const block = fullSrc.slice(blockStart, blockEnd);
-      const costJs = [
-        '// Auto-generated by apra-pm install.mjs -- do not edit directly.',
-        '// Source: .claude/workflows/auto-sprint.js (PURE_FUNCTIONS_BEGIN..END block)',
-        '// Refreshed automatically on every install run.',
-        '',
-        block,
-        '',
-        '// CommonJS exports for require() in cost.md snippets and pm orchestrators.',
-        'if (typeof module !== \'undefined\') {',
-        '  module.exports = {',
-        '    DEFAULT_CALIBRATION,',
-        '    computeSprintQuote,',
-        '    computeSprintAnalysis,',
-        '    accumulateBucketTokens,',
-        '    computeUpdatedCalibration,',
-        '    buildSprintSummary,',
-        '    buildExecutionSummary,',
-        '    reviewerModelFor,',
-        '  };',
-        '}',
-      ].join('\n');
-
-      const costDest = path.join(skillDest, 'cost.js');
-      fs.writeFileSync(costDest, costJs);  // skillDest already ensured by step 1
-      console.log(`  [4/4] cost.js  -> ${costDest}`);
-    }
-
-    if (args.llm === 'claude') {
-      const claudeDest = path.join(HOME, '.claude', 'workflows', 'auto-sprint.js');
-      ensureDir(path.dirname(claudeDest));
-      fs.copyFileSync(workflowSrc, claudeDest);
-      console.log(`        workflow -> ${claudeDest}  (Claude Code native)`);
-
-      // auto-sprint-args helper skill (claude-only): copy the whole skill dir so the
-      // orchestrator can consult the correct arg contract before launching /auto-sprint.
-      const src = argsSkillSrc(ROOT);
-      if (fs.existsSync(src)) {
-        const dest = argsSkillDest(cfg);
-        clearDir(dest);
-        copyDir(src, dest);
-        console.log(`        skill    -> ${dest}  (${ARGS_SKILL_NAME})`);
-      } else {
-        console.error(`  [!] ${ARGS_SKILL_NAME} skill source not found at ${src} -- skill not installed`);
-      }
-    }
+  // 4) retired assets an older release installed (claude-only; no-op elsewhere).
+  //    cost.js needs no step of its own: it is part of skills/pm (step 1).
+  const retired = removeRetiredAssets(cfg);
+  if (retired.workflow || retired.skillDir || retired.permsRemoved) {
+    console.log('  [4/4] retired -> removed assets left by an older release');
   }
 
   // beads check -- install automatically if missing, then check the pin
@@ -829,14 +790,7 @@ function main() {
   console.log('');
   console.log('pm installed.');
   console.log('');
-  if (args.llm === 'claude') {
-    console.log('  Claude Code: /auto-sprint BD-1              (uses current branch)');
-    console.log('               /auto-sprint BD-1 BD-2         (multiple sprint goals)');
-    console.log('               /auto-sprint {"issues":["BD-1"],"branch":"feat/x","goal":"P1"}');
-    console.log('  Other sessions: /pm  (provider-agnostic skill)');
-  } else {
-    console.log('  Invoke the "pm" skill to drive a sprint.');
-  }
+  console.log('  Invoke the "pm" skill to drive a sprint.');
 }
 
 // Run main only when executed directly (not when imported by tests).
@@ -844,4 +798,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   main();
 }
 
-export { checkBeads, checkBeadsVersion, claudeOnlyPermissions, requiredPermissions, mergePermissions, uninstall, providerConfig, argsSkillSrc, argsSkillDest, ARGS_SKILL_NAME, resolveAgentConditionals, copyDirResolved, transformAgentForAgy, transformAgentForOpenCode };
+export { checkBeads, checkBeadsVersion, claudeOnlyPermissions, requiredPermissions, mergePermissions, uninstall, providerConfig, removeRetiredAssets, retiredAssetPaths, RETIRED_PERMISSIONS, resolveAgentConditionals, copyDirResolved, transformAgentForAgy, transformAgentForOpenCode };

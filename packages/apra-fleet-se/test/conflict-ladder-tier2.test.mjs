@@ -51,12 +51,12 @@ const fail = (error) => ({ ok: false, output: '', error });
 
 test('buildConflictResolutionRunbookPrompt: is ASCII-only and names every conflicted file, the member, and the branch', () => {
     const prompt = buildConflictResolutionRunbookPrompt({
-        member: 'm1', branch: 'auto-sprint/eft-service', unmergedPaths: ['a.txt', 'src/b.js'],
+        member: 'm1', branch: 'fleet-sprint/eft-service', unmergedPaths: ['a.txt', 'src/b.js'],
     });
     check(/^[\x00-\x7F]*$/.test(prompt), 'runbook prompt must be ASCII-only');
     check(prompt.includes('a.txt') && prompt.includes('src/b.js'), 'prompt must list every conflicted file');
     check(prompt.includes('m1'), 'prompt must name the member');
-    check(prompt.includes('auto-sprint/eft-service'), 'prompt must name the branch');
+    check(prompt.includes('fleet-sprint/eft-service'), 'prompt must name the branch');
 });
 
 test('dispatchConflictResolutionAgent: throws a clear error when no agent() is injected', async () => {
@@ -69,7 +69,7 @@ test('dispatchConflictResolutionAgent: throws a clear error when no agent() is i
 
 test('dispatchConflictResolutionAgent: calls agent() exactly once with explicit member_name and the runbook prompt', async () => {
     const { agent, calls } = makeAgentMock();
-    await dispatchConflictResolutionAgent({ agent, member: 'm1', branch: 'auto-sprint/eft-service', unmergedPaths: ['a.txt'] });
+    await dispatchConflictResolutionAgent({ agent, member: 'm1', branch: 'fleet-sprint/eft-service', unmergedPaths: ['a.txt'] });
     check(calls.length === 1, `expected exactly one agent() dispatch, saw ${calls.length}`);
     check(calls[0].opts.member_name === 'm1', 'Tier 2 dispatch must carry explicit member_name');
     check(calls[0].prompt.includes('a.txt'), 'Tier 2 prompt must name the conflicted file');
@@ -88,7 +88,7 @@ test('syncMemberAfter Tier 2: a same-line conflict resolved by the agent (clean 
     });
     const { agent, calls: agentCalls } = makeAgentMock();
 
-    const result = await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+    const result = await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
 
     check(result.ok === true && result.pushed === true && result.tier2Resolved === true, `expected a resolved success, got ${JSON.stringify(result)}`);
     check(agentCalls.length === 1, `expected exactly one Tier 2 agent() dispatch, saw ${agentCalls.length}`);
@@ -113,7 +113,7 @@ test('syncMemberAfter Tier 2: agent() throwing falls back to the typed GitDiverg
 
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+        await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
     } catch (e) { err = e; }
 
     check(err instanceof GitDivergedError, `expected GitDivergedError, got ${err && err.constructor.name}`);
@@ -138,7 +138,7 @@ test('syncMemberAfter Tier 2: agent() completes but leaves the tree still confli
 
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+        await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
     } catch (e) { err = e; }
 
     check(err instanceof GitDivergedError, `expected GitDivergedError, got ${err && err.constructor.name}`);
@@ -162,7 +162,7 @@ test('syncMemberAfter Tier 2: a clean-tree resolution whose re-push still fails 
 
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+        await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
     } catch (e) { err = e; }
 
     // ...but the re-push is still rejected (e.g. yet another concurrent
@@ -181,7 +181,7 @@ test('syncMemberAfter Tier 2: a plain non-conflict divergence (no unmerged paths
 
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+        await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
     } catch (e) { err = e; }
 
     check(err instanceof GitDivergedError, `expected GitDivergedError, got ${err && err.constructor.name}`);
@@ -200,7 +200,7 @@ test('syncMemberAfter Tier 2: omitting agent() entirely preserves the exact pre-
     });
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, branch: 'auto-sprint/eft-service' }); // no agent
+        await syncMemberAfter('m1', { command, branch: 'fleet-sprint/eft-service' }); // no agent
     } catch (e) { err = e; }
     check(err instanceof GitDivergedError, `expected GitDivergedError, got ${err && err.constructor.name}`);
     check(!(err instanceof GitSyncError) || err instanceof GitDivergedError, 'still the diverged (not generic sync) error type');
@@ -208,7 +208,7 @@ test('syncMemberAfter Tier 2: omitting agent() entirely preserves the exact pre-
 
 test('dispatchConflictResolutionAgent: the dispatch is strict (fail_on_permission_denial: true) so a refused git command is never read as a resolution', async () => {
     const { agent, calls } = makeAgentMock();
-    await dispatchConflictResolutionAgent({ agent, member: 'm1', branch: 'auto-sprint/x', unmergedPaths: ['a.txt'] });
+    await dispatchConflictResolutionAgent({ agent, member: 'm1', branch: 'fleet-sprint/x', unmergedPaths: ['a.txt'] });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].opts.fail_on_permission_denial, true);
     assert.equal(calls[0].opts.resume, false, 'still a fresh session');
@@ -229,7 +229,7 @@ test('syncMemberAfter Tier 2: a permission_denied agent() failure is caught, not
     const { agent, calls: agentCalls } = makeAgentMock(() => { throw denied; });
     let err = null;
     try {
-        await syncMemberAfter('m1', { command, agent, branch: 'auto-sprint/eft-service' });
+        await syncMemberAfter('m1', { command, agent, branch: 'fleet-sprint/eft-service' });
     } catch (e) { err = e; }
     check(err instanceof GitDivergedError, `expected GitDivergedError, got ${err && err.constructor.name}`);
     check(agentCalls.length === 1, `exactly one Tier 2 attempt, saw ${agentCalls.length}`);

@@ -99,7 +99,7 @@ async function runCycleScenario(tag, { members = ['local'], maxCycles = 1, befor
             result = await engine.executeFile(scriptPath, {
                 target_issues: [gpId, pId],
                 members,
-                branch: `auto-sprint/mock-${tag}`,
+                branch: `fleet-sprint/mock-${tag}`,
                 base_branch: 'main',
                 goal: 'P1/P2',
                 max_cycles: maxCycles,

@@ -32,7 +32,7 @@ test('one resolvable target (with ready work) plus one unresolvable id fails at 
                 await engine.executeFile(scriptPath, {
                     target_issues: [epicBead.id, badId],
                     members: ['local'],
-                    branch: 'auto-sprint/mock-target-not-visible-mixed',
+                    branch: 'fleet-sprint/mock-target-not-visible-mixed',
                     base_branch: 'main',
                     goal: 'P1/P2',
                     max_cycles: 1,

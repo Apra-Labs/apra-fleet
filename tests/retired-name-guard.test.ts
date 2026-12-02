@@ -1,0 +1,43 @@
+import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+
+// The name of a removed sprint workflow must not come back anywhere in the tree (built from parts so this file does not match).
+const PARTS = ['auto', 'sprint'];
+const SPELLINGS = [PARTS.join('-'), PARTS.join('_'), PARTS.join(' '), PARTS.join('')];
+const PATTERN = SPELLINGS.join('|');
+
+// Paths the guard skips:
+//   CHANGELOG.md            release history, never rewritten
+//   .beads/                 the bd tracker's own export, written only by bd
+//   .fleet/kb-canonical.json KB bible, changed only through kb_bible_commit
+const EXEMPT = ['CHANGELOG.md', '.beads/', '.fleet/kb-canonical.json'];
+const isExempt = (p: string) => EXEMPT.some(e => (e.endsWith('/') ? p.startsWith(e) : p === e));
+
+const repoRoot = path.resolve(__dirname, '..');
+
+function git(args: string[]): string {
+  try {
+    return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 });
+  } catch (err) {
+    // git grep exits 1 when nothing matches
+    if ((err as { status?: number }).status === 1) return '';
+    throw err;
+  }
+}
+
+describe('retired workflow name guard', () => {
+  it('no tracked file content mentions the retired name', () => {
+    const hits = git(['grep', '-I', '-n', '-i', '-E', PATTERN])
+      .split('\n')
+      .filter(Boolean)
+      .filter(line => !isExempt(line.slice(0, line.indexOf(':'))));
+    expect(hits, 'the removed sprint workflow is gone: delete these mentions, do not maintain it').toEqual([]);
+  });
+
+  it('no tracked file path contains the retired name', () => {
+    const re = new RegExp(PATTERN, 'i');
+    const paths = git(['ls-files']).split('\n').filter(p => p && re.test(p) && !isExempt(p));
+    expect(paths).toEqual([]);
+  });
+});

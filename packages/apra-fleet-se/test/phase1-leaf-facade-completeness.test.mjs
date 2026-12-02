@@ -606,7 +606,7 @@ describe('(5) the extracted pure helpers run with no injected agent, command or 
         assert.doesNotMatch(BRANCH_ENSURE_SRC, /\b(agent|command|callTool)\s*\(/, 'branch-ensure.mjs must not call agent()/command()/callTool() anywhere -- it is documented pure');
 
         const result = runner.decideEnsureBranchAction({
-            branch: 'auto-sprint/phase1-leaf-facade-check',
+            branch: 'fleet-sprint/phase1-leaf-facade-check',
             baseBranch: 'main',
             branchFetchOk: true,
             branchFetchError: null,
@@ -615,10 +615,10 @@ describe('(5) the extracted pure helpers run with no injected agent, command or 
         });
         assert.equal(result.action, 'checkout');
         assert.equal(result.reused, false);
-        assert.equal(result.command, 'git checkout -B auto-sprint/phase1-leaf-facade-check origin/auto-sprint/phase1-leaf-facade-check');
+        assert.equal(result.command, 'git checkout -B fleet-sprint/phase1-leaf-facade-check origin/fleet-sprint/phase1-leaf-facade-check');
 
         const abortResult = runner.decideEnsureBranchAction({
-            branch: 'auto-sprint/phase1-leaf-facade-check',
+            branch: 'fleet-sprint/phase1-leaf-facade-check',
             baseBranch: 'main',
             branchFetchOk: false,
             branchFetchError: 'fatal: unable to access remote (network down)',
@@ -649,10 +649,10 @@ describe('(5) the extracted pure helpers run with no injected agent, command or 
         const validated = runner.validateArgs({
             target_issues: ['apra-fleet-phase1-leaf-check.1'],
             members: ['solo'],
-            branch: 'auto-sprint/phase1-leaf-facade-check',
+            branch: 'fleet-sprint/phase1-leaf-facade-check',
             base_branch: 'main',
         });
-        assert.equal(validated.branch, 'auto-sprint/phase1-leaf-facade-check');
+        assert.equal(validated.branch, 'fleet-sprint/phase1-leaf-facade-check');
         assert.equal(validated.baseBranch, 'main');
         assert.deepEqual(validated.targetIssues, ['apra-fleet-phase1-leaf-check.1']);
         // callTool was never present in the input object at all -- proving
@@ -660,7 +660,7 @@ describe('(5) the extracted pure helpers run with no injected agent, command or 
         assert.equal(Object.prototype.hasOwnProperty.call({
             target_issues: ['apra-fleet-phase1-leaf-check.1'],
             members: ['solo'],
-            branch: 'auto-sprint/phase1-leaf-facade-check',
+            branch: 'fleet-sprint/phase1-leaf-facade-check',
             base_branch: 'main',
         }, 'callTool'), false);
     });

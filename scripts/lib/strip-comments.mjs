@@ -20,18 +20,9 @@
 //   - whitespace directly before a removed comment that ends its line is
 //     trimmed; no other whitespace or code byte changes.
 // Kept: the shebang, legal comments (block comments starting `/*!` or
-// containing @license / @preserve / @copyright), and KEEP_COMMENT_PATTERNS.
+// containing @license / @preserve / @copyright).
 
 import ts from 'typescript';
-
-// src/cli/install.ts reads these two markers out of the shipped
-// dist/workflows/auto-sprint.js at install time to write cost.js, so stripping
-// them would change runtime behaviour. Anchored at the start of the comment
-// text so ordinary prose that merely mentions a marker is still stripped.
-export const KEEP_COMMENT_PATTERNS = [
-  /^\/\/\s*PURE_FUNCTIONS_BEGIN\b/,
-  /^\/\/\s*PURE_FUNCTIONS_END\b/,
-];
 
 const LEGAL_RE = /@license|@preserve|@copyright/;
 
@@ -61,7 +52,7 @@ function shouldKeep(text, range) {
   if (range.kind === ts.SyntaxKind.MultiLineCommentTrivia) {
     if (body.startsWith('/*!') || LEGAL_RE.test(body)) return true;
   }
-  return KEEP_COMMENT_PATTERNS.some((re) => re.test(body));
+  return false;
 }
 
 function collectCommentRanges(sf, text) {

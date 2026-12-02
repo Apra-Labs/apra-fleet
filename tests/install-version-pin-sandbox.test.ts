@@ -200,7 +200,7 @@ beforeEach(() => {
   savedPath = process.env.PATH;
   process.env.PATH = `${FAKE_PATH_DIR}${path.delimiter}${process.env.PATH ?? ''}`;
   _setSeaOverride(false);
-  _setManifestOverride({ version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {} } as any);
+  _setManifestOverride({ version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {} } as any);
   process.env.APRA_FLEET_ENABLE_DOLT_INSTALL = '1';
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});

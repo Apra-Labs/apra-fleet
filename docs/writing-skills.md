@@ -2,7 +2,7 @@
 
 Fleet ships the `fleet` skill (the MCP tool reference) and the `pm` skill (the
 Project Manager workflow), plus two small companion skills -
-`auto-sprint-args` and `fleet-sprint-cli`. A skill is how you package a
+`fleet-sprint-cli` and `fleet-supervisor`. A skill is how you package a
 *workflow* on top of Fleet so it can be invoked by name and reused. This page explains what a skill is and how to
 build your own.
 
@@ -26,8 +26,8 @@ Skills are installed into your provider's skills directory:
 | Claude | `~/.claude/skills/<name>/` |
 | Antigravity (agy) | `~/.gemini/antigravity-cli/skills/<name>/` |
 
-Fleet's installer writes `fleet/`, `pm/`, `auto-sprint-args/` and
-`fleet-sprint-cli/` there. Your own skill is just another directory alongside
+Fleet's installer writes `fleet/`, `pm/`, `fleet-sprint-cli/` and
+`fleet-supervisor/` there. Your own skill is just another directory alongside
 them.
 
 ## Anatomy

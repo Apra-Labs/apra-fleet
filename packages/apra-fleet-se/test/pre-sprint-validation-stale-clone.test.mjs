@@ -160,7 +160,7 @@ test(
                     result = await engine.executeFile(scriptPath, {
                         target_issue: epicBead.id,
                         members: ['local'],
-                        branch: 'auto-sprint/mock-eft36-stale-a',
+                        branch: 'fleet-sprint/mock-eft36-stale-a',
                         base_branch: 'main',
                         goal: 'P1/P2',
                         max_cycles: 1,
@@ -253,7 +253,7 @@ test(
                     result = await engine.executeFile(scriptPath, {
                         target_issue: epicBead.id,
                         members: ['local'],
-                        branch: 'auto-sprint/mock-eft36-stale-b',
+                        branch: 'fleet-sprint/mock-eft36-stale-b',
                         base_branch: 'main',
                         goal: 'P1/P2',
                         max_cycles: 1,

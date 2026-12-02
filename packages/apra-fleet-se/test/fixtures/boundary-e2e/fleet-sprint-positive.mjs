@@ -3,11 +3,11 @@
 // dispatches one agent() call and returns a { verdict, prUrl } result, the
 // same shape core used to mint by name (docs/workflow-core-boundary-
 // refactoring.md M2) and now only stores wholesale/opaquely as `state.result`
-// for the auto-sprint dashboard extension (packages/apra-fleet-se/
+// for the fleet-sprint dashboard extension (packages/apra-fleet-se/
 // fleet-sprint/viewer-extensions.mjs's renderResultExtrasHtml) to render.
 export const meta = {
-    name: 'auto-sprint',
-    description: 'auto-sprint-shaped workflow returning { verdict, prUrl }'
+    name: 'fleet-sprint',
+    description: 'fleet-sprint-shaped workflow returning { verdict, prUrl }'
 };
 
 export async function main(context) {

@@ -1337,7 +1337,7 @@ async function main() {
         // indefinite hang.
         console.error('Sprint failed:', err);
         process.exitCode = 1;
-        const graceMs = Number(process.env.AUTO_SPRINT_FAILURE_GRACE_MS ?? 5 * 60 * 1000);
+        const graceMs = Number(process.env.FLEET_SPRINT_FAILURE_GRACE_MS ?? 5 * 60 * 1000);
         if (graceMs > 0) {
             console.log(
                 `Sprint FAILED. Dashboard remains live at http://127.0.0.1:${viewerPort} for ` +

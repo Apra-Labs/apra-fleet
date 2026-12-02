@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { uninstall, requiredPermissions, claudeOnlyPermissions } from '../install.mjs';
+import {
+  uninstall, requiredPermissions, claudeOnlyPermissions,
+  removeRetiredAssets, retiredAssetPaths, RETIRED_PERMISSIONS,
+} from '../install.mjs';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.join(__dir, '..');
@@ -15,7 +18,7 @@ const agentsSrc = path.join(REPO_ROOT, 'agents');
 // produced, plus some content of the user's own that must survive uninstall.
 // Using a plain { name, configDir, settingsFile } cfg object (rather than
 // providerConfig()) keeps this test independent of the real home directory.
-function seedInstalledConfigDir(cfg, { withCustomExtras = true } = {}) {
+function seedInstalledConfigDir(cfg, { withCustomExtras = true, withRetired = true } = {}) {
   fs.mkdirSync(path.join(cfg.configDir, 'skills', 'pm'), { recursive: true });
   fs.writeFileSync(path.join(cfg.configDir, 'skills', 'pm', 'SKILL.md'), 'skill body');
   fs.writeFileSync(path.join(cfg.configDir, 'skills', 'pm', 'cost.js'), '// cost fns');
@@ -35,23 +38,30 @@ function seedInstalledConfigDir(cfg, { withCustomExtras = true } = {}) {
 
   const perms = [...requiredPermissions(cfg)];
   if (cfg.name === 'Claude') perms.push(...claudeOnlyPermissions());
+  if (withRetired) perms.push(...RETIRED_PERMISSIONS);
   if (withCustomExtras) {
     fs.writeFileSync(path.join(cfg.configDir, 'agents', 'my-custom-agent.md'), 'a user agent, not ours');
     perms.push('Bash(npm:*)'); // a permission the user configured themselves
   }
   fs.writeFileSync(path.join(cfg.configDir, cfg.settingsFile), JSON.stringify({ permissions: { allow: perms } }, null, 2));
 
-  if (cfg.name === 'Claude') {
+  // Assets an older release installed for every provider dir it was run against
+  // (claude-only in practice); seeded everywhere so the non-claude no-op is proven.
+  if (withRetired) seedRetired(cfg);
+  if (withCustomExtras) {
     fs.mkdirSync(path.join(cfg.configDir, 'workflows'), { recursive: true });
-    fs.writeFileSync(path.join(cfg.configDir, 'workflows', 'auto-sprint.js'), '// auto-sprint');
-    fs.mkdirSync(path.join(cfg.configDir, 'skills', 'auto-sprint-args'), { recursive: true });
-    fs.writeFileSync(path.join(cfg.configDir, 'skills', 'auto-sprint-args', 'SKILL.md'), '---\nname: auto-sprint-args\n---\nbody');
-    if (withCustomExtras) {
-      fs.writeFileSync(path.join(cfg.configDir, 'workflows', 'my-other-workflow.js'), 'keep me');
-    }
+    fs.writeFileSync(path.join(cfg.configDir, 'workflows', 'my-other-workflow.js'), 'keep me');
   }
 
   return perms;
+}
+
+function seedRetired(cfg) {
+  const p = retiredAssetPaths(cfg);
+  fs.mkdirSync(path.dirname(p.workflow), { recursive: true });
+  fs.writeFileSync(p.workflow, '// stale');
+  fs.mkdirSync(p.skillDir, { recursive: true });
+  fs.writeFileSync(path.join(p.skillDir, 'SKILL.md'), 'stale');
 }
 
 function makeTmpCfg(name = 'Claude') {
@@ -104,39 +114,63 @@ test('uninstall() removes only the permissions it added, leaving user-added perm
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
 });
 
-test('uninstall() removes the claude auto-sprint workflow but leaves other workflow files', () => {
+test('uninstall() removes the retired workflow, skill and permissions for Claude, leaving other workflow files', () => {
   const cfg = makeTmpCfg('Claude');
   seedInstalledConfigDir(cfg);
   const removed = uninstall(cfg, agentsSrc);
-  assert.equal(removed.workflow, true);
-  assert.equal(fs.existsSync(path.join(cfg.configDir, 'workflows', 'auto-sprint.js')), false);
+  const p = retiredAssetPaths(cfg);
+  assert.deepEqual(removed.retired, { workflow: true, skillDir: true, permsRemoved: RETIRED_PERMISSIONS.length });
+  assert.equal(fs.existsSync(p.workflow), false);
+  assert.equal(fs.existsSync(p.skillDir), false);
   assert.equal(fs.existsSync(path.join(cfg.configDir, 'workflows', 'my-other-workflow.js')), true);
+  const settings = JSON.parse(fs.readFileSync(path.join(cfg.configDir, 'settings.json'), 'utf-8'));
+  for (const r of RETIRED_PERMISSIONS) assert.equal(settings.permissions.allow.includes(r), false, r);
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
 });
 
-test('uninstall() removes the auto-sprint-args skill for Claude', () => {
-  const cfg = makeTmpCfg('Claude');
-  seedInstalledConfigDir(cfg);
-  const removed = uninstall(cfg, agentsSrc);
-  assert.equal(removed.argsSkill, true);
-  assert.equal(fs.existsSync(path.join(cfg.configDir, 'skills', 'auto-sprint-args')), false);
-  // the pm skill and the user's custom agent must still have been handled as before
-  assert.equal(fs.existsSync(path.join(cfg.configDir, 'skills', 'pm')), false);
-  fs.rmSync(cfg.configDir, { recursive: true, force: true });
-});
-
-test('uninstall() does not touch workflows for non-claude providers', () => {
+test('uninstall() does not touch the retired paths for non-claude providers', () => {
   const cfg = makeTmpCfg('OpenCode');
   seedInstalledConfigDir(cfg);
   const removed = uninstall(cfg, agentsSrc);
-  assert.equal(removed.workflow, false);
+  assert.deepEqual(removed.retired, { workflow: false, skillDir: false, permsRemoved: 0 });
+  assert.equal(fs.existsSync(retiredAssetPaths(cfg).workflow), true);
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
+});
+
+// Upgrade path: an upgraded user re-runs install, not uninstall. install()
+// calls removeRetiredAssets(); this proves the function clears a config dir an
+// older release left behind while keeping the current install and the user's own
+// entries intact.
+test('removeRetiredAssets() clears an upgraded Claude config dir and keeps everything else', () => {
+  const cfg = makeTmpCfg('Claude');
+  seedInstalledConfigDir(cfg);
+  const removed = removeRetiredAssets(cfg);
+  assert.deepEqual(removed, { workflow: true, skillDir: true, permsRemoved: RETIRED_PERMISSIONS.length });
+  const p = retiredAssetPaths(cfg);
+  assert.equal(fs.existsSync(p.workflow), false);
+  assert.equal(fs.existsSync(p.skillDir), false);
+  assert.equal(fs.existsSync(path.join(cfg.configDir, 'skills', 'pm', 'SKILL.md')), true, 'current skill must survive');
+  assert.equal(fs.existsSync(path.join(cfg.configDir, 'workflows', 'my-other-workflow.js')), true);
+  const allow = JSON.parse(fs.readFileSync(path.join(cfg.configDir, 'settings.json'), 'utf-8')).permissions.allow;
+  assert.ok(allow.includes('Bash(npm:*)'), 'user permission must survive');
+  for (const q of [...requiredPermissions(cfg), ...claudeOnlyPermissions()]) assert.ok(allow.includes(q), q);
+  for (const r of RETIRED_PERMISSIONS) assert.equal(allow.includes(r), false, r);
+  // idempotent
+  assert.deepEqual(removeRetiredAssets(cfg), { workflow: false, skillDir: false, permsRemoved: 0 });
+  fs.rmSync(cfg.configDir, { recursive: true, force: true });
+});
+
+test('install main() runs removeRetiredAssets() on the install path', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'install.mjs'), 'utf-8');
+  const main = src.slice(src.indexOf('function main('));
+  const installPath = main.slice(main.indexOf("console.log(`Installing pm for"));
+  assert.match(installPath, /removeRetiredAssets\(cfg\)/);
 });
 
 test('uninstall() is a safe no-op when nothing was ever installed', () => {
   const cfg = makeTmpCfg();
   fs.mkdirSync(cfg.configDir, { recursive: true });
   const removed = uninstall(cfg, agentsSrc);
-  assert.deepEqual(removed, { skill: false, agents: [], schemas: false, shared: false, permsRemoved: 0, workflow: false, argsSkill: false });
+  assert.deepEqual(removed, { skill: false, agents: [], schemas: false, shared: false, permsRemoved: 0, retired: { workflow: false, skillDir: false, permsRemoved: 0 } });
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
 });

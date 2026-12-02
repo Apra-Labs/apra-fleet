@@ -19,7 +19,7 @@ vi.mock('node:fs');
 vi.mock('node:child_process');
 
 const BASE_MANIFEST = {
-  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {},
+  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {},
 };
 const ENOENT = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
 const LOCK_DIR = path.join('/locks');
