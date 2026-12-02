@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { startKbServer } from '../../src/commands/kb-server.js';
 import { resetKbProviders, getProjectSlug } from '../../src/services/knowledge/kb-providers.js';
 import { KB_LOCAL_CAPABILITIES } from '../../src/services/knowledge/kb-local-capabilities.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Every route the local capabilities advertise must have a handler on the
 // bundled kb-server. KB_LOCAL_CAPABILITIES.routes is DERIVED from
@@ -86,7 +87,7 @@ beforeAll(async () => {
     process.chdir(cwd);
   }
   port = (server.address() as AddressInfo).port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   const s = server;
@@ -94,9 +95,9 @@ afterAll(async () => {
   if (s) await new Promise<void>(resolve => { s.close(() => resolve()); s.closeAllConnections(); });
   resetKbProviders();
   fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb-server serves every route its capabilities advertise', () => {
+describe('kb-server serves every route its capabilities advertise', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('the server advertises exactly the local capabilities routes', async () => {
     const res = await call('GET', '/api/kb/capabilities');
     expect(res.status).toBe(200);

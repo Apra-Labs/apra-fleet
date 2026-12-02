@@ -25,6 +25,7 @@ import { isolateGitConfig } from './isolate-git-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -33,12 +34,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-bible-merge-driver'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-bible-merge-driver', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -111,23 +112,23 @@ function readBible(repo: string): { entries: Array<{ id: string }>; demotions?: 
 
 beforeAll(() => {
   if (!fs.existsSync(DIST_INDEX)) throw new Error(`built CLI missing at ${DIST_INDEX}: run npm run build first`);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   restoreGitConfig = isolateGitConfig();
   _setKbInvalidateCommandOverride([process.execPath, DIST_INDEX]);
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-driver-')));
   savedConfig = fs.existsSync(KB_CONFIG_PATH) ? fs.readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
   if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_setup registers the bible merge driver in the clone', () => {
+describe('kb_setup registers the bible merge driver in the clone', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes local git config and the info/attributes line, idempotently, using absolute paths', async () => {
     const origin = path.join(root, 'origin');
     makeOrigin(origin);
@@ -155,7 +156,7 @@ describe('kb_setup registers the bible merge driver in the clone', () => {
   });
 });
 
-describe('a local merge of two bible-changing branches', () => {
+describe('a local merge of two bible-changing branches', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('conflicts under git line merge in a clone WITHOUT kb_setup (control)', () => {
     const origin = path.join(root, 'origin');
     makeOrigin(origin);
@@ -219,7 +220,7 @@ describe('a local merge of two bible-changing branches', () => {
  * conflict markers holding both sides (never exactly ours), and a kb_setup
  * re-run must re-register the current paths.
  */
-describe('a stale bible merge driver registration (apra-fleet moved)', () => {
+describe('a stale bible merge driver registration (apra-fleet moved)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   function registerMovedInstall(): { stub: string; movedTo: string } {
     const installDir = path.join(root, 'old-install');
     fs.mkdirSync(installDir, { recursive: true });

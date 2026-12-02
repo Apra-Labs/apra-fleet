@@ -10,6 +10,7 @@ import { resetKbProviders, getProjectSlug, getKbProviders } from '../../src/serv
 import { HttpKbProvider } from '../../src/services/knowledge/http-provider.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import { FLEET_DIR } from '../../src/paths.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // POST /api/kb/withdraw on the bundled kb-server: a REAL startKbServer
 // instance serving a real sqlite file (SqliteProvider.applyBibleWithdrawal),
@@ -113,7 +114,7 @@ beforeAll(() => {
   execFileSync('git', ['init', '-q'], { cwd: folder });
   execFileSync('git', ['remote', 'add', 'origin', 'https://example.test/kb-server-withdraw.git'], { cwd: folder });
   savedConfig = fs.existsSync(KB_CONFIG_PATH) ? fs.readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await stop();
@@ -121,7 +122,7 @@ afterAll(async () => {
   if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   resetKbProviders();
@@ -129,14 +130,14 @@ beforeEach(async () => {
   fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
   fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify(
     { provider: 'http', url: `http://127.0.0.1:${port}`, token_encrypted: encryptPassword(TOKEN) }, null, 2));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(async () => {
   await stop();
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb-server POST /api/kb/withdraw', () => {
+describe('kb-server POST /api/kb/withdraw', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('lists withdraw in GET /api/kb/capabilities', async () => {
     const res = await call('GET', '/api/kb/capabilities');
     expect(res.status).toBe(200);

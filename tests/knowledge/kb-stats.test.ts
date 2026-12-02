@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import { kbHealthCompactLine } from '../../src/tools/check-status.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 function makeInput(overrides: Partial<KBEntryInput> = {}): KBEntryInput {
   return {
@@ -37,13 +38,13 @@ let provider: SqliteProvider;
 beforeEach(async () => {
   provider = new SqliteProvider(':memory:');
   await provider.init();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('SqliteProvider.stats (T2.1, F5, D4)', () => {
+describe('SqliteProvider.stats (T2.1, F5, D4)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('empty KB reports zeroed totals, null hit_rate, null promote_ratio', async () => {
     const stats = await provider.stats();
     expect(stats.totals.total).toBe(0);
@@ -171,7 +172,7 @@ describe('SqliteProvider.stats (T2.1, F5, D4)', () => {
   });
 });
 
-describe('HttpKbProvider.stats (T2.1, D4: never throw)', () => {
+describe('HttpKbProvider.stats (T2.1, D4: never throw)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('returns a documented not-supported result without making a network call', async () => {
     const httpProvider = new HttpKbProvider('http://127.0.0.1:1', 'unused-token');
     const stats = await httpProvider.stats();
@@ -184,7 +185,7 @@ describe('HttpKbProvider.stats (T2.1, D4: never throw)', () => {
   });
 });
 
-describe('kb_stats tool: bible drift (T2.1, D5)', () => {
+describe('kb_stats tool: bible drift (T2.1, D5)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -194,12 +195,12 @@ describe('kb_stats tool: bible drift (T2.1, D5)', () => {
       global: provider,
       projectSlug: 'test',
     } as any);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     vi.restoreAllMocks();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('bible absent -> present false, drift = all live CONFIRMED entries', async () => {
     const a = await provider.capture(makeInput({ title: 'A', symbols: ['symA'] }));
@@ -310,7 +311,7 @@ describe('kb_stats tool: bible drift (T2.1, D5)', () => {
 
 // 6ejt.8 / l0y9: drift counts only export-qualifying entries; hash_drifted
 // measures committed bible vs code at HEAD. Real git repo + real predicate.
-describe('kb_stats tool: export-qualifying drift and hash drift (real git repo)', () => {
+describe('kb_stats tool: export-qualifying drift and hash drift (real git repo)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let root: string;
   let repo: string;
   const BASE = { baseBranch: 'main', baseCommit: 'a'.repeat(40) };
@@ -348,7 +349,7 @@ describe('kb_stats tool: export-qualifying drift and hash drift (real git repo)'
     vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
       project: provider, global: provider, projectSlug: 'test',
     } as any);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -356,7 +357,7 @@ describe('kb_stats tool: export-qualifying drift and hash drift (real git repo)'
     // Windows cannot unlink an open kb.sqlite. The outer close is a no-op then.
     provider.close();
     fs.rmSync(root, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   async function setupCommittedThenNonExportable(): Promise<{ good: string }> {
     write('src/a.ts', 'a1\n');

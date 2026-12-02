@@ -22,6 +22,7 @@ import { createKbWorkClient } from '../../packages/apra-fleet-se/fleet-sprint/kb
 import { selfMaintainer } from '../../packages/apra-fleet-se/test/helpers/kb-maintainer-fakes.mjs';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // End-to-end sprint KB path over the http project provider:
 // capture -> promote -> recall, driven through the fleet-sprint engine's
@@ -245,7 +246,7 @@ beforeAll(async () => {
 
   const setup = JSON.parse(await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder: clone }));
   expect(setup.success).toBe(true);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   const current = server;
@@ -256,9 +257,9 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('sprint KB path over http: capture, promote and recall all reach the KB server as the kb_maintainer member', () => {
+describe('sprint KB path over http: capture, promote and recall all reach the KB server as the kb_maintainer member', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kbWork captures and promotes on the server, and the engine recall returns the promoted entry', async () => {
     const logs: string[] = [];
     const client = createKbWorkClient({

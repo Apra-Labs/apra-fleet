@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec } from './test-helpers.js';
 import { registerMember } from '../src/tools/register-member.js';
 import { encryptPassword } from '../src/utils/crypto.js';
-import { credentialResolve, credentialDelete, credentialSet } from '../src/services/credential-store.js';
+import { getAllAgents } from '../src/services/registry.js';
+import { credentialResolve, credentialDelete, credentialSet, findCredentialInTier } from '../src/services/credential-store.js';
 import type { SSHExecResult } from '../src/types.js';
 
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
@@ -244,5 +245,119 @@ describe('register_member: named credential auto-create (Test 4)', () => {
 
     expect(result).toContain('Terminal unavailable');
     expect(result).not.toContain('✅');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Expired-persistent race during the OOB wait
+// ---------------------------------------------------------------------------
+
+describe('register_member: OOB store vs expired persistent record', () => {
+  const NAME = 'RaceCred';
+  const PAST = () => new Date(Date.now() - 3600_000).toISOString();
+
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockImplementation(makeConfigAwareExec());
+    credentialDelete(NAME);
+  });
+
+  afterEach(() => {
+    credentialDelete(NAME);
+    restoreRegistry();
+  });
+
+  const input = (friendly_name: string, work_folder: string) => ({
+    friendly_name,
+    member_type: 'remote' as const,
+    host: '192.168.1.102',
+    username: 'akhil',
+    work_folder,
+    auth_type: 'password' as const,
+    password: `{{secret.${NAME}}}`,
+  });
+
+  it('refuses a session-tier store when an expired persistent record appears during the OOB wait', async () => {
+    // Planted INSIDE the mock: a pre-seeded record would be rejected earlier by credentialResolve.
+    mockCollectOobApiKey.mockImplementationOnce(async () => {
+      credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+      return { password: encryptPassword('new-value'), persist: false };
+    });
+    const before = getAllAgents().length;
+
+    const result = await registerMember(input('race-session', '/home/testuser/git/race1'));
+
+    expect(result).toContain('was NOT stored');
+    expect(result).toContain('Member was NOT registered.');
+    expect(findCredentialInTier(NAME, false)).toBeUndefined();
+    expect(getAllAgents().length).toBe(before);
+  });
+
+  it('registers a delivery validator that refuses a session-tier value while an expired persistent record exists', async () => {
+    let validator: ((persist: boolean) => string | null) | undefined;
+    mockCollectOobApiKey.mockImplementationOnce(async (_name, _tool, opts) => {
+      validator = opts?.validator;
+      return { fallback: 'cancelled' };
+    });
+
+    await registerMember(input('validator-wiring', '/home/testuser/git/race3'));
+
+    expect(typeof validator).toBe('function');
+    expect(validator!(false)).toBeNull(); // no expired record yet
+    credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+    expect(validator!(false)).toContain('was NOT stored');
+    expect(validator!(true)).toBeNull();
+  });
+
+  it('a spawned terminal that exits after a refused delivery returns the refusal, not cancelled', async () => {
+    // Real collectOobApiKey/submitPassword with a fake terminal: it plants the
+    // expired persistent record during the wait, delivers a session-tier value
+    // (refused by the validator register_member registered), then exits 1 as
+    // the CLI does after printing the refusal.
+    const actual = await vi.importActual<typeof import('../src/services/auth-socket.js')>('../src/services/auth-socket.js');
+    let ack: { ok: boolean; reason?: string } | undefined;
+    mockCollectOobApiKey.mockImplementationOnce((name, tool, opts) => actual.collectOobApiKey(name, tool, {
+      ...opts,
+      waitTimeoutMs: 10_000,
+      launchFn: (n: string, _extra: string[] | undefined, onExit: (code: number | null) => void) => {
+        setTimeout(() => {
+          credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+          ack = actual.submitPassword(n, 'new-value', false);
+          onExit(1);
+        }, 10);
+        return 'launched';
+      },
+    }));
+    const before = getAllAgents().length;
+
+    try {
+      const result = await registerMember(input('refused-terminal', '/home/testuser/git/race4'));
+
+      expect(ack).toMatchObject({ ok: false, reason: 'refused' });
+      expect(result).toContain('was NOT stored');
+      expect(result).toContain('Member was NOT registered.');
+      expect(result).not.toContain('Password entry cancelled');
+      expect(getAllAgents().length).toBe(before);
+      expect(findCredentialInTier(NAME, false)).toBeUndefined();
+      expect(credentialResolve(NAME)).not.toHaveProperty('plaintext', 'new-value');
+    } finally {
+      await actual.cleanupAuthSocket();
+    }
+  });
+
+  it('registers and replaces the persistent record when persist=true is chosen in the same race', async () => {
+    mockCollectOobApiKey.mockImplementationOnce(async () => {
+      credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST());
+      return { password: encryptPassword('new-value'), persist: true };
+    });
+
+    const result = await registerMember(input('race-persist', '/home/testuser/git/race2'));
+
+    expect(result).toContain('Member registered successfully');
+    const stored = credentialResolve(NAME);
+    expect(stored).toHaveProperty('plaintext', 'new-value');
+    expect((stored as any).meta.scope).toBe('persistent');
   });
 });

@@ -13,6 +13,7 @@ import { resetMemberBibleViews } from '../../src/services/knowledge/member-bible
 import { kbQuery, MEMBER_DEFAULT_LIMIT, MEMBER_SLIM_ROW_KEYS } from '../../src/tools/kb-query.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
 import { BARE_BIBLE_PATH, loadQueries } from '../helpers/kb-recall-eval.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER-session kb_query defaults: a member read that gives no limit returns
 // at most MEMBER_DEFAULT_LIMIT slim rows (no content field) and no L2 content,
@@ -69,15 +70,15 @@ beforeAll(() => {
   backupAndResetRegistry();
   resetMemberBibleViews();
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-member-defaults-'));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('MEMBER kb_query defaults', () => {
+describe('MEMBER kb_query defaults', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let repo: string;
 
   beforeAll(async () => {
@@ -94,7 +95,7 @@ describe('MEMBER kb_query defaults', () => {
       content_hash: '', content_hash_type: 'sha256', stale: false, flagged_for_review: false,
       author: 'test', source: 'doer', confidence: 'INFERRED', scope: 'project',
     } as KBEntryInput, { importMode: true, preferredId: 'own-inferred', verbatim: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('no limit: at most the member cap, slim rows without content, CONFIRMED only, no L2 content', async () => {
     const out = JSON.parse(await asMember(() => kbQuery({ query: 'gizmo pipeline' })));
@@ -158,7 +159,7 @@ function quantile(sorted: number[], q: number): number {
   return sorted[i];
 }
 
-describe('member kb_query result size on the real query set', () => {
+describe('member kb_query result size on the real query set', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('the default member read is much smaller than the previous default (explicit limit 20)', async () => {
     // The pinned bare bible, minus its carried hashes (they describe the
     // original files, not the stand-ins created here).

@@ -7,6 +7,7 @@ import { getKbProviders, resetKbProviders } from '../../src/services/knowledge/k
 import { kbCapture } from '../../src/tools/kb-capture.js';
 import { kbList } from '../../src/tools/kb-list.js';
 import { kbSessionPrime } from '../../src/tools/kb-session-prime.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // apra-fleet-b4g.4: a remote member's repo_path does not exist on this host,
 // but repo_remote_url routes the call to the REAL shared project KB. The anchor
@@ -50,14 +51,14 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-remote-anchor-'));
   tok = path.basename(tmp).replace(/[^a-z0-9]/gi, '').toLowerCase();
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_session_prime from a repo path that does not exist on this host (apra-fleet-b4g.4)', () => {
+describe('kb_session_prime from a repo path that does not exist on this host (apra-fleet-b4g.4)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('A: leaves a healthy entry captured from the real local clone at stale=0, and kb_list still returns it', async () => {
     const remoteUrl = `git@github.com:acme/anchor-a-${tok}.git`;
     const localClone = makeClone(tmp, 'local-clone', remoteUrl);
@@ -119,7 +120,7 @@ describe('kb_session_prime from a repo path that does not exist on this host (ap
   });
 });
 
-describe('freshnessSweep anchoring (apra-fleet-b4g.4 criterion 5)', () => {
+describe('freshnessSweep anchoring (apra-fleet-b4g.4 criterion 5)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('with no explicit root, sweeps against the provider anchor -- not the process cwd', async () => {
     const remoteUrl = `git@github.com:acme/anchor-sweep-${tok}.git`;
     const localClone = makeClone(tmp, 'local-clone', remoteUrl);

@@ -16,6 +16,7 @@ import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -24,12 +25,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-bible-commit-http-skip'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-bible-commit-http-skip', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -105,11 +106,11 @@ beforeAll(async () => {
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('kb-bible-commit-http-skip: server did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -130,15 +131,15 @@ beforeEach(() => {
   git(clone, ['commit', '--quiet', '-m', 'seed']);
   git(clone, ['push', '--quiet', 'origin', 'main']);
   remoteUrl = `https://example.invalid/kb-bible-http-skip-${crypto.randomUUID()}.git`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit under the http KB provider', () => {
+describe('kb_bible_commit under the http KB provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('resolves with bible_skipped, touches no file or commit, and makes no request', async () => {
     await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder: clone });
     const providers = await getKbProviders(clone, remoteUrl);
@@ -165,7 +166,7 @@ describe('kb_bible_commit under the http KB provider', () => {
   });
 });
 
-describe('kb_bible_commit under the sqlite KB provider is unchanged', () => {
+describe('kb_bible_commit under the sqlite KB provider is unchanged', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('still merges and commits a CONFIRMED basis-qualifying entry, with no bible_skipped key', async () => {
     await kbSetup({ provider: 'sqlite' }, { folder: clone });
     const providers = await getKbProviders(clone, remoteUrl);
@@ -191,7 +192,7 @@ describe('kb_bible_commit under the sqlite KB provider is unchanged', () => {
   });
 });
 
-describe('kb_bible_commit http skip and the existing bible file', () => {
+describe('kb_bible_commit http skip and the existing bible file', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   function writeBible(content: string): void {
     fs.mkdirSync(path.join(clone, '.fleet'), { recursive: true });
     fs.writeFileSync(path.join(clone, BIBLE_REL), content, 'utf-8');
@@ -248,7 +249,7 @@ describe('kb_bible_commit http skip and the existing bible file', () => {
   });
 });
 
-describe('kb_bible_commit withdrawals and restores under the http KB provider', () => {
+describe('kb_bible_commit withdrawals and restores under the http KB provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const NOTE = 'the cited guard was removed when the reader was rewritten';
   const readBible = () => JSON.parse(fs.readFileSync(path.join(clone, BIBLE_REL), 'utf-8'));
 

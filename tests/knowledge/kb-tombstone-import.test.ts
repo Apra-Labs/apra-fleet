@@ -21,6 +21,7 @@ import { commitWorkTree } from '../helpers/commit-work-tree.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -31,12 +32,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // (E-KB-HTTP-PROJECT-MISMATCH naming the other suite's kb-server project).
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-tombstone-import'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-tombstone-import', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -246,7 +247,7 @@ beforeEach(async () => {
     const provider = path.resolve(folder) === path.resolve(cloneA) ? providerA : providerB;
     return { project: provider, global: provider, projectSlug: 'test' } as any;
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   providerA.close();
@@ -254,9 +255,9 @@ afterEach(() => {
   resetMemberBibleViews();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('a demotion crosses clones through the committed bible', () => {
+describe('a demotion crosses clones through the committed bible', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('scenario 1: B applies the tombstone to Y, and the never-exported X is byte-unchanged', async () => {
     // --- clone A publishes Y ---
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
@@ -431,7 +432,7 @@ describe('a demotion crosses clones through the committed bible', () => {
   });
 });
 
-describe('the member bible view stops listing a tombstoned entry', () => {
+describe('the member bible view stops listing a tombstoned entry', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('after the commit the LOCAL view omits Y, and the new bible is read rather than the cached slot', async () => {
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
     const keep = await confirmedCiting(providerA, cloneA, 'Kappa', 'src/k.ts');
@@ -493,7 +494,7 @@ describe('the member bible view stops listing a tombstoned entry', () => {
   });
 });
 
-describe('the cold seed omits a bible id this clone no longer trusts', () => {
+describe('the cold seed omits a bible id this clone no longer trusts', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // The project-bible cold seed fires only for a NON-member session whose KB
   // returns fewer than COLD_KB_MAX top_entries. kbSessionPrime({}) passes no
   // hint_symbols/hint_modules/session_files, so prime() returns NOTHING and the
@@ -564,7 +565,7 @@ describe('the cold seed omits a bible id this clone no longer trusts', () => {
     // The cold seed reads only the bible committed at HEAD.
     git(cloneB, ['add', '.fleet/kb-canonical.json']);
     git(cloneB, ['commit', '--quiet', '-m', 'bible', '--', '.fleet/kb-canonical.json']);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('case 1: a bible id whose local row is INFERRED is omitted', async () => {
     expect(await seededIds()).not.toContain(INFERRED);
@@ -604,7 +605,7 @@ describe('the cold seed omits a bible id this clone no longer trusts', () => {
 
 // One re-promotion rule for import and export, keyed on when the row was
 // PROMOTED as its bible recorded it -- never on the local import time.
-describe('one re-promotion rule, based on the bible-carried updated_at', () => {
+describe('one re-promotion rule, based on the bible-carried updated_at', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('B imported the OLD bible after A demoted: the later tombstone still demotes B', async () => {
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
     await kbBibleCommit({ ids: [y], ...BASE }, { folder: cloneA });
@@ -658,7 +659,7 @@ describe('one re-promotion rule, based on the bible-carried updated_at', () => {
   });
 });
 
-describe('a re-promotion on one clone is not undone by another', () => {
+describe('a re-promotion on one clone is not undone by another', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // A demotes Y, B applies the tombstone, A re-promotes Y and commits it. B's
   // import skips Y (the id exists), so B stays INFERRED. B's next empty bible
   // commit must NOT tombstone Y again: the bible entry was promoted after B's
@@ -741,7 +742,7 @@ describe('a re-promotion on one clone is not undone by another', () => {
   });
 });
 
-describe('a bible-carried updated_at is clamped to the import time', () => {
+describe('a bible-carried updated_at is clamped to the import time', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a future-dated entry is stored at the import time, so a later tombstone still demotes it', async () => {
     const k = await confirmedCiting(providerA, cloneA, 'Kappa', 'src/k.ts');
     await kbBibleCommit({ ids: [k], ...BASE }, { folder: cloneA });
@@ -768,7 +769,7 @@ describe('a bible-carried updated_at is clamped to the import time', () => {
 // A future-dated tombstone `at` must not become a future demoted_at: a later
 // re-promotion would then count as withdrawn against it, and B's every-call
 // loop would tombstone the re-promoted entry again -- the flap.
-describe('a bible-carried tombstone at is clamped to now where it is read', () => {
+describe('a bible-carried tombstone at is clamped to now where it is read', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('B stores a demoted_at no later than the import, and a later re-promotion on A is not re-tombstoned by B', async () => {
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
     await kbBibleCommit({ ids: [y], ...BASE }, { folder: cloneA });
@@ -807,7 +808,7 @@ describe('a bible-carried tombstone at is clamped to now where it is read', () =
 // The every-call exception must not trust a bible entry dated in the future:
 // clamping it to now would still put it after every past demoted_at, so a
 // future-dated entry would block the tombstone forever.
-describe('a future-dated bible entry is not a re-promotion', () => {
+describe('a future-dated bible entry is not a re-promotion', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('the next bible commit from the demoted clone removes it and restores the tombstone', async () => {
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
     const keep = await confirmedCiting(providerA, cloneA, 'Kappa', 'src/k.ts');
@@ -827,7 +828,7 @@ describe('a future-dated bible entry is not a re-promotion', () => {
   });
 });
 
-describe('the bible_updated_at migration is guarded and backfills', () => {
+describe('the bible_updated_at migration is guarded and backfills', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('re-adds the column on re-init after it is dropped, and the next import records the carried updated_at', async () => {
     const k = await confirmedCiting(providerA, cloneA, 'Kappa', 'src/k.ts');
     await kbBibleCommit({ ids: [k], ...BASE }, { folder: cloneA });
@@ -854,7 +855,7 @@ describe('the bible_updated_at migration is guarded and backfills', () => {
   });
 });
 
-describe('tombstones are a v3 envelope field only', () => {
+describe('tombstones are a v3 envelope field only', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a v2 envelope carrying demotions demotes nothing', async () => {
     const y = await confirmedCiting(providerA, cloneA, 'Ypsilon', 'src/y.ts');
     await kbBibleCommit({ ids: [y], ...BASE }, { folder: cloneA });
@@ -875,7 +876,7 @@ describe('tombstones are a v3 envelope field only', () => {
 // clone still holding it CONFIRMED, with updated_at = promoted_at || created_at
 // -- for an imported row, that clone's LOCAL IMPORT TIME. This builds that file
 // exactly and checks what the current version then does with it.
-describe('a 0.4.4 rewrite followed by the current version', () => {
+describe('a 0.4.4 rewrite followed by the current version', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   /** The updated_at a 0.4.4 kb_export writes for a row: promoted_at || created_at. */
   function updatedAtWrittenBy044(provider: SqliteProvider, id: string): string {
     const r = row(provider, id)!;

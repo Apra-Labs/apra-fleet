@@ -15,6 +15,7 @@ import { kbCapture } from '../../src/tools/kb-capture.js';
 import { credentialDelete } from '../../src/services/credential-store.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { isolateGitConfig } from './isolate-git-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Live end-to-end check of a named KB credential (kb_setup token
 // {{secret.NAME}}) against the BUILT kb-server running as a separate process
@@ -175,9 +176,9 @@ afterAll(async () => {
   // No leftover process or files after the run.
   await waitFor(async () => !pidAlive(childPid), 'kb-server process to exit', 5000);
   expect(fs.existsSync(scratch)).toBe(false);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('named KB credential: live rotation against the built kb-server', () => {
+describe('named KB credential: live rotation against the built kb-server', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('rotates, expires and goes missing without restarting the server or provider', async () => {
     // 1. server file = A, secret = A: capture OK
     setSecret(TOKEN_A);

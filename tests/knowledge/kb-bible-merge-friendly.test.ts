@@ -11,12 +11,13 @@ import { kbImport } from '../../src/tools/kb-import.js';
 import { parseBibleDocument } from '../../src/services/knowledge/bible-import.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads: the
 // per-run one is shared by every file, and so is the KB config in it.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-bible-merge-friendly'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // The bible is merged by plain git text merge (a hosted merge runs no custom
 // merge driver). Two branches that each add different entries and tombstones
@@ -55,13 +56,13 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as never);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 async function confirmed(n: number): Promise<string> {
   const { id } = await provider.capture({
@@ -78,7 +79,7 @@ function readBible(): { version: number; provenance: Record<string, unknown>; en
   return JSON.parse(fs.readFileSync(path.join(repo, BIBLE_REL), 'utf-8'));
 }
 
-describe('bible text merge', () => {
+describe('bible text merge', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('two branches that each add different entries and tombstones merge with no conflict', async () => {
     // Ten CONFIRMED ids, sorted, so each branch's additions land in a known gap
     // between two base items -- ids are random, positions are not.
@@ -151,7 +152,7 @@ describe('bible text merge', () => {
   }, 60000);
 });
 
-describe('upgrade safety', () => {
+describe('upgrade safety', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a bible with the legacy provenance (commit, entry_count) still imports', async () => {
     const example = JSON.parse(fs.readFileSync(
       path.join(REPO_ROOT, 'memory-contract', 'v1', 'bible', 'examples', 'v2-envelope.json'), 'utf-8'));

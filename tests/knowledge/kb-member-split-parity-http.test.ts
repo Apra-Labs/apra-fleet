@@ -24,6 +24,7 @@ import { FLEET_DIR } from '../../src/paths.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER mixed-tier reads ([CONFIRMED, INFERRED]) through the split read
 // (kb-self.ts getMemberSplitRead), once over SQLite and once over http against
@@ -300,11 +301,11 @@ beforeAll(async () => {
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('kb-member-split-parity: kb-server did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   useSqlite();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   // Guarded: a failed beforeAll may not have started the server.
@@ -313,9 +314,9 @@ afterAll(async () => {
   restoreRegistry();
   fs.rmSync(TOKEN_PATH, { force: true });
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('MEMBER mixed-tier split read: SQLite and http (real kb-server) return the same result', () => {
+describe('MEMBER mixed-tier split read: SQLite and http (real kb-server) return the same result', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   for (const [index, read] of READS.entries()) {
     it(`${read.tool} #${index}: identical shape and content over SQLite and over http`, async () => {
       useSqlite();
