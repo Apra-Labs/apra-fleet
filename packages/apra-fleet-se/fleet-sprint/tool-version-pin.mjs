@@ -50,7 +50,7 @@ export function bdConflictedPullAffected(version) {
 
 /** The warning text (no prefix), same wording as the installer's. */
 export function bdConflictedPullWarningText(version) {
-    return `bd ${version} is affected by a known issue: a conflicted dolt pull can silently drop parent-child and blocks links (fixed in bd ${BEADS_CONFLICTED_PULL_FIXED_IN}). Links are verified before push; after any conflicted pull check them (see skills/fleet/beads-conflict-resolution.md).`;
+    return `bd ${version} is affected by a known issue: a conflicted dolt pull can silently drop parent-child and blocks links (fixed in bd ${BEADS_CONFLICTED_PULL_FIXED_IN}, which is not yet supported here: do not upgrade to it). Links are verified before push; after any conflicted pull check them (see skills/fleet/beads-conflict-resolution.md).`;
 }
 
 /** The dolt pin is dolt-settle.mjs's; re-exported, never duplicated. */

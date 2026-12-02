@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BEADS_PACKAGE } from '../src/cli/beads-pin.js';
+import { BEADS_PACKAGE, BEADS_VERSION } from '../src/cli/beads-pin.js';
 
 // Doc contract: every pm entry point that writes to beads first checks the bd
 // version against the pin and STOPs on a mismatch. The skills are prompts, so
@@ -9,6 +9,8 @@ import { BEADS_PACKAGE } from '../src/cli/beads-pin.js';
 
 const pmDir = path.resolve(__dirname, '..', 'packages', 'apra-fleet-se', 'apra-pm', 'skills', 'pm');
 const read = (f: string) => fs.readFileSync(path.join(pmDir, f), 'utf-8');
+// The major.minor the gates accept, derived from the pin so a bump cannot leave stale "(X.Y)" text.
+const PIN_MAJOR_MINOR = BEADS_VERSION.split('.').slice(0, 2).join('.');
 
 // [file, regex marking the point the gate must precede]
 const ENTRY_POINTS: Array<[string, RegExp]> = [
@@ -27,6 +29,19 @@ describe('pm bd version gate', () => {
         expect(gate, 'no "bd version" check').toBeGreaterThanOrEqual(0);
         expect(text).toContain(BEADS_PACKAGE);
         expect(text).toContain(`npm install -g ${BEADS_PACKAGE}`);
+      });
+
+      it('names the pinned major.minor in the gate, and no other', () => {
+        const window = text.slice(gate, gate + 900);
+        const literals = [...window.matchAll(/\((\d+\.\d+)\)/g)].map((m) => m[1]);
+        expect(literals.length, 'no "(X.Y)" major.minor literal in the gate').toBeGreaterThan(0);
+        for (const mm of literals) expect(mm).toBe(PIN_MAJOR_MINOR);
+      });
+
+      it('runs bd recompute-blocked after a matching version, before the first bd write', () => {
+        const recompute = text.indexOf('bd recompute-blocked');
+        expect(recompute, 'no bd recompute-blocked step').toBeGreaterThan(gate);
+        expect(recompute).toBeLessThan(text.search(firstWrite));
       });
 
       it('places the check before the first bd write', () => {
