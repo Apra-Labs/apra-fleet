@@ -96,11 +96,6 @@ const fleetSkills = collectFiles(join(root, 'skills', 'fleet'), 'skills/fleet');
 // nothing left for dist-pm.mjs to resolve here.)
 const agentsDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents');
 const agents = collectFiles(agentsDir, 'packages/apra-fleet-se/apra-pm/agents', 'packages/apra-fleet-se/apra-pm/agents');
-const autoSprintArgsSkill = collectFiles(
-  join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', 'auto-sprint-args'),
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args',
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args'
-);
 // fleet-sprint-cli helper skill -- ships inside the fleet-sprint package and is
 // installed for EVERY LLM provider (not provider-specific).
 const fleetSprintCliSkill = collectFiles(
@@ -151,17 +146,6 @@ if (Object.keys(skills).length === 0) {
 if (Object.keys(agents).length === 0) {
   console.error('Error: apra-pm directory is missing (agents is empty).');
   process.exit(1);
-}
-
-// Workflows: apra-pm source preferred, dist/ fallback (from dist-pm.mjs copy)
-const workflowsVendorDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows');
-const workflowsDistDir = join(root, 'dist', 'workflows');
-const workflowsSrcDir = existsSync(workflowsVendorDir) ? workflowsVendorDir : workflowsDistDir;
-const workflows = {};
-if (existsSync(workflowsSrcDir)) {
-  for (const [name, assetPath] of Object.entries(collectFiles(workflowsSrcDir, workflowsSrcDir.replace(/\\/g, '/'), workflowsSrcDir.replace(/\\/g, '/')))) {
-    if (name.endsWith('.js')) workflows[name] = assetPath;
-  }
 }
 
 // Workflow runtime: the two @apralabs packages (workflow engine + client) plus
@@ -236,11 +220,9 @@ const manifest = {
   skills,
   fleetSkills,
   agents,
-  workflows,
   workflowRuntime,
   agentSchemas,
   builtinWorkflows,
-  autoSprintArgsSkill,
   fleetSprintCliSkill,
   fleetSupervisorSkill,
   claudePlugins,
@@ -253,11 +235,9 @@ console.log(`  Scripts:      ${Object.keys(scripts).length} files`);
 console.log(`  Skills (pm):  ${Object.keys(skills).length} files`);
 console.log(`  Skills (fleet): ${Object.keys(fleetSkills).length} files`);
 console.log(`  Agents:       ${Object.keys(agents).length} files`);
-console.log(`  Workflows:    ${Object.keys(workflows).length} files`);
 console.log(`  Workflow runtime:   ${Object.keys(workflowRuntime).length} files`);
 console.log(`  Agent schemas:      ${Object.keys(agentSchemas).length} files`);
 console.log(`  Built-in workflows: ${Object.keys(builtinWorkflows).length} files`);
-console.log(`  Skill (auto-sprint-args): ${Object.keys(autoSprintArgsSkill).length} files`);
 console.log(`  Skill (fleet-sprint-cli): ${Object.keys(fleetSprintCliSkill).length} files`);
 console.log(`  Skill (fleet-supervisor): ${Object.keys(fleetSupervisorSkill).length} files`);
 console.log(`  Claude plugins (fleet-status mod): ${Object.keys(claudePlugins).length} files`);
@@ -293,11 +273,6 @@ for (const [, relPath] of Object.entries(agents)) {
   assets[relPath] = join(root, relPath);
 }
 
-// Add auto-sprint.js workflow as a named asset for SEA extraction
-for (const [name, relPath] of Object.entries(workflows)) {
-  assets[name] = existsSync(relPath) ? relPath : join(root, relPath);
-}
-
 // Add workflow-runtime, agent-schema, and built-in-workflow files
 for (const [, relPath] of Object.entries(workflowRuntime)) {
   assets[relPath] = join(root, relPath);
@@ -306,10 +281,6 @@ for (const [, relPath] of Object.entries(agentSchemas)) {
   assets[relPath] = join(root, relPath);
 }
 for (const [, relPath] of Object.entries(builtinWorkflows)) {
-  assets[relPath] = join(root, relPath);
-}
-// Add auto-sprint-args skill files
-for (const [, relPath] of Object.entries(autoSprintArgsSkill)) {
   assets[relPath] = join(root, relPath);
 }
 // Add fleet-sprint-cli skill files

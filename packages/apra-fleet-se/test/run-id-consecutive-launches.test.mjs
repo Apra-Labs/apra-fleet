@@ -82,7 +82,7 @@ async function launchAndWaitForTerminal({ runId, env }) {
     const engine = new WorkflowEngine(workflow);
     const server = createDashboardViewer(workflow, {
         port: 0,
-        name: 'auto-sprint',
+        name: 'fleet-sprint',
         env,
         runId,
         debounceMs: 200,
@@ -127,7 +127,7 @@ describe('apra-fleet-k7b.5: run-id keyed engine run-state across consecutive sup
 
     test('buildSprintArgv() emits --run-id in the child argv', () => {
         const args = buildSprintArgv({
-            issue: 'PROJ-1', members: 'alice', branch: 'auto-sprint/x', base: 'main',
+            issue: 'PROJ-1', members: 'alice', branch: 'fleet-sprint/x', base: 'main',
             viewerPort: 8080, runId: 'PROJ-1-abc123',
         });
         const ri = args.indexOf('--run-id');
@@ -136,18 +136,18 @@ describe('apra-fleet-k7b.5: run-id keyed engine run-state across consecutive sup
     });
 
     test('cli.mjs consumes --run-id via parseCliArgs and prefers it over --branch', () => {
-        const argv = ['--issue', 'bd-1', '--members', 'local', '--branch', 'auto-sprint/x', '--base', 'main', '--run-id', 'PROJ-1-abc123'];
+        const argv = ['--issue', 'bd-1', '--members', 'local', '--branch', 'fleet-sprint/x', '--base', 'main', '--run-id', 'PROJ-1-abc123'];
         assert.equal(computeEffectiveRunId(argv), 'PROJ-1-abc123');
     });
 
     test('cli.mjs falls back to the branch name when --run-id is absent (standalone CLI launch)', () => {
-        const argv = ['--issue', 'bd-1', '--members', 'local', '--branch', 'auto-sprint/x', '--base', 'main'];
-        assert.equal(computeEffectiveRunId(argv), 'auto-sprint/x');
+        const argv = ['--issue', 'bd-1', '--members', 'local', '--branch', 'fleet-sprint/x', '--base', 'main'];
+        assert.equal(computeEffectiveRunId(argv), 'fleet-sprint/x');
     });
 
     test('two consecutive supervisor-spawned launches on the SAME branch produce two distinct old_runs/<runId>.json files, neither overwriting the other, each with its own terminalReason', async () => {
         const env = { ...process.env, APRA_FLEET_DATA_DIR: dataDir };
-        const branch = 'auto-sprint/same-branch';
+        const branch = 'fleet-sprint/same-branch';
 
         // Launch 1: supervisor mints its own ledger sprintId and forwards it
         // as --run-id (mirrors createSprintController -> buildSprintArgv,

@@ -18,9 +18,7 @@ Have an idea? [Open a feature request](https://github.com/Apra-Labs/apra-fleet/i
 - **`fleet-sprint`: an autonomous multi-agent sprint engine** -- plan ->
   develop -> review -> harvest cycles run by planner/doer/reviewer role
   agents against a real git repo, with beads (`bd`) as the task DAG and
-  Dolt as the sync backend. Renamed from `auto-sprint` to end the
-  confusion with Claude Code's unrelated `/auto-sprint` script; source
-  lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
+  Dolt as the sync backend. Source lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
   itself built by it (see the dashboard recording in README.md).
 - **`apra-fleet workflow <name>`: a general-purpose workflow runner** --
   the `packages/apra-fleet-workflow` engine gives workflows typed errors,

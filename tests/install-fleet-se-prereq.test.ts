@@ -28,7 +28,7 @@ vi.mock('node:fs');
 vi.mock('node:child_process');
 
 const BASE_MANIFEST = {
-  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {},
+  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {},
 };
 
 const probes = (node: string | null, npm: string | null) => ({

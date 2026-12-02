@@ -38,14 +38,14 @@ import {
 // ASCII only.
 // =============================================================================
 
-const TITLE = 'Auto-sprint [PASS]: it\'s "quoted" 100% done';
+const TITLE = 'fleet-sprint [PASS]: it\'s "quoted" 100% done';
 const BODY = 'Notes: say "hi"\nsecond line\ttab, backslash \\ then \\"escaped\\", $env:PATH %PATH% `tick`';
 
 const ADO_PARAMS = Object.freeze({
     provider: 'azure-devops',
     repoRef: { org: 'apralabs', project: 'e2e-fleet-testing', repo: 'fleet-e2e-toy' },
     base: 'main',
-    head: 'auto-sprint/feat-x',
+    head: 'fleet-sprint/feat-x',
     title: TITLE,
     body: BODY,
     token: 'PAT-TOKEN-abc123',
@@ -54,7 +54,7 @@ const GH_PARAMS = Object.freeze({
     provider: 'github',
     repo: 'Apra-Labs/apra-fleet',
     base: 'main',
-    head: 'auto-sprint/feat-x',
+    head: 'fleet-sprint/feat-x',
     title: TITLE,
     body: BODY,
     token: 'ghs_tok',
@@ -182,7 +182,7 @@ describe('builders: on a PowerShell member curl.exe receives @<path> intact and 
             const built = buildCreatePrCommand({ ...ADO_PARAMS, os: target.os, shell: target.shell, payload_path: PS_PAYLOAD_PATH });
             assert.deepEqual(nativeDataBinaryArg(built.command), [`@${PS_PAYLOAD_PATH}`]);
             assert.deepEqual(JSON.parse(built.payload.content), {
-                sourceRefName: 'refs/heads/auto-sprint/feat-x',
+                sourceRefName: 'refs/heads/fleet-sprint/feat-x',
                 targetRefName: 'refs/heads/main',
                 title: TITLE,
                 description: BODY,
@@ -201,7 +201,7 @@ describe('builders: on a PowerShell member curl.exe receives @<path> intact and 
         test(`github create-pull-request (${target.label})`, () => {
             const built = buildCreatePrCommand({ ...GH_PARAMS, os: target.os, shell: target.shell, payload_path: PS_PAYLOAD_PATH });
             assert.deepEqual(nativeDataBinaryArg(built.command), [`@${PS_PAYLOAD_PATH}`]);
-            assert.deepEqual(JSON.parse(built.payload.content), { title: TITLE, head: 'auto-sprint/feat-x', base: 'main', body: BODY });
+            assert.deepEqual(JSON.parse(built.payload.content), { title: TITLE, head: 'fleet-sprint/feat-x', base: 'main', body: BODY });
         });
 
         test(`github comment (${target.label})`, () => {

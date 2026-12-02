@@ -19,15 +19,15 @@ describe('VCSModule.buildCreatePrCommand', () => {
             provider: 'github',
             repo: 'Apra-Labs/apra-fleet',
             base: 'main',
-            head: 'auto-sprint/feature-x',
-            title: 'Auto-sprint: feature-x',
+            head: 'fleet-sprint/feature-x',
+            title: 'fleet-sprint: feature-x',
             body: 'PASS -- see report',
             token: 'ghs_abcdef123456',
         });
 
         const expectedPayload = JSON.stringify({
-            title: 'Auto-sprint: feature-x',
-            head: 'auto-sprint/feature-x',
+            title: 'fleet-sprint: feature-x',
+            head: 'fleet-sprint/feature-x',
             base: 'main',
             body: 'PASS -- see report',
         });
@@ -59,7 +59,7 @@ describe('VCSModule.buildCreatePrCommand', () => {
             provider: 'github',
             repo: 'Apra-Labs/apra-fleet',
             base: 'main',
-            head: 'auto-sprint/feature-x',
+            head: 'fleet-sprint/feature-x',
             title: "Fix doer's crash",
             token: 'ghs_abcdef123456',
             os: 'windows',
@@ -77,7 +77,7 @@ describe('VCSModule.buildCreatePrCommand', () => {
             provider: 'github',
             repo: 'Apra-Labs/apra-fleet',
             base: 'main',
-            head: 'auto-sprint/feature-x',
+            head: 'fleet-sprint/feature-x',
             title: "Fix doer's crash",
             token: 'ghs_abcdef123456',
         };
@@ -342,8 +342,8 @@ describe('VCSModule GitHub PR/comment builders: Windows-safe curl (apra-fleet-ot
         provider: 'github',
         repo: 'Apra-Labs/apra-fleet',
         base: 'main',
-        head: 'auto-sprint/feature-x',
-        title: 'Auto-sprint: feature-x',
+        head: 'fleet-sprint/feature-x',
+        title: 'fleet-sprint: feature-x',
         body: 'PASS -- see report',
         token: 'ghs_abcdef123456',
     };
@@ -356,8 +356,8 @@ describe('VCSModule GitHub PR/comment builders: Windows-safe curl (apra-fleet-ot
     };
 
     const prPayload = JSON.stringify({
-        title: 'Auto-sprint: feature-x',
-        head: 'auto-sprint/feature-x',
+        title: 'fleet-sprint: feature-x',
+        head: 'fleet-sprint/feature-x',
         base: 'main',
         body: 'PASS -- see report',
     });

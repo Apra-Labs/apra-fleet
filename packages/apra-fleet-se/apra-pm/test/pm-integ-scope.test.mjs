@@ -8,10 +8,9 @@ import { dirname, join } from 'node:path';
 // ONLY the features in THIS sprint's root subtree, never the whole beads DB. The scoping is
 // DETERMINISTIC and lives in ONE place -- the orchestrator (sprint.md Test phase) enumerates
 // the sprint-root subtree's open features and hands the runner an explicit feature-id list;
-// the runner does zero graph reasoning. This mirrors the auto-sprint (s10) getSprintOpenFeatures
-// fix, but /pm always has a single sprint root (bd create "sprint: <name>"), so the orchestrator
-// -- which already enumerates that subtree for the goal-check -- owns the scoping. See
-// integ-scope.test.mjs for the s10 analog.
+// the runner does zero graph reasoning. /pm always has a single sprint root (bd create
+// "sprint: <name>"), so the orchestrator -- which already enumerates that subtree for the
+// goal-check -- owns the scoping.
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const agentMd = readFileSync(join(dir, '../agents/integ-test-runner.md'), 'utf-8');

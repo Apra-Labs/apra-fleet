@@ -108,27 +108,6 @@ describe('stripComments', () => {
     expect(out).not.toContain('drop me');
   });
 
-  it('keeps the PURE_FUNCTIONS markers (read at install time) and strips prose mentioning them', () => {
-    const src = [
-      '// PURE_FUNCTIONS_BEGIN -- extracted by tests',
-      '// helper doc',
-      'function f() { return 1; }',
-      '// PURE_FUNCTIONS_END',
-      '// note: stays below PURE_FUNCTIONS_END only in prose',
-      '',
-    ].join('\n');
-    const out = strip(src);
-    expect(out).toContain('// PURE_FUNCTIONS_BEGIN -- extracted by tests');
-    expect(out).toContain('// PURE_FUNCTIONS_END');
-    expect(out).not.toContain('helper doc');
-    expect(out).not.toContain('in prose');
-    // The same extraction src/cli/install.ts performs still works.
-    const s = out.indexOf('// PURE_FUNCTIONS_BEGIN');
-    const e = out.indexOf('// PURE_FUNCTIONS_END');
-    expect(s).toBeGreaterThanOrEqual(0);
-    expect(e).toBeGreaterThan(s);
-  });
-
   it('preserves CRLF line terminators', () => {
     const src = '/* a\r\n b\r\n c */\r\nvar x = 1; // t\r\nvar y = 2;\r\n';
     const out = strip(src);

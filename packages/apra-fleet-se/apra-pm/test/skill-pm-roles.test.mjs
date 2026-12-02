@@ -67,20 +67,8 @@ test('SKILL.md includes a dispatch condition for each lifecycle-support role', (
     'SKILL.md must state harvester dispatch condition (sprint close)');
 });
 
-// 4. SKILL.md must not reference /auto-sprint (no cross-skill coupling)
-test('SKILL.md must not reference /auto-sprint', () => {
-  assert.doesNotMatch(skillMd, /\/auto-sprint/,
-    'SKILL.md must not reference /auto-sprint');
-});
-
-// 5. Lifecycle-support roles must not mention /auto-sprint
-test('SKILL.md lifecycle-support roles must not mention /auto-sprint', () => {
-  assert.doesNotMatch(skillMd, /also used by.*\/auto-sprint|\/auto-sprint.*also used/is,
-    'SKILL.md must not state that lifecycle agents are also used by /auto-sprint');
-});
-
-// 6. No auto-sprint internals leaked
-test('SKILL.md does not leak auto-sprint internals (calibration.json or model-id strings)', () => {
+// 4. No sprint-engine internals leaked
+test('SKILL.md does not leak sprint-engine internals (calibration.json or model-id strings)', () => {
   assert.doesNotMatch(skillMd, /calibration\.json/,
     'SKILL.md must not contain "calibration.json"');
   assert.doesNotMatch(skillMd, /claude-opus-4/,

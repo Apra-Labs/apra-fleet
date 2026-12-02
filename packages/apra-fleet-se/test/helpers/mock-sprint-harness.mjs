@@ -11,7 +11,7 @@ import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Deterministic, CI-friendly mock of a full auto-sprint cycle driven against
+// Deterministic, CI-friendly mock of a full fleet-sprint cycle driven against
 // packages/apra-fleet-se/fleet-sprint/runner.js. No live MCP server, no
 // Math.random(), no fixed multi-second sleeps -- every branch below matches
 // the EXACT lowercase `agentType` strings runner.js dispatches:
@@ -81,7 +81,7 @@ export const MOCK_REVIEW_MERGE_BASE_SHA = 'c0ffee0000000000000000000000000000c0f
 // sprint_id -- can compute the identical value with the same `tag` from
 // inside its OWN process).
 export function uniqueMockBranch(tag) {
-    return `auto-sprint/mock-sprint-${tag}-${process.pid}`;
+    return `fleet-sprint/mock-sprint-${tag}-${process.pid}`;
 }
 
 // Helper to run shell commands in JS
@@ -1500,7 +1500,7 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                         pullRequestId: 101,
                         codeReviewId: 101,
                         status: 'active',
-                        sourceRefName: 'refs/heads/auto-sprint/mock-sprint',
+                        sourceRefName: 'refs/heads/fleet-sprint/mock-sprint',
                         targetRefName: 'refs/heads/main',
                         title: 'Sprint PR',
                         url: 'https://dev.azure.com/mock-org/_apis/git/repositories/e1a2b3c4/pullRequests/101',
@@ -2473,7 +2473,7 @@ export async function runDevelopLoopScenario(tag, {
         const engine = new WorkflowEngine(workflow);
         const scriptPath = path.join(__dirname, '../../fleet-sprint/runner.js');
 
-        const branch = branchOverride || `auto-sprint/mock-${tag}`;
+        const branch = branchOverride || `fleet-sprint/mock-${tag}`;
         let error = null;
         let result = null;
         try {

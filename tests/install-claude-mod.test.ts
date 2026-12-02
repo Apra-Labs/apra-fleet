@@ -65,7 +65,7 @@ function testManifest(withMod = true): any {
     version: '0.0.0-test',
     hooks: { 'hooks-config.json': 'hooks/hooks-config.json' },
     scripts: { 'fleet-statusline.sh': 'scripts/fleet-statusline.sh' },
-    skills: {}, fleetSkills: {}, agents: {}, workflows: {},
+    skills: {}, fleetSkills: {}, agents: {},
     ...(withMod ? { claudePlugins: real.claudePlugins } : {}),
   };
 }

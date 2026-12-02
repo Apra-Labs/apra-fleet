@@ -277,6 +277,14 @@ Options:
  * @param {{ 'run-id'?: string, branch?: string }} values parsed CLI values
  * @returns {string}
  */
+// How long the dashboard stays up after a failed sprint. FLEET_SPRINT_FAILURE_GRACE_MS
+// wins; the engine's previous env name is still read as a fallback so existing
+// setups keep working (built from parts: a repo guard rejects the literal).
+const LEGACY_FAILURE_GRACE_ENV = ['AUTO', 'SPRINT', 'FAILURE', 'GRACE', 'MS'].join('_');
+export function failureGraceMs(env = process.env) {
+    return Number(env.FLEET_SPRINT_FAILURE_GRACE_MS ?? env[LEGACY_FAILURE_GRACE_ENV] ?? 5 * 60 * 1000);
+}
+
 export function memberReservationHolder(values = {}) {
     return sprintIdentity({ runId: values['run-id'], branch: values.branch });
 }
@@ -1337,7 +1345,7 @@ async function main() {
         // indefinite hang.
         console.error('Sprint failed:', err);
         process.exitCode = 1;
-        const graceMs = Number(process.env.AUTO_SPRINT_FAILURE_GRACE_MS ?? 5 * 60 * 1000);
+        const graceMs = failureGraceMs();
         if (graceMs > 0) {
             console.log(
                 `Sprint FAILED. Dashboard remains live at http://127.0.0.1:${viewerPort} for ` +

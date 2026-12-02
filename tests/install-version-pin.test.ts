@@ -80,7 +80,7 @@ beforeEach(() => {
   existing = new Set();
   setup();
   _setSeaOverride(false);
-  _setManifestOverride({ version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {} } as any);
+  _setManifestOverride({ version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {} } as any);
   process.env.APRA_FLEET_ENABLE_DOLT_INSTALL = '1';
   setDoltDeps({
     downloadAndExtractDolt: vi.fn().mockResolvedValue(DOLT_PATH),

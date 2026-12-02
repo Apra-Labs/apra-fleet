@@ -1,20 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { loadCostJs } from './helpers/load-cost-js.mjs';
 
-const src = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), '../.claude/workflows/auto-sprint.js'),
-  'utf-8'
-);
-const match = src.match(/\/\/ PURE_FUNCTIONS_BEGIN[^\n]*\n([\s\S]*?)\/\/ PURE_FUNCTIONS_END/);
-if (!match) throw new Error('PURE_FUNCTIONS_BEGIN/END markers not found in auto-sprint.js');
-const {
-  buildExecutionSummary,
-  buildSprintSummary,
-  // eslint-disable-next-line no-new-func
-} = new Function(`${match[1]}; return { buildExecutionSummary, buildSprintSummary };`)();
+const { buildExecutionSummary, buildSprintSummary } = loadCostJs();
 
 // -- shared sample logEntries --------------------------------------------------
 
@@ -74,54 +62,4 @@ test('buildExecutionSummary: null logEntries handled gracefully', () => {
     });
     assert.ok(typeof summaryText === 'string', 'must return string even with null logEntries');
   });
-});
-
-// -- 6. source-text wiring: buildExecutionSummary in Harvest flow --------------
-
-test('buildExecutionSummary is called in the Harvest flow before the harvester dispatch', () => {
-  // The call must appear before the harvester dispatch label.
-  const execIdx = src.indexOf('buildExecutionSummary(logEntries');
-  const harvestDispatch = src.indexOf("label: harvestLabel");
-  assert.ok(execIdx >= 0,
-    'buildExecutionSummary(logEntries, ...) call must exist in source');
-  assert.ok(harvestDispatch >= 0,
-    '"label: harvestLabel" must exist in source');
-  assert.ok(execIdx < harvestDispatch,
-    'buildExecutionSummary must be called before the harvester dispatch');
-});
-
-test('buildExecutionSummary output is appended to sprintSummary.summaryText', () => {
-  // The result must be merged into sprintSummary so both sections flow to .analysis.md.
-  assert.match(src, /sprintSummary\.summaryText\s*\+=.*executionSummary\.summaryText/,
-    'executionSummary.summaryText must be appended to sprintSummary.summaryText');
-});
-
-test('harvester dispatch receives sprintSummary.summaryText (which includes execution summary)', () => {
-  const harvestLabel = src.indexOf("label: harvestLabel");
-  // Look backward for the prompt that the harvester receives (up to 2000 chars before the label).
-  const region = src.slice(Math.max(0, harvestLabel - 2000), harvestLabel);
-  assert.match(region, /sprintSummary\.summaryText/,
-    'harvester dispatch prompt must embed sprintSummary.summaryText');
-});
-
-test('JS fallback path writes sprintSummary.summaryText (which includes execution summary)', () => {
-  const fallbackIdx = src.indexOf('harvest-analysis-fallback');
-  assert.ok(fallbackIdx >= 0, '"harvest-analysis-fallback" label must exist in source');
-  const region = src.slice(Math.max(0, fallbackIdx - 1500), fallbackIdx);
-  assert.match(region, /sprintSummary\.summaryText/,
-    'JS fallback must write sprintSummary.summaryText (containing execution summary) to artifact');
-});
-
-test('buildExecutionSummary output reaches .analysis.md on both harvester and fallback paths', () => {
-  // Wiring: executionSummary appended to sprintSummary -> sprintSummary used in both
-  // harvester prompt AND fallback shell write.
-  const appendMatch = src.match(
-    /sprintSummary\.summaryText\s*\+=.*executionSummary\.summaryText/
-  );
-  assert.ok(appendMatch, 'executionSummary.summaryText must be appended to sprintSummary.summaryText');
-
-  // Count how many times sprintSummary.summaryText flows to an artifact write (harvester + fallback).
-  const harvestCount = (src.match(/sprintSummary\.summaryText/g) || []).length;
-  assert.ok(harvestCount >= 3,
-    'sprintSummary.summaryText must appear at least 3 times (append, harvester prompt, fallback)');
 });

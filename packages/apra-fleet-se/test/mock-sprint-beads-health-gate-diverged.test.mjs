@@ -127,7 +127,7 @@ test(
                     result = await engine.executeFile(scriptPath, {
                         target_issue: epicBead.id,
                         members: ['local'],
-                        branch: 'auto-sprint/mock-healthgatediverged',
+                        branch: 'fleet-sprint/mock-healthgatediverged',
                         base_branch: 'main',
                         goal: 'P1/P2',
                         max_cycles: 1,

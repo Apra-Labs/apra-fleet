@@ -18,21 +18,18 @@ issue template. Describe the problem, your proposed solution, and any alternativ
 apra-pm lives in the apra-fleet monorepo at `packages/apra-fleet-se/apra-pm/` and is
 edited there. It is mostly Markdown -- a skill (`skills/pm/`) and the agent
 definitions (`agents/`) that an AI coding harness loads as instructions -- plus a
-small plain-Node installer, the auto-sprint workflow script, and an
-end-to-end harness. There is no build step and no compiled source.
+small plain-Node installer and an end-to-end harness. There is no build step and no compiled source.
 
 | Path | What it contains |
 |------|------------------|
-| `skills/pm/` | the skill: `SKILL.md` and sub-docs the orchestrator reads on demand |
-| `agents/` | agent definitions shared by the pm skill and auto-sprint |
+| `skills/pm/` | the skill: `SKILL.md`, sub-docs the orchestrator reads on demand, and `cost.js` (cost arithmetic) |
+| `agents/` | agent definitions the pm skill dispatches |
 | `agents/schemas/` | machine-readable input/output contracts per role |
-| `.claude/workflows/` | `auto-sprint.js` -- deterministic Claude Code workflow, including the `PURE_FUNCTIONS` cost-arithmetic block |
-| `lib/` | `parse-sprint-args.mjs`, `vet-kb-work.mjs` -- standalone helpers |
 | `test/` | `node --test` suites (`npm test`) |
 | `sprint-logs/` | `calibration.json` + durable per-sprint JSONL cost logs |
 | `install.mjs` | installer: copies the skill + agents into a provider config dir |
 | `e2e/` | drives the skill headless against the toy repo and checks checkpoints |
-| `docs/` | design intent and sprint workflow user guide |
+| `docs/` | design intent and dispatch notes |
 
 ## Development Setup
 
@@ -53,9 +50,8 @@ rebuild. Re-run `node install.mjs --force` to refresh your installed copy.
 
 ## Testing
 
-Unit tests cover the pure functions in `.claude/workflows/auto-sprint.js` (extracted
-from its `PURE_FUNCTIONS` block), the installer, the skill/agent text contracts, and
-the `lib/` helpers:
+Unit tests cover the cost functions in `skills/pm/cost.js`, the installer, and the
+skill/agent text contracts:
 
 ```bash
 npm test                              # run the unit suites (node built-in test runner)

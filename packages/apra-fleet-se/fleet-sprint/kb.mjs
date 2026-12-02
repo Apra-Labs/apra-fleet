@@ -123,14 +123,11 @@ export function isInjectableKbEntry(e) {
  * fields would be silently dropped -- the knowledge would be gathered and
  * thrown away. This is that consumer.
  *
- * Unlike apra-pm's auto-sprint.js -- a Claude Workflow script with no tool
- * access, which must hand its vetted payload to an executor subagent -- this
- * engine runs in-process with an injected memberCall, so it makes the kb_capture
+ * This engine runs in-process with an injected memberCall, so it makes the kb_capture
  * and kb_promote calls DIRECTLY, as the member whose repo learned them. Judgment still belongs to the role; execution
  * belongs here.
  *
- * Validation mirrors lib/vet-kb-work.mjs in apra-pm and the provider invariants
- * it reflects: a capture must cite at least one source file (SqliteProvider
+ * Validation reflects the provider invariants: a capture must cite at least one source file (SqliteProvider
  * rejects an entry the freshness sweep can never stale), a promotion needs a
  * recorded evidence string, and kb_promotions is refused from any role other
  * than reviewer -- widening capture to four roles must not widen promotion.
