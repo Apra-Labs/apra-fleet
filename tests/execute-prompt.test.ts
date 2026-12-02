@@ -1132,7 +1132,11 @@ describe('MCP disconnect cleanup (T10)', () => {
         onPid?.(4343);
         return new Promise<SSHExecResult>((resolve) => { finish = resolve; });
       })
-      .mockImplementation(async (cmd: string) => { commands.push(cmd); return { stdout: '', stderr: '', code: 0 }; });
+      .mockImplementation(async (cmd: string) => {
+        commands.push(cmd);
+        // The busy gate's liveness probe of the locked pid: still running.
+        return { stdout: cmd.includes('kill -0') ? 'ALIVE' : '', stderr: '', code: 0 };
+      });
 
     const promise = executePrompt(
       { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 },
@@ -1143,9 +1147,16 @@ describe('MCP disconnect cleanup (T10)', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(dispatchSignalSeen?.aborted).toBe(false);
-    expect(commands.some((c) => c.includes('4343'))).toBe(false);
+    expect(commands.some((c) => c.includes('4343') && !c.includes('kill -0'))).toBe(false);
     expect(inFlightAgents.has(memberId)).toBe(true);
     expect(runningDetached(memberId, 'execute_prompt')?.tool).toBe('execute_prompt');
+
+    // A re-issued call is busy-rejected with the detached record attached.
+    const again = await executePrompt({ member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 });
+    const sc = (again as { structuredContent?: Record<string, any> }).structuredContent;
+    expect(sc?.reason).toBe('busy');
+    expect(sc?.detachedDispatch).toMatchObject({ tool: 'execute_prompt' });
+    expect(sc?.detachedDispatch.finishedAt).toBeUndefined();
 
     finish({ stdout: JSON.stringify({ type: 'result', result: 'done-after-disconnect', session_id: 'sess-detached' }), stderr: '', code: 0 });
     const result = await promise;
@@ -1154,6 +1165,33 @@ describe('MCP disconnect cleanup (T10)', () => {
     expect(getStallDetector().stallCheckList.has(memberId)).toBe(false);
     expect(getDetached(memberId)).toMatchObject({ tool: 'execute_prompt', outcome: 'ok', exitCode: 0, sessionId: 'sess-detached' });
     expect(getDetached(memberId)?.finishedAt).toBeTruthy();
+  });
+
+  it('a detached dispatch that fails records the typed reason it returned', async () => {
+    const sdk = new AbortController();
+    const cancel = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'disconnect-fails' });
+    memberId = member.id;
+    addAgent(member);
+
+    let finish!: (v: SSHExecResult) => void;
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce(() => new Promise<SSHExecResult>((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 },
+      { signal: sdk.signal, cancelSignal: cancel.signal },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    sdk.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ stdout: '', stderr: 'boom', code: 1 });
+    const result = await promise;
+    const reason = (result as { structuredContent?: { reason?: string } }).structuredContent?.reason;
+    expect(reason).toBeTruthy();
+    expect(getDetached(memberId)).toMatchObject({ tool: 'execute_prompt', outcome: 'failed', reason });
   });
 
   it('explicit cancel (cancelSignal) kills the member pid and aborts the dispatch', async () => {

@@ -789,11 +789,11 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
       // LOW-1: Unsubscribe all fleet event listeners
       for (const cleanup of eventCleanups) cleanup();
       // LOW-2: Close all active session McpServers before shutting down
+      // In-flight calls are cancelled, not detached -- including ones whose
+      // session a client DELETE or idle eviction already detached: nothing in
+      // this process can bound them once it exits.
+      cancelCallsForShutdown();
       for (const [, session] of sessions) {
-        // In-flight dispatches are cancelled, not detached: nothing in this
-        // process can bound them once it exits (an idle eviction or a client
-        // DELETE detaches them instead).
-        cancelCallsForShutdown(session.server);
         (session.server as any).server?.close().catch(() => {});
       }
       sessions.clear();

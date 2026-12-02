@@ -66,8 +66,8 @@ export class McpClient {
      * the remote job -- the fleet-server process keeps running the request
      * it already accepted, also when this client then closes or reconnects
      * (a released session does not kill an execute_prompt/execute_command;
-     * member_detail reports it as session.detachedDispatch, stop_prompt
-     * ends it).
+     * member_detail reports it as session.detachedDispatch; stop_prompt
+     * ends a detached execute_prompt, best effort for execute_command).
      */
     async request(method, params, opts = {}) {
         const id = this.nextId++;

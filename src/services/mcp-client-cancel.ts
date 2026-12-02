@@ -30,22 +30,23 @@ type CancelHandlerHost = {
   _oncancel?: (n: unknown) => unknown;
 };
 
-const liveByServer = new WeakMap<object, Map<string | number, AbortController>>();
+/** Every tool call still running in this process, across all sessions --
+ *  including calls whose session was already closed or evicted (detached). */
+const liveCalls = new Set<AbortController>();
 
 /**
- * The fleet server itself is shutting down this session server: its
- * in-flight calls are cancelled (their member processes killed, best
- * effort), not left running past every bound -- the stall detector,
- * max_total_s and pid tracking all end with this process. Call before
- * closing the session server.
+ * The fleet server is shutting down: every call still running is cancelled
+ * (its member process killed, best effort) -- also one whose caller already
+ * disconnected. Nothing in this process can bound it once it exits: the
+ * stall detector, max_total_s and pid tracking all end with it. Call before
+ * closing the session servers.
  */
-export function cancelCallsForShutdown(baseServer: object): void {
-  for (const c of liveByServer.get(baseServer)?.values() ?? []) c.abort('fleet server shutting down');
+export function cancelCallsForShutdown(): void {
+  for (const c of [...liveCalls]) c.abort('fleet server shutting down');
 }
 
 export function installClientCancelTracker(baseServer: McpServer): ClientCancelTracker {
   const live = new Map<string | number, AbortController>();
-  liveByServer.set(baseServer, live);
   const inner = (baseServer as { server?: unknown }).server as CancelHandlerHost | undefined;
   try {
     inner?.setNotificationHandler?.(CancelledNotificationSchema, (n) => {
@@ -60,11 +61,14 @@ export function installClientCancelTracker(baseServer: McpServer): ClientCancelT
   return {
     begin(requestId) {
       const controller = new AbortController();
-      if (requestId === undefined) return { cancelSignal: controller.signal, end: () => {} };
-      live.set(requestId, controller);
+      liveCalls.add(controller);
+      if (requestId !== undefined) live.set(requestId, controller);
       return {
         cancelSignal: controller.signal,
-        end: () => { if (live.get(requestId) === controller) live.delete(requestId); },
+        end: () => {
+          liveCalls.delete(controller);
+          if (requestId !== undefined && live.get(requestId) === controller) live.delete(requestId);
+        },
       };
     },
   };
@@ -78,6 +82,9 @@ export type CallerAbort = 'none' | 'cancelled' | 'disconnected';
  * away without cancelling (the dispatch should continue). `signal` is the
  * one to hand to the member exec: it aborts on an explicit cancel only.
  *
+ * A disconnected call can still be cancelled later (server shutdown):
+ * `detached()` stays true so its outcome is still recorded.
+ *
  * Without an `extra.cancelSignal` (a direct in-process caller, not an MCP
  * session) there is no transport behind `extra.signal`, so its abort is
  * the caller's explicit cancel.
@@ -85,10 +92,11 @@ export type CallerAbort = 'none' | 'cancelled' | 'disconnected';
 export function watchCaller(
   extra: { signal?: AbortSignal; cancelSignal?: AbortSignal } | undefined,
   handlers: { onCancel: (reason: string) => void; onDisconnect: () => void },
-): { signal: AbortSignal | undefined; state: () => CallerAbort; detach: () => void } {
+): { signal: AbortSignal | undefined; state: () => CallerAbort; detached: () => boolean; detach: () => void } {
   const cancelSignal = extra?.cancelSignal ?? extra?.signal;
   const sdkSignal = extra?.cancelSignal ? extra.signal : undefined;
   let state: CallerAbort = 'none';
+  let wasDetached = false;
   const onCancel = () => {
     if (state === 'cancelled') return;
     state = 'cancelled';
@@ -98,6 +106,7 @@ export function watchCaller(
   const onSdkAbort = () => {
     if (state !== 'none' || cancelSignal?.aborted) return;
     state = 'disconnected';
+    wasDetached = true;
     handlers.onDisconnect();
   };
   cancelSignal?.addEventListener('abort', onCancel);
@@ -108,6 +117,7 @@ export function watchCaller(
   return {
     signal: cancelSignal,
     state: () => state,
+    detached: () => wasDetached,
     detach: () => {
       cancelSignal?.removeEventListener('abort', onCancel);
       sdkSignal?.removeEventListener('abort', onSdkAbort);

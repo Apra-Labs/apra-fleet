@@ -217,6 +217,24 @@ describe('execute_command over real Streamable HTTP: caller disconnect vs explic
     expect(getDetached(memberId)).toBeUndefined();
   });
 
+  it('(e2) the fleet server shutting down also cancels a dispatch that already detached', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort } = await startLongCommand(handle.url, sid, memberId);
+    const del = await fetch(handle.url, { method: 'DELETE', headers: { ...memberSecretHeaders(), 'mcp-session-id': sid } });
+    expect(del.status).toBe(200);
+    abort.abort();
+    await waitFor(() => !handle.sessions.has(sid), 'session closed');
+    expect(runningDetached(memberId, 'execute_command')).toBeTruthy();
+    expect(killed()).toBe(false);
+
+    handles.splice(handles.indexOf(handle), 1);
+    await handle.close();
+    await waitFor(killed, 'kill command sent to the member');
+    await waitFor(() => !!getDetached(memberId)?.finishedAt, 'detached record ended');
+    expect(getDetached(memberId)).toMatchObject({ tool: 'execute_command', outcome: 'failed', exitCode: 137 });
+  });
+
   it('an explicit cancel still aborts extra.signal for other tools', async () => {
     const { handle } = await startServer();
     const sid = await initialize(handle.url);

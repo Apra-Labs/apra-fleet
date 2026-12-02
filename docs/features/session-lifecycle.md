@@ -118,4 +118,4 @@ Always call `TaskStop` on the dispatching background agent **after** calling `st
 
 The next `execute_prompt` call after a `stop_prompt` proceeds immediately.
 
-An explicit MCP cancel (Esc) also kills the member process. A caller disconnect does not: the dispatch continues, bounded as usual, and `member_detail` reports it (`session.detachedDispatch`) -- see [mcp-tools.md](../mcp-tools.md#stop_prompt).
+An explicit MCP cancel (Esc) also kills the member process, as does an HTTP server shutdown. A caller disconnect does not: the dispatch continues, bounded as usual, and `member_detail` reports it (`session.detachedDispatch`) -- see [mcp-tools.md](../mcp-tools.md#stop_prompt).

@@ -26,7 +26,7 @@ import { resolveTilde } from './execute-command.js';
 import { clearStoredPid } from '../utils/agent-helpers.js';
 import { tryKillPid, isPidAlive } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
-import { markDetached, finishDetached, runningDetached } from '../services/detached-dispatch.js';
+import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
 import { hasSecretToken } from '../services/secret-token.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
@@ -128,6 +128,11 @@ export interface ExecutePromptStructured {
    *  detectUsageLimit() signal verbatim, so a caller (notably fleet-sprint) can
    *  read resumeAt/resumeAtSource/message without re-parsing the failure text. */
   usageLimit?: UsageLimitSignal;
+  /** Present on a 'busy' rejection when the dispatch holding the member is one
+   *  whose MCP caller disconnected (still running): its record, including the
+   *  LLM session it runs in when known -- a caller can wait for it to end and
+   *  then resume that session instead of re-running the work. */
+  detachedDispatch?: DetachedDispatch;
   /** Present on a 'permission_denied' failure: the member CLI refused tool
    *  calls (actions, concrete targets, the compose_permissions grants that
    *  would allow them, and a hint). Any partial reply is in `response`. For
@@ -717,8 +722,17 @@ interface PromptResolution { resolved_tier?: 'cheap' | 'standard' | 'premium' | 
  */
 export async function executePrompt(input: ExecutePromptInput, extra?: any): Promise<string | ExecutePromptResult> {
   const resolution: PromptResolution = {};
-  const tap: { model?: string; reportedModel?: string } = {};
-  let result = await executePromptImpl(input, extra, tap, resolution);
+  const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
+  let result: string | ExecutePromptResult;
+  try {
+    result = await executePromptImpl(input, extra, tap, resolution);
+  } catch (err) {
+    tap.onDetachedEnd?.(undefined, err);
+    throw err;
+  }
+  // A dispatch whose caller disconnected: record how it ended, from the very
+  // result the caller would have received.
+  tap.onDetachedEnd?.(result);
   if (typeof result === 'object' && result !== null && resolution.resolved_model !== undefined) {
     result = {
       ...result,
@@ -740,7 +754,7 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   return result;
 }
 
-async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
+async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
   // GitHub #563: max_total_s is measured from HERE, handler entry -- cloud
   // readiness, preflight and agent provisioning are all charged to it, since
   // the client's own deadline (max_total_s + a fixed grace) starts at the call.
@@ -913,7 +927,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         text: detached
           ? `[FAIL] execute_prompt is already running for "${agent.friendlyName}": an earlier execute_prompt whose caller disconnected (${detached.disconnectedAt}, log inv=${detached.inv}) is still running. Wait for it to finish (member_detail shows its outcome; resume: true continues its session) or end it with stop_prompt.`
           : `[FAIL] execute_prompt is already running for "${agent.friendlyName}". Wait for the current call to finish before sending another.`,
-        structuredContent: { isError: true, reason: 'busy' },
+        structuredContent: { isError: true, reason: 'busy', ...(detached ? { detachedDispatch: detached } : {}) },
       };
     }
   }
@@ -1751,7 +1765,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     },
     onDisconnect: () => {
       scope.warn('MCP client disconnected -- the dispatch continues on the member');
-      markDetached(agent.id, 'execute_prompt', scope.getInv());
+      markDetached(agent.id, 'execute_prompt', scope.getInv(), forkDescriptor ? undefined : mintedId);
     },
   });
   const cancelSignal = caller.signal;
@@ -2480,15 +2494,24 @@ session: ${parsed.sessionId}`;
     };
   } finally {
     caller.detach();
-    if (caller.state() === 'disconnected') {
-      const end = {
-        outcome: _epExitCode === 0 ? 'ok' as const : 'failed' as const,
-        ...(typeof _epExitCode === 'number' ? { exitCode: _epExitCode } : {}),
-        ...(_epExitCode === 'error' ? { reason: _epError ?? 'exception' } : {}),
-        sessionId: _epParsedSid,
+    if (caller.detached()) {
+      const inv = scope.getInv();
+      const exitCode = typeof _epExitCode === 'number' ? _epExitCode : undefined;
+      const parsedSid = _epParsedSid;
+      const epError = _epError;
+      tap.onDetachedEnd = (res, thrown) => {
+        const sc = typeof res === 'object' && res ? res.structuredContent : undefined;
+        const failed = thrown !== undefined || !res || typeof res === 'string' || sc?.isError === true;
+        const reason = failed
+          ? (typeof sc?.reason === 'string' ? sc.reason
+            : thrown !== undefined ? `exception: ${String((thrown as Error)?.message ?? thrown)}`
+            : (epError ?? 'no structured result'))
+          : undefined;
+        const sessionId = typeof sc?.sessionId === 'string' ? sc.sessionId : parsedSid;
+        const end = { outcome: failed ? 'failed' as const : 'ok' as const, exitCode, reason, sessionId };
+        finishDetached(agent.id, 'execute_prompt', inv, end);
+        logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${exitCode !== undefined ? ` exit=${exitCode}` : ''}${reason ? ` reason=${reason}` : ''}${sessionId ? ` session=${sessionId}` : ''}`, agent, inv);
       };
-      finishDetached(agent.id, 'execute_prompt', scope.getInv(), end);
-      logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${'exitCode' in end ? ` exit=${end.exitCode}` : ''}${end.sessionId ? ` session=${end.sessionId}` : ''}`, agent, scope.getInv());
     }
     const _epTok = _epUsage ? ` in=${_epUsage.input_tokens} out=${_epUsage.output_tokens} cache_read=${_epUsage.cache_read_input_tokens ?? 0} cache_write=${_epUsage.cache_creation_input_tokens ?? 0}` : '';
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);

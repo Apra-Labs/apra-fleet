@@ -599,7 +599,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   }
 } finally {
   caller.detach();
-  if (caller.state() === 'disconnected') {
+  if (caller.detached()) {
     const end = detachedEnd;
     finishDetached(agent.id, 'execute_command', scope.getInv(), end ?? {});
     logLine('execute_command', `caller had disconnected; command ended: ${end?.outcome ?? 'no result'}${end?.exitCode !== undefined ? ` exit=${end.exitCode}` : ''}${end?.reason ? ` reason=${end.reason}` : ''}`, agent, scope.getInv());

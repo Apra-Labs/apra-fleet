@@ -27,8 +27,9 @@ type Tool = DetachedDispatch['tool'];
 const records = new Map<string, DetachedDispatch>();
 const key = (memberId: string, tool: Tool) => `${memberId}|${tool}`;
 
-export function markDetached(memberId: string, tool: Tool, inv: string): void {
-  records.set(key(memberId, tool), { tool, inv, disconnectedAt: new Date().toISOString() });
+/** `sessionId`: the LLM session the dispatch runs in, when known up front. */
+export function markDetached(memberId: string, tool: Tool, inv: string, sessionId?: string): void {
+  records.set(key(memberId, tool), { tool, inv, disconnectedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) });
 }
 
 export function finishDetached(memberId: string, tool: Tool, inv: string, end: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason' | 'sessionId'>): void {
