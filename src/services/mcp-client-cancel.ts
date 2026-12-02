@@ -30,8 +30,22 @@ type CancelHandlerHost = {
   _oncancel?: (n: unknown) => unknown;
 };
 
+const liveByServer = new WeakMap<object, Map<string | number, AbortController>>();
+
+/**
+ * The fleet server itself is shutting down this session server: its
+ * in-flight calls are cancelled (their member processes killed, best
+ * effort), not left running past every bound -- the stall detector,
+ * max_total_s and pid tracking all end with this process. Call before
+ * closing the session server.
+ */
+export function cancelCallsForShutdown(baseServer: object): void {
+  for (const c of liveByServer.get(baseServer)?.values() ?? []) c.abort('fleet server shutting down');
+}
+
 export function installClientCancelTracker(baseServer: McpServer): ClientCancelTracker {
   const live = new Map<string | number, AbortController>();
+  liveByServer.set(baseServer, live);
   const inner = (baseServer as { server?: unknown }).server as CancelHandlerHost | undefined;
   try {
     inner?.setNotificationHandler?.(CancelledNotificationSchema, (n) => {
@@ -70,7 +84,7 @@ export type CallerAbort = 'none' | 'cancelled' | 'disconnected';
  */
 export function watchCaller(
   extra: { signal?: AbortSignal; cancelSignal?: AbortSignal } | undefined,
-  handlers: { onCancel: () => void; onDisconnect: () => void },
+  handlers: { onCancel: (reason: string) => void; onDisconnect: () => void },
 ): { signal: AbortSignal | undefined; state: () => CallerAbort; detach: () => void } {
   const cancelSignal = extra?.cancelSignal ?? extra?.signal;
   const sdkSignal = extra?.cancelSignal ? extra.signal : undefined;
@@ -78,7 +92,8 @@ export function watchCaller(
   const onCancel = () => {
     if (state === 'cancelled') return;
     state = 'cancelled';
-    handlers.onCancel();
+    const r = cancelSignal?.reason;
+    handlers.onCancel(typeof r === 'string' && r ? r.slice(0, 200) : 'cancelled by MCP client');
   };
   const onSdkAbort = () => {
     if (state !== 'none' || cancelSignal?.aborted) return;

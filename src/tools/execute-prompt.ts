@@ -908,10 +908,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       getStallDetector().remove(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
     } else {
-      const detached = runningDetached(agent.id);
+      const detached = runningDetached(agent.id, 'execute_prompt');
       return {
         text: detached
-          ? `[FAIL] execute_prompt is already running for "${agent.friendlyName}": an earlier ${detached.tool} whose caller disconnected (${detached.disconnectedAt}, log inv=${detached.inv}) is still running. Wait for it to finish (member_detail shows its outcome; resume: true continues its session) or end it with stop_prompt.`
+          ? `[FAIL] execute_prompt is already running for "${agent.friendlyName}": an earlier execute_prompt whose caller disconnected (${detached.disconnectedAt}, log inv=${detached.inv}) is still running. Wait for it to finish (member_detail shows its outcome; resume: true continues its session) or end it with stop_prompt.`
           : `[FAIL] execute_prompt is already running for "${agent.friendlyName}". Wait for the current call to finish before sending another.`,
         structuredContent: { isError: true, reason: 'busy' },
       };
@@ -1745,8 +1745,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // the turn runs on, still bounded by the stall detector, timeout_s /
   // max_total_s and stop_prompt, and its outcome is kept for member_detail.
   const caller = watchCaller(extra, {
-    onCancel: () => {
-      scope.warn('cancelled by MCP client -- stopping the dispatch');
+    onCancel: (reason) => {
+      scope.warn(`cancelled (${reason}) -- stopping the dispatch`);
       tryKillPid(agent, strategy, cmds).catch(() => {});
     },
     onDisconnect: () => {
@@ -2484,10 +2484,10 @@ session: ${parsed.sessionId}`;
       const end = {
         outcome: _epExitCode === 0 ? 'ok' as const : 'failed' as const,
         ...(typeof _epExitCode === 'number' ? { exitCode: _epExitCode } : {}),
-        ...(_epExitCode === 'error' ? { reason: (_epError ?? 'exception').slice(0, 200) } : {}),
+        ...(_epExitCode === 'error' ? { reason: _epError ?? 'exception' } : {}),
         sessionId: _epParsedSid,
       };
-      finishDetached(agent.id, scope.getInv(), end);
+      finishDetached(agent.id, 'execute_prompt', scope.getInv(), end);
       logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${'exitCode' in end ? ` exit=${end.exitCode}` : ''}${end.sessionId ? ` session=${end.sessionId}` : ''}`, agent, scope.getInv());
     }
     const _epTok = _epUsage ? ` in=${_epUsage.input_tokens} out=${_epUsage.output_tokens} cache_read=${_epUsage.cache_read_input_tokens ?? 0} cache_write=${_epUsage.cache_creation_input_tokens ?? 0}` : '';

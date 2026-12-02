@@ -277,8 +277,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // by timeout_s / max_total_s, and its outcome is kept for member_detail.
     let detachedEnd: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason'> | undefined;
     const caller = watchCaller(extra, {
-      onCancel: () => {
-        scope.warn('cancelled by MCP client -- stopping the command');
+      onCancel: (reason) => {
+        scope.warn(`cancelled (${reason}) -- stopping the command`);
         tryKillPid(agent, strategy, cmds).catch(() => {});
       },
       onDisconnect: () => {
@@ -601,7 +601,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   caller.detach();
   if (caller.state() === 'disconnected') {
     const end = detachedEnd;
-    finishDetached(agent.id, scope.getInv(), end ?? {});
+    finishDetached(agent.id, 'execute_command', scope.getInv(), end ?? {});
     logLine('execute_command', `caller had disconnected; command ended: ${end?.outcome ?? 'no result'}${end?.exitCode !== undefined ? ` exit=${end.exitCode}` : ''}${end?.reason ? ` reason=${end.reason}` : ''}`, agent, scope.getInv());
   }
 }

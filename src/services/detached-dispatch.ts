@@ -1,6 +1,8 @@
+import { maskSecrets } from '../utils/log-helpers.js';
+
 /**
  * Dispatches whose MCP caller disconnected and that kept running on the
- * member. One record per member (the latest), in memory for this server
+ * member. One record per member and tool (the latest), in memory for this server
  * process: enough for a reconnected caller to see, via member_detail
  * (session.detachedDispatch) or a busy rejection, that the work continued
  * and how it ended. Outcome metadata only -- never output, which may carry
@@ -21,25 +23,31 @@ export interface DetachedDispatch {
   sessionId?: string;
 }
 
+type Tool = DetachedDispatch['tool'];
 const records = new Map<string, DetachedDispatch>();
+const key = (memberId: string, tool: Tool) => `${memberId}|${tool}`;
 
-export function markDetached(memberId: string, tool: DetachedDispatch['tool'], inv: string): void {
-  records.set(memberId, { tool, inv, disconnectedAt: new Date().toISOString() });
+export function markDetached(memberId: string, tool: Tool, inv: string): void {
+  records.set(key(memberId, tool), { tool, inv, disconnectedAt: new Date().toISOString() });
 }
 
-export function finishDetached(memberId: string, inv: string, end: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason' | 'sessionId'>): void {
-  const rec = records.get(memberId);
+export function finishDetached(memberId: string, tool: Tool, inv: string, end: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason' | 'sessionId'>): void {
+  const rec = records.get(key(memberId, tool));
   if (!rec || rec.inv !== inv) return;
-  records.set(memberId, { ...rec, finishedAt: new Date().toISOString(), ...stripUndefined(end) });
+  const reason = end.reason === undefined ? undefined : maskSecrets(end.reason).slice(0, 200);
+  records.set(key(memberId, tool), { ...rec, finishedAt: new Date().toISOString(), ...stripUndefined({ ...end, reason }) });
 }
 
+/** The member's most recent detached dispatch (either tool), if any. */
 export function getDetached(memberId: string): DetachedDispatch | undefined {
-  return records.get(memberId);
+  const all = [records.get(key(memberId, 'execute_prompt')), records.get(key(memberId, 'execute_command'))]
+    .filter((r): r is DetachedDispatch => !!r);
+  return all.sort((a, b) => b.disconnectedAt.localeCompare(a.disconnectedAt))[0];
 }
 
-/** Running (unfinished) detached dispatch for the member, if any. */
-export function runningDetached(memberId: string): DetachedDispatch | undefined {
-  const rec = records.get(memberId);
+/** The member's still-running detached dispatch of this tool, if any. */
+export function runningDetached(memberId: string, tool: Tool): DetachedDispatch | undefined {
+  const rec = records.get(key(memberId, tool));
   return rec && !rec.finishedAt ? rec : undefined;
 }
 

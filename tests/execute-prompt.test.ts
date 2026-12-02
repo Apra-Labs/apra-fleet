@@ -1145,7 +1145,7 @@ describe('MCP disconnect cleanup (T10)', () => {
     expect(dispatchSignalSeen?.aborted).toBe(false);
     expect(commands.some((c) => c.includes('4343'))).toBe(false);
     expect(inFlightAgents.has(memberId)).toBe(true);
-    expect(runningDetached(memberId)?.tool).toBe('execute_prompt');
+    expect(runningDetached(memberId, 'execute_prompt')?.tool).toBe('execute_prompt');
 
     finish({ stdout: JSON.stringify({ type: 'result', result: 'done-after-disconnect', session_id: 'sess-detached' }), stderr: '', code: 0 });
     const result = await promise;

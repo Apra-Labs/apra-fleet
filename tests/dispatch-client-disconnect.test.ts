@@ -20,6 +20,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const ctl = vi.hoisted(() => ({
   commands: [] as string[],
   settle: null as null | ((code: number) => void),
+  probeAborted: false,
 }));
 
 vi.mock('../src/services/strategy.js', async () => {
@@ -50,6 +51,8 @@ vi.mock('../src/services/strategy.js', async () => {
 
 import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
 import { registerAllTools } from '../src/services/tool-registry.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { ToolScope } from '../src/services/tool-scope.js';
 import { addAgent } from '../src/services/registry.js';
 import { getDetached, runningDetached } from '../src/services/detached-dispatch.js';
 import { getStoredPid } from '../src/utils/agent-helpers.js';
@@ -70,7 +73,15 @@ async function waitFor(cond: () => boolean, what: string, timeoutMs = 5000): Pro
 async function startServer() {
   let clock = 1_000_000;
   const handle = await createHttpTransport({
-    registerTools: registerAllTools,
+    registerTools: async (s: McpServer, scope?: ToolScope) => {
+      await registerAllTools(s, scope);
+      // Any other tool still sees an explicit cancel on extra.signal.
+      s.registerTool('probe_wait', { description: 'waits for an abort' }, async (extra) => {
+        await new Promise<void>((r) => extra.signal.addEventListener('abort', () => r()));
+        ctl.probeAborted = true;
+        return { content: [{ type: 'text', text: 'aborted' }] };
+      });
+    },
     preferredPort: 0,
     sessionIdleMs: IDLE_MS,
     idleSweepIntervalMs: 60 * 60 * 1000,
@@ -116,6 +127,7 @@ beforeEach(() => {
   backupAndResetRegistry();
   ctl.commands = [];
   ctl.settle = null;
+  ctl.probeAborted = false;
   const member = makeTestLocalAgent({ friendlyName: 'disconnect-member' });
   addAgent(member);
   memberId = member.id;
@@ -154,7 +166,7 @@ describe('execute_command over real Streamable HTTP: caller disconnect vs explic
     expect(killed()).toBe(false);
 
     // Visible while it runs, recorded when it ends; nothing left held.
-    expect(runningDetached(memberId)?.tool).toBe('execute_command');
+    expect(runningDetached(memberId, 'execute_command')?.tool).toBe('execute_command');
     ctl.settle!(0);
     await waitFor(() => !!getDetached(memberId)?.finishedAt, 'detached outcome recorded');
     expect(getDetached(memberId)).toMatchObject({ tool: 'execute_command', outcome: 'ok', exitCode: 0 });
@@ -191,6 +203,28 @@ describe('execute_command over real Streamable HTTP: caller disconnect vs explic
     const { abort } = await startLongCommand(handle.url, sid, memberId);
     await (await post(handle.url, sid, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } })).text();
     await waitFor(killed, 'kill command sent to the member');
+    abort.abort();
+  });
+
+  it('(e) the fleet server shutting down cancels the dispatch (nothing could bound it after exit)', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const { abort } = await startLongCommand(handle.url, sid, memberId);
+    abort.abort();
+    handles.splice(handles.indexOf(handle), 1);
+    await handle.close();
+    await waitFor(killed, 'kill command sent to the member');
+    expect(getDetached(memberId)).toBeUndefined();
+  });
+
+  it('an explicit cancel still aborts extra.signal for other tools', async () => {
+    const { handle } = await startServer();
+    const sid = await initialize(handle.url);
+    const abort = new AbortController();
+    void post(handle.url, sid, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'probe_wait', arguments: {} } }, abort.signal).catch(() => {});
+    await new Promise((r) => setTimeout(r, 200));
+    await (await post(handle.url, sid, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9, reason: 'Esc' } })).text();
+    await waitFor(() => ctl.probeAborted, 'probe tool saw the cancel');
     abort.abort();
   });
 });
