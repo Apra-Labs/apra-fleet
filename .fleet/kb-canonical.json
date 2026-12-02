@@ -3053,7 +3053,7 @@
       "id": "90c3f6a7-b4a1-4806-b121-52d004ac73ff",
       "type": "knowledge",
       "title": "Server-spawned secret --set carries --launched-by-server and pauses on refusal",
-      "summary": "getAuthCommand appends SERVER_LAUNCHED_FLAG (--launched-by-server) to every server-spawned 'secret --set'. The CLI waits for 'Press Enter to close' before exit 1 only on a refused outcome, and only when this flag or --ask-persist is present; no_pending and no_server outcomes never pause.",
+      "summary": "getAuthCommand appends SERVER_LAUNCHED_FLAG (--launched-by-server) to every server-spawned 'secret --set'. The CLI waits for 'Press Enter to close' before exit 1 only on a refused outcome, and only when this flag or --ask-persist is present and stdin is a TTY (no TTY: no pause, still exit 1); no_pending and no_server outcomes never pause.",
       "symbols": [
         "getAuthCommand",
         "SERVER_LAUNCHED_FLAG",
@@ -5100,7 +5100,7 @@
       "id": "eac37735-d547-41b4-979f-f7c7623a3fea",
       "type": "knowledge",
       "title": "A terminal closed after an OOB refusal returns the refusal via lastRefusal",
-      "summary": "submitPassword records a validator refusal on the pending entry (lastRefusal). When the spawned terminal ends without a delivery, collectOobInput returns that refusal with refused:true instead of the generic cancelled message; register_member appends 'Member was NOT registered.'.",
+      "summary": "submitPassword records a validator refusal on the pending entry (lastRefusal). When the spawned terminal ends without a delivery, collectOobInput returns that refusal with refused:true instead of the generic cancelled message (also when the wait times out after a refusal); register_member appends 'Member was NOT registered.'.",
       "symbols": [
         "collectOobInput",
         "submitPassword",
