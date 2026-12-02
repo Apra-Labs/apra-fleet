@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 import {
   uninstall, requiredPermissions, claudeOnlyPermissions,
@@ -160,14 +161,23 @@ test('removeRetiredAssets() clears an upgraded Claude config dir and keeps every
   fs.rmSync(cfg.configDir, { recursive: true, force: true });
 });
 
-test('install main() runs removeRetiredAssets() before the already-installed exit', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'install.mjs'), 'utf-8');
-  const main = src.slice(src.indexOf('function main('));
-  const installPath = main.slice(main.indexOf('const skillSrc ='));
-  const cleanup = installPath.indexOf('removeRetiredAssets(cfg)');
-  const earlyExit = installPath.indexOf('pm already installed at');
-  assert.ok(cleanup >= 0, 'install path must call removeRetiredAssets(cfg)');
-  assert.ok(earlyExit >= 0 && cleanup < earlyExit, 'cleanup must run before the already-installed exit');
+test('install.mjs re-run without --force still removes retired assets before refusing', () => {
+  // A sandboxed home (HOME and USERPROFILE, so os.homedir() points inside it on
+  // every OS) holding an existing pm install plus an older release's leftovers.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-reinstall-'));
+  const cfg = { name: 'Claude', configDir: path.join(home, '.claude'), settingsFile: 'settings.json' };
+  seedInstalledConfigDir(cfg);
+  const r = spawnSync(process.execPath, [path.join(REPO_ROOT, 'install.mjs'), '--llm', 'claude'], {
+    cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.equal(r.status, 1, `expected the already-installed refusal, got ${r.status}: ${r.stderr}`);
+  assert.match(r.stderr, /pm already installed/);
+  const p = retiredAssetPaths(cfg);
+  assert.equal(fs.existsSync(p.workflow), false);
+  assert.equal(fs.existsSync(p.skillDir), false);
+  const allow = JSON.parse(fs.readFileSync(path.join(cfg.configDir, 'settings.json'), 'utf-8')).permissions.allow;
+  for (const q of RETIRED_PERMISSIONS) assert.equal(allow.includes(q), false, q);
+  fs.rmSync(home, { recursive: true, force: true });
 });
 
 test('uninstall() is a safe no-op when nothing was ever installed', () => {

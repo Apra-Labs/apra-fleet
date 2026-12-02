@@ -804,19 +804,19 @@
     {
       "id": "304fb583-7651-44f4-a038-61bf9927db8b",
       "type": "learning",
-      "title": "Changing doer-output.json requires regenerating fleet-sprint.js schemas and the happy-path golden",
-      "summary": "Editing agents/schemas/doer-output.json breaks the apra-pm fleet-sprint schema drift test and the mock-sprint-happy-path golden transcript, which embeds the schema in the doer prompt.",
+      "title": "Changing doer-output.json requires regenerating auto-sprint.js schemas and the happy-path golden",
+      "summary": "Editing agents/schemas/doer-output.json breaks the apra-pm auto-sprint schema drift test and the mock-sprint-happy-path golden transcript, which embeds the schema in the doer prompt.",
       "symbols": [],
       "source_files": [
         "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json",
-        "packages/apra-fleet-se/apra-pm/test/fleet-sprint-schemas-drift.test.mjs",
+        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs",
         "packages/apra-fleet-se/test/golden-transcript.test.mjs"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-10-22T05:09:50.606Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json": "58fffe7c86aa875100bc8b66769c43a462cc3111",
-        "packages/apra-fleet-se/apra-pm/test/fleet-sprint-schemas-drift.test.mjs": "eaca88fa5ff10f41b4acd11099776d9e78415b0e",
+        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs": "eaca88fa5ff10f41b4acd11099776d9e78415b0e",
         "packages/apra-fleet-se/test/golden-transcript.test.mjs": "9ec222f8856aa6a5935b49d144ae6caf2fd05ee9"
       }
     },
@@ -1844,7 +1844,7 @@
       "id": "793a12a1-d5cc-4822-8c9e-fc44d80f0ffc",
       "type": "knowledge",
       "title": "Engine KB secret regex has three drift-pinned copies plus the server shape",
-      "summary": "KB_SECRET_RE and KB_PLACEHOLDER_RE are declared identically in fleet-sprint kb.mjs, apra-pm lib/vet-kb-work.mjs and apra-pm .claude/workflows/fleet-sprint.js (pinned by vet-kb-work-drift.test.mjs) and mirror BIBLE_SECRET_SHAPES in src/tools/kb-export.ts.",
+      "summary": "KB_SECRET_RE and KB_PLACEHOLDER_RE are declared identically in fleet-sprint kb.mjs, apra-pm lib/vet-kb-work.mjs and apra-pm .claude/workflows/auto-sprint.js (pinned by vet-kb-work-drift.test.mjs) and mirror BIBLE_SECRET_SHAPES in src/tools/kb-export.ts.",
       "symbols": [
         "BIBLE_SECRET_SHAPES",
         "KB_SECRET_RE",
@@ -1855,14 +1855,14 @@
         "src/tools/kb-export.ts",
         "packages/apra-fleet-se/fleet-sprint/kb.mjs",
         "packages/apra-fleet-se/apra-pm/lib/vet-kb-work.mjs",
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/fleet-sprint.js",
+        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js",
         "packages/apra-fleet-se/test/vet-kb-work-drift.test.mjs",
         "tests/knowledge/kb-secret-shapes.test.ts"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-05T12:30:37.569Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/fleet-sprint.js": "b4294017baf82f502c6c3f464996360e127929b1",
+        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js": "b4294017baf82f502c6c3f464996360e127929b1",
         "packages/apra-fleet-se/apra-pm/lib/vet-kb-work.mjs": "770a0827f49fe0f27b06e6729a6fbad4687798ab",
         "packages/apra-fleet-se/fleet-sprint/kb.mjs": "7c04c598b9ed1cbbd501f4f6d245b3677a8a8c5a",
         "packages/apra-fleet-se/test/vet-kb-work-drift.test.mjs": "b0efd552698538514ceaf04433415245a4594afe",

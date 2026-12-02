@@ -10,8 +10,9 @@ const PATTERN = SPELLINGS.join('|');
 // Paths the guard skips:
 //   CHANGELOG.md            release history, never rewritten
 //   .beads/                 the bd tracker's own export, written only by bd
-//   .fleet/kb-canonical.json KB bible, changed only through kb_bible_commit
-const EXEMPT = ['CHANGELOG.md', '.beads/', '.fleet/kb-canonical.json'];
+//   tests/fixtures/kb-recall-eval/bible-bare-live.json
+//                           frozen bible snapshot the recall floors are measured on
+const EXEMPT = ['CHANGELOG.md', '.beads/', 'tests/fixtures/kb-recall-eval/bible-bare-live.json'];
 const isExempt = (p: string) => EXEMPT.some(e => (e.endsWith('/') ? p.startsWith(e) : p === e));
 
 const repoRoot = path.resolve(__dirname, '..');
