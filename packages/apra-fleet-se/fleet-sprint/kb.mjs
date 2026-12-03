@@ -1307,6 +1307,8 @@ export function createKbWorkClient(opts = {}) {
     async function bibleAttempt(target, repo, load, { resetToRemoteTip = false } = {}) {
         const maintainer = target.member;
         if (!(await bibleOnSprintBranch(maintainer, repo, load))) return { ok: false, stage: 'branch check', error: 'the maintainer is not on the sprint branch', branchBlocked: true };
+        // A reset drops the local commit that held an earlier restore.
+        if (resetToRemoteTip) localRestores.delete(repo);
         try {
             await gPull(maintainer, resetToRemoteTip ? { resetToRemoteTip: true } : {});
         } catch (err) {
@@ -1674,7 +1676,7 @@ export function createKbWorkClient(opts = {}) {
                     if (typeof abortRebase === 'function' && !outcome.branchBlocked && (await bibleOnSprintBranch(maintainer, repo, batch))) {
                         try { await abortRebase(maintainer); } catch { /* best-effort */ }
                     }
-                    try { if ((await bibleOnSprintBranch(maintainer, repo, batch)) && (await resetIsSafe(maintainer, repo))) await gPull(maintainer, { resetToRemoteTip: true }); } catch (err) {
+                    try { if ((await bibleOnSprintBranch(maintainer, repo, batch)) && (await resetIsSafe(maintainer, repo))) { localRestores.delete(repo); await gPull(maintainer, { resetToRemoteTip: true }); } } catch (err) {
                         log(`[kb-work] WARN: could not reset maintainer '${maintainer}' onto the remote tip after the failed bible commit: ${errText(err)}`);
                     }
                 }
@@ -1962,10 +1964,12 @@ export function createKbWorkClient(opts = {}) {
      * After the sprint branch was pushed from a maintainer checkout (the
      * publish push), settle the restores that sat in a local bible commit
      * whose own push had failed: when origin now holds the checkout's bible
-     * the restore landed, so the PR body must not list the id as withdrawn.
-     * Only origin decides -- a probe that cannot answer, or an answer that
-     * says a commit is still unpushed, leaves the id queued and listed (the
-     * safe direction). Never throws.
+     * and the branch bible no longer carries the id's tombstone, the restore
+     * landed, so the PR body must not list the id as withdrawn. A probe or
+     * branch read that cannot answer, an unpushed commit, or a tombstone
+     * still on the branch leaves the id queued and listed (the safe
+     * direction). A reset onto the remote tip drops the local commit, so it
+     * clears the repo's local restores. Never throws.
      * @returns {Promise<string[]>} the ids settled
      */
     async function settlePublishedRestores() {
@@ -1976,17 +1980,28 @@ export function createKbWorkClient(opts = {}) {
             if (!target || !target.member) continue;
             const where = await bibleOnOrigin(target.member);
             if (where.unpushed !== false) continue;
+            // And the branch bible must no longer carry the tombstone: a read
+            // that fails or still lists the id leaves it listed.
+            if (!branchWithdrawals || typeof branchWithdrawals.read !== 'function') continue;
+            let still;
+            try {
+                const res = await branchWithdrawals.read(target.member);
+                if (!res || res.ok !== true) continue;
+                still = new Set((Array.isArray(res.rows) ? res.rows : []).map((r) => r && r.id));
+            } catch { continue; }
             const rec = offeringRecord.get(repo);
             const det = rec ? detailFor(rec) : null;
             const pendingRestores = restoresPending.get(repo);
-            for (const id of ids) {
+            const here = [...ids].filter((id) => !still.has(id));
+            for (const id of here) {
                 if (det) det.restoredDone.add(id);
                 if (pendingRestores) pendingRestores.delete(id);
+                ids.delete(id);
                 settled.push(id);
             }
             if (pendingRestores && pendingRestores.size === 0) restoresPending.delete(repo);
-            localRestores.delete(repo);
-            log(`[kb-work] the branch push landed the bible commit holding the restore(s) for ${repo} on maintainer '${target.member}': ${[...ids].join(', ')}`);
+            if (ids.size === 0) localRestores.delete(repo);
+            if (here.length > 0) log(`[kb-work] the branch push landed the bible commit holding the restore(s) for ${repo} on maintainer '${target.member}': ${here.join(', ')}`);
         }
         return settled;
     }
