@@ -28,8 +28,9 @@ for (const role of ['doer', 'reviewer', 'harvester']) {
             assert.equal(item.properties[field].minLength, min, `${field} minLength`);
             assert.ok(desc.includes(`${field} ${min}-${max}`), `description must state "${field} ${min}-${max}"`);
         }
-        for (const rule of ['ASCII only', 'first-person', 'symbols', 'placeholder', 'secrets', 'not repeat']) {
+        for (const rule of ['bidi', 'longer text is cut', 'first-person', 'symbols', 'placeholder', 'secrets', 'not repeat']) {
             assert.ok(desc.includes(rule), `description must name the rule "${rule}"`);
         }
+        assert.ok(!/ASCII only/.test(desc), 'non-ASCII text is not a capture rule');
     });
 }

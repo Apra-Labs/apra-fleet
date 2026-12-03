@@ -1,38 +1,54 @@
 # KB capture quality lint
 
-Role captures (the `kb_captures` array a doer, reviewer, planner or harvester returns)
-pass through `vetKbWork` in the fleet-sprint engine before the engine writes them to the
-knowledge bank. `vetKbWork` runs `lintKbCapture` on every capture; a capture that fails
-is refused and the refusal names the rule: `refused -- rule <name>: <detail>`. The first
-failing rule wins. Refusals are reported back to the role, so a refused capture is
-visible, never silently dropped.
+Role captures (the `kb_captures` array a doer, reviewer or harvester returns) pass
+through `vetKbWork` in the fleet-sprint engine before the engine writes them to the
+knowledge bank. `vetKbWork` first folds typographic punctuation to ASCII and cuts
+over-long fields, then runs `lintKbCapture`; a capture that fails is refused and the
+refusal names the rule: `refused -- rule <name>: <detail>`. The first failing rule wins.
+Each refusal is a run log line, and the PR body's "KB changes on merge" section carries
+a `WARN:` line with the sprint's refused-capture count per rule. The role is not told.
+
+## Normalisation
+
+- Typographic punctuation becomes its ASCII form: en/em dashes and minus (`-`, `--`),
+  curly quotes and primes (`'`, `"`), ellipsis (`...`), non-breaking spaces (space) and
+  arrows (`->`, `<-`, `=>`). Every other non-ASCII character (letters in any script) is
+  kept as written.
+- A title, summary or content over its maximum is cut to the maximum and ends with
+  ` [truncated]` (logged as `truncated -- ...`), not refused.
 
 ## Rules
 
 | Rule | Refuses |
 |------|---------|
-| ascii-only | any non-ASCII character in title, summary or content |
-| length | title outside 8-160, summary outside 20-500, content outside 40-2000 characters |
-| placeholder | a double-brace placeholder token (`{{word.KEY}}`) |
+| hidden-character | a control character (tab, LF, CR excepted), bidi control or invisible formatting character |
+| length | title under 8, summary under 20, content under 40 characters |
+| placeholder | a double-brace placeholder token (`{{word.KEY}}`) outside code spans and fences |
 | secret | a token-shaped credential (provider token shapes, JWT, PEM private-key header, random-looking Bearer/Basic value) |
 | first-person | narrative first-person words (me, my, we, our, us, I) in the writer's own voice |
-| line-number-only | a `path:line` or "line N" reference when the capture names no symbol |
+| line-number-only | a `path:line` reference, or "line N" of or next to a source file name, when the capture names no symbol |
 | content-repeats-summary | content that adds almost nothing beyond the summary |
 
-The numeric bounds and thresholds are exported constants in `fleet-sprint/kb.mjs`.
+The numeric bounds (maximums 160/500/2000) and thresholds are exported constants in
+`fleet-sprint/kb.mjs`.
 
 ## Design notes and invariants
 
+- Non-ASCII text is a target-repo convention, not a lint rule: the engine is generic,
+  and the KB stores and indexes any script.
+- The zero-width joiner and non-joiner are allowed (some scripts need them).
 - First-person matching is case-sensitive on purpose: lowercase and Title case match, an
-  all-caps `US` (the country) does not. Double-quoted and backticked spans are removed
-  first, so a quoted error message is not judged. Paths, flags and dotted names
-  (`us-east-1`, `my.cnf`) and units after a number (`50 us`) are not words. `I` is
-  exempt as a numeral after nouns such as Phase or Tier.
+  all-caps `US` (the country) does not. Code spans, fences (``` and ~~~), double-quoted
+  and single-quoted spans are removed first, so quoted text is not judged; a single
+  quote between letters is an apostrophe. Paths, flags and dotted names (`us-east-1`,
+  `my.cnf`), units after a number (`50 us`) and a flag's value (`--assign-to me`) are
+  not words. `I` is exempt as a numeral after nouns such as Phase, Appendix or Option.
 - Line-reference detection needs a source-like extension. Extensions that are also
   country TLDs (`pl`, `sh`, `md`, `py`, `rs`, ...) count only on a single-label
   `name.ext` and never on a well-known port, so `api.example.pl:8443` is a host while
-  `kb.mjs:130` is a line reference. Known false negative: a one-label TLD-like file on a
-  well-known port (`a.py:22`) is not seen as a line reference.
+  `kb.mjs:130` is a line reference. "line 1 of the CSV" names no source file and
+  `Node.js:18` is a product version. Known false negative: a one-label TLD-like file on
+  a well-known port (`a.py:22`) is not seen as a line reference.
 - The secret shapes mirror the server's bible-export secret check; keep them in step.
 - Content that only repeats the summary is detected by normalised equality, by
   summary-plus-few-characters, or by high word overlap with few new words.
@@ -41,20 +57,22 @@ The numeric bounds and thresholds are exported constants in `fleet-sprint/kb.mjs
 - The doer, reviewer and harvester output schemas state the rules in the
   `kb_captures` item description (the prompt embeds the schema). The maximums are
   description text, not `maxLength`: a schema violation makes the role re-run or fail,
-  while a lint refusal drops only that capture. `kb-capture-rubric-schema.test.mjs`
-  pins the stated bounds to the constants.
+  while the lint cuts the field. `kb-capture-rubric-schema.test.mjs` pins the stated
+  bounds to the constants.
 - Test fixtures need capture titles of at least 8 characters.
 
 ## Related hardening
 
 - Hint terms: `stripLocalAbsolutePaths` (`kb-hints.mjs`) reduces Windows-drive, UNC,
   `~/` and POSIX multi-segment paths to the file basename (or drops them) before role KB
-  hints are tokenized, so hints do not vary with the local user name.
+  hints are tokenized, so hints do not vary with the local user name. A directory
+  segment may contain spaces and apostrophes; a URL is not a local path.
 - kb-reconciler direct `kb_query` lookups pass an explicit `limit` and confidence list
   (a default member read returns slim rows, and `kb_list` never returns content).
 - Withdrawn-restore reporting at publish: a restore whose bible-commit push failed is
-  tracked locally. Publish resolves the KB changes report lazily after the branch push
-  and settles such a restore only when origin shows the maintainer's bible fully pushed;
+  tracked locally until a reset onto the remote tip drops that commit. Publish resolves
+  the KB changes report lazily after the branch push and settles such a restore only
+  when origin holds the maintainer's bible and a branch read shows the tombstone gone;
   otherwise it stays listed (the safe direction). A later successful branch read clears
   an earlier read failure flag.
 - Test tooling: code that opens KB SQLite providers (`kb-server --db`, route fixture

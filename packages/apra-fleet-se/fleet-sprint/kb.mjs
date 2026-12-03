@@ -160,7 +160,8 @@ export const KB_REPEAT_MIN_OVERLAP = 0.7;
 export const KB_REPEAT_MAX_NEW_WORDS = 12;
 
 // A double-brace placeholder token ({{<word>.<KEY>}}), built generically so no
-// particular placeholder prefix is spelled out here.
+// particular placeholder prefix is spelled out here. Code spans and fenced
+// blocks are not judged (template syntax quoted as code is documentation).
 const KB_PLACEHOLDER_RE = new RegExp('(?<!\\$)\\{\\{\\s*[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_]+\\s*\\}\\}');
 // A raw credential: a provider token shape, a JWT, a PEM private-key header, or a
 // random-looking (digit or mixed case) Bearer/Basic value. Mirrors
@@ -168,27 +169,79 @@ const KB_PLACEHOLDER_RE = new RegExp('(?<!\\$)\\{\\{\\s*[A-Za-z_][A-Za-z0-9_]*\\
 const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})|\b[Bb]earer\s+(?=[A-Za-z0-9._~+\/=-]*(?:[0-9]|[A-Z][A-Za-z0-9._~+\/=-]*[a-z]|[a-z][A-Za-z0-9._~+\/=-]*[A-Z]))[A-Za-z0-9._~+\/=-]{20,}|\bBasic\s+(?=[A-Za-z0-9+\/]*(?:[0-9]|[A-Z][A-Za-z0-9+\/]*[a-z]|[a-z][A-Za-z0-9+\/]*[A-Z]))[A-Za-z0-9+\/]{20,}={0,2}(?![A-Za-z0-9._~+\/=-])|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
 // First-person narrative words as whole words, lowercase or Title case only: an
 // all-caps US, ME or WE is a name. A path, flag or dotted name (us-east-1, my.cnf,
-// C:\Users\me) is not a word here, and neither is a unit after a number (50 us).
-const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d\s)(?:[Mm]e|[Mm]y|[Ww]e|[Oo]ur|[Uu]s)(?![\w/\\-]|\.\w)/;
+// C:\Users\me) is not a word here, nor is a unit after a number (50 us) or a
+// flag's value (--assign-to me).
+const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d\s)(?<!--[\w-]+[ =])(?:[Mm]e|[Mm]y|[Ww]e|[Oo]ur|[Uu]s)(?![\w/\\-]|\.\w)/;
 // The pronoun I, except as a numeral after a noun that takes one (Phase I).
-const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark)\s)I(?![\w/\\-]|\.\w)/;
-// A line-number reference: a path:digits token or the phrase "line N". A
-// path:digits token names a source-like extension, with a separator (src/a.ts:42,
-// C:\src\a.cs:7) or as a bare file name (kb.mjs:130, a.test.ts:12). A hostname:port
-// (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not one.
-// Extensions that are also country TLDs (.pl, .sh, .md ...) count only as
-// name.ext, so api.example.pl:443 is a host, and never on a well-known port.
+const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark|Appendix|Annex|Option|Figure|Table|Article|Exhibit|Act|Book|Round|Grade|Schedule|Title)\s)I(?![\w/\\-]|\.\w)/;
+// Source-like file extensions for the line-reference rule; the second list
+// holds the ones that are also country TLDs.
+const KB_SRC_EXT = '[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig';
+const KB_TLD_EXT = 'cc|md|mk|ml|mm|pl|py|rs|sh|tf';
+// Product names spelled like a .js file (Node.js:18 is a version, not a line).
+const KB_JS_PRODUCTS = 'Node|Next|Nuxt|Vue|Deno|Express|Ember|Three|Chart|Alpine|Solid|Nest';
+// A line-number reference: a path:digits token, or "line N" tied to a source
+// file name ("line 130 of kb.mjs", "kb.mjs line 130"). A path:digits token
+// names a source-like extension, with a separator (src/a.ts:42, C:\src\a.cs:7)
+// or as a bare file name (kb.mjs:130, a.test.ts:12). A hostname:port
+// (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not
+// one, and "line 1 of the CSV" names no source file. Extensions that are also
+// country TLDs (.pl, .sh, .md ...) count only as name.ext, so
+// api.example.pl:443 is a host, and never on a well-known port.
 // Known false negative: a one-label file of that kind on a well-known port
 // (a.py:22) has the same shape as a host (example.py:22) and is not flagged.
-const KB_LINE_REF_RE = /(?<![\w.\/\\:-])(?:[A-Za-z]:)?(?:[\w.-]*[\/\\])+[\w.-]*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig|cc|md|mk|ml|mm|pl|py|rs|sh|tf):\d+|(?<![\w.\/\\:-])[\w-]+(?:\.[\w-]+)*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig):\d+|(?<![\w.\/\\:-])[\w-]+\.(?:cc|md|mk|ml|mm|pl|py|rs|sh|tf):(?!(?:22|80|443|8080|8443)\b)\d+|\bline\s+\d+\b/i;
+const KB_LINE_REF_RE = new RegExp([
+    `(?<![\\w.\\/\\\\:-])(?:[A-Za-z]:)?(?:[\\w.-]*[\\/\\\\])+[\\w.-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT}):\\d+`,
+    `(?<![\\w.\\/\\\\:-])(?!(?:${KB_JS_PRODUCTS})\\.js:)[\\w-]+(?:\\.[\\w-]+)*\\.(?:${KB_SRC_EXT}):\\d+`,
+    `(?<![\\w.\\/\\\\:-])[\\w-]+\\.(?:${KB_TLD_EXT}):(?!(?:22|80|443|8080|8443)\\b)\\d+`,
+    `\\blines?\\s+\\d+(?:\\s*-\\s*\\d+)?\\s+(?:of|in)\\s+(?:the\\s+)?[\\w.\\/\\\\-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT})\\b`,
+    `[\\w-]\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT}),?\\s+lines?\\s+\\d+\\b`,
+].join('|'), 'i');
+// Typographic punctuation a model emits on any target, folded to its ASCII
+// form before the lint and the write. Other non-ASCII text (letters in any
+// script, symbols) is kept.
+const KB_TYPOGRAPHIC = [
+    [/[\u2010-\u2013\u2212]/g, '-'],
+    [/[\u2014\u2015]/g, '--'],
+    [/[\u2018\u2019\u201A\u201B\u2032]/g, "'"],
+    [/[\u201C\u201D\u201E\u201F\u2033]/g, '"'],
+    [/\u2026/g, '...'],
+    [/[\u00A0\u2007\u202F]/g, ' '],
+    [/\u2192/g, '->'],
+    [/\u2190/g, '<-'],
+    [/\u21D2/g, '=>'],
+];
+// Control characters (tab, LF and CR excepted), bidi controls and invisible
+// formatting characters: text that reads differently from what it stores.
+// The zero-width joiner and non-joiner stay allowed (some scripts need them).
+const KB_HIDDEN_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]/;
+// Suffix of a field cut to its maximum length.
+export const KB_TRUNCATED_MARKER = ' [truncated]';
+
 function kbNormText(s) {
     return String(s).toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
 }
 
-// Text with double-quoted and backticked spans removed: a quoted error message
-// is not the writer's own voice. Single quotes are left alone (apostrophes).
+function kbFoldTypographic(s) {
+    let out = String(s);
+    for (const [re, to] of KB_TYPOGRAPHIC) out = out.replace(re, to);
+    return out;
+}
+
+function kbTruncate(s, max) {
+    return s.length > max ? `${s.slice(0, max - KB_TRUNCATED_MARKER.length).trimEnd()}${KB_TRUNCATED_MARKER}` : s;
+}
+
+// Text with fenced blocks (``` or ~~~) and backticked spans removed.
+function kbWithoutCode(s) {
+    return String(s).replace(/```[\s\S]*?```/g, ' ').replace(/~~~[\s\S]*?~~~/g, ' ').replace(/`[^`\n]*`/g, ' ');
+}
+
+// Text with code and quoted spans removed: a quoted error message is not the
+// writer's own voice. A single quote opens a span only when no letter precedes
+// it and closes one only when no letter follows it (apostrophes are not quotes).
 function kbWithoutQuoted(s) {
-    return String(s).replace(/```[\s\S]*?```/g, ' ').replace(/"[^"\n]*"/g, ' ').replace(/`[^`\n]*`/g, ' ');
+    return kbWithoutCode(s).replace(/"[^"\n]*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
 }
 
 // True when content only repeats the summary: equal, the summary plus a few
@@ -203,24 +256,40 @@ function kbRepeatsSummary(summary, content) {
     return newWords < KB_REPEAT_MAX_NEW_WORDS && (contentWords.size - newWords) / contentWords.size >= KB_REPEAT_MIN_OVERLAP;
 }
 
-// Lint one capture. Returns null when it passes, or "rule <name>: <detail>"
-// naming the first rule it fails. `content` is the trimmed content.
-function lintKbCapture(c, content) {
-    const all = [c.title, c.summary, content];
-    if (all.some((s) => /[^\x00-\x7F]/.test(s))) return 'rule ascii-only: non-ASCII character';
-    if (c.title.length < KB_MIN_CAPTURE_TITLE) return `rule length: title under ${KB_MIN_CAPTURE_TITLE} chars`;
-    if (c.title.length > KB_MAX_CAPTURE_TITLE) return `rule length: title over ${KB_MAX_CAPTURE_TITLE} chars`;
-    if (c.summary.length < KB_MIN_CAPTURE_SUMMARY) return `rule length: summary under ${KB_MIN_CAPTURE_SUMMARY} chars`;
-    if (c.summary.length > KB_MAX_CAPTURE_SUMMARY) return `rule length: summary over ${KB_MAX_CAPTURE_SUMMARY} chars`;
-    if (content.length > 0 && content.length < KB_MIN_CAPTURE_CONTENT) return `rule length: content under ${KB_MIN_CAPTURE_CONTENT} chars`;
-    if (content.length > KB_MAX_CAPTURE_CONTENT) return `rule length: content over ${KB_MAX_CAPTURE_CONTENT} chars`;
-    if (all.some((s) => KB_PLACEHOLDER_RE.test(s))) return 'rule placeholder: double-brace placeholder token';
-    if (all.some((s) => KB_SECRET_RE.test(s))) return 'rule secret: token-shaped credential';
-    const prose = [c.title, c.summary, content].map(kbWithoutQuoted);
-    if (prose.some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return 'rule first-person: narrative first-person word';
-    const named = Array.isArray(c.symbols) && c.symbols.some((s) => typeof s === 'string' && s.trim().length > 0);
-    if (!named && [c.title, c.summary, content].some((s) => KB_LINE_REF_RE.test(s))) return 'rule line-number-only: line reference with no symbol named';
-    if (content.length > 0 && kbRepeatsSummary(c.summary, content)) return 'rule content-repeats-summary: content repeats the summary';
+// Fold typographic punctuation and cut over-long fields (ending them with
+// KB_TRUNCATED_MARKER). Returns { title, summary, content, truncated }:
+// `content` is folded and trimmed; `truncated` names the fields cut.
+function kbPrepareCapture(c) {
+    const truncated = [];
+    const cut = (field, s, max) => {
+        const out = kbTruncate(s, max);
+        if (out !== s) truncated.push(field);
+        return out;
+    };
+    return {
+        title: cut('title', kbFoldTypographic(c.title), KB_MAX_CAPTURE_TITLE),
+        summary: cut('summary', kbFoldTypographic(c.summary), KB_MAX_CAPTURE_SUMMARY),
+        content: cut('content', kbFoldTypographic(c.content).trim(), KB_MAX_CAPTURE_CONTENT),
+        truncated,
+    };
+}
+
+// Lint one prepared capture (see kbPrepareCapture). Returns null when it
+// passes, or { rule, text } (text: "rule <name>: <detail>") for the first rule
+// it fails.
+function lintKbCapture(p, symbols) {
+    const fail = (rule, detail) => ({ rule, text: `rule ${rule}: ${detail}` });
+    const all = [p.title, p.summary, p.content];
+    if (all.some((s) => KB_HIDDEN_CHAR_RE.test(s))) return fail('hidden-character', 'control, bidi or invisible formatting character');
+    if (p.title.length < KB_MIN_CAPTURE_TITLE) return fail('length', `title under ${KB_MIN_CAPTURE_TITLE} chars`);
+    if (p.summary.length < KB_MIN_CAPTURE_SUMMARY) return fail('length', `summary under ${KB_MIN_CAPTURE_SUMMARY} chars`);
+    if (p.content.length > 0 && p.content.length < KB_MIN_CAPTURE_CONTENT) return fail('length', `content under ${KB_MIN_CAPTURE_CONTENT} chars`);
+    if (all.some((s) => KB_PLACEHOLDER_RE.test(kbWithoutCode(s)))) return fail('placeholder', 'double-brace placeholder token');
+    if (all.some((s) => KB_SECRET_RE.test(s))) return fail('secret', 'token-shaped credential');
+    if (all.map(kbWithoutQuoted).some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return fail('first-person', 'narrative first-person word');
+    const named = Array.isArray(symbols) && symbols.some((s) => typeof s === 'string' && s.trim().length > 0);
+    if (!named && all.some((s) => KB_LINE_REF_RE.test(s))) return fail('line-number-only', 'line reference with no symbol named');
+    if (p.content.length > 0 && kbRepeatsSummary(p.summary, p.content)) return fail('content-repeats-summary', 'content repeats the summary');
     return null;
 }
 
@@ -239,6 +308,9 @@ export function vetKbWork(role, result) {
     const promotions = [];
     const refused = [];
     const demotions = [];
+    // Rule names of the captures the lint refused, and the captures it cut.
+    const lintRefused = [];
+    const truncated = [];
 
     const rawCaptures = (result && Array.isArray(result.kb_captures)) ? result.kb_captures : [];
     for (const c of rawCaptures) {
@@ -261,16 +333,19 @@ export function vetKbWork(role, result) {
             refused.push(`${role}: capture "${c.title}" has no content`);
             continue;
         }
-        const lint = lintKbCapture(c, c.content.trim());
+        const p = kbPrepareCapture(c);
+        const lint = lintKbCapture(p, c.symbols);
         if (lint) {
-            refused.push(`${role}: capture "${c.title}" refused -- ${lint}`);
+            refused.push(`${role}: capture "${c.title}" refused -- ${lint.text}`);
+            lintRefused.push(lint.rule);
             continue;
         }
+        if (p.truncated.length > 0) truncated.push(`${role}: capture "${p.title}" ${p.truncated.join(', ')} cut to the maximum length`);
         captures.push({
             type: c.type,
-            title: c.title,
-            summary: c.summary,
-            content: c.content,
+            title: p.title,
+            summary: p.summary,
+            content: p.content,
             source_files: c.source_files,
             symbols: Array.isArray(c.symbols) ? c.symbols : [],
         });
@@ -379,6 +454,8 @@ export function vetKbWork(role, result) {
         discards: discards.filter((d) => !conflicted.has(d.id)),
         demotions: demotions.filter((d) => !conflicted.has(d.id)),
         refused,
+        lintRefused,
+        truncated,
     };
 }
 
@@ -896,6 +973,8 @@ export function createKbWorkClient(opts = {}) {
      * settlePublishedRestores() then clears them.
      */
     const localRestores = new Map();
+    /** Capture lint rule -> captures it refused this sprint (the PR body KB section). */
+    const captureLintRefusals = new Map();
     /** Ids withdrawn this sprint (queued or committed): excluded from every later knowledge block. */
     const withdrawnIds = new Set();
     /** repo -> (id -> rounds in a row kb_bible_commit skipped it with a retryable reason). */
@@ -2029,6 +2108,10 @@ export function createKbWorkClient(opts = {}) {
             }
             for (const id of rec.offered) if (!rec.verdicts.has(id)) out.noVerdict.push(id);
         }
+        if (captureLintRefusals.size > 0) {
+            any = true;
+            out.captureRefusals = Object.fromEntries(captureLintRefusals);
+        }
         return any ? out : null;
     }
 
@@ -2688,7 +2771,12 @@ export function createKbWorkClient(opts = {}) {
          * commit; `notRecorded` lists demotions kb_bible_commit answered
          * without admitting (they stay CONFIRMED); `restored` counts the ids
          * kb_bible_commit reported restored, not the holds that asked for it.
+         * `captureRefusals` ({ rule: n }, present when any) counts the
+         * captures the capture lint refused this sprint.
          */
+        kbChangesReport() {
+            return buildKbChangesReport();
+        },
         /**
          * Call after the sprint branch push at publish, before the PR body is
          * built: settles restores that the push landed (see settlePublishedRestores).
@@ -2696,9 +2784,6 @@ export function createKbWorkClient(opts = {}) {
          */
         branchPublished() {
             return settlePublishedRestores();
-        },
-        kbChangesReport() {
-            return buildKbChangesReport();
         },
         /**
          * The PR body's "KB changes on merge" report, at publish and at
@@ -3091,6 +3176,8 @@ export function createKbWorkClient(opts = {}) {
             }
 
             for (const r of refused) log(`[kb-work] refused -- ${r}`);
+            for (const t of vetted.truncated) log(`[kb-work] truncated -- ${t}`);
+            for (const rule of vetted.lintRefused) captureLintRefusals.set(rule, (captureLintRefusals.get(rule) || 0) + 1);
             // Log every promotion with its stated evidence BEFORE attempting it.
             // This log is the audit trail the bible never had.
             for (const p of promotions) log(`[kb-work] promote ${p.id} (${role}): ${p.reason}`);

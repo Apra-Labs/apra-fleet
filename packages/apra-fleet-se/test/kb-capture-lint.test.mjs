@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { vetKbWork } from '../fleet-sprint/kb.mjs';
+import { vetKbWork, KB_TRUNCATED_MARKER, KB_MAX_CAPTURE_TITLE, KB_MAX_CAPTURE_SUMMARY, KB_MAX_CAPTURE_CONTENT } from '../fleet-sprint/kb.mjs';
 
 // Capture quality lint in vetKbWork: a refused capture names its rule and is
 // never forwarded; a well-formed one is forwarded in the unchanged shape.
@@ -35,11 +35,36 @@ describe('vetKbWork capture lint', () => {
         assert.equal(c.title, 'Widget cache evicts on write');
     });
 
-    test('rule ascii-only', () => refusedWith({ summary: 'The cache evicts the oldest entry \u2014 whenever a write exceeds capacity.' }, 'ascii-only'));
+    test('typographic dashes, quotes, ellipsis and nbsp are folded to ASCII, not refused', () => {
+        const c = accepted({
+            title: 'Widget cache evicts \u2014 on write',
+            summary: 'The cache evicts the oldest entry \u2013 whenever a write\u00a0exceeds \u201ccapacity\u201d\u2026',
+            content: 'Eviction runs inside the write path \u2192 before the new entry is stored, so a read racing a write may miss a key it\u2019s seen. Callers must tolerate that.',
+        });
+        assert.equal(c.title, 'Widget cache evicts -- on write');
+        assert.equal(c.summary, 'The cache evicts the oldest entry - whenever a write exceeds "capacity"...');
+        assert.match(c.content, /write path -> before .* it's seen\./);
+    });
+    test('non-English letters are accepted as written', () => {
+        const name = 'Gr\u00f6\u00dfe';
+        const c = accepted({ symbols: [name], title: 'Bestellung \u30b5\u30a4\u30ba label', summary: `The ${name} field of the order holds the size label shown to buyers.` });
+        assert.ok(c.summary.includes(name));
+        assert.equal(c.title, 'Bestellung \u30b5\u30a4\u30ba label');
+    });
+    test('rule hidden-character: a bidi override is refused', () => refusedWith({ summary: 'The cache evicts the oldest \u202eentry whenever a write exceeds capacity.' }, 'hidden-character'));
+    test('rule hidden-character: a zero-width space or a control character is refused', () => {
+        refusedWith({ title: 'Widget\u200bcache evicts' }, 'hidden-character');
+        refusedWith({ summary: 'The cache evicts the oldest entry\u0007 whenever a write exceeds capacity.' }, 'hidden-character');
+    });
     test('rule length: title too short', () => refusedWith({ title: 'short' }, 'length'));
-    test('rule length: title too long', () => refusedWith({ title: 'T'.repeat(161) }, 'length'));
     test('rule length: summary too short', () => refusedWith({ summary: 'too short' }, 'length'));
-    test('rule length: content too long', () => refusedWith({ content: 'word '.repeat(500) }, 'length'));
+    test('over-long title, summary and content are cut with a marker, not refused', () => {
+        const c = accepted({ title: 'T'.repeat(200), summary: 'The cache evicts entries. '.repeat(30), content: 'Eviction detail number. '.repeat(120) });
+        for (const [field, max] of [['title', KB_MAX_CAPTURE_TITLE], ['summary', KB_MAX_CAPTURE_SUMMARY], ['content', KB_MAX_CAPTURE_CONTENT]]) {
+            assert.ok(c[field].length <= max, `${field} within ${max}`);
+            assert.ok(c[field].endsWith(KB_TRUNCATED_MARKER), `${field} ends with the marker`);
+        }
+    });
     test('role schema minimums (8/20/40) are not refused for length', () => {
         accepted({ title: 'abcdefgh', summary: 'twenty chars exactly', content: 'x'.repeat(10) + ' unique extra detail not in summary text.' });
     });
@@ -47,6 +72,12 @@ describe('vetKbWork capture lint', () => {
     test('rule placeholder', () => {
         const tok = ['{{', 'secret', '.', 'API_KEY', '}}'].join('');
         refusedWith({ content: `Pass the credential as ${tok} when launching the loader process every time.` }, 'placeholder');
+    });
+    test('placeholder syntax inside backticks or a fence is documentation, not a token', () => {
+        const tok = ['{{', ' item', '.', 'title ', '}}'].join('');
+        accepted({ content: `A list row renders \`${tok}\` from the bound record, so a missing title shows empty text.` });
+        accepted({ content: `A list row renders the bound record:\n\`\`\`\n<li>${tok}</li>\n\`\`\`\nso a missing title shows empty text.` });
+        accepted({ content: `A list row renders the bound record:\n~~~\n<li>${tok}</li>\n~~~\nso a missing title shows empty text.` });
     });
     test('rule secret', () => {
         const tok = 'ghp_' + 'A1b2'.repeat(6);
@@ -59,7 +90,28 @@ describe('vetKbWork capture lint', () => {
         accepted({ summary: 'The error message "we could not open the file" appears when the path C:\\Users\\me is bad.' });
     });
 
+    test('single-quoted text is quoted speech; apostrophes are not quotes', () => {
+        accepted({ summary: "The prompt 'Let me know' appears when the session's token expired." });
+        accepted({ summary: "The resolver comment 'resolve from my own row' describes the row lookup order." });
+        refusedWith({ summary: "We saw the session's token expire before the cache could refresh it." }, 'first-person');
+    });
+    test('numerals, flag values and tilde-fenced code are not the pronoun', () => {
+        accepted({ summary: 'Appendix I lists the cache limits; Option I keeps the default eviction order.' });
+        accepted({ summary: 'Run the tracker with --assign-to me to claim the task for the caller.' });
+        accepted({ content: 'The setup writes the config:\n~~~\nwe write my config here\n~~~\nso a later read always finds the eviction settings.' });
+    });
+
     test('rule line-number-only', () => refusedWith({ summary: 'The cache evicts the oldest entry; see widget-cache.ts:130 for details.' }, 'line-number-only'));
+    test('line N with no source file, and product versions, are not line references', () => {
+        accepted({ summary: 'The importer skips line 1 of the CSV because it holds the header row.' });
+        accepted({ summary: 'Line 3 of the config sets the eviction limit for the widget cache.' });
+        accepted({ summary: 'The image pins Node.js:18 because the cache client needs that runtime.' });
+    });
+    test('line N tied to a source file is still a line reference', () => {
+        refusedWith({ summary: 'The cache evicts the oldest entry; see line 130 of kb.mjs for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see widget-cache.ts line 42 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see App.js:12 for the details.' }, 'line-number-only');
+    });
     test('line reference is allowed when a symbol is named', () => {
         accepted({ symbols: ['WidgetCache'], summary: 'WidgetCache evicts the oldest entry; see src/widget-cache.ts:130 for the path.' });
     });
