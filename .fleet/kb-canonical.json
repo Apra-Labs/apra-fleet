@@ -3005,9 +3005,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "8bc191cc586445c55175bd6ba15ed961ec34d267",
-        "src/services/auth-socket.ts": "cdba5f415c4d4bcd9fce1de95b8251dc8c258c04",
-        "tests/secret-cli.test.ts": "4e9b970434093e57083ba4854849810d585c5f5e"
+        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
+        "tests/secret-cli.test.ts": "17ae3fd74560d6945905813fd95b3612d1cd605a"
       }
     },
     {
@@ -3971,7 +3971,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T06:25:48.818Z",
       "source_file_hashes": {
-        ".github/workflows/ci.yml": "83da4237e63af161af2ebee1e87ff82ab8c8d01c",
+        ".github/workflows/ci.yml": "8e4c25ebc65f7c2047b13c1503f2007db421c0ca",
         "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
         "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
         "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
@@ -5011,9 +5011,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "8bc191cc586445c55175bd6ba15ed961ec34d267",
-        "src/services/auth-socket.ts": "cdba5f415c4d4bcd9fce1de95b8251dc8c258c04",
-        "src/tools/register-member.ts": "708f618cd957d1868f09d31f62ecd6ce5b7b2617"
+        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
+        "src/tools/register-member.ts": "910b8e63c38f9b6814666ea631fcc32e4499c6b3"
       }
     },
     {
