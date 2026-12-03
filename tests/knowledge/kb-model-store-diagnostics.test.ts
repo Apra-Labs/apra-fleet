@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { BUILTIN_EMBEDDING_PROFILES, DEFAULT_EMBEDDING_PROFILE, type EmbeddingProfile } from '../../src/services/knowledge/embedding/profiles.js';
 import { ModelStore, type ModelDownloadFn } from '../../src/services/knowledge/embedding/model-store.js';
 import { Embedder, type EmbeddingRuntimeFactory } from '../../src/services/knowledge/embedding/embedder.js';
+import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const REPO = 'Test/diag-model';
@@ -144,5 +145,36 @@ describe('a model placed while the embedder is failed', () => {
     await ready;
     expect(e.state).toMatchObject({ state: 'ready', dims: 4 });
     await e.close();
+  });
+
+  it('the embed queue notices it: a KB read after the import loads the model and drains the queue', async () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'a.ts'), 'export const a = 1;\n');
+    const down: ModelDownloadFn = async () => { throw new Error('HTTP 404 Not Found'); };
+    const runtime: EmbeddingRuntimeFactory = async () => ({ dims: 4, embed: async (texts: string[]) => texts.map(() => new Float32Array([1, 0, 0, 0])) });
+    const e = new Embedder({ choice: { kind: 'enabled', profile: profile() }, store: store(down), runtimeFactory: runtime, log: vi.fn(), retry: { initialMs: 3_600_000 } });
+    const p = new SqliteProvider(path.join(tmp, 'kb.sqlite'), repo);
+    p.attachEmbedder(() => e);
+    await p.init();
+    try {
+      await p.capture({
+        type: 'learning', title: 'Imported model pickup', summary: 'picked up after an offline import', content: 'picked up after an offline import',
+        source_files: ['src/a.ts'], symbols: [], tags: [], content_hash: '', content_hash_type: 'sha256', flagged_for_review: false,
+        author: 'diag-test', source: 'doer', confidence: 'INFERRED',
+      });
+      expect(await p.waitForEmbeddings(5000)).toBe(true);
+      expect(e.state.state).toBe('failed');
+      expect(p.vectorIndexStatus().pending).toBe(1);
+      await store(serving).ensure({ kind: 'enabled', profile: profile() });
+      await p.query({ query: 'imported model', confidence: ['INFERRED'], limit: 5 });
+      const deadline = Date.now() + 5000;
+      while (p.vectorIndexStatus().pending > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      expect(e.state.state).toBe('ready');
+      expect(p.vectorIndexStatus().pending).toBe(0);
+    } finally {
+      p.close();
+      await e.close();
+    }
   });
 });
