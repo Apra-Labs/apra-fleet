@@ -637,6 +637,42 @@ describe('kbChangesOnMerge: carried-withdrawal reporting does not over-list (R1 
         assert.equal(report.restored, 0);
     });
 
+    test('R1: a branch read that answers ok:false never settles the restore', async () => {
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => (reads++ === 0 ? { ok: true, rows: [row()] } : { ok: false, rows: [] }) });
+        let onOrigin = false;
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: { ...failingPush, bibleUnpushed: async () => ({ unpushed: !onOrigin }) },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        onOrigin = true;
+        assert.deepEqual(await client.branchPublished(), [], 'a failed branch read leaves the restore unsettled');
+    });
+
+    test('R1: the retry resets onto the remote tip, then fails before kb_bible_commit -> the reset alone drops the local restore', async () => {
+        // The first push is rejected; the retry's reset succeeds, then base
+        // resolution fails, so the post-failure reset never runs.
+        let rejected = false;
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => ({ ok: true, rows: reads++ === 0 ? [row()] : [] }) });
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: {
+                gPush: async () => { rejected = true; throw new Error('rejected: non-fast-forward'); },
+                bibleBase: async () => { if (rejected) { rejected = false; throw new Error('base unreadable'); } return BASE; },
+                canResetCheckout: async () => ({ safe: true }),
+                bibleUnpushed: async () => ({ unpushed: false }),
+            },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        assert.deepEqual(await client.branchPublished(), [], 'a restore the reset dropped is never settled');
+    });
+
     async function r2({ laterReadSucceeds }) {
         let reads = 0;
         const branchRead = Object.assign(async () => [], {
