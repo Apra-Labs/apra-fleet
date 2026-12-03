@@ -1,9 +1,9 @@
 /**
- * The samples shipped in docs/secret-variables.md, run as written, with a fake az
- * and a fake curl first on PATH so no real tool or account is reached. jq is the
- * real one. Bash samples run on POSIX and PowerShell samples on Windows: each is
- * for the shell of the OS it runs on. Text is read from the doc, so a doc edit that
- * breaks a sample fails here.
+ * The samples shipped in docs/secret-variables.md, run as written, with a fake
+ * identity provider CLI (idp-cli) and a fake curl first on PATH so no real tool
+ * or account is reached. jq is the real one. Bash samples run on POSIX and
+ * PowerShell samples on Windows: each is for the shell of the OS it runs on. Text
+ * is read from the doc, so a doc edit that breaks a sample fails here.
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
@@ -74,11 +74,11 @@ beforeEach(() => {
   fakes = path.join(tmp, 'fakes');
   fs.mkdirSync(fakes);
   names = [];
-  const azJson = JSON.stringify({ t: TOKEN, e: EXPIRES_ON });
+  const cliJson = JSON.stringify({ t: TOKEN, e: EXPIRES_ON });
   writeFake(
-    'az',
-    `printf '%s\\n' "$*" > '${log('az.args')}'\nprintf '%s' '${azJson}'\n`,
-    `@echo %*> "${log('az.args')}"\r\n@echo ${azJson}\r\n`,
+    'idp-cli',
+    `printf '%s\\n' "$*" > '${log('idp-cli.args')}'\nprintf '%s' '${cliJson}'\n`,
+    `@echo %*> "${log('idp-cli.args')}"\r\n@echo ${cliJson}\r\n`,
   );
   // The fake curl records its argv and stdin apart, then answers like a token endpoint.
   writeFake(
@@ -99,15 +99,15 @@ afterEach(() => {
 });
 
 describe.skipIf(WIN || !hasJq)('bash samples (POSIX, needs jq)', () => {
-  it('Entra ID through az, inline', async () => {
-    const out = await mint(`az_${RUN}`, { inline: inlineOf('az-bash') });
+  it('identity provider CLI, inline', async () => {
+    const out = await mint(`cli_${RUN}`, { inline: inlineOf('cli-bash') });
     expect(out.token).toBe(TOKEN);
     expect(Date.parse(out.expiresAt)).toBe(EXPIRES_ON * 1000);
-    expect(fs.readFileSync(log('az.args'), 'utf8')).toContain('account get-access-token --resource api://kb-app');
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource api://kb-app');
   });
 
   for (const [sampleName, firstArg, urlPart] of [
-    ['sp-bash', 'my-tenant', 'https://login.microsoftonline.com/my-tenant/oauth2/v2.0/token'],
+    ['sp-bash', 'my-tenant', 'https://idp.example.test/my-tenant/oauth2/v2.0/token'],
     ['oauth-bash', 'https://idp.example.test/token', 'https://idp.example.test/token'],
   ] as const) {
     it(`${sampleName}: the bound secret reaches curl on stdin, never its command line`, async () => {
@@ -157,18 +157,18 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it('Entra ID through az, inline', async () => {
+  it('identity provider CLI, inline', async () => {
     // A doubled single quote in a PowerShell string is one literal quote.
-    const out = await mint(`az_${RUN}`, { inline: inlineOf('az-powershell').replace(/''/g, "'") });
+    const out = await mint(`cli_${RUN}`, { inline: inlineOf('cli-powershell').replace(/''/g, "'") });
     expect(out.token).toBe(TOKEN);
     expect(Date.parse(out.expiresAt)).toBe(EXPIRES_ON * 1000);
-    expect(fs.readFileSync(log('az.args'), 'utf8')).toContain('account get-access-token --resource api://kb-app');
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource api://kb-app');
   }, 60_000);
 
-  it('Entra ID through az, the registration line exactly as typed in Windows PowerShell, through the real CLI', () => {
+  it('identity provider CLI, the registration line exactly as typed in Windows PowerShell, through the real CLI', () => {
     const data = path.join(tmp, 'data');
     fs.mkdirSync(data);
-    const line = sample('az-powershell').split('\n')[0];
+    const line = sample('cli-powershell').split('\n')[0];
     expect(line.startsWith('apra-fleet secret ')).toBe(true);
     const typed = line.replace('apra-fleet', `& "${process.execPath}" "${path.resolve(__dirname, '..', 'dist', 'index.js')}"`);
     const r = spawnSync(windowsSystemTool('powershell') as string, [
@@ -176,7 +176,7 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
     ], { env: { ...process.env, APRA_FLEET_DATA_DIR: data }, encoding: 'utf-8', timeout: 90_000 });
     expect(r.stderr).not.toContain('FAILED');
     expect(r.stdout).toMatch(/^OK: expires 2100-01-01T/);
-    expect(fs.readFileSync(log('az.args'), 'utf8')).toContain('{t:accessToken,e:expires_on}');
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('{t:accessToken,e:expires_on}');
     const stored = JSON.parse(fs.readFileSync(path.join(data, 'credentials.json'), 'utf-8')).credentials.KB_TOKEN;
     expect(stored.inline).toContain(".ToString('o')");
   }, 120_000);
@@ -289,11 +289,11 @@ describe.skipIf(WIN || !hasJq)('bash registration lines as typed, through the re
     fs.writeFileSync(path.join(fakes, 'apra-fleet'), `#!/bin/sh\nexec "${process.execPath}" "${path.resolve(__dirname, '..', 'dist', 'index.js')}" "$@"\n`, { mode: 0o755 });
   });
 
-  it('inline, Entra ID through az', async () => {
+  it('inline, identity provider CLI', async () => {
     const data = path.join(tmp, 'data');
     fs.mkdirSync(data);
-    expectRegistered(await typedInShell(sample('az-bash').split('\n')[0], data));
-    expect(fs.readFileSync(log('az.args'), 'utf8')).toContain('{t:accessToken,e:expires_on}');
+    expectRegistered(await typedInShell(sample('cli-bash').split('\n')[0], data));
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('{t:accessToken,e:expires_on}');
     expect(storedLive(data).kind).toBe('live');
   }, 60_000);
 
@@ -307,7 +307,7 @@ describe.skipIf(WIN || !hasJq)('bash registration lines as typed, through the re
   }, 60_000);
 
   for (const [script, register, placeholder, values, urlPart] of [
-    ['sp-bash', 'sp-bash-register', '/opt/kb/mint-sp.sh', ['<tenant>', 'my-tenant', '<client-id>', 'my-client', '<app-id-uri>', 'api://kb'], 'https://login.microsoftonline.com/my-tenant/oauth2/v2.0/token'],
+    ['sp-bash', 'sp-bash-register', '/opt/kb/mint-sp.sh', ['<tenant>', 'my-tenant', '<client-id>', 'my-client', '<scope>', 'api://kb/.default'], 'https://idp.example.test/my-tenant/oauth2/v2.0/token'],
     ['oauth-bash', 'oauth-bash-register', '/opt/kb/mint-oauth.sh', ['<token-url>', 'https://idp.example.test/token', '<client-id>', 'my-client', '<scope>', 'api://kb/.default'], 'https://idp.example.test/token'],
   ] as const) {
     it(`script file ${script}: the file as printed, the line as typed`, async () => {
@@ -377,7 +377,7 @@ describe.skipIf(!WIN)('PowerShell registration lines as typed, through the real 
 describe('the samples are present and carry no value', () => {
   it('every sample exists and references secrets only by placeholder or env var', () => {
     for (const name of [
-      'az-bash', 'az-powershell', 'oauth-inline-bash', 'oauth-inline-powershell', 'sp-bash', 'sp-bash-register',
+      'cli-bash', 'cli-powershell', 'oauth-inline-bash', 'oauth-inline-powershell', 'sp-bash', 'sp-bash-register',
       'oauth-bash', 'oauth-bash-register', 'oauth-powershell', 'oauth-powershell-register', 'oauth-bat', 'oauth-bat-register',
     ]) {
       expect(sample(name).length).toBeGreaterThan(0);
@@ -395,7 +395,7 @@ describe('the samples are present and carry no value', () => {
   });
 
   it('the Windows inline samples hold no double quote, which Windows PowerShell 5.1 strips, so Windows does not refuse them', () => {
-    for (const name of ['az-powershell', 'oauth-inline-powershell']) {
+    for (const name of ['cli-powershell', 'oauth-inline-powershell']) {
       expect(sample(name)).not.toContain('"');
       expect(inlineArgFailure(inlineOf(name).replace(/''/g, "'"), 'win32')).toBeNull();
     }

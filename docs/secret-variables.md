@@ -258,7 +258,7 @@ Registering runs in the CLI process:
 **Nothing from the helper is ever shown.** The token is discarded, stderr is read and
 thrown away, and neither stdout nor stderr reaches an error, a log line or `fleet_status`.
 
-Known limit: the service's PATH or `az login` state can differ from your terminal's.
+Known limit: the service's PATH or a CLI's login state can differ from your terminal's.
 `fleet_status` shows `not run` until the first real mint, then the real state.
 
 There is no approval step: any process running as the orchestrator's OS user can register
@@ -333,7 +333,7 @@ array in JSON): the script or path, args and bindings with placeholders only, st
 `refreshing`, `ok`, `failed`, `expired`), last minted, expiry, and any last failure with the
 next run time. The state is this fleet server process's.
 
-For az's login state and other problems when a helper runs without a terminal, see the
+For a CLI's login state and other problems when a helper runs without a terminal, see the
 [KB guide](knowledge-layer.md#live-secrets).
 
 ### Examples: inline helpers
@@ -341,19 +341,21 @@ For az's login state and other problems when a helper runs without a terminal, s
 An inline helper is one line, with no file to keep. On Windows it runs in Windows
 PowerShell whatever shell you type it in; on Linux and macOS in bash.
 
-**Sample: Entra ID through az, bash (Linux, macOS).** az's `expires_on` (Unix
-seconds) becomes `expires_at`. `jq` must be on the service's PATH.
+**Sample: an identity provider's login CLI, bash (Linux, macOS).** `idp-cli` stands
+for a CLI that prints its access token as JSON, with `expires_on` in Unix seconds;
+put in your CLI's own command, flags and field names. `expires_on` becomes
+`expires_at`. `jq` must be on the service's PATH.
 
-<!-- live-secret-sample:az-bash -->
+<!-- live-secret-sample:cli-bash -->
 ```bash
-apra-fleet secret --live KB_TOKEN --inline 'az account get-access-token --resource api://kb-app --query "{t:accessToken,e:expires_on}" -o json | jq -c "{token:.t, expires_at:(.e|todate)}"'
+apra-fleet secret --live KB_TOKEN --inline 'idp-cli get-token --resource api://kb-app --query "{t:accessToken,e:expires_on}" -o json | jq -c "{token:.t, expires_at:(.e|todate)}"'
 ```
 
-**Sample: Entra ID through az, PowerShell (Windows).**
+**Sample: an identity provider's login CLI, PowerShell (Windows).**
 
-<!-- live-secret-sample:az-powershell -->
+<!-- live-secret-sample:cli-powershell -->
 ```powershell
-apra-fleet secret --live KB_TOKEN --inline '$t = (az account get-access-token --resource api://kb-app --query ''{t:accessToken,e:expires_on}'' -o json | Out-String) | ConvertFrom-Json; @{ token = $t.t; expires_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$t.e).ToString(''o'') } | ConvertTo-Json -Compress'
+apra-fleet secret --live KB_TOKEN --inline '$t = (idp-cli get-token --resource api://kb-app --query ''{t:accessToken,e:expires_on}'' -o json | Out-String) | ConvertFrom-Json; @{ token = $t.t; expires_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$t.e).ToString(''o'') } | ConvertTo-Json -Compress'
 ```
 
 **Sample: OAuth client credentials with a bound secret, bash (Linux, macOS).** The
@@ -378,7 +380,7 @@ Store `sp_secret` first, in both: `apra-fleet secret --set sp_secret`.
 **`.sh`.** On Windows it runs under Git for Windows' bash, and `jq` and `curl` must
 be on the PATH there.
 
-**Sample: Entra ID service principal, bash.** Save it as `/opt/kb/mint-sp.sh` and
+**Sample: a tenant-scoped token endpoint, bash.** Save it as `/opt/kb/mint-sp.sh` and
 `chmod 755` it. The client secret goes to curl on stdin (`client_secret@-`), so
 it stays off curl's own command line too.
 
@@ -387,7 +389,7 @@ it stays off curl's own command line too.
 #!/usr/bin/env bash
 # Usage: mint-sp.sh <tenant> <client-id> <scope>. The secret arrives in CLIENT_SECRET.
 set -euo pipefail
-printf '%s' "$CLIENT_SECRET" | curl -fsS "https://login.microsoftonline.com/$1/oauth2/v2.0/token" \
+printf '%s' "$CLIENT_SECRET" | curl -fsS "https://idp.example.test/$1/oauth2/v2.0/token" \
   --data-urlencode 'grant_type=client_credentials' \
   --data-urlencode "client_id=$2" \
   --data-urlencode "scope=$3" \
@@ -397,7 +399,7 @@ printf '%s' "$CLIENT_SECRET" | curl -fsS "https://login.microsoftonline.com/$1/o
 
 <!-- live-secret-sample:sp-bash-register -->
 ```bash
-apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' /opt/kb/mint-sp.sh <tenant> <client-id> <app-id-uri>/.default
+apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' /opt/kb/mint-sp.sh <tenant> <client-id> <scope>
 ```
 
 **Sample: generic OAuth client credentials, bash.** The same script for any token
@@ -423,10 +425,9 @@ apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' /op
 
 **`.ps1`.** On Linux and macOS it runs under `pwsh`.
 
-**Sample: generic OAuth client credentials, PowerShell** (also the Entra ID
-service principal, with `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`
-as the URL). The secret goes in the request body, never on a command line. Save
-it as `C:\kb\mint-oauth.ps1`.
+**Sample: generic OAuth client credentials, PowerShell** (a tenant-scoped
+endpoint passes its full token URL). The secret goes in the request body, never
+on a command line. Save it as `C:\kb\mint-oauth.ps1`.
 
 <!-- live-secret-sample:oauth-powershell -->
 ```powershell

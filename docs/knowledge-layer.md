@@ -721,21 +721,22 @@ own refresher. With fleet.apralabs.com, all members of a fleet will share
 secrets through the cloud workspace.
 
 **Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
-new value from stdin, so a refresher is a token command piped into it. Azure
-example:
+new value from stdin, so a refresher is a token command piped into it. Here
+`<token-command>` is your identity provider's CLI command that prints one
+access token on stdout:
 
 ```bash
-az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y
+<token-command> | apra-fleet secret --set KB_TOKEN -y
 ```
 
 Run it on a schedule shorter than the token lifetime (for a 60 minute token,
 every 30 minutes or less), so one failed run still leaves a valid token.
 
-- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y`
+- Linux cron: `*/30 * * * * <token-command> | apra-fleet secret --set KB_TOKEN -y`
   (or a systemd timer with `OnUnitActiveSec=30min` running the same command).
 - Windows Task Scheduler: a task running every 30 minutes with action
   `powershell.exe` and arguments
-  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y"`.
+  `-NoProfile -Command "<token-command> | apra-fleet secret --set KB_TOKEN -y"`.
 - macOS: a launchd agent with `StartInterval` 1800 running the same command
   through `/bin/sh -c`.
 
@@ -790,11 +791,11 @@ reads `live secret NAME | resolves: <state> | last minted | token expiry`, then 
 failure, then the `last ok call` / `last rejected call` times. `resolves: denied`
 means its network policy is deny.
 
-**Walkthrough.** On the orchestrator, with az logged in as the fleet server's OS
-user:
+**Walkthrough.** On the orchestrator, with the identity provider's CLI logged in
+as the fleet server's OS user:
 
 1. Register it. The test runs once: `apra-fleet secret --live KB_TOKEN --inline '...'`
-   (see the [az examples](secret-variables.md#examples-inline-helpers)) prints `OK: expires <time>`.
+   (see the [inline examples](secret-variables.md#examples-inline-helpers)) prints `OK: expires <time>`.
 2. Point the orchestrator's KB at it: `kb_setup provider=http
    remote=https://<host> token={{secret.KB_TOKEN}}`.
 3. Check it: `fleet_status` shows `live secret KB_TOKEN | script: ... | state: not run`.
@@ -923,24 +924,23 @@ session is not covered. Log lines start with `[kb-auth]`.
 **Headless and SSH failure modes.** The script runs non-interactively, in the
 fleet server's environment. Fleet does not fix that environment; every problem
 below surfaces as `E-KB-HTTP-AUTH` reason `live-secret-failed` (usually
-`exit code 1`, since az's own message goes to the discarded stderr), and as
+`exit code 1`, since the CLI's own message goes to the discarded stderr), and as
 `state: failed` with the cause in `fleet_status`. Run the script by hand, as the
-same user and in the same kind of session, to see az's message.
+same user and in the same kind of session, to see the CLI's message.
 
-- **No az login state.** az keeps its login per OS user. If the user the
-  fleet server runs as never ran `az login` (or the refresh token expired or
-  was revoked), az fails. Log in as that user, or use a non-interactive login
-  such as a service principal or a managed identity (`az login --identity`). A
+- **No CLI login state.** A login CLI usually keeps its login per OS user. If
+  the user the fleet server runs as never logged in (or the refresh token
+  expired or was revoked), the CLI fails. Log in as that user, or use a
+  non-interactive login such as a service account or a managed identity. A
   script that waits for an interactive login is killed after 30 seconds.
-- **Windows: DPAPI "Encryption failed" under key-based SSH logon.** On
-  Windows az encrypts its token cache with DPAPI. In a session started by SSH
-  public-key authentication the user's DPAPI keys are not available, so az
-  fails with an "Encryption failed" error even when the same user works in an
-  interactive desktop. Run the fleet server from a session where DPAPI works
-  (an interactive logon, or a password-based logon such as a scheduled task
-  that stores the password), or turn off az's cache encryption with
-  `az config set core.encrypt_token_cache=false` and accept a plaintext token
-  cache on that host.
+- **Windows: DPAPI errors under key-based SSH logon.** A CLI that encrypts its
+  token cache with DPAPI fails in a session started by SSH public-key
+  authentication, because the user's DPAPI keys are not available there, even
+  when the same user works in an interactive desktop. Run the fleet server from
+  a session where DPAPI works (an interactive logon, or a password-based logon
+  such as a scheduled task that stores the password), or turn off the CLI's
+  cache encryption, if it has that option, and accept a plaintext token cache
+  on that host.
 
 **Test and stand-in servers.** `kb-server --token-file <path>` reads the server
 token from a file (instead of `--generate-token`; the two cannot be combined)
@@ -1606,8 +1606,8 @@ credential store itself could not be read or decrypted. See [Named credentials](
 **Live secret** (NAME registered with `apra-fleet secret --live`): the error
 names it. Reason `live-secret-failed` means the script failed or is inside its
 retry backoff; `fleet_status` shows the cause and the next run time. Run the
-script by hand as the fleet server's user, fix what it reports (for az, see
-[Headless and SSH failure modes](#live-secrets)), then wait for the backoff or
+script by hand as the fleet server's user, fix what it reports (for a CLI login,
+see [Headless and SSH failure modes](#live-secrets)), then wait for the backoff or
 register it again to retry at once. Reason `rejected` means a freshly minted
 token was still refused with 401: the script is minting for the wrong resource
 or tenant, or the server's expectations changed.

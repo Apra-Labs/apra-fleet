@@ -18,17 +18,17 @@ import {
 } from './token-command-helpers.js';
 
 // End to end from the public runner entry point, no mocks. The helper is an
-// az-shaped wrapper script: invoked like `az account get-access-token
+// CLI-shaped wrapper script: invoked like `idp-cli get-token
 // --resource <url> ...`, it records FLEET_CREDENTIAL and its argv, and prints
 // {token, expires_at} built from its own arguments. A
 // trailing `--simulate <failure>` makes it break the protocol one way at a time.
 
-const CREDENTIAL = 'kb-e2e-az-cred';
+const CREDENTIAL = 'kb-e2e-cli-cred';
 
 const TOKEN_CANARY = 'tok-E2E-CANARY-0c4b7d19';
 const STDERR_CANARY = 'stderr-E2E-CANARY-6e2a90f3';
-const AZ_ARGS = [
-  'account', 'get-access-token',
+const CLI_ARGS = [
+  'get-token',
   '--resource', 'https://kb.example.test',
   '--tenant', 'tenant with spaces and "double quotes" and \'single\'',
 ];
@@ -65,8 +65,8 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** The az-shaped wrapper. Records {stdin, credential, argv, ppid, parentExe} to `recordPath`. */
-function azWrapperJs(recordPath: string, grandchildPidPath: string): string {
+/** The CLI-shaped wrapper. Records {stdin, credential, argv, ppid, parentExe} to `recordPath`. */
+function cliWrapperJs(recordPath: string, grandchildPidPath: string): string {
   const simulate = `
     const argv = process.argv.slice(2);
     const at = argv.indexOf("--simulate");
@@ -76,7 +76,7 @@ function azWrapperJs(recordPath: string, grandchildPidPath: string): string {
     fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ stdin: input, credential: process.env.FLEET_CREDENTIAL, argv: argv, ppid: process.ppid, parentExe: parentExe }));
     process.stderr.write(${JSON.stringify(STDERR_CANARY)} + "\\n");
     const future = new Date(Date.now() + 3600000).toISOString();
-    const own = "aztok-" + Buffer.from(JSON.stringify(argv)).toString("base64url");
+    const own = "clitok-" + Buffer.from(JSON.stringify(argv)).toString("base64url");
     function print(obj) { process.stdout.write(JSON.stringify(obj)); }
     if (mode === "none") { print({ token: own, expires_at: future }); }
     else if (mode === "exit") { print({ token: ${JSON.stringify(TOKEN_CANARY)}, expires_at: future }); process.exitCode = 2; }
@@ -100,7 +100,7 @@ interface Recorded { stdin: string; credential: string; argv: string[]; ppid: nu
 function setUpWrapper(extraArgs: string[]) {
   const record = path.join(tmp, 'record.json');
   const grandchildPidPath = path.join(tmp, 'grandchild.pid');
-  const launch = writeNodeHelper(tmp, 'az', azWrapperJs(record, grandchildPidPath), extraArgs);
+  const launch = writeNodeHelper(tmp, 'idp-cli', cliWrapperJs(record, grandchildPidPath), extraArgs);
   const readRecord = (): Recorded => JSON.parse(fs.readFileSync(record, 'utf8'));
   return { launch, readRecord, grandchildPidPath };
 }
@@ -110,9 +110,9 @@ function fleetLogText(): string {
   return logFile && fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
 }
 
-describe('live secret runner end to end (az-shaped wrapper)', () => {
+describe('live secret runner end to end (CLI-shaped wrapper)', () => {
   it('success: returns the token and expires_at, sets FLEET_CREDENTIAL, closes stdin, passes argv untouched', async () => {
-    const { launch, readRecord } = setUpWrapper(AZ_ARGS);
+    const { launch, readRecord } = setUpWrapper(CLI_ARGS);
     const before = Date.now();
 
     const result = await runLaunch(CREDENTIAL, launch);
@@ -120,15 +120,15 @@ describe('live secret runner end to end (az-shaped wrapper)', () => {
     const seen = readRecord();
     expect(seen.stdin).toBe('');
     expect(seen.credential).toBe(CREDENTIAL);
-    expect(seen.argv).toEqual(AZ_ARGS);
-    expect(result.token).toBe(`aztok-${Buffer.from(JSON.stringify(AZ_ARGS)).toString('base64url')}`);
+    expect(seen.argv).toEqual(CLI_ARGS);
+    expect(result.token).toBe(`clitok-${Buffer.from(JSON.stringify(CLI_ARGS)).toString('base64url')}`);
     expect(Date.parse(result.expiresAt)).toBeGreaterThan(before);
   });
 
   it.skipIf(process.platform !== 'linux')(
     'Linux: a POSIX script is spawned directly -- no shell and no cmd.exe between the runner and the helper (Linux only: reads /proc)',
     async () => {
-      const { launch, readRecord } = setUpWrapper(AZ_ARGS);
+      const { launch, readRecord } = setUpWrapper(CLI_ARGS);
       const invocation = buildProgramInvocation(launch.program, launch.args, process.platform);
       expect(invocation.file).toBe(launch.program);
       expect(invocation.args).toEqual(launch.args);
@@ -154,7 +154,7 @@ describe('live secret runner end to end (az-shaped wrapper)', () => {
 
   for (const { mode, reason, extra } of FAILURES) {
     it(`failure '${mode}': typed error naming the credential, no canary anywhere`, async () => {
-      const { launch, readRecord, grandchildPidPath } = setUpWrapper([...AZ_ARGS, '--simulate', mode]);
+      const { launch, readRecord, grandchildPidPath } = setUpWrapper([...CLI_ARGS, '--simulate', mode]);
       const stderrMark = stderrChunks.length;
       const logBefore = fleetLogText().length;
 

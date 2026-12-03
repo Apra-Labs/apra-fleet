@@ -85,7 +85,7 @@ export type KbHttpAuthReason = 'missing' | 'expired' | 'rejected' | 'unreadable'
 
 /** Remediation for a live secret: fix its script's environment, or re-register it. */
 export function liveSecretRemediation(name: string): string {
-  return `run the script of live secret ${name} by hand on this host and fix what it reports (for az: az login); ` +
+  return `run the script of live secret ${name} by hand on this host and fix what it reports (if it uses a CLI login, log in again as the user the fleet server runs as); ` +
     `registering it again (apra-fleet secret --live ${name} ...) also clears the retry backoff`;
 }
 
