@@ -7,7 +7,7 @@ import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js'
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { FakeEmbedder, until } from '../helpers/fake-embedder.js';
 import { EmbedQueue } from '../../src/services/knowledge/embedding/embed-queue.js';
-import { Embedder, type EmbeddingRuntimeFactory } from '../../src/services/knowledge/embedding/embedder.js';
+import { Embedder, EmbedWorkerLostError, type EmbeddingRuntimeFactory } from '../../src/services/knowledge/embedding/embedder.js';
 import { resolveEmbeddingModel } from '../../src/services/knowledge/embedding/profiles.js';
 import { writeTinyModel } from '../helpers/tiny-embedding-model.js';
 import { createWorkerRuntime } from '../../src/services/knowledge/embedding/worker-runtime.js';
@@ -334,6 +334,40 @@ describe('embed queue', () => {
     } finally {
       q1.close();
       await hung.close();
+    }
+  }, 20_000);
+
+  it('after a worker lost mid-batch, the backoff reload resumes embedding with no further KB read or write', async () => {
+    const p = await provider();
+    const folder = writeTinyModel(path.join(tmp, `lost-mid-batch-model-${n++}`));
+    const choice = resolveEmbeddingModel({ path: folder, pooling: 'cls', normalize: true }, () => {});
+    let loads = 0;
+    // First worker dies on its first document batch; the reload after the backoff works.
+    const factory: EmbeddingRuntimeFactory = async () => {
+      const dies = ++loads === 1;
+      const lost: ((reason: string) => void)[] = [];
+      return {
+        dims: 4,
+        async embed(texts: string[]) {
+          if (dies) {
+            for (const cb of lost) cb('worker died on the batch');
+            throw new EmbedWorkerLostError('worker died on the batch');
+          }
+          return texts.map(() => Float32Array.from([1, 0, 0, 0]));
+        },
+        onLost(cb: (reason: string) => void) { lost.push(cb); },
+      };
+    };
+    const e = new Embedder({ choice, runtimeFactory: factory, log: (m) => logs.push(m), retry: { initialMs: 100 } });
+    try {
+      p.attachEmbedder(() => e);
+      await p.capture(entry('Lost mid batch entry', 'embedded after the worker comes back', 'LostMidBatch'));
+      await until(() => loads >= 2 && e.state.state === 'ready', 5000);
+      // Nothing touches the KB from here: only the onReady kick can drain it.
+      await until(() => p.vectorIndexStatus().pending === 0, 5000);
+    } finally {
+      p.attachEmbedder(null);
+      await e.close();
     }
   }, 20_000);
 

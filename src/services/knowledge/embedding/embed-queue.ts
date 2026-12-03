@@ -514,6 +514,8 @@ export class EmbedQueue {
       if (!vectors || vectors.length !== texts.length) {
         const after = active.state;
         if (after.state === 'failed') {
+          // Kick a run when the backoff reload succeeds, not at the next KB read or write.
+          this.watchReady(active);
           const reason = after.reason ?? 'embedder failed';
           this.notice('warn', `failed:${reason}`, `embedder unavailable, KB entries are not embedded (keyword and anchor search serve): ${reason}`);
           this.failRebuild(reason);
