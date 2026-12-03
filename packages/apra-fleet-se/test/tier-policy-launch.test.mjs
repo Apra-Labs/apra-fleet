@@ -86,6 +86,11 @@ describe('tier policy launch: cli.mjs and spawner argv', () => {
         const a = buildRunnerArgs({ ...base, tierPolicy: 'quality', tierOverrides: '{"premiumCapPct":5}' });
         assert.equal(a.tier_policy, 'quality');
         assert.equal(a.tier_overrides, '{"premiumCapPct":5}');
+        // The CLI --tier-overrides path: a tierFallback value is validated by sprint-args like any key.
+        const d = buildRunnerArgs({ ...base, tierOverrides: '{"tierFallback":"down"}' });
+        assert.equal(validateArgs({ ...BASE_ARGS, tier_overrides: d.tier_overrides }).tierPolicy.tierFallback, 'down');
+        const bad = buildRunnerArgs({ ...base, tierOverrides: '{"tierFallback":"never"}' });
+        assert.throws(() => validateArgs({ ...BASE_ARGS, tier_overrides: bad.tier_overrides }), /tierOverrides\.tierFallback/);
         const b = buildRunnerArgs({ ...base });
         assert.equal('tier_policy' in b, false);
         assert.equal('tier_overrides' in b, false);
@@ -129,6 +134,13 @@ describe('tier policy launch: supervisor POST /api/sprints', () => {
         assert.equal(v.tierPolicy.doerCeiling, 'standard');
     }));
 
+    test('tierFallback reaches the child argv and the runner policy; the default is up', () => withController(async ({ controller, captured }) => {
+        await controller.launch({ ...LAUNCH, tierOverrides: { tierFallback: 'fail' } });
+        const v = validateArgs({ ...BASE_ARGS, tier_policy: 'balanced', tier_overrides: flag(captured[0].args, '--tier-overrides') });
+        assert.equal(v.tierPolicy.tierFallback, 'fail');
+        assert.equal(validateArgs(BASE_ARGS).tierPolicy.tierFallback, 'up');
+    }));
+
     test('overrides given as a JSON string are accepted', () => withController(async ({ controller, captured }) => {
         await controller.launch({ ...LAUNCH, tierPolicy: 'quality', tierOverrides: '{"premiumCapPct":9}' });
         assert.equal(flag(captured[0].args, '--tier-overrides'), '{"premiumCapPct":9}');
@@ -140,6 +152,7 @@ describe('tier policy launch: supervisor POST /api/sprints', () => {
         ['unknown key', { tierOverrides: { bogus: 1 } }, 'tierOverrides'],
         ['bad role tier', { tierOverrides: { planner: 'opus' } }, 'tierOverrides'],
         ['bad doerCeiling', { tierOverrides: { doerCeiling: 'max' } }, 'tierOverrides'],
+        ['bad tierFallback', { tierOverrides: { tierFallback: 'sideways' } }, 'tierOverrides'],
         ['bad JSON string', { tierOverrides: '{nope' }, 'tierOverrides'],
     ]) {
         test(`${label}: 400 naming ${field}, no child spawned`, () => withController(async ({ controller, captured }) => {

@@ -1,0 +1,148 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    servedTiers, fallbackTier, parseMemberModelTiers, buildTierRouting, formatUnservedRefusal,
+} from '../fleet-sprint/tier-eligibility.mjs';
+import { resolveTierPolicy } from '../fleet-sprint/tier-policy.mjs';
+import { assignDoerWorklists } from '../fleet-sprint/worklists.mjs';
+import { createDispatchAccounting, formatTierSummary } from '../fleet-sprint/dispatch-accounting.mjs';
+
+// Pure units for tier-eligible members (tier-eligibility.mjs), the
+// eligibility-aware doer packing (worklists.mjs assignDoerWorklists) and the
+// fallback accounting (dispatch-accounting.mjs). End-to-end runs live in
+// mock-sprint-tier-eligibility.test.mjs.
+
+const A_CS = { cheap: 'model-a-cheap', standard: 'model-a-std' };
+const B_P = { premium: 'model-b-prem' };
+
+test('servedTiers: the declared keys; no map (or an empty one) serves every tier', () => {
+    assert.deepEqual(servedTiers(null), ['cheap', 'standard', 'premium']);
+    assert.deepEqual(servedTiers({}), ['cheap', 'standard', 'premium']);
+    assert.deepEqual(servedTiers(A_CS), ['cheap', 'standard']);
+    assert.deepEqual(servedTiers({ premium: 'x', standard: '' }), ['premium']);
+});
+
+test('fallbackTier: up prefers the nearest higher tier, down the nearest lower; each uses the other direction when its own is empty', () => {
+    assert.equal(fallbackTier('standard', ['cheap', 'premium'], 'up'), 'premium');
+    assert.equal(fallbackTier('standard', ['cheap', 'premium'], 'down'), 'cheap');
+    assert.equal(fallbackTier('premium', ['cheap', 'standard'], 'up'), 'standard', 'no higher tier: up uses the nearest lower');
+    assert.equal(fallbackTier('cheap', ['premium'], 'down'), 'premium', 'no lower tier: down uses the nearest higher');
+    assert.equal(fallbackTier('cheap', ['standard', 'premium'], 'up'), 'standard', 'nearest, not highest');
+    assert.equal(fallbackTier('premium', ['cheap', 'standard'], 'down'), 'standard', 'nearest, not lowest');
+    assert.equal(fallbackTier('premium', ['cheap'], 'fail'), null);
+    assert.equal(fallbackTier('cheap', ['cheap'], 'fail'), 'cheap');
+    assert.equal(fallbackTier('model-x', ['premium'], 'up'), 'model-x', 'a literal model id passes through');
+    assert.equal(fallbackTier(undefined, ['premium'], 'up'), undefined);
+});
+
+test('parseMemberModelTiers: list_members json -> name -> declared map; unparseable is an error, not an empty map', () => {
+    const ok = parseMemberModelTiers({ content: [{ text: JSON.stringify({ members: [{ name: 'A', modelTiers: A_CS }, { name: 'B', modelTiers: null }] }) }] });
+    assert.equal(ok.ok, true);
+    assert.deepEqual(ok.tiers.get('A'), A_CS);
+    assert.equal(ok.tiers.get('B'), null);
+    assert.equal(parseMemberModelTiers({ content: [{ text: '[OK] mock list_members' }] }).ok, false);
+});
+
+const routing = (declared, roleMembers, overrides = {}, preset = 'balanced') => buildTierRouting({
+    policy: resolveTierPolicy(preset, overrides),
+    membersForRole: (role) => roleMembers[role] || roleMembers.default,
+    memberTiers: new Map(Object.entries(declared)),
+});
+
+test('buildTierRouting: no member declares tiers -> inactive, no warnings, every request passes through', () => {
+    const r = routing({ A: null, B: null }, { doer: ['A', 'B'], default: ['A'] });
+    assert.equal(r.active, false);
+    assert.deepEqual(r.warnings, []);
+    assert.deepEqual(r.unserved, []);
+    for (const t of ['cheap', 'standard', 'premium']) assert.equal(r.effectiveTier('A', t), t);
+});
+
+test('buildTierRouting: doers A {cheap,standard} + B {premium} together serve every tier -- no fallback; per member the served tier runs', () => {
+    const r = routing({ A: A_CS, B: B_P, O: null }, { doer: ['A', 'B'], default: ['O'] });
+    assert.equal(r.active, true);
+    assert.deepEqual(r.warnings, []);
+    for (const t of ['cheap', 'standard', 'premium']) assert.equal(r.roleEffectiveTier('doer', t), t);
+    assert.equal(r.effectiveTier('B', 'premium'), 'premium');
+    assert.equal(r.effectiveTier('A', 'cheap'), 'cheap');
+});
+
+test('buildTierRouting: only A {cheap,standard} -- premium runs at standard under up (no higher tier) with one launch WARN', () => {
+    const r = routing({ A: A_CS, O: null }, { doer: ['A'], default: ['O'] }, { tierFallback: 'up' });
+    assert.deepEqual(r.warnings, ["[tier-routing] WARN: tier 'premium' is not served by any doer (A); premium streaks will run at 'standard' (tierFallback=up)."]);
+    assert.equal(r.roleEffectiveTier('doer', 'premium'), 'standard');
+    assert.equal(r.effectiveTier('A', 'premium'), 'standard');
+});
+
+test('buildTierRouting: only B {premium} -- cheap/standard run at premium under up; fail refuses naming the role and both tiers', () => {
+    const up = routing({ B: B_P, O: null }, { doer: ['B'], default: ['O'] });
+    assert.equal(up.fallback, 'up', 'up is the default');
+    assert.deepEqual(up.warnings, [
+        "[tier-routing] WARN: tier 'cheap' is not served by any doer (B); cheap streaks will run at 'premium' (tierFallback=up).",
+        "[tier-routing] WARN: tier 'standard' is not served by any doer (B); standard streaks will run at 'premium' (tierFallback=up).",
+    ]);
+    const fail = routing({ B: B_P, O: null }, { doer: ['B'], default: ['O'] }, { tierFallback: 'fail' });
+    assert.deepEqual(fail.unserved, [{ role: 'doer', tier: 'cheap' }, { role: 'doer', tier: 'standard' }]);
+    const msg = formatUnservedRefusal(fail.unserved);
+    assert.match(msg, /tierFallback=fail/);
+    assert.match(msg, /doer: cheap, standard/);
+});
+
+test('buildTierRouting: a non-doer role gets the same rule -- planner member {standard} under balanced (planner premium, streak assignment cheap)', () => {
+    const r = routing({ P: { standard: 'model-p' }, O: null }, { doer: ['O'], planner: ['P'], default: ['O'] }, { tierFallback: 'down' });
+    assert.ok(r.warnings.includes("[tier-routing] WARN: tier 'premium' is not served by any planner member (P); premium dispatches will run at 'standard' (tierFallback=down)."), JSON.stringify(r.warnings));
+    assert.ok(r.warnings.includes("[tier-routing] WARN: tier 'cheap' is not served by any streakAssignment member (P); cheap dispatches will run at 'standard' (tierFallback=down)."), JSON.stringify(r.warnings));
+    assert.equal(r.effectiveTier('P', 'premium'), 'standard');
+    assert.equal(r.effectiveTier('O', 'premium'), 'premium');
+    const fail = routing({ P: { standard: 'model-p' }, O: null }, { doer: ['O'], planner: ['P'], default: ['O'] }, { tierFallback: 'fail' });
+    assert.deepEqual(fail.unserved.map((u) => `${u.role}:${u.tier}`).sort(), ['planner:premium', 're-planner:premium', 'streakAssignment:cheap']);
+});
+
+const bead = (id, model) => ({ id, title: `Task ${id}`, metadata: { model } });
+const tierOf = (s) => s[0].metadata.model;
+
+test('assignDoerWorklists eligibility: streaks pack only onto doers serving their tier, even when the other doer is idle', () => {
+    const streaks = [[bead('c1', 'cheap')], [bead('c2', 'cheap')], [bead('s1', 'standard')], [bead('p1', 'premium')]];
+    const res = assignDoerWorklists(streaks, 2, {
+        tierHomogeneous: true,
+        eligibility: { doerServed: [['cheap', 'standard'], ['premium']], streakTier: tierOf },
+    });
+    const byDoer = { 0: [], 1: [] };
+    res.worklists.forEach((wl, i) => byDoer[res.doerOf[i]].push(...wl.flat().map((b) => b.id)));
+    assert.deepEqual(byDoer[0].sort(), ['c1', 'c2', 's1']);
+    assert.deepEqual(byDoer[1], ['p1']);
+    assert.deepEqual(res.overflow, []);
+    // Without eligibility the same 4 streaks round-robin over both doers.
+    const plain = assignDoerWorklists(streaks, 2, { tierHomogeneous: true });
+    assert.deepEqual(plain.doerOf, plain.worklists.map((_, i) => i % 2));
+});
+
+test('assignDoerWorklists eligibility: a streak whose blocks-dependency sits in another tier group overflows to the next round', () => {
+    const p = { id: 'p1', title: 'p1', metadata: { model: 'premium' } };
+    const c = { id: 'c1', title: 'c1', metadata: { model: 'cheap' }, dependencies: [{ depends_on_id: 'p1', dependency_type: 'blocks' }] };
+    const res = assignDoerWorklists([[p], [c]], 2, {
+        eligibility: { doerServed: [['cheap'], ['premium']], streakTier: tierOf },
+    });
+    assert.deepEqual(res.overflow.map((s) => s[0].id), ['c1']);
+    assert.deepEqual(res.worklists.map((wl) => wl.flat().map((b) => b.id)), [['p1']]);
+    assert.deepEqual(res.doerOf, [1]);
+});
+
+test('dispatch accounting: a fallback logs effective_tier, is not a mismatch, and the summary counts it', async () => {
+    const lines = [];
+    const store = [];
+    const acc = createDispatchAccounting({ log: (m) => lines.push(m), store });
+    const run = (requestedTier, effectiveTier, resolvedTier) => acc.around({
+        memberName: 'A', role: 'doer', requestedTier, effectiveTier, resolved: () => ({ resolved_tier: resolvedTier, resolved_model: 'm' }),
+    }, async () => 'ok');
+    await run('premium', 'standard', 'standard');
+    await run('premium', 'standard', 'standard');
+    await run('cheap', 'cheap', 'cheap');
+    await run(undefined, 'premium', 'premium');
+    assert.match(lines[0], /requested_tier=premium effective_tier=standard resolved_tier=standard/);
+    assert.ok(!lines.some((l) => l.startsWith('[tier] WARN:')), JSON.stringify(lines));
+    assert.equal(store[2].tier.fallback, null);
+    const summary = formatTierSummary(store);
+    assert.ok(summary.includes('- Tier fallbacks: premium->standard 2, standard->premium 1.'), JSON.stringify(summary));
+    // No fallback -> no line (the summary is unchanged for runs without tier routing).
+    assert.ok(!formatTierSummary([store[2]]).some((l) => l.includes('Tier fallbacks')));
+});

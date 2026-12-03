@@ -339,6 +339,7 @@ import {
 } from './verify-block.mjs';
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
+import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, TierEligibilityError } from './tier-eligibility.mjs';
 import { holdTierEscalations } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
@@ -1296,6 +1297,11 @@ async function runSprintCycle(context) {
     // Assigned once kbPriming exists (below); until then (no dispatch can run
     // before it) a pass-through.
     let dispatchAccounting = { around: (_info, fn) => fn() };
+    // Launch-time tier routing (tier-eligibility.mjs), built once the role ->
+    // member mapping is resolved below. Until then (no dispatch runs before
+    // it) and when no assigned member declares model_tiers, every request
+    // passes through unchanged.
+    let tierRouting = null;
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -1338,12 +1344,26 @@ async function runSprintCycle(context) {
                 // resolved_model for the per-dispatch tier log line.
                 let resolvedTierInfo = null;
                 opts.onResolvedTier = (r) => { resolvedTierInfo = r; };
+                // Tier eligibility: the dispatch asks the member for the tier
+                // it serves under tierFallback; the [tier] line shows both.
+                // A dispatch naming no tier runs at the member default,
+                // standard, so that is the tier checked.
+                const requestedTier = opts.model;
+                let effectiveTier = requestedTier;
+                if (tierRouting && tierRouting.active && opts.member_name) {
+                    const eff = tierRouting.effectiveTier(opts.member_name, requestedTier === undefined ? 'standard' : requestedTier);
+                    if (requestedTier === undefined ? eff !== 'standard' : eff !== requestedTier) {
+                        effectiveTier = eff;
+                        opts = { ...opts, model: eff };
+                    }
+                }
                 return await dispatchAccounting.around(
                     {
                         memberName: opts.member_name,
                         role: opts.agentType,
                         label: opts.label,
-                        requestedTier: opts.model,
+                        requestedTier,
+                        effectiveTier,
                         tierContext,
                         resolved: () => resolvedTierInfo,
                     },
@@ -2055,6 +2075,38 @@ async function runSprintCycle(context) {
     // Deprecated-alias warnings (deprecated orchestrator key -> backlog),
     // collected by validateArgs() and/or forwarded by bin/cli.mjs.
     for (const w of (validated.roleMapWarnings || [])) log(`[role-map] WARNING: ${w}`);
+
+    // Tier eligibility, decided once here from each member's DECLARED
+    // model_tiers (never from load): which tiers each role's members serve
+    // and where an unserved tier runs under tierFallback. A WARN per role+tier
+    // fallback; tierFallback=fail refuses the launch before any dispatch.
+    // `context.memberModelTiers` (a Map) is the test seam; otherwise one
+    // list_members read through the fleet connection.
+    {
+        let memberTiers = context.memberModelTiers instanceof Map ? context.memberModelTiers : null;
+        if (!memberTiers && args && typeof args.callTool === 'function') {
+            let parsed;
+            try {
+                parsed = parseMemberModelTiers(await args.callTool('list_members', { format: 'json' }));
+            } catch (err) {
+                parsed = { ok: false, error: err && err.message ? err.message : String(err) };
+            }
+            if (parsed.ok) memberTiers = parsed.tiers;
+            else log(`[tier-routing] WARN: could not read the members' model_tiers (${parsed.error}); every member is treated as serving every tier, so no tier routing or tierFallback applies this run.`);
+        }
+        const routing = buildTierRouting({
+            policy: tierPolicy,
+            membersForRole: (role) => (role === ROLE_DOER ? getMembersForRole(ROLE_DOER) : [getMemberForRole(role)]),
+            memberTiers,
+        });
+        if (routing.unserved.length > 0) {
+            const message = formatUnservedRefusal(routing.unserved);
+            log(message);
+            throw new TierEligibilityError(message, { unserved: routing.unserved });
+        }
+        for (const w of routing.warnings) log(w);
+        tierRouting = routing;
+    }
 
     // Beads identity precondition: prove which .beads every member's bd
     // resolves to BEFORE the first mutating bd command (the earliest bd
@@ -4306,6 +4358,7 @@ async function runSprintCycle(context) {
                 normalizeTierToken,
                 kbQueryTerms,
                 tierPolicy,
+                tierRouting,
             });
             for (const o of streakOutcomes) {
                 for (const id of (o.beadIds || [])) workedOnBeadIds.add(id);

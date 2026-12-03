@@ -587,6 +587,12 @@ export function defaultMockCallTool({ executeCommand } = {}) {
         if (name === 'member_detail') {
             return { content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: MOCK_MEMBER_WORK_FOLDER }) }] };
         }
+        // The launch-time tier eligibility read (tier-eligibility.mjs): no
+        // member declares model_tiers, so every member serves every tier and
+        // a mock sprint runs exactly as without tier routing.
+        if (name === 'list_members') {
+            return { content: [{ text: JSON.stringify({ members: [] }) }] };
+        }
         if (name === 'send_files') {
             recordMockSendFiles(toolArgs);
             return { content: [{ text: `[OK] mock send_files (${(toolArgs && toolArgs.local_paths || []).length} file(s))` }] };

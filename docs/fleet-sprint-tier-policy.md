@@ -25,6 +25,7 @@ optional overrides. The default preset is `balanced`.
 | `doerDefault` | `cheap` / `standard` / `premium` | Tier of a doer dispatch whose beads declare none. Unset in every preset, so the member's default (standard) applies. |
 | `doerCeiling` | `cheap` / `standard` / `premium` | Escalation never raises a bead above it (default `premium`). It does not lower a tier the planner declared. |
 | `premiumCapPct` | integer 0..100, or `null` | Replaces the preset's premium cap; `null` means no cap. |
+| `tierFallback` | `up` / `down` / `fail` | What a dispatch does when no member assigned to its role serves its tier (default `up`). See "Tier-eligible members". |
 
 An invalid preset, an unknown override key or an invalid value is rejected
 with a 400 naming the field.
@@ -92,14 +93,52 @@ follows naming the member, the requested and the resolved value:
 ```
 
 When a member's `model_tiers` has no entry for the requested tier,
-`execute_prompt` falls back to its standard, then cheap model, and
-`resolved_tier` names the fallback tier that ran, so the WARN fires. An
+`execute_prompt` runs the nearest tier it serves (round down first, then up),
+and `resolved_tier` names the tier that ran, so the WARN fires. Inside a
+sprint the engine routes first (next section), so this only happens for a
+request the routing did not cover. An
 escalated redo that ran below its escalated tier also logs
 `[tier] WARN tier.escalation_unavailable`.
 
 Budget accounting prices a dispatch at its resolved tier. The sprint summary
 has a "Tier decisions" section with dispatch counts per requested tier, the
 number of escalations, mismatches and unavailable escalations.
+
+## Tier-eligible members
+
+A member serves the tiers that are keys of its `model_tiers`
+(register_member / update_member). A member without `model_tiers` serves every
+tier. Eligibility is decided once at launch from these declarations, never from
+load: an eligible member that is busy is waited for.
+
+- Doers: each streak runs at its tier (the rules above); it is packed only onto
+  doers that serve that tier, even when another doer is idle.
+- Every other role (planner, plan-reviewer, reviewer, deployer, test runners,
+  harvester, streak assignment) dispatches to its member at a tier that member
+  serves.
+- When no member of a role serves a tier, `tierFallback` decides: `up` runs it
+  at the nearest higher served tier (cost rises); `down` at the nearest lower
+  one (quality may drop); either uses the other direction when its own has no
+  served tier. `fail` refuses the launch, naming each role and tier. The doer
+  role is checked for all three tiers; a fixed role for the tiers the policy
+  can give it.
+
+Warnings, for every fallback:
+
+```
+[tier-routing] WARN: tier 'premium' is not served by any doer (dev1); premium streaks will run at 'standard' (tierFallback=up).
+[tier] dispatch 7: role=doer member=dev1 beads=b-1 requested_tier=premium effective_tier=standard resolved_tier=standard resolved_model=<model>
+```
+
+The sprint summary "Tier decisions" section adds `Tier fallbacks: premium->standard 4`.
+A fallback is not a mismatch: the mismatch WARN compares the resolved tier with
+the effective tier.
+
+Example: doer `local1` with `model_tiers {cheap, standard}` and doer `big1`
+with `{premium}`. Cheap and standard streaks only run on `local1`, premium only
+on `big1`. With only `local1`, premium streaks run on it at standard (`up` finds
+no higher tier) with the warnings above; `tierFallback: "fail"` refuses the
+launch instead.
 
 ## One account, one 5-hour window
 
@@ -109,6 +148,11 @@ on the same 5-hour usage window, so a cheaper tier mix (`economy`, or
 capacity.
 
 ## Upgrade notes
+
+register_member / update_member now store `model_tiers` as declared instead of
+filling missing tiers, so a newly written one-entry map (e.g. `{standard: ...}`)
+now limits that member's sprint eligibility to that tier. Maps stored before
+this change were already filled and keep serving every tier.
 
 fleet-sprint default tier policy is now balanced; launch with tierPolicy:
 quality to restore the previous engine tiers (the new planner and plan-reviewer

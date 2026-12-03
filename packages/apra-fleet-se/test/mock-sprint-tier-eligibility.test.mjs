@@ -1,0 +1,204 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runDevelopLoopScenario, withScenarioMarkers, defaultMockCallTool } from './helpers/mock-sprint-harness.mjs';
+import { invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures } from '../fleet-sprint/dolt-sync.mjs';
+
+// =============================================================================
+// Tier-eligible members (tier-eligibility.mjs, wired in runner.js and
+// phases/develop.mjs). A member serves the tiers in its declared model_tiers
+// (list_members modelTiers); fleet-sprint routes each doer streak only to
+// doers serving its effective tier and applies tierFallback (up | down | fail)
+// to every role. These scenarios drive the REAL runner through the mock fleet;
+// the declared tiers arrive through the real list_members read.
+// =============================================================================
+
+const resetSyncMemo = () => {
+    invalidateSyncRemoteCache();
+    clearLastSyncedTip();
+    clearTipProbeFailures();
+};
+const report = (obj) => ({ content: [{ text: JSON.stringify(obj) }] });
+const approve = async () => report({ verdict: 'APPROVED', notes: 'Approved.', reopenIds: [], newTasks: [] });
+const assignedIds = (prompt) => {
+    const match = prompt.match(/Assigned bead ids \(comma-separated\):\s*(.+)/);
+    return match ? match[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
+};
+const closeAll = async ({ opts, runCmd: rc, tempDir: td }) => {
+    const ids = assignedIds(opts.prompt);
+    for (const id of ids) await rc(`bd close ${id}`, td);
+    return report({ status: 'VERIFY', closedIds: ids, notes: 'Done.' });
+};
+const NO_CAP = { premiumCapPct: 100 };
+
+/** A callTool whose list_members answers with the declared model_tiers per member. */
+const tiersCallTool = (declared) => (executeCommand) => {
+    const base = defaultMockCallTool({ executeCommand });
+    return async (name, args) => {
+        if (name === 'list_members') {
+            return report({ members: Object.entries(declared).map(([n, modelTiers]) => ({ name: n, modelTiers })) });
+        }
+        return base(name, args);
+    };
+};
+
+/**
+ * One scenario: `beads` [{ title, model }] each in its own lane. Returns the
+ * doer dispatches as { title, member, model }, the logs and all dispatches.
+ */
+async function tierScenario(tag, beads, { members, roleMap, declared, tierOverrides = NO_CAP }) {
+    const ids = {};
+    const scenario = await runDevelopLoopScenario(tag, {
+        members,
+        ...(roleMap ? { roleMap } : {}),
+        taskSpecs: beads.map((b) => ({ title: b.title })),
+        tierOverrides,
+        ...(declared ? { callToolFactory: tiersCallTool(declared) } : {}),
+        beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
+            for (const [i, b] of beads.entries()) {
+                const id = tasks.find((t) => t.title === b.title).id;
+                ids[b.title] = id;
+                await rc(`bd update ${id} --set-metadata streak=lane-${i} --set-metadata streakOrder=1 --set-metadata model=${b.model}`, td);
+            }
+        },
+        doerHandler: closeAll,
+        reviewerHandler: approve,
+    });
+    const titleOf = new Map(Object.entries(ids).map(([t, id]) => [id, t]));
+    const doers = scenario.dispatched
+        .filter((d) => d.agent === 'doer')
+        .flatMap((d) => assignedIds(d.prompt).map((id) => ({ title: titleOf.get(id), member: d.member, model: d.model })))
+        .sort((a, b) => a.title.localeCompare(b.title));
+    return { scenario, doers, ids };
+}
+
+const C1 = '[impl] elig c1 cheap';
+const C2 = '[impl] elig c2 cheap';
+const S1 = '[impl] elig s1 standard';
+const P1 = '[impl] elig p1 premium';
+const MIXED = [{ title: C1, model: 'cheap' }, { title: C2, model: 'cheap' }, { title: S1, model: 'standard' }, { title: P1, model: 'premium' }];
+const A_CS = { cheap: 'model-a-cheap', standard: 'model-a-std' };
+const B_P = { premium: 'model-b-prem' };
+
+test('mock sprint: no member declares tiers -> no tier routing, doers round-robin as before (regression guard)', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility none declared', async () => {
+        const { scenario, doers } = await tierScenario('elig-none', MIXED, {
+            members: ['orch', 'A', 'B'], roleMap: { doer: ['A', 'B'] }, declared: { orch: null, A: null, B: null },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing]')).length, 0, 'no tier-routing line');
+        assert.equal(scenario.logs.filter((l) => l.includes('effective_tier=')).length, 0, 'no effective_tier field');
+        // Every streak runs at its own tier; both doers are used (round-robin).
+        assert.deepEqual(doers.map((d) => d.model), ['cheap', 'cheap', 'premium', 'standard']);
+        assert.deepEqual([...new Set(doers.map((d) => d.member))].sort(), ['A', 'B']);
+    });
+});
+
+test('mock sprint: doer A {cheap,standard} + doer B {premium} -- cheap/standard streaks only on A, premium only on B, even with B idle', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility A/B routing', async () => {
+        const { scenario, doers } = await tierScenario('elig-ab', MIXED, {
+            members: ['orch', 'A', 'B'], roleMap: { doer: ['A', 'B'] }, declared: { orch: null, A: A_CS, B: B_P },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [
+            { title: C1, member: 'A', model: 'cheap' },
+            { title: C2, member: 'A', model: 'cheap' },
+            { title: P1, member: 'B', model: 'premium' },
+            { title: S1, member: 'A', model: 'standard' },
+        ]);
+        // Both doers together serve every tier: no fallback anywhere.
+        assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing] WARN')).length, 0, JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-routing]'))));
+        assert.ok(scenario.logs.some((l) => l.startsWith('[tier-routing] doer worklists by served tier:')));
+    });
+});
+
+test('mock sprint: only doer A {cheap,standard}, tierFallback=up -- a premium streak runs on A at standard, with launch WARN, per-dispatch line and summary count', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility only A up', async () => {
+        const { scenario, doers } = await tierScenario('elig-only-a', [{ title: P1, model: 'premium' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, declared: { orch: null, A: A_CS },
+            tierOverrides: { ...NO_CAP, tierFallback: 'up' },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [{ title: P1, member: 'A', model: 'standard' }]);
+        assert.ok(scenario.logs.includes("[tier-routing] WARN: tier 'premium' is not served by any doer (A); premium streaks will run at 'standard' (tierFallback=up)."),
+            JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-routing]'))));
+        const line = scenario.logs.find((l) => l.startsWith('[tier] dispatch') && l.includes('role=doer'));
+        assert.match(line, /requested_tier=premium effective_tier=standard resolved_tier=standard/);
+        assert.equal(scenario.logs.filter((l) => l.startsWith('[tier] WARN:')).length, 0, 'a planned fallback is not a mismatch');
+        const harvester = scenario.dispatched.find((d) => d.agent === 'harvester');
+        assert.ok(harvester && harvester.prompt.includes('- Tier fallbacks: premium->standard 1.'), 'the summary counts the fallback');
+    });
+});
+
+test('mock sprint: only doer B {premium}, tierFallback=up -- cheap and standard streaks run on B at premium, with the launch WARNs', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility only B up', async () => {
+        const { scenario, doers } = await tierScenario('elig-only-b', [{ title: C1, model: 'cheap' }, { title: S1, model: 'standard' }], {
+            members: ['orch', 'B'], roleMap: { doer: ['B'] }, declared: { orch: null, B: B_P },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [
+            { title: C1, member: 'B', model: 'premium' },
+            { title: S1, member: 'B', model: 'premium' },
+        ]);
+        for (const tier of ['cheap', 'standard']) {
+            assert.ok(scenario.logs.includes(`[tier-routing] WARN: tier '${tier}' is not served by any doer (B); ${tier} streaks will run at 'premium' (tierFallback=up).`), tier);
+        }
+        const lines = scenario.logs.filter((l) => l.startsWith('[tier] dispatch') && l.includes('role=doer'));
+        assert.ok(lines.some((l) => /requested_tier=cheap effective_tier=premium/.test(l)), JSON.stringify(lines));
+        assert.ok(lines.some((l) => /requested_tier=standard effective_tier=premium/.test(l)), JSON.stringify(lines));
+        const harvester = scenario.dispatched.find((d) => d.agent === 'harvester');
+        assert.ok(harvester.prompt.includes('- Tier fallbacks: cheap->premium 1, standard->premium 1.'), 'the summary counts both fallbacks');
+    });
+});
+
+test('mock sprint: only doer B {premium}, tierFallback=fail -- the launch is refused naming the role and tiers, no doer runs', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility only B fail', async () => {
+        const { scenario } = await tierScenario('elig-only-b-fail', [{ title: C1, model: 'cheap' }], {
+            members: ['orch', 'B'], roleMap: { doer: ['B'] }, declared: { orch: null, B: B_P },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.ok(scenario.error, 'the run is refused');
+        assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
+        assert.match(scenario.error.message, /tierFallback=fail/);
+        assert.match(scenario.error.message, /doer: cheap, standard/);
+        assert.deepEqual(scenario.dispatched.filter((d) => d.agent), [], 'nothing was dispatched');
+    });
+});
+
+test('mock sprint: a non-doer role pinned to a tier its member does not serve falls back with the same warnings', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility non-doer role', async () => {
+        // The harvester member serves only cheap; the harvester is pinned to
+        // standard. tierFallback=down: no lower... cheap IS lower, so standard
+        // runs at cheap.
+        const { scenario } = await tierScenario('elig-harvester', [{ title: S1, model: 'standard' }], {
+            members: ['orch', 'H'], roleMap: { harvester: ['H'] }, declared: { orch: null, H: { cheap: 'model-h-cheap' } },
+            tierOverrides: { ...NO_CAP, harvester: 'standard', tierFallback: 'down' },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.ok(scenario.logs.includes("[tier-routing] WARN: tier 'standard' is not served by any harvester member (H); standard dispatches will run at 'cheap' (tierFallback=down)."),
+            JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-routing]'))));
+        const harvester = scenario.dispatched.find((d) => d.agent === 'harvester');
+        assert.equal(harvester.member, 'H');
+        assert.equal(harvester.model, 'cheap');
+        const line = scenario.logs.find((l) => l.startsWith('[tier] dispatch') && l.includes('role=harvester'));
+        assert.match(line, /requested_tier=standard effective_tier=cheap resolved_tier=cheap/);
+    });
+});
+
+test('mock sprint: a non-doer role under tierFallback=fail refuses the launch naming that role and tier', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility non-doer fail', async () => {
+        const { scenario } = await tierScenario('elig-harvester-fail', [{ title: S1, model: 'standard' }], {
+            members: ['orch', 'H'], roleMap: { harvester: ['H'] }, declared: { orch: null, H: { cheap: 'model-h-cheap' } },
+            tierOverrides: { ...NO_CAP, harvester: 'standard', tierFallback: 'fail' },
+        });
+        assert.ok(scenario.error);
+        assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
+        assert.match(scenario.error.message, /harvester: standard/);
+    });
+});

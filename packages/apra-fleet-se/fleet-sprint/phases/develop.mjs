@@ -134,6 +134,10 @@ export async function runDevelopPhase({
     // required-tier max in packed rounds). balanced/economy: single-tier lanes
     // (see the split below) and the lane's own tier.
     tierPolicy = null,
+    // Launch-time tier routing (../tier-eligibility.mjs). When a doer does
+    // not serve every tier, streaks pack only onto doers serving their
+    // effective tier. Absent, or every doer serving every tier: unchanged.
+    tierRouting = null,
 }) {
     phase(`Develop C${cycle} R${devRounds}`);
     const singleTierLanes = !reproducesPrePolicyTiers(tierPolicy);
@@ -145,6 +149,37 @@ export async function runDevelopPhase({
     // its lane-mates were not escalated.
     const beadTier = (b) => effectiveBeadTier(b, escalations);
     const escalatedBead = (b) => beadWasEscalated(b, escalations);
+
+    // Doer tier eligibility: only when some doer serves fewer than every tier.
+    const doerServed = doerPool.map((m) => (tierRouting ? tierRouting.served(m) : null));
+    const doerEligibility = Boolean(tierRouting && tierRouting.active
+        && doerServed.some((served) => Array.isArray(served) && served.length < 3));
+    /**
+     * The tier a doer dispatch of `streak` (its beads `beadIds`, after any
+     * claim) requests -- the ONE rule both routing and the dispatch use.
+     * balanced/economy: the lane's own tier. quality: the max tier in a packed
+     * round (and whenever doer eligibility routes, so the routed tier is the
+     * tier that runs), else the first bead's. Then doerDefault. undefined =
+     * the member default (standard).
+     */
+    const doerTierFor = (streak, beadIds, packed, modelOf) => {
+        const streakModels = [...new Set(beadIds.map((id) => modelOf(id)).filter(Boolean))];
+        let doerModel = streakModels[0];
+        if (singleTierLanes) {
+            // A lane naming no tier at all (e.g. a literal provider model id)
+            // passes its declared model through unchanged.
+            doerModel = laneTier(streak, beadTier, escalatedBead) || streakModels[0];
+        } else if (packed || doerEligibility) {
+            // A streak must never dispatch below its REQUIRED tier (the max of
+            // its beads' declared models) in a packed round.
+            const requiredTier = streakRequiredTier(streak);
+            if (requiredTier) doerModel = requiredTier;
+        }
+        // tierOverrides.doerDefault: the tier of a dispatch whose beads
+        // declare none (unset in every preset: the member default).
+        if (!doerModel && tierPolicy && tierPolicy.doerDefault) doerModel = tierPolicy.doerDefault;
+        return { doerModel, streakModels };
+    };
 
     // --- Permission-scope publish-blocked carry-over (apra-fleet-2wdc.4) ---
     // A permission-scope post-dispatch sync failure (runStreakTurn's
@@ -639,7 +674,29 @@ export async function runDevelopPhase({
         effortBudget: validated.worklistEffortBudget,
         tierHomogeneous,
         ...(singleTierLanes ? { streakTier: (s) => laneTier(s, beadTier, escalatedBead) } : {}),
+        // Pack each streak only onto the doers serving the tier it will run
+        // at (requested tier after tierFallback); never onto an idle
+        // ineligible doer.
+        ...(doerEligibility ? {
+            eligibility: {
+                doerServed,
+                streakTier: (s) => {
+                    const requested = doerTierFor(s, s.map((b) => b.id), true, (id) => modelByBeadId.get(id)).doerModel;
+                    const tier = ['cheap', 'standard', 'premium'].includes(requested) ? requested : 'standard';
+                    return tierRouting.roleEffectiveTier('doer', tier) || tier;
+                },
+            },
+        } : {}),
     });
+    const doerFor = (index) => doerPool[worklistPacking.doerOf[index] ?? (index % doerPool.length)];
+    if (doerEligibility) {
+        const fmtStreak = (s) => `(${s.map((b) => b.id).join(', ')})`;
+        log(
+            '[tier-routing] doer worklists by served tier: ' +
+            worklistPacking.worklists.map((wl, i) => `doer '${doerFor(i)}' (serves ${doerServed[worklistPacking.doerOf[i]].join(', ')}): ${wl.map(fmtStreak).join(' -> ')}`).join('; ') +
+            (worklistPacking.overflow.length > 0 ? `; queued to the next round: ${worklistPacking.overflow.map(fmtStreak).join(' ')}` : '')
+        );
+    }
     if (worklistPacking.packed) {
         const fmtStreak = (s) => `(${s.map((b) => b.id).join(', ')})`;
         const fmtWorklist = (wl) => `[${wl.map(fmtStreak).join(' -> ')}]`;
@@ -647,7 +704,7 @@ export async function runDevelopPhase({
             `Doer worklists: ${streaks.length} ready streak(s) > ${doerPool.length} doer(s) -- ` +
             `packed into per-doer ordered worklists (mode: ${worklistMode}, ` +
             `${tierHomogeneous ? 'tier-homogeneous' : 'mixed tiers allowed (resume_model_switch)'}): ` +
-            worklistPacking.worklists.map((wl, i) => `doer '${doerPool[i % doerPool.length]}': ${fmtWorklist(wl)}`).join('; ') +
+            worklistPacking.worklists.map((wl, i) => `doer '${doerFor(i)}': ${fmtWorklist(wl)}`).join('; ') +
             (worklistPacking.overflow.length > 0
                 ? `; overflow queued to the next round (effort budget/tier grouping): ${worklistPacking.overflow.map(fmtStreak).join(' ')}`
                 : '')
@@ -898,27 +955,8 @@ export async function runDevelopPhase({
                 // actually resolved/ran with, so this -- and therefore
                 // budget._spent / BudgetExceededError -- is an ESTIMATE,
                 // not a verified actual.
-                const streakModels = [...new Set(actualBeadIds.map((id) => modelByBeadId.get(id)).filter(Boolean))];
-                let doerModel = streakModels[0];
-                if (singleTierLanes) {
-                    // balanced/economy: the lane is single-tier (split
-                    // above), so the dispatch runs at the lane's tier -- no
-                    // first-bead pick and no rounding up to the max. A lane
-                    // naming no tier at all (e.g. a literal provider model
-                    // id) passes its declared model through unchanged.
-                    doerModel = laneTier(streak, beadTier, escalatedBead) || streakModels[0];
-                } else if (packed) {
-                    // quality: in a PACKED worklist round a streak must never
-                    // dispatch below its REQUIRED tier (the max of its beads'
-                    // declared models) -- override the first-bead pick with
-                    // that tier. The non-packed (streaks <= doers) path keeps
-                    // the first-bead behavior.
-                    const requiredTier = streakRequiredTier(streak);
-                    if (requiredTier) doerModel = requiredTier;
-                }
-                // tierOverrides.doerDefault: the tier of a dispatch whose beads
-                // declare none (unset in every preset: the member default).
-                if (!doerModel && tierPolicy && tierPolicy.doerDefault) doerModel = tierPolicy.doerDefault;
+                // The ONE doer tier rule (doerTierFor above), shared with routing.
+                const { doerModel, streakModels } = doerTierFor(streak, actualBeadIds, packed, (id) => modelByBeadId.get(id));
                 if (!singleTierLanes && streakModels.length > 1) {
                     log(`Doer streak ${streakScope()} spans beads with different declared models (${streakModels.join(', ')}) -- pricing this dispatch as '${doerModel}'.`);
                 }
@@ -1270,7 +1308,7 @@ export async function runDevelopPhase({
 
     await parallel(worklistPacking.worklists, async (worklist, index) => {
         if (!worklist || worklist.length === 0) return;  // a packed round can leave a doer idle
-        const doerMember = doerPool[index % doerPool.length];
+        const doerMember = doerFor(index);
         // Per-worklist session context: the doer's captured session id +
         // last reported usage, carried across the streaks of THIS
         // worklist only -- never across doers or rounds.

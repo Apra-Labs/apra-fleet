@@ -142,9 +142,9 @@ test('assignDoerWorklists: streaks <= doers is a pass-through -- one streak per 
 });
 
 test('assignDoerWorklists: empty/invalid input -> empty result', () => {
-    assert.deepEqual(assignDoerWorklists([], 2), { worklists: [], overflow: [], packed: false });
-    assert.deepEqual(assignDoerWorklists(null, 2), { worklists: [], overflow: [], packed: false });
-    assert.deepEqual(assignDoerWorklists([[bead('a')]], 0), { worklists: [], overflow: [], packed: false });
+    assert.deepEqual(assignDoerWorklists([], 2), { worklists: [], doerOf: [], overflow: [], packed: false });
+    assert.deepEqual(assignDoerWorklists(null, 2), { worklists: [], doerOf: [], overflow: [], packed: false });
+    assert.deepEqual(assignDoerWorklists([[bead('a')]], 0), { worklists: [], doerOf: [], overflow: [], packed: false });
 });
 
 // -----------------------------------------------------------------------------
