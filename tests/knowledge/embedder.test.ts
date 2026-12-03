@@ -8,6 +8,7 @@ import {
   createOrtRuntime,
   poolAndNormalize,
   _setEmbedderForTest,
+  EmbedWorkerLostError,
   type EmbeddingRuntimeFactory,
 } from '../../src/services/knowledge/embedding/embedder.js';
 import { resolveEmbeddingModel, type EmbeddingModelChoice } from '../../src/services/knowledge/embedding/profiles.js';
@@ -105,6 +106,40 @@ describe('Embedder with a missing model', () => {
     expect(e.state).toMatchObject({ state: 'ready', dims: TINY_DIMS });
     expect(ready).toHaveBeenCalledTimes(1);
     expect((await e.embedQuery('hello'))!.length).toBe(TINY_DIMS);
+    await e.close();
+  });
+});
+
+/** A runtime factory whose worker dies on every embed (fires onLost, then rejects). Counts loads. */
+function dyingFactory() {
+  const factory = vi.fn<EmbeddingRuntimeFactory>(async () => {
+    const lost: ((reason: string) => void)[] = [];
+    return {
+      dims: 4,
+      async embed() {
+        for (const cb of lost) cb('worker died on the batch');
+        throw new EmbedWorkerLostError('worker died on the batch');
+      },
+      onLost(cb: (reason: string) => void) { lost.push(cb); },
+    };
+  });
+  return factory;
+}
+
+describe('Embedder backoff after a lost worker', () => {
+  it('a worker loss is not a model-folder change: KB reads do not reload the model before the backoff', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const factory = dyingFactory();
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: factory, log: vi.fn(), retry: { initialMs: 3_600_000 } });
+    // Each cycle is what one kb_query does: embed the query, then the embed
+    // queue's drain calls retryIfModelChanged while the embedder is failed.
+    for (let i = 0; i < 5; i++) {
+      await e.embedQuery(`query ${i}`);
+      e.retryIfModelChanged();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(e.state.state).toBe('failed');
     await e.close();
   });
 });

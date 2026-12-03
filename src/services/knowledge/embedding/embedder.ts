@@ -189,7 +189,7 @@ export class Embedder {
     if (typeof this.store.folderSignature !== 'function') return;
     let sig: string;
     try { sig = this.store.folderSignature(profile); } catch { return; }
-    if (sig === this.failedFolderSig) return;
+    if (this.failedFolderSig === null || sig === this.failedFolderSig) return;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.log(`embedding model folder for ${profile.modelId}@${profile.revision} changed; retrying the load now`);
@@ -270,8 +270,14 @@ export class Embedder {
     this.log(`embedding model ${profile.modelId}@${profile.revision} stopped, semantic search off (keyword and anchor search remain): ${reason}; retrying in ${seconds(delay)}`);
   }
 
-  /** Arm the next load attempt after the backoff for the current failure count. Returns the wait. */
+  /**
+   * Arm the next load attempt after the backoff for the current failure count.
+   * Records the model folder signature, so retryIfModelChanged skips the
+   * backoff only when the folder really changed after this failure (a lost
+   * worker as well as a failed load). Returns the wait.
+   */
   private scheduleRetry(profile: EmbeddingProfile): number {
+    try { this.failedFolderSig = this.store.folderSignature?.(profile) ?? null; } catch { this.failedFolderSig = null; }
     this.failures++;
     const delay = embedderRetryDelayMs(this.failures, this.retryInitialMs, this.retryMaxMs);
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -358,7 +364,6 @@ export class Embedder {
     }
     this.current = { state: 'failed', ...ids, reason };
     this.loading = null;
-    try { this.failedFolderSig = this.store.folderSignature?.(profile) ?? null; } catch { this.failedFolderSig = null; }
     const delay = this.scheduleRetry(profile);
     this.log(`embedding model ${profile.modelId}@${profile.revision} unavailable, semantic search off (keyword and anchor search remain): ${reason}; retrying in ${seconds(delay)}`);
     return null;
