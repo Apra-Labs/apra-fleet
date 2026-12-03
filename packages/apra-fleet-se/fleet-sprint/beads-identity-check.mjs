@@ -59,7 +59,7 @@ import {
     normalizeRemoteUrl,
     hasBeadsDatabase,
 } from './beads-identity.mjs';
-import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS, VCS_FAILURE_KINDS, DoltUnrelatedHistoryError } from './errors.mjs';
+import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS, VCS_FAILURE_KINDS, DoltUnrelatedHistoryError, BeadsFlattenRecoveryRefusedError, BeadsFlattenRecoveryFailedError } from './errors.mjs';
 import { syncBefore as doltSyncBefore, preflightBeadsHealthGate } from './dolt-sync.mjs';
 import { recoverFlattenedClone, restoreLeftoverFlattenBackup, resolveRecoveryShell, longPathHint } from './beads-flatten-recovery.mjs';
 import { classifyFailure, commandBinary } from './vcs-module.mjs';
@@ -698,8 +698,16 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
         // must be real.
         let pulled = null;
         let pullError = '';
+        // A pull that stops on merge conflicts behind a pruned+flattened
+        // remote is checked by DoltSync (doltPullBefore) with these
+        // primitives: re-bootstrapped on positive prune evidence and no
+        // local-only work, refused (thrown) on evidence plus local work,
+        // otherwise left as it was (the conflict then fails the set-up below,
+        // as before -- no settle runs here).
+        const conflictShell = await resolveRecoveryShell(member, shell);
         try {
             pulled = await (pullBeads || doltSyncBefore)(member, {
+                ...(conflictShell ? { flattenConflictRecovery: conflictShell } : {}),
                 // DoltSync names the member on every command it issues.
                 command,
                 log,
@@ -709,11 +717,14 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
                 remoteTipFingerprint: false,
             });
         } catch (err) {
+            // The merge-conflict recovery above refused or failed: its typed
+            // error already names the member, the clone state and the fix.
+            if (err instanceof BeadsFlattenRecoveryRefusedError || err instanceof BeadsFlattenRecoveryFailedError) throw err;
             // A database whose history the remote does not share (the remote
             // was flattened or rewritten): re-bootstrap it from the remote,
             // keeping a backup -- refused (and thrown, clone untouched) when
             // it holds local-only work. See beads-flatten-recovery.mjs.
-            const recoveryShell = err instanceof DoltUnrelatedHistoryError ? await resolveRecoveryShell(member, shell) : null;
+            const recoveryShell = err instanceof DoltUnrelatedHistoryError ? conflictShell : null;
             if (recoveryShell) {
                 await recoverFlattenedClone({ command, member, shell: recoveryShell, log, timeoutS, doltOutput: err.doltOutput });
                 return issued;

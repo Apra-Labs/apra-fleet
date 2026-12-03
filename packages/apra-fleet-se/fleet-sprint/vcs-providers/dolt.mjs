@@ -24,7 +24,9 @@
  * and remote-unreachable are checked first (each is a distinct benign/fatal
  * non-error condition that must win over a looser downstream pattern), THEN
  * auth, THEN unrelated-history (no common ancestor; its text also says
- * "diverged"), THEN diverged, THEN transient -- auth is deliberately checked BEFORE
+ * "diverged"), THEN merge-conflict (a refinement of diverged -- see
+ * MERGE_CONFLICT below; it collapses to the same 'diverged' verdict), THEN
+ * diverged, THEN transient -- auth is deliberately checked BEFORE
  * diverged here (the OPPOSITE of GenericGitVCS/GitHubVCS's default
  * DIVERGED-before-AUTH order): a live incident (2026-08-02, fleet-mac) had a
  * `could not read Username for` credential failure misclassified as data
@@ -117,6 +119,42 @@ const UNRELATED_HISTORY = [
     /no common merge base/i,
 ];
 
+/** A pull whose merge stopped on row conflicts and was aborted: a refinement
+ *  of DIVERGED (toDoltVerdict collapses it to the same 'diverged' verdict).
+ *
+ *  WHY A SEPARATE KIND. After the beads maintenance playbook (bd prune, bd
+ *  flatten --force, bd dolt remote reset-data origin --yes) on one clone, any
+ *  other clone that is BEHIND the remote fails its next pull with exactly
+ *  this sentence -- recorded on the pinned bd in
+ *  test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt:
+ *    "merge origin/main: merge conflicts in child_counters, issues require
+ *     operator resolution; merge aborted and working set restored"
+ *  (flatten keeps the root commit, so the merge base becomes that root and
+ *  every row the remote changed since the clone's last pull conflicts; a clone
+ *  that was in sync merges cleanly -- the recorder's control). That is NOT
+ *  the "no common ancestor" text UNRELATED_HISTORY matches.
+ *
+ *  THE TEXT CANNOT TELL A FLATTENED REMOTE FROM AN ORDINARY CONFLICT. The
+ *  recording is the same sentence an ordinary concurrent edit produces (only
+ *  the table list differs, and child_counters also conflicts when two clones
+ *  add children to one parent). So this kind only says "a pull merge was
+ *  aborted on conflicts"; the flatten decision is STRUCTURAL and is made by
+ *  the recovery itself (beads-flatten-recovery.mjs recoverFlattenedClone with
+ *  requireFlattenEvidence): it re-bootstraps only when the fresh clone shows
+ *  positive evidence the remote was pruned (closed beads the clone synced
+ *  earlier that the remote no longer holds) AND the clone holds no local-only
+ *  work; otherwise it puts the clone back and the ordinary conflict path
+ *  (settle, then DoltDivergedError) runs. Only the launch beads-health gate
+ *  and the member beads set-up opt in; a mid-sprint D-pull treats this kind
+ *  exactly as DIVERGED.
+ *
+ *  Matched narrowly: only the merge-aborted-on-conflicts sentence. Other
+ *  DIVERGED texts (working set not clean, would be overwritten, non-fast-
+ *  forward) are local-state or push problems a re-bootstrap must never touch. */
+const MERGE_CONFLICT = [
+    /merge conflicts in .+ require operator resolution/i,
+];
+
 /** Verbatim DOLT_DIVERGED_PATTERNS. */
 const DIVERGED = [
     /conflict/i,
@@ -173,6 +211,7 @@ const PRECEDENCE = Object.freeze([
     K.AUTH_EXPIRED,
     K.AUTH_DENIED,
     K.UNRELATED_HISTORY,
+    K.MERGE_CONFLICT,
     K.DIVERGED,
     K.TRANSIENT,
 ]);
@@ -187,6 +226,7 @@ export const DoltVCS = Object.freeze({
         [K.REMOTE_UNREACHABLE]: REMOTE_UNREACHABLE,
         [K.AUTH_EXPIRED]: AUTH_EXPIRED,
         [K.UNRELATED_HISTORY]: UNRELATED_HISTORY,
+        [K.MERGE_CONFLICT]: MERGE_CONFLICT,
         [K.DIVERGED]: DIVERGED,
         [K.TRANSIENT]: TRANSIENT,
     }),

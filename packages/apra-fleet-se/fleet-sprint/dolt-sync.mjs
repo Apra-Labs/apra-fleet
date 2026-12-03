@@ -85,7 +85,7 @@
  * ASCII only.
  */
 
-import { DoltDivergedError, DoltSyncError, DoltUnrelatedHistoryError, DoltWindowsSpawnLimitError, DoltLockHeldError, DoltPushRaceError, DoltSyncTimeLimitError, UnpublishedSchemaMigrationsError, DOLT_CREDENTIAL_REMEDY, BEADS_FLATTEN_RECOVERY_REFUSED_CODE } from './errors.mjs';
+import { DoltDivergedError, DoltSyncError, DoltUnrelatedHistoryError, DoltWindowsSpawnLimitError, DoltLockHeldError, DoltPushRaceError, DoltSyncTimeLimitError, UnpublishedSchemaMigrationsError, DOLT_CREDENTIAL_REMEDY, BEADS_FLATTEN_RECOVERY_REFUSED_CODE, VCS_FAILURE_KINDS } from './errors.mjs';
 import { bdSyncCommandFor, normalizeMemberTarget, UNRESOLVED_MEMBER_TARGET, withSyncHeartbeat, stripSyncHeartbeat } from './bd-sync-command.mjs';
 import { buildLockHolderProbe, parseLockHolderProbe, describeLockProcess } from './beads-lock-probe.mjs';
 import { classifyFailure, toDoltVerdict, commandBinary } from './vcs-module.mjs';
@@ -1223,7 +1223,10 @@ async function runDoltStep({ command, member, cmd, label, log, maxTransientRetri
         // limit after the retry budget is flagged so the caller throws the
         // typed DoltWindowsSpawnLimitError instead of a generic sync failure.
         const spawnLimit = kind === 'transient' && WINDOWS_SPAWN_LIMIT_RE.test(String(rawError || ''));
-        return { ok: false, output: res ? res.output : '', error, kind, selfHealed: authHealAttempted, ...(spawnLimit ? { spawnLimit: true } : {}) };
+        // `vcsKind` is the neutral kind behind the verdict, for the one caller
+        // that branches on a refinement the verdict collapses (doltPullBefore:
+        // MERGE_CONFLICT under 'diverged').
+        return { ok: false, output: res ? res.output : '', error, kind, vcsKind: classified.kind, selfHealed: authHealAttempted, ...(spawnLimit ? { spawnLimit: true } : {}) };
     }
 }
 
@@ -1845,7 +1848,7 @@ export async function doltPullBefore(member, opts = {}) {
     // `maxTransientRetries` is deliberately NOT defaulted here: runDoltStep()
     // must see whether the caller passed it (an explicit value caps both
     // retry ladders; undefined selects each ladder's own default).
-    const { command, log = () => {}, maxTransientRetries, checkSyncRemoteConfigured, skipPull = false, onAuthFailure, sleep, backoffBaseMs, timeoutS, maxTotalS, settle, remoteTipFingerprint = true, spawnOutageBudgetMs, now, memberTarget, lockProbeAfterMs, lockProbeTimer, onAbandonedAttempt } = opts;
+    const { command, log = () => {}, maxTransientRetries, checkSyncRemoteConfigured, skipPull = false, onAuthFailure, sleep, backoffBaseMs, timeoutS, maxTotalS, settle, remoteTipFingerprint = true, spawnOutageBudgetMs, now, memberTarget, lockProbeAfterMs, lockProbeTimer, onAbandonedAttempt, flattenConflictRecovery } = opts;
     if (typeof command !== 'function') {
         throw new Error("doltPullBefore requires an injected command() in opts");
     }
@@ -1920,6 +1923,25 @@ export async function doltPullBefore(member, opts = {}) {
             // recorded fingerprint so the next D-pull is unconditionally real
             // rather than skipped against a stale SHA.
             clearLastSyncedTip(member);
+            // ORDER: flattened-remote check FIRST, settle second. A clone
+            // behind a pruned+flattened remote fails its pull with an ordinary
+            // merge-conflict sentence (vcs-providers/dolt.mjs MERGE_CONFLICT);
+            // settle would merge against the flattened root and republish the
+            // rows the prune deleted. So when the caller opted in (the launch
+            // beads-health gate and the member beads set-up only -- never a
+            // mid-sprint dispatch bracket), the recovery runs before settle:
+            // it re-bootstraps only on positive flatten evidence with no
+            // local-only work, refuses (throws) on evidence plus local work,
+            // and otherwise puts the clone back so this ordinary conflict
+            // continues to settle exactly as before.
+            if (flattenConflictRecovery && pull.vcsKind === VCS_FAILURE_KINDS.MERGE_CONFLICT) {
+                const rec = await recoverFlattenedClone({
+                    command, member, shell: flattenConflictRecovery, log, doltOutput: pull.error,
+                    requireFlattenEvidence: true,
+                });
+                if (rec.recovered) return { ok: true, member, recovered: true, backup: rec.backup, totalIssues: rec.totalIssues };
+                log(`[Dolt] D-pull for member '${member}': no sign of a flattened remote (${rec.reason}); the clone was left as it was, treating this as an ordinary conflict.`);
+            }
             const settled = await attemptSettle({ settle, member, operation: 'D-pull', error: diverged, log });
             if (settled) {
                 // settle ends with its own `bd dolt pull` + `bd dolt push`, so
@@ -2089,6 +2111,16 @@ async function recoverUnrelatedHistory(member, { command, log, shell, cause }) {
  * BeadsFlattenRecoveryRefusedError is thrown. Without it the
  * DoltUnrelatedHistoryError propagates unchanged.
  *
+ * PRUNED + FLATTENED REMOTE: a clone behind a remote the maintenance playbook
+ * pruned and flattened fails its pull with an ordinary merge-conflict
+ * sentence, not "no common ancestor" (vcs-providers/dolt.mjs MERGE_CONFLICT).
+ * With `opts.flattenRecovery` the gate also passes the resolved primitives to
+ * doltPullBefore as `flattenConflictRecovery`, which runs the recovery with
+ * requireFlattenEvidence BEFORE settle: re-bootstrapped (`recovered: true`)
+ * only on positive prune evidence and no local-only work; refused on
+ * evidence plus local work; otherwise the clone is put back and settle, then
+ * the DoltDivergedError below, run as before.
+ *
  * @param {string} member
  * @param {{ command: Function, log?: Function, maxTransientRetries?: number, checkSyncRemoteConfigured?: Function, flattenRecovery?: object|Function }} opts
  * @returns {Promise<{ ok: true, member: string, skipped?: true, recovered?: true, backup?: string, reason?: 'no-remote'|'empty-remote'|'already-fresh'|'remote-unchanged' }>}
@@ -2107,9 +2139,12 @@ export async function preflightBeadsHealthGate(member, opts = {}) {
         const leftover = await restoreLeftoverFlattenBackup({ command, member, shell: recoveryShell, log });
         if (leftover.restored) clearLastSyncedTip(member);
     }
+    // A merge-conflicted pull is checked for a pruned+flattened remote inside
+    // doltPullBefore, BEFORE its settle runs (see the ORDER note there).
+    const pullOpts = recoveryShell ? { ...opts, flattenConflictRecovery: recoveryShell } : opts;
     try {
         try {
-            return await doltPullBefore(member, opts);
+            return await doltPullBefore(member, pullOpts);
         } catch (firstErr) {
             if (recoveryShell && firstErr instanceof DoltUnrelatedHistoryError) {
                 return await recoverUnrelatedHistory(member, { command, log, shell: recoveryShell, cause: firstErr });

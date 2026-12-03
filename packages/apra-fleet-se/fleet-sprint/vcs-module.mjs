@@ -391,6 +391,7 @@ export function commentWebUrlFor(provider, { response = null, ref = null, prUrl 
 //   AUTH_EXPIRED           | false     | credential missing/stale/invalid         | re-provision, then retry
 //   AUTH_DENIED            | false     | identity refused; lacks access           | operator grants access
 //   DIVERGED               | false     | non-FF / unmerged / conflicted           | never auto-resolve
+//   MERGE_CONFLICT         | false     | (dolt) pull merge aborted on conflicts   | as DIVERGED; launch tries flatten recovery
 //   TRANSIENT              | true      | network / server / lock blip             | retry, bounded
 //   NO_REMOTE              | false     | no remote configured; nothing to sync    | none; benign no-op
 //   UNSUPPORTED_OPERATION  | false     | action not implemented for this provider | fix the call/config
@@ -680,7 +681,11 @@ export function toDoltVerdict(kind) {
         case VCS_FAILURE_KINDS.EMPTY_REMOTE: return 'empty-remote';
         case VCS_FAILURE_KINDS.REMOTE_UNREACHABLE: return 'remote-unreachable';
         case VCS_FAILURE_KINDS.UNRELATED_HISTORY: return 'unrelated-history';
-        case VCS_FAILURE_KINDS.DIVERGED: return 'diverged';
+        // MERGE_CONFLICT is a refinement of DIVERGED: same verdict, so every
+        // 'diverged' route (push reconcile, settle, classifySyncError) is
+        // unchanged. Only the launch/member-setup D-pull reads the kind.
+        case VCS_FAILURE_KINDS.DIVERGED:
+        case VCS_FAILURE_KINDS.MERGE_CONFLICT: return 'diverged';
         case VCS_FAILURE_KINDS.AUTH_EXPIRED:
         case VCS_FAILURE_KINDS.AUTH_DENIED: return 'auth';
         case VCS_FAILURE_KINDS.TRANSIENT: return 'transient';

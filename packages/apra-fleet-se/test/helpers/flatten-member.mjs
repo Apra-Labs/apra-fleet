@@ -11,6 +11,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE = fs.readFileSync(path.join(here, '..', 'fixtures', 'dolt-unrelated-history', 'unrelated-history.txt'), 'utf8')
     .split(/^---\r?\n/m).slice(1).join('---\n');
 export const REMOTE = 'git+ssh://example.invalid/beads.git';
+// The pull output of a clone behind a pruned+flattened remote (recorded on the
+// pinned bd by test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs).
+export const PRUNE_FLATTEN_FIXTURE = fs.readFileSync(path.join(here, '..', 'fixtures', 'dolt-prune-flatten', 'prune-flatten-conflict.txt'), 'utf8')
+    .split(/^---\r?\n/m).slice(1).join('---\n');
 
 
 export function decodePs(cmd) {
@@ -23,7 +27,9 @@ export function decodePs(cmd) {
 // Simulated member work folder.
 // entries: top-level name -> { db?: { records, unrelated }, files: Map }
 // ---------------------------------------------------------------------------
-export function makeMember({ local, remote, failOn = {}, entries, knownHistory } = {}) {
+// `pullOutput` is what a pull on the original clone fails with (default: the
+// unrelated-history recording).
+export function makeMember({ local, remote, failOn = {}, entries, knownHistory, pullOutput = FIXTURE } = {}) {
     const fsx = new Map();
     if (entries) {
         for (const [k, v] of Object.entries(entries)) fsx.set(k, v);
@@ -122,7 +128,7 @@ export function makeMember({ local, remote, failOn = {}, entries, knownHistory }
         }
         if (/^bd dolt pull/.test(text)) {
             const beads = fsx.get('.beads');
-            if (beads && beads.db && beads.db.unrelated) return bad(FIXTURE);
+            if (beads && beads.db && beads.db.unrelated) return bad(pullOutput);
             return ok('Pull complete.');
         }
         return ok();
