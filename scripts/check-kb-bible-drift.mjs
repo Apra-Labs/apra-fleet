@@ -17,22 +17,33 @@
  *     after the branch's last merge never makes the branch own an entry it
  *     did not touch -- and in a pull request's merge checkout (the base tip
  *     merged in) the merge-base is the base tip itself;
- *   - the branch OWNS an entry when its id is absent from that base bible, or
- *     present there with different content. Entries identical to the base
- *     bible are never reported, re-stamped or dropped -- they are the base
- *     branch's to keep current, however their cited files moved;
+ *   - the trunk bible (--trunk, default origin/main) is read the same way, at
+ *     the merge-base of HEAD and the trunk. When the base is not the trunk
+ *     (a main -> feature sync PR), the entries main added or changed arrive
+ *     through the merge and are the trunk's, not the PR's;
+ *   - the branch OWNS an entry when it differs (absent, or different content)
+ *     from BOTH the base bible and the trunk bible. Entries identical to
+ *     either are inherited: never reported, re-stamped or dropped -- they are
+ *     that branch's to keep current, however their cited files moved. When
+ *     the trunk is the base, this is the base comparison alone. A defaulted
+ *     trunk that does not resolve falls back to the base; an explicit
+ *     --trunk that does not resolve is an error;
  *   - each owned entry's cited files are hashed at HEAD exactly as
  *     kb_bible_commit hashes them (the git blob id of HEAD:<path>), and the
  *     entry is reported when any hash differs, the file is absent at HEAD, or
  *     the entry records no hash for it.
  *
  * Run from anywhere inside the repository:
- *   node scripts/check-kb-bible-drift.mjs [--base <ref>] [--bible <repo-relative path>]
- *   node scripts/check-kb-bible-drift.mjs [--base <ref>] --restamp <id>[,<id>...]
+ *   node scripts/check-kb-bible-drift.mjs [--base <ref>] [--trunk <ref>] [--bible <repo-relative path>]
+ *   node scripts/check-kb-bible-drift.mjs [--base <ref>] [--trunk <ref>] --restamp <id>[,<id>...]
+ *   node scripts/check-kb-bible-drift.mjs --all [--warn-only] [--bible <repo-relative path>]
  *
- * Exit codes: 0 no owned entry drifted (or no bible at HEAD); 1 one or more
- * owned entries drifted (one line per entry, naming the id and each file);
- * 2 a usage or git error.
+ * --all checks EVERY entry of the HEAD bible (no ownership): the report for
+ * the trunk itself, which no PR re-checks. --warn-only makes it exit 0.
+ *
+ * Exit codes: 0 no checked entry drifted (or no bible at HEAD, or
+ * --warn-only); 1 one or more checked entries drifted (one line per entry,
+ * naming the id and each file); 2 a usage or git error.
  *
  * Re-stamping after a base merge (docs/kb-bible-correctness.md): first
  * RE-VERIFY each reported entry's claim against the files at HEAD -- a hash is
@@ -57,6 +68,7 @@ import { exporterSerialization } from './check-kb-canonical.mjs';
 
 export const DEFAULT_BIBLE_PATH = '.fleet/kb-canonical.json';
 export const DEFAULT_BASE = 'origin/main';
+export const DEFAULT_TRUNK = 'origin/main';
 
 export class DriftCheckError extends Error {}
 
@@ -126,10 +138,36 @@ export function mergeBaseOf(root, base) {
     }
 }
 
-/** Entries of `head` the branch owns: absent from `base`, or present there with different content. */
-export function ownedEntries(head, base) {
-    const baseById = new Map(entriesOf(base).map((e) => [e.id, canonical(e)]));
-    return entriesOf(head).filter((e) => baseById.get(e.id) !== canonical(e));
+/**
+ * Entries of `head` the branch owns: absent from, or different in, `base`
+ * AND (when given) `trunk`. An entry identical to either is inherited.
+ */
+export function ownedEntries(head, base, trunk = undefined) {
+    const byId = (doc) => new Map(entriesOf(doc).map((e) => [e.id, canonical(e)]));
+    const refs = [byId(base), ...(trunk === undefined ? [] : [byId(trunk)])];
+    return entriesOf(head).filter((e) => {
+        const c = canonical(e);
+        return refs.every((m) => m.get(e.id) !== c);
+    });
+}
+
+function resolves(root, ref) {
+    return gitOk(root, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+}
+
+/**
+ * The trunk bible to compare with, or undefined when the trunk adds nothing:
+ * it is the base commit, or a defaulted trunk does not resolve. An explicit
+ * --trunk that does not resolve is an error.
+ */
+function trunkBible(root, base, trunk, trunkExplicit, biblePath) {
+    if (!resolves(root, trunk)) {
+        if (trunkExplicit) throw new DriftCheckError(`--trunk ref ${JSON.stringify(trunk)} does not name a commit (fetch it)`);
+        return undefined;
+    }
+    const sha = (ref) => git(root, ['rev-parse', `${ref}^{commit}`]).trim();
+    if (resolves(root, base) && sha(base) === sha(trunk)) return undefined;
+    return readBibleAt(root, mergeBaseOf(root, trunk), biblePath);
 }
 
 /**
@@ -161,11 +199,16 @@ export function headBlobIds(root, files) {
  * The owned entries whose basis differs from HEAD:
  * [{ id, title, files: [{ path, reason: 'changed'|'absent'|'no_basis', recorded, head }] }].
  */
-export function findOwnedDrift(root, { base = DEFAULT_BASE, biblePath = DEFAULT_BIBLE_PATH } = {}) {
+export function findOwnedDrift(root, { base = DEFAULT_BASE, trunk = DEFAULT_TRUNK, trunkExplicit = false, biblePath = DEFAULT_BIBLE_PATH, all = false } = {}) {
     const head = readBibleAt(root, 'HEAD', biblePath);
     if (!head) return { bible: false, owned: 0, drifted: [] };
-    const baseDoc = readBibleAt(root, mergeBaseOf(root, base), biblePath);
-    const owned = ownedEntries(head, baseDoc);
+    let owned;
+    if (all) {
+        owned = entriesOf(head);
+    } else {
+        const baseDoc = readBibleAt(root, mergeBaseOf(root, base), biblePath);
+        owned = ownedEntries(head, baseDoc, trunkBible(root, base, trunk, trunkExplicit, biblePath));
+    }
     const cited = [...new Set(owned.flatMap((e) => (Array.isArray(e.source_files) ? e.source_files : [])))];
     const current = headBlobIds(root, cited);
     const drifted = [];
@@ -193,7 +236,7 @@ export function findOwnedDrift(root, { base = DEFAULT_BASE, biblePath = DEFAULT_
  * at HEAD (that entry must be withdrawn, not re-stamped).
  * @returns {string[]} the re-stamped ids
  */
-export function restampEntries(root, ids, { base = DEFAULT_BASE, biblePath = DEFAULT_BIBLE_PATH } = {}) {
+export function restampEntries(root, ids, { base = DEFAULT_BASE, trunk = DEFAULT_TRUNK, trunkExplicit = false, biblePath = DEFAULT_BIBLE_PATH } = {}) {
     const wanted = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
     if (wanted.length === 0) throw new DriftCheckError('--restamp needs at least one entry id');
     const headRaw = git(root, ['show', `HEAD:${biblePath}`]);
@@ -202,7 +245,7 @@ export function restampEntries(root, ids, { base = DEFAULT_BASE, biblePath = DEF
     // work-tree copy is CRLF while the committed blob is LF, and that is no
     // change at all.
     if (!gitOk(root, ['diff', '--quiet', 'HEAD', '--', biblePath])) throw new DriftCheckError(`${biblePath} has uncommitted changes -- commit or discard them before re-stamping`);
-    const { drifted } = findOwnedDrift(root, { base, biblePath });
+    const { drifted } = findOwnedDrift(root, { base, trunk, trunkExplicit, biblePath });
     const byId = new Map(drifted.map((d) => [d.id, d]));
     for (const id of wanted) {
         const d = byId.get(id);
@@ -224,7 +267,16 @@ export function restampEntries(root, ids, { base = DEFAULT_BASE, biblePath = DEF
     return wanted;
 }
 
-export function formatDrift(base, drifted) {
+/** The --all report: every HEAD entry whose basis differs from HEAD. */
+export function formatAllDrift(drifted, total) {
+    return [
+        `KB BIBLE DRIFT (all entries): ${drifted.length} of ${total} bible entr${total === 1 ? 'y' : 'ies'} no longer match their cited files at HEAD:`,
+        ...drifted.map((d) => `  ${d.id}${d.title ? ` "${d.title}"` : ''}: ${d.files.map((f) => `${f.path} (${f.reason})`).join(', ')}`),
+        'Re-verify each claim at HEAD; re-stamp (kb_promote + kb_bible_commit) the ones that hold, withdraw the rest. See docs/kb-bible-correctness.md.',
+    ].join('\n');
+}
+
+export function formatDrift(base, drifted, { trunk = undefined } = {}) {
     const fixable = drifted.filter((d) => d.files.every((f) => f.reason !== 'absent')).map((d) => d.id);
     const gone = drifted.filter((d) => d.files.some((f) => f.reason === 'absent')).map((d) => d.id);
     return [
@@ -233,13 +285,13 @@ export function formatDrift(base, drifted) {
         'Merge the base branch into this branch, re-verify each claim at HEAD, then re-stamp the entries whose claim still holds',
         '(kb_promote + kb_bible_commit on the KB that holds them, or the one-line command below) and commit the bible;',
         'withdraw an entry whose claim no longer holds. See docs/kb-bible-correctness.md.',
-        ...(fixable.length > 0 ? [`Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs --base ${base} --restamp ${fixable.join(',')}`] : []),
+        ...(fixable.length > 0 ? [`Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs --base ${base}${trunk ? ` --trunk ${trunk}` : ''} --restamp ${fixable.join(',')}`] : []),
         ...(gone.length > 0 ? [`Cite a file absent at HEAD (withdraw, do not re-stamp): ${gone.join(',')}`] : []),
     ].join('\n');
 }
 
 function parseArgs(argv) {
-    const opts = { base: DEFAULT_BASE, biblePath: DEFAULT_BIBLE_PATH, restamp: null };
+    const opts = { base: DEFAULT_BASE, trunk: DEFAULT_TRUNK, trunkExplicit: false, biblePath: DEFAULT_BIBLE_PATH, restamp: null, all: false, warnOnly: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const value = () => {
@@ -248,10 +300,15 @@ function parseArgs(argv) {
             return v;
         };
         if (a === '--base') opts.base = value();
+        else if (a === '--trunk') { opts.trunk = value(); opts.trunkExplicit = true; }
         else if (a === '--bible') opts.biblePath = value();
         else if (a === '--restamp') opts.restamp = value().split(',').map((s) => s.trim()).filter(Boolean);
-        else throw new DriftCheckError(`unknown argument ${JSON.stringify(a)} (usage: [--base <ref>] [--bible <path>] [--restamp <id>[,<id>...]])`);
+        else if (a === '--all') opts.all = true;
+        else if (a === '--warn-only') opts.warnOnly = true;
+        else throw new DriftCheckError(`unknown argument ${JSON.stringify(a)} (usage: [--base <ref>] [--trunk <ref>] [--bible <path>] [--restamp <id>[,<id>...]] | --all [--warn-only])`);
     }
+    if (opts.all && opts.restamp) throw new DriftCheckError('--all and --restamp do not combine: --restamp re-stamps only entries this branch owns');
+    if (opts.warnOnly && !opts.all) throw new DriftCheckError('--warn-only applies only to --all');
     return opts;
 }
 
@@ -269,8 +326,16 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
             console.log(`OK: no bible at HEAD:${opts.biblePath}, nothing to check.`);
             return 0;
         }
+        if (opts.all) {
+            if (drifted.length > 0) {
+                console.error(formatAllDrift(drifted, owned));
+                return opts.warnOnly ? 0 : 1;
+            }
+            console.log(`OK: all ${owned} bible entr${owned === 1 ? 'y' : 'ies'} match their cited files at HEAD.`);
+            return 0;
+        }
         if (drifted.length > 0) {
-            console.error(formatDrift(opts.base, drifted));
+            console.error(formatDrift(opts.base, drifted, { trunk: opts.trunkExplicit && opts.trunk !== opts.base ? opts.trunk : undefined }));
             return 1;
         }
         console.log(`OK: all ${owned} bible entr${owned === 1 ? 'y' : 'ies'} this branch owns (vs ${opts.base}) match their cited files at HEAD.`);

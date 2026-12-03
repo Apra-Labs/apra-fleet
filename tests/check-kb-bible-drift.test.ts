@@ -233,7 +233,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     expect(r.stderr).toContain('has uncommitted changes');
   });
 
-  it('exits 0 with no bible at HEAD, and 2 for a base ref that does not exist', () => {
+  it('exits 0 with no bible at HEAD, and 2 for a base or explicit trunk ref that does not exist', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
     tmpDirs.push(dir);
     git(dir, ['init', '--quiet', '-b', 'main']);
@@ -248,5 +248,103 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const bad = runCheck(dir, ['--base', 'no-such-branch']);
     expect(bad.status).toBe(2);
     expect(bad.stderr).toMatch(/does not name a commit/);
+    const badTrunk = runCheck(dir, ['--base', 'main', '--trunk', 'no-such-trunk']);
+    expect(badTrunk.status).toBe(2);
+    expect(badTrunk.stderr).toMatch(/--trunk ref "no-such-trunk" does not name a commit/);
+  });
+});
+
+const TRUNK_ID = 'c0c0-trunk-entry-citing-x';
+const SYNC_OWN_ID = 'd0d0-sync-pr-own-entry-citing-x';
+const X = 'src/x.ts';
+
+/**
+ * main: X at v1, an empty bible; `feature` branches here. main then adds
+ * TRUNK_ID (cites X, stamped at v1) and changes X to v2 without re-stamping:
+ * TRUNK_ID is drifted ON MAIN. refs/remotes/origin/main = main (the default
+ * trunk). `sync` = feature with main merged in: the head of a main -> feature
+ * sync PR whose base is `feature`.
+ */
+function mainToFeatureSync(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+  tmpDirs.push(dir);
+  git(dir, ['init', '--quiet', '-b', 'main']);
+  write(dir, X, 'export const x = 1;\n');
+  writeBible(dir, []);
+  commitAll(dir, 'main: file + empty bible');
+  git(dir, ['branch', 'feature']);
+  writeBible(dir, [entry(TRUNK_ID, X, blobAtHead(dir, X))]);
+  commitAll(dir, 'main: add entry');
+  write(dir, X, 'export const x = 2;\n');
+  commitAll(dir, 'main: change the cited file, entry left drifted');
+  git(dir, ['update-ref', 'refs/remotes/origin/main', 'main']);
+  git(dir, ['checkout', '--quiet', '-b', 'sync', 'feature']);
+  git(dir, ['merge', '--quiet', '--no-edit', 'main']);
+  return dir;
+}
+
+describe('check-kb-bible-drift: entries inherited from the trunk (main -> feature sync PR)', () => {
+  it('passes a sync PR that only inherits entries already drifted on the trunk (default --trunk origin/main)', () => {
+    const dir = mainToFeatureSync();
+    const r = runCheck(dir, ['--base', 'feature']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/all 0 bible entries this branch owns \(vs feature\) match/);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+  });
+
+  it('passes the same sync PR with an explicit --trunk', () => {
+    const dir = mainToFeatureSync();
+    git(dir, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+  });
+
+  it('still fails a sync PR on an entry it adds itself, prints a working re-stamp command, and leaves the trunk entry alone', () => {
+    const dir = mainToFeatureSync();
+    const trunkEntry = readBible(dir).entries.find((e) => e.id === TRUNK_ID);
+    // Own entry stamped at the OLD blob of X (v1), so drifted at HEAD.
+    const v1 = git(dir, ['rev-parse', 'feature:' + X]).trim();
+    writeBible(dir, [trunkEntry!, entry(SYNC_OWN_ID, X, v1)]);
+    commitAll(dir, 'sync: add own drifted entry');
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${SYNC_OWN_ID}`);
+    expect(r.stderr).toContain(`${X} (changed)`);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+    const line = r.stderr.split('\n').find((l) => l.startsWith('Re-stamp (after re-verifying): '));
+    expect(line).toBe(`Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs --base feature --trunk main --restamp ${SYNC_OWN_ID}`);
+    const args = line!.replace('Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs ', '').split(' ');
+    expect(runCheck(dir, args).status).toBe(0);
+    // The trunk entry is not the PR's to re-stamp.
+    const refused = runCheck(dir, ['--base', 'feature', '--trunk', 'main', '--restamp', TRUNK_ID]);
+    expect(refused.status).toBe(2);
+    expect(readBible(dir).entries.find((e) => e.id === TRUNK_ID)).toEqual(trunkEntry);
+    expect(checkBibleFile(path.join(dir, BIBLE)).problems).toEqual([]);
+    commitAll(dir, 'sync: re-stamp own entry');
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main']).status).toBe(0);
+  });
+
+  it('--all lists every drifted entry on the trunk itself; exits 1, or 0 with --warn-only; refuses --restamp', () => {
+    const dir = mainToFeatureSync();
+    git(dir, ['checkout', '--quiet', 'main']);
+    // The ownership check on main sees nothing to judge.
+    expect(runCheck(dir, ['--base', 'main']).status).toBe(0);
+    const all = runCheck(dir, ['--all']);
+    expect(all.status).toBe(1);
+    expect(all.stderr).toContain('KB BIBLE DRIFT (all entries): 1 of 1 bible entry');
+    expect(all.stderr).toContain(`${TRUNK_ID}`);
+    expect(all.stderr).toContain(`${X} (changed)`);
+    const warn = runCheck(dir, ['--all', '--warn-only']);
+    expect(warn.status).toBe(0);
+    expect(warn.stderr).toContain(`${TRUNK_ID}`);
+    expect(runCheck(dir, ['--all', '--restamp', TRUNK_ID]).status).toBe(2);
+    expect(runCheck(dir, ['--warn-only']).status).toBe(2);
+    // Clean bible: --all reports OK.
+    writeBible(dir, [entry(TRUNK_ID, X, blobAtHead(dir, X))]);
+    commitAll(dir, 'main: re-stamp');
+    const ok = runCheck(dir, ['--all']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/all 1 bible entry match their cited files at HEAD/);
   });
 });
