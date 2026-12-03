@@ -2252,6 +2252,29 @@
       "updated_at": "2026-09-25T22:26:31.774Z"
     },
     {
+      "id": "6ba4c4e3-846c-468b-8262-1defac3d0d90",
+      "type": "knowledge",
+      "title": "embedding.model config readers never quote the KB config file",
+      "summary": "readEmbeddingModelSetting and readEmbeddingModelSettingChecked in kb-config.ts give fixed reasons for an unreadable file, never the JSON.parse message, because that message can repeat the encrypted token. A bad embedding key falls back to the default model and never affects reading the provider or tool profile.",
+      "symbols": [
+        "readEmbeddingModelSetting",
+        "readEmbeddingModelSettingChecked",
+        "resolveEmbeddingModel"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-config.ts",
+        "src/services/knowledge/embedding/profiles.ts",
+        "tests/knowledge/embedding-profiles.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:59:11.077Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/profiles.ts": "23ea5ffc8518668823f1a08d0e152be05af7150a",
+        "src/services/knowledge/kb-config.ts": "0fccd7dc0a75bcb74908e7711a45b95e882fa12b",
+        "tests/knowledge/embedding-profiles.test.ts": "156068d4bc5ec30c23c50e7a2297e4a90f970e87"
+      }
+    },
+    {
       "id": "70f0e881-49d9-40eb-85ab-ff9c8868f49b",
       "type": "knowledge",
       "title": "Backlog-role alias is rewritten in the CLI, so the runner learns of it only via args.roleMapWarnings",
@@ -3655,6 +3678,29 @@
         "packages/apra-fleet-se/fleet-sprint/member-provisioning.mjs": "0dffb028188c744e0bcc172691eb9fc79bfb354b",
         "scripts/check-ascii-only.mjs": "41b4a29f5da8bab14176874fe7ae5e973f7e2d56",
         "tests/ascii-only-gate.test.ts": "c039aafa21aff35c2f4d50769bb8f72c91be7674"
+      }
+    },
+    {
+      "id": "aa234488-105b-4702-ad0c-3b566d316029",
+      "type": "knowledge",
+      "title": "ModelStore download: resume, proxy and sha256 rules and the folder layout",
+      "summary": "ModelStore puts files in <modelsDir>/<owner>/<name>@<rev>/ only after every pinned sha256 passes, via an atomic rename. Bytes survive a failure in <name>@<rev>.partial, locked to one process by <name>@<rev>.partial.lock. Resumes use HTTP Range; a 200 or 416 answer restarts the file. fetchDownload builds an undici EnvHttpProxyAgent per call.",
+      "symbols": [
+        "ModelStore",
+        "fetchDownload",
+        "MODEL_DOWNLOAD_STALL_MS"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/model-store.ts",
+        "tests/knowledge/kb-model-download-network.test.ts",
+        "tests/knowledge/kb-model-store-download.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:59:14.571Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/model-store.ts": "7fe42f6723567ac84a1a349184aa97191bea55d0",
+        "tests/knowledge/kb-model-download-network.test.ts": "202e9451106a59874cbcc33ab181260c1152b0e1",
+        "tests/knowledge/kb-model-store-download.test.ts": "d9fd88b9a09501c60d34a274c4ae9f6ceca08e77"
       }
     },
     {
