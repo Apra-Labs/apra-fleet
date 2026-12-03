@@ -1371,6 +1371,32 @@
       "updated_at": "2026-09-29T06:13:14.033Z"
     },
     {
+      "id": "44c0b561-11a1-4db4-9d1f-c9fa1bcc03c5",
+      "type": "learning",
+      "title": "Reviewer reopen reasons are capped because bead notes feed later reviewer prompts",
+      "summary": "buildReasonedReopenCommand and recordReopenApplied cap the reopen reason at REOPEN_REASON_CAP via sanitizeReopenReason. A bare-string reopen falls back to the blanket verdict notes, and the appended bead note reaches the next round's reviewer prompt through the round's bead list, bypassing PRIOR_REVIEW_FINDINGS_CAP.",
+      "symbols": [
+        "buildReasonedReopenCommand",
+        "recordReopenApplied",
+        "sanitizeReopenReason",
+        "REOPEN_REASON_CAP"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-reviewer-fresh-rounds.test.mjs",
+        "packages/apra-fleet-se/test/reopen-reason-engine.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:06:38.714Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "1e72120b39d05fc35e72b1f2afc9f99b5617ca8f",
+        "packages/apra-fleet-se/test/mock-sprint-reviewer-fresh-rounds.test.mjs": "fe823a2f3d867fdeb01ec69086bc5893a7d03007",
+        "packages/apra-fleet-se/test/reopen-reason-engine.test.mjs": "df507566aca53de7b727c19047aef3c918eab3c0"
+      }
+    },
+    {
       "id": "44cfb13c-397c-4b93-88b3-5731cb417c65",
       "type": "knowledge",
       "title": "beads-scope wrapCommand only invalidates on a command that RETURNS, not one that throws",
@@ -1406,6 +1432,30 @@
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-10-06T09:57:31.784Z"
+    },
+    {
+      "id": "456d10bd-3fd5-4ef6-98fe-cff735f5912d",
+      "type": "knowledge",
+      "title": "Reviewer reopen notes are shell-safe only because sanitizePrText strips quotes",
+      "summary": "buildReasonedReopenCommand puts the reviewer reason directly inside a double-quoted --append-notes argument. It is safe only because sanitizeReopenReason runs sanitizePrText, whose SAFE_TEXT_RE allowlist excludes double quotes, $, backticks and backslash.",
+      "symbols": [
+        "buildReasonedReopenCommand",
+        "sanitizeReopenReason",
+        "sanitizePrText",
+        "SAFE_TEXT_RE"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs",
+        "packages/apra-fleet-se/fleet-sprint/newtask-text.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:06:37.261Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/newtask-text.mjs": "01c449d1120459151ae898df67d4b1bb1e842aef",
+        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs": "17cb3c8ec28b673fc86f3c08166566721f47cb70"
+      }
     },
     {
       "id": "459915a7-6ad2-455e-b2a9-49fed209c415",
