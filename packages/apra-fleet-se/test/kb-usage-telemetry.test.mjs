@@ -35,6 +35,11 @@ describe('output schemas accept kb_used and kb_wrong', () => {
         assert.equal(validateVerdict('reviewerVerdict', { ...revBase, kb_used: ['a'], kb_wrong: [{ id: 'b', reason: 'stale' }] }).valid, true);
         // kb_used must be a string array.
         assert.equal(validateVerdict('doerReport', { ...doerBase, kb_used: [5] }).valid, false);
+        // kb_wrong items are {id, reason} objects, both required (as vetKbUsage keeps them).
+        for (const bad of ['b', { id: 'b' }, { reason: 'stale' }]) {
+            assert.equal(validateVerdict('doerReport', { ...doerBase, kb_wrong: [bad] }).valid, false, JSON.stringify(bad));
+            assert.equal(validateVerdict('reviewerVerdict', { ...revBase, kb_wrong: [bad] }).valid, false, JSON.stringify(bad));
+        }
     });
 });
 
@@ -140,11 +145,13 @@ describe('mock sprint: [kb-usage] lines from real dispatches', () => {
         });
     });
 
-    test('a malformed kb_wrong is dropped with a WARN and the dispatch is not failed', { timeout: scaledTimeout(240000) }, async () => {
+    test('a schema-valid but unusable kb_wrong is dropped with a WARN and the dispatch is not failed', { timeout: scaledTimeout(240000) }, async () => {
         await withScenarioMarkers('kb usage malformed', async () => {
+            // The schema requires {id, reason} strings; a blank one passes it
+            // and is dropped by vetKbUsage.
             const doerHandler = async (ctx) => {
                 const ids = await closeAssigned(ctx);
-                return doerReturn(ids, { kb_used: [USED_A], kb_wrong: ['not-an-object', { id: WRONG }] });
+                return doerReturn(ids, { kb_used: [USED_A], kb_wrong: [{ id: '  ', reason: 'stale' }, { id: WRONG, reason: '' }] });
             };
             const r = await runDevelopLoopScenario('kbusage3', {
                 members: ['dev'],

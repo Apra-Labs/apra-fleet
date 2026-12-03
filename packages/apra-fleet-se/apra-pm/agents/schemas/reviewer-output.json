@@ -208,8 +208,13 @@
     },
     "kb_wrong": {
       "type": "array",
-      "description": "Optional telemetry: knowledge bank entries you found WRONG or STALE in practice, each as {id, reason} (id copied verbatim; reason says what is false and how you know). Omit or send [] when none. Malformed items are dropped by the engine; it never fails the dispatch.",
+      "description": "Optional telemetry: knowledge bank entries you found WRONG or STALE in practice, each as {id, reason} (id copied verbatim; reason says what is false and how you know). Omit or send [] when none. Each item needs both id and reason.",
       "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
         "properties": {
           "id": {
             "type": "string"

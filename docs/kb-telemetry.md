@@ -10,9 +10,10 @@ a sprint with the KB disabled to give a "no KB" baseline.
 - `kb_used` - KB entry ids the role found useful.
 - `kb_wrong` - KB entry ids that proved wrong in practice.
 
-The role prompts ask for them in generic wording. `kb-usage.mjs` vets each value
-(`vetKbUsage`): a malformed value is dropped with a WARN, never failing the
-dispatch. The engine logs one line per dispatch
+The role prompts ask for them in generic wording. The output schemas type them
+(`kb_used` items are strings, `kb_wrong` items are `{id, reason}` objects with
+both required). `kb-usage.mjs` vets each value (`vetKbUsage`): an unusable value
+(such as a blank id) is dropped with a WARN, never failing the dispatch. The engine logs one line per dispatch
 (`[kb-usage] role= beads= queries= used=[] wrong=[]`), keeps per-entry counts on
 `sprintState.kbUsage`, and publishes them to the run viewer under the
 `kb-usage` namespace. The counts cover one run: a relaunch starts at zero.
