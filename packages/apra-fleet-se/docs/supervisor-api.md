@@ -622,6 +622,54 @@ backlog member's own identity), so a member whose own `bd where`
 disagrees is refused rather than dispatched at the wrong tracker. `dir` is
 display-only: it is a path on the supervisor's host.
 
+## GET /api/health: `beadsSize`
+
+The supervisor measures the project's beads database at startup (in the
+background) and every 4 hours (`FLEET_BEADS_SIZE_INTERVAL_MS`), with
+`src/supervisor/beads-size.mjs`: the local Dolt store under `.beads`
+(`embeddeddolt/` or `dolt/`) every time, and -- only when that is over the
+warning threshold -- the git-backed `sync.remote`'s `refs/dolt/data` tree
+(a depth-1 fetch into a temp bare repo; one overall deadline for the whole
+measurement, `FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s; git never
+prompts; ssh runs with BatchMode unless `GIT_SSH_COMMAND`/`GIT_SSH` or the
+project's `core.sshCommand` is set, which is left alone; credentials are
+masked in every message).
+The remote is measured at most once per `FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS`
+(default 24 h; `0` = never measure the remote): the
+last result (or failure) per remote is cached with its timestamp in
+`<FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/beads-size-remote.json`, shared with
+`bin/beads-size.mjs` on the same host, and messages say `measured <age> ago`.
+Health reports the
+cached last check (`null` until the first one finishes; health never
+measures):
+
+```json
+"beadsSize": { "level": "ok" | "warning" | "critical" | "error", "checkedAt": "<ISO>",
+               "localBytes": 0, "localDir": "<store dir>", "beadsTotalBytes": 0,
+               "remoteBytes": null, "remoteUrl": null, "remoteMeasuredAt": null, "warnBytes": 104857600, "criticalBytes": 314572800,
+               "playbookPath": "<installed docs/beads-maintenance-playbook.md>", "errors": [], "message": null }
+```
+
+Thresholds: `FLEET_BEADS_SIZE_WARN_MB` / `FLEET_BEADS_SIZE_CRITICAL_MB`, else
+`beads-size.warn-mb` / `beads-size.critical-mb` in `.beads/config.local.yaml`
+or `.beads/config.yaml` (flat keys, edited by hand), else 100 / 300 MB. Only
+the Dolt store is compared; `beadsTotalBytes` (incl. `backup/`, `tmp/`) is
+informational. `error` means the size could not be measured. With no local `.beads` at all
+(a supported mode: the beads live on the members) that stays on health only --
+`message` is null, so there is no log line, banner, launch warning or run-log
+line. A `.beads/redirect` is followed once, as bd does. Other `error` cases
+(e.g. no Dolt store) do warn. A failed temp-repo removal or cache write is
+listed in `errors`; remote problems (non-git or unset remote, timeout, fetch failure) are
+listed in `errors`. When `level` is not `ok`, `message` names the size(s),
+the threshold and the playbook path; the same text is logged once per check
+as `[supervisor] WARNING: ...`, shown as the dashboard's "Beads size" banner,
+added to every launch's `warnings` (and `beadsSizeWarning`) and written at
+the top of the sprint's run log. A sprint started directly with the
+fleet-sprint CLI prints the same warning (local store only, never a remote
+fetch) as its first line, unless the supervisor already wrote it
+(`FLEET_SPRINT_BEADS_SIZE_REPORTED=1` on the child). Warn only: nothing blocks, and nothing runs
+the playbook -- a person does, between sprints, after notifying everyone.
+
 ## GET /api/health: `backlogMember`
 
 When `bin/serve.mjs` wired its backlog-member handle, health also reports

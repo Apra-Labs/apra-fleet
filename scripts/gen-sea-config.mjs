@@ -206,8 +206,19 @@ const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
 // test/docs/scripts) plus the hello-world example authored in-repo.
+// docs/ is excluded from the package tree, except the one doc the runtime
+// points operators at (the beads size warning names its installed path).
+// Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
+const FLEET_SPRINT_SHIPPED_DOCS = ['docs/beads-maintenance-playbook.md'];
+for (const rel of FLEET_SPRINT_SHIPPED_DOCS) {
+  if (!existsSync(join(root, 'packages', 'apra-fleet-se', rel))) {
+    console.error(`Error: packages/apra-fleet-se/${rel} is missing.`);
+    process.exit(1);
+  }
+}
 const builtinWorkflows = {
   ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
+  ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
 };
 

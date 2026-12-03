@@ -37,6 +37,14 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
   }, 120_000);
 
+  it('ships only the beads maintenance playbook from packages/apra-fleet-se/docs into the fleet-sprint workflow', () => {
+    const bw = (manifest as unknown as { builtinWorkflows: Record<string, string> }).builtinWorkflows;
+    expect(bw['fleet-sprint/docs/beads-maintenance-playbook.md']).toBe('packages/apra-fleet-se/docs/beads-maintenance-playbook.md');
+    expect(Object.keys(bw).filter((k) => k.startsWith('fleet-sprint/docs/'))).toEqual(['fleet-sprint/docs/beads-maintenance-playbook.md']);
+    const cfg = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(Object.values(cfg.assets ?? {}).some((p) => String(p).replace(/\\/g, '/').endsWith('packages/apra-fleet-se/docs/beads-maintenance-playbook.md'))).toBe(true);
+  });
+
   it('includes agents/schemas/*.json role I/O contracts', () => {
     const schemaKeys = Object.keys(manifest.agents).filter(k => k.startsWith('schemas/') && k.endsWith('.json'));
     expect(schemaKeys.length).toBeGreaterThan(0);

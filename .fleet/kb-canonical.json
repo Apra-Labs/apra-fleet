@@ -909,6 +909,37 @@
       }
     },
     {
+      "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
+      "type": "knowledge",
+      "title": "Operator auth --api-key stores the key in ~/.apra-fleet/env/NAME like members",
+      "summary": "On linux/darwin, setApiKeyInProfiles in src/cli/auth.ts writes the key owner-only to $HOME/.apra-fleet/env/NAME via writeOwnerOnlyFileAtomicStrict before touching any profile. migrateProfileContent then rewrites each profile to hold exactly one envSourceLine(NAME). It matches the same export lines as the member-side sed (unsetEnvSedExpr all:true) but replaces a line starting with the export by a no-op `:` line and deletes any other match, while the member sed deletes every match.",
+      "symbols": [
+        "setApiKeyInProfiles",
+        "migrateProfileContent",
+        "operatorProfileNames",
+        "operatorEnvFilePath",
+        "envSourceLine",
+        "unsetEnvSedExpr",
+        "envSourceLineSedExpr"
+      ],
+      "source_files": [
+        "src/cli/auth.ts",
+        "src/os/os-commands.ts",
+        "src/os/linux.ts",
+        "src/os/macos.ts",
+        "tests/auth-api-key-env-file.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T21:49:50.093Z",
+      "source_file_hashes": {
+        "src/cli/auth.ts": "af92cbd1e941cf0428fbcae663c922d8846e912f",
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
+        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
+        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
+        "tests/auth-api-key-env-file.test.ts": "cf793054f05279d8718b8b96b0ba10cbb1c72650"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
@@ -1244,6 +1275,21 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/member-init-probe.mjs": "0d4587ee66b94998aa300aaf476b4faa8620f96a",
         "packages/apra-fleet-se/test/backlog-role-no-orchestrator-identifiers.test.mjs": "02cc51c5452af602a3bd6d620be27558de4fdc5f"
+      }
+    },
+    {
+      "id": "3b17f34a-6437-4ceb-9cdf-ae858abf2fd3",
+      "type": "learning",
+      "title": "Full npm test can exceed the per-suite wall-clock limit on a loaded Windows host; raise APRA_TEST_TIMEOUT_MS",
+      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. Raise APRA_TEST_TIMEOUT_MS for that run; APRA_TEST_SUITES_JSON exists only so the runner's own timeout test can drive it, not for scoping runs.",
+      "symbols": [],
+      "source_files": [
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T20:57:11.670Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "bfa7ff7a8eba998363f061237c9934491ce0e637"
       }
     },
     {
@@ -3913,32 +3959,6 @@
       }
     },
     {
-      "id": "b306ff5c-dfd4-42a4-8834-2ed573d0fae6",
-      "type": "knowledge",
-      "title": "check-kb-bible-drift: owned entries judged against the merge-base, one-line restamp, git-decided uncommitted, run in CI",
-      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version, so a base that moved after the last merge never makes the branch own entries it did not touch. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. ci.yml runs it on pull requests.",
-      "symbols": [
-        "findOwnedDrift",
-        "mergeBaseOf",
-        "restampEntries",
-        "formatDrift"
-      ],
-      "source_files": [
-        "scripts/check-kb-bible-drift.mjs",
-        "tests/check-kb-bible-drift.test.ts",
-        "docs/kb-bible-correctness.md",
-        ".github/workflows/ci.yml"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-26T03:02:15.851Z",
-      "source_file_hashes": {
-        ".github/workflows/ci.yml": "8a0230d43278672242beb16b2f791637f074ee24",
-        "docs/kb-bible-correctness.md": "0104d331dbce99b14153f5602dd5878d04f20a7c",
-        "scripts/check-kb-bible-drift.mjs": "0b0423ce7773e3a76f42345a83390ef2b95d694b",
-        "tests/check-kb-bible-drift.test.ts": "356a20cd29b4e6e29d22310bcf12d2971cfd0c7d"
-      }
-    },
-    {
       "id": "b417d1be-a8d5-4662-9b71-97c5f851dbc0",
       "type": "knowledge",
       "title": "kb_import keeps bible ids on every AUDN path; duplicates resolve via bible_id_aliases",
@@ -4182,6 +4202,34 @@
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "af50c1624ea6e08e2b3597fa3235487376343097",
         "src/os/windows.ts": "4e30fc426292eec7f636c70a854ae9a2f00be248"
+      }
+    },
+    {
+      "id": "bd1b0bbc-abee-45ba-ad0f-e2b11a12f8b0",
+      "type": "knowledge",
+      "title": "check-kb-bible-drift: owned entries vs merge-base and trunk, one-line restamp, --all report, run in CI",
+      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version and it is not trunk-inherited: --trunk (default origin/main) is read at merge-base(HEAD, trunk), and an entry identical to the trunk version is inherited only when every cited file has the same blob at HEAD as there. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp re-stamps only owned entries, refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. --all checks every entry and reports 'N drifted of M hashed, K never hashed'; ci.yml runs the owned check (--trunk origin/main) on pull requests and --all --warn-only --summary on pushes to main.",
+      "symbols": [
+        "findOwnedDrift",
+        "ownedEntries",
+        "mergeBaseOf",
+        "restampEntries",
+        "formatDrift",
+        "allDriftCounts"
+      ],
+      "source_files": [
+        "scripts/check-kb-bible-drift.mjs",
+        "tests/check-kb-bible-drift.test.ts",
+        "docs/kb-bible-correctness.md",
+        ".github/workflows/ci.yml"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T06:25:48.818Z",
+      "source_file_hashes": {
+        ".github/workflows/ci.yml": "83da4237e63af161af2ebee1e87ff82ab8c8d01c",
+        "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
+        "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
+        "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
       }
     },
     {

@@ -40,6 +40,7 @@
     "!packages/apra-fleet-se/fleet-sprint/docs/",
     "packages/apra-fleet-se/fleet-sprint/docs/dolt-manual-recovery-verified.md",
     "packages/apra-fleet-se/bin/",
+    "packages/apra-fleet-se/docs/beads-maintenance-playbook.md",
     "packages/apra-fleet-se/src/",
     "packages/apra-fleet-se/apra-pm/agents/",
     "packages/apra-fleet-se/apra-pm/skills/",

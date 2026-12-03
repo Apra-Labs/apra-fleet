@@ -44,4 +44,19 @@ describe('auth --api-key (Windows) failure output', () => {
     // No encoded form of the key either (UTF-16LE base64 as used by -EncodedCommand).
     expect(out).not.toMatch(/-EncodedCommand\s+\S/);
   });
+
+  it('does not echo an unknown --llm value (a key passed in the wrong slot)', async () => {
+    const lines: string[] = [];
+    const capture = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit:${code}`); }) as never);
+
+    const { runAuth } = await import('../src/cli/auth.js');
+    await expect(runAuth(['--api-key', '--llm', TOKEN, 'claude'])).rejects.toThrow('exit:1');
+
+    const out = lines.join('\n');
+    expect(out).toContain('Unknown provider');
+    expect(out).not.toContain(TOKEN);
+  });
 });

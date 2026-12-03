@@ -64,6 +64,7 @@ import {
     formatNoBeadsWarning, formatProbeFailedWarning,
 } from '../src/supervisor/beads-identity.mjs';
 import { formatBeadsIdentity, serializeExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
+import { createBeadsSizeMonitor } from '../src/supervisor/beads-size.mjs';
 
 const SERVE_USAGE = `
 Usage: node "${fileURLToPath(import.meta.url)}" [options]
@@ -432,6 +433,23 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         console.warn(`[supervisor] WARNING: ${beadsWarning}`);
     }
 
+    // Beads database size (src/supervisor/beads-size.mjs): measured at
+    // startup (after the port is bound, not awaited) and every few hours
+    // (FLEET_BEADS_SIZE_INTERVAL_MS, default 4h). Over the threshold -> one
+    // WARNING line per check, `beadsSize` on GET /api/health, a dashboard
+    // banner, and the message in every launch's warnings + run log. Warn
+    // only: nothing here (or anywhere) runs the maintenance playbook.
+    const beadsSize = (deps.createBeadsSizeMonitor ?? createBeadsSizeMonitor)({
+        getBeadsDir: () => {
+            const id = beadsIdentity.get();
+            return (id && id.beadsDir) || (discovered ? discovered.beadsDir : null);
+        },
+        getSyncRemote: () => {
+            const id = beadsIdentity.get();
+            return id ? id.syncRemote : undefined;
+        },
+    });
+
     // The supervisor's OWN backlog member (src/supervisor/backlog-member.mjs):
     // an LLM-less, unreservable local member whose work folder is repoRoot.
     // Ensured BEFORE any seam is built or the port is bound, so a
@@ -611,7 +629,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // Sprint rows pull each child's own GET /state?summary=1; the port comes
     // from the shared ledger childPid -> spawner live-port resolver.
     const { backlog, dashboard } = createBeadsBackedViews({
-        ledger, watchdog, beadsIdentity, beadsView,
+        ledger, watchdog, beadsIdentity, beadsView, beadsSize,
         resolvePort: createChildPortResolver({ ledger, spawner }),
     });
 
@@ -671,7 +689,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         allowedHosts: [...(values['allowed-host'] ?? []), ...String(process.env[SUPERVISOR_ALLOWED_HOSTS_ENV] ?? '').split(/[\s,]+/).filter(Boolean)],
         auth: authConfig,
         ledger, spawner, watchdog: hangable.watchdog, dashboard: hangable.dashboard, idAllocator, doltMutex,
-        doltOrphanSweep: hangable.doltOrphanSweep, beadsIdentity, backlogMember,
+        doltOrphanSweep: hangable.doltOrphanSweep, beadsIdentity, backlogMember, beadsSize,
         seamStopTimeoutMs: envMs('FLEET_SE_SHUTDOWN_SEAM_TIMEOUT_MS', 3000),
         forcedExitMs: envMs('FLEET_SE_SHUTDOWN_FORCE_EXIT_MS', 10_000),
         exit: exitLog.exitFn,
@@ -723,6 +741,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         getBacklog: async () => ({ tree: await backlog.buildTree() }),
         beforeLaunch,
         beadsIdentity,
+        beadsSize,
         backlogMember,
         checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
         releaseMemberReservation,
@@ -800,10 +819,17 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // awaited, never rejects -- failures land in the view's lastError).
     beadsView.refreshIfStale();
 
+    // First beads size check: in the background (the remote measurement can
+    // take minutes on a large database), never blocking startup or a request.
+    beadsSize.start();
+
     // Keep the process alive until an explicit shutdown resolves. Awaiting this
     // is what makes `fleet-se serve` "always-on" -- nothing else drives exit.
     await supervisor.shutdownRequested;
     heartbeat.stop();
+    // Awaited: stops an in-flight size check (walk aborted, git tree killed
+    // and reaped) so nothing it holds in the project dir outlives the exit.
+    try { await beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
     try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }
     try { if (typeof backlogMember.stop === 'function') backlogMember.stop(); } catch (err) { console.error('[supervisor] backlogMember stop failed:', err); }
     const hung = supervisor.hungSeams;
