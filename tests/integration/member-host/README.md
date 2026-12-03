@@ -90,7 +90,8 @@ binary. Each step is gated on the previous one (`&&`) and ending in `ROLLBACK-OK
 RBS then require the data dir listing to EQUAL the snapshot taken right before
 that pass's replace-full, and a fleet.key that existed then to come back with
 the same hash (a key absent then has nothing to restore: one created later,
-e.g. by the first /shutdown of the candidate's server, is reported, not failed). RBS's refusal attempt runs only
+e.g. by the first authenticated request to the candidate's server, is reported,
+not failed; the rollback itself must still leave it unchanged). RBS's refusal attempt runs only
 the guarded step (the old binary's reinstall) with the supervisor running, so
 an unguarded uninstall or data restore can never run during the attempt that
 must prove nothing changed.

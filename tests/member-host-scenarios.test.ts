@@ -436,13 +436,23 @@ describe('rollback (RB / RBS)', () => {
     expect(restoreChecks({ preReplace: null, post: snap({ fleetKeySha256: '' }), releaseVersion: 'v0.4.5' }).key.keyline).toBe('MISMATCH');
   });
 
-  it('fleet.key absent before replace is a MATCH (nothing to restore); a key present before must come back unchanged', () => {
-    const key = (pre: string, post: string) => restoreChecks({ preReplace: snap({ fleetKeySha256: pre }), post: snap({ fleetKeySha256: post }), releaseVersion: 'v0.4.5' }).key.keyline;
-    expect(key('', '')).toBe('MATCH');
-    expect(key('', 'k2')).toBe('MATCH');
+  it('fleet.key present before replace must come back unchanged; absent before, the rollback itself must leave the key as it found it', () => {
+    const key = (pre: string, post: string, atRollback?: string) => restoreChecks({
+      preReplace: snap({ fleetKeySha256: pre }), post: snap({ fleetKeySha256: post }), releaseVersion: 'v0.4.5',
+      preRollback: atRollback === undefined ? undefined : snap({ fleetKeySha256: atRollback }),
+    }).key.keyline;
     expect(key('k1', '')).toBe('MISMATCH');
     expect(key('k1', 'k2')).toBe('MISMATCH');
     expect(key('k1', 'k1')).toBe('MATCH');
+    // Absent before replace-full: a key the candidate created is kept, unchanged by the rollback.
+    expect(key('', 'k2', 'k2')).toBe('MATCH');
+    expect(key('', '', '')).toBe('MATCH');
+    expect(key('', 'k2', '')).toBe('MISMATCH'); // the rollback planted a key
+    expect(key('', 'k3', 'k2')).toBe('MISMATCH'); // the rollback rotated it
+    expect(key('', '', 'k2')).toBe('MISMATCH'); // the rollback removed it
+    // No snapshot before the rollback: only absent after matches.
+    expect(key('', '')).toBe('MATCH');
+    expect(key('', 'k2')).toBe('MISMATCH');
   });
 
   it('RB and RBS both check version, data and key; RBS proves the refusal changed nothing first', () => {

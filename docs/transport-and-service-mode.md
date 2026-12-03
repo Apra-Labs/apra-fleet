@@ -200,9 +200,9 @@ breakaway), so the server leaves the SSH session's job object and outlives the s
 forbids breakaway it launches without it and says the server stops with the session. Endpoint
 security (AMSI/EDR) or Constrained Language Mode may block this encoded PowerShell launcher; start
 then falls back to a plain detached launch and names the reason in the same message.
-Install, uninstall and their `--force` stop find running servers with `tasklist`, which goes
-through WMI and is refused for a key-auth SSH user; they then use `Get-Process`, and always count
-the server recorded live in `server.json` for the data dir. The message
+Install, uninstall and their `--force` stop find running servers with `tasklist`; when it fails
+(seen for a key-auth SSH user) they use `Get-Process`. They also count the server recorded live in
+`server.json` for the data dir unless that pid is verifiably not apra-fleet. The message
 names the missing interactive logon only for Last Result 267011 (never run). The task does not
 revive that server. After a service-manager start, `apra-fleet start` waits up to 20 seconds for
 the server to answer.

@@ -39,7 +39,7 @@ import {
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
-import { isPidAlive } from '../utils/process-utils.js';
+import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
@@ -1056,14 +1056,16 @@ export function apraFleetPids(): string[] {
           .filter((match): match is RegExpMatchArray => match !== null)
           .map(match => match[1]);
       } catch {
-        // tasklist goes through WMI, which is Access denied for a key-auth SSH
-        // user: ask Get-Process instead.
+        // tasklist failed (seen for a key-auth SSH user): ask Get-Process.
         listed = (getProcessApraFleet() ?? []).map(p => String(p.pid));
       }
       // The server recorded live for this data dir counts even when neither
-      // lister sees it. Exclude the current installer process.
+      // lister sees it -- unless that pid is known NOT to be apra-fleet (a
+      // stale server.json whose pid was reused). Exclude this process.
       const live = liveInstancePidForDataDir();
-      if (live !== null && !listed.includes(String(live))) listed.push(String(live));
+      if (live !== null && live !== process.pid && !listed.includes(String(live)) && isApraFleetProcess(live) !== false) {
+        listed.push(String(live));
+      }
       return listed.filter(pid => pid !== currentPid);
     } else {
       // -x = exact name match; the installer itself may be named apra-fleet,

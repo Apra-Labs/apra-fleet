@@ -100,10 +100,9 @@ export function liveInstancePidForDataDir(): number | null {
 }
 
 /**
- * Windows: apra-fleet.exe processes as "<pid>|<path>" from Get-Process, which
- * does not go through WMI. tasklist does, and WMI is Access denied for a
- * key-auth SSH user, so tasklist fails there while a server runs. Null when
- * PowerShell could not run.
+ * Windows: apra-fleet.exe processes as "<pid>|<path>" from Get-Process, the
+ * fallback when tasklist fails (seen for a key-auth SSH user while a server
+ * runs). Null when PowerShell could not run.
  */
 export function getProcessApraFleet(): RunningApraFleetProcess[] | null {
   const out = runFileCapture(
@@ -127,7 +126,7 @@ export function getRunningApraFleetProcesses(): RunningApraFleetProcess[] {
 
   if (process.platform === 'win32') {
     const listed = runFileCapture('tasklist', ['/FI', 'IMAGENAME eq apra-fleet.exe', '/NH', '/FO', 'CSV']);
-    // tasklist failed (WMI refused, e.g. over SSH): Get-Process has pid + path.
+    // tasklist failed (e.g. over SSH): Get-Process has pid + path.
     if (listed === null) return (getProcessApraFleet() ?? []).filter(p => p.pid !== currentPid);
     const out = listed;
     const pids: number[] = [];

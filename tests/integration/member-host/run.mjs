@@ -440,10 +440,11 @@ async function realRun(o) {
           await stopSupervisor('RBS');
         }
         const cmd = rollbackCommand(backup);
+        const preRollback = await snapshot();
         const r = await exec(cmd, 600);
         rec(pass, `${lc}-rollback`, cmd, rollbackSucceeded({ isError: r.exitCode !== 0, text: r.stdout }) ? 0 : 1, '', tail(out(r), 300));
         const post = await snapshot();
-        const checks = restoreChecks({ preReplace: preReplaceBy[pass === 'RB' ? 'RF' : 'RFS'], post, releaseVersion: baseline.tag });
+        const checks = restoreChecks({ preReplace: preReplaceBy[pass === 'RB' ? 'RF' : 'RFS'], post, releaseVersion: baseline.tag, preRollback });
         rec(pass, `${lc}-version`, 'member --version', 0, checks.version.keyline, checks.version.detail);
         rec(pass, `${lc}-data`, 'data dir listing vs before replace-full', 0, checks.data.keyline, checks.data.detail);
         rec(pass, `${lc}-key`, 'fleet.key hash vs before replace-full', 0, checks.key.keyline, checks.key.detail);

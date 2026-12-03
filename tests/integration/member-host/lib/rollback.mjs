@@ -129,13 +129,14 @@ export function rollbackSucceeded(result) {
  * (one-shot notices, TRANSIENT_DATA_FILES, left out) and the SAME fleet.key hash. A missing pre-replace snapshot, or an empty
  * data listing on it, is a MISMATCH -- a rollback can only be shown to restore
  * what was recorded before. An empty fleet.key hash means the key was ABSENT
- * (it is created lazily, e.g. by the first /shutdown of a server that ran
- * after replace-full). The documented rollback restores fleet.key only when
- * one existed, so: absent before is a MATCH whatever is there after (nothing
- * to restore; the detail says whether a key was created); present before
- * needs the SAME hash after.
+ * (it is created lazily, by the first authenticated request to a server that
+ * ran after replace-full). The documented rollback restores fleet.key only when
+ * one existed, so: present before needs the SAME hash after; absent before
+ * has nothing to restore, but the rollback itself must not plant, rotate or
+ * remove a key: the hash after must equal the one taken right before the
+ * rollback ran (preRollback; without that snapshot, absent after).
  */
-export function restoreChecks({ preReplace, post, releaseVersion }) {
+export function restoreChecks({ preReplace, post, releaseVersion, preRollback }) {
   const version = String(post?.binaryVersion ?? '');
   const rel = String(releaseVersion ?? '').replace(/^v/, '');
   const out = {
@@ -158,12 +159,21 @@ export function restoreChecks({ preReplace, post, releaseVersion }) {
   };
   const keyBefore = String(preReplace.fleetKeySha256 ?? '');
   const keyAfter = String(post?.fleetKeySha256 ?? '');
-  const keyOk = keyBefore === '' || keyBefore === keyAfter;
-  out.key = {
-    keyline: keyOk ? 'MATCH' : 'MISMATCH',
-    detail: !keyOk
-      ? `before replace-full: ${preReplace.fleetKeySha256 || '(none)'}; after rollback: ${post?.fleetKeySha256 || '(none)'}`
-      : keyBefore === '' ? (keyAfter ? `(absent before; created after replace-full: ${keyAfter})` : '(absent before and after)') : keyAfter,
-  };
+  if (keyBefore !== '') {
+    const keyOk = keyBefore === keyAfter;
+    out.key = {
+      keyline: keyOk ? 'MATCH' : 'MISMATCH',
+      detail: keyOk ? keyAfter : `before replace-full: ${keyBefore}; after rollback: ${keyAfter || '(none)'}`,
+    };
+  } else {
+    const keyAtRollback = String(preRollback?.fleetKeySha256 ?? '');
+    const keyOk = keyAfter === keyAtRollback;
+    out.key = {
+      keyline: keyOk ? 'MATCH' : 'MISMATCH',
+      detail: keyOk
+        ? (keyAfter ? `(absent before replace-full; created after it: ${keyAfter}; unchanged by the rollback)` : '(absent before and after)')
+        : `absent before replace-full; right before the rollback: ${keyAtRollback || '(none)'}; after rollback: ${keyAfter || '(none)'}`,
+    };
+  }
   return out;
 }
