@@ -1247,6 +1247,30 @@
       }
     },
     {
+      "id": "3c90444a-5f20-488e-a540-b9fcec4d661a",
+      "type": "knowledge",
+      "title": "KB embed queue is inert until attachEmbedder is called; kick() is a no-op without a source",
+      "summary": "SqliteProvider creates the vector tables and triggers on every init, so entries are always queued in kb_embed_pending. EmbedQueue.kick() returns immediately when no embedder source is attached, so nothing is embedded until a caller runs attachEmbedder.",
+      "symbols": [
+        "EmbedQueue",
+        "attachEmbedder",
+        "ensureModel",
+        "VectorStore"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/embed-queue.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/embedding/vector-store.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:29:27.966Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/embed-queue.ts": "569700c1b5fb6ff81fb64e89746b48b6b62ad64f",
+        "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
+        "src/services/knowledge/sqlite-provider.ts": "ccb0f1577c763154f2f6e3d1857907c502441e49"
+      }
+    },
+    {
       "id": "3fe69283-7266-44c7-9f6d-d376847b4873",
       "type": "knowledge",
       "title": "A hostVerifier throw reaches connectWithTOFU as the client 'error' event, so the TOFU heal path is the single host-key re-accept point",
