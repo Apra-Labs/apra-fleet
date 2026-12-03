@@ -27,7 +27,7 @@ export default {
     "scripts/build-sea.mjs": 5,
     "scripts/gen-ico.mjs": 6,
     "scripts/gen-sea-config.mjs": 5,
-    "src/cli/auth.ts": 15,
+    "src/cli/auth.ts": 14,
     "src/cli/secret.ts": 18,
     "src/cli/uninstall.ts": 2,
     "src/hub-service/handlers/installers.ts": 2,
