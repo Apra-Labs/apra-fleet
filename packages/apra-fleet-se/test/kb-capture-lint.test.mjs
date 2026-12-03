@@ -229,6 +229,12 @@ describe('first-person rule is case-sensitive (country name US)', () => {
         accepted({ content: 'The eviction log says "we\ntried the oldest entry" at start, so a reader can tell it from a write miss.' });
         refusedWith({ content: 'The eviction log opens a "quote here.\n\nwe saw the oldest entry go" at start, on every write path.' }, 'first-person');
     });
+    test('an unclosed double quote before many lines is judged in linear time and hides nothing', () => {
+        const lines = Array.from({ length: 30 }, (_, i) => (i === 15 ? 'then we evict the oldest entry' : `line ${i} of the eviction notes`));
+        const t0 = Date.now();
+        refusedWith({ content: `The panel is 5" wide.\n${lines.join('\n')}` }, 'first-person');
+        assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    });
 });
 
 describe('line-number rule treats ccTLD host:port as a host (6agk.1.6)', () => {

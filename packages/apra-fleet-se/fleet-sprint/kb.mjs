@@ -278,10 +278,10 @@ function kbWithoutCode(s) {
 
 // Text with code and quoted spans removed: a quoted error message is not the
 // writer's own voice. A double-quoted span may run over single line breaks,
-// never a blank line. A single quote opens a span only when no letter precedes
+// never a blank line (each line matches one way only: no backtracking blowup). A single quote opens a span only when no letter precedes
 // it and closes one only when no letter follows it (apostrophes are not quotes).
 function kbWithoutQuoted(s) {
-    return kbWithoutCode(s).replace(/"[^"\n]*(?:\n[^"\n]*\S[^"\n]*)*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
+    return kbWithoutCode(s).replace(/"[^"\n]*(?:\n[^\S\n]*[^"\s][^"\n]*)*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
 }
 
 // True when content only repeats the summary: equal, the summary plus a few
