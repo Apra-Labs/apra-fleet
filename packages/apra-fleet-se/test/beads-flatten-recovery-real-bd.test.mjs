@@ -51,9 +51,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { exec, spawnSync } from 'node:child_process';
 
 import {
     preflightBeadsHealthGate,
@@ -62,7 +60,6 @@ import {
     clearTipProbeFailures,
     clearDegradedSyncRecords,
 } from '../fleet-sprint/dolt-sync.mjs';
-import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { BeadsFlattenRecoveryRefusedError } from '../fleet-sprint/errors.mjs';
 import {
     FLATTEN_BACKUP_PREFIX,
@@ -71,74 +68,25 @@ import {
     FLATTEN_LOCAL_EXPORT,
     FLATTEN_RECOVERY_WARNING_PREFIX,
 } from '../fleet-sprint/beads-flatten-recovery.mjs';
-import { bdChildEnv } from './helpers/bd-replay.mjs';
+import {
+    SKIP,
+    createSandbox as createSharedSandbox,
+    assertSandboxOwnsEnv,
+    initRemote,
+    run,
+    runOrThrow,
+    createBead,
+    issueIds,
+    pause,
+    bdJson,
+    topLevel,
+    engineFor,
+    removeSandboxes,
+} from './helpers/flatten-real-bd.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
-function bdAvailable() {
-    // A PATH lookup, not `bd version`: any bd invocation records state under
-    // the invoking HOME, and this test must leave nothing outside its sandbox.
-    const names = process.platform === 'win32' ? ['bd.exe', 'bd.cmd', 'bd'] : ['bd'];
-    for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
-        if (!dir) continue;
-        for (const name of names) {
-            try {
-                if (fs.statSync(path.join(dir, name)).isFile()) return true;
-            } catch { /* not here */ }
-        }
-    }
-    return false;
-}
-const SKIP = bdAvailable() ? false : 'requires a real bd binary on PATH';
-
-// The member shell this host's exec() hands the command string to.
-const SHELL = process.platform === 'win32'
-    ? getSeCommands({ os: 'windows', shell: 'powershell' })
-    : getSeCommands({ os: process.platform === 'darwin' ? 'darwin' : 'linux', shell: 'bash' });
-
-function createSandbox() {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fr-')));
-    const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
-    fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
-    const env = {
-        ...bdChildEnv(),
-        HOME: home,
-        USERPROFILE: home,
-        GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
-        GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
-        BD_NON_INTERACTIVE: '1',
-        GIT_TERMINAL_PROMPT: '0',
-    };
-    delete env.BEADS_ACTOR;
-    const dirs = { A: path.join(root, 'A'), A2: path.join(root, 'A2'), B: path.join(root, 'B') };
-    return { root, env, dirs, remote: path.join(root, 'remote.git') };
-}
-
-function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
-}
-
-const createBead = async (sb, title, dir) => (await runOrThrow(sb, `bd create "${title}" -t task --silent`, dir)).split(/\s+/).pop();
-
-async function issueIds(sb, dir) {
-    const rows = JSON.parse(await runOrThrow(sb, 'bd list --all --limit 0 --json --brief', dir));
-    return rows.map((r) => r.id).sort();
-}
+const createSandbox = () => createSharedSandbox(['A', 'A2', 'B'], 'fr-');
 
 /**
  * A and B both create beads and push; then the remote is rewritten with an
@@ -150,14 +98,7 @@ async function issueIds(sb, dir) {
 async function buildScenario({ unpushedOnB = false, prune = false, onB = null } = {}) {
     const sb = createSandbox();
     const { A, A2, B } = sb.dirs;
-    await runOrThrow(sb, 'git config --global user.name "Flatten Recovery"', sb.root);
-    await runOrThrow(sb, 'git config --global user.email flatten-recovery@test.local', sb.root);
-    await runOrThrow(sb, 'git config --global commit.gpgsign false', sb.root);
-    // dolt's git remote cache inside .beads passes MAX_PATH on Windows; this
-    // is the member-side fix the product names on that failure (longPathHint).
-    if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
-    const url = `file://${sb.remote.split(path.sep).join('/')}`;
+    const url = await initRemote(sb);
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
     await runOrThrow(sb, `git remote add origin "${url}"`, A);
@@ -207,28 +148,6 @@ async function buildScenario({ unpushedOnB = false, prune = false, onB = null } 
     return { sb, unpushedId, ids };
 }
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const bdJson = async (sb, cmd, dir) => JSON.parse(await runOrThrow(sb, cmd, dir));
-
-function engineFor(sb) {
-    const calls = [];
-    const logs = [];
-    const command = async (cmd, opts = {}) => {
-        const cwd = sb.dirs[opts.member_name];
-        assert.ok(cwd, `command for an unknown member '${opts.member_name}': ${cmd}`);
-        calls.push(cmd);
-        const res = await run(cmd, cwd, sb.env);
-        const output = `${res.stdout}${res.ok ? '' : res.stderr}`;
-        if (opts.failSoft) return { ok: res.ok, output, error: res.ok ? null : (res.stderr || res.stdout || 'command failed').trim() };
-        if (!res.ok) throw new Error(`[Command Failed] ${cmd}: ${res.stderr || res.stdout}`);
-        return res.stdout;
-    };
-    const gateOpts = { command, log: (l) => logs.push(l), sleep: async () => {}, flattenRecovery: async () => SHELL };
-    return { calls, logs, gateOpts };
-}
-
-const topLevel = (dir) => fs.readdirSync(dir);
-
 describe('flattened beads remote: sprint-launch recovery against real bd', { skip: SKIP, concurrency: false }, () => {
     const budget = scaledTimeout(180_000, { concurrency: TEST_CONCURRENCY });
     const sandboxes = [];
@@ -238,28 +157,14 @@ describe('flattened beads remote: sprint-launch recovery against real bd', { ski
         clearTipProbeFailures();
         clearDegradedSyncRecords();
     });
-    after(() => {
-        for (const root of sandboxes) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-        // Nothing outlives the file: no sandbox directory, and (where ps
-        // exists) no process -- a dolt server included -- still running in one.
-        for (const root of sandboxes) assert.ok(!fs.existsSync(root), `sandbox ${root} was removed`);
-        if (process.platform !== 'win32') {
-            const ps = spawnSync('ps', ['-eo', 'args='], { encoding: 'utf8' });
-            if (!ps.error && ps.status === 0) {
-                const left = ps.stdout.split('\n').filter((l) => sandboxes.some((root) => l.includes(root)));
-                assert.deepEqual(left, [], 'no process left running in a sandbox');
-            }
-        }
-    });
+    // Nothing outlives the file: no sandbox directory, and (where ps exists)
+    // no process -- a dolt server included -- still running in one.
+    after(() => removeSandboxes(sandboxes));
 
     test('the sandbox owns HOME, USERPROFILE and GIT_CONFIG_GLOBAL', () => {
         const sb = createSandbox();
         sandboxes.push(sb.root);
-        const tmpRoot = fs.realpathSync(os.tmpdir());
-        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
-            assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
-            assert.ok(sb.env[key].startsWith(tmpRoot), `${key} is a temp path`);
-        }
+        assertSandboxOwnsEnv(sb);
     });
 
     test('a clean clone is re-bootstrapped from the rewritten remote, loudly, keeping a backup', { timeout: budget }, async () => {
