@@ -2332,7 +2332,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T08:30:19.934Z",
       "source_file_hashes": {
-        "src/cli/install.ts": "16a9242451a113a9e9b23331677970b54d035350",
+        "src/cli/install.ts": "c059c907e0847145268c4ebf2554183e05545e3a",
         "src/cli/uninstall.ts": "3dfdd9429458fc593700ff5d49b9b018f0d6df5f",
         "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71",
         "tests/integration/member-host/lib/rollback.mjs": "62bb6f69eecc694d9976765504f80fa4bb01ab9a"
@@ -2934,7 +2934,7 @@
       "updated_at": "2026-11-25T07:20:56.090Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "7ceb36990855933272d03a42910a25343a73f520",
-        "packages/apra-fleet-se/src/supervisor/api.mjs": "baa8e10214065f855014669212547af55c7c8275",
+        "packages/apra-fleet-se/src/supervisor/api.mjs": "bdd13c1979feafe5ac2c89afb21535bba8219de6",
         "packages/apra-fleet-se/src/supervisor/beads-pushed-check.mjs": "07387e4a6de88ebf893c24ddf804a9ddfef30c8d",
         "packages/apra-fleet-se/src/supervisor/lib/exec-bd.mjs": "3f6fcf37dba5915b935d066e0346df5a08cf4a6a"
       }
@@ -3005,9 +3005,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/cli/secret.ts": "0e011147847b190d76ab6bf612534c4141776750",
         "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
-        "tests/secret-cli.test.ts": "17ae3fd74560d6945905813fd95b3612d1cd605a"
+        "tests/secret-cli.test.ts": "845d52897331cd3de24925b07173558d134e599e"
       }
     },
     {
@@ -5011,7 +5011,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/cli/secret.ts": "0e011147847b190d76ab6bf612534c4141776750",
         "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
         "src/tools/register-member.ts": "910b8e63c38f9b6814666ea631fcc32e4499c6b3"
       }
