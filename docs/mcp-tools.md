@@ -447,6 +447,8 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 
 `stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
 
+**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process, and so does an HTTP fleet server shutting down -- also for dispatches already detached (a stdio server exits without killing anything). A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector and `timeout_s`/`max_total_s`, and releases its busy lock and temp files when it ends. `stop_prompt` ends a detached `execute_prompt`; for a detached `execute_command` it is best effort (the member keeps one stored pid, which a later dispatch replaces). Its outcome is shown in `member_detail` (`session.detachedDispatch`). While a detached `execute_prompt` runs, a new one is rejected `busy` with `structuredContent.detachedDispatch` (incl. `sessionId` when known); once it ended, its session is stored, so `resume: true` (or that session id) continues it. The fleet client (`packages/apra-fleet-client`) cancels its own unanswered requests before releasing a session (on `close()` and when a reconnect replaces it), so programmatic callers such as fleet-sprint keep kill-and-retry semantics; fleet-sprint never resets a member checkout after a busy rejection that names a detached holder.
+
 ### `monitor_task`
 
 Reports the state of a `long_running` task started by `execute_command`.
@@ -738,7 +740,7 @@ Deep-dive status for a single member -- connectivity, provider CLI, session stat
 Assembles a multi-section report covering:
 - **Connectivity:** SSH status, latency in ms, and auth method.
 - **LLM CLI:** Installed semver string and authentication method.
-- **Session:** Active session ID and last-used timestamp.
+- **Session:** Active session ID and last-used timestamp. `session.detachedDispatch` (when present): the most recent `execute_prompt`/`execute_command` whose caller disconnected -- `{ tool, inv, disconnectedAt, finishedAt?, outcome?, exitCode?, reason?, sessionId? }`, no output; `finishedAt` absent while it still runs. In memory, cleared by a server restart.
 - **System Resources:** CPU load, memory usage, and working folder disk space.
 - **Git:** Current branch in the member's working folder.
 - **Token Usage:** Accumulated lifetime token totals.

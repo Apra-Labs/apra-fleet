@@ -4,6 +4,7 @@ import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, getStoredPid } from '../utils/agent-helpers.js';
+import { getDetached } from '../services/detached-dispatch.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
 import { parseFleetProcessCheck } from '../services/session-status.js';
 import { probeLlmAuthStatus } from '../services/llm-auth-label.js';
@@ -258,6 +259,10 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
   if (session.status === 'busy' && agent.lastLlmActivityAt) {
     session.idleSecs = Math.round((Date.now() - new Date(agent.lastLlmActivityAt).getTime()) / 1000);
   }
+  // A dispatch that outlived its disconnected MCP caller: still running, or
+  // how it ended (outcome metadata only, never output).
+  const detached = getDetached(agent.id);
+  if (detached) session.detachedDispatch = detached;
   result.session = session;
 
   // -- System Resources --
@@ -350,6 +355,13 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
     : agent.tokenUsage ? ` | tokens=in:${agent.tokenUsage.input} out:${agent.tokenUsage.output}` : '';
   t += `  auth=${authStr} | session=${sessId} (${sessStatus}) | last=${agent.lastUsed ?? 'never'}${tokenStr}\n`;
   const branchStr = branch ? ` | branch=${branch}` : '';
+  if (detached) {
+    const end = detached.finishedAt
+      ? `ended ${detached.outcome ?? 'without a result'}${detached.exitCode !== undefined ? ` exit=${detached.exitCode}` : ''}${detached.reason ? ` (${detached.reason})` : ''} at ${detached.finishedAt}${detached.sessionId ? ` | session=${detached.sessionId}` : ''}`
+      : 'still running';
+    t += `  detached ${detached.tool} (caller disconnected ${detached.disconnectedAt}, inv=${detached.inv}): ${end}
+`;
+  }
   t += `  cpu=${resources.cpu} | mem=${resources.memory} | disk=${resources.disk}${branchStr}\n`;
 
   if (fleetMcp) {
