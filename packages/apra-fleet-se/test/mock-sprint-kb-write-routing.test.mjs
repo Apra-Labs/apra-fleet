@@ -230,7 +230,7 @@ const captureFor = (title) => ({
     type: 'knowledge',
     title,
     summary: `${title} -- a durable claim about the widget cache.`,
-    content: `${CITED} keys every entry by tenant id; ${title}.`,
+    content: `${CITED} keys every entry by tenant id, so two tenants never share a slot and an eviction for one tenant leaves the other untouched; ${title}.`,
     source_files: [CITED],
 });
 

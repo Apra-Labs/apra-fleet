@@ -139,6 +139,87 @@ export const KB_PROMOTER_ROLES = Object.freeze(new Set([ROLE_REVIEWER]));
 export const KB_MIN_PROMOTE_REASON = 20;
 export const KB_CAPTURE_TYPES = Object.freeze(['knowledge', 'learning', 'runbook']);
 
+// Capture lint length bounds (characters): title 8-160, summary 20-500, content
+// 40-2000. Measured on real entries: at these caps 2 of 609 titles and 1 of 609
+// summaries are over. The role schemas state the same numbers in description text.
+export const KB_MIN_CAPTURE_TITLE = 8;
+export const KB_MAX_CAPTURE_TITLE = 160;
+export const KB_MIN_CAPTURE_SUMMARY = 20;
+export const KB_MAX_CAPTURE_SUMMARY = 500;
+export const KB_MIN_CAPTURE_CONTENT = 40;
+export const KB_MAX_CAPTURE_CONTENT = 2000;
+// Content must add at least this many normalised characters beyond the
+// summary, or it only repeats the summary.
+export const KB_MIN_CONTENT_EXTRA = 40;
+// Near-duplicate content: at least this share of its distinct words is in the
+// summary AND it brings fewer than this many new words. Real entries with added
+// content stay under 0.4 overlap, so the gap is wide.
+export const KB_REPEAT_MIN_OVERLAP = 0.7;
+export const KB_REPEAT_MAX_NEW_WORDS = 12;
+
+// A double-brace placeholder token ({{<word>.<KEY>}}), built generically so no
+// particular placeholder prefix is spelled out here.
+const KB_PLACEHOLDER_RE = new RegExp('(?<!\\$)\\{\\{\\s*[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_]+\\s*\\}\\}');
+// A raw credential: a provider token shape, a JWT, a PEM private-key header, or a
+// random-looking (digit or mixed case) Bearer/Basic value. Mirrors
+// BIBLE_SECRET_SHAPES in the server's bible export.
+const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})|\b[Bb]earer\s+(?=[A-Za-z0-9._~+\/=-]*(?:[0-9]|[A-Z][A-Za-z0-9._~+\/=-]*[a-z]|[a-z][A-Za-z0-9._~+\/=-]*[A-Z]))[A-Za-z0-9._~+\/=-]{20,}|\bBasic\s+(?=[A-Za-z0-9+\/]*(?:[0-9]|[A-Z][A-Za-z0-9+\/]*[a-z]|[a-z][A-Za-z0-9+\/]*[A-Z]))[A-Za-z0-9+\/]{20,}={0,2}(?![A-Za-z0-9._~+\/=-])|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+// First-person narrative words as whole words, lowercase or Title case only: an
+// all-caps US, ME or WE is a name. A path, flag or dotted name (us-east-1, my.cnf,
+// C:\Users\me) is not a word here, and neither is a unit after a number (50 us).
+const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d\s)(?:[Mm]e|[Mm]y|[Ww]e|[Oo]ur|[Uu]s)(?![\w/\\-]|\.\w)/;
+// The pronoun I, except as a numeral after a noun that takes one (Phase I).
+const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark)\s)I(?![\w/\\-]|\.\w)/;
+// A line-number reference: a path:digits token or the phrase "line N". A
+// path:digits token names a source-like extension, with a separator (src/a.ts:42,
+// C:\src\a.cs:7) or as a bare file name (kb.mjs:130, a.test.ts:12). A hostname:port
+// (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not one.
+// Extensions that are also country TLDs (.pl, .sh, .md ...) count only as
+// name.ext, so api.example.pl:443 is a host, and never on a well-known port.
+const KB_LINE_REF_RE = /(?<![\w.\/\\:-])(?:[A-Za-z]:)?(?:[\w.-]*[\/\\])+[\w.-]*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig|cc|md|mk|ml|mm|pl|py|rs|sh|tf):\d+|(?<![\w.\/\\:-])[\w-]+(?:\.[\w-]+)*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig):\d+|(?<![\w.\/\\:-])[\w-]+\.(?:cc|md|mk|ml|mm|pl|py|rs|sh|tf):(?!(?:22|80|443|8080|8443)\b)\d+|\bline\s+\d+\b/i;
+function kbNormText(s) {
+    return String(s).toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// Text with double-quoted and backticked spans removed: a quoted error message
+// is not the writer's own voice. Single quotes are left alone (apostrophes).
+function kbWithoutQuoted(s) {
+    return String(s).replace(/```[\s\S]*?```/g, ' ').replace(/"[^"\n]*"/g, ' ').replace(/`[^`\n]*`/g, ' ');
+}
+
+// True when content only repeats the summary: equal, the summary plus a few
+// characters, or nearly the same words (edited, reordered, or a prefix).
+function kbRepeatsSummary(summary, content) {
+    const ns = kbNormText(summary);
+    const nc = kbNormText(content);
+    if (nc === ns || (nc.includes(ns) && nc.length - ns.length < KB_MIN_CONTENT_EXTRA)) return true;
+    const summaryWords = new Set(ns.split(' '));
+    const contentWords = new Set(nc.split(' '));
+    const newWords = [...contentWords].filter((w) => !summaryWords.has(w)).length;
+    return newWords < KB_REPEAT_MAX_NEW_WORDS && (contentWords.size - newWords) / contentWords.size >= KB_REPEAT_MIN_OVERLAP;
+}
+
+// Lint one capture. Returns null when it passes, or "rule <name>: <detail>"
+// naming the first rule it fails. `content` is the trimmed content.
+function lintKbCapture(c, content) {
+    const all = [c.title, c.summary, content];
+    if (all.some((s) => /[^\x00-\x7F]/.test(s))) return 'rule ascii-only: non-ASCII character';
+    if (c.title.length < KB_MIN_CAPTURE_TITLE) return `rule length: title under ${KB_MIN_CAPTURE_TITLE} chars`;
+    if (c.title.length > KB_MAX_CAPTURE_TITLE) return `rule length: title over ${KB_MAX_CAPTURE_TITLE} chars`;
+    if (c.summary.length < KB_MIN_CAPTURE_SUMMARY) return `rule length: summary under ${KB_MIN_CAPTURE_SUMMARY} chars`;
+    if (c.summary.length > KB_MAX_CAPTURE_SUMMARY) return `rule length: summary over ${KB_MAX_CAPTURE_SUMMARY} chars`;
+    if (content.length > 0 && content.length < KB_MIN_CAPTURE_CONTENT) return `rule length: content under ${KB_MIN_CAPTURE_CONTENT} chars`;
+    if (content.length > KB_MAX_CAPTURE_CONTENT) return `rule length: content over ${KB_MAX_CAPTURE_CONTENT} chars`;
+    if (all.some((s) => KB_PLACEHOLDER_RE.test(s))) return 'rule placeholder: double-brace placeholder token';
+    if (all.some((s) => KB_SECRET_RE.test(s))) return 'rule secret: token-shaped credential';
+    const prose = [c.title, c.summary, content].map(kbWithoutQuoted);
+    if (prose.some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return 'rule first-person: narrative first-person word';
+    const named = Array.isArray(c.symbols) && c.symbols.some((s) => typeof s === 'string' && s.trim().length > 0);
+    if (!named && [c.title, c.summary, content].some((s) => KB_LINE_REF_RE.test(s))) return 'rule line-number-only: line reference with no symbol named';
+    if (content.length > 0 && kbRepeatsSummary(c.summary, content)) return 'rule content-repeats-summary: content repeats the summary';
+    return null;
+}
+
 /**
  * True when an MCP tool result represents a tool-level failure. The MCP client
  * resolves such results instead of throwing (apra-fleet-23c), so callers that
@@ -174,6 +255,11 @@ export function vetKbWork(role, result) {
         // validation at the MCP boundary and persisted nothing.
         if (typeof c.content !== 'string' || c.content.trim().length === 0) {
             refused.push(`${role}: capture "${c.title}" has no content`);
+            continue;
+        }
+        const lint = lintKbCapture(c, c.content.trim());
+        if (lint) {
+            refused.push(`${role}: capture "${c.title}" refused -- ${lint}`);
             continue;
         }
         captures.push({
