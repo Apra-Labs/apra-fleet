@@ -26,6 +26,8 @@
 // Nothing reads it back, so a relaunched sprint starts its counts at zero.
 // =============================================================================
 
+import { kbOffAudit } from './kb-off.mjs';
+
 /** publishState namespace for the per-entry usage counts. */
 export const KB_USAGE_STATE_NAMESPACE = 'kb-usage';
 
@@ -231,10 +233,15 @@ export function recordKbUsage({ sprintState, policy, value, member, opts } = {})
  * verdicts at all the offer status is unknown (null), never "not offered".
  * Returns null when there is no tracker. Never throws.
  *
+ * With `kbOff`, the report also carries `kbOff`: the KB-off baseline audit of
+ * every dispatch-accounting record (kbOffAudit), so a contaminated or
+ * unverified baseline is stated in the PR body.
+ *
  * @param {ReturnType<typeof createKbUsageTracker>|null|undefined} tracker
  * @param {Array<{ offered: string[], demoted: string[], held: string[], noVerdict: string[] }>} [verdicts]
+ * @param {{ kbOff?: boolean, dispatchToolCalls?: object[] }} [opts]
  */
-export function buildKbUsageReport(tracker, verdicts = []) {
+export function buildKbUsageReport(tracker, verdicts = [], { kbOff = false, dispatchToolCalls = [] } = {}) {
     try {
         if (!tracker) return null;
         const list = Array.isArray(verdicts) ? verdicts : [];
@@ -245,7 +252,9 @@ export function buildKbUsageReport(tracker, verdicts = []) {
             const verdict = !offered ? null : (has('demoted', w.id) ? 'demote' : (has('held', w.id) ? 'holds' : 'none'));
             return { ...w, offered, verdict };
         });
-        return { used: tracker.usedEntries(), wrong, roles: tracker.roleQueries() };
+        const report = { used: tracker.usedEntries(), wrong, roles: tracker.roleQueries() };
+        if (kbOff) report.kbOff = kbOffAudit(dispatchToolCalls);
+        return report;
     } catch {
         return null;
     }

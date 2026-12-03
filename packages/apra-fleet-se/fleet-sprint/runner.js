@@ -630,6 +630,12 @@ async function gitRefPathCmd(memberShell, memberName, gitCommand) {
     return (await memberShell(memberName)).gitRefPathCommand(gitCommand);
 }
 
+// The member record ({id, name, type}) a member-init record resolved, or null.
+function memberInitRecord(records, name) {
+    const r = Array.isArray(records) ? records.find((x) => x && x.member === name) : null;
+    return r && typeof r.memberId === 'string' && r.memberId ? { id: r.memberId, name, type: r.type || undefined } : null;
+}
+
 // Factory for kbWork.demotionCandidates()'s branchWithdrawals callback: the
 // entries an EARLIER final review on this sprint branch withdrew, so a
 // relaunched sprint's final review can hold (restore) one. A withdrawal is a
@@ -743,6 +749,35 @@ function createBaseBibleIds({ command, bibleFile = '.fleet/kb-canonical.json', m
     };
 }
 export { createBaseBibleIds };
+
+// Factory for kbWork's bibleEntriesById callback: the entries the sprint
+// branch's committed bible (`git show HEAD:<bible>` on the maintainer, which
+// the candidate read has just fast-forwarded) carries for the given ids, as
+// candidate rows. A bible entry is CONFIRMED by definition. No bible on the
+// branch: no rows; an unreadable one: ok:false.
+function createBibleEntriesById({ command, bibleFile = '.fleet/kb-canonical.json', memberShell }) {
+    return async (memberName, ids) => {
+        const want = new Set(Array.isArray(ids) ? ids : []);
+        const cmd = await gitRefPathCmd(memberShell, memberName, `git show HEAD:${bibleFile}`);
+        const res = await command(cmd, { member_name: memberName, silent: true, failSoft: true });
+        if (!res || !res.ok) {
+            const ls = await command(`git ls-tree --name-only HEAD -- ${bibleFile}`, { member_name: memberName, silent: true, failSoft: true });
+            if (ls && ls.ok && String(ls.output || '').trim() === '') return { ok: true, rows: [] };
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}' failed${failedCommandDetail(res)}` };
+        }
+        let doc;
+        try {
+            doc = JSON.parse(String(res.output || ''));
+        } catch {
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}': not a readable bible` };
+        }
+        const rows = (doc && Array.isArray(doc.entries) ? doc.entries : [])
+            .filter((e) => e && typeof e.id === 'string' && want.has(e.id))
+            .map((e) => ({ ...e, confidence: typeof e.confidence === 'string' ? e.confidence : 'CONFIRMED' }));
+        return { ok: true, rows };
+    };
+}
+export { createBibleEntriesById };
 
 // The PR body's "KB changes on merge" report at publish and at abort:
 // kbWork.kbChangesOnMerge() (this run's verdicts plus the withdrawn tombstones
@@ -1862,11 +1897,15 @@ async function runSprintCycle(context) {
     // are published to the viewer. context.dispatchAccounting is a test seam.
     dispatchAccounting = context.dispatchAccounting ?? createDispatchAccounting({
         memberCall: memberCallFn,
-        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null),
+        // KB-off: priming is inert and resolves no member, so the record comes
+        // from member-init (its member_detail id), or every count is unknown.
+        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null)
+            ?? (kbOff ? memberInitRecord(sprintState.memberInit, name) : null),
         getMemberInit: (name) => sprintState.memberInit.find((r) => r && r.member === name) || null,
         store: sprintState.dispatchToolCalls,
         publishState,
         log,
+        kbOff,
     });
 
     // The role output schemas are shared with apra-pm, so every role dispatched
@@ -1924,6 +1963,7 @@ async function runSprintCycle(context) {
         listTools: kbListTools,
         branchWithdrawals,
         baseBibleIds: context.baseBibleIds ?? createBaseBibleIds({ command, memberShell: bibleReadShell }),
+        bibleEntriesById: context.bibleEntriesById ?? createBibleEntriesById({ command, memberShell: bibleReadShell }),
         // D6 in-sprint ping-pong guard (promotionCandidates): re-hash a
         // candidate's cited files on demand to tell "basis unchanged since
         // the demotion" from "basis moved on" -- see createCurrentFileHashes.
@@ -5208,7 +5248,8 @@ async function runSprintCycle(context) {
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbChanges: await kbChangesForPrBody(kbWork, log),
-        kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : []),
+        kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

@@ -44,7 +44,7 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
-import { beginMemberKbOff } from '../services/kb-off-members.js';
+import { beginMemberKbOff, kbOffDeniedToolNames } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
@@ -241,9 +241,12 @@ export const executePromptSchema = z.object({
   ),
   kb_off: z.boolean().optional().describe(
     'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
-    'true = for exactly the duration of this call, member sessions opened for this member (not engine-origin ' +
-    'ones) list no kb_* tools, and a kb_* call from any member session of this member is refused with ' +
-    'E-KB-OFF naming the KB-off sprint (sprint_id when given). The state is cleared when this call ends, ' +
+    'true = the dispatched session is denied every kb_* tool where the provider CLI has a per-dispatch ' +
+    'deny flag (claude), whichever server the session connects to. On THIS server, for exactly the duration ' +
+    'of this call, member sessions opened for this member (not engine-origin ones) list no kb_* tools and a ' +
+    'kb_* call from one is refused with E-KB-OFF naming the KB-off sprint (sprint_id when given); this ' +
+    'covers local members only, since the session of a remote member uses its own server. A remote member on a ' +
+    'provider without a deny flag is not gated: a WARN is logged. The state is cleared when this call ends, ' +
     'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
     'Omitted/false = unchanged behavior.'
   ),
@@ -1439,7 +1442,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     fork: forkDescriptor,
     projectId: agyProjectId,
     ...(sessionMcpPath ? { mcpConfigPath: sessionMcpPath } : {}),
+    // kb_off: the provider CLI denies the kb_* tools to the session, whichever
+    // server answers it (a remote member's own server never sees the hold).
+    ...(input.kb_off === true && provider.deniedToolsFlag ? { deniedTools: kbOffDeniedToolNames() } : {}),
   };
+  if (input.kb_off === true && !provider.deniedToolsFlag && agent.agentType !== 'local') {
+    scope.warn(`kb_off: provider ${provider.name} cannot deny tools per dispatch; this remote member's session still lists the kb_* tools (its kb_* calls show in session_stats)`);
+  }
 
   // apra-fleet issue #390: session log paths live on the MEMBER's machine, under
   // the MEMBER's home directory, joined with the MEMBER's OS convention. Before

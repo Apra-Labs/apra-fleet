@@ -9,8 +9,10 @@ import { buildSprintArgv, createSpawner } from '../src/supervisor/spawner.mjs';
 import { createSprintController, ApiError } from '../src/supervisor/api.mjs';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
 import { createHistory, HISTORY_FILENAME } from '../src/supervisor/history.mjs';
-import { stripKbFields, withoutKbSchemaFields, createKbOffInjection, withKbOffNotice, KB_OFF_DISPATCH_NOTICE, KB_OFF_LOG_LINE } from '../fleet-sprint/kb-off.mjs';
-import { runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
+import { stripKbFields, withoutKbSchemaFields, createKbOffInjection, withKbOffNotice, KB_OFF_DISPATCH_NOTICE, KB_OFF_LOG_LINE, kbOffDispatchWarning, kbOffAudit } from '../fleet-sprint/kb-off.mjs';
+import { buildKbUsageReport, createKbUsageTracker } from '../fleet-sprint/kb-usage.mjs';
+import { buildKbUsageSection } from '../fleet-sprint/pr-body.mjs';
+import { runDevelopLoopScenario, withScenarioMarkers, mockCmdResult, withStagedBodies } from './helpers/mock-sprint-harness.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { createFakeFleet, buildCallTool, buildOnCommand, REPO_URL, CITED } from './helpers/kb-final-review-mock-fleet.mjs';
 
@@ -125,13 +127,38 @@ describe('kb-off helpers', () => {
         assert.ok(/^[\x20-\x7e]+$/.test(KB_OFF_DISPATCH_NOTICE));
         assert.doesNotMatch(KB_OFF_DISPATCH_NOTICE, /kb_[a-z]|KNOWLEDGE BANK/);
     });
+    test('the KB-off dispatch check: 0 is clean, >0 contaminated, unknown unverified; the PR body states both', () => {
+        const recs = [
+            { index: 1, member: 'a', role: 'planner', kb: 0 },
+            { index: 2, member: 'b', role: 'doer', kb: 3 },
+            { index: 3, member: 'c', role: 'reviewer', kb: 'unknown', reason: 'before-snapshot read failed' },
+        ];
+        assert.equal(kbOffDispatchWarning(recs[0]), null);
+        assert.match(kbOffDispatchWarning(recs[1]), /^\[kb\] WARN: KB-off sprint: dispatch 2 \(role doer, member 'b'\) made 3 kb_\* call\(s\); the no-KB baseline is contaminated/);
+        assert.match(kbOffDispatchWarning(recs[2]), /dispatch 3 .* could not be counted \(before-snapshot read failed\); the no-KB baseline is unverified/);
+        assert.deepEqual(kbOffAudit(recs), { contaminated: [{ member: 'b', role: 'doer', kb: 3 }], unverified: 1 });
+        // An empty usage tracker still yields the section when the baseline is not clean.
+        const report = buildKbUsageReport(createKbUsageTracker(), [], { kbOff: true, dispatchToolCalls: recs });
+        const text = buildKbUsageSection(report).text;
+        assert.ok(text.includes('**KB-off baseline contaminated:** 1 dispatch(es) made kb_* calls: b doer x3'), text);
+        assert.ok(text.includes('**KB-off baseline unverified:** 1 dispatch(es)'), text);
+        assert.equal(buildKbUsageSection(buildKbUsageReport(createKbUsageTracker(), [], { kbOff: true, dispatchToolCalls: [recs[0]] })), null);
+        assert.equal(buildKbUsageReport(createKbUsageTracker(), [], { dispatchToolCalls: recs }).kbOff, undefined);
+    });
 });
 
 const BIBLE_FILE = '.fleet/kb-canonical.json';
 const ENTRY_ID = 'eeee7777-kb-entry-that-would-be-injected';
 
-async function runSprint(tag, kb) {
+async function runSprint(tag, kb, { doerKbCalls = 0 } = {}) {
     const fleet = createFakeFleet();
+    // session_stats per member: the doer's own session makes `doerKbCalls`
+    // kb_* calls per dispatch (a provider that could not deny them).
+    const sessionKb = new Map();
+    const memberTool = fleet.memberTool;
+    fleet.memberTool = (name, id, tool, args) => (tool === 'session_stats'
+        ? { member_id: id, since: 'boot', kb: sessionKb.get(name) || 0, code: 0, total: sessionKb.get(name) || 0, tools: {} }
+        : memberTool(name, id, tool, args));
     fleet.seedEntry('maint', {
         id: ENTRY_ID, type: 'knowledge', title: 'Cache keys by tenant', summary: 'Cache keys by tenant',
         source_files: [CITED], confidence: 'CONFIRMED', created_at: '2000-01-01T00:00:00.000Z',
@@ -139,6 +166,7 @@ async function runSprint(tag, kb) {
     const prompts = [];
     const doerHandler = async ({ opts, tempDir, runCmd }) => {
         prompts.push(opts.prompt);
+        sessionKb.set('dev', (sessionKb.get('dev') || 0) + doerKbCalls);
         const ids = (opts.prompt.match(/Assigned bead ids \(comma-separated\):\s*(.+)/)?.[1] || '').split(',').map((s) => s.trim()).filter(Boolean);
         for (const id of ids) await runCmd(`bd close ${id}`, tempDir);
         fleet.published.add(CITED);
@@ -180,7 +208,9 @@ async function runSprint(tag, kb) {
 describe('mock sprint: kb off', () => {
     test('no engine-side kb_* call, no KNOWLEDGE BANK block, no KB step text in the dispatched prompts, one launch log line', { timeout: scaledTimeout(240000) }, async () => {
         await withScenarioMarkers('kb off sprint', async () => {
-            const { r, fleet, prompts } = await runSprint('kboff1', 'off');
+            // The doer's session makes 2 kb_* calls per dispatch (a provider that
+            // cannot deny them): every such dispatch WARNs and the PR body says so.
+            const { r, fleet, prompts } = await runSprint('kboff1', 'off', { doerKbCalls: 2 });
             assert.equal(r.error, null, `sprint error: ${r.error && r.error.message}`);
             assert.ok(prompts.length >= 3, 'sanity: doer, reviewer and final review were dispatched');
             assert.deepEqual(fleet.events.filter((e) => e.type === 'kb' && /^kb_/.test(e.tool)).map((e) => e.tool + ':' + e.member), [], 'engine-side kb_* calls');
@@ -196,6 +226,16 @@ describe('mock sprint: kb off', () => {
             // fleet server serves the dispatched member sessions no kb_* tool.
             assert.ok(r.dispatched.length >= 3, 'sanity: dispatches were recorded');
             assert.deepEqual(r.dispatched.filter((d) => d.kbOff !== true).map((d) => d.agent), [], 'dispatches without kb_off');
+            // The session_stats delta is read even with the KB off (member records
+            // from member-init): the doer's kb_* calls are named, nothing is unknown.
+            const warns = r.logs.filter((l) => l.startsWith('[kb] WARN: KB-off sprint:'));
+            assert.ok(warns.length >= 1, r.logs.filter((l) => /dispatch-accounting|kb\] WARN/.test(l)).join('\n'));
+            assert.ok(warns.every((l) => /role doer, member 'dev'\) made 2 kb_\* call\(s\); the no-KB baseline is contaminated/.test(l)), warns.join('\n'));
+            const create = withStagedBodies(r.commandLog).find((c) => c.startsWith('curl -sS -X POST') && c.includes('/pulls'));
+            assert.ok(create, 'no create-pull-request command was dispatched');
+            const body = JSON.parse(create.split('\n').find((l) => l.startsWith('{') && l.includes('"body"'))).body;
+            assert.ok(body.includes(`**KB-off baseline contaminated:** ${warns.length} dispatch(es) made kb_* calls: dev doer x2`), body);
+            assert.doesNotMatch(body, /KB-off baseline unverified/);
         });
     });
 
@@ -209,6 +249,7 @@ describe('mock sprint: kb off', () => {
             assert.ok(!prompts.some((p) => p.includes(KB_OFF_DISPATCH_NOTICE)), 'a KB-on prompt carries the KB-off notice');
             assert.ok(!r.logs.some((l) => l.includes('The knowledge bank is OFF')));
             assert.ok(r.dispatched.length >= 3 && r.dispatched.every((d) => !('kbOff' in d)), 'a KB-on dispatch carries no kb_off');
+            assert.ok(!r.logs.some((l) => l.includes('KB-off sprint:')), 'a KB-on sprint runs no KB-off check');
         });
     });
 });

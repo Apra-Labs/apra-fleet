@@ -15,7 +15,7 @@
 /** The one launch log line stating the KB is off. */
 export const KB_OFF_LOG_LINE =
     '[kb] The knowledge bank is OFF for this sprint (kb=off): no KNOWLEDGE BANK block, priming, KB reads or writes, '
-    + 'or bible commits, and the role prompts carry no KB steps.';
+    + 'or bible commits; role output schemas carry no KB fields, and roles skip their KB steps on the dispatch notice.';
 
 /**
  * The notice that opens every dispatch prompt of a KB-off sprint. Role agent
@@ -81,4 +81,41 @@ export function stripKbFields(schema) {
 export function withoutKbSchemaFields(kbOff, schemas) {
     if (!kbOff) return schemas;
     return Object.fromEntries(Object.entries(schemas).map(([name, s]) => [name, stripKbFields(s)]));
+}
+
+/**
+ * The KB-off check of one dispatch-accounting record ({index, member, role,
+ * kb, reason}): a WARN line when the dispatch's session made kb_* calls
+ * (contaminated) or they could not be counted (unverified); null when its
+ * count is 0. The dispatch itself is never failed.
+ */
+export function kbOffDispatchWarning(record) {
+    if (!record || typeof record !== 'object') return null;
+    const who = `dispatch ${record.index} (role ${record.role || '-'}, member '${record.member}')`;
+    if (Number.isInteger(record.kb) && record.kb > 0) {
+        return `[kb] WARN: KB-off sprint: ${who} made ${record.kb} kb_* call(s); the no-KB baseline is contaminated `
+            + '(the session of that member was not denied the kb_* tools).';
+    }
+    if (Number.isInteger(record.kb)) return null;
+    return `[kb] WARN: KB-off sprint: ${who} kb_* calls could not be counted (${record.reason || 'unknown'}); `
+        + 'the no-KB baseline is unverified for it.';
+}
+
+/**
+ * The KB-off baseline audit over every dispatch-accounting record, for the
+ * PR body: { contaminated: [{ member, role, kb }], unverified }. Pure.
+ */
+export function kbOffAudit(records) {
+    const list = Array.isArray(records) ? records : [];
+    const contaminated = [];
+    let unverified = 0;
+    for (const r of list) {
+        if (!r || typeof r !== 'object') continue;
+        if (Number.isInteger(r.kb)) {
+            if (r.kb > 0) contaminated.push({ member: String(r.member), role: r.role ? String(r.role) : null, kb: r.kb });
+        } else {
+            unverified++;
+        }
+    }
+    return { contaminated, unverified };
 }

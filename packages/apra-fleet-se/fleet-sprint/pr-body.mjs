@@ -757,7 +757,19 @@ export function buildKbUsageSection(report) {
     const wrong = Array.isArray(report.wrong) ? report.wrong.filter((w) => w && w.id) : [];
     const roles = (Array.isArray(report.roles) ? report.roles : [])
         .filter((r) => r && r.role && Number.isInteger(r.queries) && r.queries > 0);
-    if (used.length === 0 && wrong.length === 0 && roles.length === 0) return null;
+    // KB-off baseline audit (kb-usage.mjs buildKbUsageReport): stated whenever
+    // a dispatch made kb_* calls or could not be counted, never dropped.
+    const audit = report.kbOff && typeof report.kbOff === 'object' ? report.kbOff : null;
+    const contaminated = audit && Array.isArray(audit.contaminated) ? audit.contaminated.filter((c) => c && Number.isInteger(c.kb)) : [];
+    const unverified = audit && Number.isInteger(audit.unverified) ? audit.unverified : 0;
+    const kbOffParts = [];
+    if (contaminated.length > 0) {
+        kbOffParts.push(`**KB-off baseline contaminated:** ${contaminated.length} dispatch(es) made kb_* calls: `
+            + contaminated.slice(0, KB_USAGE_MAX_ENTRIES).map((c) => `${inline(c.member)} ${inline(c.role || '-')} x${c.kb}`).join(', ')
+            + (contaminated.length > KB_USAGE_MAX_ENTRIES ? `, +${contaminated.length - KB_USAGE_MAX_ENTRIES} more (run log)` : ''));
+    }
+    if (unverified > 0) kbOffParts.push(`**KB-off baseline unverified:** ${unverified} dispatch(es) whose kb_* calls could not be counted (run log).`);
+    if (used.length === 0 && wrong.length === 0 && roles.length === 0 && kbOffParts.length === 0) return null;
     const clip = (t, n) => { const x = inline(t); return x.length > n ? `${x.slice(0, n - 3)}...` : x; };
     const id8 = (id) => String(id).slice(0, 8);
     const usedPart = (u) => `${id8(u.id)} x${u.count || 1}`;
@@ -776,7 +788,7 @@ export function buildKbUsageSection(report) {
     const more = (total, shown) => (total > shown ? [`+${total - shown} more (run log)`] : []);
     // reasonMax: per-entry reason clip (0 = none); k: entries named per list.
     const build = ({ reasonMax, ku, kw }) => {
-        const parts = [];
+        const parts = [...kbOffParts];
         if (used.length > 0) {
             parts.push(`**Entries used (${used.length}):** ${[...used.slice(0, ku).map(usedPart), ...more(used.length, ku)].join(', ')}`);
         }

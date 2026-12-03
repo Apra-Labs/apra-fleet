@@ -25,7 +25,9 @@ Reporting alone never mutates the KB: nothing in this path calls `kb_demote` or
 ### Reported-wrong entries and demotion
 
 `kb_wrong` ids join the final-review demotion candidates, marked
-`reported_wrong_by_a_role`. They face the same eligibility, re-verify exclusion
+`reported_wrong_by_a_role`, whoever captured the entry and whatever files it
+cites: an id the candidate reads did not return is looked up in the sprint
+branch's committed bible on the maintainer. They face the same eligibility, re-verify exclusion
 and cap checks as every other candidate. An id that is not offered gets a log
 line with the id and the reason, including when `kb_demotion_loop` is off. The
 final verdict summary lists offered, demoted, held and no-verdict ids.
@@ -35,7 +37,8 @@ final verdict summary lists offered, demoted, held and no-verdict ids.
 `buildKbUsageSection` adds a KB usage section to the PR body through the
 sections hook (priority just below notes). Within its 3500-char budget it drops
 reason text first and keeps counts; it returns nothing when empty. It is ASCII
-only and carries no bead ids.
+only; the text the engine writes carries no bead ids (`kb_wrong` reasons are
+free role text).
 
 ## Honest usage counts
 
@@ -46,6 +49,11 @@ never by a tool argument an agent could set:
 - `wrapTool` runs engine-origin calls inside `runWithoutUsageCounting`.
 - `SqliteProvider.query` (FTS and id paths) and `touch` skip the bump there.
 - `HttpKbProvider` sends `count_usage=false` and `kb-server.ts` honours it.
+  Every KB server must accept the field (one that does not count ignores it).
+
+Engine reads therefore no longer refresh `last_accessed` either. Decay of an
+INFERRED entry that cites no source file (to UNVERIFIED once it is neither
+accessed nor promoted within the window) now counts agent reads only.
 
 This is specified in memory-contract v1 (spec section 4.6, `methods.json`, the
 `kb_stats` binding, INVENTORY), and the client docs follow.
@@ -69,11 +77,24 @@ When off:
   `KB_OFF_DISPATCH_NOTICE` (`kb-off.mjs`). Each role agent definition gates its
   `kb_*` steps and output fields on that notice; the `code_*` steps still apply.
 
-`execute_prompt` `kb_off` holds a per-member marker for exactly the call's
-duration and releases it in a `finally` (detached callers, `max_total` kills and
-throws all release it; overlapping holds are counted). While held, non-engine
-sessions opened for that member list no `kb_*` tools and an older session's
-`kb_*` call fails with `E-KB-OFF`. See [mcp-tools.md](mcp-tools.md).
+`execute_prompt` `kb_off` gates the dispatched session in two ways:
+
+- **Provider deny flag** (any member): a provider with a per-dispatch tool deny
+  flag (Claude `--disallowedTools`) is denied every `kb_*` tool, under both
+  apra-fleet server names, whichever server the session connects to.
+- **Server marker** (local members only): the dispatching server holds a
+  per-member marker for exactly the call's duration, released in a `finally`
+  (overlapping holds are counted). While held, non-engine sessions it serves
+  for that member list no `kb_*` tools and an older session's `kb_*` call fails
+  with `E-KB-OFF`. A remote member's session uses its own server, which never
+  sees the marker.
+
+A remote member on a provider without a deny flag is not gated; the server logs
+a WARN. Whatever the provider, the engine checks every dispatch's
+`session_stats` delta in a KB-off sprint: a dispatch with `kb_*` calls logs
+`[kb] WARN: KB-off sprint: ... the no-KB baseline is contaminated`, one whose
+calls could not be counted logs "unverified", and the PR body KB usage section
+states both. See [mcp-tools.md](mcp-tools.md).
 
 ### Caveats
 

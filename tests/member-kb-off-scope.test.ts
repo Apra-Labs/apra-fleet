@@ -29,6 +29,9 @@ vi.mock('../src/tools/kb-query.js', async importOriginal => {
   return { ...actual, kbQuery: vi.fn(async () => '{"results":[]}') };
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
@@ -143,6 +146,18 @@ describe('KB-off member sessions', { timeout: 30000 }, () => {
     const result = await engine.callTool({ name: 'kb_query', arguments: { query: 'anything' } });
     expect(result.isError).toBeFalsy();
     release();
+  });
+
+  it('the committed memory-contract refusal-kb-off fixture is what a member session gets', async () => {
+    const fixture = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'memory-contract', 'v1', 'fixtures', 'kb_query', 'refusal-kb-off.json'), 'utf-8'));
+    const handle = await startServer();
+    const member = await connect(handle.port);
+    const release = beginMemberKbOff(memberId);
+    const result = await member.callTool({ name: fixture.tool, arguments: fixture.request });
+    release();
+    expect(result.isError).toBe(true);
+    expect((result.content as Array<{ text: string }>)[0].text).toBe(fixture.error.message);
+    expect((result.structuredContent as { code?: string }).code).toBe(fixture.expected_error_code);
   });
 
   it('overlapping holds keep the member KB-off until every hold is released', () => {

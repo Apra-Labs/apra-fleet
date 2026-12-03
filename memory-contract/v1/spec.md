@@ -475,6 +475,20 @@ not a security boundary against a local process (which can open a FULL
 session). The round-trip harness runs session A as the kb_maintainer session
 and records `kb_setup` and `kb_export` in `FULL_A`.
 
+**Knowledge-bank-off dispatches.** While an `execute_prompt` call with
+`kb_off: true` runs on a member, the server that received it MUST serve no
+`kb_*` tool to a non-engine member session it opens for that member, and MUST
+refuse a `kb_*` call from such a session opened earlier with `E-KB-OFF`
+(before any KB is resolved; nothing is read or changed). Engine-origin
+sessions are unaffected. The state is held by that server only, so it covers
+the sessions that server answers (local members); a remote member's session
+connects to the member's own server, and there the dispatch is gated by the
+provider CLI's per-dispatch tool deny flag where one exists. The state ends
+with the dispatch. Test hook: the `kb_query` `refusal-kb-off` fixture, which
+the replay scenario leaves out (it needs a KB-off dispatch running for that
+one call); `tests/member-kb-off-scope.test.ts` compares it with the real
+refusal.
+
 ### 2.6 Bible provenance (target base branch) and entry-level commits
 
 The bible (`.fleet/kb-canonical.json`, format v3, section 2.8) records
@@ -1824,9 +1838,15 @@ an uncounted read carries `count_usage=false` as a query parameter on `GET
 /api/kb/query` and `count_usage: false` in the `POST /api/kb/prime` body (it
 is not a prime option); a server MUST then leave `use_count` and
 `last_accessed` unchanged for that read, and MUST count a read without the
-field as before. The field is additive and needs no capabilities entry: a
-server that ignores it only over-counts engine reads, and never changes what
-the read returns. The reference server (`src/commands/kb-server.ts`) honours
+field as before. The field is additive and needs no capabilities entry:
+every server MUST accept it on both routes (a request carrying it is never
+refused for it), and a server that does not count usage ignores it, which
+only over-counts engine reads and never changes what the read returns.
+Because engine reads no longer stamp `last_accessed`, an entry is kept
+"recently accessed" only by agent reads; time-based decay that keys on
+`last_accessed` (an INFERRED entry with no cited source file, not accessed
+or promoted within the window, drops to UNVERIFIED) is no longer held off by
+the engine priming or reading it. The reference server (`src/commands/kb-server.ts`) honours
 it. Test hook: `tests/knowledge/kb-usage-counting.test.ts` (store and tool
 wrapper) and `tests/knowledge/kb-usage-counting-http.test.ts` (the http
 path against the reference server).

@@ -13,12 +13,29 @@
 // itself skips every KB call in a KB-off sprint, and its own member calls for
 // another sprint must not be refused.
 //
-// The marker is in-memory server state keyed on the member id, so it works for
-// every provider and for local and remote members alike (the gate is the
-// server's tool registration, not anything on the member), it cannot outlive
-// the dispatch that set it, and a server restart clears it.
+// The marker is in-memory state of THIS server, keyed on the member id: it
+// gates only sessions this server answers, i.e. LOCAL members. It cannot
+// outlive the dispatch that set it, and a server restart clears it. A remote
+// member's session connects to the member's own server, which never sees the
+// marker; there the dispatch itself carries the gate: a provider with a
+// per-dispatch tool deny flag (Claude --disallowedTools) is handed
+// kbOffDeniedToolNames(). A provider without one is logged here, and the
+// sprint engine warns on any kb_* call the dispatch's session_stats delta shows.
+
+import { registeredKbToolNames } from './kb-tool-profile.js';
+import { LEGACY_MEMBER_MCP_SERVER_NAME, MEMBER_MCP_SERVER_NAME } from './member-config-io.js';
 
 export const KB_OFF_ERROR_CODE = 'E-KB-OFF';
+
+/** Every kb_* tool as the dispatched session names it, under the apra-fleet
+ *  server name and its legacy per-folder name. */
+export function kbOffDeniedToolNames(): string[] {
+  const out: string[] = [];
+  for (const server of [MEMBER_MCP_SERVER_NAME, LEGACY_MEMBER_MCP_SERVER_NAME]) {
+    for (const tool of registeredKbToolNames()) out.push(`mcp__${server}__${tool}`);
+  }
+  return out;
+}
 
 export interface MemberKbOffState {
   /** The sprint identity the KB-off dispatch carried (execute_prompt sprint_id), if any. */

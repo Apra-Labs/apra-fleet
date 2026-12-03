@@ -18,7 +18,7 @@ const UNCHANGED_FILE = 'src/unrelated.js';
 const REASON = 'the handler at src/unrelated.js:12 now retries twice; the claim says never';
 const row = (id, over = {}) => ({ id, type: 'knowledge', confidence: 'CONFIRMED', title: `title ${id}`, summary: id, source_files: [UNCHANGED_FILE], ...over });
 
-function harness({ bibleRows = [], ownRows = [], reports = [], extra = {} } = {}) {
+function harness({ bibleRows = [], ownRows = [], branchBible = [], reports = [], extra = {} } = {}) {
     const events = [];
     const logs = [];
     const usage = createKbUsageTracker();
@@ -26,12 +26,21 @@ function harness({ bibleRows = [], ownRows = [], reports = [], extra = {} } = {}
     const client = currentServerKbWork(createKbWorkClient, {
         memberCall: async (member, tool, args) => {
             events.push({ tool, args });
-            if (tool === 'kb_query') return { l1_results: args.own_scope ? ownRows : bibleRows };
+            // The bible view honours the files filter, as the real read does.
+            if (tool === 'kb_query') {
+                return { l1_results: args.own_scope ? ownRows
+                    : bibleRows.filter((e) => !Array.isArray(args.files) || e.source_files.some((f) => args.files.includes(f))) };
+            }
             return {};
         },
         maintainers: selfMaintainer(MAINT, ['maint', 'reviewer-1']),
         sprintChangedFiles: async () => [CHANGED_FILE],
         reportedWrong: () => usage.wrongEntries(),
+        // The sprint branch's committed bible, read by id.
+        bibleEntriesById: async (member, ids) => {
+            events.push({ tool: 'bible-by-id', ids });
+            return { ok: true, rows: branchBible.filter((e) => ids.includes(e.id)) };
+        },
         log: (m) => logs.push(m),
         ...extra,
     });
@@ -60,6 +69,28 @@ describe('reported-wrong entries join the final review demotion offer', () => {
         // The summary line lists the offered, demoted and held ids.
         assert.ok(logs.some((l) => /final review demotion verdicts for \S+: 1 offered \[kb-wrong-1\], 1 demoted \[kb-wrong-1\], 0 held \[\], 0 with no verdict \[\]/.test(l)), logs.join('\n'));
         assert.ok(!events.some((e) => e.tool === 'kb_demote' || e.tool === 'kb_feedback'), JSON.stringify(events.map((e) => e.tool)));
+    });
+
+    test("another member's bible entry citing an unchanged file is offered when reported (read from the branch bible by id)", async () => {
+        // Captured elsewhere: no member:<maintainer> tag, so the own read never
+        // returns it, and it cites no changed file, so the bible view does not.
+        const foreign = row('kb-foreign', { tags: ['member:someone-else'] });
+        const { client, events } = harness({
+            bibleRows: [foreign],
+            branchBible: [foreign],
+            reports: [{ id: 'kb-foreign', reason: REASON }],
+        });
+        const offered = await client.demotionCandidates('reviewer-1');
+        assert.deepEqual(offered.map((e) => e.id), ['kb-foreign']);
+        assert.deepEqual(offered[0].reported_wrong, [REASON]);
+        assert.match(kbDemotionBlock(offered).join('\n'), /reported_wrong_by_a_role/);
+        assert.deepEqual(events.filter((e) => e.tool === 'bible-by-id').map((e) => e.ids), [['kb-foreign']]);
+    });
+
+    test('with no unresolved report the branch bible is not read', async () => {
+        const { client, events } = harness({ ownRows: [row('kb-wrong-1')], reports: [{ id: 'kb-wrong-1', reason: REASON }] });
+        assert.deepEqual((await client.demotionCandidates('reviewer-1')).map((e) => e.id), ['kb-wrong-1']);
+        assert.ok(!events.some((e) => e.tool === 'bible-by-id'));
     });
 
     test('a reported id that is also a normal candidate is offered once, with the reasons', async () => {

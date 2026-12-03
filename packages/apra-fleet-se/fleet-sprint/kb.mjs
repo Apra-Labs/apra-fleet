@@ -715,6 +715,12 @@ export function createKbWorkClient(opts = {}) {
         // (memberName, baseCommit) => Promise<Set<string>|null>: the entry ids
         // the bible at `baseCommit` carries (null: unreadable -> withdrawals kept).
         baseBibleIds,
+        // (memberName, ids) => Promise<{ ok, rows, error? }>: the entries the
+        // sprint branch's committed bible (HEAD on the maintainer) carries for
+        // `ids`. A kb_wrong id the candidate reads did not return (another
+        // member's entry citing no changed file) is looked up here, so a
+        // report reaches the final review whoever captured the entry.
+        bibleEntriesById,
         // D6 in-sprint ping-pong guard's disk-hash read --
         // (memberName: string, files: string[]) => Promise<Record<string, string>>,
         // the CURRENT sha256 of each file in `files` on `memberName`'s own
@@ -1848,6 +1854,17 @@ export function createKbWorkClient(opts = {}) {
         const reads = [];
         if (files.length > 0) reads.push(await readOne('bible', buildBibleDemotionCandidateQuery(files)));
         if (files.length > 0 || reported.length > 0) reads.push(await readOne('own', buildDemotionCandidateQuery(target.record.id)));
+        // Reported ids neither read returned: the branch bible, by id.
+        const unresolved = reported.map((r) => r.id).filter((id) => !seen.has(id) && !reads.some((rows) => rows.some((e) => e && e.id === id)));
+        if (unresolved.length > 0 && typeof bibleEntriesById === 'function') {
+            try {
+                const res = await bibleEntriesById(target.member, unresolved);
+                if (res && res.ok === true) reads.push(Array.isArray(res.rows) ? res.rows : []);
+                else log(`[kb-work] could not read the branch bible for reported-wrong entries on maintainer '${target.member}' (non-fatal): ${(res && res.error) || 'the read failed'}`);
+            } catch (err) {
+                log(`[kb-work] could not read the branch bible for reported-wrong entries on maintainer '${target.member}' (non-fatal): ${errText(err)}`);
+            }
+        }
         for (const rows of reads) {
             for (const e of rows) {
                 if (!e || typeof e.id !== 'string' || seen.has(e.id)) continue;
@@ -1872,7 +1889,7 @@ export function createKbWorkClient(opts = {}) {
         for (const r of reported) {
             if (earlier.some((e) => e.id === r.id)) continue;
             const row = results.find((e) => e && e.id === r.id);
-            if (!row) { whyNot.set(r.id, "not among this repository's CONFIRMED entries the maintainer could read (it may belong to another repository, or is not CONFIRMED)"); continue; }
+            if (!row) { whyNot.set(r.id, "not among this repository's CONFIRMED entries the maintainer could read, nor in its branch bible (it may belong to another repository, or is not CONFIRMED)"); continue; }
             if (!isDemotableCandidate(row)) { whyNot.set(r.id, 'not a demotable entry (it is not CONFIRMED, is superseded, or is a user directive)'); continue; }
             if (reverifyIds.has(r.id)) { whyNot.set(r.id, 'it is already offered for re-verification in this review'); continue; }
             reportedRows.push(markReported(row));
