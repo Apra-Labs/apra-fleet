@@ -532,7 +532,7 @@ export type KbHttpCredentialHealth =
 
 export const KB_LITERAL_TOKEN_HINT =
   'literal token stored in the KB config: it cannot be refreshed without re-running kb_setup. ' +
-  'To use a refreshable fleet secret: apra-fleet secret --set NAME --persist -y, then kb_setup token {{secret.NAME}}';
+  'To use a refreshable fleet secret: apra-fleet secret --set NAME, then kb_setup token {{secret.NAME}}';
 
 export interface KbHealth {
   /** Which provider the KB config selects for project scopes. With `http`, the local scopes below are the offline fallback copies. */

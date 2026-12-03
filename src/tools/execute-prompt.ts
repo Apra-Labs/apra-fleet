@@ -718,7 +718,7 @@ async function executePromptInteractive(
 }
 
 /** Wall-clock bound on the post-dispatch query_errors read from a remote member. */
-export const TOOL_ERRORS_QUERY_TIMEOUT_MS = 20_000;
+export const TOOL_ERRORS_QUERY_TIMEOUT_MS = 5_000;
 /** Below this much of max_total_s left, the remote query is skipped (reported unavailable). */
 const TOOL_ERRORS_MIN_BUDGET_MS = 2_000;
 /** Mirrors the client's TIMEOUT_GRACE_MS (packages/apra-fleet-client deriveTimeoutMs). */
@@ -762,7 +762,7 @@ async function toolErrorsAfterDispatch(agent: Agent, startedAt: number, limits: 
   try {
     let timeoutMs = TOOL_ERRORS_QUERY_TIMEOUT_MS;
     if (agent.agentType !== 'local') {
-      if (signal?.aborted) return skip('the call was cancelled before the errors were read');
+      if (signal?.aborted) return skip('the call was cancelled, or its caller disconnected, before the errors were read');
       if (limits.maxTotalS !== undefined) {
         const left = limits.maxTotalS * 1000 - elapsedMs;
         if (left < TOOL_ERRORS_MIN_BUDGET_MS) return skip('max_total_s left no time to read the member errors');

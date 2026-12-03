@@ -8,8 +8,8 @@
  * Setup:
  *   1. Copy config.json.example to config.json and fill in your values.
  *   2. Store your secret:
- *      apra-fleet secret --set smtp_password --persist    (for SMTP)
- *      apra-fleet secret --set sendgrid_api_key --persist (for SendGrid)
+ *      apra-fleet secret --set smtp_password    (for SMTP)
+ *      apra-fleet secret --set sendgrid_api_key (for SendGrid)
  *   3. Run directly: node main.mjs
  *      (or copy this folder to ~/.apra-fleet/workflows/email-notify to run
  *      it as: apra-fleet workflow email-notify)

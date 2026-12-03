@@ -11,6 +11,10 @@
 // Only origin `session` entries are read: the engine's own calls made as the
 // member (origin=engine) are not tool errors of the dispatch.
 //
+// A remote install the fleetMcp probe recorded as older than
+// QUERY_ERRORS_MIN_MEMBER_VERSION has no query_errors tool, so it is not asked:
+// no SSH round trip is spent on it.
+//
 // The window is relative ("the last N seconds"), so clock differences between
 // the orchestrator and the member do not matter. Any failure -- no verified
 // install, an older install without query_errors, a timeout -- is reported as
@@ -23,7 +27,7 @@ import { getStrategy } from './strategy.js';
 import { getMemberHomeDir } from './member-home.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { escapePowerShellArgInner, escapeShellArgInner } from '../utils/shell-escape.js';
-import { memberBinPath, memberCommandFor, memberJoin } from './member-fleet-install.js';
+import { isOlderThan, memberBinPath, memberCommandFor, memberJoin } from './member-fleet-install.js';
 import { queryErrorEntries, type ErrorEntry } from './error-registry.js';
 
 export type ToolErrorsReport =
@@ -41,6 +45,12 @@ export function defaultMemberErrorQueryDeps(): MemberErrorQueryDeps {
     resolveHome: agent => getMemberHomeDir(agent),
   };
 }
+
+/**
+ * The first member install with the query_errors tool. A dev build reports
+ * v<core>_<hash>; the hash is ignored.
+ */
+export const QUERY_ERRORS_MIN_MEMBER_VERSION = '0.4.7';
 
 const UUID_RE = /^[0-9A-Za-z-]{8,64}$/;
 const DETAIL_MAX = 300;
@@ -134,6 +144,10 @@ export async function queryMemberToolErrors(
     }
     if (agent.fleetMcp?.state !== 'available') {
       return unavailable(`the member's own apra-fleet install is not verified (fleetMcp ${agent.fleetMcp?.state ?? 'never probed'}${agent.fleetMcp?.reason ? `: ${agent.fleetMcp.reason}` : ''}), so its errors cannot be read`);
+    }
+    const version = agent.fleetMcp.version;
+    if (version && isOlderThan(version, QUERY_ERRORS_MIN_MEMBER_VERSION)) {
+      return unavailable(`the member's apra-fleet install is ${version}, older than ${QUERY_ERRORS_MIN_MEMBER_VERSION}, and has no query_errors tool`);
     }
     if (opts.signal?.aborted) return unavailable('the call was cancelled before the errors were read');
     // One wall-clock deadline for the whole remote read -- home probe, SSH

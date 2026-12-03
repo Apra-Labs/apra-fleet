@@ -106,7 +106,7 @@ async function parseTokenArgs(
     const entry = credentialResolve(storeRef, '*');
     if (!entry) {
       console.error(`✗ Credential "${storeRef}" not found in persistent store.`);
-      console.error(`  Run: apra-fleet secret --set ${storeRef} --persist`);
+      console.error(`  Run: apra-fleet secret --set ${storeRef}`);
       process.exit(1);
       throw new Error(); // unreachable, satisfies TS
     }

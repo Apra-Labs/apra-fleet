@@ -13,13 +13,13 @@ machine, not per workflow.
 **SMTP:**
 
 ```bash
-apra-fleet secret --set smtp_password --persist
+apra-fleet secret --set smtp_password
 ```
 
 **SendGrid:**
 
 ```bash
-apra-fleet secret --set sendgrid_api_key --persist
+apra-fleet secret --set sendgrid_api_key
 ```
 
 An OOB terminal opens, you type the secret, it gets encrypted and stored.
@@ -140,7 +140,7 @@ your vault over stdin:
 # In your CI step (not via execute_command):
 aws secretsmanager get-secret-value --secret-id smtp-password \
   --query SecretString --output text \
-  | apra-fleet secret --set smtp_password --persist -y
+  | apra-fleet secret --set smtp_password -y
 ```
 
 The `-y` flag reads the value from stdin instead of opening the OOB terminal.

@@ -122,7 +122,7 @@ beforeEach(() => {
   removedStaged = [];
   answers = {
     // A dev build, as build-sea stamps it: the _hash suffix does not count against the floor.
-    version: 'v0.4.6_abc1234',
+    version: 'v0.4.7_abc1234',
     marker: 0,
     push: { code: 0, stdout: 'Secret stored\n', stderr: '' },
     kbSetup: { code: 0, stdout: '{"kbSetup":"written","previous":"missing","verification":"verified"}\n', stderr: '' },
@@ -319,6 +319,25 @@ describe('provision_kb_auth, remote member: the install', () => {
     expect(s.runs()).toBe(0);
     expect(staged).toHaveLength(0);
     expect(pushes()).toHaveLength(0);
+  });
+
+  it('a released 0.4.6 install, which has no kb-setup verb or --expires-at, is refused before any mint or push', async () => {
+    const s = live('old046');
+    const m = addRemote();
+    answers.version = '0.4.6';
+    const err = await refused(provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE }));
+    expect(err.structuredContent.reason).toBe('install-too-old');
+    expect(s.runs()).toBe(0);
+    expect(staged).toHaveLength(0);
+    expect(pushes()).toHaveLength(0);
+  });
+
+  it.each(['0.4.7', 'v0.4.7', 'v0.4.7_1a2b3c'])('a %s install passes the version floor', async (version) => {
+    const s = live(`ok${version.replace(/\W/g, '')}`);
+    const m = addRemote();
+    answers.version = version;
+    await provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE });
+    expect(pushes()).toHaveLength(1);
   });
 
   it('a full install (no member-install marker) is refused, before any mint or push', async () => {

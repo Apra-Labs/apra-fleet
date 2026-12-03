@@ -58,7 +58,7 @@ describe('credentialStoreSet', () => {
     });
 
     expect(result).toBe('Waiting for secret...');
-    expect(authSocket.collectOobApiKey).toHaveBeenCalledWith('test_cred', 'credential_store_set', { prompt: 'Enter key:', storesSecret: true, takesGiven: true, validator: expect.any(Function) });
+    expect(authSocket.collectOobApiKey).toHaveBeenCalledWith('test_cred', 'credential_store_set', { prompt: 'Enter key:', storesSecret: true, validator: expect.any(Function) });
   });
 
   it('returns error if no password received', async () => {
@@ -238,7 +238,7 @@ describe('credentialStoreSet', () => {
       expect(out).toContain("'demote' was NOT stored: it is persistent");
       // Both fixes: re-set it persistently, or delete the persistent record first.
       expect(out).toContain('persist: true');
-      expect(out).toContain('apra-fleet secret --set demote --persist');
+      expect(out).toContain('apra-fleet secret --set demote');
       expect(out).toContain('credential_store_delete');
       expect(out).toContain('apra-fleet secret --delete demote');
       expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
@@ -368,10 +368,10 @@ describe('credentialStoreSet', () => {
     credentialSet('val_session', 'old', true, 'deny', '*', undefined, past);
     credentialSet('val_persist', 'old', true, 'deny', '*', undefined, past);
 
-    // Session-tier request: refused unless the delivering CLI typed --persist,
-    // which stores it persistently (a typed field replaces the call's).
+    // Session-tier request: refused whatever tier the delivering CLI sent --
+    // the call stores the value with its own tier.
     expect(validators.val_session(false)).toContain('was NOT stored');
-    expect(validators.val_session(true)).toBeNull();
+    expect(validators.val_session(true)).toContain('was NOT stored');
     // Persistent-tier request: accepted even though its CLI sends persist=false.
     expect(validators.val_persist(false)).toBeNull();
 

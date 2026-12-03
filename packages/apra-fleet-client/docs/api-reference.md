@@ -738,7 +738,7 @@ it).
 and `kb_capabilities` when the remote (HTTP) KB token is not accepted. For a
 token from a named fleet secret (`kb_setup` token `{{secret.NAME}}`): the
 secret is missing, expired, or still rejected (HTTP 401) after one re-read and
-retry. Fix: `apra-fleet secret --set NAME --persist -y` -- the next call uses it, no
+retry. Fix: `apra-fleet secret --set NAME` -- the next call uses it, no
 restart. On a remote member's own install the secret is renewed from the
 orchestrator with `provisionKbAuth`, and the message says so. For a literal
 token stored in the KB config: the server answered HTTP 401 (reason `rejected`,

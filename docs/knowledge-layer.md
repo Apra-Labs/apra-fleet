@@ -707,7 +707,7 @@ the token as a fleet secret and give `kb_setup` the placeholder instead of the
 value. The value of `token` is exactly the placeholder:
 
 ```
-apra-fleet secret --set KB_TOKEN --persist -y      # the secret must exist first
+apra-fleet secret --set KB_TOKEN      # the secret must exist first
 kb_setup with provider=http, remote=https://<host>, token={{secret.KB_TOKEN}}
 ```
 
@@ -721,22 +721,22 @@ A remote member can get its copy, and its KB config, from the orchestrator with
 own refresher. With fleet.apralabs.com, all members of a fleet will share
 secrets through the cloud workspace.
 
-**Per-host refreshers.** `apra-fleet secret --set NAME --persist -y` reads the
+**Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
 new value from stdin, so a refresher is a token command piped into it. Azure
 example:
 
 ```bash
-az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y
+az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y
 ```
 
 Run it on a schedule shorter than the token lifetime (for a 60 minute token,
 every 30 minutes or less), so one failed run still leaves a valid token.
 
-- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y`
+- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y`
   (or a systemd timer with `OnUnitActiveSec=30min` running the same command).
 - Windows Task Scheduler: a task running every 30 minutes with action
   `powershell.exe` and arguments
-  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y"`.
+  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y"`.
 - macOS: a launchd agent with `StartInterval` 1800 running the same command
   through `/bin/sh -c`.
 
@@ -819,13 +819,12 @@ orchestrator before anything is minted or sent.
 - **Relay member:** refused (`relay-unsupported`) before anything is minted: a relay
   has no way to receive a file without a command line.
 - **Remote member:** it runs its own fleet server, reached over SSH. The call
-  1. needs a member install of apra-fleet 0.4.6 or later (`install-too-old` or
-     `not-member-install` otherwise, naming the `update_member` remedy); a dev
-     build's `_<hash>` suffix is ignored. A 0.4.6 build from before this tool
-     passes that check and is refused later, when it does not know
-     `--expires-at` (nothing stored on the member) or kb-setup's `--keep` /
-     `--project-dir` (the pushed secret stays, unused); the token has been
-     minted by then;
+  1. needs a member install with the `kb-setup` verb and `secret --set
+     --expires-at`, checked against its version before anything is minted
+     (`install-too-old` or `not-member-install` otherwise, naming the
+     `update_member` remedy); a dev build's `_<hash>` suffix is ignored. A dev
+     build with the right version but without those flags is refused when the
+     push fails (`install-too-old`), after the token was minted;
      with `keep_member_kb=true`, it also runs `apra-fleet kb-setup ... --check`
      (writes nothing) and refuses a member whose KB config names another remote,
      names this remote with its own token source, uses its local store or cannot
@@ -1595,7 +1594,7 @@ names the secret and the reason (`missing`, `expired`, `unreadable`, `rejected`,
 policy: `apra-fleet secret --update NAME --allow` or `--members <list>`. Otherwise
 refresh the secret on this host; no restart is needed:
 ```bash
-apra-fleet secret --set NAME --persist -y
+apra-fleet secret --set NAME
 ```
 On a remote member whose secret came from `provision_kb_auth`, renew it from the
 orchestrator instead (see [Remote members](#remote-members-provision_kb_auth)).

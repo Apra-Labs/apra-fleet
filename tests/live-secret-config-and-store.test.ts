@@ -327,11 +327,11 @@ describe('bindings are permanent', () => {
     expect(credentialResolve(r, '*')).toHaveProperty('expired'); // still there, still expired
   });
 
-  it('a bound name cannot have a session value, in the store and in the tool, and --persist still works', async () => {
+  it('a bound name cannot have a session value, in the store and in the tool, and a persistent set still works', async () => {
     const { r, n } = bound();
     expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(BoundSecretError);
     expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(`in use by: ${n}`);
-    expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(/--persist/);
+    expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(`Store it with: apra-fleet secret --set ${r}`);
     expect(credentialResolve(r, '*')).toHaveProperty('plaintext', VALUE_CANARY);
 
     const out = refusal(await credentialStoreSet({ name: r, prompt: 'x', persist: false, network_policy: 'allow', members: '*' }));
@@ -352,18 +352,19 @@ describe('bindings are permanent', () => {
       prepareLiveSecret(name('s2'), { program: script.program, args: script.args, env: [{ env: 'X', value: `{{secret.${r}}}` }] });
     } catch (err) { caught = err; }
     expect((caught as LiveRegistrationError).reasonCode).toBe('binding-session');
-    expect((caught as Error).message).toContain('--persist');
+    expect((caught as Error).message).toContain(`store it with: apra-fleet secret --set ${r}`);
   });
 
-  it('expired bound: the message says --persist, and credentialUpdate and the tool refuse every patch', async () => {
+  it('expired bound: the message says how to re-set it, and credentialUpdate and the tool refuse every patch', async () => {
     const { r } = bound(-1);
-    expect((credentialResolve(r, '*') as { expired: string }).expired).toContain(`apra-fleet secret --set ${r} --persist`);
+    expect((credentialResolve(r, '*') as { expired: string }).expired).toContain(`apra-fleet secret --set ${r}`);
 
     expect(() => credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).toThrow(BoundSecretError);
     for (const patch of [{ ttl_seconds: 3600 }, { ttl_seconds: 0 }, { members: 'a' }, { network_policy: 'deny' as const }]) {
       const out = refusal(await credentialStoreUpdate({ name: r, ...patch }));
       expect(out).toContain('[FAIL]');
-      expect(out).toContain('--persist');
+      expect(out).toContain(`apra-fleet secret --set ${r}`);
+      expect(out).not.toContain('--persist');
     }
     expect(credentialResolve(r, '*')).toHaveProperty('expired');
     expect(credentialList().find((c) => c.name === r)?.allowedMembers).toBe('*');
@@ -423,8 +424,7 @@ describe('bindings are permanent', () => {
     } catch (err) { caught = err; }
     expect(caught).toBeInstanceOf(LiveRegistrationError);
     expect((caught as LiveRegistrationError).reasonCode).toBe('binding-session');
-    expect((caught as Error).message).toContain('--persist');
-    expect((caught as Error).message).toContain(r);
+    expect((caught as Error).message).toContain(`store it with: apra-fleet secret --set ${r}`);
   });
 
   it('a live secret cannot be bound, so a helper cycle cannot be built', () => {

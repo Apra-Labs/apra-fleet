@@ -12,7 +12,6 @@ import { escapeShellArg, escapeAppleScriptString, quoteWindowsArgv } from '../ut
 import { OOB_TIMEOUT_MS } from '../utils/oob-timeout.js';
 import { launchAuthWeb } from './auth-web.js';
 import { fleetEvents } from './event-bus.js';
-import type { CredentialSetFields } from './credential-store.js';
 
 const SOCKET_PATH = path.join(FLEET_DIR, 'auth.sock');
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -30,7 +29,7 @@ export type OobSubmitValidator = (persist: boolean) => string | null;
 
 /**
  * Why submitPassword refused a value: `no_pending` = nothing is waiting for
- * this name (a CLI with --persist may still store it locally); `refused` = a
+ * this name (the CLI may still store it locally); `refused` = a
  * request is waiting but its validator rejected the value.
  */
 export type SubmitRefusalReason = 'no_pending' | 'refused';
@@ -41,8 +40,6 @@ export interface SubmitResult {
   reason?: SubmitRefusalReason;
   /** The waiting tool stores the value itself, so a `secret --set` CLI must not write it again. */
   stored?: true;
-  /** Which of the CLI's explicit fields that tool applies over its own; without it, none are. */
-  applied?: Array<keyof GivenSecretFields>;
 }
 
 interface PendingAuth {
@@ -52,9 +49,6 @@ interface PendingAuth {
   persist?: boolean;
   /** The waiting tool stores the value as a secret under this name itself, with the policy it was asked for. */
   storesSecret?: boolean;
-  /** The waiting tool applies the fields typed explicitly on `secret --set` over its own. */
-  takesGiven?: boolean;
-  given?: GivenSecretFields;
   validator?: OobSubmitValidator;
   /**
    * Text of the most recent validator refusal for this request. When the
@@ -63,23 +57,6 @@ interface PendingAuth {
    * cancelled message, so the tool reports the real reason.
    */
   lastRefusal?: string;
-}
-
-/** The fields a `secret --set` user typed explicitly: each one replaces what the waiting call asked for. */
-export type GivenSecretFields = Pick<CredentialSetFields, 'network_policy' | 'allowedMembers' | 'expiresAt'> & { persist?: true };
-
-/** The well-formed fields of a socket message's `given`; anything else is dropped. */
-export function givenSecretFields(raw: unknown): GivenSecretFields {
-  const out: GivenSecretFields = {};
-  if (!raw || typeof raw !== 'object') return out;
-  const r = raw as Record<string, unknown>;
-  if (r.persist === true) out.persist = true;
-  if (r.network_policy === 'allow' || r.network_policy === 'deny') out.network_policy = r.network_policy;
-  if (r.allowedMembers === '*' || (Array.isArray(r.allowedMembers) && r.allowedMembers.every((m) => typeof m === 'string'))) {
-    out.allowedMembers = r.allowedMembers as string[] | '*';
-  }
-  if (r.expiresAt === null || (typeof r.expiresAt === 'string' && !Number.isNaN(Date.parse(r.expiresAt)))) out.expiresAt = r.expiresAt;
-  return out;
 }
 
 interface PasswordWaiter {
@@ -160,7 +137,7 @@ export async function ensureAuthSocket(): Promise<void> {
         try {
           const msg = JSON.parse(line);
           if (msg.type === 'auth' && msg.member_name && msg.password) {
-            const res = submitPassword(msg.member_name, msg.password, msg.persist, msg.given);
+            const res = submitPassword(msg.member_name, msg.password, msg.persist);
             // Best-effort: JS strings are immutable; original may persist in V8 heap until GC
             (msg as any).password = '';
             conn.write(JSON.stringify({ type: 'ack', ...res }) + '\n');
@@ -206,7 +183,6 @@ export async function ensureAuthSocket(): Promise<void> {
 /** What the waiting tool does with the value: see PendingAuth. */
 export interface PendingAuthOptions {
   storesSecret?: boolean;
-  takesGiven?: boolean;
   validator?: OobSubmitValidator;
 }
 
@@ -221,7 +197,6 @@ export function createPendingAuth(memberName: string, opts: PendingAuthOptions =
   pendingRequests.set(memberName, {
     createdAt: now,
     ...(opts.storesSecret ? { storesSecret: true } : {}),
-    ...(opts.takesGiven ? { takesGiven: true } : {}),
     ...(opts.validator ? { validator: opts.validator } : {}),
   });
 }
@@ -246,19 +221,18 @@ export function getPendingPassword(memberName: string): string | null {
  * handler. Shared by the socket handler (CLI entry) and the browser fallback
  * (local web UI entry) so both delivery paths behave identically. `stored`
  * tells a `secret --set` CLI that the waiting tool stores the value itself, so
- * the CLI must not write it again. `applied` lists the CLI's explicit fields
- * that tool applies over its own; without it, none are.
+ * the CLI must not write it again. The waiting tool uses its own tier, policy
+ * and members; flags typed on the CLI do not change them.
  *
  * When the pending request carries a validator, it runs first with the
  * effective persist flag. On refusal NOTHING changes: the value is not
  * encrypted or kept, the waiter stays pending and the spawned terminal is not
- * killed, so the operator can deliver again (e.g. with --persist) or cancel.
+ * killed, so the operator can deliver again or cancel.
  */
 export function submitPassword(
   memberName: string,
   plaintext: string,
   persist?: boolean,
-  given?: unknown,
 ): SubmitResult {
   const pending = pendingRequests.get(memberName);
   if (!pending) return { ok: false, error: `No pending auth for ${memberName}`, reason: 'no_pending' };
@@ -279,8 +253,6 @@ export function submitPassword(
   // Encrypt immediately; plaintext is never stored or logged.
   pending.encryptedPassword = encryptPassword(plaintext);
   if (persist !== undefined) pending.persist = !!persist;
-  // An older CLI sends no `given`: then nothing it sent replaces the waiting call's fields.
-  if (pending.takesGiven && given !== undefined) pending.given = givenSecretFields(given);
   // Kill the spawned terminal process if one was launched.
   if (pending.spawned_pid) {
     killProcess(pending.spawned_pid);
@@ -293,10 +265,7 @@ export function submitPassword(
     waiter.resolve(pending.encryptedPassword);
     fleetEvents.emit('credential:stored', { name: memberName });
   }
-  if (!pending.storesSecret) return { ok: true };
-  return pending.given
-    ? { ok: true, stored: true, applied: Object.keys(pending.given) as Array<keyof GivenSecretFields> }
-    : { ok: true, stored: true };
+  return pending.storesSecret ? { ok: true, stored: true } : { ok: true };
 }
 
 /**
@@ -414,8 +383,6 @@ export interface OobCollectResult {
   fallback?: string;
   persist?: boolean;
   refused?: true;
-  /** The fields typed explicitly on `secret --set`, when the waiting tool takes them. */
-  given?: GivenSecretFields;
 }
 
 type OobLaunchFn = (
@@ -433,7 +400,7 @@ async function collectOobInput(
   mode: 'password' | 'api-key',
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; takesGiven?: boolean; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
@@ -469,7 +436,7 @@ async function collectOobInput(
   }
 
   await ensureAuthSocket();
-  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, takesGiven: _opts?.takesGiven, validator: _opts?.validator });
+  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, validator: _opts?.validator });
 
   // Tear-down for the local browser UI if it ends up being the active
   // collector; called on every exit path. A holder object (rather than a bare
@@ -523,10 +490,10 @@ async function collectOobInput(
           passwordPromise,
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('cancelled')), 500)),
         ]);
-        const { persist, given } = pendingRequests.get(memberName) ?? {};
+        const { persist } = pendingRequests.get(memberName) ?? {};
         pendingRequests.delete(memberName);
         webUi.close?.();
-        return { password: pw, persist, ...(given ? { given } : {}) };
+        return { password: pw, persist };
       } catch {
         const cancelled = cancelledResult();
         const waiter = passwordWaiters.get(memberName);
@@ -552,10 +519,10 @@ async function collectOobInput(
       return raceResult;
     }
 
-    const { persist, given } = pendingRequests.get(memberName) ?? {};
+    const { persist } = pendingRequests.get(memberName) ?? {};
     pendingRequests.delete(memberName);
     webUi.close?.();
-    return { password: raceResult as string, persist, ...(given ? { given } : {}) };
+    return { password: raceResult as string, persist };
   } catch (err: any) {
     const cancelled = cancelledResult();
     // Clean up the pending request if the user cancelled.
@@ -599,10 +566,9 @@ export async function collectOobPassword(
 export async function collectOobApiKey(
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; storesSecret?: boolean; takesGiven?: boolean; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; storesSecret?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
-  const additionalArgs = _opts?.askPersist ? ['--ask-persist'] : [];
-  return collectOobInput('api-key', memberName, toolName, { ...(_opts ?? {}), additionalArgs });
+  return collectOobInput('api-key', memberName, toolName, _opts);
 }
 
 /**
@@ -618,9 +584,6 @@ function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string
   const promptIdx = extra.indexOf('--prompt');
   if (promptIdx !== -1 && promptIdx + 1 < extra.length) {
     cmdArgs.push('--prompt', extra[promptIdx + 1]);
-  }
-  if (extra.includes('--ask-persist')) {
-    cmdArgs.push('--ask-persist');
   }
   // Marks the CLI as server-launched: on a refusal it waits for Enter before
   // exiting so the operator can read the reason in the spawned window.
@@ -657,7 +620,7 @@ export function buildHeadlessFallback(memberName: string, reason: string, extraA
     : (extraArgs?.includes('--api-key') ? `Enter API key for ${memberName}` : `Enter password for ${memberName}`);
   return `fallback:${reason}\n\nNo terminal is available to ask for this credential: "${promptLabel}".`
     + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential) in a separate terminal:`
-    + `\n  ! apra-fleet secret --set NAME --persist -y`
+    + `\n  ! apra-fleet secret --set NAME`
     + `\n(or use credential_store_set), then pass {{secret.NAME}} in the credential field when calling the tool again.`;
 }
 

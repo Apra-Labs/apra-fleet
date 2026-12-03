@@ -1,6 +1,6 @@
 import net from 'node:net';
 import readline from 'node:readline';
-import { getSocketPath, type GivenSecretFields } from '../services/auth-socket.js';
+import { getSocketPath } from '../services/auth-socket.js';
 import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
 import {
   BoundSecretError,
@@ -39,7 +39,8 @@ export async function runSecret(args: string[]): Promise<void> {
   const ownArgs = args[0] === '--live' ? args.slice(0, 2) : args;
   if (ownArgs.includes('--help') || ownArgs.includes('-h') || args.length === 0) {
     console.error('Usage:');
-    console.error('  apra-fleet secret --set <name> [--persist] [--expires-at <ISO 8601 time>|none] [--allow|--deny] [--members <list>|*] [-y]');
+    console.error('  apra-fleet secret --set <name> [--expires-at <ISO 8601 time>|none] [--allow|--deny] [--members <list>|*] [-y]');
+    console.error('  apra-fleet secret --set <name> --persist:false [-y]');
     console.error(LIVE_USAGE_INLINE);
     console.error(LIVE_USAGE_FILE);
     console.error('  apra-fleet secret --list');
@@ -62,7 +63,7 @@ export async function runSecret(args: string[]): Promise<void> {
   } else if (args[0] === '--confirm') {
     refuseRemovedConfirm();
   } else {
-    console.error('Usage: apra-fleet secret --set <name> [--persist]');
+    console.error('Usage: apra-fleet secret --set <name> [--persist:false]');
     process.exit(1);
   }
 }
@@ -123,9 +124,8 @@ function parseLiveArgs(args: string[]): LiveSecretSpec | { failure: string | nul
  * script's output is never shown. No failure path echoes the script text.
  */
 async function handleLive(args: string[]): Promise<void> {
-  // Temporary limit for 0.4.5, to be removed: renewal comes only from the
-  // orchestrator, so fleet would not manage a live secret registered on a remote
-  // member. The marker is in the data dir this command would write to.
+  // Currently a limit: renewal comes only from the orchestrator, so fleet would
+  // not manage a live secret registered on a remote member. The marker is in the data dir this command would write to.
   if (hasMemberInstallMarker()) {
     console.error("FAILED: member-install: this is a remote member's install (data/member-install.json), where a live secret cannot be registered. Register it on the orchestrator, which is the only place fleet renews live secrets. If this machine is your orchestrator, rerun apra-fleet install: a full install clears that marker.");
     process.exit(1);
@@ -369,12 +369,22 @@ export function parseExpiresAt(raw: string | undefined): string | null | { error
   return new Date(Date.parse(raw)).toISOString();
 }
 
-/** The flag a field of `given` came from. */
-function flagFor(field: string, given: GivenSecretFields): string {
-  if (field === 'network_policy') return `--${given.network_policy}`;
-  if (field === 'allowedMembers') return '--members';
-  if (field === 'expiresAt') return '--expires-at';
-  return '--persist';
+/**
+ * The tier `--set` stores in: persistent unless `--persist:false` is typed.
+ * `--persist` and `--persist:true` say persistent explicitly. `explicit` is the
+ * typed value, unset when no persist flag was typed. Exported for tests.
+ */
+export function parsePersistFlag(args: string[]): { persist: boolean; explicit?: boolean } | { error: string } {
+  const values = new Set<boolean>();
+  for (const a of args) {
+    if (a === '--persist' || a === '--persist:true') values.add(true);
+    else if (a === '--persist:false') values.add(false);
+    else if (a.startsWith('--persist:')) return { error: `Unknown option "${a}". Use --persist:true or --persist:false.` };
+  }
+  if (values.size > 1) return { error: '--persist:true and --persist:false cannot be combined.' };
+  if (values.size === 0) return { persist: true };
+  const persist = values.has(true);
+  return { persist, explicit: persist };
 }
 
 function policyNote(name: string, policy: NetworkPolicy): string {
@@ -385,20 +395,17 @@ function policyNote(name: string, policy: NetworkPolicy): string {
 
 async function handleSet(args: string[]): Promise<void> {
   const name = args[0];
-  const persist = args.includes('--persist');
-  const askPersist = args.includes('--ask-persist');
   // Set when the fleet server opened this terminal for a waiting request
-  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts; --ask-persist is also
-  // only passed by the server). A refusal then waits for Enter before exiting
-  // so the operator can read it; a manual run never pauses.
-  const serverLaunched = askPersist || args.includes('--launched-by-server');
+  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts). A refusal then waits for
+  // Enter before exiting so the operator can read it; a manual run never pauses.
+  const serverLaunched = args.includes('--launched-by-server');
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
   const expiresIdx = args.indexOf('--expires-at');
 
   if (!name) {
-    console.error('Usage: apra-fleet secret --set <name> [--persist] [-y]');
+    console.error('Usage: apra-fleet secret --set <name> [--persist:false] [-y]');
     process.exit(1);
   }
 
@@ -409,13 +416,24 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  const knownFlagExact = new Set(['--persist', '--ask-persist', '--launched-by-server', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
+  if (args.includes('--ask-persist')) {
+    console.error('Error: --ask-persist was removed: secret --set stores the value persistently. For a memory-only value use --persist:false.');
+    process.exit(1);
+  }
+  const knownFlagExact = new Set(['--launched-by-server', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
-    if (knownFlagExact.has(a)) continue;
+    if (knownFlagExact.has(a) || a === '--persist' || a.startsWith('--persist:')) continue;
     console.error(`Error: Unknown option "${a}". Run 'apra-fleet secret --help' for usage.`);
     process.exit(1);
   }
+  const tier = parsePersistFlag(args.slice(1));
+  if ('error' in tier) {
+    console.error(`Error: ${tier.error}`);
+    process.exit(1);
+    return;
+  }
+  const { persist, explicit: explicitPersist } = tier;
   // Checked before the value is read, so a bad expiry stores nothing.
   let expiresAt: string | null | undefined;
   if (expiresIdx !== -1) {
@@ -425,7 +443,7 @@ async function handleSet(args: string[]): Promise<void> {
       process.exit(1);
     }
     if (!persist) {
-      console.error('Error: --expires-at needs --persist: it is stored with the persistent record.');
+      console.error('Error: --expires-at cannot be combined with --persist:false: it is stored with the persistent record.');
       process.exit(1);
     }
     expiresAt = parsed;
@@ -449,7 +467,7 @@ async function handleSet(args: string[]): Promise<void> {
     fields.allowedMembers = list === '*' ? '*' : list.split(',').map((m) => m.trim()).filter(Boolean);
   }
   if ((fields.network_policy !== undefined || fields.allowedMembers !== undefined) && !persist) {
-    console.error('Error: --allow, --deny and --members need --persist: they are stored with the persistent record.');
+    console.error('Error: --allow, --deny and --members cannot be combined with --persist:false: they are stored with the persistent record.');
     process.exit(1);
   }
 
@@ -481,42 +499,28 @@ async function handleSet(args: string[]): Promise<void> {
     secretValue = await collectSecret(displayPrompt);
   }
 
-  let finalPersist = persist;
-  if (askPersist && !persist) {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    const answer = await new Promise<string>((resolve) => {
-      rl.question('  Persist this secret? (y/n): ', (ans) => {
-        rl.close();
-        resolve(ans);
-      });
-    });
-    finalPersist = answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes';
-  }
-
   const sockPath = getSocketPath();
-  // Captured before the socket handler below wipes secretValue, so the
-  // local --persist path (which runs after that wipe, once we know whether
-  // the OOB delivery succeeded) still has a value to store instead of
-  // silently persisting an empty string.
+  // Captured before the socket handler below wipes secretValue, so the local
+  // store (which runs after that wipe, once we know whether the OOB delivery
+  // succeeded) still has a value to store instead of silently persisting an
+  // empty string.
   let persistValue = secretValue;
-  // Only what was typed: a waiting credential_store_set applies these over its own fields.
-  const given: GivenSecretFields = { ...(persist ? { persist: true } : {}), ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}) };
-  // Outcomes: 'delivered' (stored: the waiting tool stores the value itself;
-  // applied: which of `given` it used); 'no_server' (nothing answered on the
-  // socket); 'no_pending' (a live server has no request waiting for this name --
-  // with --persist the value is still stored locally below); 'refused' (a live
-  // server answered ok:false for any other reason, e.g. the waiting request
-  // refused the value). A refusal is printed and never reported as delivered.
+  // Outcomes: 'delivered' (stored: the waiting tool stores the value itself,
+  // with its own tier, policy and members); 'no_server' (nothing answered on
+  // the socket); 'no_pending' (a live server has no request waiting for this
+  // name -- the value is still stored locally below unless --persist:false);
+  // 'refused' (a live server answered ok:false for any other reason, e.g. the
+  // waiting request refused the value). A refusal is printed and never
+  // reported as delivered.
   type ServerOutcome =
-    | { kind: 'delivered'; stored?: true; applied?: string[] }
+    | { kind: 'delivered'; stored?: true }
     | { kind: 'no_server' }
     | { kind: 'no_pending'; error: string }
     | { kind: 'refused'; error: string };
   const waitForServer = new Promise<ServerOutcome>((resolve) => {
     const client = net.connect(sockPath, () => {
       const msg = JSON.stringify({
-        type: 'auth', member_name: name, password: secretValue, persist: finalPersist,
-        ...(Object.keys(given).length > 0 ? { given } : {}),
+        type: 'auth', member_name: name, password: secretValue, persist,
       }) + '\n';
       secretValue = '';
       client.write(msg);
@@ -533,9 +537,7 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          resolve(resp.stored === true
-            ? { kind: 'delivered', stored: true, ...(Array.isArray(resp.applied) ? { applied: resp.applied } : {}) }
-            : { kind: 'delivered' });
+          resolve(resp.stored === true ? { kind: 'delivered', stored: true } : { kind: 'delivered' });
         } else {
           const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
           // An older server sends no reason; its no-pending text is recognised.
@@ -550,7 +552,7 @@ async function handleSet(args: string[]): Promise<void> {
     });
 
     client.on('error', () => {
-      // No server listening: handle based on persist flag
+      // No server listening: stored locally below unless --persist:false
       resolve({ kind: 'no_server' });
     });
 
@@ -574,15 +576,16 @@ async function handleSet(args: string[]): Promise<void> {
 
   if (!delivered) {
     if (!persist) {
+      const hint = 'A --persist:false value only goes to a waiting request; leave out --persist:false to store it.';
       if (outcome.kind === 'no_pending') {
-        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value; use --persist to store it.`);
+        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value. ${hint}`);
       } else {
-        console.error(`[INFO] No waiting request -- use --persist to store.`);
+        console.error(`[FAIL] No waiting request. ${hint}`);
       }
       process.exit(1);
     }
 
-    // Persist mode: store the secret
+    // Nothing took the value: store it
     try {
       const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}) });
       console.error(`✓ Secret stored for ${name}.`);
@@ -593,15 +596,15 @@ async function handleSet(args: string[]): Promise<void> {
     }
   } else if (outcome.kind === 'delivered' && outcome.stored) {
     // The waiting tool stores it; a write here would race its own.
-    if (outcome.applied) {
-      if (outcome.applied.length > 0) {
-        console.error(`  Stored by the waiting request. From this command: ${outcome.applied.map((f) => flagFor(f, given)).join(', ')}; anything else as that request asked.`);
-      }
-    } else if (persist) {
-      console.error(`  Not stored again by this command: the waiting request stores it with the policy and members it asked for. Change those with: apra-fleet secret --update ${name}`);
+    const typed = explicitPersist !== undefined || fields.network_policy !== undefined
+      || fields.allowedMembers !== undefined || expiresAt !== undefined;
+    if (typed) {
+      console.error(`  Stored by the waiting request with its own tier, policy and members; the flags on this command were not applied. Change them with: apra-fleet secret --update ${name}`);
     }
-  } else if (persist) {
-    // OOB delivery + persist: store the secret
+  } else if (explicitPersist) {
+    // Delivered to a request that does not store it. Only a typed --persist
+    // also stores it here: a server-launched window (no flag) must not keep a
+    // password or API key it was asked to deliver.
     try {
       const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}) });
       console.error(`✓ Secret also stored for future use.`);

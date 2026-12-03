@@ -139,7 +139,7 @@ describe('session-tier set over an expired persistent record', () => {
     expect(res.text).toContain('NOT stored');
     expect(res.text).toContain('persistent tier');
     expect(res.text).toContain('persist=true');
-    expect(res.text).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(res.text).toContain(`apra-fleet secret --set ${NAME}`);
     expect(res.text).toContain(`apra-fleet secret --delete ${NAME}`);
     expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
@@ -180,7 +180,7 @@ describe('session-tier set over an expired persistent record', () => {
     expect(text).toContain('is persistent');
     // Both fixes: re-set it persistently, or delete the persistent record first.
     expect(text).toContain('persist: true');
-    expect(text).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(text).toContain(`apra-fleet secret --set ${NAME}`);
     expect(text).toContain('credential_store_delete');
     expect(text).toContain(`apra-fleet secret --delete ${NAME}`);
     expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
@@ -201,7 +201,7 @@ describe('session-tier set over an expired persistent record', () => {
     const p = credentialResolve(NAME) as { expired: string };
     expect(p.expired).toContain('(persistent) has expired');
     expect(p.expired).toContain('persist=true');
-    expect(p.expired).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(p.expired).toContain(`apra-fleet secret --set ${NAME}`);
     expect(p.expired).toContain(`apra-fleet secret --update ${NAME} --ttl`);
     credentialDelete(NAME);
 

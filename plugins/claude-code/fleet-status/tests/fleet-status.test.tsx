@@ -321,7 +321,7 @@ describe('fleet-status secrets pane', () => {
     expect(await ui.find({ type: 'Select', key: 'secret-ttl' })).toBe(undefined)
     await ui.press({ key: 'secret-options' })
     await ui.select({ key: 'secret-ttl', value: '1d' })
-    expect(await ui.find({ type: 'Text', text: 'apra-fleet secret --set NEW_KEY --persist' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'apra-fleet secret --set NEW_KEY' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /ANOTHER terminal/ })).toBeDefined()
 
     await ui.press({ key: 'secret-link' })
