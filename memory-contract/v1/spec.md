@@ -1842,11 +1842,10 @@ field as before. The field is additive and needs no capabilities entry:
 every server MUST accept it on both routes (a request carrying it is never
 refused for it), and a server that does not count usage ignores it, which
 only over-counts engine reads and never changes what the read returns.
-Because engine reads no longer stamp `last_accessed`, an entry is kept
-"recently accessed" only by agent reads; time-based decay that keys on
-`last_accessed` (an INFERRED entry with no cited source file, not accessed
-or promoted within the window, drops to UNVERIFIED) is no longer held off by
-the engine priming or reading it. The reference server (`src/commands/kb-server.ts`) honours
+Engine reads do not stamp `last_accessed`, so time-based decay that keys on
+it counts agent reads only: an INFERRED entry citing no source file that only
+the engine reads drops to UNVERIFIED once the window passes without a
+promotion. The reference server (`src/commands/kb-server.ts`) honours
 it. Test hook: `tests/knowledge/kb-usage-counting.test.ts` (store and tool
 wrapper) and `tests/knowledge/kb-usage-counting-http.test.ts` (the http
 path against the reference server).

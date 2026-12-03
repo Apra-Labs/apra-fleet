@@ -291,6 +291,9 @@ describe('execute_prompt: per-session member MCP config', () => {
       await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5, kb_off: true });
       const names = denied(mainCmd());
       for (const t of KB_TOOLS) expect(names).toContain(`mcp__apra-fleet__${t}`);
+      // The encoded command stays well inside cmd.exe's 8191-char line limit.
+      const raw = allCmds().find(c => decoded(c) === mainCmd())!;
+      expect(raw.length).toBeLessThan(8000);
     });
 
     it('without kb_off the command carries no deny flag', async () => {

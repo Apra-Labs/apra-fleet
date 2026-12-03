@@ -51,9 +51,9 @@ never by a tool argument an agent could set:
 - `HttpKbProvider` sends `count_usage=false` and `kb-server.ts` honours it.
   Every KB server must accept the field (one that does not count ignores it).
 
-Engine reads therefore no longer refresh `last_accessed` either. Decay of an
-INFERRED entry that cites no source file (to UNVERIFIED once it is neither
-accessed nor promoted within the window) now counts agent reads only.
+Engine reads do not refresh `last_accessed` either, so decay counts agent reads
+only: an INFERRED entry citing no source file that only the engine reads drops
+to UNVERIFIED once the window passes without a promotion.
 
 This is specified in memory-contract v1 (spec section 4.6, `methods.json`, the
 `kb_stats` binding, INVENTORY), and the client docs follow.
