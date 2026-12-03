@@ -1266,6 +1266,34 @@
       "updated_at": "2026-10-06T10:58:58.488Z"
     },
     {
+      "id": "4057bbd5-24cd-4d1b-add6-d1f5a1fc4ac4",
+      "type": "knowledge",
+      "title": "KB vector rebuild is claimed via kb_index_meta owner+heartbeat; expired claims are taken over",
+      "summary": "EmbedQueue.ensureModel claims a model or vector-index-version rebuild inside BEGIN IMMEDIATE by writing vec_rebuild_owner and vec_rebuild_heartbeat to kb_index_meta. While another owner's heartbeat is younger than REBUILD_STALE_MS (30s), other handles are blocked. A live handle takes over an older claim and finishes draining kb_embed_pending.",
+      "symbols": [
+        "EmbedQueue",
+        "ensureModel",
+        "expiredForeignClaim",
+        "finishDrain",
+        "EMBEDDABLE_COLUMNS",
+        "VectorStore"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/embed-queue.ts",
+        "src/services/knowledge/embedding/vector-store.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "tests/knowledge/kb-embed-queue.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:07:30.265Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/embed-queue.ts": "569700c1b5fb6ff81fb64e89746b48b6b62ad64f",
+        "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
+        "src/services/knowledge/sqlite-provider.ts": "aa96ca029e08bb7dac3d34ace51af6201a7a7e9e",
+        "tests/knowledge/kb-embed-queue.test.ts": "87d0960ee5808f1cb29f736d4c569c25cecdc743"
+      }
+    },
+    {
       "id": "416532bd-32a5-4056-8cb5-03f2219c2870",
       "type": "knowledge",
       "title": "Server bind port is resolved at call time: APRA_FLEET_PORT, then member-install marker port, then 7523",
@@ -5587,6 +5615,21 @@
         "packages/apra-fleet-se/fleet-sprint/runner.js": "8119d866a8a0f82adf59be22a5bcc6f7215cde06",
         "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs": "9ea67e9103717013fb023f972645802183ee47f9",
         "packages/apra-fleet-se/test/mock-sprint-provider-mismatch-setup.test.mjs": "bea2d1792178ada8ac052ba163329ab03109c959"
+      }
+    },
+    {
+      "id": "fa3d50b2-4b26-4dcf-89fc-706628b6c314",
+      "type": "knowledge",
+      "title": "ModelStore stale-lock takeover is not atomic; sha256 is the real guard",
+      "summary": "claimResumeDir in model-store.ts takes over a dead holder's .partial.lock by rmSync then writeFileSync wx. Two processes racing on the same stale lock can both end up owning the .partial folder. The sha256 check is what keeps bad bytes from being installed.",
+      "symbols": [],
+      "source_files": [
+        "src/services/knowledge/embedding/model-store.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:07:33.877Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/model-store.ts": "7fe42f6723567ac84a1a349184aa97191bea55d0"
       }
     },
     {
