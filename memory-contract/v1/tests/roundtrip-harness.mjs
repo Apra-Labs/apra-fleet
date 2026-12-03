@@ -333,6 +333,7 @@ const LOCAL_KB_CAPABILITIES = {
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
   branch_aware: false,
   query_filters: ['files', 'symbols'],
+  semantic: true,
 };
 // Both answers also carry fleet's own fleet_build ({version, bible_rules}),
 // checked for shape and then left out of the comparison (version is volatile).
@@ -459,6 +460,7 @@ function assertDirectiveQuarantined(parsed, ctx) {
 export const SCENARIO = [
   // -- PASS 1: happy path per tool ------------------------------------------
   { tool: 'kb_setup', case: 'happy' },
+  { tool: 'kb_setup', case: 'embedding-model' },
   { tool: 'kb_capture', case: 'happy', captureId: 'FOO' },
   { tool: 'kb_capture', case: 'happy-context-cache' },
   { tool: 'kb_context', case: 'happy' },

@@ -165,7 +165,12 @@ abort support on top of a transport.
   `custom`) and `tool_profile_tools` (the custom `kb_*` names; an unknown
   name is refused with an error naming it, and nothing is written), or with
   `apra-fleet kb profile <full|developer|custom a,b>`. It is a usability
-  control, not a security boundary. `developer` hides tools the PM skills
+  control, not a security boundary. The same `kb_setup` also takes
+  `embedding_model` (`none`, a built-in model name or a custom-model object;
+  semantic search is on by default), or use `apra-fleet kb embedding
+  [none|<name>]`; a running server switches on its next query. While the
+  model downloads or has failed, `kb_session_prime` results carry an
+  `embedding_warning` line (keyword-only meanwhile). `developer` hides tools the PM skills
   `kb-review`, `kb-reconcile` and `knowledge-agent` need; switch back with
   `apra-fleet kb profile full` and reconnect before running them.
 
@@ -903,14 +908,18 @@ serves. Takes no fields; the removed scope keys (`repo_path`, `repo`,
 anything is sent. Read-only.
 
 Result JSON (`KbCapabilitiesResult`): `{contract: string, routes: string[],
-branch_aware: boolean, query_filters?: string[]}`, the shape of the KB server's
+branch_aware: boolean, query_filters?: string[], semantic?: boolean}`, the shape of the KB server's
 `GET /api/kb/capabilities` body. Over an http KB provider it is the server's
 body passed through as sent (unknown route names and extra fields kept; a
-`query_filters` that is not an array of strings is dropped); a
+`query_filters` that is not an array of strings, or a `semantic` that is not a
+boolean, is dropped); a
 server that does not serve the route yields the default set (`capture`,
 `query`, `promote`, `context`, `prime`, `invalidate`, `feedback`, `list` --
-no `demote` or `withdraw`). Over a local SQLite KB it is the set the sample
-kb-server answers. Both answers also carry fleet's own
+no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
+set the sample kb-server answers, with `semantic: true` (hybrid keyword plus
+embedding recall; whether the model is ready right now is reported by
+`fleet_status`). A server without `semantic` answers `kb_query` keyword-only,
+exactly as before: the client sends the same request either way. Both answers also carry fleet's own
 `fleet_build: {version: string, bible_rules: number}` -- the build of the
 fleet server answering (not of the KB server) and the revision of the bible
 format and `kb_bible_commit` rules it implements; a caller about to run

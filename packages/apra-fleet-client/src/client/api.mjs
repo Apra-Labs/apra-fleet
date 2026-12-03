@@ -925,13 +925,17 @@
  * @property {string} contract - Contract version the KB serves, e.g. "v1".
  * @property {string[]} routes - Route names the KB serves. Over an http KB this is the
  *   server's own GET /api/kb/capabilities body passed through as sent (unknown route
- *   names and extra fields kept; a query_filters that is not an array of strings is
- *   dropped); a server without the route yields the default set
+ *   names and extra fields kept; a query_filters that is not an array of strings, or a
+ *   semantic that is not a boolean, is dropped); a server without the route yields the default set
  *   (capture, query, promote, context, prime, invalidate, feedback, list -- no demote
  *   or withdraw). Over a local SQLite KB it is the set the sample kb-server answers.
  * @property {boolean} branch_aware - Whether the KB is branch aware.
  * @property {string[]} [query_filters] - Optional kb_query filters the KB honours
  *   (files, symbols); absent when the server does not list any.
+ * @property {boolean} [semantic] - True when the KB ranks kb_query with semantic
+ *   (embedding) recall as well as keywords; a local SQLite KB answers true. Absent (read
+ *   it as false) when a server does not report it: such a server answers kb_query
+ *   keyword-only and the call never fails because of it.
  * @property {{version: string, bible_rules: number}} [fleet_build] - The answering
  *   fleet server's own build (not the KB server's): its version string and the
  *   integer revision of the bible format / kb_bible_commit rules it implements.
@@ -1740,7 +1744,7 @@ export class ApraFleet {
 
     /**
      * Report what the calling session's project KB serves: {contract, routes,
-     * branch_aware, query_filters?} (KbCapabilitiesResult), the shape of the KB
+     * branch_aware, query_filters?, semantic?} (KbCapabilitiesResult), the shape of the KB
      * server's GET /api/kb/capabilities body. Over an http KB it is that body
      * passed through; a server without the route yields the documented default
      * set. Read-only. Extract with parseToolJson(). The removed scope keys are

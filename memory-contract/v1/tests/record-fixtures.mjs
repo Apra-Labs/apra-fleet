@@ -428,6 +428,8 @@ console.log('== PASS 1: happy-path corpus ==');
 // No member session is served kb_setup (it writes the machine-wide provider
 // config), so it is recorded in the FULL session over repo A.
 await withSession('FULL_A', () => recordHappy('kb_setup', 'happy', { provider: 'sqlite' }));
+// embedding_model alone is a pure machine-wide config edit (no repo, no hook).
+await withSession('FULL_A', () => recordHappy('kb_setup', 'embedding-model', { embedding_model: 'none' }));
 
 // --- kb_capture (two ordinary entries to build on) -----------------------
 const captureFoo = await recordHappy('kb_capture', 'happy', {
