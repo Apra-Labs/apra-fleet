@@ -235,7 +235,12 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // and without --db.
     const overrideProvider = new SqliteProvider(dbPath, process.cwd());
     await overrideProvider.init();
+    // The project provider createKbProviders() built for this call is replaced
+    // here and nothing else holds it (that call does not cache it), so close its
+    // sqlite handle rather than leave the file locked.
+    const replaced = providers.project as unknown as { close?: () => void };
     (providers as any).project = overrideProvider;
+    if (!(replaced instanceof HttpKbProvider)) { try { replaced.close?.(); } catch { /* already closed */ } }
     ownedProvider = overrideProvider;
   }
   // Always a SqliteProvider here: an http config is refused above unless --db
