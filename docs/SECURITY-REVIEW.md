@@ -157,6 +157,8 @@ When an API key is provisioned via the `api_key` parameter, it is written **in p
 
 **Resolution (new provisioning):** On Linux and macOS members the key lives in `~/.apra-fleet/env/<NAME>`, created owner-only (0600, dir 0700). Windows Git Bash members use the same file, but there chmod has no effect: the file relies on the user-profile ACL. The shell profiles hold only a line that sources the file and carries just its path. Dispatches get the key from the encrypted registry for each command and never read the file. Existing members keep the old profile `export` lines until the next `provision_llm_auth`. To migrate one, run `provision_llm_auth {member_id}` once; without `api_key` it re-deploys the stored key. Cloud start and sprint self-heal after an auth failure also re-provision, but they do not cover a working static member. Windows PowerShell members are unchanged: the key is a User env var under HKCU, which only that user, SYSTEM and Administrators can read.
 
+**Resolution (operator host, `apra-fleet auth --api-key`):** On Linux and macOS the key is written to `~/.apra-fleet/env/<NAME>` (0600 from the first byte, dir 0700), and the shell profiles get only a line that sources that file; every old `export <NAME>=` line in them becomes a no-op `:` line. If the key file cannot be written no profile changes, and if a profile cannot be rewritten its path is reported and the command exits non-zero; the key is never printed. Upgrading: re-run `apra-fleet auth --api-key` once to move an old key out of your profiles. Windows is unchanged (User env var under HKCU).
+
 ---
 
 ### M5. Unbounded stdout/stderr Accumulation - RESOLVED

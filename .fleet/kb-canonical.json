@@ -909,6 +909,37 @@
       }
     },
     {
+      "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
+      "type": "knowledge",
+      "title": "Operator auth --api-key stores the key in ~/.apra-fleet/env/NAME like members",
+      "summary": "On linux/darwin, setApiKeyInProfiles in src/cli/auth.ts writes the key owner-only to $HOME/.apra-fleet/env/NAME via writeOwnerOnlyFileAtomicStrict before touching any profile. migrateProfileContent then rewrites each profile to hold exactly one envSourceLine(NAME). It matches the same export lines as the member-side sed (unsetEnvSedExpr all:true) but replaces a line starting with the export by a no-op `:` line and deletes any other match, while the member sed deletes every match.",
+      "symbols": [
+        "setApiKeyInProfiles",
+        "migrateProfileContent",
+        "operatorProfileNames",
+        "operatorEnvFilePath",
+        "envSourceLine",
+        "unsetEnvSedExpr",
+        "envSourceLineSedExpr"
+      ],
+      "source_files": [
+        "src/cli/auth.ts",
+        "src/os/os-commands.ts",
+        "src/os/linux.ts",
+        "src/os/macos.ts",
+        "tests/auth-api-key-env-file.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T21:49:50.093Z",
+      "source_file_hashes": {
+        "src/cli/auth.ts": "af92cbd1e941cf0428fbcae663c922d8846e912f",
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
+        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
+        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
+        "tests/auth-api-key-env-file.test.ts": "cf793054f05279d8718b8b96b0ba10cbb1c72650"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
@@ -1244,6 +1275,21 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/member-init-probe.mjs": "0d4587ee66b94998aa300aaf476b4faa8620f96a",
         "packages/apra-fleet-se/test/backlog-role-no-orchestrator-identifiers.test.mjs": "02cc51c5452af602a3bd6d620be27558de4fdc5f"
+      }
+    },
+    {
+      "id": "3b17f34a-6437-4ceb-9cdf-ae858abf2fd3",
+      "type": "learning",
+      "title": "Full npm test can exceed the per-suite wall-clock limit on a loaded Windows host; raise APRA_TEST_TIMEOUT_MS",
+      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. Raise APRA_TEST_TIMEOUT_MS for that run; APRA_TEST_SUITES_JSON exists only so the runner's own timeout test can drive it, not for scoping runs.",
+      "symbols": [],
+      "source_files": [
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T20:57:11.670Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "bfa7ff7a8eba998363f061237c9934491ce0e637"
       }
     },
     {
