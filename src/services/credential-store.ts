@@ -168,6 +168,126 @@ export function credentialSet(
   return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
 }
 
+/**
+ * Metadata of the record stored under `name` in one tier (persistent when
+ * `persist`, otherwise session), or undefined. Expired records are returned
+ * as-is: nothing is deleted.
+ */
+export function findCredentialInTier(name: string, persist: boolean): CredentialMeta | undefined {
+  if (persist) {
+    const record = loadCredentialFile().credentials[name];
+    if (!record) return undefined;
+    return {
+      name: record.name,
+      scope: 'persistent',
+      network_policy: record.network_policy,
+      created_at: record.created_at,
+      allowedMembers: record.allowedMembers ?? '*',
+      expiresAt: record.expiresAt,
+    };
+  }
+  const entry = sessionStore.get(name);
+  if (!entry) return undefined;
+  return {
+    name: entry.name,
+    scope: 'session',
+    network_policy: entry.network_policy,
+    created_at: entry.created_at,
+    allowedMembers: entry.allowedMembers,
+    expiresAt: entry.expiresAt,
+  };
+}
+
+/**
+ * Refusal text for a session-tier set of `name` while the persistent tier
+ * holds an EXPIRED record for it, else null. Resolution checks the persistent
+ * tier first, so such a session value could never be used. The write is
+ * refused rather than redirected: redirecting would put the value on disk
+ * against the caller's storage choice, and letting resolve fall through to
+ * the session entry would drop the expired record's policy and members.
+ */
+export function sessionSetBlockedByExpiredPersistent(name: string, persist: boolean): string | null {
+  if (persist) return null;
+  const rec = findCredentialInTier(name, true);
+  if (!rec?.expiresAt || !isExpired(rec.expiresAt)) return null;
+  return `Secret '${name}' was NOT stored: the persistent tier holds an expired record for this name ` +
+    `(expired ${rec.expiresAt}), and it would hide a session-tier value. Either re-set it in the persistent tier ` +
+    `(credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
+}
+
+/** Fields a caller set explicitly on a (re-)set; undefined means "not passed". */
+export interface CredentialSetOverrides {
+  network_policy?: 'allow' | 'confirm' | 'deny';
+  allowedMembers?: string[] | '*';
+  ttl_seconds?: number;
+}
+
+/** Values used for omitted fields when the name is new in that tier. */
+export interface CredentialSetDefaults {
+  network_policy: 'allow' | 'confirm' | 'deny';
+  allowedMembers: string[] | '*';
+}
+
+export interface CredentialSetKeepingResult {
+  meta: CredentialMeta;
+  /** True when an existing record in the tier supplied at least one omitted field. */
+  kept: boolean;
+  /** The existing record's expiry, when it had already passed and was not carried over. */
+  droppedExpiredAt?: string;
+}
+
+/**
+ * The one re-set rule shared by `apra-fleet secret --set` and
+ * credential_store_set: store `plaintext` under `name` in the tier chosen by
+ * `persist`. For every field the caller did not pass explicitly, an existing
+ * record in that tier keeps its network policy, allowed members and
+ * still-future expiry; an expiry that has already passed is dropped and
+ * reported in droppedExpiredAt. With no existing record, `defaults` apply
+ * (and no expiry unless ttl_seconds is passed).
+ *
+ * `existing` lets a caller pass a snapshot taken earlier (null = the snapshot
+ * found no record); when omitted the tier is looked up now.
+ *
+ * Throws (nothing written) on a session-tier set while the persistent tier
+ * holds an expired record for the name; see sessionSetBlockedByExpiredPersistent.
+ */
+export function credentialSetKeepingRestrictions(
+  name: string,
+  plaintext: string,
+  persist: boolean,
+  overrides: CredentialSetOverrides,
+  defaults: CredentialSetDefaults,
+  existing?: CredentialMeta | null,
+): CredentialSetKeepingResult {
+  const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
+  if (blocked) throw new Error(blocked);
+  const prior = existing === undefined ? findCredentialInTier(name, persist) : (existing ?? undefined);
+  let kept = false;
+  let droppedExpiredAt: string | undefined;
+
+  let network_policy = overrides.network_policy;
+  if (network_policy === undefined) {
+    if (prior) { network_policy = prior.network_policy; kept = true; } else network_policy = defaults.network_policy;
+  }
+  let allowedMembers = overrides.allowedMembers;
+  if (allowedMembers === undefined) {
+    if (prior) { allowedMembers = prior.allowedMembers; kept = true; } else allowedMembers = defaults.allowedMembers;
+  }
+  let absoluteExpiresAt: string | undefined;
+  if (overrides.ttl_seconds === undefined && prior?.expiresAt) {
+    if (isExpired(prior.expiresAt)) {
+      droppedExpiredAt = prior.expiresAt;
+    } else {
+      absoluteExpiresAt = prior.expiresAt;
+      kept = true;
+    }
+  }
+
+  const meta = credentialSet(name, plaintext, persist, network_policy, allowedMembers, overrides.ttl_seconds, absoluteExpiresAt);
+  return droppedExpiredAt !== undefined ? { meta, kept, droppedExpiredAt } : { meta, kept };
+}
+
 export function credentialList(): CredentialMeta[] {
   const results: CredentialMeta[] = [];
 
@@ -334,7 +454,7 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
  * Returns:
  *   - { plaintext, meta } on success
  *   - { denied } if callingMember is not in allowedMembers
- *   - { expired } if the credential has passed its TTL (entry is also deleted)
+ *   - { expired } if the credential has passed its TTL (the entry is kept, with its policy and members)
  *   - null if the credential does not exist
  */
 export function credentialResolve(
@@ -349,10 +469,7 @@ export function credentialResolve(
 
     // TTL check
     if (persistent.expiresAt && Date.now() > new Date(persistent.expiresAt).getTime()) {
-      delete file.credentials[name];
-      saveCredentialFile(file);
-      sessionStore.delete(name);
-      return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
+      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
     }
 
     // Scoping check ('*' as callingMember is a fleet-operator bypass)
@@ -379,8 +496,7 @@ export function credentialResolve(
 
     // TTL check
     if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
-      sessionStore.delete(name);
-      return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
+      return { expired: `Credential '${name}' (session) has expired. Re-set it with credential_store_set, or extend it with credential_store_update ttl_seconds.` };
     }
 
     // Scoping check ('*' as callingMember is a fleet-operator bypass)
@@ -520,35 +636,4 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
   }
 
   return null;
-}
-
-/**
- * Purge expired credentials from the persistent store.
- * Called at server startup to clean up stale entries.
- */
-export function purgeExpiredCredentials(): void {
-  let file: CredentialFile;
-  try {
-    file = loadCredentialFile();
-  } catch {
-    return;
-  }
-
-  const now = Date.now();
-  let changed = false;
-  for (const [name, record] of Object.entries(file.credentials)) {
-    if (record.expiresAt && now > new Date(record.expiresAt).getTime()) {
-      delete file.credentials[name];
-      sessionStore.delete(name);
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    try {
-      saveCredentialFile(file);
-    } catch {
-      // best-effort
-    }
-  }
 }

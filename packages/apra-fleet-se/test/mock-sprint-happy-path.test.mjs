@@ -67,7 +67,7 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
         // string (a single commandLog entry) -- split into two sequential
         // command() calls so this phase works on Windows PowerShell 5.1, which
         // rejects `&&` outright.
-        // auto-sprint-9: a THIRD command was added -- a failSoft fetch of the
+        // stabilization fix 9: a THIRD command was added -- a failSoft fetch of the
         // sprint branch itself (origin/<branch>), so real pushed sprint work
         // is adopted instead of always being force-reset to base. The mock's
         // git/gh interceptor succeeds for any command by default (it's a
@@ -489,7 +489,7 @@ test('mock sprint: multi-member doer pool distributes work and ensures branch on
         // member's checkout is never ensured, so both the per-member command-log
         // assertion and the per-member git-state assertion below FAIL; against the
         // fixed runner (ensure over the union of the pools) both PASS.
-        const ensureBranch = 'auto-sprint/mock-multidoer';
+        const ensureBranch = 'fleet-sprint/mock-multidoer';
         const ensureLog = multiDoer.commandLogDetailed.filter((e) => e.command.includes(`git checkout -B ${ensureBranch}`));
         const ensuredMembers = new Set(ensureLog.map((e) => e.member));
         check(

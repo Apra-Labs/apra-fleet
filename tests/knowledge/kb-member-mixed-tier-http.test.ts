@@ -16,6 +16,7 @@ import { kbSessionPrime } from '../../src/tools/kb-session-prime.js';
 import { kbContext } from '../../src/tools/kb-context.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // A MEMBER mixed-tier read (confidence [CONFIRMED, INFERRED]) with the KB
 // config selecting the http project provider. getMemberSplitRead splits the
@@ -162,7 +163,7 @@ beforeAll(async () => {
   const port = await startServer();
   const setup = JSON.parse(await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder: repo }));
   expect(setup.success).toBe(true);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   requests.length = 0;
@@ -172,7 +173,7 @@ beforeEach(() => {
     entry('own-inferred', 'INFERRED', [ownTag]),
     entry('other-inferred', 'INFERRED', [OTHER_TAG]),
   ];
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   const current = server;
@@ -183,7 +184,7 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // The split's two server requests: the CONFIRMED half carries no owner tag,
 // the own half carries every listed tier and the member owner tag.
@@ -193,7 +194,7 @@ function expectSplitRequests(splitOf: (r: RecordedRequest) => { tiers: unknown; 
   expect(halves).toContainEqual({ tiers: MIXED.join(','), tag: ownTag });
 }
 
-describe('MEMBER mixed-tier read over the http project KB: split across the server, the bible view is never loaded', () => {
+describe('MEMBER mixed-tier read over the http project KB: split across the server, the bible view is never loaded', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query splits into a CONFIRMED and an owner-tagged request, and returns the full CONFIRMED set plus its own INFERRED rows', async () => {
     const out = JSON.parse(await asMember(() => kbQuery({ query: 'gearbox', confidence: [...MIXED] })));
     expect(ids(out.l1_results)).toEqual(['other-confirmed', 'own-confirmed', 'own-inferred']);

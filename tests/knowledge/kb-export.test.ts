@@ -9,6 +9,7 @@ import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js
 import { vi } from 'vitest';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 function makeInput(overrides: Partial<KBEntryInput> = {}): KBEntryInput {
   return {
@@ -59,16 +60,16 @@ beforeEach(async () => {
     global: globalProvider,
     projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   globalProvider.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_export (T3.4, F8b, D8)', () => {
+describe('kb_export (T3.4, F8b, D8)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('only live CONFIRMED entries appear -- INFERRED and superseded-CONFIRMED excluded', async () => {
     // Entry A: promoted to CONFIRMED, stays live.
     const a = await provider.capture(makeInput({
@@ -207,7 +208,7 @@ describe('kb_export (T3.4, F8b, D8)', () => {
 
     afterEach(() => {
       cwdSpy?.mockRestore();
-    });
+    }, GIT_HEAVY_TIMEOUT_MS);
 
     it('with no anchor, a FULL session exports into the server working folder', async () => {
       const { id } = await provider.capture(makeInput({ title: 'Session-context entry' }));

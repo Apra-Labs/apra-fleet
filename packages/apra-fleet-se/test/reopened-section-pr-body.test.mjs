@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildReopenedSection, buildSprintPrBody } from '../fleet-sprint/pr-body.mjs';
 import { firstSentence, buildReasonedReopenCommand, recordReopenApplied } from '../fleet-sprint/beads-transitions.mjs';
 
-const baseOpts = { verdict: 'PASS', goal: 'P1', branch: 'auto-sprint/x', baseBranch: 'main', runId: 'r1', now: new Date(0), notes: 'n' };
+const baseOpts = { verdict: 'PASS', goal: 'P1', branch: 'fleet-sprint/x', baseBranch: 'main', runId: 'r1', now: new Date(0), notes: 'n' };
 
 test('buildReopenedSection: null when nothing was reopened', () => {
     assert.equal(buildReopenedSection([]), null);

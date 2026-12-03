@@ -15,7 +15,7 @@ import { isExempt, shouldStrip, packStripped } from '../../scripts/pack-stripped
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const JS_RE = /\.(?:js|mjs|cjs)$/;
-const AUTO_SPRINT = 'packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js';
+const COST_JS = 'packages/apra-fleet-se/apra-pm/skills/pm/cost.js';
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
@@ -44,7 +44,7 @@ function shippedSources(): string[] {
     'hooks',
   ];
   const files = roots.flatMap((r) => walk(path.join(repoRoot, r))).map(rel).filter((f) => JS_RE.test(f));
-  files.push('scripts/agy-transcript-reader.js', AUTO_SPRINT);
+  files.push('scripts/agy-transcript-reader.js', COST_JS);
   return files.filter((f) => fs.existsSync(path.join(repoRoot, f)));
 }
 
@@ -64,7 +64,7 @@ describe('stripped pack, repo-source proof (apra-fleet-kc3e.4 part A)', () => {
 
   it('finds a meaningful set of shipped sources', () => {
     expect(sources.length).toBeGreaterThan(50);
-    expect(sources).toContain(AUTO_SPRINT);
+    expect(sources).toContain(COST_JS);
     expect(sources).toContain('packages/apra-fleet-se/bin/cli.mjs');
   });
 
@@ -96,7 +96,7 @@ describe('stripped pack, repo-source proof (apra-fleet-kc3e.4 part A)', () => {
     expect(shouldStrip('skills/pm/doc.md')).toBe(false);
   });
 
-  it('A3: shebang, license comments and the PURE_FUNCTIONS block survive', () => {
+  it('A3: shebang and license comments survive, and the stripped pm cost.js still loads', () => {
     const cli = 'packages/apra-fleet-se/bin/cli.mjs';
     const cliOut = stripComments(read(cli), { fileName: cli });
     expect(cliOut.startsWith('#!/usr/bin/env node')).toBe(true);
@@ -106,16 +106,10 @@ describe('stripped pack, repo-source proof (apra-fleet-kc3e.4 part A)', () => {
     expect(lic).toContain('@license MIT');
     expect(lic).not.toContain('drop');
 
-    const wf = stripComments(read(AUTO_SPRINT), { fileName: AUTO_SPRINT });
-    // Same extraction as src/cli/install.ts (about line 2050).
-    const blockStart = wf.indexOf('// PURE_FUNCTIONS_BEGIN');
-    const blockEndIdx = wf.indexOf('// PURE_FUNCTIONS_END');
-    expect(blockStart).toBeGreaterThanOrEqual(0);
-    expect(blockEndIdx).toBeGreaterThan(blockStart);
-    const block = wf.slice(blockStart, blockEndIdx + '// PURE_FUNCTIONS_END'.length);
-    const exportsObj = new Function(
-      `${block}\nreturn { DEFAULT_CALIBRATION, computeSprintQuote, computeSprintAnalysis, accumulateBucketTokens, computeUpdatedCalibration, buildSprintSummary, buildExecutionSummary, reviewerModelFor };`,
-    )();
+    const cost = stripComments(read(COST_JS), { fileName: COST_JS });
+    const mod: { exports: Record<string, unknown> } = { exports: {} };
+    new Function('module', cost)(mod);
+    const exportsObj = mod.exports as Record<string, unknown>;
     expect(typeof exportsObj.computeSprintQuote).toBe('function');
     expect(typeof exportsObj.reviewerModelFor).toBe('function');
     expect(exportsObj.DEFAULT_CALIBRATION).toBeTruthy();

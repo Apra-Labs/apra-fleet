@@ -7,6 +7,7 @@ import { resolveProjectSlug } from '../../src/services/knowledge/project-slug.js
 import { getKbProviders, resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { kbCapture } from '../../src/tools/kb-capture.js';
 import { kbList } from '../../src/tools/kb-list.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // apra-fleet-3zl: every kb_* tool used to call getKbProviders() with no
 // argument, and getKbProviders memoised a SINGLE provider. In the long-lived
@@ -40,14 +41,14 @@ beforeEach(() => {
   repoA = makeRepo(tmp, 'alpha', `git@github.com:acme/alpha-${tok}.git`);
   repoB = makeRepo(tmp, 'beta', `git@github.com:acme/beta-${tok}.git`);
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('project slug resolution', () => {
+describe('project slug resolution', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('derives distinct slugs from distinct remotes', () => {
     expect(resolveProjectSlug(repoA)).toBe(`githubcom-acme-alpha-${tok}`);
     expect(resolveProjectSlug(repoB)).toBe(`githubcom-acme-beta-${tok}`);
@@ -70,7 +71,7 @@ describe('project slug resolution', () => {
   });
 });
 
-describe('KB provider scoping (apra-fleet-3zl)', () => {
+describe('KB provider scoping (apra-fleet-3zl)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('hands back a different project DB per repo, within one process', async () => {
     const a = await getKbProviders(repoA);
     const b = await getKbProviders(repoB);

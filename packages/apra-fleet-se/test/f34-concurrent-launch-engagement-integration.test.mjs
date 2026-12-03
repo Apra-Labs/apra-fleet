@@ -340,8 +340,8 @@ describe('apra-fleet-f34.3: real concurrent launches engage the HTTP mutex/id-al
                 // revert of f34.1's `buildSprintArgv()` wiring makes this
                 // `undefined`, which is what the "no DEGRADED" assertion below
                 // is falsified by.
-                const branchA = `auto-sprint/f34-3-http-a-${process.pid}`;
-                const branchB = `auto-sprint/f34-3-http-b-${process.pid}`;
+                const branchA = `fleet-sprint/f34-3-http-a-${process.pid}`;
+                const branchB = `fleet-sprint/f34-3-http-b-${process.pid}`;
                 const argvA = buildSprintArgv({ issue: 'x', members: 'local', branch: branchA, base: 'main', viewerPort: 9, serviceUrl: proxyUrl });
                 const argvB = buildSprintArgv({ issue: 'x', members: 'local', branch: branchB, base: 'main', viewerPort: 9, serviceUrl: proxyUrl });
                 const serviceUrlA = parseServiceUrlFromArgv(argvA);
@@ -495,8 +495,8 @@ describe('apra-fleet-f34.3: real concurrent launches engage the HTTP mutex/id-al
 
             let tempDir;
             try {
-                const branchA = `auto-sprint/f34-3-mcp-a-${process.pid}`;
-                const branchB = `auto-sprint/f34-3-mcp-b-${process.pid}`;
+                const branchA = `fleet-sprint/f34-3-mcp-a-${process.pid}`;
+                const branchB = `fleet-sprint/f34-3-mcp-b-${process.pid}`;
 
                 const setup = await setupMinimal('f34-3-mcp', [
                     { title: 'Task: f34.3 mcp concurrent A1' },

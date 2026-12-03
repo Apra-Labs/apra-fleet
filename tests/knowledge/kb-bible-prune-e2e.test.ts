@@ -10,6 +10,7 @@ import { kbInvalidate } from '../../src/tools/kb-invalidate.js';
 import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import { kbExport } from '../../src/tools/kb-export.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // End to end over a REAL git work tree acting as the kb_maintainer's checkout
 // (a bare origin plus one clone), driven only through the REAL tool handlers
@@ -96,15 +97,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('the maintainer bible drops superseded and invalidated entries; kb_export stays additive', () => {
+describe('the maintainer bible drops superseded and invalidated entries; kb_export stays additive', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_bible_commit removes both retired entries and names them in git log -1; the CONFIRMED one is unchanged; kb_export removes nothing', async () => {
     // 1. Three CONFIRMED entries in the bible.
     const superseded = await confirmed('alpha', 'src/alpha.ts');

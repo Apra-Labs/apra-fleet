@@ -415,7 +415,7 @@ describe('wrapTool output sequence (integration)', () => {
 
     // Fixed behavior (eft.23): the first-run banner must NOT be prepended ahead of
     // a JSON-typed tool's content[0] — a machine caller that JSON.parse()s
-    // content[0] (e.g. auto-sprint's cli.mjs listMembers() call) would otherwise
+    // content[0] (e.g. fleet-sprint's cli.mjs listMembers() call) would otherwise
     // get a corrupted payload on the very first call after a fresh install.
     // Simulates the fixed getOnboardingPreamble(toolName, isJson) logic: the
     // isJson guard is checked BEFORE getFirstRunPreamble() is consulted.
@@ -772,7 +772,7 @@ describe('wrapTool notification emission', () => {
   });
 
   it('eft.23 regression: a JSON-typed tool\'s first-ever call on a fresh server returns parseable content[0]', async () => {
-    // Repro from apra-fleet-eft.23: auto-sprint's cli.mjs does
+    // Repro from apra-fleet-eft.23: fleet-sprint's cli.mjs does
     // JSON.parse(listRes.content[0].text) assuming content[0] is the raw JSON
     // payload. Before the fix, list_members'/fleet_status' very first call on a
     // fresh install (bannerShown=false) got the first-run banner prepended as

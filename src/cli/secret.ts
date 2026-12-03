@@ -2,7 +2,7 @@ import net from 'node:net';
 import readline from 'node:readline';
 import { getSocketPath } from '../services/auth-socket.js';
 import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
-import { credentialSet, credentialList, credentialDelete, credentialUpdate, type CredentialUpdatePatch } from '../services/credential-store.js';
+import { credentialList, credentialDelete, credentialUpdate, credentialSetKeepingRestrictions, findCredentialInTier, type CredentialMeta, type CredentialUpdatePatch } from '../services/credential-store.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -18,7 +18,7 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('Usage:');
     console.error('  apra-fleet secret --set <name> [--persist] [-y]');
     console.error('  apra-fleet secret --list');
-    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     console.error('  apra-fleet secret --delete <name>');
     console.error('  apra-fleet secret --delete --all');
     console.error('  apra-fleet secret --confirm <credential-name>');
@@ -144,7 +144,8 @@ async function handleList(): Promise<void> {
 
   for (const cred of credentials) {
     const membersStr = Array.isArray(cred.allowedMembers) ? cred.allowedMembers.join(',') : cred.allowedMembers;
-    const expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    let expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    if (cred.expiresAt && Date.now() > new Date(cred.expiresAt).getTime()) expiresStr += ' [expired]';
     rows.push([cred.name, cred.scope, cred.network_policy, membersStr, expiresStr]);
   }
 
@@ -164,7 +165,7 @@ async function handleList(): Promise<void> {
 async function handleUpdate(args: string[]): Promise<void> {
   const name = args[0];
   if (!name) {
-    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>] [--allow|--deny]');
+    console.error('Usage: apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny|--confirm]');
     process.exit(1);
   }
 
@@ -177,11 +178,12 @@ async function handleUpdate(args: string[]): Promise<void> {
   const patch: CredentialUpdatePatch = {};
 
   // Parse --allow or --deny
-  if (args.includes('--allow')) {
-    patch.network_policy = 'allow';
-  } else if (args.includes('--deny')) {
-    patch.network_policy = 'deny';
+  const policyFlags = ['--allow', '--deny', '--confirm'].filter((f) => args.includes(f));
+  if (policyFlags.length > 1) {
+    console.error(`[FAIL] Conflicting policy flags: ${policyFlags.join(' and ')} - pass only one`);
+    process.exit(1);
   }
+  if (policyFlags.length === 1) patch.network_policy = policyFlags[0].slice(2) as 'allow' | 'deny' | 'confirm';
 
   // Parse --members
   const membersIdx = args.indexOf('--members');
@@ -192,16 +194,17 @@ async function handleUpdate(args: string[]): Promise<void> {
   // Parse --ttl
   const ttlIdx = args.indexOf('--ttl');
   if (ttlIdx !== -1 && ttlIdx + 1 < args.length) {
-    const ttlSeconds = parseInt(args[ttlIdx + 1], 10);
-    if (isNaN(ttlSeconds) || ttlSeconds <= 0) {
-      console.error('✗ Invalid TTL: must be a positive number');
+    const ttlRaw = args[ttlIdx + 1];
+    const ttlSeconds = /^[0-9]+$/.test(ttlRaw) ? Number(ttlRaw) : NaN;
+    if (!Number.isSafeInteger(ttlSeconds)) {
+      console.error(`[FAIL] Invalid TTL '${ttlRaw}': must be a whole number of seconds, or 0 to clear the expiry`);
       process.exit(1);
     }
-    patch.expiresAt = Date.now() + ttlSeconds * 1000;
+    patch.expiresAt = ttlSeconds === 0 ? null : Date.now() + ttlSeconds * 1000;
   }
 
   if (Object.keys(patch).length === 0) {
-    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --members, --ttl');
+    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --confirm, --members, --ttl (0 clears the expiry)');
     process.exit(1);
   }
 
@@ -271,6 +274,11 @@ async function handleSet(args: string[]): Promise<void> {
   const name = args[0];
   const persist = args.includes('--persist');
   const askPersist = args.includes('--ask-persist');
+  // Set when the fleet server opened this terminal for a waiting request
+  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts; --ask-persist is also
+  // only passed by the server). A refusal then waits for Enter before exiting
+  // so the operator can read it; a manual run never pauses.
+  const serverLaunched = askPersist || args.includes('--launched-by-server');
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
@@ -287,7 +295,7 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  const knownFlagExact = new Set(['--persist', '--ask-persist', '-y', '--prompt']);
+  const knownFlagExact = new Set(['--persist', '--ask-persist', '--launched-by-server', '-y', '--prompt']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
     if (knownFlagExact.has(a)) continue;
@@ -304,9 +312,9 @@ async function handleSet(args: string[]): Promise<void> {
   // Snapshot an existing persistent record's restrictions BEFORE contacting the
   // auth socket, so a record written during this invocation is not mistaken
   // for a pre-existing one.
-  let existing: ReturnType<typeof credentialList>[number] | undefined;
+  let existing: CredentialMeta | null = null;
   try {
-    existing = credentialList().find((c) => c.name === name && c.scope === 'persistent');
+    existing = findCredentialInTier(name, true) ?? null;
   } catch { /* unreadable store: treat as new */ }
 
   let secretValue: string;
@@ -349,7 +357,17 @@ async function handleSet(args: string[]): Promise<void> {
   // the OOB delivery succeeded) still has a value to store instead of
   // silently persisting an empty string.
   let persistValue = secretValue;
-  const waitForServer = new Promise<boolean>((resolve) => {
+  // Outcomes: 'delivered'; 'no_server' (nothing answered on the socket);
+  // 'no_pending' (a live server has no request waiting for this name -- with
+  // --persist the value is still stored locally below); 'refused' (a live
+  // server answered ok:false for any other reason, e.g. the waiting request
+  // refused the value). A refusal is printed and never reported as delivered.
+  type ServerOutcome =
+    | { kind: 'delivered' }
+    | { kind: 'no_server' }
+    | { kind: 'no_pending'; error: string }
+    | { kind: 'refused'; error: string };
+  const waitForServer = new Promise<ServerOutcome>((resolve) => {
     const client = net.connect(sockPath, () => {
       const msg = JSON.stringify({ type: 'auth', member_name: name, password: secretValue, persist: finalPersist }) + '\n';
       secretValue = '';
@@ -367,33 +385,50 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          resolve(true);
+          resolve({ kind: 'delivered' });
         } else {
-          resolve(false);
+          const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
+          // An older server sends no reason; its no-pending text is recognised.
+          const noPending = resp.reason === 'no_pending'
+            || (resp.reason === undefined && error.startsWith('No pending auth for '));
+          resolve(noPending ? { kind: 'no_pending', error } : { kind: 'refused', error });
         }
       } catch {
-        console.error('✗ Invalid response from server.');
-        resolve(false);
+        resolve({ kind: 'refused', error: 'Invalid response from server.' });
       }
       client.end();
     });
 
     client.on('error', () => {
       // No server listening: handle based on persist flag
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
 
     client.on('close', () => {
       // If we haven't resolved yet, the server wasn't listening
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
   });
 
-  const delivered = await waitForServer;
+  const outcome = await waitForServer;
+  const delivered = outcome.kind === 'delivered';
+
+  if (outcome.kind === 'refused') {
+    persistValue = '';
+    console.error(`[FAIL] ${outcome.error}`);
+    // Pause only for an attended window: with no TTY on stdin there is nobody
+    // to press Enter (readline on an ended stdin would never settle).
+    if (serverLaunched && process.stdin.isTTY) await waitForEnterToClose();
+    process.exit(1);
+  }
 
   if (!delivered) {
     if (!persist) {
-      console.error(`ℹ No waiting request — use --persist to store.`);
+      if (outcome.kind === 'no_pending') {
+        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value; use --persist to store it.`);
+      } else {
+        console.error(`[INFO] No waiting request -- use --persist to store.`);
+      }
       process.exit(1);
     }
 
@@ -401,7 +436,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret stored for ${name}.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -411,7 +446,7 @@ async function handleSet(args: string[]): Promise<void> {
     try {
       const kept = storeSecret(name, persistValue, existing);
       console.error(`✓ Secret also stored for future use.`);
-      if (!kept) console.error(`  Stored as a new secret (new, or expired and already removed): Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
+      if (!kept) console.error(`  Stored as a new secret: Network policy: allow, members: all. Use 'apra-fleet secret --update ${name} --deny' to restrict.`);
     } catch (err: any) {
       console.error(`✗ Failed to store secret: ${err.message}`);
       process.exit(1);
@@ -421,34 +456,48 @@ async function handleSet(args: string[]): Promise<void> {
 }
 
 /**
- * Store a persistent secret. When a persistent record already existed, keep its
- * network policy, allowed members and (still-future) expiry. Returns true when
- * existing restrictions were kept (so the caller skips the default-policy hint).
+ * Hold a server-launched window open until the operator presses Enter (or
+ * stdin ends), so a refusal printed just before exit can be read.
+ */
+function waitForEnterToClose(): Promise<void> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      rl.close();
+      resolve();
+    };
+    rl.on('close', finish);
+    rl.question('Press Enter to close', () => finish());
+  });
+}
+
+/**
+ * Store a persistent secret through the shared re-set rule
+ * (credentialSetKeepingRestrictions): an existing persistent record keeps its
+ * network policy, allowed members and (still-future) expiry; a new name gets
+ * allow and all members. Returns true when existing restrictions were kept (so
+ * the caller skips the default-policy hint).
  */
 function storeSecret(
   name: string,
   value: string,
-  existing: ReturnType<typeof credentialList>[number] | undefined,
+  existing: CredentialMeta | null,
 ): boolean {
-  if (!existing) {
-    credentialSet(name, value, true, 'allow');
-    return false;
-  }
-  let expiresAt: string | undefined;
-  let expiredAt: string | undefined;
-  if (existing.expiresAt) {
-    if (new Date(existing.expiresAt).getTime() > Date.now()) expiresAt = existing.expiresAt;
-    else expiredAt = existing.expiresAt;
-  }
-  credentialSet(name, value, true, existing.network_policy, existing.allowedMembers, undefined, expiresAt);
-  const members = Array.isArray(existing.allowedMembers) ? existing.allowedMembers.join(',') : existing.allowedMembers;
-  console.error(
-    `  Kept existing restrictions: policy=${existing.network_policy}, members=${members}, expires=${expiresAt ?? 'never'}. ` +
-    `Use apra-fleet secret --update ${name} to change policy, members or TTL; it cannot clear a TTL or set the confirm policy - for that, run apra-fleet secret --delete ${name} then --set again.`,
+  const { meta, kept, droppedExpiredAt } = credentialSetKeepingRestrictions(
+    name, value, true, {}, { network_policy: 'allow', allowedMembers: '*' }, existing,
   );
-  if (expiredAt) {
+  if (!kept && droppedExpiredAt === undefined) return false;
+  const members = Array.isArray(meta.allowedMembers) ? meta.allowedMembers.join(',') : meta.allowedMembers;
+  console.error(
+    `  Kept existing restrictions: policy=${meta.network_policy}, members=${members}, expires=${meta.expiresAt ?? 'never'}. ` +
+    `Use apra-fleet secret --update ${name} to change policy, members or TTL; --ttl 0 clears the expiry and --confirm sets the confirm policy.`,
+  );
+  if (droppedExpiredAt) {
     console.error(
-      `  ! WARNING: the old expiry (${expiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
+      `  ! WARNING: the old expiry (${droppedExpiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
       `To set one: apra-fleet secret --update ${name} --ttl SECONDS`,
     );
   }

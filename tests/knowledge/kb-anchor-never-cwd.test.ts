@@ -51,6 +51,7 @@ vi.mock('../../src/services/knowledge/kb-providers.js', async importOriginal => 
 import { kbSessionPrime } from '../../src/tools/kb-session-prime.js';
 import { kbStats } from '../../src/tools/kb-stats.js';
 import { kbExport } from '../../src/tools/kb-export.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 interface Recorded {
   cwd: string | undefined;
@@ -87,14 +88,14 @@ beforeEach(() => {
     recorded.push({ cwd, remoteUrl, providers });
     return providers;
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   hoisted.real!.resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('a repo_path that does not exist on this host never anchors at the server cwd (apra-fleet-b4g.7)', () => {
+describe('a repo_path that does not exist on this host never anchors at the server cwd (apra-fleet-b4g.7)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_session_prime: URL-derived slug for the DB, the caller path for the anchor', async () => {
     const remoteUrl = `git@github.com:acme/anchor-cwd-prime-${tok}.git`;
     const fakeRemotePath = `C:\\Users\\member\\work\\anchor-cwd-prime-${tok}`;
@@ -148,7 +149,7 @@ describe('a repo_path that does not exist on this host never anchors at the serv
   });
 });
 
-describe('a repo_path that DOES exist still anchors at that path (apra-fleet-b4g.7 criterion 5)', () => {
+describe('a repo_path that DOES exist still anchors at that path (apra-fleet-b4g.7 criterion 5)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_session_prime anchors at the local clone', async () => {
     const remoteUrl = `git@github.com:acme/anchor-cwd-local-prime-${tok}.git`;
     const localClone = makeClone('local-clone', remoteUrl);

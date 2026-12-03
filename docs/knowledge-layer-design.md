@@ -117,7 +117,7 @@ KBEntry {
   superseded_at?: number       -- set when a newer entry replaces this one (never deleted)
 
   -- Ranking signals
-  use_count:    number         -- how many times retrieved and used
+  use_count:    number         -- how many times retrieved by an agent session (engine reads are not counted)
   last_accessed:number
 }
 ```

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 // apra-fleet-eft.37.5: enforcement test for
 // docs/workflow-core-boundary-refactoring.md's boundary rule -- CORE
-// (packages/apra-fleet-workflow/src) must stay domain-neutral. auto-sprint
+// (packages/apra-fleet-workflow/src) must stay domain-neutral. fleet-sprint
 // (packages/apra-fleet-se) is one workflow built on top of this generic
 // engine + viewer; it must never leak its own vocabulary (sprintId,
 // sprint-logs/old_sprints paths, verdict/prUrl, the beads extension's
@@ -245,7 +245,7 @@ function loadSrcContents() {
 }
 
 describe('boundary-no-domain-leakage', () => {
-    test('src/ has no forbidden se/auto-sprint identifiers outside the declared BOUNDARY-COMPAT shims', () => {
+    test('src/ has no forbidden se/fleet-sprint identifiers outside the declared BOUNDARY-COMPAT shims', () => {
         const contents = loadSrcContents();
         const shimRanges = resolveShimRanges(contents);
         const violations = [];
@@ -365,8 +365,7 @@ describe('boundary-no-domain-leakage', () => {
 
         const offenders = [];
         staticParts.split('\n').forEach((line, idx) => {
-            const withoutAutoSprint = line.replace(/auto-sprint/gi, '');
-            if (/sprint/i.test(withoutAutoSprint)) {
+            if (/sprint/i.test(line)) {
                 offenders.push(`template line ~${idx + 1}: ${line.trim()}`);
             }
         });

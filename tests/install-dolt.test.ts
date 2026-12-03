@@ -43,7 +43,7 @@ const DOLT_BINARY_NAME = process.platform === 'win32' ? 'dolt.exe' : 'dolt';
 const DOLT_PATH = path.join(mockHome, '.apra-fleet', 'bin', DOLT_BINARY_NAME);
 
 const BASE_MANIFEST = {
-  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {},
+  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {},
 };
 
 function makeFsMock(existingDolt = false) {

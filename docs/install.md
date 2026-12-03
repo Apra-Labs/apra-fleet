@@ -112,9 +112,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.apra-fleet/workflows/` | Installed workflows (`.installed.json` + one directory per workflow, built-in or user-authored); run with `apra-fleet workflow <name> [args...]` -- see `docs/authoring-workflows.md` |
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
-| `~/.claude/skills/pm/cost.js` | Auto-generated CJS module with sprint cost functions (all providers with PM) |
-| `~/.claude/workflows/auto-sprint.js` | Full auto-sprint workflow (Claude only) |
-| `~/.claude/skills/auto-sprint-args/` | Args contract for the `/auto-sprint` workflow (Claude only) |
+| `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
@@ -143,18 +141,14 @@ project-scope one also wins over the user-scope entry. Re-run `apra-fleet
 install` to (re)register. See "Dynamic Client Registration rejected (HTTP 404)" in
 [Troubleshooting](troubleshooting.md).
 
-### Two sprint entry points -- do not confuse them
+### The sprint engine
 
-`apra-fleet` ships **two separate, independently maintained** sprint
-implementations:
-
-| | `auto-sprint` (Claude Code workflow) | `fleet-sprint` (apra-fleet CLI workflow) |
-|---|---|---|
-| Written by | `install` (table above) | `install` populates `~/.apra-fleet/workflows/`; the engine ships as source inside the `@apralabs/apra-fleet` package |
-| Providers | Claude Code only | Any provider a fleet member is registered with (Claude, Codex, Copilot, Antigravity/agy, OpenCode) |
-| Source package | `packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js` | `packages/apra-fleet-se` (shipped unbundled as source) |
-| Model selection | Literal Claude model names | Fleet's `cheap`/`standard`/`premium` tier keywords, per-member |
-| How you run it | `/auto-sprint <bead-ids>` inside a Claude Code session (the Workflow tool) | `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ... --base ...`. See `packages/apra-fleet-se/docs/cli-reference.md` |
+`fleet-sprint` is the sprint engine: it runs against any provider a fleet
+member is registered with (Claude, Codex, Copilot, Antigravity/agy,
+OpenCode), uses Fleet's `cheap`/`standard`/`premium` tier keywords per
+member, and ships unbundled as source in `packages/apra-fleet-se`. Run it
+with `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ...
+--base ...` (see `packages/apra-fleet-se/docs/cli-reference.md`).
 
 There is no separate `fleet-sprint` bin: the root package's `bin` field
 contains only `apra-fleet`, and the engine is reached through
@@ -563,13 +557,34 @@ following so the manual steps above are not needed in the common cases:
   so it instead refuses (`E-UNINSTALL-EXE-IN-USE`, naming the pids) when another
   `apra-fleet.exe` process runs that same path; a holder that is not an
   `apra-fleet.exe` process, or whose path cannot be read, is not detected there.
-- **Idle supervisor.** An idle fleet-sprint supervisor is stopped in step 0
-  (the `ApraFleetSupervisor` scheduled task is ended, or the Linux user unit is
-  stopped, then `POST /api/shutdown` and a wait), checked again, and restarted
-  after the replacement. A live sprint makes the replacement refuse up front.
-  Every rollback from step 2 onward begins with the supervisor stop and ends
-  with its restart. If the old uninstall already removed the task or unit, the
-  restart reports that as a note, not a failure.
+- **Idle supervisor.** An idle fleet-sprint supervisor is stopped in step 0,
+  checked again, and restarted after the replacement. A live sprint makes the
+  replacement refuse up front. Every rollback from step 2 onward begins with the
+  supervisor stop and ends with its restart. If the old uninstall already
+  removed the task or unit, the restart reports that as a note, not a failure.
+  - *Linux stop.* The user unit is stopped, then `POST /api/shutdown` and a
+    wait for `/api/health` to stop answering.
+  - *Windows stop order.* The stop is graceful first: `POST /api/shutdown`
+    (the supervisor treats an unsigned loopback caller as the local admin), then
+    a wait of up to 30s for `/api/health` to stop answering. `schtasks /End` runs
+    only if health still answers and the task is Running, followed by a wait of
+    up to 5s. There is at most one `/End`, so a graceful exit is never undone by
+    a forced one. The documented At-log-on task runs node directly with no
+    respawn loop.
+  - *Windows restart.* A supervisor counts as task-managed when the scheduled
+    task exists in the root task folder, runs as the same user, and either its State is Running or `/api/health` reports an
+    all-digit pid. The pid is only matched against a digit pattern and never put
+    into a command; no process command line is read. Without the task the
+    supervisor is treated as manually started. Replace-full restarts a
+    task-managed supervisor with `schtasks /Run` even when the task is no longer
+    Running, then waits up to 30s for `/api/health`; if the supervisor does not
+    answer (e.g. a log-on task with no logon session over SSH), it reports the
+    manual restart command instead of "restarted". Trade-off: a registered task plus a supervisor started by hand is
+    restarted through the task.
+  - *Console close.* On Windows the member client's auto-start lock holder
+    listens for SIGHUP and SIGBREAK while it holds the lock, releasing it only
+    if the lock still carries this process's pid and timestamp. It exits only
+    when no other listener remains, so a host's own handler keeps control.
 - **`claude mcp remove`** runs on Windows from an absolute path with argv, never
   through `cmd.exe`, so a `claude.cmd` planted in the working folder cannot run.
 

@@ -9,6 +9,7 @@ import { kbDemote } from '../../src/tools/kb-demote.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // The BASE-BIBLE GATE on kb_bible_commit demoted tombstones, end to end against
 // a REAL temp git repository, a REAL SqliteProvider and the REAL kb_demote /
@@ -118,15 +119,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit base-bible gate on demoted tombstones', () => {
+describe('kb_bible_commit base-bible gate on demoted tombstones', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('scenario 1: demoted_ids naming an id the base bible lacks writes no tombstone and reports not_in_base_bible', async () => {
     // The base bible carries only an unrelated entry; X was never in any bible
     // this branch builds on (it exists only in another branch's bible).

@@ -147,7 +147,7 @@ function mockAbortCallTool(command) {
 // created, with the triggering error's evidence embedded in the PR body.
 // -----------------------------------------------------------------------
 test('finalizeAbort: >=1 commit beyond base -> branch pushed and [ABORTED] PR created with error evidence in body', async () => {
-    const branch = 'auto-sprint/abort-commits-exist';
+    const branch = 'fleet-sprint/abort-commits-exist';
     const { command, log } = buildMockCommand({
         commitCount: 2,
         prOutcome: 'created',
@@ -211,7 +211,7 @@ test('finalizeAbort: >=1 commit beyond base -> branch pushed and [ABORTED] PR cr
 // call at all (a zero-commit-abort is not worth an empty-diff PR).
 // -----------------------------------------------------------------------
 test('finalizeAbort: 0 commits beyond base -> no create-pull-request call, zero-commit-abort reason', async () => {
-    const branch = 'auto-sprint/abort-zero-commits';
+    const branch = 'fleet-sprint/abort-zero-commits';
     const { command, log } = buildMockCommand({ commitCount: 0 });
     const logs = [];
     const error = new SprintPlanRejectedError('Plan rejected after 3 rounds', { notes: null });
@@ -262,7 +262,7 @@ async function runAbortTerminalRecordScenario(tag) {
         workflow.on('state', (evt) => states.push(evt));
         const engine = new WorkflowEngine(workflow);
         const scriptPath = path.join(__dirname, '../fleet-sprint/runner.js');
-        const branch = `auto-sprint/mock-${tag}`;
+        const branch = `fleet-sprint/mock-${tag}`;
 
         let error = null;
         try {
@@ -337,7 +337,7 @@ test('mock sprint: a zero-commit sprint-abort dispatches no gh pr create but sti
 // the response body and surfaced.
 // -----------------------------------------------------------------------
 test('finalizeAbort: gh pr create "already exists" is swallowed, existing PR URL surfaced, no throw', async () => {
-    const branch = 'auto-sprint/abort-idempotent-pr';
+    const branch = 'fleet-sprint/abort-idempotent-pr';
     const { command, log } = buildMockCommand({
         commitCount: 1,
         prOutcome: 'already-exists',
@@ -426,7 +426,7 @@ const VCS_MODULE_SCRIPT = (prUrl) => ({
 });
 
 test('(5d5.1) an auth-classified git fetch failure heals once via onAuthFailure and the retry succeeds', async () => {
-    const branch = 'auto-sprint/abort-fetch-auth-heal';
+    const branch = 'fleet-sprint/abort-fetch-auth-heal';
     const { command, calls } = makeQueuedAbortCommandMock({
         'git fetch origin': [
             qfail("fatal: could not read Username for 'https://github.com': Device not configured"),
@@ -462,7 +462,7 @@ test('(5d5.1) an auth-classified git fetch failure heals once via onAuthFailure 
 });
 
 test('(5d5.1) an auth-classified git push failure heals once via onAuthFailure and the retry succeeds', async () => {
-    const branch = 'auto-sprint/abort-push-auth-heal';
+    const branch = 'fleet-sprint/abort-push-auth-heal';
     const { command, calls } = makeQueuedAbortCommandMock({
         'git fetch origin': [QOK('')],
         'git rev-list --count': [QOK('3')],
@@ -495,7 +495,7 @@ test('(5d5.1) an auth-classified git push failure heals once via onAuthFailure a
 });
 
 test('(5d5.1) self-heal invoked but the retry STILL fails: finalizeAbort() still throws (falls back to the existing "no PR lookup" log path), self-heal called exactly once, no infinite loop', async () => {
-    const branch = 'auto-sprint/abort-push-auth-still-fails';
+    const branch = 'fleet-sprint/abort-push-auth-still-fails';
     const { command, calls } = makeQueuedAbortCommandMock({
         'git fetch origin': [QOK('')],
         'git rev-list --count': [QOK('1')],
@@ -531,7 +531,7 @@ test('(5d5.1) self-heal invoked but the retry STILL fails: finalizeAbort() still
 });
 
 test('(5d5.1) omitting onAuthFailure preserves the pre-existing throw-on-auth-failure behavior (no heal, single attempt)', async () => {
-    const branch = 'auto-sprint/abort-push-auth-no-heal-wired';
+    const branch = 'fleet-sprint/abort-push-auth-no-heal-wired';
     const { command, calls } = makeQueuedAbortCommandMock({
         'git fetch origin': [QOK('')],
         'git rev-list --count': [QOK('1')],
@@ -559,7 +559,7 @@ test('(5d5.1) omitting onAuthFailure preserves the pre-existing throw-on-auth-fa
 });
 
 test('(5d5.1) the happy path (git ops succeed first try) is unaffected -- no self-heal call at all', async () => {
-    const branch = 'auto-sprint/abort-happy-path-unaffected';
+    const branch = 'fleet-sprint/abort-happy-path-unaffected';
     const { command, calls } = makeQueuedAbortCommandMock({
         'git fetch origin': [QOK('')],
         'git rev-list --count': [QOK('2')],
@@ -660,7 +660,7 @@ const PR_500_BODY = `${JSON.stringify({ message: 'Internal Server Error' })}\n50
 const PR_SUCCESS_BODY = (prUrl) => `${JSON.stringify({ number: 101, html_url: prUrl })}\n201`;
 
 test('(647.1.1.1) finalizeAbort PR call: a 401 heals once via provision_vcs_auth and the retry succeeds', async () => {
-    const branch = 'auto-sprint/abort-pr-401-heal';
+    const branch = 'fleet-sprint/abort-pr-401-heal';
     const prUrl = 'https://github.com/mock-org/mock-repo/pull/301';
     const { command, log } = buildMockCommandForPrRetry({
         commitCount: 1,
@@ -688,7 +688,7 @@ test('(647.1.1.1) finalizeAbort PR call: a 401 heals once via provision_vcs_auth
 });
 
 test('(647.1.1.1) finalizeAbort PR call: a 403 that still fails after the retry is degraded/logged, NOT thrown out of finalizeAbort', async () => {
-    const branch = 'auto-sprint/abort-pr-403-still-fails';
+    const branch = 'fleet-sprint/abort-pr-403-still-fails';
     const { command, log } = buildMockCommandForPrRetry({
         commitCount: 1,
         pullsQueue: [PR_403_BODY], // repeats -- both attempts fail identically
@@ -722,7 +722,7 @@ test('(647.1.1.1) finalizeAbort PR call: a 403 that still fails after the retry 
 });
 
 test('(647.1.1.1) finalizeAbort PR call: a non-auth failure (5xx) keeps today\'s throw-CommandError behavior exactly, with no self-heal call', async () => {
-    const branch = 'auto-sprint/abort-pr-5xx-no-heal';
+    const branch = 'fleet-sprint/abort-pr-5xx-no-heal';
     const { command, log } = buildMockCommandForPrRetry({
         commitCount: 1,
         pullsQueue: [PR_500_BODY],
@@ -784,7 +784,7 @@ function mockAbortCallToolFirstMemberDetailFails(command) {
 }
 
 test('finalizeAbort: a failed up-front member-provider resolution logs and degrades to the default chain -- does NOT throw', async () => {
-    const branch = 'auto-sprint/abort-provider-resolution-fails';
+    const branch = 'fleet-sprint/abort-provider-resolution-fails';
     const { command, log } = buildMockCommand({
         commitCount: 1,
         prOutcome: 'created',
@@ -830,9 +830,9 @@ test('finalizeAbort: the [ABORTED] PR body lists each reopened bead with its rea
         assert.ok(raw, `the [ABORTED] PR must be raised: ${JSON.stringify(log)}`);
         return withStagedBody(raw);
     };
-    const withReopen = await prBodyFor('auto-sprint/abort-reopen-listed', { reopenLog });
+    const withReopen = await prBodyFor('fleet-sprint/abort-reopen-listed', { reopenLog });
     check(withReopen.includes('Reopened by review'), `expected the Reopened by review section, got: ${withReopen}`);
     check(withReopen.includes('BD-7') && withReopen.includes('Re-Review') && withReopen.includes('First sentence names the defect.'), `expected bead id, site and reason, got: ${withReopen}`);
-    const without = await prBodyFor('auto-sprint/abort-no-reopen', {});
+    const without = await prBodyFor('fleet-sprint/abort-no-reopen', {});
     check(!without.includes('Reopened by review'), `a run with no reopen must have no such section, got: ${without}`);
 });

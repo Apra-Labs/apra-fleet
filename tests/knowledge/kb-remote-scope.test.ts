@@ -7,6 +7,7 @@ import { resolveProjectSlug } from '../../src/services/knowledge/project-slug.js
 import { getKbProviders, resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { kbCapture } from '../../src/tools/kb-capture.js';
 import { kbList } from '../../src/tools/kb-list.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // apra-fleet-b4g.1.5: a remote member's work folder path does not exist on
 // this host, so getKbProviders must resolve the SAME project KB it would from
@@ -32,14 +33,14 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-remote-scope-'));
   tok = path.basename(tmp).replace(/[^a-z0-9]/gi, '').toLowerCase();
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('resolveProjectSlug: nonexistent path + remote URL', () => {
+describe('resolveProjectSlug: nonexistent path + remote URL', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a Windows-style path that does not exist on this host resolves via the SSH remote URL', () => {
     const fakePath = `C:\\Users\\member\\work\\apra-fleet-${tok}`;
     const slug = resolveProjectSlug(fakePath, `git@github.com:Apra-Labs/apra-fleet-${tok}.git`);
@@ -97,7 +98,7 @@ describe('resolveProjectSlug: nonexistent path + remote URL', () => {
   });
 });
 
-describe('getKbProviders: nonexistent remote path matches the real local clone', () => {
+describe('getKbProviders: nonexistent remote path matches the real local clone', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a nonexistent remote-style path + remote URL resolves the same slug and dbPath as a real local clone with that same origin', async () => {
     const remoteUrl = `git@github.com:acme/remote-scope-${tok}.git`;
     const fakeRemotePath = `/definitely/does/not/exist/member-work/${tok}`;
@@ -111,7 +112,7 @@ describe('getKbProviders: nonexistent remote path matches the real local clone',
   });
 });
 
-describe('kb_capture + kb_list: remote member work folder round trip', () => {
+describe('kb_capture + kb_list: remote member work folder round trip', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('captures and reads back an entry scoped by repo_path + repo_remote_url, and the entry is invisible without the URL', async () => {
     // Stand in for a remote member's work folder: a REAL tmpdir with no git
     // origin remote of its own, but a real source file for the capture basis
@@ -139,7 +140,7 @@ describe('kb_capture + kb_list: remote member work folder round trip', () => {
   });
 });
 
-describe('backward compatibility: local-only call with no repo_remote_url', () => {
+describe('backward compatibility: local-only call with no repo_remote_url', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('still resolves via local derivation from repo_path alone', async () => {
     const remoteUrl = `git@github.com:acme/local-only-${tok}.git`;
     const localClone = makeRepo(tmp, 'local-only', remoteUrl);

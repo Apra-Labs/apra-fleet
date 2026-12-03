@@ -99,8 +99,13 @@ export class ReconnectingHttpTransport extends EventEmitter {
         });
         // Release the replaced session on the server too (HTTP DELETE, best
         // effort): stop() alone would leave it open there for good when the
-        // old connection died while the server stayed up.
-        if (old) releaseTransport(old);
+        // old connection died while the server stayed up. close() first
+        // cancels the old session's unanswered requests -- the server keeps a
+        // call running when only its session closes, so a dispatch whose
+        // response stream died would otherwise run on unseen and hold the
+        // member while this client retries. Awaited (bounded by close()'s
+        // own timeouts) so that cancel lands before the next request.
+        if (old) await releaseTransport(old);
     }
 
     /** Serialised: concurrent senders share one re-probe/reconnect. */
@@ -158,11 +163,11 @@ export class ReconnectingHttpTransport extends EventEmitter {
     }
 }
 
-/** Fire-and-forget release of a replaced inner transport. */
-function releaseTransport(t) {
+/** Best-effort release of a replaced inner transport; never rejects. */
+async function releaseTransport(t) {
     try {
         if (typeof t.close === 'function') {
-            Promise.resolve(t.close()).catch(() => { /* best effort */ });
+            await Promise.resolve(t.close()).catch(() => { /* best effort */ });
         } else {
             t.stop();
         }

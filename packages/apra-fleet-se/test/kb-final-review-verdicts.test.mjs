@@ -119,7 +119,7 @@ describe('apply(): demotion verdicts are judged at the final review only', () =>
         assert.deepEqual(v.demoted, ['kb-1']);
         assert.deepEqual(v.held, []);
         assert.deepEqual(v.noVerdict, ['kb-2', 'kb-3']);
-        assert.ok(logs.some((l) => /3 offered, 1 demoted, 0 held, 2 with no verdict \(kb-2, kb-3\)/.test(l)), logs.join('\n'));
+        assert.ok(logs.some((l) => /3 offered \[kb-1, kb-2, kb-3\], 1 demoted \[kb-1\], 0 held \[\], 2 with no verdict \[kb-2, kb-3\]/.test(l)), logs.join('\n'));
     });
 
     test('a final reviewer that returns neither field records every offered id as no-verdict', async () => {

@@ -7,7 +7,7 @@ import {
 
 // =============================================================================
 // apra-fleet-eft.78.3 -- unit coverage for the per-(role, cycle) session
-// registry that drives auto-sprint's "round resume". This isolates the core
+// registry that drives fleet-sprint's "round resume". This isolates the core
 // guard logic the engine wires into the planner (R1->R2->R3) and reviewer
 // (R1->R2->R3) dispatch sites in runner.js. The full end-to-end mock-sprint
 // wiring (planner R2 carries resume=, reviewer R2 carries reviewer R1's id,

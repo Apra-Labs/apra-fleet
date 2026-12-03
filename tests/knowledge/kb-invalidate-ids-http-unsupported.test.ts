@@ -16,6 +16,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { runWithSessionMember } from '../../src/services/tool-scope.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_invalidate {ids}, and a MEMBER session's kb_invalidate {files}, under
 // the http KB provider are typed refusals. Real
@@ -86,11 +87,11 @@ beforeAll(async () => {
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('kb-invalidate-ids-http-unsupported: server did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -99,15 +100,15 @@ beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-invalidate-http-'));
   fs.writeFileSync(path.join(folder, 'fixture.ts'), '// fixture cited by captured entries\n');
   remoteUrl = `https://example.invalid/kb-invalidate-http-${crypto.randomUUID()}.git`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
   fs.rmSync(folder, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_invalidate {ids} under the http KB provider', () => {
+describe('kb_invalidate {ids} under the http KB provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('rejects with the typed E-KB-HTTP-UNSUPPORTED error and sends nothing to the server', async () => {
     await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder });
     const providers = await getKbProviders(folder, remoteUrl);
@@ -127,9 +128,9 @@ describe('kb_invalidate {ids} under the http KB provider', () => {
   });
 });
 
-describe('kb_invalidate {files} from a MEMBER session under the http KB provider', () => {
-  beforeAll(() => backupAndResetRegistry());
-  afterAll(() => restoreRegistry());
+describe('kb_invalidate {files} from a MEMBER session under the http KB provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  beforeAll(() => backupAndResetRegistry(), GIT_HEAVY_TIMEOUT_MS);
+  afterAll(() => restoreRegistry(), GIT_HEAVY_TIMEOUT_MS);
 
   for (const kbMaintainer of [false, true]) {
     it(`rejects with the typed E-KB-HTTP-UNSUPPORTED error and sends nothing (kb_maintainer ${kbMaintainer})`, async () => {
@@ -154,7 +155,7 @@ describe('kb_invalidate {files} from a MEMBER session under the http KB provider
   }
 });
 
-describe('kb_invalidate {ids} under the sqlite KB provider is unchanged', () => {
+describe('kb_invalidate {ids} under the sqlite KB provider is unchanged', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('discards the entry: it is reported in discarded and drops out of kb_query', async () => {
     await kbSetup({ provider: 'sqlite' }, { folder });
     const providers = await getKbProviders(folder, remoteUrl);
@@ -171,7 +172,7 @@ describe('kb_invalidate {ids} under the sqlite KB provider is unchanged', () => 
   });
 });
 
-describe('memory contract taxonomy', () => {
+describe('memory contract taxonomy', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('registers E-KB-HTTP-UNSUPPORTED (read from the real taxonomy.json)', () => {
     const taxonomy = JSON.parse(fs.readFileSync(TAXONOMY_PATH, 'utf-8')) as {
       groups: Record<string, { codes: Array<{ code: string; $anchor: string }> }>;

@@ -54,7 +54,7 @@ if (state.bannerShown !== false) {
 // eft.23 fix: the JSON check now gates the first-run banner too (not just
 // welcome-back/nudges) — a JSON-typed tool's content[0] must never be
 // prefixed with the banner block, or machine callers that JSON.parse()
-// content[0] directly (e.g. auto-sprint's cli.mjs) break on the very first
+// content[0] directly (e.g. fleet-sprint's cli.mjs) break on the very first
 // call after a fresh install. The banner is deferred, not lost: it fires on
 // the next non-JSON active-tool call instead.
 // Optional notify callback is called for preamble and suffix (simulates sendLoggingMessage).

@@ -40,7 +40,6 @@ vi.mock('../src/services/credential-store.js', () => ({
   credentialList: vi.fn(),
   credentialDelete: vi.fn(),
   credentialUpdate: vi.fn(),
-  purgeExpiredCredentials: vi.fn(),
 }));
 
 /** Helper: create a temp source file and return its path. */

@@ -13,6 +13,7 @@ import { computeFileHashBatch } from '../../src/services/knowledge/file-hash.js'
 import { getMemberBibleView, resetMemberBibleViews } from '../../src/services/knowledge/member-bible-view.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Bible format v3 READERS: kb_import (and the member bible view, which shares
 // the loader) store the basis a v3 entry CARRIES -- never a re-hash of this
@@ -74,16 +75,16 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   resetMemberBibleViews();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_import of a v3 bible keeps the carried basis', () => {
+describe('kb_import of a v3 bible keeps the carried basis', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('cited file differs locally: stores the CARRIED hash, not the local one, and the predicate does not admit it', async () => {
     writeBible(3, [entry('kb-v3-differs', { source_file_hashes: { 'src/a.ts': FOREIGN_HASH } })]);
     const report = JSON.parse(await kbImport({ skip_sweep: true }, { folder: repo }));
@@ -134,7 +135,7 @@ describe('kb_import of a v3 bible keeps the carried basis', () => {
   });
 });
 
-describe('normal (non-import) capture still hashes local files', () => {
+describe('normal (non-import) capture still hashes local files', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a kb_capture-style capture computes its basis from the local file', async () => {
     const input: KBEntryInput = {
       type: 'knowledge', title: 'Local capture claim', summary: 'Local summary', content: 'Local content.',
@@ -156,7 +157,7 @@ describe('normal (non-import) capture still hashes local files', () => {
   });
 });
 
-describe('bible v3 parsing and the member bible view', () => {
+describe('bible v3 parsing and the member bible view', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('parseBibleText accepts v1, v2 and v3 shapes', () => {
     const e = entry('kb-parse');
     expect(parseBibleText(JSON.stringify([e]), 'x', 't')).toHaveLength(1);
@@ -187,7 +188,7 @@ describe('bible v3 parsing and the member bible view', () => {
 // this clone so the entry can still go stale when code drifts, but never
 // exported, never used for bible admission and never used for a mechanical
 // contradiction win.
-describe('legacy bible entries get a local freshness-only basis', () => {
+describe('legacy bible entries get a local freshness-only basis', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const BASE = { baseBranch: 'main', baseCommit: 'a'.repeat(40) };
 
   function row(id: string): { source_file_hashes: string; local_basis_only: number; stale: number } {

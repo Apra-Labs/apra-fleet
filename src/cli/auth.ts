@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { escapePowerShellArg } from '../utils/shell-escape.js';
+import { escapePowerShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { windowsExecutable } from '../os/windows-executable.js';
+import { FLEET_ENV_MARKER, envSourceLine } from '../os/os-commands.js';
+import { writeOwnerOnlyFileAtomicStrict } from './config.js';
 
 /** Provider -> auth env var name */
 const PROVIDER_AUTH_ENV: Record<string, string> = {
@@ -81,7 +83,7 @@ async function parseTokenArgs(
   }
   const validProviders = Object.keys(PROVIDER_AUTH_ENV);
   if (!validProviders.includes(provider)) {
-    console.error(`Error: Unknown provider "${provider}". Valid: ${validProviders.join(', ')}`);
+    console.error(`Error: Unknown provider. Supported: ${validProviders.join(", ")}`);
     process.exit(1);
   }
 
@@ -393,10 +395,58 @@ async function provisionEnvVarForMember(provider: string, token: string, memberN
 }
 
 // ---------------------------------------------------------------------------
-// --api-key: set provider API key in shell profiles / system env
+// --api-key: set provider API key in an owner-only env file (POSIX) / user env (Windows)
 // ---------------------------------------------------------------------------
 
-function setApiKeyInProfiles(envVarName: string, value: string): void {
+/** Profiles that source the env file: the same set as LinuxCommands/MacOSCommands envProfileFiles(). */
+function operatorProfileNames(): string[] {
+  return process.platform === 'darwin'
+    ? ['.bashrc', '.zshrc', '.zshenv', '.profile']
+    : ['.bashrc', '.profile'];
+}
+
+/**
+ * The owner-only file holding NAME on this host: $HOME/.apra-fleet/env/NAME,
+ * the path envSourceLine() hard-codes (so never FLEET_DIR / a data-dir override).
+ */
+function operatorEnvFilePath(envVarName: string): string {
+  return path.join(os.homedir(), '.apra-fleet', 'env', envVarName);
+}
+
+/** Escape a string for a literal match inside a RegExp. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Rewrite one profile's text: replace EVERY `export NAME=` line (marked,
+ * hand-written or indented -- the unanchored unsetEnvSedExpr(name, {all:true})
+ * match; `export NAME_OTHER=` does not match). A line that starts with the
+ * export becomes `<indent>: # removed by apra-fleet auth`, so an enclosing
+ * `if ...; then` block never ends up empty (a syntax error); any other matching
+ * line (e.g. a one-line `case` arm, where a no-op would drop the pattern and
+ * `;;`) is deleted. Drop any earlier source line for NAME
+ * (envSourceLineSedExpr semantics); keep every other line unchanged; then
+ * append exactly one envSourceLine(NAME) on its own line.
+ */
+export function migrateProfileContent(content: string, envVarName: string): string {
+  const exportRe = new RegExp(`export ${escapeRegExp(envVarName)}=`);
+  const leadingExportRe = new RegExp(`^\\s*export ${escapeRegExp(envVarName)}=`);
+  const sourceRe = new RegExp(`\\.apra-fleet/env/${escapeRegExp(envVarName)}".*# ${escapeRegExp(FLEET_ENV_MARKER)}`);
+  const hadTrailingNewline = content.endsWith('\n');
+  const lines = content.split('\n');
+  if (hadTrailingNewline) lines.pop();
+  let kept = lines
+    .filter(l => !sourceRe.test(l) && (!exportRe.test(l) || leadingExportRe.test(l)))
+    .map(l => (exportRe.test(l) ?`${/^\s*/.exec(l)![0]}: # removed by apra-fleet auth` : l))
+    .join('\n');
+  if (kept.length > 0) kept += '\n';
+  return `${kept}${envSourceLine(envVarName)}\n`;
+}
+
+interface ProfileMigration { envFile: string; migrated: string[]; failed: string[] }
+
+function setApiKeyInProfiles(envVarName: string, value: string): ProfileMigration | undefined {
   if (process.platform === 'win32') {
     // Windows: set as user-level persistent environment variable. The script is
     // passed via -EncodedCommand with no cmd.exe in between, so only PowerShell
@@ -416,51 +466,76 @@ function setApiKeyInProfiles(envVarName: string, value: string): void {
       // surface either; report only the exit status.
       throw new Error(`powershell exited with status ${err?.status ?? 'unknown'} while setting ${envVarName}`);
     }
-    return;
+    return undefined;
   }
 
-  // Linux / macOS: append to shell profiles
+  // Linux / macOS: the key never goes into a shell profile (often 0644). It
+  // lives in its own file under a 0700 dir, written owner-only (0600) from the
+  // first byte via an exclusive temp file renamed over the destination. Only
+  // once that succeeded is any profile touched: each gets a path-only source
+  // line, and loses every old `export NAME=` line (re-running this command is
+  // the migration of a key an older release wrote into the profiles). If the
+  // key file cannot be written, every profile stays byte-identical. Errors
+  // here name paths only, never the value.
+  const envFile = operatorEnvFilePath(envVarName);
+  const envDir = path.dirname(envFile);
+  fs.mkdirSync(envDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(envDir, 0o700);
+  // escapeForDoubleQuotes leaves `!` alone: a sourced file is not
+  // history-expanded, so `\!` would keep its backslash.
+  writeOwnerOnlyFileAtomicStrict(envFile, `export ${envVarName}="${escapeForDoubleQuotes(value, false)}" # ${FLEET_ENV_MARKER}\n`);
+
+  // A profile that cannot be rewritten is not skipped silently: it may still
+  // hold an old plaintext export, so its path is reported and the command
+  // fails. The other profiles are still migrated.
   const home = os.homedir();
-  const profiles = process.platform === 'darwin'
-    ? ['.bashrc', '.zshrc', '.profile'].map(f => path.join(home, f))
-    : ['.bashrc', '.profile'].map(f => path.join(home, f));
-
-  // Escape value for use inside double-quoted bash string
-  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/`/g, '\\`');
-  const exportLine = `export ${envVarName}="${escaped}"`;
-
-  for (const profile of profiles) {
+  const migrated: string[] = [];
+  const failed: string[] = [];
+  for (const name of operatorProfileNames()) {
+    const profile = path.join(home, name);
     try {
-      let content = fs.existsSync(profile) ? fs.readFileSync(profile, 'utf-8') : '';
-      // Remove any existing export for this var
-      content = content.split('\n').filter(l => !l.match(new RegExp(`^export ${envVarName}=`))).join('\n');
-      if (!content.endsWith('\n') && content.length > 0) content += '\n';
-      content += `${exportLine}\n`;
-      fs.writeFileSync(profile, content);
-    } catch { /* best effort per profile */ }
+      const content = fs.existsSync(profile) ? fs.readFileSync(profile, 'utf-8') : '';
+      fs.writeFileSync(profile, migrateProfileContent(content, envVarName));
+      migrated.push(profile);
+    } catch {
+      failed.push(profile);
+    }
   }
+  return { envFile, migrated, failed };
 }
 
 async function handleApiKey(args: string[]): Promise<void> {
   const { provider, token } = await parseTokenArgs(args, '--api-key');
 
   const envVarName = PROVIDER_AUTH_ENV[provider];
+  // Echo the provider as the matching literal key of the known-provider table,
+  // not the parsed value: it was validated against that table, and printing the
+  // table's own key keeps credential-adjacent input out of the log call.
+  const providerLabel = Object.keys(PROVIDER_AUTH_ENV).find(k => k === provider) ?? 'provider';
 
+  let result: ProfileMigration | undefined;
   try {
-    setApiKeyInProfiles(envVarName, token);
-    if (process.platform === 'win32') {
-      console.log(`✓ API key set for ${provider}`);
-      console.log(`  Env var: ${envVarName} (user-level, persistent)`);
-    } else {
-      const profiles = process.platform === 'darwin'
-        ? ['~/.bashrc', '~/.zshrc', '~/.profile']
-        : ['~/.bashrc', '~/.profile'];
-      console.log(`✓ API key set for ${provider}`);
-      console.log(`  Env var: ${envVarName}`);
-      console.log(`  Profiles updated: ${profiles.join(', ')}`);
-    }
+    result = setApiKeyInProfiles(envVarName, token);
   } catch (err: any) {
     console.error(`✗ Failed to set API key: ${err.message}`);
+    process.exit(1);
+  }
+  if (!result) {
+    console.log(`✓ API key set for ${providerLabel}`);
+    console.log(`  Env var: ${envVarName} (user-level, persistent)`);
+    return;
+  }
+  const { envFile, migrated, failed } = result;
+  console.log(`${failed.length ? '[WARN]' : '[OK]'} API key set for ${providerLabel}`);
+  console.log(`  Env var: ${envVarName}`);
+  console.log(`  Stored in: ${envFile} (owner-only, mode 0600)`);
+  if (migrated.length) {
+    console.log(`  Profiles that only source that file (no key in them): ${migrated.join(', ')}`);
+  }
+  if (failed.length) {
+    // Paths only, never the value.
+    console.error(`[FAIL] Could not rewrite these profiles; they may still hold an old plaintext key: ${failed.join(', ')}`);
+    console.error('  Fix their permissions and re-run this command.');
     process.exit(1);
   }
 }

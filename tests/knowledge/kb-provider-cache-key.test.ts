@@ -6,6 +6,7 @@ import { execFileSync } from 'child_process';
 import { getKbProviders, resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { kbCapture } from '../../src/tools/kb-capture.js';
 import { KbCaptureRejected } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // apra-fleet-b4g.2.2: pins apra-fleet-b4g.2.1's provider-cache-key fix --
 // getKbProviders is now keyed by (slug, repoPath), NOT slug alone. Before the
@@ -40,14 +41,14 @@ let tmp: string;
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-cache-key-'));
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('provider cache key: (slug, repoPath), not slug alone (apra-fleet-b4g.2.1)', () => {
+describe('provider cache key: (slug, repoPath), not slug alone (apra-fleet-b4g.2.1)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('case 1: same slug, different repoPath -- each call is anchored at ITS OWN path, not the first caller\'s', async () => {
     const tok = path.basename(tmp).replace(/[^a-z0-9]/gi, '').toLowerCase();
     const remote = `git@github.com:acme/shared-${tok}.git`;

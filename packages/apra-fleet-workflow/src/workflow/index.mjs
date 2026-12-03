@@ -303,7 +303,7 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   authoritative"). When `agentType` names a role that publishes its own output
  *   contract (apra-pm's role-owned schema design), callers MUST source this value
  *   from that role's published schema via their application-layer adapter (e.g.
- *   `contracts.mjs`'s `SCHEMAS.<name>` for auto-sprint) rather than authoring an
+ *   `contracts.mjs`'s `SCHEMAS.<name>` for fleet-sprint) rather than authoring an
  *   independent, parallel definition here. Two independently-authored schemas for
  *   the same role is the double-specification hazard this single-source rule
  *   exists to prevent; the workflow layer itself stays generic and does not (and
@@ -349,7 +349,7 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {(sessionId: string, meta: { member?: string, agent?: string, usage?: object }) => void} [onSessionId]
  *   Optional best-effort callback invoked with the resumable session id that execute_prompt
  *   promoted into structuredContent.sessionId (apra-fleet-eft.78.1), on a non-error dispatch
- *   that actually produced one. Lets a caller (the auto-sprint engine's per-role round-resume
+ *   that actually produced one. Lets a caller (the fleet-sprint engine's per-role round-resume
  *   registry, apra-fleet-eft.78.3) record each dispatch's session id per (role, cycle) so it
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
@@ -393,9 +393,12 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   throw, the pre-existing behavior). Each poll is a cheap re-dispatch attempt (the
  *   server rejects busy calls in milliseconds with no side effects).
  * @property {number} [busyPollMs] - Poll interval (ms) for the busy-wait above. Default 15s.
+ * @property {boolean} [kb_off] - Pass-through to execute_prompt's kb_off: the dispatch runs
+ *   with the knowledge bank off (its member sessions list no kb_* tools and a kb_* call is
+ *   refused for the duration of the call). Omitted = unchanged behavior.
  * @property {string} [sprint_id] - Opaque sprint identity to pass straight through to
  *   execute_prompt's server-side reservation check (apra-fleet-eft.29.1). Callers that
- *   also reserve members via member_reservation (e.g. auto-sprint's
+ *   also reserve members via member_reservation (e.g. fleet-sprint's
  *   createMemberReservationClient) should pass the SAME token here so a dispatch from
  *   the owning sprint is recognized as such even when the fleet server this call
  *   dispatches through is a pre-existing shared singleton with no per-sprint
@@ -1280,6 +1283,8 @@ export class FleetWorkflow extends EventEmitter {
                 agent: opts.agentType,
                 // apra-fleet-eft.29.1: pass-through opt-in, see AgentOptions.sprint_id above.
                 sprint_id: opts.sprint_id,
+                // Knowledge-bank-off dispatch, see AgentOptions.kb_off.
+                kb_off: opts.kb_off,
                 // F10: default to a self-contained (non-resumed) session for
                 // the INITIAL dispatch of a workflow-authored prompt. See
                 // AgentOptions.resume above and apra-fleet-unw.3. The
@@ -1444,7 +1449,7 @@ export class FleetWorkflow extends EventEmitter {
                     // result forwards its permissionDenied block the same way, and
                     // dispatched:false (nothing was sent to the member) is kept so a
                     // caller can tell a setup-time failure from one where the agent ran.
-                    throw markErrorLogged(new AgentDispatchError(`[Workflow Error] Agent dispatch failed (${structured.reason || 'unknown'}): ${text}`, { details: { text, reason: structured.reason, member: opts.member_name || opts.member_id, ...(structured.usageLimit ? { usageLimit: structured.usageLimit } : {}), ...(structured.permissionDenied ? { permissionDenied: structured.permissionDenied } : {}), ...(structured.sessionId ? { sessionId: structured.sessionId } : {}), ...(reportedModel ? { model: reportedModel, modelSource: reportedModelSource } : {}), ...(structured.dispatched === false ? { dispatched: false } : {}) } }));
+                    throw markErrorLogged(new AgentDispatchError(`[Workflow Error] Agent dispatch failed (${structured.reason || 'unknown'}): ${text}`, { details: { text, reason: structured.reason, member: opts.member_name || opts.member_id, ...(structured.usageLimit ? { usageLimit: structured.usageLimit } : {}), ...(structured.permissionDenied ? { permissionDenied: structured.permissionDenied } : {}), ...(structured.sessionId ? { sessionId: structured.sessionId } : {}), ...(structured.detachedDispatch ? { detachedDispatch: structured.detachedDispatch } : {}), ...(reportedModel ? { model: reportedModel, modelSource: reportedModelSource } : {}), ...(structured.dispatched === false ? { dispatched: false } : {}) } }));
                 }
 
                 // A fleet TOOL/TRANSPORT failure that carries no
@@ -1473,7 +1478,7 @@ export class FleetWorkflow extends EventEmitter {
                 // (promoted into structuredContent.sessionId by execute_prompt
                 // in apra-fleet-eft.78.1) to the caller via an optional callback,
                 // WITHOUT changing agent()'s string/parsed return contract. The
-                // auto-sprint engine uses this to record each dispatch's session
+                // fleet-sprint engine uses this to record each dispatch's session
                 // per (role, cycle) so it can resume the same role's session
                 // across rounds within a cycle (runner.js's round-session
                 // registry). Fired only on a non-error dispatch that actually

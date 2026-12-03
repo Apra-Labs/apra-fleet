@@ -73,14 +73,14 @@ beforeEach(async () => {
   setupGitSuccess();
   provider = new SqliteProvider(':memory:');
   await provider.init();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_session_prime', () => {
+describe('kb_session_prime', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('cold session: stale_files has entries, session_warm=false', async () => {
     const filePath = path.join(tmpDir, 'cold.ts');
     fs.writeFileSync(filePath, 'const cold = true;');
@@ -142,6 +142,7 @@ describe('kb_session_prime', () => {
 // ---------------------------------------------------------------------------
 
 import type { KBEntry } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const mockPrime = vi.hoisted(() => vi.fn());
 const mockProjectQuery = vi.hoisted(() => vi.fn());
@@ -235,7 +236,7 @@ function commitBible(dir: string): void {
     'commit', '-q', '--no-verify', '-m', 'bible', '--', '.fleet/kb-canonical.json'], { cwd: dir });
 }
 
-describe('kb_session_prime graph-neighbor expansion', () => {
+describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // ISOLATION (F1/D1, KB c5a129ed): the canonical-bible cold-seed resolves the
   // repo root via resolveRepoPath() -> process.cwd() when no repo_path is given
   // (kb-session-prime.ts:90-91). Any test here whose live+neighbor hits stay
@@ -274,12 +275,12 @@ describe('kb_session_prime graph-neighbor expansion', () => {
 
     emptyCwdDir = makeSelfRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-prime-neighbor-cwd-')));
     cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(emptyCwdDir);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(emptyCwdDir, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('appends neighbor-derived entries below direct hits with via marker', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a'), entry('b')]));
@@ -468,7 +469,7 @@ describe('kb_session_prime graph-neighbor expansion', () => {
 // dynamic import per test.
 // ---------------------------------------------------------------------------
 
-describe('kb_session_prime canonical-bible cold-seed', () => {
+describe('kb_session_prime canonical-bible cold-seed', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let cwdSpy: ReturnType<typeof vi.spyOn>;
   let bibleTmpDir: string;
 
@@ -526,12 +527,12 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
 
     bibleTmpDir = makeSelfRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-canonical-test-')));
     cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(bibleTmpDir);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(bibleTmpDir, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('cold KB + fixture canonical file: entries appear via canonical-bible below live hits', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a')]));
@@ -844,7 +845,7 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
 // mockGetProvider/mockGetKbProviders/mockValidateFilePaths).
 // ---------------------------------------------------------------------------
 
-describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
+describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const globalBibleDir = path.join(FLEET_DIR, 'knowledge', 'global');
   const globalBiblePath = path.join(globalBibleDir, 'kb-canonical-global.json');
   let cwdSpy: ReturnType<typeof vi.spyOn>;
@@ -908,13 +909,13 @@ describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
 
     // Clean slate in case a prior run left the real global bible file behind.
     fs.rmSync(globalBiblePath, { force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(emptyCwdDir, { recursive: true, force: true });
     fs.rmSync(globalBiblePath, { force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('cold KB + fixture global bible: entries appear via canonical-bible-global below live hits', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a')]));

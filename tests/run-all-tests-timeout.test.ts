@@ -131,6 +131,22 @@ async function waitForMarkerToDisappear(marker: string, timeoutMs = 15_000): Pro
   return countMarkerProcesses(marker);
 }
 
+/**
+ * Polls (cheap fs check, no process-table scan) until `file` exists. The stub
+ * writes it as its first act, proving it really started. A process-table scan
+ * (Get-CimInstance, often >1s on a loaded Windows runner) cannot be used for
+ * this: the runner's own timeout may kill the stub before a slow scan ever
+ * observes it, yielding a false 0.
+ */
+async function waitForReadyFile(file: string, timeoutMs = 15_000): Promise<boolean> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (fs.existsSync(file)) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return fs.existsSync(file);
+}
+
 describe('run-all-tests.mjs wall-clock bound (apra-fleet-qe83.3)', () => {
   const spawnedPids: number[] = [];
   let hangScriptDir: string;
@@ -152,7 +168,13 @@ describe('run-all-tests.mjs wall-clock bound (apra-fleet-qe83.3)', () => {
     // that naive join. A bare file path has no such problem on any shell.
     hangScriptDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'qe83-3-hang-'));
     hangScriptFile = path.join(hangScriptDir, `hang-forever-${marker}.mjs`);
-    fs.writeFileSync(hangScriptFile, 'setInterval(function () {}, 1000);\n');
+    const readyFile1 = path.join(hangScriptDir, 'ready');
+    fs.writeFileSync(
+      hangScriptFile,
+      "import fs from 'node:fs';\n" +
+      `fs.writeFileSync(${JSON.stringify(readyFile1)}, 'up');\n` +
+      'setInterval(function () {}, 1000);\n',
+    );
 
     // 'node' (bare command, resolved via PATH), not process.execPath: the
     // suite's cmd/args are joined into a single command-line string by
@@ -166,7 +188,7 @@ describe('run-all-tests.mjs wall-clock bound (apra-fleet-qe83.3)', () => {
 
     const child = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'run-all-tests.mjs')], {
       cwd: repoRoot,
-      env: { ...process.env, APRA_TEST_SUITES_JSON: suites, APRA_TEST_TIMEOUT_MS: '1500' },
+      env: { ...process.env, APRA_TEST_SUITES_JSON: suites, APRA_TEST_TIMEOUT_MS: '4000' },
       windowsHide: true,
     });
     if (child.pid) spawnedPids.push(child.pid);
@@ -179,10 +201,10 @@ describe('run-all-tests.mjs wall-clock bound (apra-fleet-qe83.3)', () => {
     // The stub really is alive shortly after spawn -- otherwise a "killed
     // within timeout" result would be indistinguishable from "never
     // actually ran".
-    expect(await waitForMarkerProcesses(marker, 1, 15_000)).toBeGreaterThan(0);
+    expect(await waitForReadyFile(readyFile1)).toBe(true);
 
     // Race the runner's own exit against a generous outer deadline (well
-    // past APRA_TEST_TIMEOUT_MS=1500, to leave headroom for process-table
+    // past APRA_TEST_TIMEOUT_MS=4000, to leave headroom for process-table
     // scans/taskkill) -- this must resolve via the runner exiting on its
     // own, not the outer deadline, or the fix regressed.
     const timedOut = await Promise.race([
@@ -250,7 +272,9 @@ describe('apra-fleet-se scripts/run-tests.mjs wall-clock bound (apra-fleet-qe83.
     fs.writeFileSync(
       fixtureFile,
       "import test from 'node:test';\n" +
+      "import fs from 'node:fs';\n" +
       "test('never resolves', () => {\n" +
+      `  fs.writeFileSync(${JSON.stringify(path.join(fixtureDir, 'ready'))}, 'up');\n` +
       "  setInterval(() => {}, 1000);\n" +
       "  return new Promise(() => {});\n" +
       "});\n"
@@ -276,7 +300,7 @@ describe('apra-fleet-se scripts/run-tests.mjs wall-clock bound (apra-fleet-qe83.
       fixtureFile,
     ], {
       cwd: sePkgRoot,
-      env: { ...process.env, APRA_TEST_TIMEOUT_MS: '1500' },
+      env: { ...process.env, APRA_TEST_TIMEOUT_MS: '4000' },
       windowsHide: true,
     });
     if (child.pid) spawnedPids.push(child.pid);
@@ -286,11 +310,11 @@ describe('apra-fleet-se scripts/run-tests.mjs wall-clock bound (apra-fleet-qe83.
       child.on('exit', (code) => { exitCode = code; resolve(); });
     });
 
-    // The hanging worker really is alive shortly after spawn -- otherwise a
-    // "killed within timeout" result would be indistinguishable from "never
-    // actually ran". node --test's per-file process isolation means this is
-    // proving the WORKER survives, not just the top run-tests.mjs process.
-    expect(await waitForMarkerProcesses(marker, 1, 15_000)).toBeGreaterThan(0);
+    // The hanging worker really started (it wrote its ready file) --
+    // otherwise a "killed within timeout" result would be indistinguishable
+    // from "never actually ran". A ready file, not a process-table scan: the
+    // runner's timeout can kill the worker before a slow scan observes it.
+    expect(await waitForReadyFile(path.join(fixtureDir, 'ready'))).toBe(true);
 
     const timedOut = await Promise.race([
       exitPromise.then(() => false),

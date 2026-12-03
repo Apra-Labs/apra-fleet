@@ -61,13 +61,13 @@ const RUNNER_PATH = path.join(__dirname, '../fleet-sprint/runner.js');
 // The dispatchRole engine: since apra-fleet-3swo.5.7 the ONLY module in the
 // dispatch-ladder set that makes an agent() call at all.
 const DISPATCH_ROLE_PATH = path.join(__dirname, '../fleet-sprint/dispatch-role.mjs');
-// Branch-split convention (established when the three auto-sprint
-// stabilization fixes -- auto-sprint-9's branch-adopt fix, auto-sprint-3's
+// Branch-split convention (established when the three fleet-sprint
+// stabilization fixes -- stabilization fix 9's branch-adopt fix, stabilization fix 3's
 // bdListScoped rewrite, and the failSoft-discrimination follow-up -- were
 // moved to feat/fleet-reorg and this branch was rebased on top of it):
 // feat/fleet-reorg carries only those stabilization fixes and has NO
 // eft-feature-specific runner.js additions, so ITS copy of this test asserts
-// 18 command() sites. THIS branch (auto-sprint/eft-service) additionally
+// 18 command() sites. THIS branch (fleet-sprint/eft-service) additionally
 // carries eft-feature work (e.g. finalizeAbort()'s two dispatch sites,
 // supervisor-skeleton additions) on top of that same base. Do not resolve a
 // future count mismatch between the two branches by just copying one
@@ -473,7 +473,10 @@ const DISPATCH_ROLE_PATH = path.join(__dirname, '../fleet-sprint/dispatch-role.m
 // 14 -> 16: createBaseBibleIds (the post-harvest no-tombstone drop) reads the base
 // bible at the merge-base with `git ls-tree` and `git show` on the maintainer;
 // both pass member_name and are failSoft.
-const EXPECTED_COMMAND_COUNT = 16;
+// 16 -> 18: createBibleEntriesById (reported-wrong ids looked up in the branch
+// bible) reads `git show HEAD:<bible>` and, on a failed read, `git ls-tree`;
+// both pass member_name and are failSoft.
+const EXPECTED_COMMAND_COUNT = 18;
 // Bumped 9 -> 10 (2026-07-18): the doer max_turns-exhaustion resume path
 // (dispatchDoerResume) adds one new agent() call site -- a resume-and-continue
 // dispatch on the SAME session with an escalated max_turns, verified compliant

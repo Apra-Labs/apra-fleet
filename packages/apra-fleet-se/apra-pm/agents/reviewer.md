@@ -31,6 +31,10 @@ stating exactly which input is missing and `reopenIds: []`, `newTasks: []`.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, read the injected
@@ -82,6 +86,12 @@ silently.
    this field.
 5. If a KB entry you retrieved proves wrong in practice, name the entry and what was
    wrong in your review notes.
+   Also report them in the optional `kb_used` and `kb_wrong` fields of your structured
+   output: `kb_used` lists the ids of entries that actually shaped your review (not every
+   entry you glanced at), and `kb_wrong` lists `{id, reason}` for an entry you found wrong
+   or stale, with what is false and how you know. Copy ids verbatim; omit either field
+   when empty. They are telemetry; they do not replace `kb_promotions`, `kb_discards` or
+   `kb_demotions`.
 6. Report in `toolUse`: `kb` and `code` are each `used`, `unavailable` or `not_needed`;
    `note` says why for anything not `used`. `used` means the expected call was made
    (`kb_query` for kb -- `kb_session_prime` alone is not `used`; `code_impact`/

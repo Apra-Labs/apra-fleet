@@ -12,6 +12,7 @@ import { computeFileHashBatch } from '../../src/services/knowledge/file-hash.js'
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
 import type { KBEntryInput, ContentType, Confidence } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // T3.3 (F6/D6 e2e, HIGH-1 satisfiability proof): two-branch reconcile chain,
 // provider/tool level, in a real temp git repo + temp (in-memory) KB. Follows
@@ -101,7 +102,7 @@ beforeEach(async () => {
     global: provider,
     projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   process.chdir(prevCwd);
@@ -109,7 +110,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(repoDir, { recursive: true, force: true });
   fs.rmSync(otherCwd, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // Branch B's merged bible, in format v3 (entries may carry source_file_hashes).
 function writeBible(entries: BibleEntryFixture[]): string {
@@ -145,7 +146,7 @@ function challengerIdFor(originalId: string): string {
   return row.id;
 }
 
-describe('kb-reconcile two-branch e2e (T3.3, F6/D6)', () => {
+describe('kb-reconcile two-branch e2e (T3.3, F6/D6)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('duplicate skipped, refinement kept live alongside its predecessor, contradiction flagged, directive pending; then sweep + prefilter + export produce the reconciled bible', async () => {
     // --- Fixture files (real files in the temp git repo) -----------------
     // Repo-relative names (what the KB cites); abs() is where the file lives.

@@ -116,6 +116,12 @@ export class StreamableHttpTransport extends EventEmitter {
         this.options = options;
         this.controller = null;
         this.sessionId = null;
+        // Ids of requests sent on this session with no response yet. close()
+        // cancels them first: the server keeps a call running when its
+        // session merely closes, so releasing a session must not leave this
+        // client's own calls (e.g. a dispatch whose response stream died)
+        // running unseen on the server.
+        this.inFlight = new Set();
     }
 
     async start() {
@@ -171,7 +177,7 @@ export class StreamableHttpTransport extends EventEmitter {
             // ~300s idle bodyTimeout on response bodies -- so a single-shot
             // GET stream deterministically dies ~5 minutes into every
             // session, which used to emit 'close' and reject EVERY in-flight
-            // request (observed live killing auto-sprint runs mid-dispatch,
+            // request (observed live killing fleet-sprint runs mid-dispatch,
             // always at start+~304s). An idle timeout on a keepalive channel
             // is an expected, recoverable event: quietly reopen the stream
             // and only surface 'close'/'error' on deliberate stop() or
@@ -266,6 +272,7 @@ export class StreamableHttpTransport extends EventEmitter {
         if (eventType === 'message') {
             try {
                 const message = JSON.parse(eventData);
+                if (message && message.id !== undefined && message.method === undefined) this.inFlight.delete(message.id);
                 this.emit('message', message);
             } catch (e) {
                 console.error('[StreamableHttpTransport] parse error', e, eventData);
@@ -298,6 +305,8 @@ export class StreamableHttpTransport extends EventEmitter {
         // Issue 13): sporadic 'fetch failed' on an otherwise-healthy local
         // server was surfacing as sprint-fatal sync errors.
         const SEND_RETRY_DELAYS_MS = [500, 2000];
+        const isRequest = message && message.id !== undefined && typeof message.method === 'string';
+        if (isRequest) this.inFlight.add(message.id);
         let response;
         for (let attempt = 0; ; attempt++) {
             try {
@@ -310,6 +319,7 @@ export class StreamableHttpTransport extends EventEmitter {
                 break;
             } catch (err) {
                 if (attempt >= SEND_RETRY_DELAYS_MS.length || !isTransientFetchError(err)) {
+                    if (isRequest) this.inFlight.delete(message.id);
                     throw err;
                 }
                 await new Promise((resolve) => setTimeout(resolve, SEND_RETRY_DELAYS_MS[attempt]));
@@ -317,6 +327,7 @@ export class StreamableHttpTransport extends EventEmitter {
         }
         
         if (!response.ok) {
+            if (isRequest) this.inFlight.delete(message.id);
             // .status lets callers classify the failure (404 = unknown
             // session, rejected before any tool ran -- see
             // reconnecting-transport.mjs) without parsing the message.
@@ -339,11 +350,35 @@ export class StreamableHttpTransport extends EventEmitter {
      * effort and short-bounded), then stop(). stop() alone only aborts the
      * local streams and leaves the server's session, McpServer and any member
      * registry entry alive; short-lived callers (apra-fleet call, memberCall)
-     * must use close().
+     * must use close(). Requests still awaiting a response are cancelled
+     * first (see inFlight).
      */
     async close() {
         const sid = this.sessionId;
         if (sid) {
+            // Cancel this client's own unanswered requests first (explicit
+            // notifications/cancelled): the server stops those, while a bare
+            // session close would leave them running. Best effort, bounded.
+            const pending = [...this.inFlight];
+            this.inFlight.clear();
+            await Promise.all(pending.map(async (requestId) => {
+                try {
+                    const res = await undiciFetch(this.url, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json, text/event-stream',
+                            'mcp-session-id': sid,
+                            'mcp-protocol-version': '2024-11-05',
+                            ...(this.options.headers || {}),
+                        },
+                        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'client released its session' } }),
+                        signal: AbortSignal.timeout(5000),
+                        dispatcher: sseDispatcher,
+                    });
+                    if (res && res.body) await res.body.cancel().catch(() => {});
+                } catch { /* best effort: the session may already be gone */ }
+            }));
             try {
                 const res = await undiciFetch(this.url, {
                     method: 'DELETE',
