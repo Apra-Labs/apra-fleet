@@ -957,7 +957,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:52:31.612Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "8c049eb44ab17c481607a16f83cfbc1a999456a5",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
         "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs": "bfe6e7ab9fd2abf16f364b7f640e5a12863e93d2",
         "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
@@ -1010,7 +1010,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:32:17.001Z",
       "source_file_hashes": {
-        "memory-contract/v1/INVENTORY.md": "01ee9ee1c44776f666996b0d209822e7a92536d1",
+        "memory-contract/v1/INVENTORY.md": "096de6d1ecbaff1f85613bd849ffc1b6fc47a646",
         "memory-contract/v1/generate-contract.mjs": "496188d83a962b05aa64b5cab5dc3fec6217240a",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
         "tests/memory-contract-roster-guard.test.ts": "4b30b1181945497d4ba3a4123208f4b73de1fae4"
@@ -3100,11 +3100,12 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:32:13.373Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "8c049eb44ab17c481607a16f83cfbc1a999456a5",
-        "src/services/kb-off-members.ts": "bde5fb0254175d3192082be1530aa87a000bcda6",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
+        "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
+        "src/services/kb-off-members.ts": "81d19934491b1f23dc23d0746a070a38c17c7a41",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
-        "src/tools/execute-prompt.ts": "bed6878c708f31fed8261d1cf6b6881d1ac25761",
-        "tests/member-kb-off-scope.test.ts": "bf257c907c28f7a057d60b1896dc98b4fd9a5b60"
+        "src/tools/execute-prompt.ts": "122c0db250fc968b7080243fcd03c1f7c84d5d45",
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
       }
     },
     {
@@ -5579,9 +5580,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:52:28.545Z",
       "source_file_hashes": {
-        "src/services/kb-off-members.ts": "bde5fb0254175d3192082be1530aa87a000bcda6",
+        "src/services/kb-off-members.ts": "81d19934491b1f23dc23d0746a070a38c17c7a41",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
-        "tests/member-kb-off-scope.test.ts": "bf257c907c28f7a057d60b1896dc98b4fd9a5b60"
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
       }
     },
     {
