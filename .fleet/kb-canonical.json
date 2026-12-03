@@ -3080,11 +3080,12 @@
     {
       "id": "8ec6bb9a-4a95-44e9-9cac-269d9a33a7a5",
       "type": "knowledge",
-      "title": "KB-off sprint: execute_prompt kb_off marks the member KB-off for the dispatch's lifetime",
-      "summary": "execute_prompt kb_off:true holds an in-memory per-member KB-off marker (src/services/kb-off-members.ts) for exactly the call's duration. Non-engine member sessions opened meanwhile register no kb_* tool, and kb_* calls from member sessions of that member are refused with E-KB-OFF.",
+      "title": "KB-off sprint: execute_prompt kb_off gates kb_* by server marker (local members) and CLI deny (claude)",
+      "summary": "execute_prompt kb_off:true holds an in-memory per-member KB-off marker (src/services/kb-off-members.ts) on the server that received the call, for exactly the call duration: non-engine member sessions that server opens meanwhile register no kb_* tool and their kb_* calls get E-KB-OFF. That covers local members only; a remote member session uses its own server. The dispatch is also given --disallowedTools for every kb_* tool where the provider has deniedToolsFlag (claude); other providers on remote members are not gated and the engine WARNs from the session_stats delta.",
       "symbols": [
         "beginMemberKbOff",
         "memberKbOffState",
+        "kbOffDeniedToolNames",
         "scopeGatedServer",
         "executePrompt"
       ],
@@ -3093,7 +3094,8 @@
         "src/services/tool-registry.ts",
         "src/tools/execute-prompt.ts",
         "packages/apra-fleet-se/fleet-sprint/runner.js",
-        "tests/member-kb-off-scope.test.ts"
+        "tests/member-kb-off-scope.test.ts",
+        "src/providers/claude.ts"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:32:13.373Z",
