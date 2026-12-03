@@ -78,13 +78,18 @@ For each `{ originalId, challengerId }` in your input array:
 kb_query({ flagged_only: true })
 ```
 
-or direct `kb_list` lookups, to get both entries' full content, symbols, source_files,
-and confidence. `flagged_only` is exempt from the read tools' default filter and returns
-disputed entries of every tier. A direct `kb_query`/`kb_list` lookup, by contrast, returns
-only CONFIRMED undisputed entries unless you pass an explicit tier list, and either side
-of a pair is usually not CONFIRMED -- so always pass
-`confidence: ["CONFIRMED", "INFERRED", "UNVERIFIED"]` on those lookups
-(e.g. `kb_list({ confidence: ["CONFIRMED", "INFERRED", "UNVERIFIED"], tag: ... })`).
+returns the flagged entries with their full content, symbols, source_files, and
+confidence. `flagged_only` is exempt from the read tools' default filter and returns
+disputed entries of every tier.
+
+For a direct lookup of a single entry, use `kb_query` with an explicit `limit` and the
+explicit tier list, and query by the entry's title:
+`kb_query({ query: "<entry title>", limit: 5, confidence: ["CONFIRMED", "INFERRED", "UNVERIFIED"] })`.
+Without an explicit `limit` a member session's `kb_query` returns only summary rows and no
+content, so always pass `limit`. Either side of a pair is usually not CONFIRMED, so always
+pass the tier list. `kb_list` is a listing only: its rows carry id, type, confidence, title,
+summary, symbols, and source_files, never the entry content. Use it to enumerate candidates,
+not to read a pair's content (e.g. `kb_list({ confidence: ["CONFIRMED", "INFERRED", "UNVERIFIED"], tag: ... })`).
 
 ### Step 2: Active directive check (never auto-retired)
 
