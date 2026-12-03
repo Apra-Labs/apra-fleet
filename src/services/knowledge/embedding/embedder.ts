@@ -118,7 +118,12 @@ export class Embedder {
   private loading: Promise<EmbeddingRuntime | null> | null = null;
   private readonly retryInitialMs: number;
   private readonly retryMaxMs: number;
-  /** Consecutive failed loads (drives the backoff); 0 once a load succeeds. */
+  /**
+   * Consecutive failures -- failed loads and lost workers -- driving the
+   * backoff. Reset only when a document batch succeeds, not when a load
+   * succeeds: a worker that loads and then dies on the same batch keeps
+   * backing off further instead of reloading every 60 s.
+   */
   private failures = 0;
   private retryTimer: NodeJS.Timeout | null = null;
   private readonly readyListeners = new Set<() => void>();
@@ -245,7 +250,9 @@ export class Embedder {
     try {
       const runtime = await this.ensureLoaded();
       if (!runtime) return null;
-      return await runtime.embed(texts.map((t) => prefix + t), { priority });
+      const out = await runtime.embed(texts.map((t) => prefix + t), { priority });
+      if (priority === 'normal') this.failures = 0;
+      return out;
     } catch (err) {
       if (err instanceof EmbedWorkerLostError) {
         // The worker died under this request: the runtime is gone (onLost has
@@ -352,7 +359,6 @@ export class Embedder {
         if (this.failures > 0) {
           this.log(`embedding model ${profile.modelId}@${profile.revision} loaded on retry ${this.failures}; semantic search on`);
         }
-        this.failures = 0;
         for (const cb of [...this.readyListeners]) {
           try { cb(); } catch { /* a listener must not break the load */ }
         }

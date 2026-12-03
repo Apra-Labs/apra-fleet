@@ -144,6 +144,51 @@ describe('Embedder backoff after a lost worker', () => {
   });
 });
 
+describe('Embedder backoff in a load-then-crash loop', () => {
+  it('a worker that loads and then dies on the same batch backs off further each time; a successful batch resets it', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    let poison = true;
+    const factory = vi.fn<EmbeddingRuntimeFactory>(async () => {
+      const lost: ((reason: string) => void)[] = [];
+      return {
+        dims: 4,
+        async embed(texts: string[], opts?: { priority?: 'high' | 'normal' }) {
+          if (poison && opts?.priority !== 'high') {
+            for (const cb of lost) cb('worker died on the batch');
+            throw new EmbedWorkerLostError('worker died on the batch');
+          }
+          return texts.map(() => Float32Array.from([1, 0, 0, 0]));
+        },
+        onLost(cb: (reason: string) => void) { lost.push(cb); },
+      };
+    });
+    const lines: string[] = [];
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: factory, log: (m) => lines.push(m), retry: { initialMs: 100, maxMs: 60_000 } });
+    // The embed queue's behaviour: each successful load kicks a drain that
+    // embeds the still-queued (poison) batch.
+    e.onReady(() => { void e.embedDocuments(['poison entry']); });
+    const delays = () => lines.map((l) => /retrying in ([\d.]+) s/.exec(l)?.[1]).filter((d): d is string => d !== undefined);
+    const waitFor = async (ok: () => boolean, ms: number) => {
+      const end = Date.now() + ms;
+      while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+    };
+
+    await e.embedDocuments(['poison entry']);
+    await waitFor(() => delays().length >= 4, 5000);
+    expect(delays().slice(0, 4)).toEqual(['0.1', '0.2', '0.4', '0.8']);
+
+    // The batch stops killing the worker: the next reload embeds it, which resets the backoff.
+    poison = false;
+    await waitFor(() => e.state.state === 'ready', 5000);
+    expect(await e.embedDocuments(['good entry'])).not.toBeNull();
+    const before = delays().length;
+    poison = true;
+    expect(await e.embedDocuments(['poison again'])).toBeNull();
+    expect(delays().slice(before)).toEqual(['0.1']);
+    await e.close();
+  });
+});
+
 describe('Embedder query-vector cache', () => {
   function countingFactory() {
     const embedCalls: Array<{ texts: string[]; priority?: string }> = [];
