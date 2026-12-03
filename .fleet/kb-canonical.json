@@ -912,7 +912,7 @@
       "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
       "type": "knowledge",
       "title": "Operator auth --api-key stores the key in ~/.apra-fleet/env/NAME like members",
-      "summary": "On linux/darwin, setApiKeyInProfiles in src/cli/auth.ts writes the key owner-only to $HOME/.apra-fleet/env/NAME via writeOwnerOnlyFileAtomicStrict before touching any profile. migrateProfileContent then rewrites each profile to hold exactly one envSourceLine(NAME), mirroring the member-side sed semantics.",
+      "summary": "On linux/darwin, setApiKeyInProfiles in src/cli/auth.ts writes the key owner-only to $HOME/.apra-fleet/env/NAME via writeOwnerOnlyFileAtomicStrict before touching any profile. migrateProfileContent then rewrites each profile to hold exactly one envSourceLine(NAME). It matches the same export lines as the member-side sed (unsetEnvSedExpr all:true) but replaces a line starting with the export by a no-op `:` line and deletes any other match, while the member sed deletes every match.",
       "symbols": [
         "setApiKeyInProfiles",
         "migrateProfileContent",
@@ -932,11 +932,11 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T21:49:50.093Z",
       "source_file_hashes": {
-        "src/cli/auth.ts": "9ce8af383699fc0fb750b2b43eeb55c565513749",
-        "src/os/linux.ts": "1cafc003b3d76b86af2a5b8fb95712ef661754c2",
+        "src/cli/auth.ts": "c96cee6416f692fcf4b1dcb26086e5253a094b18",
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
-        "tests/auth-api-key-env-file.test.ts": "ed7252926f55a3246797367c059038da67fa3bec"
+        "tests/auth-api-key-env-file.test.ts": "cf793054f05279d8718b8b96b0ba10cbb1c72650"
       }
     },
     {
