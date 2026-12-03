@@ -135,6 +135,7 @@ paths:
                       beadsTotalBytes: { type: [integer, "null"], description: "whole .beads folder incl. backup/ and tmp/; informational, never thresholded" }
                       remoteBytes: { type: [integer, "null"], description: "refs/dolt/data tree on the git-backed sync.remote; measured only when the local store is over the warning threshold" }
                       remoteUrl: { type: [string, "null"] }
+                      remoteMeasuredAt: { type: [string, "null"], description: "when remoteBytes was measured (cached up to FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS, default 24h)" }
                       warnBytes: { type: [integer, "null"] }
                       criticalBytes: { type: [integer, "null"] }
                       playbookPath: { type: [string, "null"], description: the installed beads maintenance playbook }
@@ -731,7 +732,7 @@ paths:
                       analysis:
                         type: object
                         nullable: true
-                        description: present when the persisted terminal run state still exists after the ledger release: the sprint-analysis text ({text, generatedAt}); null for runs that predate it
+                        description: "present when the persisted terminal run state still exists after the ledger release: the sprint-analysis text ({text, generatedAt}); null for runs that predate it"
                         properties:
                           text: { type: string }
                           generatedAt: { type: string, nullable: true }
