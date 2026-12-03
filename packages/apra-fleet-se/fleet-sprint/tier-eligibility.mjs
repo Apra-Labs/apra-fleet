@@ -18,7 +18,7 @@
 //
 // Only tiers in play are checked. Fixed roles' tiers are known at launch
 // (buildTierRouting). Doer tiers are known only once the plan is final:
-// checkDoerTiers() runs on the open task beads before each cycle's Develop.
+// checkDoerTiers() runs on the open task beads before every Develop round.
 // =============================================================================
 
 import { WorkflowError } from '@apralabs/apra-fleet-workflow';

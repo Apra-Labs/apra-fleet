@@ -4032,11 +4032,14 @@ async function runSprintCycle(context) {
         // =======================
         // 1c. Doer tier eligibility (tier-eligibility.mjs)
         // =======================
-        // The plan is final: check the tiers its open task beads run at
-        // against the doers' declared tiers. Under up/down a WARN per tier in
-        // use that falls back; under fail the sprint stops here, before any
-        // Develop dispatch, naming each tier, its beads and the doers' tiers.
-        if (tierRouting && tierRouting.active) {
+        // Run before EVERY Develop round (the plan, reviewer newTasks and
+        // re-plans can change the open beads): check the tiers the open task
+        // beads run at against the doers' declared tiers. Under up/down a
+        // WARN once per tier in use that falls back; under fail the sprint
+        // stops there, before that round's doer dispatch, naming each tier,
+        // its beads and the doers' tiers.
+        const checkPlannedDoerTiers = async () => {
+            if (!tierRouting || !tierRouting.active) return;
             const [scopeAll, parentIds, liveLeafIds] = await Promise.all([
                 bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
             ]);
@@ -4062,7 +4065,7 @@ async function runSprintCycle(context) {
                 loggedDoerTierWarnings.add(w);
                 log(w);
             }
-        }
+        };
 
         // =======================
         // 2. Execution Prep
@@ -4330,6 +4333,7 @@ async function runSprintCycle(context) {
             // below reads: this round's per-streak attribution and the stable
             // (title, id) sort key that keeps Review's evidence command and
             // reviewer prompt free of doer-completion-order drift.
+            await checkPlannedDoerTiers();
             const { streakOutcomes, readyTitleById } = await runDevelopPhase({
                 phase, log, command, parallel, dispatchCtx,
                 cycle, validated, args, backlogMember,

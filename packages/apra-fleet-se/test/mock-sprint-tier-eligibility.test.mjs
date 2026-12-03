@@ -330,3 +330,39 @@ test('mock sprint: doer A {cheap,standard}, tierFallback=fail, a reviewer-reject
         assert.equal(scenario.logs.filter((l) => /role=doer.*requested_tier=premium/.test(l)).length, 0, 'no premium request');
     });
 });
+
+test('mock sprint: tierFallback=fail -- a bead re-tiered to premium during a cycle is caught before the next Develop round, not dispatched', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility per-round check', async () => {
+        const ids = {};
+        const scenario = await runDevelopLoopScenario('elig-per-round', {
+            members: ['orch', 'A'],
+            roleMap: { doer: ['A'] },
+            taskSpecs: [{ title: C1 }, { title: C2 }],
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+            callToolFactory: tiersCallTool({ orch: null, A: A_CS }),
+            memberBusyLock: true,
+            beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
+                ids.first = tasks.find((t) => t.title === C1).id;
+                ids.second = tasks.find((t) => t.title === C2).id;
+                await rc(`bd update ${ids.first} --set-metadata streak=lane-0 --set-metadata streakOrder=1 --set-metadata model=cheap`, td);
+                await rc(`bd update ${ids.second} --set-metadata streak=lane-1 --set-metadata streakOrder=1 --set-metadata model=cheap`, td);
+                // The second bead waits for the first: it is ready only in round 2.
+                await rc(`bd dep add ${ids.second} ${ids.first}`, td);
+            },
+            doerHandler: closeAll,
+            // Round 1's review re-tiers the waiting bead to premium (as a
+            // re-plan could), then approves.
+            reviewerHandler: async ({ runCmd: rc, tempDir: td }) => {
+                await rc(`bd update ${ids.second} --set-metadata model=premium`, td);
+                return approve();
+            },
+        });
+        assert.deepEqual(scenario.memberOverlaps, []);
+        assert.ok(scenario.error, 'the sprint stops');
+        assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
+        assert.ok(scenario.error.message.includes(`premium (${ids.second})`), scenario.error.message);
+        const doerBeads = scenario.dispatched.filter((d) => d.agent === 'doer').flatMap((d) => assignedIds(d.prompt));
+        assert.deepEqual(doerBeads, [ids.first], 'the premium bead was never dispatched');
+    });
+});
