@@ -614,6 +614,7 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     for (const tier of ['cheap', 'standard', 'premium'] as const) {
       const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: tier }) as any;
       expect(res.structuredContent.isError).toBeFalsy();
+      expect(res.structuredContent.response).toBe('done');
       expect(res.structuredContent.modelFallback).toBeUndefined();
     }
     expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
