@@ -602,6 +602,11 @@ export function defaultBuildVersion() {
  *     Unpushed-beads launch preflight (see beads-pushed-check.mjs): pending
  *     true -> 409 with the push remedy; null -> launch proceeds with a
  *     warning; absent -> no check.
+ *   beadsSize?: { getWarning: () => string|null },
+ *     src/supervisor/beads-size.mjs's createBeadsSizeMonitor() handle. When
+ *     its cached last check is over threshold (or failed), launch() adds the
+ *     message to `warnings` (and `beadsSizeWarning`) and writes it at the top
+ *     of the run log. Never blocks a launch; absent -> no size warning.
  *   beadsIdentity?: { get: () => object|null },
  *     src/supervisor/beads-identity.mjs's createBeadsIdentityState() handle.
  *     When present, launch() records toBeadsSummary(get()) as the ledger
@@ -649,6 +654,9 @@ export function createSprintController(deps = {}) {
     // Launch preflight: () => Promise<{ pending: boolean|null, why?: string }>.
     // Absent (tests, older wiring) -> no unpushed-beads check.
     const checkBeadsPushed = typeof deps.checkBeadsPushed === 'function' ? deps.checkBeadsPushed : null;
+    // Beads database size (beads-size.mjs monitor): the CACHED last check's
+    // message, never a new measurement on the launch path. Warn only.
+    const beadsSizeHandle = deps.beadsSize && typeof deps.beadsSize.getWarning === 'function' ? deps.beadsSize : null;
     const backlogMemberHandle = deps.backlogMember && typeof deps.backlogMember.get === 'function' ? deps.backlogMember : null;
     // ({ member, holder }) => Promise<{ ok: boolean, error?: string }>: releases
     // one member's fleet-server reservation, conditional on `holder`. Absent ->
@@ -1024,6 +1032,15 @@ export function createSprintController(deps = {}) {
             }
         }
 
+        let beadsSizeWarning = null;
+        if (beadsSizeHandle) {
+            try {
+                beadsSizeWarning = beadsSizeHandle.getWarning() || null;
+            } catch (err) {
+                beadsSizeWarning = `beads database size check failed: ${(err && err.message) || err}`;
+            }
+        }
+
         // Stale server-side reservations: a requested member whose fleet-server
         // holder is not a ledger sprint is released ONLY when the stale-holder
         // rule (isProvablyDeadHolder) proves that holder dead; otherwise the
@@ -1059,6 +1076,7 @@ export function createSprintController(deps = {}) {
             roleMap: childRoleMap,
             budget: body.budget,
             runId: sprintId,
+            ...(beadsSizeWarning ? { logPreamble: [`WARNING: ${beadsSizeWarning}`] } : {}),
             skipRegression,
             kbDemotionLoop,
             tierPolicy,
@@ -1136,7 +1154,8 @@ export function createSprintController(deps = {}) {
             tierOverrides: tierOverrides ?? null,
             buildVersionWarning,
             ...(beadsPushWarning ? { beadsPushWarning } : {}),
-            warnings: beadsPushWarning ? [...aliasWarnings, beadsPushWarning] : aliasWarnings,
+            ...(beadsSizeWarning ? { beadsSizeWarning } : {}),
+            warnings: [...aliasWarnings, ...(beadsPushWarning ? [beadsPushWarning] : []), ...(beadsSizeWarning ? [beadsSizeWarning] : [])],
             ...(staleReleased.length > 0 ? { staleReservationsReleased: staleReleased } : {}),
         };
     }

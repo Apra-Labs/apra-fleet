@@ -296,6 +296,7 @@ export function buildSprintArgv(opts = {}) {
  *     mkdirSync: typeof import('node:fs').mkdirSync,
  *     openSync: typeof import('node:fs').openSync,
  *     closeSync: typeof import('node:fs').closeSync,
+ *     writeSync?: typeof import('node:fs').writeSync,
  *   },
  * }} [deps]
  * @returns {{
@@ -374,7 +375,10 @@ export function createSpawner(deps = {}) {
      * @param {object} opts - the sprint's cli.mjs flags (issue, members, branch, base, ...)
      * @returns {Promise<{ pid: number, port: number, command: string, args: string[], logPath: string }>}
      */
-    async function spawnSprint(opts = {}) {
+    async function spawnSprint(spawnOpts = {}) {
+        // `logPreamble`: supervisor-side lines (e.g. the beads size warning)
+        // written to the run log before the child's own output. Not a CLI flag.
+        const { logPreamble, ...opts } = spawnOpts;
         const port = await allocateFreePort({ startPort: basePort, excludedPorts: livePortSet(), isAvailable });
         const args = [cliPath, ...buildSprintArgv({
             ...opts,
@@ -401,6 +405,16 @@ export function createSpawner(deps = {}) {
                 logError(`[spawner] failed to close log fd for '${logPath}':`, err);
             }
         };
+
+        // Only through the fs that opened logFd: an injected test fs without
+        // writeSync gets no preamble rather than a write to a foreign fd.
+        if (Array.isArray(logPreamble) && logPreamble.length > 0 && typeof fsImpl.writeSync === 'function') {
+            try {
+                fsImpl.writeSync(logFd, logPreamble.map((l) => `[supervisor] ${l}\n`).join(''));
+            } catch (err) {
+                logError(`[spawner] failed to write the run-log preamble to '${logPath}':`, err);
+            }
+        }
 
         let child;
         try {
