@@ -51,7 +51,56 @@ export interface WindowsServiceOptions {
   interactive?: () => boolean;
   /** Pending-notice file for guidance a detached install could not show (default: SERVICE_NOTICE_PATH). */
   noticePath?: string;
+  /** Waits between task-run checks after /run (default: setTimeout). */
+  sleep?: (ms: number) => Promise<void>;
+  /** How long start() waits for the task to run before launching the server directly (default: TASK_RUN_WAIT_MS). */
+  taskRunWaitMs?: number;
 }
+
+/** Task Scheduler's SCHED_S_TASK_HAS_NOT_RUN (0x41303) as schtasks prints it in Last Result. */
+export const TASK_HAS_NOT_RUN = '267011';
+/** Default wait for the task to run after /run before start() launches the server directly. */
+export const TASK_RUN_WAIT_MS = 5_000;
+
+export interface TaskRunInfo {
+  /** Last Run Time exactly as schtasks prints it (localized; compared, never parsed). */
+  lastRunTime: string;
+  /** Last Result as schtasks prints it (a decimal code, not localized). */
+  lastResult: string;
+}
+
+/**
+ * Last Run Time and Last Result from `schtasks /query /tn X /fo csv /v /nh`
+ * (first row; one row per trigger). Columns by position, since the header
+ * text is localized: HostName, TaskName, Next Run Time, Status, Logon Mode,
+ * Last Run Time, Last Result, ... Null when the output has no such row.
+ */
+export function parseTaskRunInfo(raw: Buffer | string): TaskRunInfo | null {
+  const line = decodeSchtasks(raw).split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith('"'));
+  if (!line) return null;
+  const cols = line.replace(/^"|"$/g, '').split('","');
+  if (cols.length < 7) return null;
+  const lastResult = cols[6].trim();
+  if (!/^-?\d+$/.test(lastResult)) return null;
+  return { lastRunTime: cols[5].trim(), lastResult };
+}
+
+/**
+ * Whether the task did not run after /run: Last Result still reads "has not
+ * yet run", or Last Run Time is what it was before /run. Null info (query
+ * failed or unreadable) never claims anything.
+ */
+export function taskDidNotRun(before: TaskRunInfo | null, after: TaskRunInfo | null): boolean {
+  if (!after) return false;
+  if (after.lastResult === TASK_HAS_NOT_RUN) return true;
+  return before !== null && before.lastRunTime === after.lastRunTime;
+}
+
+/** Printed when start() launches the server directly because the task did not run. */
+export const NO_INTERACTIVE_LOGON_NOTE =
+  `The ${WINDOWS_TASK_NAME} scheduled task did not run: it runs only in an interactive logon session of this user, ` +
+  'and there is none (an SSH session is not one). Started the server directly instead; nothing restarts it if it ' +
+  "stops until the user logs on interactively, and the next 'apra-fleet start' or client auto-start launches it again.";
 
 // GitHub #585: every schtasks/taskkill/reg call pipes ALL stdio (stderr too)
 // and hides its console window. Inherited stderr printed schtasks' localized
@@ -488,6 +537,8 @@ export class WindowsServiceManager implements ServiceManager {
   private readonly stoppedByUser: () => boolean;
   private readonly interactive: () => boolean;
   private readonly noticePath: string;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly taskRunWaitMs: number;
 
   constructor(
     private readonly runSchtasks: SchtasksRunner = defaultSchtasksRunner,
@@ -503,6 +554,8 @@ export class WindowsServiceManager implements ServiceManager {
     this.stoppedByUser = opts.stoppedByUser ?? (() => readStoppedMarker() !== null);
     this.interactive = opts.interactive ?? (() => !!process.stdout.isTTY);
     this.noticePath = opts.noticePath ?? SERVICE_NOTICE_PATH;
+    this.sleep = opts.sleep ?? ((ms) => new Promise(resolve => setTimeout(resolve, ms)));
+    this.taskRunWaitMs = opts.taskRunWaitMs ?? TASK_RUN_WAIT_MS;
   }
 
   async register(binaryPath: string, args: string[], logPath: string): Promise<RegisterResult> {
@@ -707,12 +760,7 @@ export class WindowsServiceManager implements ServiceManager {
         // HKCU Run fallback: no task to run -- launch the way the Run entry
         // does: the hidden launcher, or (no launcher) cmd with the wrapper
         // quoted verbatim so a path with & or spaces stays one argument.
-        const launcher = launcherPathFor(this.wrapperPath);
-        if (fs.existsSync(launcher)) {
-          this.spawnDetached(wscriptPath(this.env), ['//B', '//Nologo', '//E:JScript', launcher]);
-        } else {
-          this.spawnDetached(windowsExecutable('cmd.exe'), ['/d', '/s', '/c', `""${this.wrapperPath}""`], true);
-        }
+        this.launchWrapperDirectly();
         return;
       }
       throw new Error(`no ${WINDOWS_TASK_NAME} task or HKCU Run entry is registered -- run apra-fleet install`);
@@ -722,6 +770,7 @@ export class WindowsServiceManager implements ServiceManager {
     // Best-effort: a reused (elevated) task may refuse /change, and /run
     // below then surfaces the real failure.
     try { this.runSchtasks(['/change', '/tn', WINDOWS_TASK_NAME, '/enable']); } catch { /* see above */ }
+    const before = this.taskRunInfo();
     if (this.reusedExistingTask) {
       // Reused task: run synchronously so a failure is surfaced, not swallowed.
       try {
@@ -729,11 +778,50 @@ export class WindowsServiceManager implements ServiceManager {
       } catch (err) {
         throw new Error(`schtasks /run /tn ${WINDOWS_TASK_NAME} failed: ${(err as Error).message}`);
       }
-      return;
+    } else {
+      // Detached so schtasks /run does not block the installer (on some Windows
+      // versions it waits for the launched process).
+      this.spawnDetached(windowsExecutable('schtasks'), ['/run', '/tn', WINDOWS_TASK_NAME]);
     }
-    // Detached so schtasks /run does not block the installer (on some Windows
-    // versions it waits for the launched process).
-    this.spawnDetached(windowsExecutable('schtasks'), ['/run', '/tn', WINDOWS_TASK_NAME]);
+    await this.launchDirectlyIfTaskDidNotRun(before);
+  }
+
+  /** Last Run Time / Last Result of the task, or null when they cannot be read. */
+  private taskRunInfo(): TaskRunInfo | null {
+    try {
+      return parseTaskRunInfo(this.runSchtasks(['/query', '/tn', WINDOWS_TASK_NAME, '/fo', 'csv', '/v', '/nh']));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The task's principal is InteractiveToken: with no interactive logon of
+   * this user (a host reached only over SSH) /run succeeds but the task never
+   * runs, and nothing would start the server. Wait for the task to run; if it
+   * has not, launch the wrapper the way the HKCU Run entry does (same
+   * service marker and log) and say so. Unreadable task info launches nothing.
+   */
+  private async launchDirectlyIfTaskDidNotRun(before: TaskRunInfo | null): Promise<void> {
+    const step = 500;
+    for (let waited = 0; ; waited += step) {
+      const after = this.taskRunInfo();
+      if (!after || !taskDidNotRun(before, after)) return;
+      if (waited >= this.taskRunWaitMs) break;
+      await this.sleep(step);
+    }
+    console.warn(NO_INTERACTIVE_LOGON_NOTE);
+    this.launchWrapperDirectly();
+  }
+
+  /** Launch the wrapper as the HKCU Run entry does: the hidden launcher, else cmd with the wrapper quoted verbatim. */
+  private launchWrapperDirectly(): void {
+    const launcher = launcherPathFor(this.wrapperPath);
+    if (fs.existsSync(launcher)) {
+      this.spawnDetached(wscriptPath(this.env), ['//B', '//Nologo', '//E:JScript', launcher]);
+    } else {
+      this.spawnDetached(windowsExecutable('cmd.exe'), ['/d', '/s', '/c', `""${this.wrapperPath}""`], true);
+    }
   }
 
   async stop(opts?: StopOptions): Promise<boolean> {

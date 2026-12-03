@@ -190,6 +190,11 @@ Last Result. JScript was chosen over a .vbs (VBScript is being deprecated) and o
 `conhost --headless` (undocumented). The .bat sets `APRA_FLEET_SERVICE=1`, re-creates the log dir
 if it was deleted (otherwise the `>>` redirect fails before the server starts), and appends the
 server's output to `fleet.log`. The HKCU Run fallback uses the same launcher.
+InteractiveToken means the task runs only in an interactive logon of the user: with none (a host
+reached only over SSH) `schtasks /run` succeeds but the task never runs. `apra-fleet start` reads
+the task's Last Run Time and Last Result (`schtasks /query /fo csv /v`, by column position) before
+and after `/run`; if it has not run within 5 seconds, start launches the same launcher (or .bat)
+directly and prints why. That server is not revived by the task.
 Non-ASCII profile paths: the launcher is pure ASCII (non-ASCII path characters are `\uXXXX`
 escapes, since WSH reads a .js in the ANSI code page) and the UTF-8 .bat switches cmd to UTF-8
 (`chcp 65001`) before using any path. If Windows Script Host is disabled (probed at install), the

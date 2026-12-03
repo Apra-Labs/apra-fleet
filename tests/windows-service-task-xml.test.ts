@@ -35,7 +35,7 @@ vi.mock('../src/services/service-start-guard.js', () => ({
 import {
   WindowsServiceManager, buildTaskXml, resolveTaskUserId, localStartBoundary, repeatMinutesFrom,
   RUN_KEY, RUN_VALUE, buildWrapperBat, buildLauncherJs, launcherPathFor, launcherArguments, wscriptPath, asciiJsString,
-  schtasksErrorReason,
+  schtasksErrorReason, parseTaskRunInfo, taskDidNotRun, TASK_HAS_NOT_RUN,
 } from '../src/services/service-manager/windows.js';
 import { spawnSync } from 'node:child_process';
 import { formatServiceLabel } from '../src/cli/status.js';
@@ -148,7 +148,7 @@ describe('WindowsServiceManager lifecycle', () => {
     return new WindowsServiceManager(schtasks as any, wrapper, {
       runReg: reg as any, env, now: () => NOW, whoami: () => 'BOX\\alice',
       spawnDetached: (c, a, v) => { spawned.push([c, a]); verbatim.push(!!v); order.push(`spawn ${c} ${a.join(' ')}`); },
-      probeWsh: () => wsh, stoppedByUser: () => stoppedByUser,
+      probeWsh: () => wsh, stoppedByUser: () => stoppedByUser, sleep: async () => {},
     });
   }
 
@@ -312,6 +312,65 @@ describe('WindowsServiceManager lifecycle', () => {
     expect(xml).not.toContain('<Arguments>');
     expect(warn.mock.calls.join(' ')).toMatch(/Windows Script Host is unavailable.*visible console window/);
     warn.mockRestore();
+  });
+
+  describe('task that does not run (no interactive logon, e.g. an SSH-only host)', () => {
+    // schtasks /query /fo csv /v /nh row: HostName, TaskName, Next Run Time, Status, Logon Mode, Last Run Time, Last Result, ...
+    const row = (lastRun: string, result: string) =>
+      `"BOX","\\ApraFleet","N/A","Ready","Interactive only","${lastRun}","${result}","BOX\\alice"\r\n`;
+    let verbose: () => string;
+    beforeEach(() => {
+      const base = schtasks.getMockImplementation()!;
+      schtasks.mockImplementation((args: string[]) => (args[0] === '/query' && args.includes('/v') ? verbose() : base(args)));
+    });
+
+    it('never ran after /run -> launches the hidden launcher directly and says why', async () => {
+      verbose = () => row('11/30/1999 12:00:00 AM', TASK_HAS_NOT_RUN);
+      await mgr().register('x.exe', [], 'l');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().start();
+      expect(spawned).toEqual([
+        ['C:/Windows/System32/schtasks.exe', ['/run', '/tn', 'ApraFleet']],
+        ['C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', '//E:JScript', launcherPathFor(wrapper)]],
+      ]);
+      expect(warn.mock.calls.join(' ')).toMatch(/did not run: it runs only in an interactive logon session/);
+      warn.mockRestore();
+    });
+
+    it('Last Run Time unchanged after /run (task ran before, not now) -> direct launch; WSH unavailable -> cmd with the wrapper', async () => {
+      wsh = false;
+      verbose = () => row('5/1/2026 9:00:00 AM', '1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().register('x.exe', [], 'l');
+      await mgr().start();
+      expect(spawned[1]).toEqual(['C:/Windows/System32/cmd.exe', ['/d', '/s', '/c', `""${wrapper}""`]]);
+      expect(verbatim[1]).toBe(true);
+      warn.mockRestore();
+    });
+
+    it('the task ran after /run -> no direct launch', async () => {
+      verbose = () => (spawned.length === 0 ? row('N/A', TASK_HAS_NOT_RUN) : row('12/3/2026 9:00:01 AM', '267009'));
+      await mgr().register('x.exe', [], 'l');
+      await mgr().start();
+      expect(spawned).toEqual([['C:/Windows/System32/schtasks.exe', ['/run', '/tn', 'ApraFleet']]]);
+    });
+
+    it('unreadable task info never launches anything extra', async () => {
+      verbose = () => 'garbage';
+      await mgr().register('x.exe', [], 'l');
+      await mgr().start();
+      expect(spawned).toHaveLength(1);
+    });
+
+    it('parseTaskRunInfo reads columns by position; taskDidNotRun never claims on missing info', () => {
+      expect(parseTaskRunInfo(row('N/A', '267011'))).toEqual({ lastRunTime: 'N/A', lastResult: '267011' });
+      expect(parseTaskRunInfo('"\\ApraFleet","N/A","Ready"\r\n')).toBeNull();
+      expect(parseTaskRunInfo('')).toBeNull();
+      expect(taskDidNotRun(null, null)).toBe(false);
+      expect(taskDidNotRun(null, { lastRunTime: 'x', lastResult: '0' })).toBe(false);
+      expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'y', lastResult: '267009' })).toBe(false);
+      expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'x', lastResult: '0' })).toBe(true);
+    });
   });
 
   describe('HKCU Run last-resort fallback', () => {
