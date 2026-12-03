@@ -44,6 +44,7 @@ const VAR = 'ANTHROPIC_API_KEY';
 const KEY = 'sk-ant-SECRET-env-file-1';
 const KEY2 = 'sk-ant-SECRET-env-file-2';
 const SOURCE_LINE = envSourceLine(VAR);
+const REMOVED = ': # removed by apra-fleet auth';
 
 const PROFILES: Record<'linux' | 'darwin', string[]> = {
   linux: ['.bashrc', '.profile'],
@@ -144,6 +145,9 @@ for (const platform of ['linux', 'darwin'] as const) {
         `export ${VAR}="old-marked" # apra-fleet-managed`,
         suffixed,
         SOURCE_LINE,
+        'if true; then',
+        `  export ${VAR}="in-block"`,
+        'fi',
         'alias ll="ls -l"',
         '',
       ].join('\n');
@@ -153,10 +157,17 @@ for (const platform of ['linux', 'darwin'] as const) {
 
       for (const p of profilePaths()) {
         const content = fs.readFileSync(p, 'utf-8');
+        // Each export line becomes a no-op at the same indent, so a block never empties.
         expect(content).toBe([
           '# my profile',
+          REMOVED,
           other,
+          `    ${REMOVED}`,
+          REMOVED,
           suffixed,
+          'if true; then',
+          `  ${REMOVED}`,
+          'fi',
           'alias ll="ls -l"',
           SOURCE_LINE,
           '',
@@ -166,6 +177,14 @@ for (const platform of ['linux', 'darwin'] as const) {
         expect(content).not.toContain(KEY);
       }
       expect(await spawnCallCount()).toBe(0);
+
+      if (!REAL_BASH.path) {
+        console.warn(`skipping the bash syntax sub-check: ${REAL_BASH.reason}`);
+        return;
+      }
+      const cp = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const r = cp.spawnSync(REAL_BASH.path, ['-n', profilePaths()[0].replace(/\\/g, '/')], { encoding: 'utf8', timeout: 20000 });
+      expect(r.status, r.stderr).toBe(0);
     });
 
     it('idempotent: a second run keeps exactly one source line and the env file holds the second key (case 3)', async () => {
@@ -215,6 +234,47 @@ for (const platform of ['linux', 'darwin'] as const) {
       expect(await spawnCallCount()).toBe(0);
     });
 
+    async function expectProfileFailureReported(bad: string): Promise<void> {
+      const good = profilePaths().filter(p => p !== bad);
+      for (const p of good) fs.writeFileSync(p, `export ${VAR}="old"\n`);
+
+      await expect(run(KEY)).rejects.toThrow('exit:1');
+
+      // The key file is written and every other profile is still migrated.
+      expect(fs.readFileSync(envFile(), 'utf-8')).toContain(KEY);
+      for (const p of good) expect(fs.readFileSync(p, 'utf-8')).toBe(`${REMOVED}\n${SOURCE_LINE}\n`);
+      const failLine = lines.find(l => l.includes('[FAIL]')) ?? '';
+      expect(failLine).toContain(bad);
+      expect(failLine).toContain('may still hold an old plaintext key');
+      // The failed profile is never listed as clean.
+      const cleanLine = lines.find(l => l.includes('no key in them')) ?? '';
+      expect(cleanLine).not.toContain(bad);
+      for (const p of good) expect(cleanLine).toContain(p);
+      const out = lines.join('\n');
+      expect(out).not.toContain('[OK]');
+      expect(out).not.toContain(KEY);
+      expect(await spawnCallCount()).toBe(0);
+    }
+
+    it('a profile that cannot be rewritten (a directory) is reported by path, exits non-zero, others still migrated (case 9)', async () => {
+      const bad = profilePaths()[1];
+      fs.mkdirSync(bad);
+      await expectProfileFailureReported(bad);
+    });
+
+    it.skipIf(HOST_PLATFORM === 'win32' || process.getuid?.() === 0)('a read-only (0444) profile is reported by path, keeps its content, others still migrated (case 10)', async () => {
+      const bad = profilePaths()[0];
+      const seeded = `export ${VAR}="old"\n`;
+      fs.writeFileSync(bad, seeded);
+      fs.chmodSync(bad, 0o444);
+      try {
+        await expectProfileFailureReported(bad);
+        expect(fs.readFileSync(bad, 'utf-8')).toBe(seeded);
+      } finally {
+        fs.chmodSync(bad, 0o644);
+      }
+    });
+
     it.skipIf(HOST_PLATFORM === 'win32')('env dir is 0700 and the key file 0600 (case 6)', async () => {
       // A pre-existing, too-open env dir is tightened as well.
       fs.mkdirSync(path.join(fakeHome!, '.apra-fleet', 'env'), { recursive: true, mode: 0o755 });
@@ -226,12 +286,12 @@ for (const platform of ['linux', 'darwin'] as const) {
       expect(fs.statSync(envFile()).mode & 0o777).toBe(0o600);
     });
 
-    it('a key with a double quote, dollar sign, backtick and backslash round-trips through the env file (case 7)', async () => {
-      const tricky = 'sk-a"b$HOME`id`c\\d\\"e';
+    it('a key with a double quote, dollar sign, backtick, backslash and bang round-trips through the env file (case 7)', async () => {
+      const tricky = 'sk-a"b$HOME`id`c\\d\\"e!f';
       await run(tricky);
 
       const content = fs.readFileSync(envFile(), 'utf-8');
-      expect(content).toBe(`export ${VAR}="sk-a\\"b\\$HOME\\\`id\\\`c\\\\d\\\\\\"e" # apra-fleet-managed\n`);
+      expect(content).toBe(`export ${VAR}="sk-a\\"b\\$HOME\\\`id\\\`c\\\\d\\\\\\"e!f" # apra-fleet-managed\n`);
       for (const p of profilePaths()) expect(fs.readFileSync(p, 'utf-8')).not.toContain(tricky);
       expect(lines.join('\n')).not.toContain(tricky);
       expect(await spawnCallCount()).toBe(0);

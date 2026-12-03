@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { escapePowerShellArg, escapeDoubleQuoted } from '../utils/shell-escape.js';
+import { escapePowerShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { FLEET_ENV_MARKER, envSourceLine } from '../os/os-commands.js';
 import { writeOwnerOnlyFileAtomicStrict } from './config.js';
@@ -419,11 +419,13 @@ function escapeRegExp(s: string): string {
 }
 
 /**
- * Rewrite one profile's text: drop EVERY `export NAME=` line (marked,
+ * Rewrite one profile's text: replace EVERY `export NAME=` line (marked,
  * hand-written or indented -- the unanchored unsetEnvSedExpr(name, {all:true})
- * semantics; `export NAME_OTHER=` does not match) and any earlier source line
- * for NAME (envSourceLineSedExpr semantics), keep every other line unchanged,
- * then append exactly one envSourceLine(NAME) on its own line.
+ * match; `export NAME_OTHER=` does not match) with `<indent>: # removed by
+ * apra-fleet auth`, so the key is gone but an enclosing `if ...; then` block
+ * never ends up empty (a syntax error); drop any earlier source line for NAME
+ * (envSourceLineSedExpr semantics); keep every other line unchanged; then
+ * append exactly one envSourceLine(NAME) on its own line.
  */
 export function migrateProfileContent(content: string, envVarName: string): string {
   const exportRe = new RegExp(`export ${escapeRegExp(envVarName)}=`);
@@ -431,12 +433,17 @@ export function migrateProfileContent(content: string, envVarName: string): stri
   const hadTrailingNewline = content.endsWith('\n');
   const lines = content.split('\n');
   if (hadTrailingNewline) lines.pop();
-  let kept = lines.filter(l => !exportRe.test(l) && !sourceRe.test(l)).join('\n');
+  let kept = lines
+    .filter(l => !sourceRe.test(l))
+    .map(l => (exportRe.test(l) ? `${/^\s*/.exec(l)![0]}: # removed by apra-fleet auth` : l))
+    .join('\n');
   if (kept.length > 0) kept += '\n';
   return `${kept}${envSourceLine(envVarName)}\n`;
 }
 
-function setApiKeyInProfiles(envVarName: string, value: string): string | undefined {
+interface ProfileMigration { envFile: string; migrated: string[]; failed: string[] }
+
+function setApiKeyInProfiles(envVarName: string, value: string): ProfileMigration | undefined {
   if (process.platform === 'win32') {
     // Windows: set as user-level persistent environment variable. The script is
     // passed via -EncodedCommand with no cmd.exe in between, so only PowerShell
@@ -471,17 +478,27 @@ function setApiKeyInProfiles(envVarName: string, value: string): string | undefi
   const envDir = path.dirname(envFile);
   fs.mkdirSync(envDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(envDir, 0o700);
-  writeOwnerOnlyFileAtomicStrict(envFile, `export ${envVarName}="${escapeDoubleQuoted(value)}" # ${FLEET_ENV_MARKER}\n`);
+  // escapeForDoubleQuotes leaves `!` alone: a sourced file is not
+  // history-expanded, so `\!` would keep its backslash.
+  writeOwnerOnlyFileAtomicStrict(envFile, `export ${envVarName}="${escapeForDoubleQuotes(value, false)}" # ${FLEET_ENV_MARKER}\n`);
 
+  // A profile that cannot be rewritten is not skipped silently: it may still
+  // hold an old plaintext export, so its path is reported and the command
+  // fails. The other profiles are still migrated.
   const home = os.homedir();
+  const migrated: string[] = [];
+  const failed: string[] = [];
   for (const name of operatorProfileNames()) {
     const profile = path.join(home, name);
     try {
       const content = fs.existsSync(profile) ? fs.readFileSync(profile, 'utf-8') : '';
       fs.writeFileSync(profile, migrateProfileContent(content, envVarName));
-    } catch { /* best effort per profile */ }
+      migrated.push(profile);
+    } catch {
+      failed.push(profile);
+    }
   }
-  return envFile;
+  return { envFile, migrated, failed };
 }
 
 async function handleApiKey(args: string[]): Promise<void> {
@@ -489,20 +506,29 @@ async function handleApiKey(args: string[]): Promise<void> {
 
   const envVarName = PROVIDER_AUTH_ENV[provider];
 
+  let result: ProfileMigration | undefined;
   try {
-    const envFile = setApiKeyInProfiles(envVarName, token);
-    if (process.platform === 'win32') {
-      console.log(`✓ API key set for ${provider}`);
-      console.log(`  Env var: ${envVarName} (user-level, persistent)`);
-    } else {
-      const profiles = operatorProfileNames().map(f => `~/${f}`);
-      console.log(`[OK] API key set for ${provider}`);
-      console.log(`  Env var: ${envVarName}`);
-      console.log(`  Stored in: ${envFile} (owner-only, mode 0600)`);
-      console.log(`  Profiles that only source that file (no key in them): ${profiles.join(', ')}`);
-    }
+    result = setApiKeyInProfiles(envVarName, token);
   } catch (err: any) {
     console.error(`✗ Failed to set API key: ${err.message}`);
+    process.exit(1);
+  }
+  if (!result) {
+    console.log(`✓ API key set for ${provider}`);
+    console.log(`  Env var: ${envVarName} (user-level, persistent)`);
+    return;
+  }
+  const { envFile, migrated, failed } = result;
+  console.log(`${failed.length ? '[WARN]' : '[OK]'} API key set for ${provider}`);
+  console.log(`  Env var: ${envVarName}`);
+  console.log(`  Stored in: ${envFile} (owner-only, mode 0600)`);
+  if (migrated.length) {
+    console.log(`  Profiles that only source that file (no key in them): ${migrated.join(', ')}`);
+  }
+  if (failed.length) {
+    // Paths only, never the value.
+    console.error(`[FAIL] Could not rewrite these profiles; they may still hold an old plaintext key: ${failed.join(', ')}`);
+    console.error('  Fix their permissions and re-run this command.');
     process.exit(1);
   }
 }

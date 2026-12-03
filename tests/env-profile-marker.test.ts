@@ -50,6 +50,10 @@ describe('persisted profile lines carry the fleet marker', () => {
     it(`${label}: persistEnvFileContent ends with the marker comment`, () => {
       expect(cmds.persistEnvFileContent('MY_VAR', 'v')).toBe(`export MY_VAR="v" # ${FLEET_ENV_MARKER}\n`);
     });
+
+    it(`${label}: persistEnvFileContent leaves '!' unescaped (a sourced file keeps a backslash)`, () => {
+      expect(cmds.persistEnvFileContent('MY_VAR', 'a!b"c$d')).toBe(`export MY_VAR="a!b\\"c\\$d" # ${FLEET_ENV_MARKER}\n`);
+    });
   }
 
   it('windows powershell persists a User env var (base64 file, no profile line)', () => {

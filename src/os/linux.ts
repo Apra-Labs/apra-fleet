@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
 import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
-import { escapeShellArg } from '../utils/shell-escape.js';
+import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
 
 // The two filters below type no backslash: a doubled backslash in a command
@@ -313,7 +313,8 @@ export class LinuxCommands implements OsCommands {
   // by hand, so the default unsetEnv removes only the fleet's own line.
   persistEnvFileContent(name: string, value: string): string {
     if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
-    return `export ${name}="${escapeDoubleQuoted(value)}" # ${FLEET_ENV_MARKER}\n`;
+    // `!` is left alone: a sourced file is not history-expanded, so `\!` would keep its backslash.
+    return `export ${name}="${escapeForDoubleQuotes(value, false)}" # ${FLEET_ENV_MARKER}\n`;
   }
 
   /** In-place sed: GNU sed (linux, Git Bash) takes no backup-suffix argument. */
