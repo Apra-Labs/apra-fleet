@@ -113,13 +113,13 @@ afterAll(async () => {
   hub?.closeAllConnections();
   await new Promise<void>((r) => (hub ? hub.close(() => r()) : r()));
   if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, 30_000);
 
 afterEach(() => {
   setKbProcessRole('cli');
   _setEmbedderForTest(null);
   vi.unstubAllEnvs();
-});
+}, 30_000);
 
 describe('a short-lived CLI process stays keyword-only', { timeout: 120_000 }, () => {
   let projectKb = '';
