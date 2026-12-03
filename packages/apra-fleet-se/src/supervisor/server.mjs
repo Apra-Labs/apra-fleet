@@ -41,6 +41,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import { toBeadsSummary } from './beads-identity.mjs';
+import { toBeadsSizeSummary } from './beads-size.mjs';
 import { checkMutatingRequest, checkRequestHost, parseAllowedHosts } from '@apralabs/apra-fleet-workflow/viewer/request-guard';
 import {
     AUTH_MODE_NONE, AUTH_MODE_TRUSTED_FRONT, AuthConfigError, LOCAL_IDENTITY, actorOf, authorizeRoute, createAuthenticator, parseJwks, validateAuthConfig,
@@ -226,6 +227,7 @@ export function sendJson(res, status, payload) {
  *   dashboard?: object,
  *   beadsIdentity?: { get: () => object|null, refresh: () => Promise<object> },
  *   backlogMember?: { get: () => { member: object|null, status: string, reason: string|null } },
+ *   beadsSize?: { get: () => object|null },
  *   logger?: { log?: Function, error?: Function },
  *   createServer?: (handler: (req: any, res: any) => void) => import('http').Server,
  *   apiToken?: string|null,
@@ -273,6 +275,11 @@ export function createSupervisor(deps = {}) {
     // wired by bin/serve.mjs); surfaced on GET /api/health as `backlogMember`
     // only when wired, so an unwired health answer is unchanged.
     const backlogMember = deps.backlogMember && typeof deps.backlogMember.get === 'function' ? deps.backlogMember : null;
+    // Optional beads-size monitor handle (beads-size.mjs's
+    // createBeadsSizeMonitor, wired by bin/serve.mjs); surfaced on GET
+    // /api/health as `beadsSize` (the cached last check, never a new
+    // measurement) only when wired.
+    const beadsSize = deps.beadsSize && typeof deps.beadsSize.get === 'function' ? deps.beadsSize : null;
     const backlogMemberSummary = () => {
         const st = backlogMember.get();
         return { status: st.status, name: st.member ? st.member.name : null, reason: st.reason ?? null };
@@ -510,6 +517,7 @@ export function createSupervisor(deps = {}) {
             ...(beadsWarningOf(beadsIdentity) ? { beadsWarning: beadsWarningOf(beadsIdentity) } : {}),
             ...(beadsRefreshError !== undefined ? { beadsRefreshError } : {}),
             ...(backlogMember ? { backlogMember: backlogMemberSummary() } : {}),
+            ...(beadsSize ? { beadsSize: toBeadsSizeSummary(beadsSize.get()) } : {}),
         });
     });
 

@@ -497,6 +497,13 @@ describe('buildDevManifest workflow-subsystem asset resolution (regression for a
     expect(manifest.builtinWorkflows).toBeDefined();
     expect(Object.keys(manifest.builtinWorkflows!).length).toBeGreaterThan(0);
 
+    // docs/ is excluded from the fleet-sprint tree except the maintenance
+    // playbook, whose installed path the beads size warning names.
+    expect(manifest.builtinWorkflows!['fleet-sprint/docs/beads-maintenance-playbook.md'])
+      .toBe('packages/apra-fleet-se/docs/beads-maintenance-playbook.md');
+    expect(Object.keys(manifest.builtinWorkflows!).filter((k) => k.startsWith('fleet-sprint/docs/')))
+      .toEqual(['fleet-sprint/docs/beads-maintenance-playbook.md']);
+
     // The exact AND-gate that silently disabled the workflow-subsystem install
     // pre-fix (agentSchemas undefined -> false).
     expect(wfAssetsReal.hasWorkflowSubsystemAssets(manifest as any)).toBe(true);
