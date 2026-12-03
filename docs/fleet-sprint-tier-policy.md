@@ -158,6 +158,16 @@ on `big1`. With only `local1`, premium streaks run on it at standard (`up` finds
 no higher tier) with the warnings above; `tierFallback: "fail"` stops the
 sprint after planning instead, if the plan has a premium bead.
 
+Known limits:
+
+- The engine reads the member list once more at launch (`list_members`), on
+  top of the supervisor's own read.
+- A cross-tier `blocks` chain takes one Develop round per tier change.
+- One worklist per doer per round can push work into a later round when a doer
+  serves several tiers that are in use.
+- The nearest-tier fallback for a direct dispatch picks the same tier as the
+  old behaviour for every 1- and 2-key `model_tiers` map.
+
 ## One account, one 5-hour window
 
 This section is documentation only. Every tier on one provider account draws
