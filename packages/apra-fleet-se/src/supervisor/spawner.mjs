@@ -408,9 +408,11 @@ export function createSpawner(deps = {}) {
 
         // Only through the fs that opened logFd: an injected test fs without
         // writeSync gets no preamble rather than a write to a foreign fd.
+        let preambleWritten = false;
         if (Array.isArray(logPreamble) && logPreamble.length > 0 && typeof fsImpl.writeSync === 'function') {
             try {
                 fsImpl.writeSync(logFd, logPreamble.map((l) => `[supervisor] ${l}\n`).join(''));
+                preambleWritten = true;
             } catch (err) {
                 logError(`[spawner] failed to write the run-log preamble to '${logPath}':`, err);
             }
@@ -423,7 +425,11 @@ export function createSpawner(deps = {}) {
                 windowsHide: true,
                 stdio: ['ignore', logFd, logFd],
                 ...(deps.cwd !== undefined ? { cwd: deps.cwd } : {}),
-                ...(deps.env !== undefined ? { env: deps.env } : {}),
+                // The child's own beads size line (bin/cli.mjs) is skipped when
+                // the supervisor already put the warning at the top of the log.
+                ...(preambleWritten
+                    ? { env: { ...(deps.env ?? process.env), FLEET_SPRINT_BEADS_SIZE_REPORTED: '1' } }
+                    : (deps.env !== undefined ? { env: deps.env } : {})),
             });
         } catch (err) {
             // Spawn itself threw synchronously (e.g. an injected fake spawn in

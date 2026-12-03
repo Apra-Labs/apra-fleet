@@ -35,17 +35,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { defaultDataDir } from './ledger.mjs';
+import { discoverBeadsDir } from './beads-identity.mjs';
 
 export const MB = 1024 * 1024;
 export const DEFAULT_WARN_MB = 100;
 export const DEFAULT_CRITICAL_MB = 300;
 export const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
 export const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+export const DEFAULT_REMOTE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export const ENV_WARN_MB = 'FLEET_BEADS_SIZE_WARN_MB';
 export const ENV_CRITICAL_MB = 'FLEET_BEADS_SIZE_CRITICAL_MB';
 export const ENV_REMOTE_TIMEOUT_MS = 'FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS';
 export const ENV_CHECK_INTERVAL_MS = 'FLEET_BEADS_SIZE_INTERVAL_MS';
+export const ENV_REMOTE_INTERVAL_MS = 'FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS';
+export const REMOTE_CACHE_FILE = 'beads-size-remote.json';
 
 export const CONFIG_KEY_WARN_MB = 'beads-size.warn-mb';
 export const CONFIG_KEY_CRITICAL_MB = 'beads-size.critical-mb';
@@ -124,7 +129,9 @@ export function resolveBeadsSizeConfig(opts = {}) {
     const warn = pick(ENV_WARN_MB, CONFIG_KEY_WARN_MB, DEFAULT_WARN_MB);
     const crit = pick(ENV_CRITICAL_MB, CONFIG_KEY_CRITICAL_MB, DEFAULT_CRITICAL_MB);
     const timeout = positiveNumber(env[ENV_REMOTE_TIMEOUT_MS]);
+    const remoteInterval = positiveNumber(env[ENV_REMOTE_INTERVAL_MS]);
     return {
+        remoteIntervalMs: remoteInterval ?? DEFAULT_REMOTE_INTERVAL_MS,
         warnBytes: Math.round(warn.value * MB),
         criticalBytes: Math.round(Math.max(crit.value, warn.value) * MB),
         warnSource: warn.source,
@@ -306,6 +313,51 @@ export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TI
     }
 }
 
+/**
+ * The last remote measurement per remote URL, on disk in the supervisor data
+ * dir, so the supervisor and the CLI on one host share it and the (large)
+ * refs/dolt/data download happens at most once per remote interval.
+ * Entry: { bytes?: number, error?: string, measuredAt: number (epoch ms) }.
+ * Read/write failures are swallowed: a missing cache only means a re-measure.
+ */
+export function createFileRemoteCache({ filePath = path.join(defaultDataDir(), REMOTE_CACHE_FILE), fs: fsImpl = fs } = {}) {
+    const load = () => {
+        try {
+            const j = JSON.parse(fsImpl.readFileSync(filePath, 'utf8'));
+            return j && typeof j === 'object' ? j : {};
+        } catch {
+            return {};
+        }
+    };
+    return {
+        filePath,
+        read(url) {
+            const e = load()[url];
+            return e && typeof e.measuredAt === 'number' ? e : null;
+        },
+        write(url, entry) {
+            try {
+                const all = load();
+                all[url] = entry;
+                fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
+                const tmp = `${filePath}.${process.pid}.tmp`;
+                fsImpl.writeFileSync(tmp, JSON.stringify(all, null, 2));
+                fsImpl.renameSync(tmp, filePath);
+            } catch { /* cache is an optimisation; the result itself is still reported */ }
+        },
+    };
+}
+
+/** "3h" / "25m" / "2d" / "just now" -- how long ago `atMs` was. */
+export function formatAge(ageMs) {
+    const m = Math.floor(Math.max(0, ageMs) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60);
+    if (h < 48) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+}
+
 /** "412.3 MB" -- one decimal, MiB. */
 export function formatMb(bytes) {
     return `${(bytes / MB).toFixed(1)} MB`;
@@ -335,7 +387,7 @@ export function formatBeadsSizeMessage(r) {
         sizes.push('local Dolt store size unknown');
     }
     if (r.remote && typeof r.remote.bytes === 'number') {
-        sizes.push(`remote ${DOLT_DATA_REF} ${formatMb(r.remote.bytes)} (${r.remote.url})`);
+        sizes.push(`remote ${DOLT_DATA_REF} ${formatMb(r.remote.bytes)} (${r.remote.url}, measured ${formatAge(r.remote.ageMs ?? 0)})`);
     }
     const head = r.level === 'critical'
         ? `beads database is CRITICALLY large: ${sizes.join(', ')} -- ${thr}. Schedule maintenance before the next sprint.`
@@ -360,6 +412,9 @@ export function formatBeadsSizeMessage(r) {
  *   env?: object,
  *   fs?: object,
  *   measureRemote?: typeof measureRemoteDoltData,
+ *   remoteCache?: { read(url: string): object|null, write(url: string, entry: object): void }|null,
+ *                                   // default: the shared file cache; null disables caching
+ *   skipRemote?: boolean,           // local only (a sprint CLI launch): no remote fetch, no remote note
  *   playbook?: { path: string, exists: boolean },
  *   now?: () => number,
  * }} opts
@@ -405,27 +460,70 @@ export async function probeBeadsSize(opts = {}) {
     }
 
     let level = result.local ? levelFor(result.local.bytes, cfg) : 'error';
-    if (result.local && level !== 'ok') {
-        // Only now pay for the remote measurement (bounded, off the hot path).
+    if (result.local && level !== 'ok' && !opts.skipRemote) {
+        // Only now pay for the remote measurement (bounded, off the hot path),
+        // and at most once per remote interval: a fresh cached result (from
+        // this process or another on the same host) is reused with its age.
         const syncRemote = opts.syncRemote !== undefined ? opts.syncRemote : readSyncRemoteFromConfig(beadsDir, fsImpl);
         const target = gitUrlFromSyncRemote(syncRemote);
         if ('reason' in target) {
             errors.push(`remote size not measured: ${target.reason}`);
         } else {
-            const measure = opts.measureRemote ?? measureRemoteDoltData;
-            const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs });
-            if (rm && typeof rm.bytes === 'number') {
-                result.remote = { url: redactUrl(target.url), bytes: rm.bytes };
-                const rl = levelFor(rm.bytes, cfg);
+            const key = redactUrl(target.url);
+            const cache = opts.remoteCache === undefined ? createFileRemoteCache({ fs: fsImpl }) : opts.remoteCache;
+            const t = now();
+            let entry = cache ? cache.read(key) : null;
+            if (!entry || !(entry.measuredAt <= t && t - entry.measuredAt < cfg.remoteIntervalMs)) {
+                const measure = opts.measureRemote ?? measureRemoteDoltData;
+                const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs });
+                entry = rm && typeof rm.bytes === 'number'
+                    ? { bytes: rm.bytes, measuredAt: t }
+                    : { error: (rm && rm.error) || 'unknown error', measuredAt: t };
+                if (cache) cache.write(key, entry);
+            }
+            const ageMs = Math.max(0, t - entry.measuredAt);
+            if (typeof entry.bytes === 'number') {
+                result.remote = { url: key, bytes: entry.bytes, measuredAt: new Date(entry.measuredAt).toISOString(), ageMs };
+                const rl = levelFor(entry.bytes, cfg);
                 if (RANK[rl] > RANK[level]) level = rl;
             } else {
-                errors.push(`remote size not measured: ${(rm && rm.error) || 'unknown error'}`);
+                errors.push(`remote size not measured (${formatAge(ageMs)}): ${entry.error}`);
             }
         }
     }
     result.level = level;
     result.message = formatBeadsSizeMessage(result);
     return result;
+}
+
+/**
+ * Set by the supervisor's spawner on a sprint child whose run log it already
+ * started with the size warning, so the child does not repeat it.
+ */
+export const ENV_SIZE_REPORTED = 'FLEET_SPRINT_BEADS_SIZE_REPORTED';
+
+/**
+ * The one line a sprint CLI launch prints at the top of its run log when the
+ * local beads database (found walking up from `cwd`) is over threshold. Local
+ * only -- no remote fetch on the launch path -- and never throws or blocks.
+ * Null when there is nothing to say, no local .beads (the beads may live on
+ * the members), or the supervisor already wrote it (ENV_SIZE_REPORTED).
+ * @param {{ cwd?: string, env?: object, probe?: typeof probeBeadsSize, discover?: typeof discoverBeadsDir }} [opts]
+ * @returns {Promise<string|null>}
+ */
+export async function beadsSizeLaunchLine(opts = {}) {
+    const env = opts.env ?? process.env;
+    if (env[ENV_SIZE_REPORTED] === '1') return null;
+    try {
+        const found = (opts.discover ?? discoverBeadsDir)({ cwd: opts.cwd ?? process.cwd() });
+        if (!found) return null;
+        const r = await (opts.probe ?? probeBeadsSize)({ beadsDir: found.beadsDir, env, skipRemote: true });
+        if (!r || !r.message) return null;
+        const tag = r.level === 'critical' ? 'CRITICAL' : r.level === 'warning' ? 'WARNING' : 'ERROR';
+        return `[beads-size] ${tag}: ${r.message}`;
+    } catch (err) {
+        return `[beads-size] ERROR: beads database size check failed: ${err && err.message ? err.message : err}`;
+    }
 }
 
 /**
@@ -510,6 +608,7 @@ export function toBeadsSizeSummary(r) {
         beadsTotalBytes: r.beadsTotalBytes ?? null,
         remoteBytes: r.remote ? r.remote.bytes : null,
         remoteUrl: r.remote ? r.remote.url : null,
+        remoteMeasuredAt: r.remote ? (r.remote.measuredAt ?? null) : null,
         warnBytes: r.warnBytes ?? null,
         criticalBytes: r.criticalBytes ?? null,
         playbookPath: r.playbook ? r.playbook.path : null,

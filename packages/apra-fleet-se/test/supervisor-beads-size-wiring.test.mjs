@@ -134,7 +134,7 @@ describe('spawner run-log preamble', () => {
             const calls = [];
             const spawn = (command, args, opts) => {
                 // The preamble is already on disk when the child is spawned.
-                calls.push({ args, logAtSpawn: fs.readFileSync(resolveSprintLogPath(dataDir, 'r1'), 'utf8') });
+                calls.push({ args, opts, logAtSpawn: fs.readFileSync(resolveSprintLogPath(dataDir, args.includes('r2') ? 'r2' : 'r1'), 'utf8') });
                 const child = new EventEmitter();
                 child.pid = 777;
                 child.unref = () => {};
@@ -145,6 +145,13 @@ describe('spawner run-log preamble', () => {
             assert.equal(r.logPath, resolveSprintLogPath(dataDir, 'r1'));
             assert.equal(calls[0].logAtSpawn, '[supervisor] WARNING: big\n');
             assert.ok(!calls[0].args.some((a) => /preamble|WARNING/i.test(String(a))));
+            // The child is told the warning is already in its log, so the
+            // CLI's own launch line does not repeat it.
+            assert.equal(calls[0].opts.env.FLEET_SPRINT_BEADS_SIZE_REPORTED, '1');
+            // No preamble -> no marker (the child CLI then reports for itself).
+            await spawner.spawnSprint({ issue: 'i', members: 'm', branch: 'b', base: 'main', runId: 'r2' });
+            assert.equal(calls[1].logAtSpawn, '');
+            assert.equal(calls[1].opts.env, undefined);
         } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
     });
 });

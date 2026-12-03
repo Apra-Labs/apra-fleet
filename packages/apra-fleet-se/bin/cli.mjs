@@ -22,6 +22,7 @@ import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
+import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -788,6 +789,11 @@ async function main() {
         console.error(`Error: Missing required flags: ${missing.join(', ')}`);
         process.exit(1);
     }
+
+    // Beads database size: one line at the top of the run log when the local
+    // .beads is over its threshold (local measurement only, warn only).
+    const beadsSizeLine = await beadsSizeLaunchLine({ cwd: process.cwd() });
+    if (beadsSizeLine) console.log(beadsSizeLine);
 
     // Split and clean comma-separated lists
     const targetIssues = values.issue.split(',').map(s => s.trim()).filter(Boolean);

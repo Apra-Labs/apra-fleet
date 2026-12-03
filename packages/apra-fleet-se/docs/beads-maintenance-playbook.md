@@ -24,12 +24,14 @@ commit.
 The fleet-sprint supervisor and `/pm` warn when the local Dolt store under
 `.beads` crosses 100 MB (critical: 300 MB): a supervisor log line, a dashboard
 banner, `beadsSize` on `GET /api/health`, every launch's `warnings` and run
-log, and the `/pm` sprint-start check. Check by hand with
+log (direct fleet-sprint CLI launches too), and the `/pm` sprint-start check.
+Check by hand with
 `node <home>/.apra-fleet/workflows/fleet-sprint/bin/beads-size.mjs --cwd <repo>`.
-Tune per project with `beads-size.warn-mb` / `beads-size.critical-mb` in
-`.beads/config.yaml`, or per host with `FLEET_BEADS_SIZE_WARN_MB` /
-`FLEET_BEADS_SIZE_CRITICAL_MB`. The warning never runs this playbook: a person
-does, between sprints, after the prerequisites below.
+Per project, edit by hand `.beads/config.yaml` (shared) or `.beads/config.local.yaml` (this clone):
+flat lines `beads-size.warn-mb: 150` and `beads-size.critical-mb: 400`; env `FLEET_BEADS_SIZE_WARN_MB` / `_CRITICAL_MB` override both.
+The remote `refs/dolt/data` size is measured at most once a day. The warning
+never runs this playbook: a person does, between sprints, after the
+prerequisites below.
 
 ## This is a disruptive procedure -- read before running
 

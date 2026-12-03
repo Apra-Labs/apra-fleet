@@ -630,14 +630,19 @@ background) and every 4 hours (`FLEET_BEADS_SIZE_INTERVAL_MS`), with
 (`embeddeddolt/` or `dolt/`) every time, and -- only when that is over the
 warning threshold -- the git-backed `sync.remote`'s `refs/dolt/data` tree
 (a depth-1 fetch into a temp bare repo, bounded by
-`FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s). Health reports the
+`FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s). The remote is measured
+at most once per `FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS` (default 24 h): the
+last result (or failure) per remote is cached with its timestamp in
+`<FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/beads-size-remote.json`, shared with
+`bin/beads-size.mjs` on the same host, and messages say `measured <age> ago`.
+Health reports the
 cached last check (`null` until the first one finishes; health never
 measures):
 
 ```json
 "beadsSize": { "level": "ok" | "warning" | "critical" | "error", "checkedAt": "<ISO>",
                "localBytes": 0, "localDir": "<store dir>", "beadsTotalBytes": 0,
-               "remoteBytes": null, "remoteUrl": null, "warnBytes": 104857600, "criticalBytes": 314572800,
+               "remoteBytes": null, "remoteUrl": null, "remoteMeasuredAt": null, "warnBytes": 104857600, "criticalBytes": 314572800,
                "playbookPath": "<installed docs/beads-maintenance-playbook.md>", "errors": [], "message": null }
 ```
 
@@ -651,7 +656,10 @@ listed in `errors`. When `level` is not `ok`, `message` names the size(s),
 the threshold and the playbook path; the same text is logged once per check
 as `[supervisor] WARNING: ...`, shown as the dashboard's "Beads size" banner,
 added to every launch's `warnings` (and `beadsSizeWarning`) and written at
-the top of the sprint's run log. Warn only: nothing blocks, and nothing runs
+the top of the sprint's run log. A sprint started directly with the
+fleet-sprint CLI prints the same warning (local store only, never a remote
+fetch) as its first line, unless the supervisor already wrote it
+(`FLEET_SPRINT_BEADS_SIZE_REPORTED=1` on the child). Warn only: nothing blocks, and nothing runs
 the playbook -- a person does, between sprints, after notifying everyone.
 
 ## GET /api/health: `backlogMember`

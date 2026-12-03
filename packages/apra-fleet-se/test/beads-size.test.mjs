@@ -23,6 +23,10 @@ import {
     redactUrl,
     ENV_WARN_MB,
     ENV_CRITICAL_MB,
+    ENV_SIZE_REPORTED,
+    createFileRemoteCache,
+    formatAge,
+    beadsSizeLaunchLine,
 } from '../src/supervisor/beads-size.mjs';
 import { beadsSizeMain } from '../bin/beads-size.mjs';
 
@@ -134,7 +138,7 @@ describe('over threshold: remote measured, message names sizes, threshold, playb
                 beadsDir: p.beads,
                 env: { [ENV_WARN_MB]: '1', [ENV_CRITICAL_MB]: '10' },
                 playbook: { path: '/inst/docs/beads-maintenance-playbook.md', exists: true },
-                measureRemote: async (o) => { asked = o; return { bytes: 4 * MB }; },
+                remoteCache: null, measureRemote: async (o) => { asked = o; return { bytes: 4 * MB }; },
             });
             assert.equal(asked.url, 'https://user:tok@example.invalid/o/r.git');
             assert.equal(r.level, 'warning');
@@ -154,7 +158,7 @@ describe('over threshold: remote measured, message names sizes, threshold, playb
     test('a remote over the critical level raises the level to critical', async () => {
         const p = mkProject({ storeBytes: 2 * MB });
         try {
-            const r = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1', [ENV_CRITICAL_MB]: '5' }, measureRemote: async () => ({ bytes: 6 * MB }) });
+            const r = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1', [ENV_CRITICAL_MB]: '5' }, remoteCache: null, measureRemote: async () => ({ bytes: 6 * MB }) });
             assert.equal(r.level, 'critical');
             assert.match(r.message, /CRITICALLY large/);
         } finally { p.cleanup(); }
@@ -169,7 +173,7 @@ describe('over threshold: remote measured, message names sizes, threshold, playb
             assert.match(r1.message, /remote size not measured: sync\.remote 'aws:\/\/bucket\/db' is not a git-backed remote/);
             const r2 = await probeBeadsSize({ beadsDir: p.beads, syncRemote: '', env });
             assert.match(r2.message, /no sync\.remote is configured/);
-            const r3 = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env, measureRemote: async () => ({ error: 'measuring refs/dolt/data on https://h/r.git timed out after 1s (git fetch)' }) });
+            const r3 = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env, remoteCache: null, measureRemote: async () => ({ error: 'measuring refs/dolt/data on https://h/r.git timed out after 1s (git fetch)' }) });
             assert.match(r3.message, /timed out after 1s/);
         } finally { p.cleanup(); }
     });
@@ -269,8 +273,8 @@ describe('supervisor monitor: cached, periodic, one WARNING line per non-ok chec
 
     test('toBeadsSizeSummary is the health shape', () => {
         assert.equal(toBeadsSizeSummary(null), null);
-        const s = toBeadsSizeSummary({ level: 'critical', checkedAt: 't', local: { dir: '/d', bytes: 5 }, beadsTotalBytes: 9, remote: { url: 'u', bytes: 7 }, warnBytes: 1, criticalBytes: 2, playbook: { path: '/p.md', exists: true }, errors: [], message: 'm' });
-        assert.deepEqual(s, { level: 'critical', checkedAt: 't', localBytes: 5, localDir: '/d', beadsTotalBytes: 9, remoteBytes: 7, remoteUrl: 'u', warnBytes: 1, criticalBytes: 2, playbookPath: '/p.md', errors: [], message: 'm' });
+        const s = toBeadsSizeSummary({ level: 'critical', checkedAt: 't', local: { dir: '/d', bytes: 5 }, beadsTotalBytes: 9, remote: { url: 'u', bytes: 7, measuredAt: 'm1' }, warnBytes: 1, criticalBytes: 2, playbook: { path: '/p.md', exists: true }, errors: [], message: 'm' });
+        assert.deepEqual(s, { level: 'critical', checkedAt: 't', localBytes: 5, localDir: '/d', beadsTotalBytes: 9, remoteBytes: 7, remoteUrl: 'u', remoteMeasuredAt: 'm1', warnBytes: 1, criticalBytes: 2, playbookPath: '/p.md', errors: [], message: 'm' });
     });
 });
 
@@ -309,4 +313,127 @@ test('no code path in this feature runs the destructive maintenance (prune / fla
         assert.ok(!/\b(bd|dolt)\b[^\n'"`]*\b(prune|flatten|compact|reset-data|reset --data)\b/.test(src), `${rel} must not invoke maintenance`);
         assert.ok(!/['"`](prune|flatten|compact|reset-data)['"`]/.test(src), `${rel} must not pass a maintenance subcommand`);
     }
+});
+
+describe('remote measured at most once per remote interval (default 24h), age shown', () => {
+    const H = 60 * 60 * 1000;
+    function memCache() {
+        const m = new Map();
+        return { read: (u) => m.get(u) ?? null, write: (u, e) => { m.set(u, e); }, m };
+    }
+
+    test('a fresh cached result is reused with its age; a stale one is re-measured', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            const cache = memCache();
+            let measured = 0;
+            let t = Date.UTC(2026, 11, 3, 0, 0, 0);
+            const run = () => probeBeadsSize({
+                beadsDir: p.beads, syncRemote: 'git+https://u:p@h/r.git', env: { [ENV_WARN_MB]: '1' },
+                remoteCache: cache, now: () => t,
+                measureRemote: async () => { measured++; return { bytes: (3 + measured) * MB }; },
+            });
+            const r1 = await run();
+            assert.equal(measured, 1);
+            assert.match(r1.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/h\/r\.git, measured just now\)/);
+            assert.deepEqual([...cache.m.keys()], ['https://h/r.git'], 'keyed by the redacted URL');
+
+            t += 3 * H;
+            const r2 = await run();
+            assert.equal(measured, 1, 'not re-measured within 24h');
+            assert.match(r2.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/h\/r\.git, measured 3h ago\)/);
+            assert.equal(r2.remote.measuredAt, new Date(t - 3 * H).toISOString());
+
+            t += 22 * H; // 25h after the measurement
+            const r3 = await run();
+            assert.equal(measured, 2, 're-measured once the cached result is 24h old');
+            assert.match(r3.message, /5\.0 MB \(https:\/\/h\/r\.git, measured just now\)/);
+        } finally { p.cleanup(); }
+    });
+
+    test('FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS overrides the interval; failures are cached too, with their age', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            const cache = memCache();
+            let measured = 0;
+            let t = 1_000_000_000_000;
+            const run = (env) => probeBeadsSize({
+                beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1', ...env },
+                remoteCache: cache, now: () => t,
+                measureRemote: async () => { measured++; return { error: 'fetch failed' }; },
+            });
+            await run({});
+            t += 2 * H;
+            const r = await run({});
+            assert.equal(measured, 1, 'a failed measurement is not retried within the interval');
+            assert.match(r.message, /remote size not measured \(2h ago\): fetch failed/);
+            await run({ FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS: String(H) });
+            assert.equal(measured, 2, 'a 1h interval re-measures a 2h-old result');
+        } finally { p.cleanup(); }
+    });
+
+    test('the default file cache in the supervisor data dir is shared across probes', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beads-size-cache-'));
+        const prev = process.env.FLEET_SE_DATA_DIR;
+        process.env.FLEET_SE_DATA_DIR = dataDir;
+        try {
+            let measured = 0;
+            const run = () => probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/shared.git', env: { [ENV_WARN_MB]: '1' }, measureRemote: async () => { measured++; return { bytes: MB }; } });
+            await run();
+            await run();
+            assert.equal(measured, 1);
+            const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, 'beads-size-remote.json'), 'utf8'));
+            assert.equal(onDisk['https://h/shared.git'].bytes, MB);
+            assert.equal(createFileRemoteCache({ filePath: path.join(dataDir, 'beads-size-remote.json') }).read('https://h/shared.git').bytes, MB);
+        } finally {
+            if (prev === undefined) delete process.env.FLEET_SE_DATA_DIR; else process.env.FLEET_SE_DATA_DIR = prev;
+            fs.rmSync(dataDir, { recursive: true, force: true });
+            p.cleanup();
+        }
+    });
+
+    test('formatAge', () => {
+        assert.equal(formatAge(30_000), 'just now');
+        assert.equal(formatAge(25 * 60_000), '25m ago');
+        assert.equal(formatAge(47 * H), '47h ago');
+        assert.equal(formatAge(72 * H), '3d ago');
+    });
+});
+
+describe('direct sprint CLI launch: one local-only line at the top of the run log', () => {
+    test('over threshold -> one tagged line, local only (no remote fetch), found by walking up from cwd', async () => {
+        const p = mkProject({ storeBytes: 2 * MB, extra: { 'config.yaml': 'sync.remote: "git+https://h/r.git"\nbeads-size.warn-mb: 1\n' } });
+        try {
+            const sub = path.join(p.root, 'x');
+            fs.mkdirSync(sub);
+            let opts;
+            const line = await beadsSizeLaunchLine({
+                cwd: sub, env: {},
+                probe: (o) => { opts = o; return probeBeadsSize({ ...o, remoteCache: null, measureRemote: () => assert.fail('no remote fetch on a launch') }); },
+            });
+            assert.equal(opts.skipRemote, true);
+            assert.equal(opts.beadsDir, p.beads);
+            assert.match(line, /^\[beads-size\] WARNING: beads database is large: local Dolt store 2\.0 MB/);
+            assert.ok(!/remote/.test(line), 'local only: no remote size and no remote note');
+            assert.match(line, /a person must run it between sprints/);
+        } finally { p.cleanup(); }
+    });
+
+    test('nothing to say: under threshold, no local .beads, or the supervisor already wrote it', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            assert.equal(await beadsSizeLaunchLine({ cwd: p.root, env: {} }), null);
+            assert.equal(await beadsSizeLaunchLine({ cwd: p.root, env: { [ENV_WARN_MB]: '1', [ENV_SIZE_REPORTED]: '1' } }), null);
+            assert.equal(await beadsSizeLaunchLine({ cwd: p.root, env: {}, discover: () => null }), null);
+            assert.match(await beadsSizeLaunchLine({ cwd: p.root, env: {}, probe: async () => { throw new Error('boom'); } }), /^\[beads-size\] ERROR: .*boom/);
+        } finally { p.cleanup(); }
+    });
+
+    test('bin/cli.mjs prints it right after argument validation, before any launch output', () => {
+        const src = fs.readFileSync(path.join(PKG, 'bin', 'cli.mjs'), 'utf8');
+        const at = src.indexOf('await beadsSizeLaunchLine({ cwd: process.cwd() })');
+        assert.ok(at > src.indexOf('Missing required flags'), 'after the required-flag check');
+        assert.ok(at < src.indexOf("console.log('Starting fleet-sprint')"), 'before the launch banner');
+    });
 });
