@@ -81,3 +81,32 @@ describe('vetKbWork capture lint', () => {
         for (const k of ['trigger', 'recall_cues', 'error_signatures']) assert.equal(k in c, false);
     });
 });
+
+describe('first-person rule is case-sensitive (country name US)', () => {
+    test('all-caps US, ME and WE are names, not narrative', () => {
+        accepted({ summary: 'Do it in the US region because the default endpoint is not available there.' });
+        accepted({ summary: 'The state abbreviation ME and the code WE both appear in the locale table.' });
+    });
+    test('lowercase and Title-case us/we/our/my/me narrative is still refused', () => {
+        for (const w of ['us', 'Us', 'we', 'We', 'our', 'Our', 'my', 'My', 'me', 'Me']) {
+            refusedWith({ summary: `The failure showed ${w} that the cache evicts the oldest entry on every write.` }, 'first-person');
+        }
+    });
+});
+
+describe('line-number rule treats ccTLD host:port as a host (6agk.1.6)', () => {
+    test('hosts under ccTLDs that are also extensions are accepted', () => {
+        accepted({ summary: 'Connect to api.example.pl:443 fails behind proxy' });
+        accepted({ summary: 'Mirror mirror.example.sh:22 rejects keys when offered' });
+        accepted({ summary: 'Connect to api.example.pl:8443 fails behind the corporate proxy' });
+        accepted({ summary: 'Connect to api.example.pl:9000 fails behind the corporate proxy' });
+        accepted({ summary: 'registry.npmjs.org:443 is unreachable behind the corporate proxy' });
+    });
+    test('a bare file or path reference with no symbol is still refused', () => {
+        refusedWith({ summary: 'The cache evicts the oldest entry; see kb.mjs:130 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see src/a.ts:42 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see src/tool.py:42 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see notes.md:7 for details.' }, 'line-number-only');
+    });
+});
+
