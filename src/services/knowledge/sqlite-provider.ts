@@ -24,6 +24,10 @@ import { computeFileHashBatch, computeHeadFileHashBatch, KbHeadHashError } from 
 import { isRepoRelativePath } from './bible-basis-filter.js';
 import { ensureKeywordIndex, keywordMatchExpression, keywordSearch } from './kb-keyword-index.js';
 import { validateFilePaths } from './path-validation.js';
+import { VectorStore, type VectorModel, type VectorScore } from './embedding/vector-store.js';
+import { buildVectorInputs, type VectorInput } from './embedding/chunker.js';
+import { EmbedQueue, type EmbedQueueStatus } from './embedding/embed-queue.js';
+import type { EmbedderSource } from './embedding/embedder-types.js';
 import { citedFilterSql, hasCitedFilter, normalizeCitedFilter, normalizeCitedPath } from './cited-filter.js';
 import { clampBibleTimeToNow, standingAgainstTombstone } from './bible-import.js';
 import { KbCaptureRejected, type DiscardResult, type PromoteResult, type PromoteUnstampedFile, type RetireOptions } from './types.js';
@@ -154,6 +158,15 @@ function storedPathForms(file: string): [string, string] {
 
 export class SqliteProvider implements MemoryProvider {
   private db: DatabaseSync | null = null;
+  /** Per-entry multi-vectors tagged with the model that made them; see embedding/vector-store.ts. */
+  readonly vectorStore = new VectorStore(() => this.db);
+  /** Off-request-path embedding of kb_embed_pending; see embedding/embed-queue.ts. */
+  private readonly embedQueue = new EmbedQueue({
+    getDb: () => this.db,
+    store: this.vectorStore,
+    inputsFor: (id, tokenLimit) => this.entryVectorInputs(id, tokenLimit),
+  });
+  private embedderSource: EmbedderSource | null = null;
   readonly dbPath: string;
   readonly projectSlug: string;
   /**
@@ -390,8 +403,89 @@ export class SqliteProvider implements MemoryProvider {
 
     // Keyword index (kb-keyword-index.ts): created on open and rebuilt from
     // entries when its version is missing (a KB from before it existed) or
-    // older. Runs last, after every column migration above.
+    // older. Runs after every column migration above.
     ensureKeywordIndex(this.db);
+
+    // Vector index: entry_vectors (float16 multi-vectors tagged with the model
+    // that made them) and the kb_embed_pending queue, kept in step with entries
+    // by pure-SQL triggers. Additive and idempotent: a KB from before it
+    // (0.4.5, 0.4.6) gets empty tables, and keyword reads serve meanwhile.
+    this.vectorStore.init();
+
+    // Model-change check and backlog: a run OFF this call stack compares the
+    // recorded model identity with the active embedder and starts a
+    // background rebuild when they differ (no-op without an embedder).
+    this.embedQueue.reopen();
+    this.embedQueue.kick();
+  }
+
+  /**
+   * Set where this KB gets its embedder (production wiring passes the process
+   * embedder; tests pass a fake). Null detaches: entries are still queued by
+   * the triggers but nothing embeds them. Never loads a model here.
+   */
+  attachEmbedder(source: EmbedderSource | null): void {
+    this.embedderSource = source;
+    this.embedQueue.attach(source);
+  }
+
+  /**
+   * Stop background embedding for good WITHOUT closing the database (drops
+   * the queue's embedder subscriptions and recheck timer). Reads keep working;
+   * entries still pending stay unembedded. For a provider being discarded.
+   */
+  releaseEmbedQueue(): void {
+    this.embedQueue.close();
+  }
+
+  /**
+   * Resolve true once background embedding has nothing scheduled or in
+   * flight (false on timeout). Captures never need this; tests and
+   * maintenance callers do.
+   */
+  waitForEmbeddings(timeoutMs?: number): Promise<boolean> {
+    this.embedQueue.kick();
+    return this.embedQueue.whenIdle(timeoutMs);
+  }
+
+  /** Recorded vector model identity, queue depth and rebuild state. */
+  vectorIndexStatus(): EmbedQueueStatus {
+    return this.embedQueue.status();
+  }
+
+  /** This provider's rebuild-claim owner id (kb_index_meta.vec_rebuild_owner when it rebuilds). */
+  get vectorRebuildOwnerId(): string {
+    return this.embedQueue.ownerId;
+  }
+
+  /**
+   * Score live entries against a query vector made by the ACTIVE embedder:
+   * only rows of its model id, revision and dims are read. Empty when no
+   * embedder is attached or it has no model.
+   */
+  scoreVectors(query: Float32Array, opts?: { limit?: number; entryIds?: string[] }): VectorScore[] {
+    const emb = this.embedderSource?.() ?? null;
+    if (!emb || emb.modelId === null || emb.revision === null) return [];
+    return this.vectorStore.score(query, { modelId: emb.modelId, revision: emb.revision, dims: query.length }, opts);
+  }
+
+  /** Brute-force cosine over `model`'s vectors only; one score (best vector) per live entry, best first. */
+  scoreVectorsForModel(query: Float32Array, model: VectorModel, opts?: { limit?: number; entryIds?: string[] }): VectorScore[] {
+    return this.vectorStore.score(query, model, opts);
+  }
+
+  /**
+   * The vector inputs (chunks) of one entry at `tokenLimit`, or null when the
+   * id is unknown. What the embed queue embeds; exposed for tests and tools.
+   */
+  entryVectorInputs(id: string, tokenLimit: number): VectorInput[] | null {
+    const row = this.getDb().prepare('SELECT * FROM entries WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const e = this.rowToEntry(row);
+    return buildVectorInputs({
+      title: e.title, summary: e.summary, content: e.content, module: e.module ?? null,
+      source_files: e.source_files, symbols: e.symbols, type: e.type,
+    }, tokenLimit);
   }
 
   /**
@@ -1185,7 +1279,18 @@ export class SqliteProvider implements MemoryProvider {
     }
   }
 
+  /**
+   * Store an entry (or AUDN-link it) and return. Its embedding is NOT awaited:
+   * the insert/update triggers queued it in kb_embed_pending and the kick
+   * below only schedules a background run.
+   */
   async capture(input: KBEntryInput, opts?: CaptureOpts): Promise<CaptureResult> {
+    const result = await this.captureEntry(input, opts);
+    this.embedQueue.kick();
+    return result;
+  }
+
+  private async captureEntry(input: KBEntryInput, opts?: CaptureOpts): Promise<CaptureResult> {
     const db = this.getDb();
     const now = new Date().toISOString();
 
@@ -1389,6 +1494,10 @@ export class SqliteProvider implements MemoryProvider {
 
   async query(opts: QueryOptions): Promise<KBResult> {
     const db = this.getDb();
+    // Writes that do not kick the embed queue themselves (promote, demote,
+    // feedback, import, contradiction resolution) were still queued by the
+    // triggers; a read is a cheap moment to schedule the background run.
+    this.embedQueue.kick();
     const conditions: string[] = [];
     const params: SQLInputValue[] = [];
 
@@ -2880,6 +2989,7 @@ export class SqliteProvider implements MemoryProvider {
   }
 
   close(): void {
+    this.embedQueue.close();
     this.db?.close();
     this.db = null;
   }
