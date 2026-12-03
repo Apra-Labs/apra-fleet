@@ -969,6 +969,30 @@
       }
     },
     {
+      "id": "299d016e-d256-4bd1-ab74-dfaeeda04405",
+      "type": "learning",
+      "title": "Editing a registered tool description also needs the INVENTORY.md Appendix A block",
+      "summary": "tests/memory-contract-roster-guard.test.ts compares each INVENTORY.md Appendix A text block to the live registerAllTools() description. A description change needs tool-registry.ts, the generate-contract.mjs DESCRIPTIONS table, contract:generate, and the Appendix A block (plus the table row) updated together.",
+      "symbols": [
+        "DESCRIPTIONS",
+        "registerAllTools"
+      ],
+      "source_files": [
+        "memory-contract/v1/INVENTORY.md",
+        "tests/memory-contract-roster-guard.test.ts",
+        "memory-contract/v1/generate-contract.mjs",
+        "src/services/tool-registry.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:17.001Z",
+      "source_file_hashes": {
+        "memory-contract/v1/INVENTORY.md": "01ee9ee1c44776f666996b0d209822e7a92536d1",
+        "memory-contract/v1/generate-contract.mjs": "496188d83a962b05aa64b5cab5dc3fec6217240a",
+        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "tests/memory-contract-roster-guard.test.ts": "4b30b1181945497d4ba3a4123208f4b73de1fae4"
+      }
+    },
+    {
       "id": "2b244307-8635-4406-904f-6a2290d54490",
       "type": "learning",
       "title": "check-generic-boundary tokenizer treats slash-star inside a template literal as a comment",
@@ -3030,6 +3054,34 @@
       }
     },
     {
+      "id": "8ec6bb9a-4a95-44e9-9cac-269d9a33a7a5",
+      "type": "knowledge",
+      "title": "KB-off sprint: execute_prompt kb_off marks the member KB-off for the dispatch's lifetime",
+      "summary": "execute_prompt kb_off:true holds an in-memory per-member KB-off marker (src/services/kb-off-members.ts) for exactly the call's duration. Non-engine member sessions opened meanwhile register no kb_* tool, and kb_* calls from member sessions of that member are refused with E-KB-OFF.",
+      "symbols": [
+        "beginMemberKbOff",
+        "memberKbOffState",
+        "scopeGatedServer",
+        "executePrompt"
+      ],
+      "source_files": [
+        "src/services/kb-off-members.ts",
+        "src/services/tool-registry.ts",
+        "src/tools/execute-prompt.ts",
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "tests/member-kb-off-scope.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:13.373Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "8c049eb44ab17c481607a16f83cfbc1a999456a5",
+        "src/services/kb-off-members.ts": "bde5fb0254175d3192082be1530aa87a000bcda6",
+        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "src/tools/execute-prompt.ts": "bed6878c708f31fed8261d1cf6b6881d1ac25761",
+        "tests/member-kb-off-scope.test.ts": "bf257c907c28f7a057d60b1896dc98b4fd9a5b60"
+      }
+    },
+    {
       "id": "8fdf21fa-e64c-43d2-a22a-edfd21bd6791",
       "type": "knowledge",
       "title": "Three distinct git-credential-helper file shapes exist across member OS/shell combinations",
@@ -3772,6 +3824,36 @@
         "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "0c97d9ee4e6c1e854f1240134b9ee4bddb329abf",
         "packages/apra-fleet-se/test/decision-answer-sync-bracket.test.mjs": "1cd7c44598ef8fba15416b48e872a2f7a9263a3c",
         "packages/apra-fleet-workflow/src/workflow/index.mjs": "7e5eb559093799e8e8d0923636eb27fb9d83c0ab"
+      }
+    },
+    {
+      "id": "afbce3bc-6f3c-43e5-851d-80f681a9bda2",
+      "type": "knowledge",
+      "title": "KB usage counting: engine-origin session reads bump no use_count/last_accessed",
+      "summary": "tool-registry wrapTool runs every engine-origin call inside runWithoutUsageCounting (kb-usage-counting.ts). SqliteProvider.query/touch skip the bump there, so kb_stats hit_rate counts agent-session reads only; over http the provider sends count_usage=false on GET /api/kb/query and in the POST /api/kb/prime body.",
+      "symbols": [
+        "runWithoutUsageCounting",
+        "runWithUsageCounting",
+        "usageCounted",
+        "wrapTool"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-usage-counting.ts",
+        "src/services/tool-registry.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/commands/kb-server.ts",
+        "tests/knowledge/kb-usage-counting.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:09.760Z",
+      "source_file_hashes": {
+        "src/commands/kb-server.ts": "598a62dc66ccc386e963193d9335d510912b4af8",
+        "src/services/knowledge/http-provider.ts": "a6051ca2697a77f5907dd41de8df7b521f933363",
+        "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
+        "src/services/knowledge/sqlite-provider.ts": "02ff13567e71601bd6b6691ae64bfe2948593b05",
+        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "tests/knowledge/kb-usage-counting.test.ts": "381c1e12f1e3354c8121597450104181726379b4"
       }
     },
     {
