@@ -236,8 +236,7 @@ export const executePromptSchema = z.object({
     'Optional size-bucket shorthand for expected_context_tokens: ' +
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
-    'is also set. The auto-sprint engine supplies this from the dispatched task\'s size ' +
-    'metadata.'
+    'is also set.'
   ),
 }).strict();
 

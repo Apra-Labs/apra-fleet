@@ -7,8 +7,7 @@
  * (no mocking -- this script has no exported functions to unit test, and its
  * only job is to describe what's actually on disk). Guards against
  * regressions like the GAP A bug: a nested-directory walker that silently
- * drops agents/schemas/ and agents/_shared/, or omits the auto-sprint-args
- * skill from the manifest entirely.
+ * drops agents/schemas/ and agents/_shared/.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -22,7 +21,6 @@ const configPath = path.join(root, 'dist', 'sea-config.json');
 describe('gen-sea-config.mjs -- generated SEA manifest', () => {
   let manifest: {
     agents: Record<string, string>;
-    autoSprintArgsSkill: Record<string, string>;
     skills: Record<string, string>;
   };
 
@@ -44,10 +42,8 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
     expect(Object.keys(manifest.agents)).toContain('_shared/GRAPH-SEMANTICS.md');
   });
 
-  it('includes the auto-sprint-args skill file collection', () => {
-    const keys = Object.keys(manifest.autoSprintArgsSkill);
-    expect(keys.length).toBeGreaterThan(0);
-    expect(keys).toContain('SKILL.md');
+  it('ships the pm cost.js with the pm skill files', () => {
+    expect(Object.keys(manifest.skills)).toContain('cost.js');
   });
 
   it('still includes plain role-agent files alongside the nested ones', () => {

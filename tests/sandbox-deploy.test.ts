@@ -125,10 +125,10 @@ describe('verify isolation: only the supervisor\'s own backlog member is tolerat
 
 describe('naming: everything derives from the sprintId alone', () => {
   it('is deterministic, filesystem-safe, and collision-free for ids that sanitize alike', () => {
-    const a = safeSandboxId('auto-sprint/mock-sprint');
-    expect(a).toBe(safeSandboxId('auto-sprint/mock-sprint'));
-    expect(a).toMatch(/^auto-sprint-mock-sprint-[0-9a-f]{8}$/);
-    expect(safeSandboxId('auto-sprint-mock-sprint')).not.toBe(a);
+    const a = safeSandboxId('fleet-sprint/mock-sprint');
+    expect(a).toBe(safeSandboxId('fleet-sprint/mock-sprint'));
+    expect(a).toMatch(/^fleet-sprint-mock-sprint-[0-9a-f]{8}$/);
+    expect(safeSandboxId('fleet-sprint-mock-sprint')).not.toBe(a);
     expect(safeSandboxId('x'.repeat(200)).length).toBeLessThanOrEqual(49);
     expect(() => safeSandboxId('')).toThrow();
   });
@@ -214,14 +214,14 @@ describe('port allocation', () => {
 describe('init', () => {
   it('creates root dirs and a values file whose ports are free and distinct', async () => {
     const home = mkHome(); homes.push(home);
-    const v = await init('auto-sprint/x', { home });
+    const v = await init('fleet-sprint/x', { home });
     expect(fs.existsSync(path.join(v.SANDBOX_ROOT, 'mcp'))).toBe(true);
     expect(fs.existsSync(path.join(v.SANDBOX_ROOT, 'se'))).toBe(true);
     expect(v.APRA_FLEET_DATA_DIR).toBe(path.join(v.SANDBOX_ROOT, 'mcp'));
     expect(v.FLEET_SE_SWEEP_OWNER_DATA_DIR).toBe(v.SANDBOX_ROOT);
     expect(v.APRA_FLEET_PORT).not.toBe(v.SUPERVISOR_PORT);
     expect(await isPortFree(Number(v.APRA_FLEET_PORT))).toBe(true);
-    expect(readValues('auto-sprint/x', home)).toEqual(v);
+    expect(readValues('fleet-sprint/x', home)).toEqual(v);
   });
 
   it('self-heals a stale values file (nothing alive) before re-initializing', async () => {
@@ -328,7 +328,7 @@ const DIST = path.join(REPO_ROOT, 'dist', 'index.js');
 describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate invocations', () => {
   it('brings a real isolated pair up, locates it from the sprintId alone, and tears it down', async () => {
     const home = mkHome(); homes.push(home);
-    const id = 'auto-sprint/live-test';
+    const id = 'fleet-sprint/live-test';
     const up = spawnSync(process.execPath, [CLI, 'up', '--sprint-id', id, '--home', home], { encoding: 'utf8', timeout: 90000 });
     try {
       expect(up.status, up.stderr).toBe(0);
@@ -351,7 +351,7 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
   // pre-bound port must not leave the sandbox half-up.
   it('recovers when one allocated port is already held by another process, and comes up fully healthy', async () => {
     const home = mkHome(); homes.push(home);
-    const id = 'auto-sprint/port-race-recovery';
+    const id = 'fleet-sprint/port-race-recovery';
     const squatterPort = await squat();
     // Odd picks hand back the squatted port (forcing a conflict on whichever
     // role gets it); even picks hand back a genuinely free OS-assigned port.
@@ -397,7 +397,7 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
   // port got bound, not whether the sandbox came up at all.
   it('a retry after a bind race never re-uses a port adjacent to the lost one', async () => {
     const home = mkHome(); homes.push(home);
-    const id = 'auto-sprint/port-race-adjacent-retry';
+    const id = 'fleet-sprint/port-race-adjacent-retry';
     const squatterPort = await squat();
     const adjacentPort = squatterPort + 1;
 
@@ -435,7 +435,7 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
 
   it('surfaces a bounded exhaustion error, and never reports success, when recovery cannot succeed', async () => {
     const home = mkHome(); homes.push(home);
-    const id = 'auto-sprint/port-race-exhausted';
+    const id = 'fleet-sprint/port-race-exhausted';
     // One distinct squatted port per bounded attempt (MAX_PORT_BIND_ATTEMPTS =
     // 3) so exclusion never runs out of a still-conflicting candidate for the
     // FLEET slot; the paired slot is always a genuinely free port so it is

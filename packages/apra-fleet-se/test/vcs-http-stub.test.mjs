@@ -247,7 +247,7 @@ async function raisePr({ stub, provider, remoteUrl, member, calls, title = 'Spri
         },
         member,
         base: 'main',
-        head: 'auto-sprint/stub',
+        head: 'fleet-sprint/stub',
         title,
         body,
         log: (line) => logs.push(String(line)),
@@ -330,7 +330,7 @@ test('github: a real curl against the stub parses a 201 body whose own lines con
     assert.equal(req.headers['x-github-api-version'], '2022-11-28');
     assert.deepEqual(JSON.parse(req.rawBody), {
         title: 'Sprint PR',
-        head: 'auto-sprint/stub',
+        head: 'fleet-sprint/stub',
         base: 'main',
         body: 'stub body',
     });
@@ -503,7 +503,7 @@ test('azure-devops: a real 201 maps through the provider response hook to pullRe
         `Basic ${Buffer.from(`:${TOKEN}`).toString('base64')}`,
     );
     assert.deepEqual(JSON.parse(req.rawBody), {
-        sourceRefName: 'refs/heads/auto-sprint/stub',
+        sourceRefName: 'refs/heads/fleet-sprint/stub',
         targetRefName: 'refs/heads/main',
         title: 'Sprint PR',
         description: 'stub body',

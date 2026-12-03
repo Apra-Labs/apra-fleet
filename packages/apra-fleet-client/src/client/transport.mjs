@@ -177,7 +177,7 @@ export class StreamableHttpTransport extends EventEmitter {
             // ~300s idle bodyTimeout on response bodies -- so a single-shot
             // GET stream deterministically dies ~5 minutes into every
             // session, which used to emit 'close' and reject EVERY in-flight
-            // request (observed live killing auto-sprint runs mid-dispatch,
+            // request (observed live killing fleet-sprint runs mid-dispatch,
             // always at start+~304s). An idle timeout on a keepalive channel
             // is an expected, recoverable event: quietly reopen the stream
             // and only surface 'close'/'error' on deliberate stop() or

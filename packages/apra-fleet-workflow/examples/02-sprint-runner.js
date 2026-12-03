@@ -1,6 +1,6 @@
 export const meta = { 
     name: 'sprint-runner', 
-    description: 'A skeleton sprint runner workflow imitating the core logic of auto-sprint runner.js using new workflow primitives' 
+    description: 'A skeleton sprint runner workflow imitating the core logic of a sprint runner using new workflow primitives' 
 };
 
 export async function main(context) {

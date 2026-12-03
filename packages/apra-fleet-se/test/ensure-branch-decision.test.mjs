@@ -40,17 +40,17 @@ const check = (cond, msg) => assert.ok(cond, msg);
 
 test('decideEnsureBranchAction: local-only branch + missing remote ref -> reuse local as-is (commit-preserving)', () => {
     const decision = decideEnsureBranchAction({
-        branch: 'auto-sprint/mock-preserve',
+        branch: 'fleet-sprint/mock-preserve',
         baseBranch: 'main',
         branchFetchOk: false,
-        branchFetchError: "fatal: couldn't find remote ref auto-sprint/mock-preserve",
+        branchFetchError: "fatal: couldn't find remote ref fleet-sprint/mock-preserve",
         localBranchExists: true,
     });
 
     check(decision.action === 'checkout', `Expected a checkout decision, got: ${JSON.stringify(decision)}`);
     check(decision.reused === true, `Expected the local branch to be marked as reused, got: ${JSON.stringify(decision)}`);
     check(
-        decision.command === 'git checkout auto-sprint/mock-preserve',
+        decision.command === 'git checkout fleet-sprint/mock-preserve',
         `Expected a plain, non-destructive checkout (no -B, no reset start-point) so the local-only commit survives, got: ${decision.command}`
     );
     // The critical negative assertion: the destructive `-B <branch>
@@ -62,10 +62,10 @@ test('decideEnsureBranchAction: local-only branch + missing remote ref -> reuse 
 
 test('decideEnsureBranchAction: no local branch + missing remote ref -> falls back to origin/<baseBranch> (sanity, unchanged behavior)', () => {
     const decision = decideEnsureBranchAction({
-        branch: 'auto-sprint/mock-new-branch',
+        branch: 'fleet-sprint/mock-new-branch',
         baseBranch: 'main',
         branchFetchOk: false,
-        branchFetchError: "fatal: couldn't find remote ref auto-sprint/mock-new-branch",
+        branchFetchError: "fatal: couldn't find remote ref fleet-sprint/mock-new-branch",
         localBranchExists: false,
     });
 
@@ -73,14 +73,14 @@ test('decideEnsureBranchAction: no local branch + missing remote ref -> falls ba
     check(decision.reused === false, `Expected the new-branch fallback path (not a local reuse), got: ${JSON.stringify(decision)}`);
     check(decision.startPoint === 'origin/main', `Expected the fallback start-point to be origin/<baseBranch>, got: ${decision.startPoint}`);
     check(
-        decision.command === 'git checkout -B auto-sprint/mock-new-branch origin/main',
+        decision.command === 'git checkout -B fleet-sprint/mock-new-branch origin/main',
         `Expected the standard checkout -B from origin/<baseBranch>, got: ${decision.command}`
     );
 });
 
 test('decideEnsureBranchAction: fetch fails for a non-missing-ref reason -> aborts loudly, never proposes a checkout', () => {
     const decision = decideEnsureBranchAction({
-        branch: 'auto-sprint/mock-transient-failure',
+        branch: 'fleet-sprint/mock-transient-failure',
         baseBranch: 'main',
         branchFetchOk: false,
         branchFetchError: 'fatal: unable to access remote: Could not resolve host',
@@ -105,7 +105,7 @@ test('decideEnsureBranchAction: fetch fails for a non-missing-ref reason -> abor
 
 test('decideEnsureBranchAction: successful branch fetch + local behind-or-equal origin -> resets to origin/<branch> (normal/expected case)', () => {
     const decision = decideEnsureBranchAction({
-        branch: 'auto-sprint/mock-existing-remote',
+        branch: 'fleet-sprint/mock-existing-remote',
         baseBranch: 'main',
         branchFetchOk: true,
         branchFetchError: null,
@@ -116,7 +116,7 @@ test('decideEnsureBranchAction: successful branch fetch + local behind-or-equal 
     check(decision.action === 'checkout', `Expected a checkout decision, got: ${JSON.stringify(decision)}`);
     check(decision.reused === false, `Expected the authoritative-origin path (not local reuse) when local is behind-or-equal, got: ${JSON.stringify(decision)}`);
     check(
-        decision.command === 'git checkout -B auto-sprint/mock-existing-remote origin/auto-sprint/mock-existing-remote',
+        decision.command === 'git checkout -B fleet-sprint/mock-existing-remote origin/fleet-sprint/mock-existing-remote',
         `Expected checkout -B from origin/<branch>, got: ${decision.command}`
     );
 });
@@ -126,7 +126,7 @@ test('decideEnsureBranchAction: successful branch fetch + no local branch -> res
     // the caller (localTipStatus stays undefined) -- must still take the
     // normal reset path, not be misread as "diverged" or "ahead".
     const decision = decideEnsureBranchAction({
-        branch: 'auto-sprint/mock-existing-remote',
+        branch: 'fleet-sprint/mock-existing-remote',
         baseBranch: 'main',
         branchFetchOk: true,
         branchFetchError: null,
@@ -137,7 +137,7 @@ test('decideEnsureBranchAction: successful branch fetch + no local branch -> res
     check(decision.action === 'checkout', `Expected a checkout decision, got: ${JSON.stringify(decision)}`);
     check(decision.reused === false, `Expected the authoritative-origin path (no local branch to preserve), got: ${JSON.stringify(decision)}`);
     check(
-        decision.command === 'git checkout -B auto-sprint/mock-existing-remote origin/auto-sprint/mock-existing-remote',
+        decision.command === 'git checkout -B fleet-sprint/mock-existing-remote origin/fleet-sprint/mock-existing-remote',
         `Expected checkout -B from origin/<branch>, got: ${decision.command}`
     );
 });

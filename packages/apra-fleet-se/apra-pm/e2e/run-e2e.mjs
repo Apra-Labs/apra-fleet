@@ -15,15 +15,15 @@
 // cache) is captured per run and reported in the summary for cost-regression tracking.
 //
 // Usage:
-//   node e2e/run-e2e.mjs [--suite s1,s10] [--provider claude|agy|opencode] [--timeout 1800] [--keep-pr] [--keep-install]
+//   node e2e/run-e2e.mjs [--suite s1,s9] [--provider claude|agy|opencode] [--timeout 1800] [--keep-pr] [--keep-install]
 //
-// Selection: default is all suites. --suite accepts comma-separated IDs (e.g. s1,s10)
+// Selection: default is all suites. --suite accepts comma-separated IDs (e.g. s1,s9)
 // and may be repeated. --provider filters by provider. The skill must be installed
 // first (node install.mjs --llm <provider>).
 //
 // Teardown: after each suite this runner uninstalls pm for that suite's provider
-// (node install.mjs --uninstall --llm <provider>) -- the skill, its agents, the
-// auto-sprint workflow file, and the permissions install() added are all removed,
+// (node install.mjs --uninstall --llm <provider>) -- the skill, its agents and
+// the permissions install() added are all removed,
 // so repeated e2e runs (and anything else on a shared/self-hosted runner) never
 // accumulate stale pm state. Pass --keep-install to skip this, e.g. when debugging
 // a failure locally and you want the installed skill left in place afterward.
@@ -155,8 +155,8 @@ function teardownPr(branch, token) {
   spawnSync('gh', ['api', '-X', 'DELETE', `repos/${OWNER_REPO}/git/refs/heads/${branch}`], { encoding: 'utf-8', env });
 }
 
-// Uninstall pm for this suite's provider after the run -- skill, agents,
-// auto-sprint workflow, and the permissions install() merged in. Runs
+// Uninstall pm for this suite's provider after the run -- skill, agents and
+// the permissions install() merged in. Runs
 // install.mjs itself (rather than importing it) so this stays correct even
 // if the installer's internals change. Best effort: a failure here should not
 // fail the suite, since the run's own pass/fail was already decided by the
@@ -365,7 +365,7 @@ function runSuite(suite, timeoutS, keepPr, keepInstall) {
   // teardown, while the branch still exists on origin. The gates -- not any
   // self-reported checkpoint -- are the sole arbiter of success.
   res.pr = capturePr(branch, token);
-  const v = validateSprint({ repo, branch, pr: res.pr, minCommits: suite.minCommits, expectedIssues: suite.expectedIssues, excludeGates: suite.excludeGates, expectArgsSkill: suite.expectArgsSkill, logPath, provider: suite.provider });
+  const v = validateSprint({ repo, branch, pr: res.pr, minCommits: suite.minCommits, expectedIssues: suite.expectedIssues, excludeGates: suite.excludeGates });
   res.gates = v.gates;
 
   if (v.pass) {

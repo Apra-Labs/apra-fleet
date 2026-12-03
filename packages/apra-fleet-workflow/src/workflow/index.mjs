@@ -303,7 +303,7 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   authoritative"). When `agentType` names a role that publishes its own output
  *   contract (apra-pm's role-owned schema design), callers MUST source this value
  *   from that role's published schema via their application-layer adapter (e.g.
- *   `contracts.mjs`'s `SCHEMAS.<name>` for auto-sprint) rather than authoring an
+ *   `contracts.mjs`'s `SCHEMAS.<name>` for fleet-sprint) rather than authoring an
  *   independent, parallel definition here. Two independently-authored schemas for
  *   the same role is the double-specification hazard this single-source rule
  *   exists to prevent; the workflow layer itself stays generic and does not (and
@@ -349,7 +349,7 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {(sessionId: string, meta: { member?: string, agent?: string, usage?: object }) => void} [onSessionId]
  *   Optional best-effort callback invoked with the resumable session id that execute_prompt
  *   promoted into structuredContent.sessionId (apra-fleet-eft.78.1), on a non-error dispatch
- *   that actually produced one. Lets a caller (the auto-sprint engine's per-role round-resume
+ *   that actually produced one. Lets a caller (the fleet-sprint engine's per-role round-resume
  *   registry, apra-fleet-eft.78.3) record each dispatch's session id per (role, cycle) so it
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
@@ -395,7 +395,7 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {number} [busyPollMs] - Poll interval (ms) for the busy-wait above. Default 15s.
  * @property {string} [sprint_id] - Opaque sprint identity to pass straight through to
  *   execute_prompt's server-side reservation check (apra-fleet-eft.29.1). Callers that
- *   also reserve members via member_reservation (e.g. auto-sprint's
+ *   also reserve members via member_reservation (e.g. fleet-sprint's
  *   createMemberReservationClient) should pass the SAME token here so a dispatch from
  *   the owning sprint is recognized as such even when the fleet server this call
  *   dispatches through is a pre-existing shared singleton with no per-sprint
@@ -1473,7 +1473,7 @@ export class FleetWorkflow extends EventEmitter {
                 // (promoted into structuredContent.sessionId by execute_prompt
                 // in apra-fleet-eft.78.1) to the caller via an optional callback,
                 // WITHOUT changing agent()'s string/parsed return contract. The
-                // auto-sprint engine uses this to record each dispatch's session
+                // fleet-sprint engine uses this to record each dispatch's session
                 // per (role, cycle) so it can resume the same role's session
                 // across rounds within a cycle (runner.js's round-session
                 // registry). Fired only on a non-error dispatch that actually

@@ -130,7 +130,7 @@ function buildAbortMockCommand({ originUrl, commitCount = 2 }) {
 }
 
 test('finalizeAbort: a file:// origin remote is gated by capabilities() -- skips PR creation, never throws, branch is still pushed', async () => {
-    const branch = 'auto-sprint/abort-non-hosted-remote';
+    const branch = 'fleet-sprint/abort-non-hosted-remote';
     const { command, log } = buildAbortMockCommand({ originUrl: 'file:///path/to/bare.git', commitCount: 3 });
     const logs = [];
     const error = new SprintPlanRejectedError('Plan rejected after 3 rounds', { notes: null });

@@ -80,9 +80,7 @@ describe('stripped npm pack of the built repo (apra-fleet-kc3e.4 part B)', () =>
     }
     expect(problems).toEqual([]);
 
-    const wf = fs.readFileSync(path.join(pkg, 'dist', 'workflows', 'auto-sprint.js'), 'utf-8');
-    expect(wf).toContain('// PURE_FUNCTIONS_BEGIN');
-    expect(wf).toContain('// PURE_FUNCTIONS_END');
+    expect(fs.existsSync(path.join(pkg, 'dist', 'skills', 'pm', 'cost.js'))).toBe(true);
     expect(fs.readFileSync(path.join(pkg, 'packages', 'apra-fleet-se', 'bin', 'cli.mjs'), 'utf-8').startsWith('#!')).toBe(true);
 
     expect(tarballUnpackedSize(fs.readFileSync(tarball))).toBeLessThan(DEFAULT_THRESHOLD_BYTES);

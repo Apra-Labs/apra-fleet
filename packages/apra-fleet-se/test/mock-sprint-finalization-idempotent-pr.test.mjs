@@ -25,7 +25,7 @@ test('mock sprint: re-running finalization against the same branch is idempotent
     console.log('Running mock sprint scenario (idempotent PR creation: re-run same branch)...');
     const idempotentPrState = new Set();
     const idempotentPrRecords = new Map();
-    const idempotentBranch = 'auto-sprint/mock-idempotent-pr-rerun';
+    const idempotentBranch = 'fleet-sprint/mock-idempotent-pr-rerun';
 
     const idemPrRun1 = await withScenarioMarkers('idempr1', () => runDevelopLoopScenario('idempr1', {
         members: ['local'],

@@ -286,7 +286,7 @@ describe('(3) the no-MCP-client PR skip still returns pr-skipped-no-mcp-client',
 
         const result = await runner.finalizeAbort({
             error: new SprintPlanRejectedError('Plan rejected after 3 rounds', { cycle: 1 }),
-            branch: 'auto-sprint/vcs-auth-extraction-skip',
+            branch: 'fleet-sprint/vcs-auth-extraction-skip',
             baseBranch: 'main',
             member: 'mock-member',
             command,

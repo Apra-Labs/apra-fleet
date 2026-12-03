@@ -52,7 +52,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const RUNNER_URL = pathToFileURL(path.join(REPO_ROOT, 'fleet-sprint', 'runner.js')).href;
 
 // timeoutS=1 (the smallest useful value -- withDispatchWatchdog() itself has
-// no floor; only auto-sprint's CLI-level validateArgs enforces the >=60s
+// no floor; only fleet-sprint's CLI-level validateArgs enforces the >=60s
 // floor, which this direct function-level probe deliberately bypasses to
 // keep the real-time cost small) + the fixed 30s grace.
 const WATCHDOG_TIMEOUT_S = 1;
