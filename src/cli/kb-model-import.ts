@@ -257,6 +257,6 @@ export async function runKbModelImport(args: string[], io: Io = defaultIo, opts:
     return 1;
   }
   io.log(`Imported ${profile.name} (${src.repo}@${src.revision}, ${src.files.length} files sha256-verified) into ${result.dir}`);
-  io.log('A running fleet server loads it on its next model load attempt; no restart needed.');
+  io.log('A running fleet server loads it on its next KB search; no restart needed.');
   return 0;
 }

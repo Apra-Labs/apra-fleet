@@ -100,6 +100,6 @@ export async function runKbEmbedding(args: string[], io: Io = defaultIo): Promis
   }
   io.log(`KB embedding model: ${before} -> ${describeConfiguredEmbeddingModel()}`);
   for (const s of steps) io.log(s);
-  io.log(`Config: ${KB_CONFIG_PATH}. A running fleet server switches on its next KB search; no restart needed.`);
+  io.log(`Config: ${KB_CONFIG_PATH}`);
   return 0;
 }

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { FakeEmbedder, until } from '../helpers/fake-embedder.js';
+import { EmbedQueue } from '../../src/services/knowledge/embedding/embed-queue.js';
 
 // Background embed queue of SqliteProvider: captures never wait for or fail
 // on embedding, a model change is rebuilt by exactly one of several handles on
@@ -199,6 +200,49 @@ describe('embed queue', () => {
     expect(logs.some(l => /taken over from an expired claim \(dead-owner\)/.test(l))).toBe(true);
     expect(p.vectorIndexStatus()).toMatchObject({ model_id: 'acme/model-d', rebuilding: false, pending: 0 });
     expect(p.vectorStore.entryVectors(id).every(v => v.modelId === 'acme/model-d')).toBe(true);
+  });
+
+  it('a batch slower than the stale window keeps its claim alive (heartbeat on a timer, not per batch)', async () => {
+    const STALE_MS = 300;
+    const file = path.join(tmp, `slow-${n++}.sqlite`);
+    const p1 = await provider(file);
+    const p2 = await provider(file);
+    const seed = new FakeEmbedder('acme/model-a');
+    p1.attachEmbedder(() => seed);
+    await p1.capture(entry('Slow batch entry', 'one batch that embeds slowly', 'SlowBatch'));
+    expect(await p1.waitForEmbeddings(5000)).toBe(true);
+    p1.attachEmbedder(null);
+    // Two queues with a short stale window on the same file, built the way a
+    // provider builds its own (same db, vector store and inputs).
+    const queueFor = (p: SqliteProvider) => new EmbedQueue({
+      getDb: () => (p as unknown as { db: DatabaseSync | null }).db,
+      store: p.vectorStore,
+      inputsFor: (id, limit) => (p as unknown as { entryVectorInputs(id: string, l: number): never }).entryVectorInputs(id, limit),
+      rebuildStaleMs: STALE_MS,
+      log: (_l, m) => logs.push(m),
+    });
+    const q1 = queueFor(p1);
+    const q2 = queueFor(p2);
+    try {
+      const slow = new FakeEmbedder('acme/model-b');
+      const release = slow.hold();
+      q1.attach(() => slow);
+      await until(() => slow.calls.length > 0);
+      // Held for more than three stale windows: a beat only around the batch would have expired.
+      await new Promise(r => setTimeout(r, STALE_MS * 4));
+      const other = new FakeEmbedder('acme/model-b');
+      q2.attach(() => other);
+      expect(await q2.whenIdle(5000)).toBe(true);
+      expect(q2.lastStop).toBe('blocked');
+      expect(other.calls).toHaveLength(0);
+      expect(logs.some(l => /taken over from an expired claim/.test(l))).toBe(false);
+      release();
+      expect(await q1.whenIdle(5000)).toBe(true);
+      expect(q1.status()).toMatchObject({ model_id: 'acme/model-b', rebuilding: false, pending: 0 });
+    } finally {
+      q1.close();
+      q2.close();
+    }
   });
 
   it('a live foreign claim blocks this handle (it embeds nothing)', async () => {

@@ -33,6 +33,12 @@ export interface EmbedderLike {
   embedQuery?(text: string): Promise<Float32Array | null>;
   /** Start loading the model in the background (no wait). Optional. */
   warmUp?(): void;
+  /**
+   * While failed: retry the load at once when the model folder changed since
+   * the failure (e.g. `apra-fleet kb model import` placed it), instead of
+   * waiting out the retry backoff. One stat; never throws. Optional.
+   */
+  retryIfModelChanged?(): void;
   /** Subscribe to successful loads (including retries); returns an unsubscribe. Optional. */
   onReady?(cb: () => void): () => void;
   /**

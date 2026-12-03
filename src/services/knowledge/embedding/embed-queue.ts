@@ -408,6 +408,29 @@ export class EmbedQueue {
     } catch { /* DB unusable: nothing more to record */ }
   }
 
+  /** Refresh this owner's rebuild heartbeat (no-op when it does not own the rebuild). Never throws. */
+  private beat(): void {
+    try {
+      const db = this.opts.getDb();
+      if (!db || db.isTransaction || this.closed) return;
+      if (this.getMeta('vec_rebuild_owner') === this.owner) {
+        this.setMeta('vec_rebuild_heartbeat', new Date().toISOString());
+      }
+    } catch { /* busy or closed: the next beat retries */ }
+  }
+
+  /** Run fn, beating every third of the stale window while it is in flight. */
+  private async withHeartbeat<T>(fn: () => Promise<T>): Promise<T> {
+    this.beat();
+    const timer = setInterval(() => this.beat(), Math.max(10, Math.floor(this.staleMs / 3)));
+    timer.unref?.();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
   private scheduleRecheck(): void {
     if (this.recheckTimer || this.closed) return;
     this.recheckTimer = setTimeout(() => { this.recheckTimer = null; this.kick(); }, this.staleMs);
@@ -440,6 +463,10 @@ export class EmbedQueue {
       }
       if (state === 'failed') {
         this.watchReady(emb);
+        // A model placed since the failure (offline import) loads now; the
+        // onReady subscription above kicks a run when it is ready.
+        emb.retryIfModelChanged?.();
+        if (emb.state.state !== 'failed') return 'unusable';
         const reason = emb.state.reason ?? 'embedder failed';
         this.notice('warn', `failed:${reason}`, `embedder unavailable, KB entries are not embedded (keyword and anchor search serve): ${reason}`);
         this.failRebuild(reason);
@@ -473,12 +500,10 @@ export class EmbedQueue {
       if (items.length === 0) continue;
 
       const texts = items.flatMap(i => i.inputs.map(x => x.embedText));
-      // Beat before a (possibly slow) embed call too, so a live owner's claim
-      // does not look expired to another handle while one batch embeds.
-      if (this.getMeta('vec_rebuild_owner') === this.owner) {
-        this.setMeta('vec_rebuild_heartbeat', new Date().toISOString());
-      }
-      const vectors = await active.embedDocuments(texts);
+      // A batch can take longer than the stale window (a model download or
+      // load on first use, large entries on a slow host): beat on a timer
+      // while it runs, so a live owner's claim never looks expired.
+      const vectors = await this.withHeartbeat(() => active.embedDocuments(texts));
       if (this.closed || this.opts.getDb() === null) return 'closed';
       if (!vectors && active.retired === true) {
         // The model was switched under this batch: nothing is lost (the

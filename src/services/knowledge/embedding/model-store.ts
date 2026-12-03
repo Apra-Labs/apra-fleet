@@ -61,6 +61,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { EnvHttpProxyAgent, fetch as undiciFetch } from 'undici';
 import { FLEET_DIR } from '../../../paths.js';
+import { logLine } from '../../../utils/log-helpers.js';
 import { serverVersion } from '../../../version.js';
 import { ONNX_FILE_FOR_DTYPE, modelReleaseAssetName, type EmbeddingModelChoice, type EmbeddingProfile } from './profiles.js';
 
@@ -101,6 +102,8 @@ export interface ModelStoreOptions {
    * turns the release source off. Default: defaultModelReleaseBaseUrls().
    */
   releaseBaseUrl?: string | readonly string[] | null;
+  /** Info log for download start and finish; default logLine('kb_embedding', ...). */
+  log?: (message: string) => void;
 }
 
 /** Default stall timeout: a download with no bytes for this long has failed. */
@@ -240,8 +243,23 @@ export function sha256OfFile(file: string): Promise<string> {
   });
 }
 
+/**
+ * An error's message plus its cause chain: undici rejects with a bare
+ * "fetch failed" whose cause carries the real reason (e.g. connect
+ * ECONNREFUSED <proxy host:port>), which an operator needs to see.
+ */
 function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (!(err instanceof Error)) return String(err);
+  let out = err.message;
+  let cause: unknown = (err as { cause?: unknown }).cause;
+  for (let depth = 0; cause !== undefined && cause !== null && depth < 3; depth++) {
+    const msg = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
+    const code = (cause as { code?: unknown }).code;
+    const part = msg !== '' ? msg : typeof code === 'string' ? code : '';
+    if (part !== '' && !out.includes(part)) out += `: ${part}`;
+    cause = cause instanceof Error ? (cause as { cause?: unknown }).cause : undefined;
+  }
+  return out;
 }
 
 /** True when a process with this pid is running on this host. */
@@ -278,6 +296,7 @@ export class ModelStore {
   private readonly hubEndpoint: string;
   private readonly stallMs: number;
   private readonly releaseBaseUrls: string[];
+  private readonly log: (message: string) => void;
   /** One promise per model folder: in flight, or settled ready. Failures are dropped so a later call may retry. */
   private readonly pending = new Map<string, Promise<ModelState>>();
   /** Model folders with a file download in flight right now (progress signal for the embedder state). */
@@ -291,6 +310,7 @@ export class ModelStore {
     const rel = opts.releaseBaseUrl === undefined ? defaultModelReleaseBaseUrls() : opts.releaseBaseUrl;
     const list = rel === null ? [] : typeof rel === 'string' ? [rel] : [...rel];
     this.releaseBaseUrls = [...new Set(list.map((u) => u.trim().replace(/\/+$/, '')).filter((u) => u !== ''))];
+    this.log = opts.log ?? ((m) => logLine('kb_embedding', m));
   }
 
   /** Download sources for a profile, in the order they are tried. */
@@ -315,7 +335,11 @@ export class ModelStore {
     return out;
   }
 
-  /** True while a file of this profile's model is being fetched (not while verifying or opening it). */
+  /**
+   * True from the moment a download of this profile's model starts until it
+   * ends (every file fetched and verified, or failed): one continuous
+   * downloading phase, so a reported state never flaps between files.
+   */
   isDownloading(profile: EmbeddingProfile): boolean {
     return (this.downloading.get(this.modelDir(profile)) ?? 0) > 0;
   }
@@ -327,6 +351,20 @@ export class ModelStore {
     const parts = src.repo.split('/');
     parts[parts.length - 1] = `${parts[parts.length - 1]}@${src.revision}`;
     return path.join(this.modelsDir, ...parts);
+  }
+
+  /**
+   * Cheap identity of a profile's model folder (one stat: inode and mtime, or
+   * 'absent'). Placing a model (a finished download or `kb model import`)
+   * renames a new folder into place, which changes it.
+   */
+  folderSignature(profile: EmbeddingProfile): string {
+    try {
+      const st = fs.statSync(this.modelDir(profile), { bigint: true });
+      return `${st.ino}:${st.mtimeNs}`;
+    } catch {
+      return 'absent';
+    }
   }
 
   /** Make the chosen model usable, downloading it on first request. Never throws. */
@@ -365,10 +403,19 @@ export class ModelStore {
 
     // Which files of an existing model folder are present and intact.
     const good = new Set<string>();
+    /** Local files that failed their pinned sha256 (corrupt or tampered), named in a failure reason. */
+    const corrupt: string[] = [];
     for (const file of src.files) {
       const at = path.join(dir, ...file.path.split('/'));
       if (!fs.existsSync(at)) continue;
-      if (file.sha256 && (await sha256OfFile(at)) !== file.sha256) continue; // corrupt or tampered: fetch afresh
+      if (file.sha256) {
+        const actual = await sha256OfFile(at);
+        if (actual !== file.sha256) {
+          // Corrupt or tampered: fetch afresh.
+          corrupt.push(`${at} (expected ${file.sha256}, got ${actual})`);
+          continue;
+        }
+      }
       good.add(file.path);
     }
     if (good.size === src.files.length) return { state: 'ready', profile, dir };
@@ -386,6 +433,17 @@ export class ModelStore {
     const sources = this.sourcesFor(profile);
     /** Sources that already failed a file this attempt, with why: not asked again. */
     const dead = new Map<string, string>();
+    const local = corrupt.length > 0 ? `local model file failed sha256 verification: ${corrupt.join('; ')}; ` : '';
+    const fetchList = src.files.filter((f) => !good.has(f.path)).map((f) => f.path);
+    this.log(
+      `model download started: ${src.repo}@${src.revision}, ${fetchList.length} file(s) (${fetchList.join(', ')}) ` +
+      `from ${sources.map((so) => `${so.label} ${so.url(src.repo, src.revision, '')}`).join(', then ')} into ${dir}` +
+      (corrupt.length > 0 ? ` (replacing ${corrupt.length} local file(s) that failed sha256 verification)` : ''),
+    );
+    let fetchedBytes = 0;
+    const usedSources = new Set<string>();
+    // One continuous downloading phase (see isDownloading).
+    this.downloading.set(dir, (this.downloading.get(dir) ?? 0) + 1);
 
     let current = '';
     try {
@@ -420,13 +478,7 @@ export class ModelStore {
             let resumed = sizeOf(target) > 0;
             for (;;) {
               try {
-                this.downloading.set(dir, (this.downloading.get(dir) ?? 0) + 1);
-                try {
-                  await this.downloadWatched(url, target);
-                } finally {
-                  const left = (this.downloading.get(dir) ?? 1) - 1;
-                  if (left > 0) this.downloading.set(dir, left); else this.downloading.delete(dir);
-                }
+                await this.downloadWatched(url, target);
               } catch (err) {
                 const why = errMessage(err);
                 dead.set(source.key, why);
@@ -440,7 +492,7 @@ export class ModelStore {
                   fs.rmSync(target, { force: true });
                   if (resumed) { resumed = false; continue; }
                   const why = `sha256 mismatch for ${src.repo}@${src.revision}/${file.path}: expected ${file.sha256}, got ${actual}; file removed`;
-                  if (sources.length === 1) return { state: 'failed', profile, reason: why };
+                  if (sources.length === 1) return { state: 'failed', profile, reason: `${local}${why}` };
                   failures.push(`${source.label} (${url}): ${why}`);
                   continue nextSource;
                 }
@@ -448,13 +500,15 @@ export class ModelStore {
               break;
             }
             fetched = true;
+            fetchedBytes += sizeOf(target);
+            usedSources.add(source.label);
             break;
           }
           if (!fetched) {
             return {
               state: 'failed',
               profile,
-              reason: `download of ${src.repo}@${src.revision}/${file.path} failed from every source: ${failures.join('; ')}`,
+              reason: `${local}download of ${src.repo}@${src.revision}/${file.path} failed from every source: ${failures.join('; ')}`,
             };
           }
         }
@@ -463,14 +517,20 @@ export class ModelStore {
       // Complete and verified: swap the staging folder into place.
       swapIntoPlace(staging, dir);
       if (resumeDir) fs.rmSync(resumeDir, { recursive: true, force: true });
+      this.log(
+        `model download finished: ${src.repo}@${src.revision}, ${fetchedBytes} bytes from ${[...usedSources].join(' and ') || 'the resume folder'}, ` +
+        `sha256 verified, into ${dir}`,
+      );
       return { state: 'ready', profile, dir };
     } catch (err) {
       return {
         state: 'failed',
         profile,
-        reason: `download of ${src.repo}@${src.revision}/${current} failed: ${errMessage(err)}`,
+        reason: `${local}download of ${src.repo}@${src.revision}/${current} failed: ${errMessage(err)}`,
       };
     } finally {
+      const left = (this.downloading.get(dir) ?? 1) - 1;
+      if (left > 0) this.downloading.set(dir, left); else this.downloading.delete(dir);
       fs.rmSync(staging, { recursive: true, force: true });
       if (resumeDir) fs.rmSync(lockFile, { force: true });
     }

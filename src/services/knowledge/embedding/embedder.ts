@@ -12,8 +12,9 @@
  * loader {'.node': 'empty'} hides a native addon at BUILD time, so it would
  * only fail at RUNTIME -- the exact way better-sqlite3 once caused a silent
  * total KB outage (see the header of ../sqlite-provider.ts). Nothing on this
- * module's import graph is a native addon; tests/knowledge/embedder-no-native
- * asserts it.
+ * module's import graph is a native addon; tests/knowledge/kb-embed-check-dist-e2e.test.ts
+ * asserts it (the built CLI embeds with a real model while process.dlopen
+ * throws, in the main thread and the embed worker).
  *
  * WASM binary: onnxruntime-web's 'onnxruntime-web/wasm' entry is the bundle
  * variant, whose Emscripten glue is inlined (no runtime import() of a sibling
@@ -125,6 +126,8 @@ export class Embedder {
   private readonly queryCache = new Map<string, Promise<Float32Array | null>>();
   /** Set by retire(): replaced by a model switch, never loads again. */
   private retiredFlag = false;
+  /** Model folder signature (ModelStore.folderSignature) when the last load failed. */
+  private failedFolderSig: string | null = null;
 
   constructor(opts: EmbedderOptions) {
     this.choice = opts.choice;
@@ -172,6 +175,25 @@ export class Embedder {
     if (this.retiredFlag) return;
     if (this.choice.kind !== 'enabled' || this.current.state !== 'idle') return;
     void this.ensureLoaded();
+  }
+
+  /**
+   * While failed and no load is in flight: when the model folder changed
+   * since the failure (an offline `kb model import`, or another process
+   * finishing the download), load now instead of after the backoff. Never
+   * waits, never throws.
+   */
+  retryIfModelChanged(): void {
+    if (this.retiredFlag || this.choice.kind !== 'enabled' || this.current.state !== 'failed' || this.runtime || this.loading) return;
+    const profile = this.choice.profile;
+    if (typeof this.store.folderSignature !== 'function') return;
+    let sig: string;
+    try { sig = this.store.folderSignature(profile); } catch { return; }
+    if (sig === this.failedFolderSig) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.log(`embedding model folder for ${profile.modelId}@${profile.revision} changed; retrying the load now`);
+    this.loading = this.load(profile);
   }
 
   /** Call cb each time a load succeeds (first load or a retry). Returns an unsubscribe. */
@@ -336,6 +358,7 @@ export class Embedder {
     }
     this.current = { state: 'failed', ...ids, reason };
     this.loading = null;
+    try { this.failedFolderSig = this.store.folderSignature?.(profile) ?? null; } catch { this.failedFolderSig = null; }
     const delay = this.scheduleRetry(profile);
     this.log(`embedding model ${profile.modelId}@${profile.revision} unavailable, semantic search off (keyword and anchor search remain): ${reason}; retrying in ${seconds(delay)}`);
     return null;
