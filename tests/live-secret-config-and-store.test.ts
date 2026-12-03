@@ -20,7 +20,6 @@ import {
   lookupLiveSecret,
   lookupServerSecret,
   prepareLiveSecret,
-  purgeExpiredCredentials,
   saveLiveSecret,
   SecretInUseError,
 } from '../src/services/credential-store.js';
@@ -42,6 +41,13 @@ import { closeLogFile, getActiveLogFile } from '../src/utils/log-helpers.js';
 const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const CONFIG_PATH = path.join(FLEET_DIR, 'config.json');
 const VALUE_CANARY = `bound-STORE-CANARY-${RUN}`;
+
+/** A credential_store_* refusal: an MCP error result. Returns its text. */
+function refusal(out: unknown): string {
+  expect(out).toMatchObject({ isError: true });
+  return (out as { text: string }).text;
+}
+
 
 let tmp: string;
 let created: string[];
@@ -287,7 +293,7 @@ describe('bindings are permanent', () => {
 
   it('credential_store_delete surfaces the refusal', async () => {
     const { r, n } = bound();
-    const out = await credentialStoreDelete({ name: r });
+    const out = refusal(await credentialStoreDelete({ name: r }));
     expect(out).toContain(`secret is in use by: ${n}`);
     expect(lookupServerSecret(r).status).toBe('ok');
   });
@@ -328,7 +334,7 @@ describe('bindings are permanent', () => {
     expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(/--persist/);
     expect(credentialResolve(r, '*')).toHaveProperty('plaintext', VALUE_CANARY);
 
-    const out = await credentialStoreSet({ name: r, prompt: 'x', persist: false, network_policy: 'allow', members: '*' });
+    const out = refusal(await credentialStoreSet({ name: r, prompt: 'x', persist: false, network_policy: 'allow', members: '*' }));
     expect(out).toContain('[FAIL]');
     expect(out).toContain('persist: true');
 
@@ -355,7 +361,7 @@ describe('bindings are permanent', () => {
 
     expect(() => credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).toThrow(BoundSecretError);
     for (const patch of [{ ttl_seconds: 3600 }, { ttl_seconds: 0 }, { members: 'a' }, { network_policy: 'deny' as const }]) {
-      const out = await credentialStoreUpdate({ name: r, ...patch });
+      const out = refusal(await credentialStoreUpdate({ name: r, ...patch }));
       expect(out).toContain('[FAIL]');
       expect(out).toContain('--persist');
     }
@@ -368,17 +374,18 @@ describe('bindings are permanent', () => {
     expect(credentialUpdate(r, { network_policy: 'deny' })).toMatchObject({ network_policy: 'deny' });
   });
 
-  it('once its live secret is deleted, an expired secret goes back to the unbound rule', () => {
+  it('once its live secret is deleted, an expired secret goes back to the unbound rule: kept, and update extends it', () => {
     const { r, n } = bound(-1);
     expect(credentialResolve(r, '*')).toHaveProperty('expired');
     credentialDelete(n);
-    expect(credentialResolve(r, '*')).toHaveProperty('expired');
-    expect(credentialResolve(r, '*')).toBeNull();
+    expect((credentialResolve(r, '*') as { expired: string }).expired).not.toContain('in use by');
+    expect(credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).not.toBeNull();
+    expect(credentialResolve(r, '*')).toHaveProperty('plaintext');
   });
 
-  it('the startup purge skips an expired bound record and its consumer', () => {
+  it('an expired bound record and its consumer are kept', () => {
     const { r, n } = bound(-1);
-    purgeExpiredCredentials();
+    expect(credentialResolve(r, '*')).toHaveProperty('expired');
     expect(credentialList().some((c) => c.name === r)).toBe(true);
     expect(isLiveSecret(n)).toBe(true);
     expect(lookupServerSecret(r).status).toBe('expired');
@@ -445,35 +452,32 @@ describe('bindings are permanent', () => {
 });
 
 describe('an unbound secret behaves as on main', () => {
-  it('expired: the first resolve reports it and deletes it, the next reports not found', () => {
+  it('expired: every resolve reports it, and the record is kept with its policy and members', () => {
     const r = name('mainexpiry');
-    credentialSet(r, 'old-value', true, 'allow', '*', -1);
-    expect(credentialList().some((c) => c.name === r)).toBe(true);
+    credentialSet(r, 'old-value', true, 'deny', ['alpha'], -1);
 
-    expect((credentialResolve(r, '*') as { expired: string }).expired).toBe(`Credential '${r}' has expired. Re-set with credential_store_set.`);
-
-    expect(credentialList().some((c) => c.name === r)).toBe(false);
-    expect(credentialResolve(r, '*')).toBeNull();
+    expect((credentialResolve(r, 'alpha') as { expired: string }).expired).toContain(`Credential '${r}' (persistent) has expired.`);
+    expect(credentialResolve(r, 'alpha')).toHaveProperty('expired');
+    expect(credentialList().find((c) => c.name === r)).toMatchObject({ network_policy: 'deny', allowedMembers: ['alpha'] });
   });
 
-  it('a session value set before the first resolve goes with the expired record', () => {
+  it('a session value does not hide an expired persistent record', () => {
     const r = name('mainsession');
     credentialSet(r, 'old-value', true, 'deny', ['alpha'], -1);
     credentialSet(r, 'session-value', false, 'allow', '*');
 
     expect(credentialResolve(r, 'alpha')).toHaveProperty('expired');
-    expect(credentialResolve(r, 'alpha')).toBeNull();
-    expect(credentialList().some((c) => c.name === r)).toBe(false);
+    expect(credentialResolve(r, 'alpha')).toHaveProperty('expired');
   });
 
-  it('a session value set after that resolve is used', () => {
+  it('a persistent re-set after expiry is used', () => {
     const r = name('mainreset');
     credentialSet(r, 'old-value', true, 'allow', '*', -1);
     expect(credentialResolve(r, '*')).toHaveProperty('expired');
 
-    credentialSet(r, 'fresh-value', false, 'allow');
+    credentialSet(r, 'fresh-value', true, 'allow');
 
-    expect(credentialResolve(r, '*')).toMatchObject({ plaintext: 'fresh-value', meta: { scope: 'session' } });
+    expect(credentialResolve(r, '*')).toMatchObject({ plaintext: 'fresh-value', meta: { scope: 'persistent' } });
     expect(lookupServerSecret(r)).toMatchObject({ status: 'ok', value: 'fresh-value' });
   });
 
@@ -485,19 +489,11 @@ describe('an unbound secret behaves as on main', () => {
     expect(credentialList().find((c) => c.name === r)).toMatchObject({ scope: 'persistent' });
   });
 
-  it('the startup purge removes the record and its session value', () => {
-    const r = name('mainpurge');
-    credentialSet(r, 'old-value', true, 'allow', '*', -1);
-    credentialSet(r, 'session-value', false, 'allow');
-    purgeExpiredCredentials();
-    expect(credentialResolve(r, '*')).toBeNull();
-  });
-
-  it('credential_store_update on an expired secret reports not found', async () => {
+  it('credential_store_update extends an expired secret, which then resolves again', async () => {
     const r = name('mainupdate');
     credentialSet(r, 'old-value', true, 'allow', '*', -1);
-    expect(await credentialStoreUpdate({ name: r, ttl_seconds: 3600 })).toContain('not found');
-    expect(credentialResolve(r, '*')).toBeNull();
+    expect(await credentialStoreUpdate({ name: r, ttl_seconds: 3600 })).not.toContain('not found');
+    expect(credentialResolve(r, '*')).toMatchObject({ plaintext: 'old-value' });
   });
 
   it('credentialUpdate from a process that has not resolved it still patches the record, as on main', () => {

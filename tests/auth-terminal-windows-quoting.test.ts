@@ -93,8 +93,8 @@ describe('launchAuthTerminal -- Windows console launch quoting', () => {
     const argv = JSON.parse(out.stdout) as string[];
     const exe = call.opts.env!.APRA_FLEET_OOB_EXE;
     expect(typeof exe).toBe('string');
-    // Dev mode: [index.js, secret, --set, <member>, --prompt, <prompt>]
-    expect(argv.slice(-5)).toEqual(['secret', '--set', HOSTILE_MEMBER, '--prompt', HOSTILE_PROMPT]);
+    // Dev mode: [index.js, secret, --set, <member>, --prompt, <prompt>, --launched-by-server]
+    expect(argv.slice(-6)).toEqual(['secret', '--set', HOSTILE_MEMBER, '--prompt', HOSTILE_PROMPT, '--launched-by-server']);
   }
 
   it.skipIf(realPlatform !== 'win32')(

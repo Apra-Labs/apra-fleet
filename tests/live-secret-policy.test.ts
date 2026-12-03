@@ -88,6 +88,22 @@ describe('network policy comes before the mint', () => {
     expect(s.runs()).toBe(0);
   });
 
+  it('deny: a git network subcommand alone (no network word) is blocked before the mint', async () => {
+    const s = liveSecret('denygitpush', 'deny');
+    const out = await run(`git push https://x:{{secret.${s.name}}}@example.test/r.git main`);
+    expect(out).toContain('network_policy=deny');
+    expect(s.runs()).toBe(0);
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it('deny: a network word only in restart_command is blocked before the mint', async () => {
+    const s = liveSecret('denyrestartonly', 'deny');
+    const out = await run(`echo {{secret.${s.name}}}`, `curl https://example.test -H {{secret.${s.name}}}`);
+    expect(out).toContain('network_policy=deny');
+    expect(s.runs()).toBe(0);
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
   it('a secret name holding a network word is not a network tool: no refusal', async () => {
     const denied = liveSecret('kb-http-token', 'deny');
     await run(`myapp --token {{secret.${denied.name}}}`);

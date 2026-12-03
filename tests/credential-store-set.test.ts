@@ -10,6 +10,13 @@ import { encryptPassword } from '../src/utils/crypto.js';
 
 const TEST_DATA_DIR = path.join(os.tmpdir(), `fleet-test-cred-set-${Date.now()}`);
 
+/** A credential_store_* refusal: an MCP error result. Returns its text. */
+function refusal(out: unknown): string {
+  expect(out).toMatchObject({ isError: true });
+  return (out as { text: string }).text;
+}
+
+
 vi.mock('../src/services/auth-socket.js', () => ({
   collectOobApiKey: vi.fn(),
 }));
@@ -51,7 +58,7 @@ describe('credentialStoreSet', () => {
     });
 
     expect(result).toBe('Waiting for secret...');
-    expect(authSocket.collectOobApiKey).toHaveBeenCalledWith('test_cred', 'credential_store_set', { prompt: 'Enter key:', storesSecret: true, takesGiven: true });
+    expect(authSocket.collectOobApiKey).toHaveBeenCalledWith('test_cred', 'credential_store_set', { prompt: 'Enter key:', storesSecret: true, takesGiven: true, validator: expect.any(Function) });
   });
 
   it('returns error if no password received', async () => {
@@ -226,10 +233,14 @@ describe('credentialStoreSet', () => {
     it('explicit persist: false on a persistent secret is refused before a value is asked for, and changes nothing', async () => {
       stored('demote');
       const before = fs.readFileSync(credsPath());
-      const out = await reset({ name: 'demote', persist: false });
+      const out = refusal(await reset({ name: 'demote', persist: false }));
       expect(out).toContain('[FAIL]');
-      expect(out).toContain("'demote' is persistent");
+      expect(out).toContain("'demote' was NOT stored: it is persistent");
+      // Both fixes: re-set it persistently, or delete the persistent record first.
+      expect(out).toContain('persist: true');
+      expect(out).toContain('apra-fleet secret --set demote --persist');
       expect(out).toContain('credential_store_delete');
+      expect(out).toContain('apra-fleet secret --delete demote');
       expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
       expect(fs.readFileSync(credsPath()).equals(before)).toBe(true);
       expect(credentialResolve('demote', 'a')).toMatchObject({ plaintext: 'old', meta: { scope: 'persistent' } });
@@ -295,12 +306,77 @@ describe('credentialStoreSet', () => {
     });
 
     it('explicit persist: false: refused before any value is asked for', async () => {
-      const result = await credentialStoreSet(credentialStoreSetSchema.parse({ name: bound, prompt: 'test', persist: false }));
+      const result = refusal(await credentialStoreSet(credentialStoreSetSchema.parse({ name: bound, prompt: 'test', persist: false })));
       expect(result).toContain('cannot have a session value');
       expect(result).toContain('consumer_live');
       expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
       expect(credentialResolve(bound)).toMatchObject({ plaintext: 'v' });
     });
+  });
+
+  it('a spawned terminal that exits after a refused delivery returns the refusal, not cancelled', async () => {
+    // Real collectOobApiKey/submitPassword with a fake terminal: the expired
+    // persistent record appears during the wait (the pre-collection check has
+    // already passed), the session-tier delivery is refused, then the terminal
+    // exits 1 as the CLI does after printing the refusal.
+    const actual = await vi.importActual<typeof import('../src/services/auth-socket.js')>('../src/services/auth-socket.js');
+    const NAME = 'refused_terminal_cred';
+    const PAST = new Date(Date.now() - 3600_000).toISOString();
+    let ack: { ok: boolean; reason?: string } | undefined;
+    vi.mocked(authSocket.collectOobApiKey).mockImplementationOnce((name, tool, opts) => actual.collectOobApiKey(name, tool, {
+      ...opts,
+      waitTimeoutMs: 10_000,
+      launchFn: (n, _extra, onExit) => {
+        setTimeout(() => {
+          credentialSet(NAME, 'old-value', true, 'deny', '*', undefined, PAST);
+          ack = actual.submitPassword(n, 'new-value', false);
+          onExit(1);
+        }, 10);
+        return 'launched';
+      },
+    }));
+
+    try {
+      const result = await credentialStoreSet({ name: NAME, persist: false });
+
+      expect(ack).toMatchObject({ ok: false, reason: 'refused' });
+      expect(result).toMatchObject({ isError: true });
+      const text = (result as { text: string }).text;
+      expect(text).toContain('was NOT stored');
+      expect(text).not.toContain('Password entry cancelled');
+      expect(credentialResolve(NAME)).not.toHaveProperty('plaintext', 'new-value');
+    } finally {
+      credentialDelete(NAME);
+      await actual.cleanupAuthSocket();
+    }
+  });
+
+  it('registers a delivery validator that refuses a session store a persistent record would hide', async () => {
+    const validators: Record<string, (persist: boolean) => string | null> = {};
+    vi.mocked(authSocket.collectOobApiKey).mockImplementation(async (name: string, _tool: string, opts?: any) => {
+      validators[name] = opts?.validator;
+      return { fallback: 'cancelled' };
+    });
+
+    await credentialStoreSet({ name: 'val_session', prompt: 'p', persist: false });
+    await credentialStoreSet({ name: 'val_persist', prompt: 'p', persist: true });
+    expect(typeof validators.val_session).toBe('function');
+    expect(typeof validators.val_persist).toBe('function');
+
+    // An expired persistent record appears while the request is waiting.
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    credentialSet('val_session', 'old', true, 'deny', '*', undefined, past);
+    credentialSet('val_persist', 'old', true, 'deny', '*', undefined, past);
+
+    // Session-tier request: refused unless the delivering CLI typed --persist,
+    // which stores it persistently (a typed field replaces the call's).
+    expect(validators.val_session(false)).toContain('was NOT stored');
+    expect(validators.val_session(true)).toBeNull();
+    // Persistent-tier request: accepted even though its CLI sends persist=false.
+    expect(validators.val_persist(false)).toBeNull();
+
+    credentialDelete('val_session');
+    credentialDelete('val_persist');
   });
 });
 

@@ -27,6 +27,7 @@ import { requireSqliteProject } from '../../src/services/knowledge/require-sqlit
 import { resetMemberBibleViews } from '../../src/services/knowledge/member-bible-view.js';
 import type { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -130,7 +131,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   for (const c of clients.splice(0)) { try { await c.close(); } catch { /* ignore */ } }
@@ -138,9 +139,9 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('member-tagged writes and own-scope operations over real HTTP', () => {
+describe('member-tagged writes and own-scope operations over real HTTP', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. kb_capture in a MEMBER session stores the entry in the per-repo DB tagged member:<caller uuid>', () => {
     // Both members share one per-repo DB (same origin): both rows are in it.
     expect(JSON.parse(row(aEntry)!.tags)).toEqual([`member:${members.a}`]);

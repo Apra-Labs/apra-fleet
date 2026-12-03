@@ -40,6 +40,7 @@ import { memberBiblePath, resetMemberBibleViews } from '../../src/services/knowl
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
 import { isolateGitConfig } from './isolate-git-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const NAME = `KB_NAMED_SECRET_${RUN.replace(/-/g, '_')}`;
@@ -192,7 +193,7 @@ beforeAll(async () => {
     consoleLines.push(args.map(String).join(' '));
     origError(...args);
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   stub.accepted = TOKEN_A;
@@ -204,11 +205,11 @@ beforeEach(() => {
   resetKbHttpAuthState();
   setSecret(TOKEN_A);
   refConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   credentialDelete(NAME);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   resetKbProviders();
@@ -218,11 +219,11 @@ afterAll(async () => {
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(scratch, { recursive: true, force: true });
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------
 
-describe('HTTP KB provider with a named-secret token', () => {
+describe('HTTP KB provider with a named-secret token', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. a secret update takes effect on the next call, same provider instance, no restart', async () => {
     const p = await provider();
     expect((await p.capture(entry('Gear one'))).id).toBe('srv-1');
@@ -325,7 +326,7 @@ describe('HTTP KB provider with a named-secret token', () => {
     expect(count('/api/kb/feedback')).toBe(2);
   });
 
-  it('7. literal token config: unchanged -- no retry on 401, plain HTTP_401 error, nothing queued', async () => {
+  it('7. literal token config: no retry on 401, E-KB-HTTP-AUTH (rejected) naming kb_setup, never a fleet secret, nothing queued', async () => {
     writeConfig({ token_encrypted: encryptPassword(TOKEN_A) });
     const p = await provider();
     expect((await p.capture(entry('Literal ok'))).id).toBe('srv-1');
@@ -334,16 +335,21 @@ describe('HTTP KB provider with a named-secret token', () => {
     stub.requests.length = 0;
     let caught: unknown;
     try { await p.capture(entry('Literal rejected')); } catch (err) { caught = err; }
-    expect(caught).not.toBeInstanceOf(KbHttpAuthError);
-    expect((caught as NodeJS.ErrnoException).code).toBe('HTTP_401');
-    expect((caught as Error).message).toBe('HTTP 401: Unauthorized');
+    expect(caught).toBeInstanceOf(KbHttpAuthError);
+    const auth = caught as KbHttpAuthError;
+    expect(auth.code).toBe('E-KB-HTTP-AUTH');
+    expect(auth.reason).toBe('rejected');
+    expect(auth.secretName).toBeUndefined();
+    expect(auth.message).toMatch(/^E-KB-HTTP-AUTH: the KB server rejected the literal token stored in the KB config \(HTTP 401\)\./);
+    expect(auth.remediation).toContain('kb_setup');
+    expect(auth.message).not.toMatch(/secret --set|fleet secret/);
     expect(count('/api/kb/capture')).toBe(1);
 
-    // Echoed header: redacted, never the literal value.
+    // Echoed header: the message is fixed text, never the literal value.
     stub.echoAuth = true;
     let echoed: unknown;
     try { await p.query({ query: 'gear' }); } catch (err) { echoed = err; }
-    expect((echoed as NodeJS.ErrnoException).code).toBe('HTTP_401');
+    expect((echoed as KbHttpAuthError).code).toBe('E-KB-HTTP-AUTH');
     errorTexts.push((echoed as Error).message);
   });
 });
@@ -355,7 +361,7 @@ describe('HTTP KB provider with a named-secret token', () => {
 // transport.
 // ---------------------------------------------------------------------------
 
-describe('member session under auth failure', () => {
+describe('member session under auth failure', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let handle: HttpTransportHandle;
   let memberId: string;
   let memberFolder: string;
@@ -385,7 +391,7 @@ describe('member session under auth failure', () => {
     try { await handle?.close(); } catch { /* ignore */ }
     resetMemberBibleViews();
     restoreRegistry();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   async function connect(): Promise<Client> {
     const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
@@ -432,7 +438,7 @@ describe('member session under auth failure', () => {
 // Canary: runs last, over everything the cases above produced.
 // ---------------------------------------------------------------------------
 
-describe('canary', () => {
+describe('canary', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('6. no secret value appears in tool results, errors, stderr, console, the fleet log or the environment', () => {
     expect(toolTexts.length).toBeGreaterThan(0);
     expect(errorTexts.length).toBeGreaterThan(0);

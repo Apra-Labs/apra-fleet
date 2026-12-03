@@ -123,7 +123,7 @@ const GH_ONLY_FILES = Object.freeze({ github: GH_CREDENTIAL_LINE });
 // canned body, not a runner-side literal.
 // -----------------------------------------------------------------------
 test('finalizeAbort (Azure DevOps): a canned 201 body maps to a PR URL constructed from the provider-owned response mapping', async () => {
-    const branch = 'auto-sprint/abort-ado-201';
+    const branch = 'fleet-sprint/abort-ado-201';
     const { command, log } = buildMockCommand({
         originUrl: AZ_ORIGIN,
         credentialFiles: ADO_ONLY_FILES,
@@ -172,7 +172,7 @@ test('finalizeAbort (Azure DevOps): a canned 201 body maps to a PR URL construct
 // a publish failure.
 // -----------------------------------------------------------------------
 test('finalizeAbort (Azure DevOps): a canned 409 body carrying TF401179 is treated as an idempotent success, not a publish failure', async () => {
-    const branch = 'auto-sprint/abort-ado-409';
+    const branch = 'fleet-sprint/abort-ado-409';
     const { command, log } = buildMockCommand({
         originUrl: AZ_ORIGIN,
         credentialFiles: ADO_ONLY_FILES,
@@ -215,7 +215,7 @@ test('finalizeAbort (Azure DevOps): a canned 409 body carrying TF401179 is treat
 // title/description to the new verdict, keeping the old run in history.
 // -----------------------------------------------------------------------
 test('finalizeAbort (Azure DevOps): an existing PR is found and rewritten to the ABORTED verdict', async () => {
-    const branch = 'auto-sprint/abort-ado-relaunch';
+    const branch = 'fleet-sprint/abort-ado-relaunch';
     const oldBody = [
         '## Sprint verdict: PASS',
         '',
@@ -228,7 +228,7 @@ test('finalizeAbort (Azure DevOps): an existing PR is found and rewritten to the
         originUrl: AZ_ORIGIN,
         credentialFiles: ADO_ONLY_FILES,
         prResponder: () => `${JSON.stringify({ message: 'TF401179: An active pull request for the source and target branch already exists.' })}\n409`,
-        findResponder: () => `${JSON.stringify({ value: [{ pullRequestId: 777, title: `Auto-sprint [PASS]: ${branch}`, description: oldBody }] })}\n200`,
+        findResponder: () => `${JSON.stringify({ value: [{ pullRequestId: 777, title: `fleet-sprint [PASS]: ${branch}`, description: oldBody }] })}\n200`,
         updateResponder: (cmd) => {
             patched = { url: cmd.trim().split(' ').pop(), payload: JSON.parse(stagedCurlBody(cmd)) };
             return `${JSON.stringify({ pullRequestId: 777 })}\n200`;
@@ -252,7 +252,7 @@ test('finalizeAbort (Azure DevOps): an existing PR is found and rewritten to the
         `Expected the found PR's constructed web URL, got: ${result.prUrl}`,
     );
     const findCmd = log.find((c) => /^curl -sS -X GET\b/.test(c));
-    check(!!findCmd && findCmd.includes('searchCriteria.sourceRefName=refs%2Fheads%2Fauto-sprint%2Fabort-ado-relaunch'), `Expected the find to search by source ref, got: ${findCmd}`);
+    check(!!findCmd && findCmd.includes('searchCriteria.sourceRefName=refs%2Fheads%2Ffleet-sprint%2Fabort-ado-relaunch'), `Expected the find to search by source ref, got: ${findCmd}`);
     check(!!patched && /\/pullrequests\/777\?api-version=7\.1$/.test(patched.url), `Expected a PATCH of PR 777, got: ${JSON.stringify(patched)}`);
     check(patched.payload.title === `fleet-sprint [ABORTED]: ${branch}`, `Expected the ABORTED title, got: ${patched.payload.title}`);
     check(
@@ -268,7 +268,7 @@ test('finalizeAbort (Azure DevOps): an existing PR is found and rewritten to the
 // reports its own unchanged html_url.
 // -----------------------------------------------------------------------
 test('finalizeAbort (GitHub): a canned 201 body still reports its unchanged html_url', async () => {
-    const branch = 'auto-sprint/abort-gh-201';
+    const branch = 'fleet-sprint/abort-gh-201';
     const ghUrl = 'https://github.com/mock-org/mock-repo/pull/909';
     const { command } = buildMockCommand({
         originUrl: 'https://github.com/mock-org/mock-repo.git',
@@ -315,7 +315,7 @@ test('finalizeAbort (GitHub): a canned 201 body still reports its unchanged html
 // in isolation: that path is exactly where the wrong label was applied.
 // -----------------------------------------------------------------------
 test('finalizeAbort (Azure DevOps): the PR-raise reads the azure-devops-labelled credential file and sends THAT token, even when a stale github-labelled file also exists', async () => {
-    const branch = 'auto-sprint/abort-ado-cred-label';
+    const branch = 'fleet-sprint/abort-ado-cred-label';
     const { command, log } = buildMockCommand({
         originUrl: AZ_ORIGIN,
         credentialFiles: {
@@ -364,7 +364,7 @@ test('finalizeAbort (Azure DevOps): the PR-raise reads the azure-devops-labelled
 });
 
 test('finalizeAbort (GitHub control): a GitHub member still reads the github-labelled file (label follows provider both ways)', async () => {
-    const branch = 'auto-sprint/abort-gh-cred-label';
+    const branch = 'fleet-sprint/abort-gh-cred-label';
     const ghUrl = 'https://github.com/mock-org/mock-repo/pull/910';
     const { command, log } = buildMockCommand({
         originUrl: 'https://github.com/mock-org/mock-repo.git',

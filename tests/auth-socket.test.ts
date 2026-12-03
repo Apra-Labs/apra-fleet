@@ -729,7 +729,7 @@ describe('auth-socket', () => {
     it('emits a named-secret --set instruction (never the member name) for credential-collection mode (no extraArgs)', () => {
       stubHeadless();
       const msg = launchAuthTerminal('my-member', [], () => {});
-      expect(msg).toContain('! apra-fleet secret --set NAME --persist');
+      expect(msg).toContain('! apra-fleet secret --set NAME --persist -y');
       expect(msg).not.toContain('secret --set my-member');
       expect(msg).toContain('{{secret.NAME}}');
     });
@@ -737,7 +737,7 @@ describe('auth-socket', () => {
     it('emits a named-secret --set instruction (never the member name) for API-key mode (--api-key flag)', () => {
       stubHeadless();
       const msg = launchAuthTerminal('my-member', ['--api-key'], () => {});
-      expect(msg).toContain('! apra-fleet secret --set NAME --persist');
+      expect(msg).toContain('! apra-fleet secret --set NAME --persist -y');
       expect(msg).not.toContain('secret --set my-member');
     });
   });

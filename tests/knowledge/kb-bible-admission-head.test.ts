@@ -9,6 +9,7 @@ import { kbExport } from '../../src/tools/kb-export.js';
 import { computeFileHashBatch, computeHeadFileHashBatch, KbHeadHashError } from '../../src/services/knowledge/file-hash.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Bible admission (kb_export scope=project and kb_bible_commit) compares each
 // stored basis with the cited file's content at the work tree's HEAD commit,
@@ -88,22 +89,22 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('bible admission reads cited files at HEAD, not the work tree', () => {
+describe('bible admission reads cited files at HEAD, not the work tree', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_bible_commit: a dirty edit does not change the verdict', async () => {
     const { clean, dirtyOnly } = await seedDirtyTree();
 
     const r = JSON.parse(await kbBibleCommit({ ids: [clean, dirtyOnly], ...BASE }, { folder: repo }));
 
     expect(r.merged).toEqual([clean]);
-    expect(r.skipped).toEqual([{ id: dirtyOnly, reason: 'basis_mismatch' }]);
+    expect(r.skipped).toEqual([{ id: dirtyOnly, reason: 'basis_mismatch', changed_files: [{ path: 'src/dirty.ts', reason: 'changed' }] }]);
     expect(bibleIds()).toEqual([clean]);
     // The work tree is left as it was: the dirty edits are still uncommitted.
     expect(git(repo, ['status', '--porcelain', '--', 'src']).trimEnd().split('\n').sort())
@@ -126,7 +127,7 @@ describe('bible admission reads cited files at HEAD, not the work tree', () => {
     const r = JSON.parse(await kbBibleCommit({ ids: [clean, dirtyOnly], ...BASE }, { folder: repo }));
 
     expect(r.merged).toEqual([dirtyOnly]);
-    expect(r.skipped).toEqual([{ id: clean, reason: 'basis_mismatch' }]);
+    expect(r.skipped).toEqual([{ id: clean, reason: 'basis_mismatch', changed_files: [{ path: 'src/clean.ts', reason: 'changed' }] }]);
   });
 
   it('a file absent at HEAD (untracked) is a mismatch even though it exists on disk', async () => {
@@ -137,11 +138,11 @@ describe('bible admission reads cited files at HEAD, not the work tree', () => {
     const r = JSON.parse(await kbBibleCommit({ ids: [id], ...BASE }, { folder: repo }));
 
     expect(r.merged).toEqual([]);
-    expect(r.skipped).toEqual([{ id, reason: 'basis_mismatch' }]);
+    expect(r.skipped).toEqual([{ id, reason: 'basis_mismatch', changed_files: [{ path: 'src/untracked.ts', reason: 'absent' }] }]);
   });
 });
 
-describe('HEAD digest equals the stored basis digest', () => {
+describe('HEAD digest equals the stored basis digest', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('an entry captured on a clean tree has a basis equal to the HEAD blob ids, and is admitted', async () => {
     write('src/a.ts', 'export const a = 1;\n');
     write('nested/dir/b.ts', 'export const b = 1;\r\n');
@@ -177,7 +178,7 @@ describe('HEAD digest equals the stored basis digest', () => {
   });
 });
 
-describe('a folder that is not a git work tree is refused, never hashed from disk', () => {
+describe('a folder that is not a git work tree is refused, never hashed from disk', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_bible_commit and kb_export throw KbHeadHashError (E-BIBLE-BASIS-NOT-GIT) and write nothing', async () => {
     write('src/a.ts', 'export const a = 1;\n');
     const id = await confirmedCiting('No git', ['src/a.ts']);

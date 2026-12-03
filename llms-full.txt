@@ -62,7 +62,7 @@ One control plane. Any device. Any model. Any workflow. Any domain.
 
 | Pillar | Concretely |
 |---|---|
-| **Any device** | Register any Windows / macOS / Linux machine (local or over SSH) as a fleet member in one command. Cloud members auto-start on demand. Windows members are fully supported for dispatch, command execution, and background long-running tasks (launched detached via WMI). |
+| **Any device** | Register any Windows / macOS / Linux machine (local or over SSH) as a fleet member in one command. Cloud members auto-start on demand. Windows members are fully supported for dispatch, command execution, and background long-running tasks (launched detached via WMI). Windows spawns resolve commands by absolute path only, install refuses while an apra-fleet server runs from the install prefix, and replace-full and uninstall refuse before removing anything when they detect another process holding the installed exe ([what is detected](docs/install.md#what-the-automated-replace-full-does-on-windows-and-with-a-supervisor)). Process command lines are read natively first and through WMI only as a fallback, so the install/stop guards work in non-admin SSH sessions ([details](docs/windows-process-commandline.md)). |
 | **Any model** | Claude, Codex, Copilot, Antigravity, local models (any OpenAI-compatible endpoint via OpenCode) -- mixed freely. Tier-based routing (cheap / standard / premium) keeps cost governance built in. Cross-provider review is a quality mechanism: a different model, with different blind spots, checks every change. |
 | **Any workflow** | Workflows are durable programs, not prompt chains: multi-hour, resumable, observable, with member reservations and atomic state. Write your own; ship it to the fleet. |
 | **Any domain** | Not just software development. The pattern fits wherever work decomposes into agent-sized pieces that need orchestration and an audit trail: nightly retail replenishment (reconcile inventory deltas, draft purchase orders for sign-off), logistics exception handling (triage a delayed shipment, re-book, notify), healthcare intake (summarize referrals, check completeness, route), back-office runs (invoice matching, compliance evidence collection). Software engineering is the vertical running today -- your domain is a workflow away. |
@@ -203,7 +203,7 @@ for every option.
   <img src="assets/marketing/fleet-stack-light.svg" alt="apra-fleet layered architecture stack: dependencies from OS primitives up to autonomous engineering orchestrators" width="100%">
 </picture>
 
-**Component Docs:** [fleet-sprint](packages/apra-fleet-se/fleet-sprint/docs/README.md) | [auto-sprint.js](packages/apra-fleet-se/apra-pm/docs/sprint-workflow.md) | [apra-fleet-client](packages/apra-fleet-client/docs/overview.md) | [apra-pm](packages/apra-fleet-se/apra-pm/README.md) | [apra-fleet-mcp](docs/mcp-tools.md) | [Agent Roles](packages/apra-fleet-se/docs/role-contracts.md) | [Sprint reliability gates](docs/sprint-reliability-gates.md) | [Dispatch spend design](docs/fleet-sprint-dispatch-spend-design.md)
+**Component Docs:** [fleet-sprint](packages/apra-fleet-se/fleet-sprint/docs/README.md) | [apra-fleet-client](packages/apra-fleet-client/docs/overview.md) | [apra-pm](packages/apra-fleet-se/apra-pm/README.md) | [apra-fleet-mcp](docs/mcp-tools.md) | [Agent Roles](packages/apra-fleet-se/docs/role-contracts.md) | [Sprint reliability gates](docs/sprint-reliability-gates.md) | [Dispatch spend design](docs/fleet-sprint-dispatch-spend-design.md)
 
 ### Fleet Dispatch Topology
 
@@ -242,7 +242,7 @@ MCP tools that ship with the KB:
 | `kb_invalidate` | Mark files stale immediately (also called by the git hook), or discard own entries by `ids` |
 | `kb_promote` | Advance confidence: UNVERIFIED -> INFERRED -> CONFIRMED (FULL session, or the sprint's kb_maintainer member session only) |
 | `kb_demote` | Withdraw trust: lower a CONFIRMED entry back to INFERRED (the one reversible rung; never a ladder in its own direction) |
-| `kb_capabilities` | Report what the project KB serves: `{contract, routes, branch_aware, query_filters?}` (the KB server's GET /api/kb/capabilities body for http KBs; read-only) |
+| `kb_capabilities` | Report what the project KB serves: `{contract, routes, branch_aware, query_filters?}` (the KB server's GET /api/kb/capabilities body for http KBs; read-only), plus `fleet_build` `{version, bible_rules}` of the answering fleet server |
 | `kb_harvest` | Extract learnings from a session transcript (auto-fires after execute_prompt) |
 | `kb_export` | Additively merge live CONFIRMED entries whose cited files still match their recorded hashes into `.fleet/kb-canonical.json` -- the git-shareable team bible (FULL session only) |
 | `kb_bible_commit` | Merge confirmed entry ids into the bible (format v3, per-entry file hashes), remove superseded or invalidated entries, and commit locally with base-branch provenance (used by the sprint kb_maintainer); `withdrawals` records a reviewer's withdrawal as a bible tombstone (no local row change; applied by `kb_import` only once merged) and `restore_ids` undoes one (`ids` never clears a withdrawn tombstone; `demoted_ids` tombstones only ids the base bible carries); on an http KB project entries are skipped (`bible_skipped: true`) but withdrawals are still written as tombstones; a withdrawn tombstone outranks a demotion, an id is never both an entry and a tombstone, and an unreadable base bible is reported as `base_bible_error`. To apply merged withdrawals from the CLI run `apra-fleet kb import --ref refs/remotes/origin/main --base-branch main` after fetching |
@@ -290,6 +290,9 @@ session's own repo, including linked worktrees and custom `core.hooksPath`)
 and registers the knowledge bible merge driver in that clone (local merges of
 `.fleet/kb-canonical.json` resolve by entry id; see
 [packages/apra-fleet-se/docs/kb-canonical-merge.md](packages/apra-fleet-se/docs/kb-canonical-merge.md));
+the driver runs through a POSIX `sh` guard, so if its recorded binary path has
+moved the merge falls back to `git merge-file` with a message naming `kb_setup`,
+and re-running `kb_setup` re-registers a stale driver (reporting `repairedFrom`);
 it does not scope the config. On a shared fleet server, treat
 `kb_setup --remote` as a change for all of its users.
 
@@ -572,6 +575,7 @@ third-party verticals.
 | fleet-sprint internals (cycle loop, stall detection, budget, topology) | [packages/apra-fleet-se/docs/architecture.md](packages/apra-fleet-se/docs/architecture.md) |
 | fleet-sprint agent role contracts | [packages/apra-fleet-se/docs/role-contracts.md](packages/apra-fleet-se/docs/role-contracts.md) |
 | fleet-supervisor skill (start/stop/restart/auto-start-on-boot, `serve.mjs --detach`, `apra-fleet status` Supervisor line, sprint launch via HTTP API) | [packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md](packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md) |
+| Engine resilience (operator-blocked planning, supervisor detach-by-default, LLM auth heal, unpushed-beads launch refusal) | [docs/engine-resilience-operator-blocks-and-supervisor.md](docs/engine-resilience-operator-blocks-and-supervisor.md) |
 | Scoped in-cycle replan findings threading, and the wrapper-injection role KB contract | [docs/scoped-replan-and-planner-kb-contract.md](docs/scoped-replan-and-planner-kb-contract.md) |
 | MCP client SDK overview (transports, `ApraFleet` API) | [packages/apra-fleet-client/docs/overview.md](packages/apra-fleet-client/docs/overview.md) |
 | MCP client SDK API reference | [packages/apra-fleet-client/docs/api-reference.md](packages/apra-fleet-client/docs/api-reference.md) |
@@ -1015,7 +1019,7 @@ build the manifest differently.
 
 ## PM Skill
 
-The PM skill and its role agent definitions (planner, plan-reviewer, doer, reviewer, deployer, integ-test-runner, ci-watcher, harvester), plus their shared `agents/schemas/` and `agents/_shared/` assets, live in this monorepo at `packages/apra-fleet-se/apra-pm/`. At build time, `scripts/dist-pm.mjs` copies the skill and agent files into `dist/` (and `scripts/gen-sea-config.mjs` embeds them as SEA assets for the standalone binary), so all three install paths -- dev-mode, npm, and SEA binary -- carry the same set. At install time, agents are written to the provider's agents directory (e.g. `~/.claude/agents/`); `uninstall` removes that directory in the same pass. For OpenCode members, agent frontmatter is transformed from Claude format to OpenCode format during installation. Claude installs additionally get the `auto-sprint-args` skill (the args contract for the `/auto-sprint` workflow), written to `~/.claude/skills/auto-sprint-args`.
+The PM skill and its role agent definitions (planner, plan-reviewer, doer, reviewer, deployer, integ-test-runner, ci-watcher, harvester), plus their shared `agents/schemas/` and `agents/_shared/` assets, live in this monorepo at `packages/apra-fleet-se/apra-pm/`. At build time, `scripts/dist-pm.mjs` copies the skill and agent files into `dist/` (and `scripts/gen-sea-config.mjs` embeds them as SEA assets for the standalone binary), so all three install paths -- dev-mode, npm, and SEA binary -- carry the same set. At install time, agents are written to the provider's agents directory (e.g. `~/.claude/agents/`); `uninstall` removes that directory in the same pass. For OpenCode members, agent frontmatter is transformed from Claude format to OpenCode format during installation.
 
 Remote fleet members do not share the operator's home directory, so `register_member`, `update_member`, and (starting with the first dispatch after an orchestrator upgrade) `execute_prompt` each independently hash-diff the canonical agent set against the remote box and push anything missing or stale. See [docs/mcp-tools.md](mcp-tools.md) for per-tool behavior details.
 
@@ -1125,6 +1129,12 @@ One-time setup and maintenance. Provision auth (copy OAuth credentials or deploy
 
 **[Observability](mcp-tools.md#4-observability-tools)**  -- `fleet_status`, `member_detail`
 Two-layer monitoring. `fleet_status` gives a quick summary table across all members with fleet-aware busy detection (distinguishes between Claude processes serving this member vs unrelated Claude activity). `member_detail` drills into one member with connectivity, CLI version, session state, and system resource metrics.
+
+`member_detail` reports a session as busy only from an in-flight dispatch (`inFlightAgents`) or from a fleet-launched process: one whose argv carries the `.fleet-task.md` marker plus either the session id or the member's work folder. An unrelated process with the same name, or a stale pid, never makes a member busy. `session.statusSource` and `session.busyPid` name the signal behind a busy reading. The Windows probe is a single encoded PowerShell command; the Claude CLI's argv has no work folder on Windows, so there a dispatch is matched by session id only (dispatches from this server are still covered by in-flight detection).
+
+The LLM auth label shown by `list_members` and `member_detail` comes from one shared helper. It joins `api-key`, `oauth-token` and `oauth-login` with `+` in a fixed order, checks every auth env var a provider declares (not just the first found), and filters out empty var names. Providers classify a var via the optional `ProviderAdapter.authEnvVarKind`.
+
+`execute_command` with `network_policy=deny` blocks git network subcommands (push, pull, fetch, clone, ls-remote, remote update; also spelled `git.exe`/`git.cmd`, quoted, via the PowerShell `&` operator, or after global options such as `-C`) and also checks `restart_command`. Local git stays allowed. This is a best-effort heuristic: `git submodule update --remote` and git aliases are not covered.
 
 ## Cross-Platform Support
 
@@ -1246,9 +1256,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.apra-fleet/workflows/` | Installed workflows (`.installed.json` + one directory per workflow, built-in or user-authored); run with `apra-fleet workflow <name> [args...]` -- see `docs/authoring-workflows.md` |
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
-| `~/.claude/skills/pm/cost.js` | Auto-generated CJS module with sprint cost functions (all providers with PM) |
-| `~/.claude/workflows/auto-sprint.js` | Full auto-sprint workflow (Claude only) |
-| `~/.claude/skills/auto-sprint-args/` | Args contract for the `/auto-sprint` workflow (Claude only) |
+| `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
@@ -1277,18 +1285,14 @@ project-scope one also wins over the user-scope entry. Re-run `apra-fleet
 install` to (re)register. See "Dynamic Client Registration rejected (HTTP 404)" in
 [Troubleshooting](troubleshooting.md).
 
-### Two sprint entry points -- do not confuse them
+### The sprint engine
 
-`apra-fleet` ships **two separate, independently maintained** sprint
-implementations:
-
-| | `auto-sprint` (Claude Code workflow) | `fleet-sprint` (apra-fleet CLI workflow) |
-|---|---|---|
-| Written by | `install` (table above) | `install` populates `~/.apra-fleet/workflows/`; the engine ships as source inside the `@apralabs/apra-fleet` package |
-| Providers | Claude Code only | Any provider a fleet member is registered with (Claude, Codex, Copilot, Antigravity/agy, OpenCode) |
-| Source package | `packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js` | `packages/apra-fleet-se` (shipped unbundled as source) |
-| Model selection | Literal Claude model names | Fleet's `cheap`/`standard`/`premium` tier keywords, per-member |
-| How you run it | `/auto-sprint <bead-ids>` inside a Claude Code session (the Workflow tool) | `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ... --base ...`. See `packages/apra-fleet-se/docs/cli-reference.md` |
+`fleet-sprint` is the sprint engine: it runs against any provider a fleet
+member is registered with (Claude, Codex, Copilot, Antigravity/agy,
+OpenCode), uses Fleet's `cheap`/`standard`/`premium` tier keywords per
+member, and ships unbundled as source in `packages/apra-fleet-se`. Run it
+with `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ...
+--base ...` (see `packages/apra-fleet-se/docs/cli-reference.md`).
 
 There is no separate `fleet-sprint` bin: the root package's `bin` field
 contains only `apra-fleet`, and the engine is reached through
@@ -1599,7 +1603,7 @@ Pre-check (before the numbered steps). Look for a running fleet-sprint
    `E-FLEET-SE-RUNNING`):
 
    ```bash
-   curl -X POST http://localhost:<port>/api/shutdown -H "Content-Type: application/json" -d "{}"
+   curl -X POST http://localhost:<port>/api/shutdown -H "Content-Type: application/json" -d '{}'
    ```
 
 0. Stop the server with the INSTALLED binary and check that it is down (a live
@@ -1680,6 +1684,57 @@ f. On the orchestrator, for every member on that Unix user run `update_member`
    with `fleet_install: "auto"`. Each member self-registers its own uuid on the
    new member install.
 
+### What the automated replace-full does on Windows and with a supervisor
+
+The automated path (`update_member` with `fleet_install: "auto"`) enforces the
+following so the manual steps above are not needed in the common cases:
+
+- **Locked installed exe.** On Windows an installed `apra-fleet.exe` that a
+  running process has open cannot be deleted. Replace-full probes it up front
+  (step 1b, refusal reason `exe-locked`) and `apra-fleet uninstall` checks it
+  with retries before removing anything; both refuse with exit 1 and remedies
+  while nothing has been deleted. Step 2 still runs from the backup copy of the
+  binary. When uninstall runs from elsewhere, the probe opens the file
+  read-write with no sharing, which fails with EBUSY / a sharing violation
+  while any process runs the image. When uninstall runs from the installed exe
+  itself (the usual case), that probe cannot tell its own handle from another's,
+  so it instead refuses (`E-UNINSTALL-EXE-IN-USE`, naming the pids) when another
+  `apra-fleet.exe` process runs that same path; a holder that is not an
+  `apra-fleet.exe` process, or whose path cannot be read, is not detected there.
+- **Idle supervisor.** An idle fleet-sprint supervisor is stopped in step 0,
+  checked again, and restarted after the replacement. A live sprint makes the
+  replacement refuse up front. Every rollback from step 2 onward begins with the
+  supervisor stop and ends with its restart. If the old uninstall already
+  removed the task or unit, the restart reports that as a note, not a failure.
+  - *Linux stop.* The user unit is stopped, then `POST /api/shutdown` and a
+    wait for `/api/health` to stop answering.
+  - *Windows stop order.* The stop is graceful first: `POST /api/shutdown`
+    (the supervisor treats an unsigned loopback caller as the local admin), then
+    a wait of up to 30s for `/api/health` to stop answering. `schtasks /End` runs
+    only if health still answers and the task is Running, followed by a wait of
+    up to 5s. There is at most one `/End`, so a graceful exit is never undone by
+    a forced one. The documented At-log-on task runs node directly with no
+    respawn loop.
+  - *Windows restart.* A supervisor counts as task-managed when the scheduled
+    task exists in the root task folder, runs as the same user, and either its State is Running or `/api/health` reports an
+    all-digit pid. The pid is only matched against a digit pattern and never put
+    into a command; no process command line is read. Without the task the
+    supervisor is treated as manually started. Replace-full restarts a
+    task-managed supervisor with `schtasks /Run` even when the task is no longer
+    Running, then waits up to 30s for `/api/health`; if the supervisor does not
+    answer (e.g. a log-on task with no logon session over SSH), it reports the
+    manual restart command instead of "restarted". Trade-off: a registered task plus a supervisor started by hand is
+    restarted through the task.
+  - *Console close.* On Windows the member client's auto-start lock holder
+    listens for SIGHUP and SIGBREAK while it holds the lock, releasing it only
+    if the lock still carries this process's pid and timestamp. It exits only
+    when no other listener remains, so a host's own handler keeps control.
+- **`claude mcp remove`** runs on Windows from an absolute path with argv, never
+  through `cmd.exe`, so a `claude.cmd` planted in the working folder cannot run.
+
+Known limit: the member-newer-than-orchestrator downgrade guard is not part of
+this; `isMemberOutdated` still treats any version difference as outdated.
+
 ### Verify
 
 - `<home>/.apra-fleet/bin/apra-fleet --version` shows the orchestrator version.
@@ -1693,13 +1748,35 @@ f. On the orchestrator, for every member on that Unix user run `update_member`
 
 ### Rollback
 
-Run `apra-fleet uninstall --force --yes` for the member install, restore the
-backed-up data directory (`<home>/.apra-fleet-data.full-install.bak` back to
-`<home>/.apra-fleet/data`, plus `fleet.key` to `<home>/.apra-fleet/fleet.key`),
-then reinstall the PREVIOUS version from the binary copy in the backup:
-`'<home>/.apra-fleet-data.full-install.bak/apra-fleet' install --llm <provider> --force`
-(`apra-fleet.exe` on Windows). If the failure came before step b, just run
-`'<home>/.apra-fleet/bin/apra-fleet' start`.
+Where the backup is depends on who did the replacement:
+
+- By hand (steps a-f above): `<home>/.apra-fleet-data.full-install.bak`, holding
+  the data directory's contents, `fleet.key` and the old binary; the old data
+  was moved to `<home>/.apra-fleet/data.replaced`.
+- By `update_member` / `register_member` with `fleet_install: "replace-full"`:
+  `<home>/.apra-fleet-replace-backup-<stamp>/` (`<stamp>` is UTC, e.g.
+  `20261127T062401Z`, and the result names the directory), holding `data/`,
+  `fleet.key` (only if the member had one), the old binary
+  (`apra-fleet` / `apra-fleet.exe`) and, on Linux, `fleet-supervisor.service`
+  if it was moved; the old data was moved to
+  `<home>/.apra-fleet/data.replaced-<stamp>`.
+
+First stop any running fleet-sprint supervisor: the reinstall below refuses with `E-FLEET-SE-RUNNING` while one runs.
+
+Run `apra-fleet uninstall --force --yes` for the member install, then make
+sure `<home>/.apra-fleet/data` holds the old data:
+- `data/` was never moved aside (the failure came before the move, so there
+  is no `data.replaced*` directory): keep it as it is. The backup was taken
+  while the old server ran and may be torn.
+- Otherwise, replace `data` with the moved-aside copy.
+- Only when neither exists, copy the backup's `data/`.
+
+Restore `fleet.key` to `<home>/.apra-fleet/fleet.key` if the backup has one
+and the member has none, then reinstall the PREVIOUS version from the binary copy in the
+backup, e.g.
+`'<home>/.apra-fleet-replace-backup-<stamp>/apra-fleet' install --llm <provider> --force`
+(`apra-fleet.exe` on Windows). If the failure came
+before the uninstall, just run `'<home>/.apra-fleet/bin/apra-fleet' start`.
 
 ### Evidence
 
@@ -2503,10 +2580,66 @@ so plain git anywhere on that user got the fleet token. After the upgrade:
 - gh: a local member, and a member sharing its host user, no longer logs gh in by
   default (`metadata.ghCliAuth` says so); pass `gh_login: true` to opt in.
 
-To keep host git (your shell, cron, hooks) using a member's fleet token, register
-that member's own helper file in the global config yourself. Fleet rewrites the
-file in place on every re-provision, so token refreshes reach it; it never
-touches this entry. POSIX (Linux, macOS):
+To keep host git and dolt (your shell, cron, hooks) authenticated, run the
+supported command once:
+
+```bash
+apra-fleet operator-auth github
+```
+
+It replaces fleet's stale legacy helper value on the global key with a
+refreshing on-demand helper (`apra-fleet git-credential`), mints a fresh App
+token whenever git asks, and is idempotent. No hourly 401.
+
+Design notes for `operator-auth github` / `git-credential`:
+
+- `git-credential` needs no running server: it mints from the stored GitHub App
+  config and PEM. The token is cached owner-only (mode 0600) and re-minted inside
+  a 5-minute expiry margin. Only `get` for github.com HTTPS answers; `store`,
+  `erase` and other hosts are no-ops, and the token goes only to stdout.
+- The key is rewritten to: empty reset value, then the quoted
+  `!<self> git-credential --label <label>` helper, then any other values (inner
+  reset values dropped). git uses the first helper that answers, so a stale
+  foreign value can no longer answer ahead of it. The reset means GCM and system
+  helpers are turned off for all github.com HTTPS for that OS user, not just for
+  fleet repositories. Run `operator-auth github --remove` to undo it.
+- Members never use it. Once it is set up, every dispatch to a local member
+  (which shares this global config) resets the `https://github.com` helper list
+  first, unless the member has its own helper for exactly that scope. A local
+  member with no GitHub credential of its own then fails to authenticate
+  instead of pushing with the operator's token: give it one with
+  `provision_vcs_auth`.
+- With no `--repos`, the token covers the whole installation (the repositories
+  field is omitted from the mint request).
+- Fleet never hands the token to a caller: `operator-auth exec` puts it only in
+  its child's environment and redacts it from the child's output, and
+  `git-credential` answers only git.
+- Trust boundary: a member process runs as the same OS user as the operator, so
+  it can still read the App key under the fleet data dir or run
+  `git-credential` / `operator-auth exec` itself. The member reset above stops
+  silent fallthrough to the operator token, not a deliberate same-user read.
+  For a hard boundary, run members as another OS user or on another host.
+
+#### Operator credentials
+
+`gh` has no helper hook. For gh in your shell or unattended automation, run it
+through fleet, which sets a fresh `GH_TOKEN` in gh's environment only. gh's
+output is piped back with that token redacted (so `exec -- gh auth token`
+prints only the marker), the exit code is gh's, and no shell parses the
+command: on Windows a `.cmd` shim such as npm needs an explicit `cmd /c`.
+
+```bash
+apra-fleet operator-auth exec -- gh pr list
+```
+
+A gh login made by `provision_vcs_auth` (`gh_login: true`) is a snapshot and is not
+refreshed.
+
+Alternative (manual, not refreshing beyond the member's own 1-hour token file):
+register a member's own helper file in the global config yourself. Fleet rewrites
+the file in place on every re-provision, but it only holds the member's token,
+which for a GitHub App expires after about 1 hour, so this recipe stops working
+between re-provisions. Fleet never touches this entry. POSIX (Linux, macOS):
 
 ```bash
 git config --global --add credential.https://github.com.helper \
@@ -3311,7 +3444,7 @@ Cloud compute features are designed and tested for **Linux** EC2 instances (Ubun
 
 Fleet ships the `fleet` skill (the MCP tool reference) and the `pm` skill (the
 Project Manager workflow), plus two small companion skills -
-`auto-sprint-args` and `fleet-sprint-cli`. A skill is how you package a
+`fleet-sprint-cli` and `fleet-supervisor`. A skill is how you package a
 *workflow* on top of Fleet so it can be invoked by name and reused. This page explains what a skill is and how to
 build your own.
 
@@ -3335,8 +3468,8 @@ Skills are installed into your provider's skills directory:
 | Claude | `~/.claude/skills/<name>/` |
 | Antigravity (agy) | `~/.gemini/antigravity-cli/skills/<name>/` |
 
-Fleet's installer writes `fleet/`, `pm/`, `auto-sprint-args/` and
-`fleet-sprint-cli/` there. Your own skill is just another directory alongside
+Fleet's installer writes `fleet/`, `pm/`, `fleet-sprint-cli/` and
+`fleet-supervisor/` there. Your own skill is just another directory alongside
 them.
 
 ## Anatomy
@@ -3517,6 +3650,87 @@ sync entirely, so multi-writer coordination is a correctness requirement, not
 a performance nicety. See `packages/apra-fleet-se/docs/architecture.md`'s
 "Dolt sync discipline" section for the full mechanism and its conflict
 recovery ladder.
+
+### Link preservation on conflicted pulls
+
+On the pinned `bd` (1.3.x), a conflicted `bd dolt pull` auto-resolves and
+commits only the tables it resolved; cleanly merged tables (notably the
+dependency table holding parent-child and `blocks` edges) keep the local copy.
+The next push can then silently revert other clones' links. Defences:
+
+- Every engine `bd dolt pull` is bracketed: the pulling clone's in-scope
+  parent-child and `blocks` links are read just before and just after it. A
+  link present before and missing after (both endpoints still present) is
+  owed by that clone and restored before its next push (and, on the backlog
+  clone, on the next scope read). A link that disappeared between two reads
+  with no pull in between was removed on purpose (an agent retargeting an
+  edge, breaking a cycle or reparenting a bead) and is never restored.
+- Because `bd` reports a pull conflict only on stderr, a clean pull carrying
+  another clone's deliberate removal looks like a lossy one. So before every
+  push the engine also reads the pushing clone and records each link it lost
+  since its previous read with no pull in between, in a run-wide
+  agent-removal record shared by all members. Links the engine removes
+  through its own `bd dep remove` / `bd update --parent` go on it too. No
+  pull comparison on any clone restores a link on the record; a link comes
+  off it when it is deliberately re-added. This costs one `bd list` read per
+  push while the sprint scope is known.
+- A read can only be compared with an earlier read of the same clone, so
+  every clone gets a baseline before an agent edits it. Each fresh scope
+  snapshot counts as a read of the backlog clone (its launch pull runs before
+  the scope is known, and the first planner's pull is skipped). A dispatch
+  that pushes beads, on a clone with no baseline yet (its pull was skipped or
+  its pull could not be bracketed), reads that clone once before the agent
+  runs. A read that overlaps a pull on the same clone is not used as a
+  baseline.
+- Before a push publishes a reconcile pull, the engine commits the merged
+  working set and runs a link verification (both parent-child and `blocks`
+  edges must survive). The same commit and verification run before the
+  first push of a member whose pre-dispatch or launch pull merged remote
+  changes, even when that push fast-forwards. A failed restore issues no
+  push and leaves the member owing a verification before its next first
+  push.
+- `apra-fleet install` and sprint launch print a warning while the pinned `bd`
+  is a version that can drop links. The install-side and engine-side version
+  constants are kept in step by a test. Until a fixed `bd` is verified, the
+  warning prints on every install and launch.
+- Known gap: a removal made on a clone the engine never reads (an operator
+  checkout outside the sprint) is not on the agent-removal record, so when a
+  sprint member pulls it, the engine restores the link. Re-remove it from a
+  sprint member, or make the change before the sprint starts. A blocks
+  restore that bd refuses as a cycle (the edge was reversed) is logged as a
+  WARN and dropped from tracking; it does not stop the run.
+
+### Flattened-remote recovery
+
+If the shared Dolt remote is rebuilt with a flattened history, a clone's pull
+and push classify as unrelated-history (checked before diverged). The launch
+health gate, member setup and repair automatically re-bootstrap such a clone:
+export, read back with a count check, rename the old clone (never delete),
+seed config, dry-run bootstrap that must plan a sync, bootstrap, export the
+fresh clone and compare. Any failure after the rename restores the original,
+and a backup left by a crash is restored first. A clone holding work that is
+absent from the remote is refused intact, never overwritten. The comparison
+is a full record diff, because the failing pull has already moved the
+remote-tracking ref and `bd diff` ignores labels. An unpushed bead or field
+change, dependency add, label add or comment add refuses the recovery, and so
+does a delete of a bead the remote still holds (a remote-only id the old
+clone's own history knew; one read-only `bd --db` probe per such id). The
+refusal names the kind of work found. Closed beads the remote pruned before
+the rebuild are not local work when their last change is older than the
+clone's last sync (the newest record both sides hold identically). A closed
+bead changed after that point still refuses. Removing a label, dependency or
+comment cannot be told apart from another clone's add, so it is not counted.
+
+Sprint launch also pulls every non-backlog member that already has a beads DB,
+through the same health gate and recovery. A diverged clone is settled there
+exactly as at its first dispatch pull; only a divergence settle cannot resolve
+stops the launch.
+
+Windows members: dolt keeps a git cache of the remote deep inside `.beads`,
+so with a long workFolder `bd bootstrap` (setup and recovery) can fail on the
+260-character path limit. The setup/recovery error then says so; the fix is
+`git config --global core.longpaths true` on that member (or a shorter
+workFolder). A discarded clone is deleted with a long-path-safe removal.
 
 ---
 
@@ -4088,9 +4302,7 @@ Have an idea? [Open a feature request](https://github.com/Apra-Labs/apra-fleet/i
 - **`fleet-sprint`: an autonomous multi-agent sprint engine** -- plan ->
   develop -> review -> harvest cycles run by planner/doer/reviewer role
   agents against a real git repo, with beads (`bd`) as the task DAG and
-  Dolt as the sync backend. Renamed from `auto-sprint` to end the
-  confusion with Claude Code's unrelated `/auto-sprint` script; source
-  lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
+  Dolt as the sync backend. Source lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
   itself built by it (see the dashboard recording in README.md).
 - **`apra-fleet workflow <name>`: a general-purpose workflow runner** --
   the `packages/apra-fleet-workflow` engine gives workflows typed errors,

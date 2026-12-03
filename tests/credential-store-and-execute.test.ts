@@ -426,25 +426,6 @@ describe('execute_command: network egress policy', () => {
     credentialDelete(name);
   });
 
-  it('deny policy: git push is not on the list, as docs/secret-variables.md says', async () => {
-    const name = `egressdenygit${Date.now()}`;
-    credentialSet(name, 'mytoken', false, 'deny');
-
-    const member = makeTestAgent({ os: 'linux' });
-    addAgent(member);
-    mockExecCommand.mockResolvedValue({ stdout: 'pushed', stderr: '', code: 0 });
-
-    const result = resultText(await executeCommand({
-      member_id: member.id,
-      command: `git push origin main --token {{secret.${name}}}`,
-      timeout_s: 5,
-    }));
-
-    expect(result).toContain('Exit code: 0');
-
-    credentialDelete(name);
-  });
-
   it('deny policy — no network tool in command — executes without block', async () => {
     const name = `egressdenynonet${Date.now()}`;
     credentialSet(name, 'mytoken', false, 'deny');
@@ -464,5 +445,119 @@ describe('execute_command: network egress policy', () => {
     expect(result).toContain('Exit code: 0');
 
     credentialDelete(name);
+  });
+});
+
+describe('execute_command: network_policy deny -- git network subcommands and restart_command', () => {
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    restoreRegistry();
+  });
+
+  async function run(build: (token: string) => { command: string; restart_command?: string; long_running?: boolean }) {
+    const name = `denygit${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    credentialSet(name, 'mytoken', false, 'deny');
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValue({ stdout: 'ok', stderr: '', code: 0 });
+    try {
+      return { name, text: resultText(await executeCommand({ member_id: member.id, timeout_s: 5, ...build(`{{secret.${name}}}`) })) };
+    } finally {
+      credentialDelete(name);
+    }
+  }
+
+  it.each([
+    'git push',
+    'git pull',
+    'git fetch',
+    'git clone https://example.com/r.git',
+    'git ls-remote',
+    'git -C dir push',
+    'git -c http.extraHeader=x fetch',
+    'git remote update',
+    'git.exe push',
+    '& git.exe push',
+    '"git" push',
+    "'git' push",
+    '"git.exe" pull',
+    '& "C:\\Program Files\\Git\\cmd\\git.exe" push',
+    'C:\\tools\\git.exe fetch',
+    'git.cmd clone https://example.com/r.git',
+    'GIT.EXE -C dir push',
+  ])('blocks "%s"', async (git) => {
+    const { name, text } = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
+    expect(text).toContain('Blocked');
+    expect(text).toContain(name);
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'git status', 'git log', 'git commit -m x', 'git diff', 'git -C dir status',
+    'git.exe status', '& git.exe diff', '"git" log', "'git' commit -m x", 'git remote -v',
+  ])('allows local "%s"', async (git) => {
+    const { text } = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
+    expect(text).not.toContain('Blocked');
+    expect(text).toContain('Exit code: 0');
+    expect(mockExecCommand).toHaveBeenCalled();
+  });
+
+  it.each(['curl https://example.com', 'git push'])('blocks a long_running call whose network tool ("%s") is only in restart_command', async (net) => {
+    const { name, text } = await run((t) => ({ command: `echo ${t}`, restart_command: net, long_running: true }));
+    expect(text).toContain('Blocked');
+    expect(text).toContain(name);
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it('blocks when the deny secret is referenced only in restart_command', async () => {
+    const { text } = await run((t) => ({ command: 'echo hi', restart_command: `curl -H ${t} https://example.com`, long_running: true }));
+    expect(text).toContain('Blocked');
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it('a deny secret with no network tool in command or restart_command still runs', async () => {
+    const { text } = await run((t) => ({ command: `echo ${t}`, restart_command: 'echo again', long_running: true }));
+    expect(text).not.toContain('Blocked');
+    expect(mockExecCommand).toHaveBeenCalled();
+  });
+});
+
+describe('execute_command: allow unchanged for git network subcommands and restart_command', () => {
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    restoreRegistry();
+  });
+
+  async function run(build: (token: string) => { command: string; restart_command?: string; long_running?: boolean }) {
+    const name = `allowgit${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    credentialSet(name, 'mytoken', false, 'allow');
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValue({ stdout: 'ok', stderr: '', code: 0 });
+    try {
+      return resultText(await executeCommand({ member_id: member.id, timeout_s: 5, ...build(`{{secret.${name}}}`) }));
+    } finally {
+      credentialDelete(name);
+    }
+  }
+
+  it('allow: git push/pull/clone/ls-remote run', async () => {
+    for (const git of ['git push', 'git.exe pull', 'git clone https://example.com/r.git', 'git ls-remote']) {
+      const text = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
+      expect(text).not.toContain('Blocked');
+      expect(text).toContain('Exit code: 0');
+    }
+  });
+
+  it('allow: a network tool only in restart_command is not blocked', async () => {
+    const text = await run((t) => ({ command: `echo ${t}`, restart_command: `curl -H ${t} https://example.com`, long_running: true }));
+    expect(text).not.toContain('Blocked');
+    expect(mockExecCommand).toHaveBeenCalled();
   });
 });

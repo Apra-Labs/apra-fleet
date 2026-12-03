@@ -2,7 +2,7 @@ import { defaultWindowsPidWrapper } from './windows-wrapper.js';
 export { defaultWindowsPidWrapper as pidWrapWindows };
 ﻿import { execFileSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { escapeWindowsArg, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord } from './os-commands.js';
+import { escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
@@ -44,10 +44,56 @@ import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
  * already-gone file) into a false non-zero exit, which is why the fallback
  * stays `exit 0` rather than propagating `$?`.
  */
+/**
+ * PowerShell statements for fleetProcessCheck, shared by WindowsCommands and
+ * WindowsGitBashCommands (both wrap them with wrapPowerShellEncoded). Reads command lines through Win32_Process (on PS 5.1
+ * Get-Process objects carry no CommandLine) and keeps if/elseif/else in ONE
+ * statement (PS 5.1 rejects `; elseif`). A process counts as fleet-launched
+ * only when its command line carries the dispatch marker
+ * (FLEET_TASK_PROMPT_FILE) AND the session id or the quoted work folder --
+ * .Contains() keeps both literal. Prints idle | fleet-busy <pid> | other-busy.
+ */
+export function fleetProcessCheckPs(folder: string, sessionId: string | undefined, pname: string): string[] {
+  if (!/^[A-Za-z0-9._-]+$/.test(pname)) throw new Error('Invalid process name: ' + pname);
+  const lit = (v: string) => escapePowerShellArgInner(v);
+  const owners = [`$_.CommandLine.Contains('"${lit(folder)}"')`];
+  if (sessionId) owners.push(`$_.CommandLine.Contains('${lit(sanitizeSessionId(sessionId))}')`);
+  return [
+    `$ProgressPreference = 'SilentlyContinue'`,
+    `$procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE '${pname}%'" -ErrorAction SilentlyContinue)`,
+    `$fleet = @($procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${lit(FLEET_TASK_PROMPT_FILE)}') -and (${owners.join(' -or ')}) })`,
+    `if ($procs.Count -eq 0) { echo 'idle' } elseif ($fleet.Count -gt 0) { echo ('fleet-busy ' + $fleet[0].ProcessId) } else { echo 'other-busy' }`,
+  ];
+}
+
 export function wrapPowerShellEncoded(psScript: string): string {
   const guarded = `$ErrorActionPreference = 'Stop'; try { ${psScript}; if ($LASTEXITCODE -ne $null -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 0 } catch { Write-Error $_; exit 1 }`;
   const encoded = Buffer.from(guarded, 'utf16le').toString('base64');
   return `powershell -EncodedCommand ${encoded}`;
+}
+
+/**
+ * PowerShell: remove from the global key `keyLiteral` (the key text, already
+ * '-doubled for a single-quoted literal) ONLY the value equal to `valueExpr`
+ * (a PowerShell expression) -- fleet's legacy helper path -- then the empty
+ * reset entry when no non-empty value is left. Any other value stays. Values
+ * are counted, never echoed. Ends with exit code 0 and one FLEET_LEGACY_HELPER
+ * line. The PowerShell counterpart of posixLegacyHelperUnset (linux.ts).
+ */
+export function powershellLegacyHelperUnset(keyLiteral: string, valueExpr: string): string {
+  return `$fk = '${keyLiteral}'; $fv = ${valueExpr}; `
+    + `$fall = @(git config --global --get-all $fk 2>$null); `
+    + `$fn = @($fall | Where-Object { $_ -ceq $fv }).Count; `
+    + `if ($fn -gt 0) { `
+    + `$fre = '^' + ($fv -replace '([\\[\\]\\\\.*^$+?(){}|])','\\$1') + '$'; `
+    + `git config --global --unset-all $fk $fre 2>$null; `
+    + `if ($LASTEXITCODE -eq 0) { `
+    + `$fkept = @(git config --global --get-all $fk 2>$null | Where-Object { $_ -ne '' }).Count; $fr = 0; `
+    + `if ($fkept -eq 0) { git config --global --unset-all $fk '^$' 2>$null; if ($LASTEXITCODE -eq 0) { $fr = 1 } }; `
+    + `"FLEET_LEGACY_HELPER removed=$fn kept=$fkept reset_removed=$fr" `
+    + `} else { 'FLEET_LEGACY_HELPER failed=1' } `
+    + `} else { $fkept = @($fall | Where-Object { $_ -ne '' }).Count; "FLEET_LEGACY_HELPER removed=0 kept=$fkept reset_removed=0" }; `
+    + `$global:LASTEXITCODE = 0`;
 }
 
 // The member's own fleet bin dir, APPENDED (see linux.ts FLEET_BIN_PATH_POSIX).
@@ -145,15 +191,9 @@ export class WindowsCommands implements OsCommands {
 
   fleetProcessCheck(folder: string, sessionId?: string, processName?: string): string {
     if (processName === '') return "echo 'idle'";
-    const pname = processName ?? 'claude';
-    const escapedFolder = escapeWindowsArg(folder.replace(/\\/g, '\\\\'));
-    const sessionFilter = sessionId ? ` -or $_.CommandLine -match '${escapeWindowsArg(sanitizeSessionId(sessionId))}'` : '';
-    return [
-      `$procs = Get-Process ${pname} -ErrorAction SilentlyContinue`,
-      `if (-not $procs) { echo 'idle' }`,
-      `elseif ($procs | Where-Object { $_.CommandLine -match '${escapedFolder}'${sessionFilter} }) { echo 'fleet-busy' }`,
-      `else { echo 'other-busy' }`,
-    ].join('; ');
+    // Encoded so the folder/session literals never pass through the member's
+    // exec shell (cmd.exe, PowerShell 5.1/7) -- shell-agnostic as a string.
+    return wrapPowerShellEncoded(fleetProcessCheckPs(folder, sessionId, processName ?? 'claude').join('\n'));
   }
 
   // --- Generic agent CLI ---
@@ -405,24 +445,15 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
     // value is left; any other value stays. Values are counted, never echoed.
     // Always ends with exit code 0 and one FLEET_LEGACY_HELPER line.
     return `Remove-Item -LiteralPath "$env:USERPROFILE\\${stem}.bat" -Force -ErrorAction SilentlyContinue; `
-      + `$fk = '${key}'; $fv = ($env:USERPROFILE -replace '\\\\','/') + '/${stem}.bat'; `
-      + `$fall = @(git config --global --get-all $fk 2>$null); `
-      + `$fn = @($fall | Where-Object { $_ -ceq $fv }).Count; `
-      + `if ($fn -gt 0) { `
-      + `$fre = '^' + ($fv -replace '([\\[\\]\\\\.*^$+?(){}|])','\\$1') + '$'; `
-      + `git config --global --unset-all $fk $fre 2>$null; `
-      + `if ($LASTEXITCODE -eq 0) { `
-      + `$fkept = @(git config --global --get-all $fk 2>$null | Where-Object { $_ -ne '' }).Count; $fr = 0; `
-      + `if ($fkept -eq 0) { git config --global --unset-all $fk '^$' 2>$null; if ($LASTEXITCODE -eq 0) { $fr = 1 } }; `
-      + `"FLEET_LEGACY_HELPER removed=$fn kept=$fkept reset_removed=$fr" `
-      + `} else { 'FLEET_LEGACY_HELPER failed=1' } `
-      + `} else { $fkept = @($fall | Where-Object { $_ -ne '' }).Count; "FLEET_LEGACY_HELPER removed=0 kept=$fkept reset_removed=0" }; `
-      + `$global:LASTEXITCODE = 0`;
+      + powershellLegacyHelperUnset(key, `($env:USERPROFILE -replace '\\\\','/') + '/${stem}.bat'`);
   }
 
-  gitCredentialEnvPrefix(helpers: GitCredentialHelperRegistration[], memberId: string): string {
+  gitCredentialEnvPrefix(helpers: GitCredentialHelperRegistration[], memberId: string, resetScopes?: string[]): string {
     const groups = groupGitCredentialHelpers(helpers, memberId);
-    if (groups.length === 0) return '';
+    const resets = gitResetParamWords(resetScopes);
+    if (groups.length === 0) {
+      return resets.length === 0 ? '' : `$env:GIT_CONFIG_PARAMETERS = "${resets.join(' ')}"; `;
+    }
     // GIT_CONFIG_PARAMETERS (not GIT_CONFIG_COUNT/KEY/VALUE): PowerShell and
     // .NET DELETE a variable assigned an empty string, so the empty value that
     // resets git's inherited helper list cannot be an env var of its own --
@@ -431,7 +462,7 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
     // (see gitHelperParamWord) so an apostrophe or a space in it works. Scopes
     // and file names are validated to a charset needing no escaping inside a
     // PowerShell double-quoted string.
-    const words: string[] = [];
+    const words: string[] = [...resets];
     for (const g of groups) {
       words.push(`'credential.${g.scopeUrl}.helper='`);
       for (const stem of g.stems) words.push(gitHelperParamWord(g.scopeUrl, '$($fleetGitH)', `${stem}.bat`));

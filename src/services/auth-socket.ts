@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execSync, ChildProcess } from 'node:child_process';
+import { spawn, execSync, execFileSync, ChildProcess } from 'node:child_process';
 import { FLEET_DIR } from '../paths.js';
 import { encryptPassword } from '../utils/crypto.js';
 import { logError } from '../utils/log-helpers.js';
@@ -18,6 +18,33 @@ const SOCKET_PATH = path.join(FLEET_DIR, 'auth.sock');
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB — reject oversized messages
 
+/** Appended to `secret --set` when the server launches it for an OOB request. */
+export const SERVER_LAUNCHED_FLAG = '--launched-by-server';
+
+/**
+ * Checks a delivered value before it is accepted for a pending request.
+ * Called with the effective persist flag (the one delivered with the value,
+ * else the pending entry's); returns refusal text, or null to accept.
+ */
+export type OobSubmitValidator = (persist: boolean) => string | null;
+
+/**
+ * Why submitPassword refused a value: `no_pending` = nothing is waiting for
+ * this name (a CLI with --persist may still store it locally); `refused` = a
+ * request is waiting but its validator rejected the value.
+ */
+export type SubmitRefusalReason = 'no_pending' | 'refused';
+
+export interface SubmitResult {
+  ok: boolean;
+  error?: string;
+  reason?: SubmitRefusalReason;
+  /** The waiting tool stores the value itself, so a `secret --set` CLI must not write it again. */
+  stored?: true;
+  /** Which of the CLI's explicit fields that tool applies over its own; without it, none are. */
+  applied?: Array<keyof GivenSecretFields>;
+}
+
 interface PendingAuth {
   encryptedPassword?: string;
   createdAt: number;
@@ -28,6 +55,14 @@ interface PendingAuth {
   /** The waiting tool applies the fields typed explicitly on `secret --set` over its own. */
   takesGiven?: boolean;
   given?: GivenSecretFields;
+  validator?: OobSubmitValidator;
+  /**
+   * Text of the most recent validator refusal for this request. When the
+   * spawned terminal then exits without a delivery (the CLI prints the refusal
+   * and exits 1), collectOobInput returns it instead of the generic
+   * cancelled message, so the tool reports the real reason.
+   */
+  lastRefusal?: string;
 }
 
 /** The fields a `secret --set` user typed explicitly: each one replaces what the waiting call asked for. */
@@ -74,7 +109,7 @@ function killProcess(pid: number): void {
   if (!pid) return;
   try {
     if (process.platform === 'win32') {
-      execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore', windowsHide: true });
+      execFileSync(windowsExecutable('taskkill'), ['/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
     } else {
       process.kill(pid, 'SIGTERM');
     }
@@ -168,7 +203,14 @@ export async function ensureAuthSocket(): Promise<void> {
   return tryListen(maxRetries);
 }
 
-export function createPendingAuth(memberName: string, storesSecret = false, takesGiven = false): void {
+/** What the waiting tool does with the value: see PendingAuth. */
+export interface PendingAuthOptions {
+  storesSecret?: boolean;
+  takesGiven?: boolean;
+  validator?: OobSubmitValidator;
+}
+
+export function createPendingAuth(memberName: string, opts: PendingAuthOptions = {}): void {
   // Clean expired entries
   const now = Date.now();
   for (const [name, entry] of pendingRequests) {
@@ -176,7 +218,12 @@ export function createPendingAuth(memberName: string, storesSecret = false, take
       pendingRequests.delete(name);
     }
   }
-  pendingRequests.set(memberName, { createdAt: now, ...(storesSecret ? { storesSecret } : {}), ...(takesGiven ? { takesGiven } : {}) });
+  pendingRequests.set(memberName, {
+    createdAt: now,
+    ...(opts.storesSecret ? { storesSecret: true } : {}),
+    ...(opts.takesGiven ? { takesGiven: true } : {}),
+    ...(opts.validator ? { validator: opts.validator } : {}),
+  });
 }
 
 export function getPendingPassword(memberName: string): string | null {
@@ -201,15 +248,34 @@ export function getPendingPassword(memberName: string): string | null {
  * tells a `secret --set` CLI that the waiting tool stores the value itself, so
  * the CLI must not write it again. `applied` lists the CLI's explicit fields
  * that tool applies over its own; without it, none are.
+ *
+ * When the pending request carries a validator, it runs first with the
+ * effective persist flag. On refusal NOTHING changes: the value is not
+ * encrypted or kept, the waiter stays pending and the spawned terminal is not
+ * killed, so the operator can deliver again (e.g. with --persist) or cancel.
  */
 export function submitPassword(
   memberName: string,
   plaintext: string,
   persist?: boolean,
   given?: unknown,
-): { ok: boolean; error?: string; stored?: true; applied?: Array<keyof GivenSecretFields> } {
+): SubmitResult {
   const pending = pendingRequests.get(memberName);
-  if (!pending) return { ok: false, error: `No pending auth for ${memberName}` };
+  if (!pending) return { ok: false, error: `No pending auth for ${memberName}`, reason: 'no_pending' };
+  if (pending.validator) {
+    const effectivePersist = persist !== undefined ? !!persist : !!pending.persist;
+    let refusal: string | null;
+    try {
+      refusal = pending.validator(effectivePersist);
+    } catch (err) {
+      // A throwing validator refuses (fail closed), never accepts.
+      refusal = (err instanceof Error ? err.message : String(err)) || 'Value refused by the waiting request.';
+    }
+    if (refusal) {
+      pending.lastRefusal = refusal;
+      return { ok: false, error: refusal, reason: 'refused' };
+    }
+  }
   // Encrypt immediately; plaintext is never stored or logged.
   pending.encryptedPassword = encryptPassword(plaintext);
   if (persist !== undefined) pending.persist = !!persist;
@@ -247,8 +313,14 @@ export function waitForPassword(memberName: string, timeoutMs: number = OOB_TIME
       passwordWaiters.delete(memberName);
       const pending = pendingRequests.get(memberName);
       if (pending?.spawned_pid) killProcess(pending.spawned_pid);
+      // Read the recorded refusal before the entry is deleted: a refused
+      // terminal left at its pause (or an abandoned web form) times out, and
+      // the refusal is the real reason.
+      const refusal = pending?.lastRefusal;
       pendingRequests.delete(memberName);
-      reject(new Error(`Password entry timed out for ${memberName}`));
+      const err: Error & { refusal?: string } = new Error(`Password entry timed out for ${memberName}`);
+      if (refusal) err.refusal = refusal;
+      reject(err);
     }, timeoutMs);
 
     passwordWaiters.set(memberName, { resolve, reject, timer });
@@ -331,6 +403,21 @@ export function cleanupAuthSocket(): Promise<void> {
   return closingPromise;
 }
 
+/**
+ * Outcome of an out-of-band collection: the encrypted value (with the
+ * delivered persist flag), or a fallback message for the tool to return.
+ * `refused` is set when the fallback carries a validator refusal (the
+ * terminal ended after the waiting request refused the delivered value).
+ */
+export interface OobCollectResult {
+  password?: string;
+  fallback?: string;
+  persist?: boolean;
+  refused?: true;
+  /** The fields typed explicitly on `secret --set`, when the waiting tool takes them. */
+  given?: GivenSecretFields;
+}
+
 type OobLaunchFn = (
   name: string,
   extraArgs: string[] | undefined,
@@ -346,8 +433,8 @@ async function collectOobInput(
   mode: 'password' | 'api-key',
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; takesGiven?: boolean },
-): Promise<{ password?: string; fallback?: string; persist?: boolean; given?: GivenSecretFields }> {
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; takesGiven?: boolean; validator?: OobSubmitValidator },
+): Promise<OobCollectResult> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
 
@@ -358,6 +445,16 @@ async function collectOobInput(
 
   const timeoutMessage = `❌ Password entry timed out for ${memberName}. Call ${toolName} again to retry.`;
   const cancelledMessage = `❌ Password entry cancelled. Call ${toolName} again to retry.`;
+  // The terminal ended without a delivery. When the waiting request refused a
+  // delivered value, that refusal is why (the CLI printed it and exited 1), so
+  // it is returned instead of the generic cancelled text. Read before the
+  // pending entry is deleted.
+  const cancelledResult = (recorded?: string): { fallback: string; refused?: true } => {
+    const refusal = recorded ?? pendingRequests.get(memberName)?.lastRefusal;
+    return refusal
+      ? { fallback: `[FAIL] ${refusal} Call ${toolName} again to retry.`, refused: true }
+      : { fallback: cancelledMessage };
+  };
 
   // Re-entrant case
   if (hasPendingAuth(memberName)) {
@@ -366,13 +463,13 @@ async function collectOobInput(
     try {
       // Another process already launched the terminal, just wait for the result.
       return { password: await waitForPassword(memberName, waitTimeoutMs ?? OOB_TIMEOUT_MS) };
-    } catch {
-      return { fallback: timeoutMessage };
+    } catch (err: any) {
+      return err?.refusal ? cancelledResult(err.refusal) : { fallback: timeoutMessage };
     }
   }
 
   await ensureAuthSocket();
-  createPendingAuth(memberName, _opts?.storesSecret, _opts?.takesGiven);
+  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, takesGiven: _opts?.takesGiven, validator: _opts?.validator });
 
   // Tear-down for the local browser UI if it ends up being the active
   // collector; called on every exit path. A holder object (rather than a bare
@@ -431,11 +528,12 @@ async function collectOobInput(
         webUi.close?.();
         return { password: pw, persist, ...(given ? { given } : {}) };
       } catch {
+        const cancelled = cancelledResult();
         const waiter = passwordWaiters.get(memberName);
         if (waiter) { clearTimeout(waiter.timer); passwordWaiters.delete(memberName); }
         pendingRequests.delete(memberName);
         webUi.close?.();
-        return { fallback: cancelledMessage };
+        return cancelled;
       }
     }
 
@@ -459,6 +557,7 @@ async function collectOobInput(
     webUi.close?.();
     return { password: raceResult as string, persist, ...(given ? { given } : {}) };
   } catch (err: any) {
+    const cancelled = cancelledResult();
     // Clean up the pending request if the user cancelled.
     const waiter = passwordWaiters.get(memberName);
     if (waiter) {
@@ -469,10 +568,11 @@ async function collectOobInput(
     webUi.close?.();
 
     if (err.message === 'cancelled') {
-      return { fallback: cancelledMessage };
+      return cancelled;
     }
-    // It must be a timeout from waitForPassword
-    return { fallback: timeoutMessage };
+    // It must be a timeout from waitForPassword; a refusal recorded before it
+    // fired is the real reason.
+    return err.refusal ? cancelledResult(err.refusal) : { fallback: timeoutMessage };
   }
 }
 
@@ -485,19 +585,22 @@ export async function collectOobPassword(
   memberName: string,
   toolName: string,
   _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string },
-): Promise<{ password?: string; fallback?: string; persist?: boolean }> {
+): Promise<OobCollectResult> {
   return collectOobInput('password', memberName, toolName, _opts);
 }
 
 /**
  * Collect an API key out-of-band.
+ * `validator` (optional) is checked on every delivery before the value is
+ * accepted; a refusal is sent back to the delivering CLI/browser and the
+ * request stays open (see submitPassword).
  * @see collectOobInput
  */
 export async function collectOobApiKey(
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; storesSecret?: boolean; takesGiven?: boolean },
-): Promise<{ password?: string; fallback?: string; persist?: boolean; given?: GivenSecretFields }> {
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; storesSecret?: boolean; takesGiven?: boolean; validator?: OobSubmitValidator },
+): Promise<OobCollectResult> {
   const additionalArgs = _opts?.askPersist ? ['--ask-persist'] : [];
   return collectOobInput('api-key', memberName, toolName, { ...(_opts ?? {}), additionalArgs });
 }
@@ -510,6 +613,7 @@ export async function collectOobApiKey(
 function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string; args: string[] } {
   const extra = extraArgs ?? [];
 
+  // All credential collection (password, API key) routes through `secret --set`
   const cmdArgs = ['secret', '--set', memberName];
   const promptIdx = extra.indexOf('--prompt');
   if (promptIdx !== -1 && promptIdx + 1 < extra.length) {
@@ -518,6 +622,9 @@ function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string
   if (extra.includes('--ask-persist')) {
     cmdArgs.push('--ask-persist');
   }
+  // Marks the CLI as server-launched: on a refusal it waits for Enter before
+  // exiting so the operator can read the reason in the spawned window.
+  cmdArgs.push(SERVER_LAUNCHED_FLAG);
 
   // SEA binary: process.execPath is the binary itself
   try {
@@ -550,7 +657,7 @@ export function buildHeadlessFallback(memberName: string, reason: string, extraA
     : (extraArgs?.includes('--api-key') ? `Enter API key for ${memberName}` : `Enter password for ${memberName}`);
   return `fallback:${reason}\n\nNo terminal is available to ask for this credential: "${promptLabel}".`
     + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential) in a separate terminal:`
-    + `\n  ! apra-fleet secret --set NAME --persist`
+    + `\n  ! apra-fleet secret --set NAME --persist -y`
     + `\n(or use credential_store_set), then pass {{secret.NAME}} in the credential field when calling the tool again.`;
 }
 

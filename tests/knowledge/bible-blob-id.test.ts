@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   BibleBlobIntegrityError, OWN_BIBLE_REL, bibleBytesBlobId, blobBytesMatchId, gitBlobId, isSafeBibleRef, readCommittedBibleBlob,
 } from '../../src/services/knowledge/bible-blob-id.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // The kb_import trust anchor binds a trusted git blob id to the bytes that
 // are imported. These tests pin the in-process git object hash (sha1 and
@@ -16,7 +17,7 @@ import {
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function git(cwd: string, args: string[], input?: Buffer): string {
   return execFileSync('git', args, { cwd, input, encoding: 'utf-8', stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] }).trim();
@@ -48,7 +49,7 @@ function overwriteLoose(dir: string, id: string, bytes: Buffer): void {
   fs.writeFileSync(obj, zlib.deflateSync(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`, 'utf-8'), bytes])));
 }
 
-describe('gitBlobId / blobBytesMatchId', () => {
+describe('gitBlobId / blobBytesMatchId', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('equals git hash-object for sha1 (and the empty blob constant)', () => {
     expect(gitBlobId(Buffer.alloc(0), 'sha1')).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bible-blob-id-hash-'));
@@ -71,14 +72,14 @@ describe('gitBlobId / blobBytesMatchId', () => {
   });
 });
 
-describe('isSafeBibleRef', () => {
+describe('isSafeBibleRef', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('accepts plain ref names, refuses options and rev expressions', () => {
     for (const ok of ['HEAD', 'main', 'refs/remotes/origin/main', 'refs/remotes/origin/feat/x-1.2']) expect(isSafeBibleRef(ok), ok).toBe(true);
     for (const bad of ['-c', '--output=x', 'HEAD~1', 'HEAD^', 'HEAD:x', 'a..b', 'main@{1}', 'a b', '', 'x/', 'x.lock']) expect(isSafeBibleRef(bad), bad).toBe(false);
   });
 });
 
-describe.each(['sha1', 'sha256'] as const)('readCommittedBibleBlob (%s object format)', (fmt) => {
+describe.each(['sha1', 'sha256'] as const)('readCommittedBibleBlob (%s object format)', { timeout: GIT_HEAVY_TIMEOUT_MS }, (fmt) => {
   it('reads the committed bible with its verified blob id; bibleBytesBlobId agrees', async (ctx) => {
     const dir = repoWithBible(fmt, BODY);
     if (dir === null) { ctx.skip(); return; }

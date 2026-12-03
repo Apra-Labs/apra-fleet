@@ -13,6 +13,7 @@ import { kbSetup } from '../../src/tools/kb-setup.js';
 import { kbQuery } from '../../src/tools/kb-query.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_query's unsplit L2 fetch asks the project provider for the top five L1
 // ids (GET /api/kb/query?ids=[...]) and must keep only those ids, whatever the
@@ -120,11 +121,11 @@ beforeAll(async () => {
   const port = await startServer();
   const setup = JSON.parse(await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder: repo }));
   expect(setup.success).toBe(true);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   idsParams.length = 0;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   const current = server;
@@ -135,9 +136,9 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_query unsplit L2 fetch over http keeps only the requested ids', () => {
+describe('kb_query unsplit L2 fetch over http keeps only the requested ids', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('drops entries a server that ignores ids returns beyond the top five L1 ids', async () => {
     // An explicit limit keeps the L2 fetch a member default read leaves out.
     const out = JSON.parse(await runWithSessionMember(memberId, () => kbQuery({ query: 'sprocket', limit: 20 }))) as {

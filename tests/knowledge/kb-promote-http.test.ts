@@ -16,6 +16,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { runWithSessionMember } from '../../src/services/tool-scope.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Promote over an http project KB, at provider and kb_promote tool level.
 // Real local http.Server stand-in (stateful: it only promotes ids it has been
@@ -159,7 +160,7 @@ beforeAll(async () => {
   const address = server!.address();
   if (address === null || typeof address === 'string') throw new Error('kb-promote-http: stand-in did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -169,15 +170,15 @@ afterEach(() => {
   outOfScopeIds.clear();
   refusalOverride = null;
   malformedPromoteReply = false;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await stopServer();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('HttpKbProvider.promote', () => {
+describe('HttpKbProvider.promote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. posts {id, reason} once and maps {previous_confidence, new_confidence}', async () => {
     const { provider } = await httpProject();
     const { id } = await provider.capture({
@@ -188,7 +189,12 @@ describe('HttpKbProvider.promote', () => {
     });
     requests.length = 0;
     const result = await provider.promote(id, REASON);
-    expect(result).toEqual({ id, confidence_before: 'INFERRED', confidence_after: 'CONFIRMED' });
+    // This server's reply carries no basis_stamped, so the result says
+    // explicitly that the basis was not re-stamped at HEAD.
+    expect(result).toEqual({
+      id, confidence_before: 'INFERRED', confidence_after: 'CONFIRMED',
+      basis_stamp_unsupported: expect.stringMatching(/^E-KB-HTTP-UNSUPPORTED: re-stamping the source-file basis at HEAD/),
+    });
     expect(requests).toHaveLength(1);
     expect(requests[0].method).toBe('POST');
     expect(requests[0].url).toBe('/api/kb/promote');
@@ -271,7 +277,7 @@ function captureInput(title: string) {
   };
 }
 
-describe('kb_promote in a MEMBER session', () => {
+describe('kb_promote in a MEMBER session', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('5. over http sends the promote by id: no list lookup, the own capture promotes with one POST', async () => {
     const origin = `https://example.test/kb-promote-member-http-${RUN}.git`;
     const folderA = makeCheckout('member-http-a', origin);
@@ -286,6 +292,7 @@ describe('kb_promote in a MEMBER session', () => {
     const out = await runWithSessionMember(a.id, () => kbPromote({ id: captured.id, reason: REASON }));
     expect(JSON.parse(out)).toEqual({
       id: captured.id, previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED',
+      basis_stamp_unsupported: expect.stringMatching(/^E-KB-HTTP-UNSUPPORTED: /),
     });
     expect(requests.filter(r => r.url.startsWith('/api/kb/list'))).toHaveLength(0);
     const promote = requests.filter(r => r.url === '/api/kb/promote');
@@ -359,7 +366,8 @@ describe('kb_promote in a MEMBER session', () => {
       .rejects.toThrow(/not found/i);
 
     const own = JSON.parse(await runWithSessionMember(a.id, () => kbPromote({ id: captured.id, reason: REASON })));
-    expect(own).toEqual({ id: captured.id, previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' });
+    expect(own).toMatchObject({ id: captured.id, previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' });
+    expect(own.basis_stamp_unsupported).toBeUndefined();
     expect(requests).toHaveLength(0);
   });
 });

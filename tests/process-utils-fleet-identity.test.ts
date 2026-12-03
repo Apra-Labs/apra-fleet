@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  isApraFleetCommandLine, processCommandLine, isApraFleetProcess,
+  isApraFleetCommandLine, processCommandLine, processCommandLineNative, isApraFleetProcess,
   processImageName, parseTasklistImage, isApraFleetImage,
 } from '../src/utils/process-utils.js';
 
@@ -25,6 +25,38 @@ describe('apra-fleet process identity', () => {
     expect(processCommandLine(2147483646)).toBeNull();
     expect(isApraFleetProcess(-1)).toBeNull();
   }, 30_000);
+
+  describe('Windows non-WMI command-line reader', () => {
+    // Real reader, no WMI: removing it (or stubbing it to null) fails this.
+    it.runIf(process.platform === 'win32')('the native reader returns a command line containing node for this process', () => {
+      const own = processCommandLineNative(process.pid);
+      expect(own).not.toBeNull();
+      expect(own!.toLowerCase()).toContain('node');
+    }, 30_000);
+
+    it.runIf(process.platform === 'win32')('the native reader returns null for a nonexistent pid', () => {
+      expect(processCommandLineNative(2147483646)).toBeNull();
+    }, 30_000);
+
+    it('on win32 WMI runs only when the native reader returned null', () => {
+      const native = vi.fn((): string | null => 'node.exe cli.mjs');
+      const wmi = vi.fn((): string | null => 'wmi line');
+      expect(processCommandLine(42, { platform: 'win32', native, wmi })).toBe('node.exe cli.mjs');
+      expect(wmi).not.toHaveBeenCalled();
+      native.mockReturnValueOnce(null);
+      expect(processCommandLine(42, { platform: 'win32', native, wmi })).toBe('wmi line');
+      expect(wmi).toHaveBeenCalledTimes(1);
+    });
+
+    it('both readers null gives null, and a bad pid spawns/reads nothing', () => {
+      const native = vi.fn((): string | null => null);
+      const wmi = vi.fn((): string | null => null);
+      expect(processCommandLine(42, { platform: 'win32', native, wmi })).toBeNull();
+      for (const bad of [0, -3, 1.5, NaN]) expect(processCommandLine(bad, { platform: 'win32', native, wmi })).toBeNull();
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(wmi).toHaveBeenCalledTimes(1);
+    });
+  });
 
   describe('Windows tasklist fallback (Get-CimInstance gave no command line)', () => {
     const noCmd = () => null;

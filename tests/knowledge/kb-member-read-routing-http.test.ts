@@ -20,6 +20,7 @@ import { kbList } from '../../src/tools/kb-list.js';
 import { kbStats } from '../../src/tools/kb-stats.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER-session recall under the http project provider. kb_query,
 // kb_session_prime and kb_context must reach the KB server for every tier
@@ -228,20 +229,20 @@ beforeAll(async () => {
   const address = server!.address();
   if (address === null || typeof address === 'string') throw new Error('kb-member-read-routing-http: stand-in did not bind a TCP port');
   port = address.port;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   requests.length = 0;
   omitTags = false;
   writeBible(BIBLE);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(async () => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
   resetMemberBibleViews();
   if (!server) await startServer(port);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await stopServer();
@@ -250,9 +251,9 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('MEMBER recall under the http provider reaches the KB server', () => {
+describe('MEMBER recall under the http provider reaches the KB server', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. kb_query CONFIRMED returns the server entries, with the bible absent and with a different bible present', async () => {
     await configureHttp();
     for (const bible of [null, [bibleEntry('bible-other')]]) {
@@ -316,7 +317,7 @@ describe('MEMBER recall under the http provider reaches the KB server', () => {
   });
 });
 
-describe('routing that must not change', () => {
+describe('routing that must not change', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('5. SQLite provider: MEMBER CONFIRMED kb_query returns the bible entry and the stand-in records nothing', async () => {
     const out = JSON.parse(await asMember(() => kbQuery({ query: 'gizmo', confidence: ['CONFIRMED'] })));
     expect(ids(out.l1_results).sort()).toEqual(['bible-1', 'bible-ctx']);

@@ -43,12 +43,13 @@ import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
 import { isolateGitConfig } from './isolate-git-config.js';
 // @ts-expect-error -- plain .mjs script without type declarations
 import { validateBibleText } from '../../scripts/check-kb-canonical.mjs';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir (and so its own KB config, which kb_setup
 // writes), claimed before any src module loads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-bible-merge-e2e'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DIST_INDEX = path.join(REPO_ROOT, 'dist', 'index.js');
@@ -95,7 +96,7 @@ async function confirmed(n: number): Promise<string> {
 
 beforeAll(() => {
   if (!fs.existsSync(DIST_INDEX)) throw new Error(`built CLI missing at ${DIST_INDEX}: run npm run build first`);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   restoreGitConfig = isolateGitConfig();
@@ -113,14 +114,14 @@ beforeEach(async () => {
   provider = new SqliteProvider(':memory:', repo);
   await provider.init();
   useProvider(provider);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   restoreGitConfig();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function clone(name: string): string {
   const dir = path.join(root, name);
@@ -132,7 +133,7 @@ function clone(name: string): string {
   return dir;
 }
 
-describe('two bible-changing branches merge safely, validate and import', () => {
+describe('two bible-changing branches merge safely, validate and import', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('plain merge has no conflict; a same-id clash resolves through the driver; the result validates and imports', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 10; i++) ids.push(await confirmed(i));

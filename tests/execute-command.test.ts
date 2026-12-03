@@ -160,7 +160,7 @@ describe('executeCommand', () => {
     expect(text).toContain('[stderr]');
     expect(text).toContain('warning');
     // structuredContent.stdout stays clean -- no "[stderr]" marker mixed in,
-    // this is exactly the field a JSON-parsing caller like auto-sprint's
+    // this is exactly the field a JSON-parsing caller like fleet-sprint's
     // parseBdJson() should read instead of the display text.
     expect(structuredContent).toEqual({ exitCode: 0, stdout: 'output', stderr: 'warning' });
   });

@@ -6,7 +6,7 @@ import path from 'node:path';
 /**
  * sprint-logs/ is split three ways and the split lives in two places that
  * cannot import each other: .gitignore, and the harvester instructions in
- * apra-pm/docs/sprint-workflow.md + apra-pm/skills/pm/cost.md. When they
+ * apra-pm/skills/pm/cost.md. When they
  * disagree, the failure is silent -- the harvester writes a file it is told to
  * commit, git refuses to stage it, and the sprint reports success. That drift
  * shipped once already: main's .gitignore ignored *.jsonl and *.analysis.md
@@ -55,7 +55,7 @@ describe('sprint-logs ignore policy', () => {
     });
 
     // The analysis summary is written locally and never committed (cost.md
-    // Harvest); auto-sprint also git-excludes it in each target clone.
+    // Harvest).
     it('ignores the analysis summary', () => {
       expect(isIgnored(`${dir}/feat-example-20260818_120000.analysis.md`)).toBe(true);
     });

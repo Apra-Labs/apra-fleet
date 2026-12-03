@@ -33,6 +33,7 @@ import {
   resetMemberBibleViews,
 } from '../../src/services/knowledge/member-bible-view.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -111,7 +112,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   for (const c of clients.splice(0)) { try { await c.close(); } catch { /* ignore */ } }
@@ -119,9 +120,9 @@ afterAll(async () => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('member bible view over real HTTP', () => {
+describe('member bible view over real HTTP', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('1. two members of one repository on different branches see different CONFIRMED sets (kb_query, kb_list)', async () => {
     const a = await connect(members.a);
     const b = await connect(members.b);

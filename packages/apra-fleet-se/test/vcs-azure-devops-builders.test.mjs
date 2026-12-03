@@ -65,7 +65,7 @@ const PR_PARAMS = Object.freeze({
     provider: 'azure-devops',
     repoRef: REPO_REF,
     base: 'main',
-    head: 'auto-sprint/feat-x',
+    head: 'fleet-sprint/feat-x',
     title: "Sprint's PR",
     body: 'Body line',
     token: TOKEN,
@@ -84,7 +84,7 @@ const POSIX_CREATE_PR = "curl -sS -X POST"
     + ` ${posixDataBinaryArg()}`
     + " -w '\n%{http_code}'"
     + ` ${API_BASE}/pullrequests?api-version=7.1`;
-const CREATE_PR_BODY = { sourceRefName: 'refs/heads/auto-sprint/feat-x', targetRefName: 'refs/heads/main', title: "Sprint's PR", description: 'Body line' };
+const CREATE_PR_BODY = { sourceRefName: 'refs/heads/fleet-sprint/feat-x', targetRefName: 'refs/heads/main', title: "Sprint's PR", description: 'Body line' };
 
 // The JSON body is staged in a file on every OS, so the PowerShell dialect
 // only differs in the curl binary and the (Windows) staged path; the
@@ -159,8 +159,8 @@ test('azure-devops create-pull-request: an omitted body emits NO description key
 });
 
 test('azure-devops create-pull-request: a branch already given as a full ref is not double-prefixed', () => {
-    const built = buildCreatePrCommand({ ...PR_PARAMS, head: 'refs/heads/auto-sprint/feat-x', os: 'linux' });
-    assert.equal(stagedJson(built).sourceRefName, 'refs/heads/auto-sprint/feat-x', `expected a single refs/heads/ prefix, got: ${built.payload.content}`);
+    const built = buildCreatePrCommand({ ...PR_PARAMS, head: 'refs/heads/fleet-sprint/feat-x', os: 'linux' });
+    assert.equal(stagedJson(built).sourceRefName, 'refs/heads/fleet-sprint/feat-x', `expected a single refs/heads/ prefix, got: ${built.payload.content}`);
     assert.ok(!built.payload.content.includes('refs/heads/refs/heads/'), 'a full ref must never be re-prefixed');
 });
 

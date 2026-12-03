@@ -49,6 +49,7 @@ import { kbCapture } from '../../src/tools/kb-capture.js';
 import { kbSessionPrime } from '../../src/tools/kb-session-prime.js';
 import { kbList } from '../../src/tools/kb-list.js';
 import { kbStats } from '../../src/tools/kb-stats.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 interface Recorded {
   cwd: string | undefined;
@@ -91,14 +92,14 @@ beforeEach(() => {
     recorded.push({ cwd, remoteUrl, providers });
     return providers;
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   hoisted.real!.resetKbProviders();
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('remote-member KB scoping end-to-end (apra-fleet-b4g.11)', () => {
+describe('remote-member KB scoping end-to-end (apra-fleet-b4g.11)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('same database, correct anchor, no false staling, freshness still works', async () => {
     const remoteUrl = `git@github.com:acme/remote-e2e-${tok}.git`;
     // Real local clone standing in for the LOCAL counterpart of the repo.

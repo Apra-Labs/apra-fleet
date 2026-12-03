@@ -6,7 +6,6 @@ Proposed (2026-08-05). Revised 2026-08-05 after design review -- see `## Revisio
 Nothing in this document is implemented yet, with exceptions noted inline: the AGY half of the translation layer already exists (grants are written into the member's own agy project), and AGY's structured refusal is already reported as `execute_prompt` reason `permission_denied` (see `docs/agy-provider.md`). Everything else is a target design.
 
 ## Related Documents
-- `docs/auto-sprint-permission-diff-safety-block.md` (Auto-sprint permission diff safety & non-self-granting workflow rule)
 - `docs/runner-error-classification.md` (Runner error classification & `isNoMutationDispatchFailure` predicate)
 - `docs/adr-provider-agnostic-api.md` (Provider-agnostic API contract across LLM providers)
 - `docs/provider-matrix.md` (Provider capabilities and CLI settings mapping)
@@ -122,9 +121,8 @@ The two categories are therefore asymmetric, not two fuzzy matchers racing for f
 
 ## Cross-Document Alignment & System Integration
 
-### A. Alignment with `docs/auto-sprint-permission-diff-safety-block.md`
-`docs/auto-sprint-permission-diff-safety-block.md` documents a real workflow safety incident where automated scripts attempted self-granting. It established the rule:
-> *"When there IS something to check, don't have the sprint self-grant... Have the workflow SURFACE the missing permissions as a clear, structured message back... without the workflow needing self-grant authority at all."*
+### A. Non-self-granting rule
+A sprint must never self-grant permissions. When there is something to check, the workflow surfaces the missing permissions as a clear, structured message instead of needing self-grant authority.
 
 Our proposal is in **100% alignment**: `apra-fleet-workflow` surfaces `missing_grant` with `grantsNeeded`, while `apra-fleet-se` updates playbook `## Permissions` for human review/commit.
 

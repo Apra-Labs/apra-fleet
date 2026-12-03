@@ -99,7 +99,7 @@ export function validateRole(role) {
 // resolve its apra-pm role schemas correctly regardless of how it ended up
 // on disk: a full monorepo git clone (this repo, today), a standalone `npm
 // install @apralabs/apra-fleet-se`, or bundled into the root
-// @apralabs/apra-fleet package's dist/auto-sprint.mjs. `resolveSchemasDir()`
+// @apralabs/apra-fleet package. `resolveSchemasDir()`
 // below tries, in order:
 //
 //   1. process.env.APRA_FLEET_SE_SCHEMAS_DIR, if set -- an explicit

@@ -27,7 +27,13 @@ import {
     regressionReport,
     harvesterReport,
 } from '../fleet-sprint/contracts.mjs';
-import { KB_SELF_INJECTING_ROLES } from '../fleet-sprint/runner.js';
+import { KB_SELF_INJECTING_ROLES, KB_BLOCK_ROLES } from '../fleet-sprint/runner.js';
+
+/** Where a persona's KNOWLEDGE BANK block comes from, per runner.js agent() and kb.mjs. */
+function kbSourceOf(role) {
+    if (KB_SELF_INJECTING_ROLES.has(role)) return 'prompt-builder';
+    return KB_BLOCK_ROLES.has(role) ? 'wrapper' : 'none';
+}
 import { policyFor, ROLE_POLICIES, PRE_DISPATCH_STEPS_IN_BRACKET } from '../fleet-sprint/role-policies.mjs';
 import {
     driveEngineDispatch,
@@ -236,12 +242,11 @@ describe('execution-role dispatch ladders: per-dispatch pins', () => {
             const agentType = merged.get('agentType') ?? null;
             assert.strictEqual(agentType, pin.agentType, `${pin.name} must pass agentType=${pin.agentType}.`);
             const role = agentType.replace(/^['"]|['"]$/g, '');
-            const fromWrapper = !KB_SELF_INJECTING_ROLES.has(role);
             assert.strictEqual(
-                fromWrapper,
-                !['doer', 'reviewer'].includes(role),
+                kbSourceOf(role),
+                ['doer', 'reviewer'].includes(role) ? 'prompt-builder' : 'none',
                 `${pin.name}: doer and reviewer place their own KNOWLEDGE BANK block from their prompt builders; every ` +
-                `other execution role receives it from the agent() wrapper.`
+                `other execution role (deployer, the test runners, harvester) gets no block.`
             );
 
             // --- returnable verdicts --------------------------------------------
@@ -389,6 +394,11 @@ describe('execution-role dispatch: cross-cutting invariants', () => {
             [...KB_SELF_INJECTING_ROLES].sort(),
             ['doer', 'reviewer'],
             'Exactly the doer and reviewer place their own knowledge block; a role added to the set without updating its prompt builder gets none.'
+        );
+        assert.deepStrictEqual(
+            [...KB_BLOCK_ROLES].sort(),
+            ['doer', 'plan-reviewer', 'planner', 'reviewer'],
+            'Only planner, plan-reviewer, doer and reviewer receive a knowledge block; deployer, the test runners and harvester get none.'
         );
         // The three self-injecting prompt builders really do carry the block.
         for (const builderCall of ['buildDoerPrompt({', 'buildReviewerPrompt({', 'buildFinalVerdictPrompt({']) {
@@ -785,13 +795,20 @@ describe('execution-role dispatch: retry and degrade ladders', () => {
         assert.deepStrictEqual(p.degrade.neverSynthesizes, [true], 'deployed:true is what no degrade path may ever fabricate.');
         assert.strictEqual(p.degrade.verdictField, 'deployed', 'The deployer answers in `deployed`, not `verdict`.');
 
+        // A heal that does not heal ends the ladder but never aborts the
+        // sprint: it logs loudly and degrades.
         const authRun = createRecordingCtx({ responses: [authError()] });
         await dispatchRole(authRun.ctx, 'deployer', ROLE_CALL_OPTS.deployer);
+        assert.ok(authRun.rec.logs.some((m) => /LLM auth self-heal failed/.test(m)), 'a failed heal is logged loudly');
         assert.strictEqual(
             authRun.rec.authHeals.length,
             1,
             "An auth failure self-heals so the next cycle's deploy is not walled off identically."
         );
+        const healedDeploy = createRecordingCtx({ responses: [authError()], healed: true });
+        const healedDeployOutcome = await dispatchRole(healedDeploy.ctx, 'deployer', ROLE_CALL_OPTS.deployer);
+        assert.strictEqual(healedDeploy.rec.authHeals.length, 1);
+        assert.strictEqual(healedDeployOutcome.value.deployed, false, 'A healed auth failure on the single-attempt ladder still degrades.');
 
         const unrecognised = createRecordingCtx({ responses: [new TypeError('not a dispatch failure at all')] });
         await assert.rejects(
@@ -1095,13 +1112,19 @@ describe('execution-role dispatch: retry and degrade ladders', () => {
             );
         }
 
+        // A failed heal ends the ladder but never aborts the sprint: it logs
+        // loudly and proceeds without a report.
         const authRun = createRecordingCtx({ responses: [authError()] });
         await dispatchRole(authRun.ctx, 'harvester', ROLE_CALL_OPTS.harvester);
+        assert.ok(authRun.rec.logs.some((m) => /LLM auth self-heal failed/.test(m)), 'a failed heal is logged loudly');
         assert.strictEqual(
             authRun.rec.authHeals.length,
             1,
             'The harvester still self-heals an auth failure: the same member and credentials are reused by the NEXT sprint.'
         );
+        const healedHarvest = createRecordingCtx({ responses: [authError()], healed: true });
+        await dispatchRole(healedHarvest.ctx, 'harvester', ROLE_CALL_OPTS.harvester);
+        assert.strictEqual(healedHarvest.rec.authHeals.length, 1, 'A healed auth failure on the single-attempt ladder still proceeds without a report.');
 
         const unrecognised = createRecordingCtx({ responses: [new TypeError('not a dispatch failure at all')] });
         await assert.rejects(
@@ -1286,16 +1309,16 @@ describe('execution-role dispatch ladders: per-dispatch pins (engine-served)', (
 
             // --- KB knowledge injection -----------------------------------------
             assert.strictEqual(o.agentType ?? null, pin.agentType, `${pin.name} must pass agentType=${pin.agentType}.`);
-            const fromWrapper = !KB_SELF_INJECTING_ROLES.has(pin.agentType);
+            const kbSource = kbSourceOf(pin.agentType);
             assert.strictEqual(
-                fromWrapper,
-                !['doer', 'reviewer'].includes(pin.agentType),
+                kbSource,
+                ['doer', 'reviewer'].includes(pin.agentType) ? 'prompt-builder' : 'none',
                 `${pin.name}: doer and reviewer place their own KNOWLEDGE BANK block from their prompt builders; every ` +
-                'other execution role receives it from the agent() wrapper.'
+                'other execution role (deployer, the test runners, harvester) gets no block.'
             );
             assert.strictEqual(
                 policyFor(pin.role).kbInjection,
-                fromWrapper ? 'wrapper' : 'prompt-builder',
+                kbSource,
                 `${pin.name}: the policy's kbInjection field must agree with where the block really comes from.`
             );
 

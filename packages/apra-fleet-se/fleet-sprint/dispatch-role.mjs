@@ -17,6 +17,8 @@ import {
     isDoltCredentialFailure,
     DOLT_CREDENTIAL_FAILURE_CLASS,
     DOLT_CREDENTIAL_REMEDY,
+    LlmAuthSelfHealFailedError,
+    LLM_AUTH_SELF_HEAL_REMEDY,
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
 
@@ -548,6 +550,63 @@ async function runDegradeSteps(ctx, policy, err, errorClass) {
     }
 }
 
+/**
+ * Normalizes an onLlmAuthFailure() result to `{ healed: true }` or
+ * `{ healed: false, reason, cause, remedy }`. The callback's contract is the
+ * structured outcome (createLlmAuthSelfHealCallback); a bare boolean from an
+ * injected callback is still honoured. Anything else is NOT healed: a heal
+ * must say so explicitly before a dispatch is retried on it.
+ * @param {unknown} result
+ */
+const DEFAULT_LLM_AUTH_HEAL_CAUSE = 'provision_llm_auth did not heal the LLM auth failure';
+
+function normalizeLlmAuthHealOutcome(result) {
+    if (result === true) return { healed: true };
+    if (result && typeof result === 'object' && result.healed === true) return { healed: true };
+    const o = result && typeof result === 'object' ? result : {};
+    return {
+        healed: false,
+        reason: typeof o.reason === 'string' && o.reason ? o.reason : 'not_healed',
+        cause: typeof o.cause === 'string' && o.cause ? o.cause : DEFAULT_LLM_AUTH_HEAL_CAUSE,
+        remedy: typeof o.remedy === 'string' && o.remedy ? o.remedy : LLM_AUTH_SELF_HEAL_REMEDY,
+    };
+}
+
+/**
+ * Runs the ladder's one bounded LLM-auth self-heal for `err`. Resolves true
+ * when the heal healed (the caller retries). When it did not, the heal is
+ * TERMINAL for this ladder: logs the cause and remedy, then throws
+ * LlmAuthSelfHealFailedError -- no success log, no backoff wait, no further
+ * attempt. Only ladders that abort on a non-retryable error (the role is
+ * required for correctness) throw; with `throwOnFail: false` (degrading
+ * ladders) it logs loudly and resolves false so the caller ends the ladder
+ * and degrades as before.
+ */
+async function healLlmAuthOrThrow(ctx, { member, roleLabel, err, throwOnFail = true }) {
+    const outcome = normalizeLlmAuthHealOutcome(await ctx.onLlmAuthFailure({
+        member, label: `${roleLabel} dispatch`, error: err.message,
+    }));
+    if (outcome.healed) return true;
+    // provision_llm_auth skips local members, so a local member's remedy (and
+    // the default cause) never tells the operator to run it.
+    if (await resolveKindSafe(ctx, member) === 'local') {
+        outcome.remedy = llmAuthFixText('local');
+        if (outcome.cause === DEFAULT_LLM_AUTH_HEAL_CAUSE) outcome.cause = 'the LLM auth failure was not healed';
+    }
+    const message = `${roleLabel} dispatch threw a non-retryable error (auth): ${err.message} -- `
+        + `LLM auth self-heal failed for member '${member}': ${outcome.cause}. Not retrying. Remedy: ${outcome.remedy}.`;
+    ctx.log(message);
+    if (!throwOnFail) return false;
+    throw new LlmAuthSelfHealFailedError(message, {
+        member,
+        roleLabel,
+        reason: outcome.reason,
+        healCause: outcome.cause,
+        remedy: outcome.remedy,
+        cause: err,
+    });
+}
+
 // -----------------------------------------------------------------------------
 // The engine.
 // -----------------------------------------------------------------------------
@@ -595,6 +654,23 @@ async function runDegradeSteps(ctx, policy, err, errorClass) {
  *                    attempts:number, resumesIssued:number,
  *                    stepResults:Record<string,any>, validation:any}>}
  */
+const LLM_AUTH_HEAL_FAILED_MARKER = 'LLM auth heal failed';
+
+/** The LLM-auth fix wording for a member kind. provision_llm_auth skips local members, so it is remote-only. */
+export function llmAuthFixText(memberKind) {
+    return memberKind === 'local'
+        ? 'log in again interactively in the LLM CLI on this host (for Claude: /login); or provision an API key'
+        : 're-login on the source machine with /login, then provision_llm_auth; or provision an API key';
+}
+
+async function resolveKindSafe(ctx, member) {
+    try {
+        return typeof ctx.memberKind === 'function' ? await ctx.memberKind(member) : 'remote';
+    } catch {
+        return 'remote';
+    }
+}
+
 export async function dispatchRole(ctx, roleName, opts = {}) {
     // Destructured so this module's ONE dispatch reads `agent(` -- the literal
     // token dispatch-safety-guard.mjs and inline-ladder-guard.mjs scan for. A
@@ -1324,10 +1400,9 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 // An LLM-auth failure (unlike workspace trust, which self-heal
                 // cannot fix) gets one bounded self-heal attempt first.
                 if (retry.authSelfHeal && isAuthDispatchError(err) && typeof ctx.onLlmAuthFailure === 'function') {
-                    const healed = await ctx.onLlmAuthFailure({
-                        member, label: `${roleLabel} dispatch`, error: err.message,
-                    });
-                    if (healed) {
+                    // A heal that did not heal throws LlmAuthSelfHealFailedError
+                    // here: no success log, no backoff, no further attempt.
+                    if (await healLlmAuthOrThrow(ctx, { member, roleLabel, err })) {
                         ctx.log(`${roleLabel} dispatch: LLM auth self-heal succeeded -- retrying.`);
                         // retry.authSelfHealShortCircuits: the healed retry is
                         // this ladder's LAST word. A role whose dispatch is
@@ -1340,17 +1415,18 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                         continue;
                     }
                 }
+                const authFix = llmAuthFixText(await resolveKindSafe(ctx, member));
                 ctx.log(
                     `${roleLabel} dispatch threw a non-retryable error (auth/trust): ${err.message}. Aborting ` +
-                    `retries -- fix member '${member}' credentials/trust and re-run (for an LLM auth failure: re-login on the source machine with /login, then provision_llm_auth; or provision an API key).`
+                    `retries -- fix member '${member}' credentials/trust and re-run (for an LLM auth failure: ${authFix}).`
                 );
                 // A ladder whose own failure legitimately fails the whole
                 // sprint propagates instead of degrading: with the dispatch
                 // channel walled off there is no judgement to fabricate.
                 if (retry.rethrowsUnhealedNonRetryable) {
                     if (isAuthDispatchError(err) && err && typeof err.message === 'string'
-                        && !err.message.includes('provision_llm_auth')) {
-                        err.message += ` [LLM auth heal failed for member '${member}': re-login on the source machine with /login, then provision_llm_auth; or provision an API key]`;
+                        && !err.message.includes(LLM_AUTH_HEAL_FAILED_MARKER)) {
+                        err.message += ` [${LLM_AUTH_HEAL_FAILED_MARKER} for member '${member}': ${authFix}]`;
                     }
                     throw err;
                 }
@@ -1360,10 +1436,16 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // A ladder that does NOT abort on a non-retryable error still
             // self-heals an unhealed LLM-auth failure, because the SAME member
             // is dispatched again later in the cycle and would otherwise walk
-            // into the identical wall.
+            // into the identical wall. A heal that did NOT heal is terminal
+            // here too: the ladder ends (no generic backoff attempt) and degrades.
             if (!completedButSyncFailed && !retry.abortOnNonRetryable && retry.authSelfHeal
                 && isAuthDispatchError(err) && typeof ctx.onLlmAuthFailure === 'function') {
-                await ctx.onLlmAuthFailure({ member, label: `${roleLabel} dispatch`, error: err.message });
+                // A degrading ladder never aborts the sprint on a failed heal:
+                // the failure is logged loudly, the ladder spends no further
+                // attempt, and it degrades exactly as it did before.
+                if (!(await healLlmAuthOrThrow(ctx, { member, roleLabel, err, throwOnFail: false }))) {
+                    healRetryIsFinal = true;
+                }
             }
 
             // RUN-level control signals are not failures of this role at all,

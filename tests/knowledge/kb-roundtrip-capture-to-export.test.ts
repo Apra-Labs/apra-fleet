@@ -10,6 +10,7 @@ import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import { kbExport } from '../../src/tools/kb-export.js';
 import { kbImport } from '../../src/tools/kb-import.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // End to end through the REAL tool handlers, on real git work trees, that every
 // path creating or importing a KB entry stores a source_file_hashes basis --
@@ -106,16 +107,16 @@ beforeEach(async () => {
     if (!p) throw new Error('test: no provider for ' + repoPath);
     return { project: p, global: p, projectSlug: path.basename(repoPath) } as any;
   });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   for (const p of providers.values()) p.close();
   providers.clear();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('capture -> promote -> bible commit -> export round trip', () => {
+describe('capture -> promote -> bible commit -> export round trip', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('cited file unchanged: every step carries the basis and the CONFIRMED entry is exported, also from an importing clone', async () => {
     const id = await captureAndPromote('Round trip unchanged');
     // kb_capture stored a basis: the cited file's blob at HEAD.
@@ -157,7 +158,7 @@ describe('capture -> promote -> bible commit -> export round trip', () => {
     commitFile(maint, CITED, 'export function citedFn() { return 2; }\n', 'change cited file');
     const res = await bibleCommitAndPush([id]);
     expect(res.merged).toEqual([]);
-    expect(res.skipped).toEqual([{ id, reason: 'basis_mismatch' }]);
+    expect(res.skipped).toEqual([{ id, reason: 'basis_mismatch', changed_files: [{ path: CITED, reason: 'changed' }] }]);
     await kbExport({}, { folder: maint });
     expect(bibleEntries(maint).map(e => e.id)).not.toContain(id);
     // The stored basis is not refreshed behind the evidence's back.
@@ -190,7 +191,7 @@ describe('capture -> promote -> bible commit -> export round trip', () => {
     // The peer cannot publish it: its HEAD content is not what was verified.
     const peerCommit = JSON.parse(await kbBibleCommit({ ids: [id], baseBranch: 'main', baseCommit: headOf(peer) }, { folder: peer }));
     expect(peerCommit.merged).toEqual([]);
-    expect(peerCommit.skipped).toEqual([{ id, reason: 'basis_mismatch' }]);
+    expect(peerCommit.skipped).toEqual([{ id, reason: 'basis_mismatch', changed_files: [{ path: CITED, reason: 'changed' }] }]);
     git(peer, ['checkout', '--quiet', '-b', 'kb-branch', c0]);
     commitFile(peer, CITED, 'export function citedFn() { return 3; }\n', 'peer branch: diverged cited file');
     await kbExport({}, { folder: peer });

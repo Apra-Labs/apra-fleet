@@ -8,6 +8,7 @@ import { kbImport } from '../../src/tools/kb-import.js';
 import { getMemberBibleView, resetMemberBibleViews } from '../../src/services/knowledge/member-bible-view.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntry, KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_import applies a bible's "withdrawn" tombstones ONLY when the bible is the
 // merged base bible: read at refs/remotes/origin/<base>, where <base> is the
@@ -113,16 +114,16 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockImplementation(
     async () => ({ project: provider, global: provider, projectSlug: 'test' }) as any,
   );
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   resetMemberBibleViews();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_import applies withdrawn tombstones only from the merged base bible (SQLite)', () => {
+describe('kb_import applies withdrawn tombstones only from the merged base bible (SQLite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('read at refs/remotes/origin/<provenance.branch>: the row is lowered and reported withdrawn', async () => {
     const y = await confirmed('Ypsilon', '2020-02-01T00:00:00.000Z');
     commitBible([y]);

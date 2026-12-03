@@ -63,7 +63,7 @@ export function stoppedByUserError(marker) {
 
 /**
  * Typed failure of a client auto-start. code: AUTOSTART_LIMIT | AUTOSTART_TIMEOUT |
- * AUTOSTART_NO_BINARY | AUTOSTART_VERSION_SKEW | AUTOSTART_VERSION_UNKNOWN |
+ * AUTOSTART_NO_BINARY | AUTOSTART_VERSION_SKEW | AUTOSTART_PROBE_FAILED | AUTOSTART_VERSION_UNKNOWN |
  * AUTOSTART_TEST_UNINJECTED | SERVER_UNRESPONSIVE | SERVER_STOPPED_BY_USER
  */
 export class FleetAutoStartError extends Error {
@@ -134,13 +134,23 @@ function defaultProbeVersion(candidate, env) {
     if (candidate.kind === 'entry') {
         return readJsonVersion(path.join(path.dirname(path.dirname(candidate.entry)), 'version.json'), fs.existsSync, (f) => fs.readFileSync(f, 'utf8'));
     }
-    try {
-        const out = execFileSync(candidate.command, ['--version'], { env, stdio: 'pipe', windowsHide: true, timeout: 15_000 }).toString();
-        const m = /apra-fleet\s+(v?\S+)/i.exec(out);
-        return m ? m[1] : null;
-    } catch {
-        return null;
-    }
+    // A probe that could not run THROWS (spawn error, timeout, non-zero exit,
+    // killed); null means it ran and printed no recognisable version.
+    const out = execFileSync(candidate.command, ['--version'], { env, stdio: 'pipe', windowsHide: true, timeout: 15_000 }).toString();
+    const m = /apra-fleet\s+(v?\S+)/i.exec(out);
+    return m ? m[1] : null;
+}
+
+/** Why a version probe could not run: err.code / signal / exit status / timeout / stderr tail. */
+function describeProbeFailure(err) {
+    const parts = [];
+    if (err && err.code) parts.push(String(err.code));
+    if (err && err.signal) parts.push(`signal ${err.signal}`);
+    if (err && typeof err.status === 'number') parts.push(`exit status ${err.status}`);
+    if (parts.length === 0 && err && err.message) parts.push(String(err.message).split('\n')[0].slice(0, 200));
+    const stderr = err && err.stderr ? String(err.stderr).trim().slice(-200) : '';
+    if (stderr) parts.push(`stderr: ${stderr}`);
+    return parts.join(', ') || 'unknown error';
 }
 
 /**
@@ -216,10 +226,25 @@ export function resolveFleetStartCommand(deps = {}) {
         );
     }
     const seen = [];
+    const probeFailures = [];
     for (const c of candidates) {
-        const v = probeVersion(c);
+        let v;
+        try {
+            v = probeVersion(c);
+        } catch (err) {
+            probeFailures.push({ binary: c.entry || c.command, cause: describeProbeFailure(err) });
+            continue;
+        }
         if (versionCore(v) === versionCore(expected)) return { command: c.command, args: c.args, version: v };
         seen.push(`${c.label} ${c.entry || c.command}: ${v || 'unknown version'}`);
+    }
+    if (probeFailures.length > 0) {
+        throw new FleetAutoStartError(
+            'The apra-fleet HTTP server is not running, and the version check of the apra-fleet that would start it ' +
+                `could not run: ${probeFailures.map((f) => `${f.binary} (${f.cause})`).join('; ')}. ` +
+                "This is usually transient (e.g. the machine is busy or shutting down): retry, or start the server yourself ('apra-fleet start').",
+            { code: 'AUTOSTART_PROBE_FAILED', details: { expected, probeFailures, found: seen } },
+        );
     }
     throw new FleetAutoStartError(
         `The apra-fleet HTTP server is not running. This client belongs to apra-fleet ${expected}, but the only apra-fleet ` +
@@ -262,6 +287,69 @@ function tryLock(file, now) {
     } catch {
         return false;
     }
+}
+
+/**
+ * Remove the lock file only when this process still owns it (same pid and the
+ * same `at` this attempt wrote): a lock another client wrote after a stale-lock
+ * cleanup is never removed. Synchronous and never throws, so it is safe in an
+ * 'exit' listener.
+ */
+function releaseOwnLock(file, at) {
+    try {
+        const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!cur || cur.pid !== process.pid || cur.at !== at) return;
+        fs.unlinkSync(file);
+    } catch { /* gone, unreadable or raced: best-effort */ }
+}
+
+/**
+ * Windows console-close signals: SIGHUP when the console window closes,
+ * SIGBREAK on Ctrl+Break. The OS force-kills the process shortly after, often
+ * before the 'exit' event fires, so an 'exit' hook alone leaks the lock.
+ */
+export const AUTOSTART_CONSOLE_CLOSE_SIGNALS = ['SIGHUP', 'SIGBREAK'];
+// Windows signal numbers (os.constants.signals on win32), used for the
+// default-equivalent exit code 128 + n when no other listener handles the signal.
+const CONSOLE_CLOSE_SIGNAL_NUMBERS = { SIGHUP: 1, SIGBREAK: 21 };
+
+/**
+ * On win32 only: while this attempt holds the lock, release it synchronously
+ * when a console-close signal arrives. A signal listener suppresses Node's
+ * default terminate, so when this listener is the only one for that signal it
+ * ends the process itself with the default-equivalent code (128 + n); when
+ * other listeners exist (e.g. a supervisor's exit logging) it leaves the stop
+ * to them. Returns the function that removes the listeners again.
+ *
+ * @param {() => void} release synchronous, never throws
+ * @param {{ platform?: string, proc?: { on: Function, removeListener: Function,
+ *           listenerCount: (event: string) => number, exit: (code: number) => void } }} deps
+ * @returns {() => void}
+ */
+function holdConsoleCloseRelease(release, deps) {
+    const platform = deps.platform || process.platform;
+    if (platform !== 'win32') return () => {};
+    const proc = deps.proc || process;
+    const listeners = [];
+    const remove = () => {
+        for (const [sig, fn] of listeners.splice(0)) {
+            try { proc.removeListener(sig, fn); } catch { /* best-effort */ }
+        }
+    };
+    for (const sig of AUTOSTART_CONSOLE_CLOSE_SIGNALS) {
+        const fn = () => {
+            release();
+            remove();
+            // Never change whether the process stops: with no other listener
+            // left, do what Node's default action would have done.
+            let others = 0;
+            try { others = proc.listenerCount(sig); } catch { /* treat as none */ }
+            if (others === 0) proc.exit(128 + CONSOLE_CLOSE_SIGNAL_NUMBERS[sig]);
+        };
+        proc.on(sig, fn);
+        listeners.push([sig, fn]);
+    }
+    return remove;
 }
 
 function lockIsStale(file, now, maxAgeMs) {
@@ -332,6 +420,9 @@ function defaultRunStart(command, args, env) {
  *           startCommand?: {command: string, args: string[]},
  *           runStart?: (command: string, args: string[], env: object) => {done: Promise<{code: number, output: string}>, kill?: () => void},
  *           now?: () => number, sleep?: (ms: number) => Promise<void>,
+ *           onExit?: (fn: () => void) => void, offExit?: (fn: () => void) => void,
+ *           platform?: string,
+ *           proc?: { on: Function, removeListener: Function, listenerCount: (event: string) => number, exit: (code: number) => void },
  *           timeoutMs?: number, maxStarts?: number, windowMs?: number }} deps
  * @returns {Promise<{running: true, url: string, pid: number, started: boolean}>}
  *   started=false when another client started it while this one waited.
@@ -362,7 +453,9 @@ export async function autoStartFleetServer(deps) {
     );
 
     // Racing clients: exactly one runs `start`; the others wait for /health.
-    while (!tryLock(lockFile, now())) {
+    let lockAt = now();
+    while (!tryLock(lockFile, lockAt)) {
+        lockAt = now();
         const inst = await probe({ env });
         if (inst && inst.running) return { ...inst, started: false };
         if (inst && inst.state === 'unresponsive') throw unresponsive(inst);
@@ -379,6 +472,15 @@ export async function autoStartFleetServer(deps) {
         }
         await sleep(POLL_MS);
     }
+
+    // process.exit skips the finally below: release the lock from an exit hook too.
+    const onExit = deps.onExit || ((fn) => process.on('exit', fn));
+    const offExit = deps.offExit || ((fn) => process.removeListener('exit', fn));
+    const exitRelease = () => releaseOwnLock(lockFile, lockAt);
+    onExit(exitRelease);
+    // Windows console close / Ctrl+Break: the forced kill can land before the
+    // 'exit' event, so release from the signal itself (win32 only).
+    const offConsoleClose = holdConsoleCloseRelease(exitRelease, deps);
 
     let child = null; // the 'start' process (it exits on its own after launching the server)
     try {
@@ -399,11 +501,12 @@ export async function autoStartFleetServer(deps) {
                 { code: 'AUTOSTART_LIMIT', details: { log, starts: recent.length } },
             );
         }
+        // Resolve first: an attempt that fails before anything is launched must
+        // not count toward the limit (its own error propagates).
+        const cmd = deps.startCommand || resolveFleetStartCommand(deps);
         try {
             fs.writeFileSync(ledgerFile, JSON.stringify({ starts: [...recent, now()] }));
         } catch { /* best-effort */ }
-
-        const cmd = deps.startCommand || resolveFleetStartCommand(deps);
         // APRA_FLEET_AUTOSTART=1: the started `apra-fleet start` refuses (instead
         // of clearing the marker) if a user stop lands in the meantime.
         child = runStart(cmd.command, cmd.args, { ...env, APRA_FLEET_AUTOSTART: '1' });
@@ -429,6 +532,8 @@ export async function autoStartFleetServer(deps) {
             { code: 'AUTOSTART_TIMEOUT', details: { log, start: startResult } },
         );
     } finally {
-        try { fs.unlinkSync(lockFile); } catch { /* already gone */ }
+        try { offExit(exitRelease); } catch { /* best-effort */ }
+        offConsoleClose();
+        releaseOwnLock(lockFile, lockAt);
     }
 }
