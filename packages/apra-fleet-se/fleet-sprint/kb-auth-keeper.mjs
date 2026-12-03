@@ -266,11 +266,12 @@ export function createKbAuthKeeper(opts) {
 
     function arm(member, cfg, delayMs) {
         const t = timers.get(member);
-        if (!t || t.active === 0) return;
+        if (!t || t.active === 0) return false;
         if (t.handle !== null) clearTimer(t.handle);
         // setTimeout fires at once above 2^31-1 ms (about 24.8 days): longer
         // delays are capped, and fire() re-arms from the record when early.
         t.handle = setTimer(() => { t.handle = null; void fire(member, cfg); }, Math.min(Math.max(0, delayMs), MAX_TIMER_MS));
+        return true;
     }
 
     /**
@@ -281,7 +282,9 @@ export function createKbAuthKeeper(opts) {
     function armFromRecord(member, cfg) {
         const rec = records.get(member);
         if (!rec || rec.refreshAtMs === null) return;
-        arm(member, cfg, rec.refreshAtMs - now());
+        if (arm(member, cfg, rec.refreshAtMs - now())) {
+            log(`[kb-auth] member '${member}': refresh at ${new Date(rec.refreshAtMs).toISOString()}; timer armed.`);
+        }
     }
 
     async function fire(member, cfg) {

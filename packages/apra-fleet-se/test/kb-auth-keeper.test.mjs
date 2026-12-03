@@ -164,6 +164,18 @@ describe('KB auth keeper: timer during a dispatch', () => {
         assert.equal(tm.pending.size, 0, 'timer stopped when the dispatch ended');
     });
 
+    test('arming the timer logs the member and its refresh time, never a token', async () => {
+        const f = fleet();
+        const tm = timers();
+        const { keeper, lines } = keeperFor(f, tm);
+        let refreshAt;
+        const a = agent([{ during: async () => { refreshAt = new Date(f.clock.now + [...tm.pending.values()][0].ms).toISOString(); } }]);
+        await dispatchOn(keeper, 'm1', a);
+        const armed = lines.filter((l) => /timer armed/.test(l));
+        assert.deepEqual(armed, [`[kb-auth] member 'm1': refresh at ${refreshAt}; timer armed.`]);
+        assert.ok(!/token=|Bearer/i.test(armed[0]));
+    });
+
     test('a timed push that fails is logged and tried again later', async () => {
         const f = fleet({ provisionAnswers: ['ok', 'fail', 'ok'] });
         const tm = timers();
