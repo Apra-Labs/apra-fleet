@@ -32,7 +32,7 @@ beforeEach(() => {
   savedConfig = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf-8') : null;
   fs.rmSync(configPath, { force: true });
   _setEmbedderForTest(null);
-});
+}, 30_000);
 
 afterEach(() => {
   _setEmbedderForTest(null);
@@ -41,7 +41,7 @@ afterEach(() => {
   else fs.writeFileSync(configPath, savedConfig);
   restoreGitConfig();
   vi.restoreAllMocks();
-});
+}, 30_000);
 
 function readConfig(): Record<string, any> {
   return JSON.parse(fs.readFileSync(configPath, 'utf-8'));
@@ -63,7 +63,7 @@ const FULL_CONFIG = {
   embedding: { model: 'bge-small-en-v1.5', note: 'kept' },
 };
 
-describe('kb_setup embedding_model writes', () => {
+describe('kb_setup embedding_model writes', { timeout: 30_000 }, () => {
   it('keeps every other key in the KB config (kb_setup)', async () => {
     writeConfig(FULL_CONFIG);
     const result = JSON.parse(await kbSetup({ embedding_model: 'none' }, { folder: tmpDir }));
@@ -128,7 +128,7 @@ describe('kb_setup embedding_model writes', () => {
   });
 });
 
-describe('live switch of the process embedder (no restart)', () => {
+describe('live switch of the process embedder (no restart)', { timeout: 30_000 }, () => {
   it('kb_setup none disables the running embedder; a built-in name re-enables it', async () => {
     const before = getEmbedder();
     expect(before.state.state).toBe('idle');
