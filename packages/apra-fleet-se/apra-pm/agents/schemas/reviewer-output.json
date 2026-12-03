@@ -204,6 +204,7 @@
       "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
       "items": {
         "type": "object",
+        "description": "Capture quality rules. The engine refuses a capture that breaks any of them and records nothing for it; the rest of the output is unaffected. ASCII only. Lengths in characters: title 8-160, summary 20-500, content 40-2000. No first-person narrative words (me, my, we, our, us, I) outside double-quoted or backticked text. A file:line or 'line N' reference needs at least one name in symbols. No double-brace placeholder tokens and no credentials or token-shaped secrets. Content must add detail beyond the summary, not repeat it.",
         "required": [
           "type",
           "title",

@@ -38,10 +38,11 @@ The numeric bounds and thresholds are exported constants in `fleet-sprint/kb.mjs
   summary-plus-few-characters, or by high word overlap with few new words.
 - A rule that depends on a trigger field in the capture schema is not enforced, because
   the capture schema has no such field.
-- The role output schemas only carry `minLength` 8/20/40. The maximums, the
-  first-person rule and the symbol-for-line-reference rule are NOT stated to roles in
-  the schemas or role prompts, so a role can lose a capture to a rule it was never told
-  about. Stating them there is open follow-up work.
+- The doer, reviewer and harvester output schemas state the rules in the
+  `kb_captures` item description (the prompt embeds the schema). The maximums are
+  description text, not `maxLength`: a schema violation makes the role re-run or fail,
+  while a lint refusal drops only that capture. `kb-capture-rubric-schema.test.mjs`
+  pins the stated bounds to the constants.
 - Test fixtures need capture titles of at least 8 characters.
 
 ## Related hardening

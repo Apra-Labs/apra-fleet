@@ -141,7 +141,9 @@ export const KB_CAPTURE_TYPES = Object.freeze(['knowledge', 'learning', 'runbook
 
 // Capture lint length bounds (characters): title 8-160, summary 20-500, content
 // 40-2000. Measured on real entries: at these caps 2 of 609 titles and 1 of 609
-// summaries are over. The role schemas state the same numbers in description text.
+// summaries are over. The doer, reviewer and harvester output schemas state these
+// bounds and the other rules in the kb_captures item description
+// (test/kb-capture-rubric-schema.test.mjs keeps them in step).
 export const KB_MIN_CAPTURE_TITLE = 8;
 export const KB_MAX_CAPTURE_TITLE = 160;
 export const KB_MIN_CAPTURE_SUMMARY = 20;
@@ -176,6 +178,8 @@ const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|
 // (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not one.
 // Extensions that are also country TLDs (.pl, .sh, .md ...) count only as
 // name.ext, so api.example.pl:443 is a host, and never on a well-known port.
+// Known false negative: a one-label file of that kind on a well-known port
+// (a.py:22) has the same shape as a host (example.py:22) and is not flagged.
 const KB_LINE_REF_RE = /(?<![\w.\/\\:-])(?:[A-Za-z]:)?(?:[\w.-]*[\/\\])+[\w.-]*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig|cc|md|mk|ml|mm|pl|py|rs|sh|tf):\d+|(?<![\w.\/\\:-])[\w-]+(?:\.[\w-]+)*\.(?:[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig):\d+|(?<![\w.\/\\:-])[\w-]+\.(?:cc|md|mk|ml|mm|pl|py|rs|sh|tf):(?!(?:22|80|443|8080|8443)\b)\d+|\bline\s+\d+\b/i;
 function kbNormText(s) {
     return String(s).toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();

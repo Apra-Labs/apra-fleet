@@ -107,6 +107,13 @@ describe('line-number rule treats ccTLD host:port as a host (6agk.1.6)', () => {
         refusedWith({ summary: 'The cache evicts the oldest entry; see src/a.ts:42 for details.' }, 'line-number-only');
         refusedWith({ summary: 'The cache evicts the oldest entry; see src/tool.py:42 for details.' }, 'line-number-only');
         refusedWith({ summary: 'The cache evicts the oldest entry; see notes.md:7 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see a.py:23 for details.' }, 'line-number-only');
+    });
+    test('known false negative: a one-label ccTLD-extension file on a well-known port reads as a host', () => {
+        // a.py:22 and example.py:22 (a host under the .py ccTLD) have the same shape.
+        accepted({ summary: 'The cache evicts the oldest entry; see a.py:22 for details.' });
+        accepted({ summary: 'The cache evicts the oldest entry; see x.sh:443 for details.' });
+        accepted({ summary: 'Connect to example.pl:443 fails behind the corporate proxy' });
     });
 });
 
