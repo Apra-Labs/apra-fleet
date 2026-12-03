@@ -71,7 +71,8 @@ the tier of the impl bead before them.
 Under `balanced` and `economy` a bead is escalated one tier, at most once per
 sprint, when the reviewer reopens it or its verify step fails. The original
 tier is kept in the bead metadata `tierEscalatedFrom` and the redo runs one tier
-up, never above `doerCeiling`. A bead that cannot rise is logged with
+up, never above `doerCeiling` nor above the highest tier a doer serves (per
+`model_tiers`). A bead that cannot rise is logged with
 `tier.escalation_at_ceiling`. `quality` never escalates.
 
 ## The tier log line and the mismatch WARN

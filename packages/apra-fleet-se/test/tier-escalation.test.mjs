@@ -157,6 +157,14 @@ test('unit: quality never escalates; role tiers follow the policy', () => {
     assert.equal(tierFor(quality, [bead('s1', 'standard')]), 'premium');
 });
 
+test('unit: servedCeiling (the highest tier a doer serves) caps escalation like doerCeiling', () => {
+    const policy = resolveTierPolicy('balanced');
+    const out = planEscalations({ beads: [bead('s', 'standard'), bead('c', 'cheap')], policy, escalations: new Map(), reason: ESCALATION_REASONS.REOPEN, servedCeiling: 'standard' });
+    assert.deepEqual(out.escalate, [{ id: 'c', from: 'cheap', to: 'standard', reason: ESCALATION_REASONS.REOPEN }]);
+    assert.deepEqual(out.skipped, [{ id: 's', why: 'no doer serves premium (the doers serve up to standard) -- not raised (tier.escalation_at_ceiling)' }]);
+    assert.equal(planEscalations({ beads: [bead('s', 'standard')], policy, escalations: new Map(), reason: ESCALATION_REASONS.REOPEN, servedCeiling: null }).escalate.length, 1, 'no ceiling: unchanged');
+});
+
 // --- mock sprints ------------------------------------------------------------
 
 test('mock sprint (balanced): a reopened cheap bead is redone at standard, carries tierEscalatedFrom=cheap, and a second reopen does not escalate again', async () => {

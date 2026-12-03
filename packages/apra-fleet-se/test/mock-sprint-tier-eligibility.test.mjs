@@ -45,7 +45,7 @@ const tiersCallTool = (declared) => (executeCommand) => {
  * One scenario: `beads` [{ title, model }] each in its own lane. Returns the
  * doer dispatches as { title, member, model }, the logs and all dispatches.
  */
-async function tierScenario(tag, beads, { members, roleMap, declared, tierOverrides = NO_CAP, callToolFactory }) {
+async function tierScenario(tag, beads, { members, roleMap, declared, tierOverrides = NO_CAP, callToolFactory, reviewerFor }) {
     const ids = {};
     const scenario = await runDevelopLoopScenario(tag, {
         members,
@@ -64,7 +64,7 @@ async function tierScenario(tag, beads, { members, roleMap, declared, tierOverri
             }
         },
         doerHandler: closeAll,
-        reviewerHandler: approve,
+        reviewerHandler: reviewerFor ? reviewerFor(ids) : approve,
     });
     // No member ever ran two dispatches at once, and no doer held two
     // worklists in one Develop round.
@@ -303,5 +303,30 @@ test('mock sprint: a [test] bead declared premium in a standard lane, doer A {ch
             { title: TEST, member: 'A', model: 'standard' },
         ]);
         assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing] WARN')).length, 0, 'no WARN');
+    });
+});
+
+test('mock sprint: doer A {cheap,standard}, tierFallback=fail, a reviewer-rejected standard bead -- escalation is capped at standard, the sprint continues', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility escalation capped', async () => {
+        let reviews = 0;
+        const { scenario, doers, ids } = await tierScenario('elig-escalation-capped', [{ title: S1, model: 'standard' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, declared: { orch: null, A: A_CS },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+            reviewerFor: (beadIds) => async () => {
+                reviews += 1;
+                const id = beadIds[S1];
+                if (reviews === 1) return report({ verdict: 'CHANGES_NEEDED', notes: `Redo ${id}.`, reopenIds: [id], newTasks: [] });
+                return approve();
+            },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        const id = ids[S1];
+        assert.ok(scenario.logs.some((l) => l.includes(`[tier-escalation] bead ${id} not escalated`) && l.includes('no doer serves premium (the doers serve up to standard)') && l.includes('tier.escalation_at_ceiling')),
+            JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-escalation]'))));
+        assert.equal(scenario.logs.filter((l) => l.includes(`bead ${id} escalated`)).length, 0, 'not escalated');
+        // The redo runs on A at standard, requesting standard (no fallback).
+        assert.deepEqual(doers, [{ title: S1, member: 'A', model: 'standard' }, { title: S1, member: 'A', model: 'standard' }]);
+        assert.equal(scenario.logs.filter((l) => /role=doer.*requested_tier=premium/.test(l)).length, 0, 'no premium request');
     });
 });
