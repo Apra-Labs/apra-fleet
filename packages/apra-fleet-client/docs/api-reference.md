@@ -252,8 +252,8 @@ before the server's own deadline has a chance to fire.
   attempt and any single retry it runs internally (e.g. a fresh-session
   retry after an SSH inactivity exception) -- a retry's own budget is capped
   to whatever remains of `max_total_s` since the dispatch started, and
-  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`,
-  apra-fleet-y8q.1). Without that server-side sharing, a retry could burn a
+  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`).
+  Without that server-side sharing, a retry could burn a
   second full budget and this client timeout would fire before the server's
   own clean retry-and-report path ever got a chance.
 
@@ -577,7 +577,7 @@ Calls `register_member` -- adds a machine to the fleet.
 
 Calls `update_member` -- changes a member's settings. Every field is optional
 and means "new value for this field". Unknown input keys are rejected with an
-error naming the key (the member is not updated) -- they are no longer silently dropped. Identifies the target member via
+error naming the key (the member is not updated). Identifies the target member via
 `member_id` or `member_name`.
 
 | Field | Type | Notes |
@@ -738,7 +738,7 @@ it).
 and `kb_capabilities` when the remote (HTTP) KB token is not accepted. For a
 token from a named fleet secret (`kb_setup` token `{{secret.NAME}}`): the
 secret is missing, expired, or still rejected (HTTP 401) after one re-read and
-retry. Fix: `apra-fleet secret --set NAME --persist -y` -- the next call uses it, no
+retry. Fix: `apra-fleet secret --set NAME` -- the next call uses it, no
 restart. On a remote member's own install the secret is renewed from the
 orchestrator with `provisionKbAuth`, and the message says so. For a literal
 token stored in the KB config: the server answered HTTP 401 (reason `rejected`,
@@ -1042,7 +1042,7 @@ otherwise-successful result carries a `Member MCP config NOT edited: <file> is
 clears such a recorded fleetMcp status (`fleetMcp: cleared the stale
 unavailable status (<reason>)` line). Existing `deny` rules are merged by
 union -- a user-authored deny rule is never dropped; only fleet-derived
-`apra-fleet` deny rules compose no longer derives are retired.
+`apra-fleet` deny rules compose does not derive are removed.
 
 #### `setupSshKey(options: SetupSshKeyOptions)`
 
@@ -1243,8 +1243,7 @@ Resolution order:
    compared again (`AUTOSTART_VERSION_SKEW` on a mismatch; that server stays up, so the
    error says to `apra-fleet stop` it before `apra-fleet install`). Other codes: `AUTOSTART_TIMEOUT`,
    `AUTOSTART_NO_BINARY`, `SERVER_UNRESPONSIVE`. An unresponsive server gets
-   the actionable error and no start. This replaces the old private stdio
-   self-spawn fallback; stdio is now only the explicit
+   the actionable error and no start. stdio is used only through the explicit
    `APRA_FLEET_TRANSPORT=stdio` / `APRA_FLEET_SERVER_CMD`/`_BIN` path
    (`resolveFleetServerCommand()`'s four tiers: CMD string, BIN via `PATH`,
    bundled sibling `index.js`, dev `../../../dist/index.js`).
@@ -1332,7 +1331,7 @@ HTTP headers or child-process spawn options).
   an `execute_prompt`/`execute_command`; the server does the same when it
   evicts a session abandoned mid-call.
 - `isNeverDeliveredError(err)` -- the predicate behind that retry rule.
-  `StreamableHttpTransport` send errors now carry `.status`.
+  `StreamableHttpTransport` send errors carry `.status`.
 
 ## `src/client/factory.mjs`
 

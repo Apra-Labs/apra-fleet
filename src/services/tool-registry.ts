@@ -4,6 +4,7 @@ import { FULL_TOOL_SCOPE, isToolInScope, runWithSessionMember, scopeHasKbMaintai
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
 import { SessionRootsCache } from './session-roots.js';
+import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -110,6 +111,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   // (src/services/session-roots.ts, src/services/knowledge/kb-self.ts). A
   // MEMBER session never reads roots -- its scope is its registered work folder.
   const rootsCache = sessionMemberId === undefined ? createRootsCache(baseServer) : undefined;
+  // Explicit client cancels, told apart from a caller disconnect (both abort
+  // extra.signal): handlers get extra.cancelSignal, see mcp-client-cancel.ts.
+  const cancelTracker = installClientCancelTracker(baseServer);
   // Load onboarding functions
   const { getFirstRunPreamble, isJsonResponse, isActiveTool, getOnboardingNudge, getWelcomeBackPreamble } = await import('./onboarding.js');
 
@@ -242,9 +246,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // FULL session. getSessionKbMaintainer() likewise reports whether the
       // member session carries the kb_maintainer grant.
       // (extra stays exactly as received for a FULL session called without one.)
+      const cancel = extra?.signal ? cancelTracker.begin(extra.requestId) : undefined;
       const scopedExtra = extra === undefined && sessionMemberId === undefined
         ? undefined
-        : { ...(extra ?? {}), sessionMemberId };
+        : { ...(extra ?? {}), sessionMemberId, ...(cancel ? { cancelSignal: cancel.cancelSignal } : {}) };
       const roots = rootsCache && (toolName.startsWith('kb_') || toolName.startsWith('code_'))
         ? await rootsCache.get(extra?.sendRequest?.bind(extra))
         : undefined;
@@ -265,6 +270,8 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
           return { content: [{ type: 'text' as const, text: typeof toolText === 'string' ? toolText : err.message }], isError: true, structuredContent: sc as Record<string, unknown> };
         }
         throw err;
+      } finally {
+        cancel?.end();
       }
       const result = typeof raw === 'string' ? raw : raw.text;
       const structuredContent = typeof raw === 'string' ? undefined : raw.structuredContent;
@@ -275,8 +282,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       const preamble = getOnboardingPreamble(toolName, isJson);
       const suffix = isJson ? null : getOnboardingNudge(toolName, input, result);
 
-      if (preamble) void sendOnboardingNotification(server, preamble);
-      if (suffix)   void sendOnboardingNotification(server, suffix);
+      // A caller that disconnected or cancelled can no longer receive notifications.
+      const callerGone = !!extra?.signal?.aborted;
+      if (preamble && !callerGone) void sendOnboardingNotification(server, preamble);
+      if (suffix && !callerGone) void sendOnboardingNotification(server, suffix);
 
       const content: Array<{ type: 'text'; text: string; annotations?: { audience?: ('user' | 'assistant')[]; priority?: number } }> = [];
       if (preamble) {
@@ -341,7 +350,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   server.tool('shutdown_server', 'Gracefully shut down the MCP server. Run /mcp afterwards to start a fresh instance with the latest code.', shutdownServerSchema.shape, wrapTool('shutdown_server', () => shutdownServer()));
   server.tool('version', 'Returns the installed apra-fleet server version', versionSchema.shape, wrapTool('version', () => version()));
   server.tool('session_stats', "Return a member's kb_* and code_* tool call counts on this server (aggregated across the member's sessions, engine-origin sessions excluded) plus the time counting started. On a member session it reports the calling member.", sessionStatsSchema.shape, wrapTool('session_stats', (input) => sessionStats(input as any)));
-  server.tool('query_errors', "Return this server's recorded tool-call errors for one member in the last since_seconds seconds, as JSON {member, since_seconds, total, entries}. Each entry is {at, member, source, tool, code, reason}: a typed E-* code (E-UNTYPED for any other thrown error), never the call's arguments or message text. The registry is in memory (about 1000 entries or 24 hours) and reads never clear it. On a member session only the calling member may be read.", queryErrorsSchema.shape, wrapTool('query_errors', (input) => queryErrors(input as any)));
+  server.tool('query_errors', "Return this server's recorded tool-call errors for one member in the last since_seconds seconds, as JSON {member, since_seconds, total, entries}. Each entry is {at, member, source, origin, tool, code, reason}: a typed E-* code (E-UNTYPED for any other thrown error), never the call's arguments or message text. origin is engine for a session the engine opened as the member (e.g. apra-fleet call) and session for any other; filter by origin, code or tool. The registry is in memory (about 1000 entries or 24 hours) and reads never clear it. On a member session only the calling member may be read.", queryErrorsSchema.shape, wrapTool('query_errors', (input) => queryErrors(input as any)));
 
   // Permissions
   server.tool('compose_permissions', 'Set up and deliver the right permissions to a member for their role or tags. Automatically tailors permissions to the project type. Pass tags (e.g. ["doer","gpu"]) to layer custom tag profiles additively on top of the base role; a doer/reviewer tag sets the primary mode and wins over role. Use grant to add specific permissions mid-sprint without a full recompose. Use dry_run to read the composed allow list without writing anything.', composePermissionsSchema.shape, wrapTool('compose_permissions', (input) => composePermissions(input as any)));
@@ -354,7 +363,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   server.tool('stop_prompt', 'Kill the active LLM process on a member. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
 
   // Credential Store
-  server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. A new name is stored persistently with network policy allow for all members, like apra-fleet secret --set NAME --persist. On an existing secret only the value changes, plus any field passed explicitly. Returns a handle (sec://NAME) and scope. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));
+  server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. A new name is stored persistently with network policy allow for all members, like apra-fleet secret --set NAME. On an existing secret only the value changes, plus any field passed explicitly. Returns a handle (sec://NAME) and scope. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));
   server.tool('credential_store_list', 'List all stored credentials (names and metadata only — no values).', credentialStoreListSchema.shape, wrapTool('credential_store_list', () => credentialStoreList()));
   server.tool('credential_store_delete', 'Delete a named credential from the store (both session and persistent tiers).', credentialStoreDeleteSchema.shape, wrapTool('credential_store_delete', (input) => credentialStoreDelete(input as any)));
   server.tool('credential_store_update', 'Update metadata (members, TTL, network policy) on an existing credential without re-entering the secret.', credentialStoreUpdateSchema.shape, wrapTool('credential_store_update', (input) => credentialStoreUpdate(input as any)));

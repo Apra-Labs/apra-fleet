@@ -17,8 +17,11 @@ import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
 import { credentialStoreDelete } from '../src/tools/credential-store-delete.js';
 import { registerMember } from '../src/tools/register-member.js';
+import { setupGitApp } from '../src/tools/setup-git-app.js';
+import { updateMember } from '../src/tools/update-member.js';
+import { addAgent } from '../src/services/registry.js';
 import { credentialResolve, lookupServerSecret } from '../src/services/credential-store.js';
-import { backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
+import { backupAndResetRegistry, restoreRegistry, makeTestAgent } from './test-helpers.js';
 
 const CLI = path.resolve(__dirname, '..', 'dist', 'index.js');
 const ARG_WITH_SPACE = 'arg with space';
@@ -102,7 +105,7 @@ describe('secret --live (real CLI)', () => {
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  describe('on a remote member install (temporary limit for 0.4.5)', () => {
+  describe('on a remote member install (a limit)', () => {
     /** A script that leaves a file when it runs. */
     function ranScript(): { file: string; ran: () => boolean } {
       const flag = path.join(sandbox, 'script-ran');
@@ -279,13 +282,14 @@ describe('secret --live (real CLI)', () => {
       return { file: script('marker.js', `fs.writeFileSync(${JSON.stringify(marker)},"1");${printToken}`), marker };
     }
 
-    it('names a missing secret, says to use --persist, and does not run the script', () => {
+    it('names a missing secret, says how to store it, and does not run the script', () => {
       const { file, marker } = markerScript();
       const r = cli(['--live', 'L', '--env', 'X={{secret.nosuch}}', '--', 'node', file]);
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('binding-missing');
       expect(r.stderr).toContain('"nosuch"');
-      expect(r.stderr).toContain('--persist');
+      expect(r.stderr).toContain('store it with: apra-fleet secret --set nosuch');
+      expect(r.stderr).not.toContain('--persist');
       expect(fs.existsSync(marker)).toBe(false);
     });
 
@@ -421,7 +425,7 @@ describe('secret --live (real CLI)', () => {
       expect(readRecords().consumer.kind).toBe('live');
     });
 
-    it('secret --update on an expired bound secret fails loudly, changes nothing, and --set --persist fixes it', async () => {
+    it('secret --update on an expired bound secret fails loudly, changes nothing, and --set fixes it', async () => {
       bind();
       expect(cli(['--update', 'R', '--ttl', '1']).status).toBe(0);
       await new Promise((done) => setTimeout(done, 1200));
@@ -430,7 +434,8 @@ describe('secret --live (real CLI)', () => {
       for (const args of [['--ttl', '3600'], ['--deny'], ['--allow'], ['--members', 'alpha']]) {
         const refused = cli(['--update', 'R', ...args]);
         expect(refused.status).toBe(1);
-        expect(refused.stderr).toContain('--persist');
+        expect(refused.stderr).toContain('apra-fleet secret --set R');
+        expect(refused.stderr).not.toContain('--persist');
         expect(refused.stdout).not.toContain('updated');
       }
       expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
@@ -440,10 +445,10 @@ describe('secret --live (real CLI)', () => {
       expect(readRecords().R.network_policy).toBe('deny');
     });
 
-    it('session-tier: without --persist the CLI cannot see the secret and says to use --persist', () => {
+    it('session-tier: the CLI cannot see a session secret and says how to store it', () => {
       const r = cli(['--live', 'L', '--inline', 'echo {{secret.session_only}}']);
       expect(r.status).toBe(1);
-      expect(r.stderr).toContain('--persist');
+      expect(r.stderr).toContain('store it with: apra-fleet secret --set session_only');
     });
   });
 
@@ -575,9 +580,29 @@ describe('secret --live (real CLI)', () => {
       work_folder: '/home/u/work', llm_provider: 'claude', fleet_install: 'skip',
       cloud_region: 'us-east-1', cloud_idle_timeout_min: 30,
     } as any);
-    expect(out).toContain('live secret');
-    expect(out).toContain('NOT registered');
+    // A refusal is an MCP error, not plain text.
+    expect(out).toMatchObject({ isError: true });
+    const text = typeof out === 'string' ? out : out.text;
+    expect(text).toContain('live secret');
+    expect(text).toContain('NOT registered');
     expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
+  });
+
+  it('setup_git_app with a live secret as the key path is an MCP error', async () => {
+    register('gitlive');
+    const out = await setupGitApp({ app_id: '1', private_key_path: '{{secret.gitlive}}', installation_id: '2' } as any);
+    expect(out).toMatchObject({ isError: true });
+    expect(typeof out === 'string' ? out : out.text).toContain('live secret');
+  });
+
+  it('update_member with a live secret as the password is an MCP error', async () => {
+    register('umlive');
+    const member = makeTestAgent({ friendlyName: 'um-target' });
+    addAgent(member);
+    const out = await updateMember({ member_id: member.id, password: '{{secret.umlive}}' } as any);
+    expect(out).toMatchObject({ isError: true });
+    expect(typeof out === 'string' ? out : out.text).toContain('live secret');
+    expect(typeof out === 'string' ? out : out.text).toContain('NOT updated');
   });
 
   it('leaves no temp files in the data dir', () => {

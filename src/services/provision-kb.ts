@@ -34,11 +34,12 @@ import { removeMemberSecretFile, writeMemberSecretFile } from './member-secret-e
 import { kbConfigMatch } from './knowledge/kb-config.js';
 
 /**
- * The first member install with `secret --set --expires-at` and `kb-setup` with
- * `--keep` and `--project-dir` (0.4.5 has neither flag). A dev build reports
- * v<core>_<hash>; the hash is ignored, so a 0.4.6 dev build passes.
+ * The first member install with the `kb-setup` verb (with `--keep` and
+ * `--project-dir`) and `secret --set --expires-at`; older installs have
+ * neither. A dev build reports v<core>_<hash>; the hash is ignored, so a dev
+ * build of this core passes.
  */
-export const KB_AUTH_MIN_MEMBER_VERSION = '0.4.6';
+export const KB_AUTH_MIN_MEMBER_VERSION = '0.4.7';
 
 const PROBE_TIMEOUT_MS = 15_000;
 const MEMBER_CLI_TIMEOUT_MS = 60_000;

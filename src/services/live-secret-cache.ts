@@ -148,7 +148,7 @@ export async function mintLiveSecret(record: LiveSecretRecord): Promise<LiveToke
     if (bound.expiresAt && Date.now() > new Date(bound.expiresAt).getTime()) {
       appendLogRecord('warn', {
         tag: 'live-secret',
-        msg: `live secret "${name}" used bound secret "${secret}", which expired at ${bound.expiresAt}. Update its value: apra-fleet secret --set ${secret} --persist`,
+        msg: `live secret "${name}" used bound secret "${secret}", which expired at ${bound.expiresAt}. Update its value: apra-fleet secret --set ${secret}`,
       });
     }
     env[envName] = bound.value;

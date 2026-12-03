@@ -38,7 +38,7 @@ export type CredentialStoreSetInput = z.infer<typeof credentialStoreSetSchema>;
 function sessionValueRefusal(name: string): string | null {
   const consumers = secretBoundBy(name);
   if (consumers.length > 0) {
-    return `[FAIL] '${name}' is in use by: ${consumers.join(', ')}, so it cannot have a session value. Use persist: true, or apra-fleet secret --set ${name} --persist.`;
+    return `[FAIL] '${name}' is in use by: ${consumers.join(', ')}, so it cannot have a session value. Use persist: true, or apra-fleet secret --set ${name}.`;
   }
   const expired = sessionSetBlockedByExpiredPersistent(name, false);
   if (expired) return `[FAIL] ${expired}`;
@@ -59,12 +59,11 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   const refusal = input.persist === false ? sessionValueRefusal(input.name) : null;
   if (refusal) return toolRefusal(refusal);
   // Checked again when the value is delivered: a record can appear while this waits.
-  // A delivery typed with --persist stores it persistently, so only a session store is checked.
+  // The value is stored with this call's own fields, whatever the delivering CLI typed.
   const result = await collectOobApiKey(input.name, 'credential_store_set', {
     prompt: input.prompt,
     storesSecret: true,
-    takesGiven: true,
-    validator: (persist) => (persist || input.persist !== false ? null : sessionValueRefusal(input.name)),
+    validator: () => (input.persist !== false ? null : sessionValueRefusal(input.name)),
   });
 
   if (result.fallback) return result.refused ? { text: result.fallback, isError: true } : result.fallback;
@@ -74,31 +73,19 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   const allowedMembers: string[] | '*' | undefined = input.members === undefined || input.members === '*'
     ? input.members as '*' | undefined
     : input.members.split(',').map(s => s.trim()).filter(Boolean);
-  // A field typed explicitly on `apra-fleet secret --set` replaces this call's; the rest are this call's.
-  const given = result.given ?? {};
   let meta: ReturnType<typeof credentialSetValue>;
   try {
     meta = credentialSetValue(input.name, plaintext, {
-      persist: given.persist ?? input.persist,
-      network_policy: given.network_policy ?? input.network_policy,
-      allowedMembers: given.allowedMembers ?? allowedMembers,
+      persist: input.persist,
+      network_policy: input.network_policy,
+      allowedMembers,
       ttl_seconds: input.ttl_seconds,
-      ...(given.expiresAt !== undefined ? { expiresAt: given.expiresAt } : {}),
     });
   } catch (err) {
     return { text: `[FAIL] ${err instanceof Error ? err.message : String(err)}`, isError: true };
   }
   logLine('credential_store_set', `name=${input.name} persist=${meta.scope === 'persistent'}`);
-  const flags = [
-    given.persist ? '--persist' : '',
-    given.network_policy ? `--${given.network_policy}` : '',
-    given.allowedMembers ? '--members' : '',
-    given.expiresAt !== undefined ? '--expires-at' : '',
-  ].filter(Boolean);
   const members = Array.isArray(meta.allowedMembers) ? meta.allowedMembers.join(',') : meta.allowedMembers;
-  const typedNote = flags.length > 0
-    ? ` The user typed it with apra-fleet secret --set ${flags.join(' ')}, which replaced what this call asked for: it has policy ${meta.network_policy}, members ${members}.`
-    : '';
   let restrictions = '';
   if (meta.kept) {
     restrictions += `\nKept existing restrictions: policy=${meta.network_policy}, members=${members}, expires=${meta.expiresAt ?? 'never'}. ` +
@@ -111,5 +98,5 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   // Compared against the effective value after the write, so re-setting the
   // same value warns nothing.
   const notice = staleTaskNotice(meta.name, getTasksHoldingStaleSecret(meta.name));
-  return `[OK] ${meta.name} stored [${meta.scope}]. Use {{secret.${meta.name}}} in commands.${typedNote}` + restrictions + notice;
+  return `[OK] ${meta.name} stored [${meta.scope}]. Use {{secret.${meta.name}}} in commands.` + restrictions + notice;
 }

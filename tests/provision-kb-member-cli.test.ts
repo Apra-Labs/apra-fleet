@@ -104,13 +104,13 @@ describe('secret --set --expires-at (real CLI)', () => {
     expect(record()?.expiresAt).toBeUndefined();
   });
 
-  it('policy flags: --allow with --deny, --members with no value, and either without --persist are refused, storing nothing', async () => {
+  it('policy flags: --allow with --deny, --members with no value, and either with --persist:false are refused, storing nothing', async () => {
     const cases: Array<[string[], string]> = [
       [['--persist', '--allow', '--deny'], '--allow and --deny cannot be combined'],
       [['--persist', '--members'], '--members needs a value'],
       [['--persist', '--members', '--allow'], '--members needs a value'],
-      [['--allow'], 'need --persist'],
-      [['--members', '*'], 'need --persist'],
+      [['--persist:false', '--allow'], 'cannot be combined with --persist:false'],
+      [['--persist:false', '--members', '*'], 'cannot be combined with --persist:false'],
     ];
     for (const [flags, message] of cases) {
       const r = await cli(['secret', '--set', NAME, ...flags, '-y'], `${TOKEN}\n`);
@@ -120,15 +120,15 @@ describe('secret --set --expires-at (real CLI)', () => {
     expect(record()).toBeUndefined();
   });
 
-  it('a time without a zone, a past time, or no --persist is refused and stores nothing', async () => {
+  it('a time without a zone, a past time, or --persist:false is refused and stores nothing', async () => {
     for (const extra of [['--expires-at', '2099-01-01T00:00:00'], ['--expires-at', '2000-01-01T00:00:00Z']]) {
       const r = await setSecret(TOKEN, ...extra);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain('--expires-at');
     }
-    const noPersist = await cli(['secret', '--set', NAME, '--expires-at', 'none', '-y'], `${TOKEN}\n`);
+    const noPersist = await cli(['secret', '--set', NAME, '--persist:false', '--expires-at', 'none', '-y'], `${TOKEN}\n`);
     expect(noPersist.code).toBe(1);
-    expect(noPersist.stderr).toContain('--expires-at needs --persist');
+    expect(noPersist.stderr).toContain('--expires-at cannot be combined with --persist:false');
     expect(record()).toBeUndefined();
   });
 });
@@ -395,6 +395,6 @@ describe('E-KB-HTTP-AUTH remediation', () => {
     expect(onMember.remediation).toContain('renewed from the orchestrator');
     expect(onMember.remediation).not.toContain('secret --set');
     clearMemberInstallMarker();
-    expect(new KbHttpAuthError(NAME, 'rejected', 'p').remediation).toContain(`apra-fleet secret --set ${NAME} --persist -y`);
+    expect(new KbHttpAuthError(NAME, 'rejected', 'p').remediation).toContain(`apra-fleet secret --set ${NAME} (the next KB call`);
   });
 });

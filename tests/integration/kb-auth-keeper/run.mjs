@@ -13,8 +13,8 @@
 //      token's life), and with --register registers the member there;
 //   3. registers a live secret whose fake helper hands out the KB server's
 //      current token, valid for --lifetime-s, and points the orchestrator's KB
-//      config at it (apra-fleet kb-setup --token-ref): the keeper reads both
-//      from fleet_status;
+//      config at it (apra-fleet kb-setup --token-ref): the keeper reads the
+//      remote URL and the secret name from that KB config file, with no tool call;
 //   4. dispatch 1, short-lived token: the keeper pushes before the dispatch (no
 //      token recorded yet), and its timer pushes again while the agent works;
 //   5. dispatch 2, long-lived token: the KB server token is rotated right after

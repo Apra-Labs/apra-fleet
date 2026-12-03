@@ -97,7 +97,7 @@ export function liveSecretRemediation(name: string): string {
 function secretValueRemediation(name: string): string {
   return hasMemberInstallMarker()
     ? `none on this machine: secret ${name} is renewed from the orchestrator, which pushes a new value with provision_kb_auth. Report this error to the orchestrator; the next KB call after the push uses the new value, with no restart.`
-    : `apra-fleet secret --set ${name} --persist -y (the next KB call uses the new value; no restart needed)`;
+    : `apra-fleet secret --set ${name} (the next KB call uses the new value; no restart needed)`;
 }
 
 /**

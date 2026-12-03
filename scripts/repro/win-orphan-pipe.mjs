@@ -28,7 +28,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Default grandchild: a node keep-alive that never exits on its own. */
 export const DEFAULT_GRANDCHILD = 'node -e "setInterval(()=>{},1000)"';
@@ -230,7 +230,7 @@ async function main() {
     console.error(`[win-orphan-pipe] ${strategyDist} not found -- run "npm run build" first.`);
     process.exit(2);
   }
-  const { getStrategy } = await import(`file://${strategyDist.replace(/\\/g, '/')}`);
+  const { getStrategy } = await import(pathToFileURL(strategyDist).href);
 
   const agent = {
     id: `repro-${Date.now()}`,

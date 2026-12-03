@@ -240,7 +240,7 @@ export interface CredentialSetResult extends CredentialMeta {
 }
 
 /**
- * Set a secret's value, as credential_store_set and `secret --set --persist` do.
+ * Set a secret's value, as credential_store_set and `secret --set` do.
  * On a name that exists, only the value and the fields named in `given` change; a
  * new name gets persistent, allow, all members. A stored expiry stays unless it has
  * passed, because a kept past expiry would make the new value resolve as expired;
@@ -290,7 +290,7 @@ export function credentialSetValue(name: string, plaintext: string, given: Crede
  */
 export function sessionValueOverPersistentRefusal(name: string): string {
   return `Secret '${name}' was NOT stored: it is persistent, so a session value would be hidden by the persistent record. ` +
-    `Either re-set it with persist: true (or omit persist; CLI: apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `Either re-set it with persist: true (or omit persist; CLI: apra-fleet secret --set ${name}), which keeps its policy and members, ` +
     `or delete the persistent record first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
@@ -346,7 +346,7 @@ export function sessionSetBlockedByExpiredPersistent(name: string, persist: bool
   if (!rec?.expiresAt || !isExpired(rec.expiresAt)) return null;
   return `Secret '${name}' was NOT stored: the persistent tier holds an expired record for this name ` +
     `(expired ${rec.expiresAt}), and it would hide a session-tier value. Either re-set it in the persistent tier ` +
-    `(credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `(credential_store_set with persist=true, or apra-fleet secret --set ${name}), which keeps its policy and members, ` +
     `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
@@ -373,7 +373,7 @@ function writeCredential(
   // bound name would serve members a different value from the one it mints with.
   const consumers = secretBoundBy(name);
   if (consumers.length > 0) {
-    throw new BoundSecretError(`secret '${name}' is in use by: ${consumers.join(', ')}, so it cannot have a session value. Store it with: apra-fleet secret --set ${name} --persist`);
+    throw new BoundSecretError(`secret '${name}' is in use by: ${consumers.join(', ')}, so it cannot have a session value. Store it with: apra-fleet secret --set ${name}`);
   }
 
   sessionStore.set(name, {
@@ -472,7 +472,7 @@ function rejectCleartext(text: string): void {
   if (format) {
     throw new LiveRegistrationError(
       'cleartext-token',
-      `the script looks like it holds a ${format} in cleartext. Store it (apra-fleet secret --set NAME --persist) and reference it as a secret placeholder.`,
+      `the script looks like it holds a ${format} in cleartext. Store it (apra-fleet secret --set NAME) and reference it as a secret placeholder.`,
     );
   }
 }
@@ -498,15 +498,15 @@ function checkBindings(name: string, bindings: LiveSecretBinding[], file: Creden
       throw new LiveRegistrationError('binding-live', `bound secret "${secret}" is a live secret: live secrets cannot be bound to another live secret`);
     }
     if (sessionStore.has(secret)) {
-      throw new LiveRegistrationError('binding-session', `bound secret "${secret}" has a session value, which a bound secret cannot have: ${persist} ${secret} --persist`);
+      throw new LiveRegistrationError('binding-session', `bound secret "${secret}" has a session value, which a bound secret cannot have: ${persist} ${secret}`);
     }
     if (!rec) {
-      throw new LiveRegistrationError('binding-missing', `bound secret "${secret}" does not exist as a persistent secret: ${persist} ${secret} --persist`);
+      throw new LiveRegistrationError('binding-missing', `bound secret "${secret}" does not exist as a persistent secret: ${persist} ${secret}`);
     }
     try {
       decryptPassword(rec.encryptedValue);
     } catch {
-      throw new LiveRegistrationError('binding-unreadable', `bound secret "${secret}" could not be read: ${persist} ${secret} --persist`);
+      throw new LiveRegistrationError('binding-unreadable', `bound secret "${secret}" could not be read: ${persist} ${secret}`);
     }
   }
 }
@@ -520,7 +520,7 @@ function checkNameFree(name: string, file: CredentialFile): void {
  * Validate a live secret and build its record, without writing anything. Secrets
  * enter only by reference, and every bound secret must be persistent and static.
  * A name already in use keeps its policy fields; a new one gets the defaults of
- * `secret --set --persist`.
+ * `secret --set`.
  */
 export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecretRecord {
   const file = loadCredentialFile();
@@ -853,9 +853,9 @@ export function credentialResolve(
     if (persistent.expiresAt && Date.now() > new Date(persistent.expiresAt).getTime()) {
       const consumers = consumersOf(file, name);
       if (consumers.length > 0) {
-        return { expired: `Credential '${name}' has expired and is in use by: ${consumers.join(', ')}. Update its value: apra-fleet secret --set ${name} --persist` };
+        return { expired: `Credential '${name}' has expired and is in use by: ${consumers.join(', ')}. Update its value: apra-fleet secret --set ${name}` };
       }
-      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
+      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name}), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
     }
 
     return {
@@ -1000,7 +1000,7 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
     if (isExpired(persistent.expiresAt)) {
       const consumers = consumersOf(file, name);
       if (consumers.length > 0) {
-        throw new BoundSecretError(`secret '${name}' has expired and is in use by: ${consumers.join(', ')}, so it cannot be updated. Give it a new value: apra-fleet secret --set ${name} --persist`);
+        throw new BoundSecretError(`secret '${name}' has expired and is in use by: ${consumers.join(', ')}, so it cannot be updated. Give it a new value: apra-fleet secret --set ${name}`);
       }
     }
     if (patch.members !== undefined) {

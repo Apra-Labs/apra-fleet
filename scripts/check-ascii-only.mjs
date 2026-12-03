@@ -36,7 +36,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..');
@@ -124,7 +124,7 @@ export function scanFiles(relFiles, repoRoot = REPO_ROOT) {
  */
 export async function loadBaseline(baselinePath = BASELINE_PATH) {
     if (!fs.existsSync(baselinePath)) return {};
-    const mod = await import(`${baselinePath}?t=${Date.now()}`);
+    const mod = await import(`${pathToFileURL(path.resolve(baselinePath)).href}?t=${Date.now()}`);
     return mod.default ?? {};
 }
 

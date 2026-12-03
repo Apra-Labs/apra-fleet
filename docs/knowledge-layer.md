@@ -266,11 +266,10 @@ is sent only when the KB server lists the field in `query_filters` of
 `GET /api/kb/capabilities` (fleet's `kb-server` lists `files` and `symbols`);
 otherwise `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter
 before anything is sent, and fleet re-applies the filter to whatever a server
-answers. A request naming neither field gets the same result as before.
+answers. A request naming neither field is not filtered by file or symbol.
 
-**`kb_list` also accepts the legacy single-tier string.** Before the redesign
-`kb_list`'s `confidence` was one tier as a string (`"INFERRED"`); it is now a
-list. Both forms are accepted: a string is read as the one-element list, so
+**`kb_list` also accepts a single-tier string.** `kb_list`'s `confidence` is a
+list, and one tier as a string (`"INFERRED"`) is accepted too: a string is read as the one-element list, so
 `{ confidence: "INFERRED" }` and `{ confidence: ["INFERRED"] }` return the
 same result (and, being an explicit tier, both opt out of the dispute filter).
 
@@ -579,8 +578,8 @@ is deliberately narrow:
   the default (ON). A *malformed* config degrades to OFF -- "I could not read
   your settings" must not be the moment the tool starts committing for you.
 - **Shrink guard:** the auto-commit is skipped (the file is still written) when an export would shrink the bible, unless `bible.autoCommit` is explicitly true. Because
-  project-scope export is additive and never drops entries, the guard can now
-  only trigger for `scope='global'`, which is unchanged.
+  project-scope export is additive and never drops entries, the guard can
+  only trigger for `scope='global'`.
 - **No push.** The commit rides the branch's existing push flow; `kb_export`
   never pushes.
 
@@ -707,7 +706,7 @@ the token as a fleet secret and give `kb_setup` the placeholder instead of the
 value. The value of `token` is exactly the placeholder:
 
 ```
-apra-fleet secret --set KB_TOKEN --persist -y      # the secret must exist first
+apra-fleet secret --set KB_TOKEN      # the secret must exist first
 kb_setup with provider=http, remote=https://<host>, token={{secret.KB_TOKEN}}
 ```
 
@@ -721,22 +720,22 @@ A remote member can get its copy, and its KB config, from the orchestrator with
 own refresher. With fleet.apralabs.com, all members of a fleet will share
 secrets through the cloud workspace.
 
-**Per-host refreshers.** `apra-fleet secret --set NAME --persist -y` reads the
+**Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
 new value from stdin, so a refresher is a token command piped into it. Azure
 example:
 
 ```bash
-az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y
+az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y
 ```
 
 Run it on a schedule shorter than the token lifetime (for a 60 minute token,
 every 30 minutes or less), so one failed run still leaves a valid token.
 
-- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y`
+- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y`
   (or a systemd timer with `OnUnitActiveSec=30min` running the same command).
 - Windows Task Scheduler: a task running every 30 minutes with action
   `powershell.exe` and arguments
-  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y"`.
+  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN -y"`.
 - macOS: a launchd agent with `StartInterval` 1800 running the same command
   through `/bin/sh -c`.
 
@@ -819,13 +818,12 @@ orchestrator before anything is minted or sent.
 - **Relay member:** refused (`relay-unsupported`) before anything is minted: a relay
   has no way to receive a file without a command line.
 - **Remote member:** it runs its own fleet server, reached over SSH. The call
-  1. needs a member install of apra-fleet 0.4.6 or later (`install-too-old` or
-     `not-member-install` otherwise, naming the `update_member` remedy); a dev
-     build's `_<hash>` suffix is ignored. A 0.4.6 build from before this tool
-     passes that check and is refused later, when it does not know
-     `--expires-at` (nothing stored on the member) or kb-setup's `--keep` /
-     `--project-dir` (the pushed secret stays, unused); the token has been
-     minted by then;
+  1. needs a member install with the `kb-setup` verb and `secret --set
+     --expires-at`, checked against its version before anything is minted
+     (`install-too-old` or `not-member-install` otherwise, naming the
+     `update_member` remedy); a dev build's `_<hash>` suffix is ignored. A dev
+     build with the right version but without those flags is refused when the
+     push fails (`install-too-old`), after the token was minted;
      with `keep_member_kb=true`, it also runs `apra-fleet kb-setup ... --check`
      (writes nothing) and refuses a member whose KB config names another remote,
      names this remote with its own token source, uses its local store or cannot
@@ -1279,7 +1277,7 @@ The provider holds no local store at all.
 | discard | unsupported | Throws E-KB-HTTP-UNSUPPORTED (id-level discard not supported). Use kb_invalidate with files instead. |
 | getLinked | local | No remote route: returns no linked entries. |
 | prime | remote | Retrieves primed context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). `kb_session_prime` does not cold-seed from the checkout bible under http. |
-| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as `kb-server` from v0.4.4) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
+| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
 | feedback | remote | POST /api/kb/feedback with `{id, reason, role}`; returns the server response unchanged. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
 | demote | remote (optional route) | POST /api/kb/demote with `{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`, sent by id only when `GET /api/kb/capabilities` lists `demote`; otherwise (or on a 404/501 from the route) `E-KB-HTTP-UNSUPPORTED` naming the route, and nothing is changed. The server enforces which ids the caller may demote; a 404 whose body code says the entry is unknown rejects as `Entry not found: <id>`. A MEMBER `kb_query` `own_scope` read (which exists to find what may be demoted) is refused the same way when the server does not list `demote`. |
 | sync | unsupported | Returns {synced: false} (no remote sync over http). |
@@ -1339,7 +1337,7 @@ Design notes:
 
 #### Promote and member recall under HTTP
 
-- `kb_promote` stays gated to the `kb_maintainer` grant but no longer needs a
+- `kb_promote` is gated to the `kb_maintainer` grant and does not need a
   SQLite project: under http it calls the provider's `promote` directly, by
   id, with no list lookup first (a KB server need not implement the optional
   `GET /api/kb/list` route). Fleet does not check the member's owner tag for it: the
@@ -1371,10 +1369,9 @@ Design notes:
   one project and answers any other (or a missing header) with 409 naming
   both slugs, surfaced as `E-KB-HTTP-PROJECT-MISMATCH`, never as a fallback
   to the local store.
-- Upgrade `kb-server` and its clients together. A v0.4.4 client sends no
-  `X-KB-Project` header, so a current `kb-server` answers it with 409
-  `E-KB-HTTP-PROJECT-MISMATCH` on every call; a current client against an older
-  server that lacks `GET /api/kb/list` gets `E-KB-HTTP-UNSUPPORTED` from kb_list.
+- Upgrade `kb-server` and its clients together. A client that sends no
+  `X-KB-Project` header gets 409 `E-KB-HTTP-PROJECT-MISMATCH` from `kb-server`
+  on every call; a client against a server that lacks `GET /api/kb/list` gets `E-KB-HTTP-UNSUPPORTED` from kb_list.
 - Invariant: no write is queued and nothing falls back to a local store,
   since the server is the source of truth. A malformed or non-JSON error body still surfaces as
   a thrown error rather than a silent success.
@@ -1415,7 +1412,7 @@ kb_setup with provider='http', remote='<server-url>', token='<bearer-token>'
    does the same with a named secret, and checks it for the project of
    `--project-dir` (default: the current folder). provision_kb_auth runs it for you.
 
-3. The repo on that fleet install whose project the server serves now reads
+3. The repo on that fleet install whose project the server serves reads
    and writes its KB to the central server. To switch back to local SQLite, call `kb_setup` with
    `provider='sqlite'`.
 
@@ -1587,7 +1584,7 @@ node dist/index.js kb-server --generate-token
 ```
 
 Then restart `kb-server` (it reads the token only at start; the command above
-no longer restarts it) and re-run `kb_setup` on each client with the new token.
+does not restart it) and re-run `kb_setup` on each client with the new token.
 
 **Named secret** (`token={{secret.NAME}}`): the error is `E-KB-HTTP-AUTH` and
 names the secret and the reason (`missing`, `expired`, `unreadable`, `rejected`,
@@ -1595,7 +1592,7 @@ names the secret and the reason (`missing`, `expired`, `unreadable`, `rejected`,
 policy: `apra-fleet secret --update NAME --allow` or `--members <list>`. Otherwise
 refresh the secret on this host; no restart is needed:
 ```bash
-apra-fleet secret --set NAME --persist -y
+apra-fleet secret --set NAME
 ```
 On a remote member whose secret came from `provision_kb_auth`, renew it from the
 orchestrator instead (see [Remote members](#remote-members-provision_kb_auth)).

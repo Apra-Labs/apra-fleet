@@ -2990,7 +2990,7 @@
       "id": "90c3f6a7-b4a1-4806-b121-52d004ac73ff",
       "type": "knowledge",
       "title": "Server-spawned secret --set carries --launched-by-server and pauses on refusal",
-      "summary": "getAuthCommand appends SERVER_LAUNCHED_FLAG (--launched-by-server) to every server-spawned 'secret --set'. The CLI waits for 'Press Enter to close' before exit 1 only on a refused outcome, and only when this flag or --ask-persist is present and stdin is a TTY (no TTY: no pause, still exit 1); no_pending and no_server outcomes never pause.",
+      "summary": "getAuthCommand appends SERVER_LAUNCHED_FLAG (--launched-by-server) to every server-spawned 'secret --set'. The CLI waits for 'Press Enter to close' before exit 1 only on a refused outcome, and only when this flag is present and stdin is a TTY (no TTY: no pause, still exit 1); no_pending and no_server outcomes never pause.",
       "symbols": [
         "getAuthCommand",
         "SERVER_LAUNCHED_FLAG",
@@ -3005,9 +3005,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "35af135f39c5755da29499b74c431d810b93aa7d",
-        "src/services/auth-socket.ts": "33b3252f0e7674e41c5fdf19dc6ec80d7bf62971",
-        "tests/secret-cli.test.ts": "f66fbe0864f04acb9529b5664ddd8c3d57099261"
+        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
+        "tests/secret-cli.test.ts": "17ae3fd74560d6945905813fd95b3612d1cd605a"
       }
     },
     {
@@ -3190,8 +3190,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T10:28:28.076Z",
       "source_file_hashes": {
-        "memory-contract/v1/taxonomy.json": "7217786373399d5ecf28ad286b69c95bda055a4f",
-        "src/services/knowledge/http-provider.ts": "d7d1f4609dfaf59ed542f9a0204d6ba8ae250d56",
+        "memory-contract/v1/taxonomy.json": "f0ab598ada18a91952df3cc23ddfc78929aedd7a",
+        "src/services/knowledge/http-provider.ts": "08b2fa23a9d75f262fe1ec373174b31cc4ee556b",
         "tests/knowledge/kb-http-error-mapping.test.ts": "8cd14c4e56834bfd554a12eae8e93ab0530bc69d"
       }
     },
@@ -3235,7 +3235,7 @@
       "updated_at": "2026-11-22T11:07:00.549Z",
       "source_file_hashes": {
         "src/cli/kb-merge-driver.ts": "cb44162c5dfe39b177f783dc8e8526e25a8bdd59",
-        "src/tools/kb-setup.ts": "bd86137288309b090820aacb03791aeabd183ddc",
+        "src/tools/kb-setup.ts": "e7640ab2fa5cfaffa385282adb858bb509b21759",
         "tests/knowledge/kb-bible-merge-driver.test.ts": "dd05f44198e15c2613c277f0498471c182305565"
       }
     },
@@ -3728,32 +3728,6 @@
       }
     },
     {
-      "id": "b306ff5c-dfd4-42a4-8834-2ed573d0fae6",
-      "type": "knowledge",
-      "title": "check-kb-bible-drift: owned entries judged against the merge-base, one-line restamp, git-decided uncommitted, run in CI",
-      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version, so a base that moved after the last merge never makes the branch own entries it did not touch. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. ci.yml runs it on pull requests.",
-      "symbols": [
-        "findOwnedDrift",
-        "mergeBaseOf",
-        "restampEntries",
-        "formatDrift"
-      ],
-      "source_files": [
-        "scripts/check-kb-bible-drift.mjs",
-        "tests/check-kb-bible-drift.test.ts",
-        "docs/kb-bible-correctness.md",
-        ".github/workflows/ci.yml"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-26T03:02:15.851Z",
-      "source_file_hashes": {
-        ".github/workflows/ci.yml": "9eef909d896e4420c66d9b6dac166c41eded1c38",
-        "docs/kb-bible-correctness.md": "b4141ac203bf40aa0be9b88d4435b65f3a95a591",
-        "scripts/check-kb-bible-drift.mjs": "0b0423ce7773e3a76f42345a83390ef2b95d694b",
-        "tests/check-kb-bible-drift.test.ts": "356a20cd29b4e6e29d22310bcf12d2971cfd0c7d"
-      }
-    },
-    {
       "id": "b417d1be-a8d5-4662-9b71-97c5f851dbc0",
       "type": "knowledge",
       "title": "kb_import keeps bible ids on every AUDN path; duplicates resolve via bible_id_aliases",
@@ -3973,6 +3947,34 @@
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "af50c1624ea6e08e2b3597fa3235487376343097",
         "src/os/windows.ts": "4e30fc426292eec7f636c70a854ae9a2f00be248"
+      }
+    },
+    {
+      "id": "bd1b0bbc-abee-45ba-ad0f-e2b11a12f8b0",
+      "type": "knowledge",
+      "title": "check-kb-bible-drift: owned entries vs merge-base and trunk, one-line restamp, --all report, run in CI",
+      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version and it is not trunk-inherited: --trunk (default origin/main) is read at merge-base(HEAD, trunk), and an entry identical to the trunk version is inherited only when every cited file has the same blob at HEAD as there. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp re-stamps only owned entries, refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. --all checks every entry and reports 'N drifted of M hashed, K never hashed'; ci.yml runs the owned check (--trunk origin/main) on pull requests and --all --warn-only --summary on pushes to main.",
+      "symbols": [
+        "findOwnedDrift",
+        "ownedEntries",
+        "mergeBaseOf",
+        "restampEntries",
+        "formatDrift",
+        "allDriftCounts"
+      ],
+      "source_files": [
+        "scripts/check-kb-bible-drift.mjs",
+        "tests/check-kb-bible-drift.test.ts",
+        "docs/kb-bible-correctness.md",
+        ".github/workflows/ci.yml"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T06:25:48.818Z",
+      "source_file_hashes": {
+        ".github/workflows/ci.yml": "8e4c25ebc65f7c2047b13c1503f2007db421c0ca",
+        "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
+        "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
+        "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
       }
     },
     {
@@ -4763,7 +4765,7 @@
         "src/os/windows-gitbash.ts": "b2b18aa6e62eb87b84533edce20df30419085876",
         "src/os/windows.ts": "bb9ba216b35323e462931ad393db763a66ff58c4",
         "src/services/session-status.ts": "246616c246cb70bf2ff9d52ad507c0b31b874d6a",
-        "src/tools/member-detail.ts": "06705529e2382c19e42012d8479ca9d9c11457f0"
+        "src/tools/member-detail.ts": "a699ad35e16285eba43814a4738b7539c79f3173"
       }
     },
     {
@@ -5009,9 +5011,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "35af135f39c5755da29499b74c431d810b93aa7d",
-        "src/services/auth-socket.ts": "33b3252f0e7674e41c5fdf19dc6ec80d7bf62971",
-        "src/tools/register-member.ts": "59f78c352d8099c72cacc880dedd763c6b6c3486"
+        "src/cli/secret.ts": "ae940e76af0f6f84f1f137f0db44c28012faefab",
+        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
+        "src/tools/register-member.ts": "910b8e63c38f9b6814666ea631fcc32e4499c6b3"
       }
     },
     {

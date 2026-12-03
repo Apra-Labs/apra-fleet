@@ -15,6 +15,8 @@ import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-s
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
 import { tryKillPid } from '../utils/pid-helpers.js';
+import { watchCaller } from '../services/mcp-client-cancel.js';
+import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
@@ -285,11 +287,20 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   const agentOs = getAgentOS(agent);
   const agentShell = getAgentShell(agent);
-    const abortHandler = () => {
-      scope.abort('cancelled by MCP client');
-      tryKillPid(agent, strategy, cmds).catch(() => {});
-    };
-    extra?.signal?.addEventListener('abort', abortHandler);
+    // An explicit client cancel stops the command; a caller that went away
+    // (session closed or evicted) does not -- the command runs on, bounded
+    // by timeout_s / max_total_s, and its outcome is kept for member_detail.
+    let detachedEnd: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason'> | undefined;
+    const caller = watchCaller(extra, {
+      onCancel: (reason) => {
+        scope.warn(`cancelled (${reason}) -- stopping the command`);
+        tryKillPid(agent, strategy, cmds).catch(() => {});
+      },
+      onDisconnect: () => {
+        scope.warn('MCP client disconnected -- the command continues on the member');
+        markDetached(agent.id, 'execute_command', scope.getInv());
+      },
+    });
   try {
 
 
@@ -543,6 +554,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const maxTotalMs = input.max_total_s !== undefined ? input.max_total_s * 1000 : undefined;
     const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
     stagedEnvConsumed = result.code === 0;
+    detachedEnd = { outcome: result.code === 0 ? 'ok' : 'failed', exitCode: result.code };
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent
 
     const parts: string[] = [];
@@ -584,6 +596,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   } catch (err: any) {
     const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
     releaseBusy(isOffline ? 'offline' : 'idle');
+    detachedEnd = { outcome: 'failed', reason: classifyExecFailure(err) };
     scope.abort(err.message);
     return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${err.message}`, classifyExecFailure(err), err.message);
   } finally {
@@ -592,5 +605,12 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // have reached it.
     if (stagedEnvPath && !stagedEnvConsumed) await removeMemberSecretFile(agent, stagedEnvPath);
   }
-} finally { extra?.signal?.removeEventListener('abort', abortHandler); }
+} finally {
+  caller.detach();
+  if (caller.detached()) {
+    const end = detachedEnd;
+    finishDetached(agent.id, 'execute_command', scope.getInv(), end ?? {});
+    logLine('execute_command', `caller had disconnected; command ended: ${end?.outcome ?? 'no result'}${end?.exitCode !== undefined ? ` exit=${end.exitCode}` : ''}${end?.reason ? ` reason=${end.reason}` : ''}`, agent, scope.getInv());
+  }
+}
 }

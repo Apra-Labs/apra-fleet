@@ -80,7 +80,7 @@ describe('expired bound secret: the CLI refusal matches the server view', () => 
     const before = credentialsFile();
 
     expect(() => cli.credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).toThrow(cli.BoundSecretError);
-    expect(() => cli.credentialUpdate(r, { expiresAt: null })).toThrow(/--persist/);
+    expect(() => cli.credentialUpdate(r, { expiresAt: null })).toThrow(`apra-fleet secret --set ${r}`);
     expect(() => cli.credentialUpdate(r, { members: '*' })).toThrow(`in use by: ${live}`);
     expect(() => cli.credentialUpdate(r, { network_policy: 'allow' })).toThrow(cli.BoundSecretError);
 
@@ -91,7 +91,7 @@ describe('expired bound secret: the CLI refusal matches the server view', () => 
 
   it('a session value cannot be set in the server, because the binding is read from the file', () => {
     const { r } = expiredBound();
-    expect(() => server.credentialSet(r, 'fresh-value', false, 'allow')).toThrow(/--persist/);
+    expect(() => server.credentialSet(r, 'fresh-value', false, 'allow')).toThrow(`apra-fleet secret --set ${r}`);
     expect(server.credentialResolve(r, 'alpha')).toHaveProperty('expired');
   });
 
@@ -106,7 +106,7 @@ describe('expired bound secret: the CLI refusal matches the server view', () => 
     expect(() => cli.credentialUpdate(r, { network_policy: 'allow' })).toThrow(cli.BoundSecretError);
   });
 
-  it('--set --persist from the CLI is the fix, and the server serves the new value', () => {
+  it('--set from the CLI is the fix, and the server serves the new value', () => {
     const { r } = expiredBound();
     cli.credentialSet(r, 'new-value', true, 'allow');
     expect(server.credentialResolve(r, 'anyone')).toHaveProperty('plaintext', 'new-value');

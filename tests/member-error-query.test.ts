@@ -78,6 +78,23 @@ describe('queryMemberToolErrors', () => {
     expect(!r.available && r.detail).toContain('E-TOOL');
   });
 
+  it('an install the probe recorded as older than the query_errors floor is not asked: no SSH round trip', async () => {
+    const member = makeTestAgent({ friendlyName: 'meq-046', os: 'linux', fleetMcp: { ...AVAILABLE, version: '0.4.6' } });
+    const d = deps(async () => callResult({ total: 0, entries: [] }));
+    const r = await queryMemberToolErrors(member, 10, { timeoutMs: 5000 }, d);
+    expect(r).toMatchObject({ available: false, sinceSeconds: 10 });
+    expect(!r.available && r.detail).toContain('0.4.6');
+    expect(d.cmds).toEqual([]);
+  });
+
+  it.each(['0.4.7', 'v0.4.7_1a2b3c'])('a %s install is asked', async (version) => {
+    const member = makeTestAgent({ friendlyName: 'meq-047', os: 'linux', fleetMcp: { ...AVAILABLE, version } });
+    const d = deps(async () => callResult({ total: 0, entries: [] }));
+    const r = await queryMemberToolErrors(member, 10, { timeoutMs: 5000 }, d);
+    expect(r).toEqual({ available: true, sinceSeconds: 10, total: 0, entries: [] });
+    expect(d.cmds).toHaveLength(1);
+  });
+
   it('a member install whose binary has no call verb: unavailable', async () => {
     const member = makeTestAgent({ friendlyName: 'meq-older', os: 'linux', fleetMcp: AVAILABLE });
     const d = deps(async () => ({ stdout: 'Usage: apra-fleet <command>', stderr: "unknown command 'call'", code: 1 }));

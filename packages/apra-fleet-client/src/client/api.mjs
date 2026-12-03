@@ -175,6 +175,11 @@
  *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
  *   result (including a 'max_total_time' that stopped a running dispatch);
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
+ * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
+ *   an execute_prompt whose MCP caller disconnected and that is still running:
+ *   { tool, inv, disconnectedAt, sessionId? } (sessionId: the session it runs in, when known).
+ *   Wait for it to end, then resume that session by explicit id rather than redoing the work.
+ *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.detachedDispatch`.
  * @property {string} [response] - The LLM's actual reply text on success.
  * @property {string} [sessionId] - The session id this dispatch landed on, when known --
  *   present on success AND on a 'usage_limit' or typed-failure result ('max_turns_exhausted',
@@ -614,7 +619,10 @@
  *   stored dispatch pid) or "fleet-process" (the member-side probe found a fleet-launched CLI process
  *   -- argv carries the dispatch prompt file plus this member's session id or quoted work folder;
  *   busyPid = the matched pid). busyPid is null when no pid was captured. Processes of the same CLI
- *   name that fleet did not launch never make a member busy.
+ *   name that fleet did not launch never make a member busy. detachedDispatch (when present): the
+ *   latest execute_prompt/execute_command whose MCP caller disconnected and that kept running --
+ *   { tool, inv, disconnectedAt, finishedAt?, outcome?: 'ok'|'failed', exitCode?, reason?, sessionId? };
+ *   finishedAt is absent while it still runs. No output. In server memory only.
  * @property {Object} [resources] - System resource snapshot: { cpu, memory, disk, gpu }
  * @property {string} [branch] - Current git branch in `folder`, when it is a git repo
  * @property {Object} [cloud] - Cloud instance details, for cloud-backed members only
@@ -1617,7 +1625,10 @@ export class ApraFleet {
     }
 
     /**
-     * Add a machine to the fleet.
+     * Add a machine to the fleet. A `{{secret.NAME}}` password naming a live
+     * secret, or one the secret's policy refuses, is an MCP error (isError).
+     * A name with no secret yet is collected out-of-band and stored with
+     * network policy deny.
      * @param {RegisterMemberOptions} options
      */
     async registerMember(options) {
@@ -1630,7 +1641,9 @@ export class ApraFleet {
      * provider/folder and re-composes for the member as updated (see
      * docs/api-reference.md).
      * The MCP result has `isError: true` (and the reason in its text and
-     * structuredContent) when a requested `fleet_install` did not happen.
+     * structuredContent) when a requested `fleet_install` did not happen, or
+     * when a `{{secret.NAME}}` password is a live secret or refused by the
+     * secret's policy (structuredContent.error 'secret_variable_denied').
      * @param {UpdateMemberOptions} options
      */
     async updateMember(options) {
@@ -1941,9 +1954,9 @@ export class ApraFleet {
      * (isError): a live name, persist false on a bound or persistent secret
      * (the error names both fixes: re-set with persist true, or delete the
      * persistent record first), or a delivery the waiting call refuses;
-     * nothing is stored. A field the user types on
-     * `apra-fleet secret --set` to answer it replaces the one passed here
-     * (docs/secret-variables.md).
+     * nothing is stored. A value the user enters with
+     * `apra-fleet secret --set` is stored with the fields passed here; flags
+     * typed on that command do not change them (docs/secret-variables.md).
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'deny', members?: string,
      *           ttl_seconds?: number }} options

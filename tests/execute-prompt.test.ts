@@ -8,6 +8,7 @@ import { addAgent, getAgent } from '../src/services/registry.js';
 import { executePrompt, buildFailureMessage, inFlightAgents, provisionedRemoteAgents } from '../src/tools/execute-prompt.js';
 import { getStallDetector } from '../src/services/stall/index.js';
 import { setStoredPid, clearStoredPid, getStoredPid, getAgentOS } from '../src/utils/agent-helpers.js';
+import { getDetached, runningDetached } from '../src/services/detached-dispatch.js';
 import { writeStatusline } from '../src/services/statusline.js';
 import { getOsCommands } from '../src/os/index.js';
 import type { SSHExecResult } from '../src/types.js';
@@ -1107,6 +1108,125 @@ describe('MCP disconnect cleanup (T10)', () => {
       inFlightAgents.delete(memberId);
       getStallDetector().stallCheckList.delete(memberId);
     }
+  });
+
+  // An MCP session's handler gets extra.signal (aborted by the SDK on an
+  // explicit cancel AND when the session's transport closes) plus
+  // extra.cancelSignal (aborted on an explicit cancel only).
+  it('caller disconnect (extra.signal aborted, cancelSignal not) neither kills nor aborts the dispatch; its outcome is recorded', async () => {
+    const sdk = new AbortController();
+    const cancel = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'disconnect-continues' });
+    memberId = member.id;
+    addAgent(member);
+
+    let dispatchSignalSeen: AbortSignal | undefined;
+    let finish!: (v: SSHExecResult) => void;
+    const commands: string[] = [];
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce((cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void, signal?: AbortSignal) => {
+        commands.push(cmd);
+        dispatchSignalSeen = signal;
+        setStoredPid(memberId, 4343);
+        onPid?.(4343);
+        return new Promise<SSHExecResult>((resolve) => { finish = resolve; });
+      })
+      .mockImplementation(async (cmd: string) => {
+        commands.push(cmd);
+        // The busy gate's liveness probe of the locked pid: still running.
+        return { stdout: cmd.includes('kill -0') ? 'ALIVE' : '', stderr: '', code: 0 };
+      });
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 },
+      { signal: sdk.signal, cancelSignal: cancel.signal },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    sdk.abort(); // the transport closed under the request
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(dispatchSignalSeen?.aborted).toBe(false);
+    expect(commands.some((c) => c.includes('4343') && !c.includes('kill -0'))).toBe(false);
+    expect(inFlightAgents.has(memberId)).toBe(true);
+    expect(runningDetached(memberId, 'execute_prompt')?.tool).toBe('execute_prompt');
+
+    // A re-issued call is busy-rejected with the detached record attached.
+    const again = await executePrompt({ member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 });
+    const sc = (again as { structuredContent?: Record<string, any> }).structuredContent;
+    expect(sc?.reason).toBe('busy');
+    expect(sc?.detachedDispatch).toMatchObject({ tool: 'execute_prompt' });
+    expect(sc?.detachedDispatch.finishedAt).toBeUndefined();
+
+    finish({ stdout: JSON.stringify({ type: 'result', result: 'done-after-disconnect', session_id: 'sess-detached' }), stderr: '', code: 0 });
+    const result = await promise;
+    expect(resultText(result)).toContain('done-after-disconnect');
+    expect(inFlightAgents.has(memberId)).toBe(false);
+    expect(getStallDetector().stallCheckList.has(memberId)).toBe(false);
+    expect(getDetached(memberId)).toMatchObject({ tool: 'execute_prompt', outcome: 'ok', exitCode: 0, sessionId: 'sess-detached' });
+    expect(getDetached(memberId)?.finishedAt).toBeTruthy();
+  });
+
+  it('a detached dispatch that fails records the typed reason it returned', async () => {
+    const sdk = new AbortController();
+    const cancel = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'disconnect-fails' });
+    memberId = member.id;
+    addAgent(member);
+
+    let finish!: (v: SSHExecResult) => void;
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce(() => new Promise<SSHExecResult>((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 },
+      { signal: sdk.signal, cancelSignal: cancel.signal },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    sdk.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    finish({ stdout: '', stderr: 'boom', code: 1 });
+    const result = await promise;
+    const reason = (result as { structuredContent?: { reason?: string } }).structuredContent?.reason;
+    expect(reason).toBeTruthy();
+    expect(getDetached(memberId)).toMatchObject({ tool: 'execute_prompt', outcome: 'failed', reason });
+  });
+
+  it('explicit cancel (cancelSignal) kills the member pid and aborts the dispatch', async () => {
+    const sdk = new AbortController();
+    const cancel = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'explicit-cancel' });
+    memberId = member.id;
+    addAgent(member);
+
+    const commands: string[] = [];
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce((_cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void, signal?: AbortSignal) => {
+        setStoredPid(memberId, 4444);
+        onPid?.(4444);
+        return new Promise<SSHExecResult>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('Command aborted by client')), { once: true });
+        });
+      })
+      .mockImplementation(async (cmd: string) => { commands.push(cmd); return { stdout: '', stderr: '', code: 0 }; });
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 600 },
+      { signal: sdk.signal, cancelSignal: cancel.signal },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    cancel.abort('user pressed Esc'); // the tracker aborts cancelSignal first,
+    sdk.abort('user pressed Esc');    // then the SDK aborts extra.signal
+    await vi.advanceTimersByTimeAsync(0);
+    const result = await promise;
+
+    expect(resultText(result)).toContain('aborted');
+    expect(commands.some((c) => c.includes('4444'))).toBe(true);
+    expect(inFlightAgents.has(memberId)).toBe(false);
+    expect(getDetached(memberId)).toBeUndefined();
   });
 
   it('abort signal unblocks execCommand and triggers finally cleanup when subprocess never exits', async () => {

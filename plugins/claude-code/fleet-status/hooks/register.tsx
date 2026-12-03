@@ -379,7 +379,7 @@ export function memberActionRows(a: MemberAction): number {
 
 /** The command that stores a value from another terminal, its input hidden. */
 export function cliCommand(name: string): string {
-  return `apra-fleet secret --set ${name} --persist`
+  return `apra-fleet secret --set ${name}`
 }
 
 let secretsInFlight: Promise<void> | undefined

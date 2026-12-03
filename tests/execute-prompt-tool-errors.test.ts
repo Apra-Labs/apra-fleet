@@ -122,6 +122,20 @@ describe('execute_prompt toolErrors', () => {
     expect(sc.toolErrors).toEqual({ available: true, sinceSeconds: WINDOW_S, total: 1, entries: [entry] });
     expect(queryCmds()).toHaveLength(1);
     expect(decoded(queryCmds()[0])).toContain(`"since_seconds":${WINDOW_S}`);
+    // The read is capped at 5 s, so it adds at most that to a remote dispatch.
+    expect(mockExecCommand.mock.calls.find(c => isQuery(c[0]))![1]).toBe(5_000);
+  });
+
+  it('a member install recorded as too old for query_errors is not queried; the dispatch succeeds', async () => {
+    const member = makeTestAgent({ friendlyName: 'te-046', os: 'linux', fleetMcp: { ...AVAILABLE, version: '0.4.6' } });
+    addAgent(member);
+    stub(async () => { throw new Error('a too-old install must not be queried'); });
+
+    const r = await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 120 });
+    const sc = structured(r);
+    expect(sc.response).toBe('ok');
+    expect(sc.toolErrors).toMatchObject({ available: false, sinceSeconds: WINDOW_S });
+    expect(queryCmds()).toEqual([]);
   });
 
   it('an older member install without query_errors: the dispatch succeeds and toolErrors says unavailable', async () => {

@@ -335,7 +335,7 @@ is rejected for them and `execute_command` should be used instead.
 
 **Output:** `structuredContent.response` carries the agent's reply text; `structuredContent.usage` carries token counts when available; `structuredContent.sessionId` carries the session ID if one was returned, including on failure outcomes (max turns, auth, server, overloaded, non-zero exit, empty response, dispatch failed) so callers can resume that session.
 
-**Tool errors:** once a dispatch ran, `structuredContent.toolErrors` carries every error the member's fleet server recorded for that member (see [`query_errors`](#query_errors)) in the last `sinceSeconds` seconds: the call's elapsed time, rounded up, plus 5 seconds of slack for the read's own start-up. Only entries with origin `session` are read: the engine's own calls made as that member (fleet-sprint's KB work, `apra-fleet call` sessions) are left out. That covers the dispatched agent's failed tool calls (which only the LLM CLI saw), but also any other session of that member running at the same time; entries do not say which. The window is relative, so clock differences do not matter. It is read in-process for a local member and over SSH (`apra-fleet call ... query_errors`) for a remote member, within one 20-second wall-clock bound that covers the whole read. A remote read is skipped while a caller's deadline may be about to expire: when under 2 seconds of `max_total_s` is left, or, with only `timeout_s` (an inactivity timeout, not a total), while the elapsed time is between `timeout_s` - 2 s and `timeout_s` + 30 s, where apra-fleet-client's deadline derived from `timeout_s` may still be pending. Shape: `{ available: true, sinceSeconds, total, entries }`, or `{ available: false, sinceSeconds, detail }` when the errors could not be read (an older member install without `query_errors`, an unverified install, an SSH failure or timeout, a skipped read, a cancelled call) -- never an empty list then. An empty list can still miss errors that happened: the member's fleet server restarted after the dispatch (the registry is in memory), or the agent reached fleet through an MCP entry not scoped to the member, so its errors were recorded with `member: null`. It is an FYI: execute_prompt takes no action on it, and a failed read never fails the dispatch. Calls where no dispatch ran (rejected before it, e.g. `busy`), interactive-session deliveries and results without `structuredContent` carry no `toolErrors`.
+**Tool errors:** once a dispatch ran, `structuredContent.toolErrors` carries every error the member's fleet server recorded for that member (see [`query_errors`](#query_errors)) in the last `sinceSeconds` seconds: the call's elapsed time, rounded up, plus 5 seconds of slack for the read's own start-up. Only entries with origin `session` are read: the engine's own calls made as that member (fleet-sprint's KB work, `apra-fleet call` sessions) are left out. That covers the dispatched agent's failed tool calls (which only the LLM CLI saw), but also any other session of that member running at the same time; entries do not say which. The window is relative, so clock differences do not matter. It is read in-process for a local member and over SSH (`apra-fleet call ... query_errors`) for a remote member, within one 5-second wall-clock bound that covers the whole read. A remote install the fleetMcp probe recorded as too old to have `query_errors` is not asked. A remote read is skipped while a caller's deadline may be about to expire: when under 2 seconds of `max_total_s` is left, or, with only `timeout_s` (an inactivity timeout, not a total), while the elapsed time is between `timeout_s` - 2 s and `timeout_s` + 30 s, where apra-fleet-client's deadline derived from `timeout_s` may still be pending. Shape: `{ available: true, sinceSeconds, total, entries }`, or `{ available: false, sinceSeconds, detail }` when the errors could not be read (a member install too old to have `query_errors`, an unverified install, an SSH failure or timeout, a skipped read, a cancelled call) -- never an empty list then. An empty list can still miss errors that happened: the member's fleet server restarted after the dispatch (the registry is in memory), or the agent reached fleet through an MCP entry not scoped to the member, so its errors were recorded with `member: null`. It is an FYI: execute_prompt takes no action on it, and a failed read never fails the dispatch. Calls where no dispatch ran (rejected before it, e.g. `busy`), interactive-session deliveries and results without `structuredContent` carry no `toolErrors`.
 
 **Error handling:**
 - If the prompt fails due to an authentication issue, returns actionable guidance (`provision_llm_auth`) instead of raw error output.
@@ -346,7 +346,7 @@ is rejected for them and `execute_command` should be used instead.
   - `acceptEdits` (no `unattended`, `unattended: false`, or `auto` on a model without auto support such as Haiku): `healable: true`; the refusal is a missing allow rule, healable with `compose_permissions` `grant`.
   - `auto` / `bypassPermissions`: the refusal came from the safety classifier or a deny rule. `healable: false` and `suggestedGrants` is empty (overall and per call): never grant it.
   - Any mode, a fleet tool outside the member allowlist (denied by the member's own `.claude/settings.local.json` on purpose): `healable: false`, `cause: "policy_deny"`, `suggestedGrants` empty -- the whole denial, even when other calls in it were missing an allow rule. Never grant it. Member-allowlisted tools (kb_*, code_*, ...) always have an allow rule in the composed config, so an acceptEdits session is not refused them.
-  - Default (no `fail_on_permission_denial`): the reply stands, as in v0.4.3. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
+  - Default (no `fail_on_permission_denial`): the reply stands. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
   - `fail_on_permission_denial: true` (fleet-sprint passes it): any refusal fails `reason: "permission_denied"` with the `permissionDenied` block, any partial reply in `response`, and the same session/usage/budget bookkeeping as a completed dispatch -- except a `healable: false` refusal on a complete reply, which stays a `permissionWarning`.
   - Either way a typed failure wins: a `max_turns_exhausted`, `auth`, `server`, `overloaded` or `workspace_not_trusted` result keeps its reason, with the refusals attached as `permissionDenied`.
 - `compose_permissions` `dry_run: true` returns the allow list it would deliver for the role/tags (plus detected stacks, plus the ledger when `project_folder` is given) as JSON `{"dry_run":true,"mode","stacks","allow"}` and writes nothing -- use it to check whether a grant is within the member's composed policy.
@@ -396,7 +396,7 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 1. Looks up the member.
 2. Resolves the working directory -- uses `run_from` if provided, otherwise the member's registered `workFolder`.
-3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...` (previously `-c: line N: ...`).
+3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...`.
 4. Executes via `strategy.execCommand()` with the specified timeout.
 5. Returns stdout, stderr, and exit code.
 
@@ -446,6 +446,8 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 3. Returns a human-readable status message.
 
 `stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
+
+**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process, and so does an HTTP fleet server shutting down -- also for dispatches already detached (a stdio server exits without killing anything). A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector and `timeout_s`/`max_total_s`, and releases its busy lock and temp files when it ends. `stop_prompt` ends a detached `execute_prompt`; for a detached `execute_command` it is best effort (the member keeps one stored pid, which a later dispatch replaces). Its outcome is shown in `member_detail` (`session.detachedDispatch`). While a detached `execute_prompt` runs, a new one is rejected `busy` with `structuredContent.detachedDispatch` (incl. `sessionId` when known); once it ended, its session is stored, so `resume: true` (or that session id) continues it. The fleet client (`packages/apra-fleet-client`) cancels its own unanswered requests before releasing a session (on `close()` and when a reconnect replaces it), so programmatic callers such as fleet-sprint keep kill-and-retry semantics; fleet-sprint never resets a member checkout after a busy rejection that names a detached holder.
 
 ### `monitor_task`
 
@@ -517,7 +519,7 @@ asks the operator for it out of band -- unless `non_interactive: true`, in
 which case it returns `ok: false`, reason `credential_missing`, with the
 field named in `structuredContent.message`. With no terminal available, the
 fallback text tells the operator to store the value as a named secret
-(`apra-fleet secret --set NAME --persist`) and pass `{{secret.NAME}}`.
+(`apra-fleet secret --set NAME`) and pass `{{secret.NAME}}`.
 
 **GitHub `gh` CLI login (`gh_login`):** the git credential helper is per member
 and per label, but the `gh` CLI keeps ONE login per OS user. Logging gh in
@@ -534,17 +536,17 @@ anyone's gh or git identity, provision it under its own `label` (for example
 `github-issues` with `git_access: "issues"`) and use that token per call
 through `vcs_credential_exec` with the same `label`.
 
-**Upgrade from 0.4.5 or older:** the helper is no longer registered in the
-global git config; fleet dispatches get it through `GIT_CONFIG_PARAMETERS`.
-The first re-provision of a label an older release deployed removes from the
-global key `credential.<scope>.helper` ONLY the values fleet wrote (its legacy
-helper path, then the empty reset entry if nothing else is left) -- never an
-operator's or another tool's helper -- unless another member runs as the same
-host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
+**Global git config:** the helper is not registered in the global git config;
+fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper
+is found on the global key `credential.<scope>.helper` (a legacy global
+helper), re-provisioning that label removes ONLY the values fleet wrote there
+(its helper path, then the empty reset entry if nothing else is left) -- never
+an operator's or another tool's helper -- unless another member runs as the
+same host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
 (`outcome`: `removed`, `not_present`, `kept_for_member`, `failed`) and a
 `[WARN] Upgrade:` line in the text say what happened. After `removed`, git run
-OUTSIDE fleet dispatches no longer gets the fleet token; to keep that, see
-[design-git-auth.md](design-git-auth.md) "Upgrading from 0.4.5 or older".
+OUTSIDE fleet dispatches does not get the fleet token; to keep that, see
+[the legacy global helper section of design-git-auth.md](design-git-auth.md#upgrading-from-045-or-older).
 `revoke_vcs_auth`, `remove_member` and the expiry cleanup apply the same
 value-scoped removal to a legacy entry.
 
@@ -564,7 +566,7 @@ expiry, so the earlier process's cleanup leaves the newer token in place).
 
 The deployed helper always uses the fixed git username
 `x-bitbucket-api-token-auth` (never an email). Re-provisioning a member whose
-helper still carries an email username (0.4.4) rewrites it. Verification runs
+helper still carries an email username rewrites it. Verification runs
 two channels against the member's `origin` remote: an authenticated REST
 `GET /2.0/repositories/<workspace>/<repo>` with `Authorization: Bearer`
 (`rest_unauthorized` on 401/403, `rest_failed` otherwise), then a
@@ -738,7 +740,7 @@ Deep-dive status for a single member -- connectivity, provider CLI, session stat
 Assembles a multi-section report covering:
 - **Connectivity:** SSH status, latency in ms, and auth method.
 - **LLM CLI:** Installed semver string and authentication method.
-- **Session:** Active session ID and last-used timestamp.
+- **Session:** Active session ID and last-used timestamp. `session.detachedDispatch` (when present): the most recent `execute_prompt`/`execute_command` whose caller disconnected -- `{ tool, inv, disconnectedAt, finishedAt?, outcome?, exitCode?, reason?, sessionId? }`, no output; `finishedAt` absent while it still runs. In memory, cleared by a server restart.
 - **System Resources:** CPU load, memory usage, and working folder disk space.
 - **Git:** Current branch in the member's working folder.
 - **Token Usage:** Accumulated lifetime token totals.

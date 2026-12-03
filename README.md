@@ -268,7 +268,7 @@ reader cannot parse, always falls back to the local SQLite provider -- see
 [Client-side provider selection](docs/knowledge-layer-design.md#client-side-provider-selection)
 for the exact selection rule and its fallback-construction invariant.
 `--token {{secret.NAME}}` stores a reference to a refreshable fleet secret instead of a token, so an
-expiring server token can be rotated with `apra-fleet secret --set NAME --persist -y` and no restart (see
+expiring server token can be rotated with `apra-fleet secret --set NAME` and no restart (see
 [Named credentials](docs/knowledge-layer.md#named-credentials-and-refreshers)). NAME can also be a
 live secret registered with `apra-fleet secret --live NAME ...`, whose script the
 fleet server runs to mint and cache the token itself (see
@@ -435,10 +435,10 @@ Store email secrets via the CLI:
 
 ```bash
 # SendGrid API key
-apra-fleet secret --set sendgrid_api_key --persist
+apra-fleet secret --set sendgrid_api_key
 
 # SMTP password
-apra-fleet secret --set smtp_password --persist
+apra-fleet secret --set smtp_password
 ```
 
 Or via the MCP tool (the path an LLM agent uses):
