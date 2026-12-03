@@ -1842,6 +1842,9 @@ field as before. The field is additive and needs no capabilities entry:
 every server MUST accept it on both routes (a request carrying it is never
 refused for it), and a server that does not count usage ignores it, which
 only over-counts engine reads and never changes what the read returns.
+Fleet's client tolerates a server that breaks this MUST: an uncounted read
+answered with HTTP 400 is retried once without the field (that read is then
+counted), and the client logs one WARN per server naming the refusal.
 Engine reads do not stamp `last_accessed`, so time-based decay that keys on
 it counts agent reads only: an INFERRED entry citing no source file that only
 the engine reads drops to UNVERIFIED once the window passes without a

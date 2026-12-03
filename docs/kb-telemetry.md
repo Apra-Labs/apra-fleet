@@ -50,6 +50,8 @@ never by a tool argument an agent could set:
 - `SqliteProvider.query` (FTS and id paths) and `touch` skip the bump there.
 - `HttpKbProvider` sends `count_usage=false` and `kb-server.ts` honours it.
   Every KB server must accept the field (one that does not count ignores it).
+  A server that answers HTTP 400 to it gets the read again without the field,
+  plus one WARN per server.
 
 Engine reads do not refresh `last_accessed` either, so decay counts agent reads
 only: an INFERRED entry citing no source file that only the engine reads drops

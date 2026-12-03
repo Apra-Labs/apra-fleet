@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -169,5 +169,48 @@ describe('http KB path: usage counting follows the caller kind', { timeout: GIT_
     expect(engine.status).toBe(200);
     expect(engine.body.top_entries.map((e: { id: string }) => e.id)).toContain(id);
     expect((await useCount(id)).use_count).toBe(1);
+  });
+});
+
+describe('http KB path: a server that refuses count_usage', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('an engine read is retried once without the field, answers, and is WARNed about once per server', async () => {
+    // A strict server: HTTP 400 on any request carrying count_usage, else an
+    // empty answer. No capabilities route (404: the defaults apply).
+    const seen: Array<{ path: string; count_usage: boolean }> = [];
+    const strict = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c: Buffer) => { raw += c.toString(); });
+      req.on('end', () => {
+        const url = new URL(req.url!, 'http://x');
+        const inBody = raw ? 'count_usage' in JSON.parse(raw) : false;
+        const has = url.searchParams.has('count_usage') || inBody;
+        if (url.pathname === '/api/kb/capabilities') { res.writeHead(404).end(); return; }
+        seen.push({ path: url.pathname, count_usage: has });
+        res.setHeader('Content-Type', 'application/json');
+        if (has) { res.writeHead(400).end(JSON.stringify({ title: 'unknown field count_usage' })); return; }
+        if (url.pathname === '/api/kb/prime') { res.end(JSON.stringify({ top_entries: [], fresh_summaries: [] })); return; }
+        res.end(JSON.stringify({ results: [] }));
+      });
+    });
+    await new Promise<void>(r => strict.listen(0, '127.0.0.1', () => r()));
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const kb = new HttpKbProvider(`http://127.0.0.1:${(strict.address() as AddressInfo).port}`, 'strict-token');
+      await runWithoutUsageCounting(async () => {
+        expect((await kb.query({ query: 'anything' })).results).toEqual([]);
+        expect((await kb.query({ query: 'again' })).results).toEqual([]);
+        expect((await kb.prime({ hint_symbols: ['x'] })).top_entries).toEqual([]);
+      });
+      expect(seen).toEqual([
+        { path: '/api/kb/query', count_usage: true }, { path: '/api/kb/query', count_usage: false },
+        { path: '/api/kb/query', count_usage: true }, { path: '/api/kb/query', count_usage: false },
+        { path: '/api/kb/prime', count_usage: true }, { path: '/api/kb/prime', count_usage: false },
+      ]);
+      const warns = warn.mock.calls.map(c => String(c[0])).filter(l => l.startsWith('[fleet:warn]') && l.includes('count_usage'));
+      expect(warns).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+      await new Promise<void>(r => { strict.close(() => r()); strict.closeAllConnections(); });
+    }
   });
 });
