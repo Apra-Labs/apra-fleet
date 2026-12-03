@@ -19,6 +19,7 @@ import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
 import { executeCommand } from '../src/tools/execute-command.js';
 import { fleetStatus, liveSecretsCompactLines, liveSecretsHealth } from '../src/tools/check-status.js';
 import { addAgent } from '../src/services/registry.js';
+import { credentialStoreList } from '../src/tools/credential-store-list.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { backupAndResetRegistry, makeTestLocalAgent, restoreRegistry, resultText } from './test-helpers.js';
 
@@ -227,5 +228,17 @@ describe('fleet_status lists every live secret', () => {
   it('with no live secrets the output has no live secret lines or key', async () => {
     expect(liveSecretsCompactLines([])).toBe('');
     expect(JSON.parse(await fleetStatus({ format: 'json' })).liveSecrets).toBeUndefined();
+  });
+});
+
+describe('credential_store_list shows a live secret expiry per token, never none', () => {
+  const expiryOf = async (n: string): Promise<string> =>
+    (JSON.parse(await credentialStoreList()) as Array<{ name: string; expiry: string }>).find((e) => e.name === n)!.expiry;
+
+  it('before a mint it says per token (none cached), after a mint the cached token remaining time', async () => {
+    const n = register('lst', mintJs('lst'));
+    expect(await expiryOf(n)).toBe('per token (none cached)');
+    await run(`echo {{secret.${n}}}`);
+    expect(await expiryOf(n)).toMatch(/^per token: (5\d|60)m \d+s remaining$|^per token: 1h 0m remaining$|^per token: 59m/);
   });
 });

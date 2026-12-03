@@ -314,6 +314,10 @@ never a value or stderr.
 The value of a long-running `execute_command` is fixed at launch, so it keeps a dead token
 until restarted. `monitor_task` reports it `expired` once that token's expiry passes.
 
+`credential_store_list` shows a live secret's expiry as `per token: <time remaining>` from its cached token, or `per token (none cached)` before the first mint. It never shows `none`, which would read as never expiring.
+
+A long-running task's command files (`main.cmd`, `restart.cmd` and the wrapper script, under `~/.fleet-tasks/<id>/` on the member) hold the resolved value, owner-only, while the task runs. The wrapper deletes them when the task ends, and the stop step in the `monitor_task` warning deletes them after killing it. A task killed by other means (a crash, a power loss) leaves them until you delete the task directory.
+
 ### Managing a live secret
 
 A live record has the same policy fields as a static one (see

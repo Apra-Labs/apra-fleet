@@ -2055,6 +2055,8 @@ export class ApraFleet {
      * The result payload is a JSON array of { name, scope, ... } entries;
      * extract it with parseToolJson(). An entry whose file record still holds
      * network policy confirm (read as allow) also carries stored_policy: 'confirm'.
+     * A live secret (kind: 'live') has expiry 'per token: <remaining>' from its cached
+     * token, or 'per token (none cached)' before one is minted; never 'none'.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

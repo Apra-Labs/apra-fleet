@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { credentialList } from '../services/credential-store.js';
+import { credentialList, lookupLiveSecret } from '../services/credential-store.js';
+import { getLiveTokenStatus } from '../services/live-secret-cache.js';
 
 export const credentialStoreListSchema = z.object({});
 
@@ -15,6 +16,18 @@ function formatRemaining(expiresAt: string): string {
   return `${s}s remaining`;
 }
 
+/**
+ * A live secret has no stored expiry: its token's expiry is the cached token's,
+ * or `per token` while no token is cached. Never `none`, which reads as never expires.
+ */
+function liveExpiry(name: string): string {
+  const rec = lookupLiveSecret(name);
+  const st = rec ? getLiveTokenStatus(name, rec) : null;
+  const at = st?.expiresAt ?? st?.tokenExpiry ?? null;
+  if (!at || Number.isNaN(new Date(at).getTime())) return 'per token (none cached)';
+  return `per token: ${formatRemaining(at)}`;
+}
+
 export async function credentialStoreList(): Promise<string> {
   const entries = credentialList();
   const display = entries.map(e => ({
@@ -25,7 +38,7 @@ export async function credentialStoreList(): Promise<string> {
     ...(e.storedPolicy ? { stored_policy: e.storedPolicy } : {}),
     created_at: e.created_at,
     members: e.allowedMembers === '*' ? '*' : e.allowedMembers.join(', '),
-    expiry: e.expiresAt ? formatRemaining(e.expiresAt) : 'none',
+    expiry: e.kind === 'live' ? liveExpiry(e.name) : e.expiresAt ? formatRemaining(e.expiresAt) : 'none',
   }));
   return JSON.stringify(display, null, 2);
 }

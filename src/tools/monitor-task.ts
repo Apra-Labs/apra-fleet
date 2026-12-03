@@ -45,6 +45,7 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
       'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
       'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
+      `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1" -Force -ErrorAction SilentlyContinue`,
       'echo stopped',
     ].join('; ');
     return {
@@ -58,7 +59,8 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       `p=$(cat ${pidFile} 2>/dev/null); if [ -n "$p" ]; then ` +
       `kids=$(pgrep -P "$p" 2>/dev/null); kill -9 "$p" 2>/dev/null; ` +
       `_fleet_kill_tree() { for c in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }; ` +
-      `for k in $kids; do _fleet_kill_tree "$k"; done; echo stopped; ` +
+      `for k in $kids; do _fleet_kill_tree "$k"; done; ` +
+      `rm -f ~/.fleet-tasks/${taskId}/main.cmd ~/.fleet-tasks/${taskId}/restart.cmd ~/.fleet-tasks/${taskId}/run.sh; echo stopped; ` +
       `else echo 'no task.pid: the task is not running'; fi`,
     description: `kill of the PID in ${pidFile} (the task wrapper, which ends its retry loop), then of that wrapper's child process trees`,
   };
