@@ -58,7 +58,7 @@ async function tierScenario(tag, beads, { members, roleMap, declared, tierOverri
             for (const [i, b] of beads.entries()) {
                 const id = tasks.find((t) => t.title === b.title).id;
                 ids[b.title] = id;
-                await rc(`bd update ${id} --set-metadata streak=lane-${i} --set-metadata streakOrder=1 --set-metadata model=${b.model}`, td);
+                await rc(`bd update ${id} --set-metadata streak=${b.lane || `lane-${i}`} --set-metadata streakOrder=${b.order || 1} --set-metadata model=${b.model}`, td);
             }
         },
         doerHandler: closeAll,
@@ -273,5 +273,26 @@ test('mock sprint: the member-tiers read fails under fail -- the launch is refus
         assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
         assert.match(scenario.error.message, /could not read member tiers \(fleet server unreachable\)/);
         assert.deepEqual(scenario.dispatched.filter((d) => d.agent), [], 'nothing was dispatched');
+    });
+});
+
+test('mock sprint: a [test] bead declared premium in a standard lane, doer A {cheap,standard}, tierFallback=fail -- runs at the lane tier, no WARN', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility test bead rides lane', async () => {
+        const IMPL = '[impl] elig lane standard';
+        const TEST = '[test] elig lane premium';
+        const { scenario, doers } = await tierScenario('elig-test-rides-lane', [
+            { title: IMPL, model: 'standard', lane: 'lane-x', order: 1 },
+            { title: TEST, model: 'premium', lane: 'lane-x', order: 2 },
+        ], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, declared: { orch: null, A: A_CS },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [
+            { title: IMPL, member: 'A', model: 'standard' },
+            { title: TEST, member: 'A', model: 'standard' },
+        ]);
+        assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing] WARN')).length, 0, 'no WARN');
     });
 });

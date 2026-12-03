@@ -5,6 +5,8 @@ import {
 } from '../fleet-sprint/tier-eligibility.mjs';
 import { resolveTierPolicy } from '../fleet-sprint/tier-policy.mjs';
 import { assignDoerWorklists } from '../fleet-sprint/worklists.mjs';
+import { plannedDoerTiers } from '../fleet-sprint/phases/develop.mjs';
+import { normalizeTierToken } from '../fleet-sprint/newtask-text.mjs';
 import { createDispatchAccounting, formatTierSummary } from '../fleet-sprint/dispatch-accounting.mjs';
 
 // Pure units for tier-eligible members (tier-eligibility.mjs), the
@@ -151,4 +153,17 @@ test('dispatch accounting: a fallback logs effective_tier, is not a mismatch, an
     assert.ok(summary.includes('- Tier fallbacks: premium->standard 2, standard->premium 1.'), JSON.stringify(summary));
     // No fallback -> no line (the summary is unchanged for runs without tier routing).
     assert.ok(!formatTierSummary([store[2]]).some((l) => l.includes('Tier fallbacks')));
+});
+
+test('plannedDoerTiers: a [test] bead rides its lane\'s tier, so a premium-declared test bead in a standard lane needs no premium doer', () => {
+    const laneBead = (id, title, model, order) => ({ id, title, metadata: { model, streak: 'lane-1', streakOrder: order } });
+    const beads = [laneBead('i1', '[impl] feature', 'standard', 1), laneBead('t1', '[test] feature', 'premium', 2)];
+    const policy = resolveTierPolicy('balanced', { tierFallback: 'fail' });
+    const planned = plannedDoerTiers({ beads, tierPolicy: policy, escalations: new Map(), normalizeTierToken });
+    assert.deepEqual(planned, [{ id: 'i1', tier: 'standard' }, { id: 't1', tier: 'standard' }]);
+    const r = routing({ A: A_CS, O: null }, { doer: ['A'], default: ['O'] }, { tierFallback: 'fail' });
+    assert.deepEqual(r.checkDoerTiers(planned), { warnings: [], unserved: [] });
+    // A lane split by tier still names the premium segment.
+    const split = plannedDoerTiers({ beads: [laneBead('i1', '[impl] a', 'standard', 1), laneBead('i2', '[impl] b', 'premium', 2), laneBead('t2', '[test] b', 'cheap', 3)], tierPolicy: policy, escalations: new Map(), normalizeTierToken });
+    assert.deepEqual(split, [{ id: 'i1', tier: 'standard' }, { id: 'i2', tier: 'premium' }, { id: 't2', tier: 'premium' }]);
 });

@@ -158,7 +158,7 @@ import { runPlanPhase } from './phases/plan.mjs';
 // already incremented; see each module's header for where its boundary is
 // drawn and why the loop control around it stayed here.
 import { runReplanPhase } from './phases/replan.mjs';
-import { runDevelopPhase } from './phases/develop.mjs';
+import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 // apra-fleet-3swo.6.5: the next two phase() boundaries -- the per-round Review
 // and the per-cycle Deploy. Review still runs inside the Develop/Review round
 // loop (so it too takes `devRounds` already incremented) and hands back the
@@ -341,7 +341,7 @@ import {
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
 import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, formatDoerTierRefusal, TierEligibilityError } from './tier-eligibility.mjs';
-import { holdTierEscalations, effectiveBeadTier } from './tier-escalation.mjs';
+import { holdTierEscalations } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
 import { runPremiumCapGate, holdPremiumCapBaseline } from './tier-cap.mjs';
@@ -4038,10 +4038,16 @@ async function runSprintCycle(context) {
                 bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
             ]);
             const targets = new Set(targetIssues);
-            const planned = scopeAll
-                .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
-                .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task')
-                .map((b) => ({ id: b.id, tier: effectiveBeadTier(b, sprintState.tierEscalations) || tierPolicy.doerDefault || 'standard' }));
+            // The tier each bead runs at, by Develop's own lane/segment rule
+            // (a [test] bead rides its lane's tier).
+            const planned = plannedDoerTiers({
+                beads: scopeAll
+                    .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
+                    .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task'),
+                tierPolicy,
+                escalations: sprintState.tierEscalations,
+                normalizeTierToken,
+            });
             const doerCheck = tierRouting.checkDoerTiers(planned);
             if (doerCheck.unserved.length > 0) {
                 const message = formatDoerTierRefusal(doerCheck.unserved, tierRouting.doerServedSummary());

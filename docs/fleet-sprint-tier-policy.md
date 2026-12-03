@@ -121,8 +121,9 @@ load: an eligible member that is busy is waited for.
   one (quality may drop); either uses the other direction when its own has no
   served tier. `fail` refuses, naming each role and tier.
 - Only tiers in play are checked. Fixed roles: the tiers the policy gives
-  them, at launch. Doers: the tiers of the open task beads, once the plan is
-  final (after plan review, before each cycle's first Develop dispatch); under
+  them, at launch. Doers: the tier each open task bead will run at (Develop's
+  own lane/segment rule, so a `[test]` bead rides its lane's tier), once the
+  plan is final (after plan review, before each cycle's first Develop dispatch); under
   `fail` the sprint stops there, naming each bead tier and the doers' served
   tiers. A doer pool serving `{cheap, standard}` with no premium bead runs
   normally.
