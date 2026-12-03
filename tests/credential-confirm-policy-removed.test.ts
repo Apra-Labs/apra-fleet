@@ -147,10 +147,11 @@ describe('a stored record with network_policy confirm', () => {
       logSpy.mockRestore();
     }
 
-    credentialUpdate(s, { members: 'a' });
+    // Any write of the file stores allow for every record, so the marker goes for all of them.
+    credentialUpdate(plain, { members: 'a' });
     const saved = fs.readFileSync(credPath, 'utf-8');
     expect(saved).not.toContain('storedPolicy');
-    expect(credentialList().find((c) => c.name === s)?.storedPolicy).toBeUndefined();
+    expect(credentialList().filter((c) => c.storedPolicy !== undefined)).toEqual([]);
   });
 
   it('logs one line naming the secret, however many times it is read', () => {

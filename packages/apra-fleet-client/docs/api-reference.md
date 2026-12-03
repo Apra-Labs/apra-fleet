@@ -456,7 +456,7 @@ Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,
 (`secret is in use by: <live secrets>`). `credentialStoreList` marks one with
 `kind: "live"`. A secret bound to a live secret stays when it expires, and
 `credentialStoreUpdate` refuses it until it has a new value. `credentialStoreSet`
-refuses a session value (`persist: false`) for a bound name. A live secret's network policy is checked before its script runs.
+refuses a session value (`persist: false`) for a bound name. Every deny policy a command names, static or live, is checked before any live secret's script runs.
 
 #### `queryErrors(options: QueryErrorsOptions)`
 

@@ -63,7 +63,7 @@ export interface CredentialMeta {
   expiresAt?: string;
   /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
   kind?: 'live';
-  /** The file still holds network policy confirm, which reads as allow until the record is next saved. */
+  /** The file still holds network policy confirm, read as allow; the next write of the file (any secret) stores allow. */
   storedPolicy?: 'confirm';
 }
 

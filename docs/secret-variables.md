@@ -71,7 +71,7 @@ This is a word check, not a network firewall:
 
 - A script that calls `curl` or `git push` inside itself is not blocked unless `command` or `restart_command` also has a listed word.
 
-There is no `confirm` policy. Passing `network_policy: confirm` or `secret --confirm` is refused with a message saying so. A secret stored with `confirm` reads as `allow` and writes one log line naming it. Until the record is next saved, `secret --list` shows its policy as `allow (stored as confirm)` and `credential_store_list` adds `stored_policy: "confirm"`. To block its network use, run `apra-fleet secret --update NAME --deny`.
+There is no `confirm` policy. Passing `network_policy: confirm` or `secret --confirm` is refused with a message saying so. A secret stored with `confirm` reads as `allow` and writes one log line naming it. Until the credential file is next written (any secret set, updated or deleted), `secret --list` shows its policy as `allow (stored as confirm)` and `credential_store_list` adds `stored_policy: "confirm"`. To block its network use, run `apra-fleet secret --update NAME --deny`.
 
 ### Who can use a secret: deny and allowedMembers
 
