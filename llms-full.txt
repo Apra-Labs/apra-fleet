@@ -2284,27 +2284,11 @@ Edge case accepted: X11 forwarding where `$DISPLAY` is set but the forwarded dis
 
 ---
 
-## The `! apra-fleet secret --set <name>` Pattern
+## Headless fallback
 
-On headless environments, the fallback message instructs the user to run:
+On headless environments, the fallback message names the credential and asks the user to store it as a named secret: run `apra-fleet secret --set NAME` in a terminal on the fleet machine (or use `credential_store_set`), then pass `{{secret.NAME}}` in the credential field when calling the tool again. The member name is never offered as the secret name.
 
-```
-! apra-fleet secret --set <actual-member-name>
-```
-
-The `!` prefix is the Claude Code "run in shell" operator -- it executes the command in the user's terminal without passing it to the LLM. This is the **single-terminal approach**: the user does not need to open a second window; they run the secret collection command inline in the same Claude Code session.
-
-The message includes the **actual member name** (not a placeholder). The member name is available at the point `launchAuthTerminal` is called -- it is passed as the `memberName` parameter.
-
-**Full fallback message text (Linux headless, credential-collection mode):**
-```
-fallback:No graphical display detected (SSH or headless session).
-
-Run this in a separate terminal to provide the credential:
-  ! apra-fleet secret --set <memberName>
-
-Alternatively, pre-store the value with credential_store_set and reference it as {{secret.NAME}} in the credential field.
-```
+Never enter a secret through an agent's shell escape, such as Claude Code's `!` prefix: it runs with no terminal, so `secret --set` refuses, and piping the value with `-y` would put it in the session transcript.
 
 For what `credential_store_set` does with the value it collects, see [Storing and re-setting a secret](../secret-variables.md#storing-and-re-setting-a-secret).
 
@@ -2312,9 +2296,9 @@ The `fallback:` prefix is a protocol marker consumed by `collectOobInput` to dis
 
 ---
 
-## Fallback: Second Terminal
+## Second terminal
 
-When the `!` operator isn't available or the user is in a non-Claude Code context, the fallback instruction is to open a second terminal and run `apra-fleet secret --set <memberName>` there. Because the UDS socket is a filesystem object, the second terminal's `apra-fleet secret --set` process connects to the same socket and delivers the credential to the waiting fleet server -- no GUI required.
+The user runs `apra-fleet secret --set NAME` in any terminal on the fleet machine. Because the UDS socket is a filesystem object, the second terminal's `apra-fleet secret --set` process connects to the same socket and delivers the credential to the waiting fleet server -- no GUI required.
 
 ---
 

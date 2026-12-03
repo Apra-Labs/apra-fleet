@@ -619,8 +619,9 @@ export function buildHeadlessFallback(memberName: string, reason: string, extraA
     ? extraArgs[promptIdx + 1]
     : (extraArgs?.includes('--api-key') ? `Enter API key for ${memberName}` : `Enter password for ${memberName}`);
   return `fallback:${reason}\n\nNo terminal is available to ask for this credential: "${promptLabel}".`
-    + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential) in a separate terminal:`
-    + `\n  ! apra-fleet secret --set NAME`
+    + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential): run`
+    + `\n  apra-fleet secret --set NAME`
+    + `\nin a terminal on the fleet machine`
     + `\n(or use credential_store_set), then pass {{secret.NAME}} in the credential field when calling the tool again.`;
 }
 

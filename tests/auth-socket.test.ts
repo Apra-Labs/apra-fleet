@@ -729,7 +729,9 @@ describe('auth-socket', () => {
     it('emits a named-secret --set instruction (never the member name) for credential-collection mode (no extraArgs)', () => {
       stubHeadless();
       const msg = launchAuthTerminal('my-member', [], () => {});
-      expect(msg).toContain('! apra-fleet secret --set NAME\n');
+      expect(msg).toContain('\n  apra-fleet secret --set NAME\nin a terminal on the fleet machine');
+      // Never an agent shell-escape (`!`): it has no terminal, and -y would put the value in the transcript.
+      expect(msg).not.toMatch(/!\s*apra-fleet/);
       expect(msg).not.toContain('secret --set my-member');
       expect(msg).toContain('{{secret.NAME}}');
     });
@@ -737,7 +739,8 @@ describe('auth-socket', () => {
     it('emits a named-secret --set instruction (never the member name) for API-key mode (--api-key flag)', () => {
       stubHeadless();
       const msg = launchAuthTerminal('my-member', ['--api-key'], () => {});
-      expect(msg).toContain('! apra-fleet secret --set NAME\n');
+      expect(msg).toContain('\n  apra-fleet secret --set NAME\nin a terminal on the fleet machine');
+      expect(msg).not.toMatch(/!\s*apra-fleet/);
       expect(msg).not.toContain('secret --set my-member');
     });
   });
