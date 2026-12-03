@@ -1010,9 +1010,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:32:17.001Z",
       "source_file_hashes": {
-        "memory-contract/v1/INVENTORY.md": "096de6d1ecbaff1f85613bd849ffc1b6fc47a646",
-        "memory-contract/v1/generate-contract.mjs": "496188d83a962b05aa64b5cab5dc3fec6217240a",
-        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "memory-contract/v1/INVENTORY.md": "c52a5f67f7cb17c6344e815459c96f5d2f797bc3",
+        "memory-contract/v1/generate-contract.mjs": "596da6dd861553aa29a512ba699899424732485c",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
         "tests/memory-contract-roster-guard.test.ts": "4b30b1181945497d4ba3a4123208f4b73de1fae4"
       }
     },
@@ -3221,7 +3221,7 @@
         "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
         "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
         "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
-        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
         "src/tools/execute-prompt.ts": "122c0db250fc968b7080243fcd03c1f7c84d5d45",
         "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
       }
@@ -4016,11 +4016,11 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:32:09.760Z",
       "source_file_hashes": {
-        "src/commands/kb-server.ts": "598a62dc66ccc386e963193d9335d510912b4af8",
-        "src/services/knowledge/http-provider.ts": "4f769b54ce361ad887076ff777b80146947205b7",
+        "src/commands/kb-server.ts": "0369dc6d10ceeb0e9ebf9ce3755d5c2650c268ef",
+        "src/services/knowledge/http-provider.ts": "3ce25f55f6e26e8c6d05b217f734d7816fa38c6c",
         "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
-        "src/services/knowledge/sqlite-provider.ts": "02ff13567e71601bd6b6691ae64bfe2948593b05",
-        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
         "tests/knowledge/kb-usage-counting.test.ts": "381c1e12f1e3354c8121597450104181726379b4"
       }
     },
@@ -5722,7 +5722,7 @@
       "updated_at": "2026-12-03T13:52:28.545Z",
       "source_file_hashes": {
         "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
-        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
         "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
       }
     },
