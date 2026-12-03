@@ -909,6 +909,26 @@
       }
     },
     {
+      "id": "28f5aae0-9b97-48b6-a297-2256c7a31d4e",
+      "type": "knowledge",
+      "title": "Fatal-diagnostics guard logs a broken output pipe once and never publishes it as terminal",
+      "summary": "installFatalDiagnosticsGuard drops repeated EPIPE-on-write / ERR_STREAM_DESTROYED errors after one WARN line, because logging them writes to the same dead stdout and feeds an endless uncaughtException loop. test/fatal-diagnostics-broken-pipe.test.mjs pins it with a unit test and a child process whose stdout reader is closed.",
+      "symbols": [
+        "installFatalDiagnosticsGuard",
+        "isBrokenOutputPipeError"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/fatal-diagnostics.mjs",
+        "packages/apra-fleet-se/test/fatal-diagnostics-broken-pipe.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T03:46:07.535Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/fatal-diagnostics.mjs": "d240b84b0ad3c8d22deb04c6ea7255a304d8261a",
+        "packages/apra-fleet-se/test/fatal-diagnostics-broken-pipe.test.mjs": "e4ac72e7f6d4571f33dc1acf94f437745667b3e3"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
