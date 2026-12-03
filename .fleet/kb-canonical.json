@@ -2111,6 +2111,27 @@
       }
     },
     {
+      "id": "60e41f7b-2852-425f-ad7b-daefbbef15ba",
+      "type": "knowledge",
+      "title": "APRA_FLEET_KB_EMBED=off is read at provider build; live e2e must delete it for the child server",
+      "summary": "kbEmbedderSource() reads APRA_FLEET_KB_EMBED when a SqliteProvider is built. tests/setup.ts sets it to off for vitest, so a spawned built server in an e2e test inherits off unless the test deletes it from the child env.",
+      "symbols": [
+        "kbEmbedderSource"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-providers.ts",
+        "tests/setup.ts",
+        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T09:18:14.043Z",
+      "source_file_hashes": {
+        "src/services/knowledge/kb-providers.ts": "6eddcf97cfb502686fa7573a5a83498d6be3123a",
+        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts": "f3b233e98a409b490b71b5cfd963ee5652780f28",
+        "tests/setup.ts": "48de243e056fb1644455f264fb735f74f4b0259c"
+      }
+    },
+    {
       "id": "64bedb7a-8a2d-46ba-9586-6254a88f6dcd",
       "type": "knowledge",
       "title": "dispatchReview has exactly two consumers, Review and Re-Review, not three",
