@@ -940,6 +940,30 @@
       }
     },
     {
+      "id": "28e7b3bf-5049-4db9-86b7-919b3956ab52",
+      "type": "learning",
+      "title": "runner.js agent() wrapper's agentRaw call text is regex-pinned by the dispatch pin tests",
+      "summary": "planning-role-dispatch-pins and execution-role-dispatch-pins assert, by regex over runner.js source, that the wrapper calls agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts }). Adding another key inside that object literal fails both pins and the phase3 nested-suite gate; add new per-dispatch opts to opts earlier in the wrapper instead.",
+      "symbols": [
+        "agentRaw",
+        "sprintMutexId"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:31.612Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "8c049eb44ab17c481607a16f83cfbc1a999456a5",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs": "bfe6e7ab9fd2abf16f364b7f640e5a12863e93d2",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
@@ -5536,6 +5560,29 @@
       "updated_at": "2026-10-06T10:58:52.734Z"
     },
     {
+      "id": "f5b6ec39-e744-4fc4-943d-73ade93201dd",
+      "type": "knowledge",
+      "title": "KB-off gate exempts engine-origin member sessions by design",
+      "summary": "During a kb_off execute_prompt, only non-engine member sessions of that member lose kb_* tools and get E-KB-OFF. Engine-origin sessions (origin=engine) still list and call kb_* so another sprint's engine bookkeeping on the member is not refused.",
+      "symbols": [
+        "scopeGatedServer",
+        "memberKbOffState",
+        "beginMemberKbOff"
+      ],
+      "source_files": [
+        "src/services/tool-registry.ts",
+        "src/services/kb-off-members.ts",
+        "tests/member-kb-off-scope.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:28.545Z",
+      "source_file_hashes": {
+        "src/services/kb-off-members.ts": "bde5fb0254175d3192082be1530aa87a000bcda6",
+        "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
+        "tests/member-kb-off-scope.test.ts": "bf257c907c28f7a057d60b1896dc98b4fd9a5b60"
+      }
+    },
+    {
       "id": "f5c5d252-51e0-4107-a55f-c4eba27ea15d",
       "type": "knowledge",
       "title": "gitnexus readiness fences a live analyze before meta completeness",
@@ -5718,33 +5765,6 @@
       }
     },
     {
-      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
-      "type": "knowledge",
-      "title": "Doer and reviewer kb_used/kb_wrong are consumed in the kb-apply post-result step",
-      "summary": "runner.js's 'kb-apply' step records [kb-usage] for doer/reviewer personas through sprintState.kbUsage; kb_wrong ids join the final review demotion block via the reportedWrong option of createKbWorkClient.",
-      "symbols": [
-        "recordKbUsage",
-        "vetKbUsage",
-        "createKbUsageTracker",
-        "buildKbUsageSection",
-        "buildKbUsageReport"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/kb-usage.mjs",
-        "packages/apra-fleet-se/fleet-sprint/runner.js",
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-03T12:13:19.344Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb-usage.mjs": "e33eb04a096d3062addd1db15335a1efc96c5b0a",
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "4212bdeb58927825985cfaafcb898012a94c3bd7",
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "855456c46d109cc46d0ee9ff8b3fab3f700e6ca0",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "0a6f1f08724b82008f508a6fbf0937f6cb4ece36"
-      }
-    },
-    {
       "id": "ff02b32b-5d77-4af5-ad6b-0d7288e2476f",
       "type": "knowledge",
       "title": "dolt-orphan-sweep owner scoping is opt-in via FLEET_SE_SWEEP_OWNER_DATA_DIR, and must stay opt-in",
@@ -5852,6 +5872,15 @@
       "evidence_files": [
         "tests/retired-name-guard.test.ts",
         "docs/install.md"
+      ]
+    },
+    {
+      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
+      "at": "2026-12-03T13:52:42.560Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: no reviewer re-verified it by the final review, the sprint's last review (retries exhausted)",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js"
       ]
     }
   ]
