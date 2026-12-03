@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn, execSync, execFileSync, ChildProcess } from 'node:child_process';
 import { FLEET_DIR } from '../paths.js';
 import { encryptPassword } from '../utils/crypto.js';
@@ -584,6 +585,27 @@ export async function collectOobApiKey(
 }
 
 /**
+ * Resolve dist/index.js (the CLI entry) from this module's file URL. Uses
+ * fileURLToPath: `new URL(u).pathname` yields "/C:/..." on Windows, which
+ * path.resolve turns into "C:\C:\...". `windows` forces Windows semantics so the
+ * Windows case is testable on any host.
+ */
+export function resolveDevIndexJs(moduleUrl: string, windows: boolean = process.platform === 'win32'): string {
+  const api = windows ? path.win32 : path.posix;
+  let file: string;
+  try {
+    file = fileURLToPath(moduleUrl, { windows });
+  } catch {
+    // The URL shape does not match the requested OS semantics (e.g. a POSIX
+    // module URL while process.platform is overridden). Never crash: use the
+    // URL's own path with POSIX path semantics.
+    const p = decodeURIComponent(new URL(moduleUrl).pathname);
+    return path.posix.resolve(path.posix.dirname(p), '..', 'index.js');
+  }
+  return api.resolve(api.dirname(file), '..', 'index.js');
+}
+
+/**
  * Resolve the command to invoke this binary's `secret` subcommand.
  * All credential collection (password, API key) routes through `secret --set`.
  * Returns [command, ...args] suitable for spawn().
@@ -610,7 +632,7 @@ function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string
   } catch { /* not SEA */ }
 
   // Dev mode: node <path-to-index.js> <command>
-  const indexJs = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'index.js');
+  const indexJs = resolveDevIndexJs(import.meta.url);
   return { cmd: process.argv[0], args: [indexJs, ...cmdArgs] };
 }
 
