@@ -218,7 +218,7 @@ describe('agy provider uses user-config for display name', () => {
       tier: 'cheap',
     });
     // Default cheap model id (AGY's stable slug, not a display name)
-    expect(cmd).toContain('gemini-3.8-flash-low');
+    expect(cmd).toContain('gemini-4-hydrogen-medium');
   });
 
   it('uses user-config override when config is present', async () => {
@@ -252,6 +252,6 @@ describe('agy provider uses user-config for display name', () => {
       tier: 'standard',
     });
     // standard not overridden -- should use hardcoded default
-    expect(cmd).toContain('gemini-3.8-flash-high');
+    expect(cmd).toContain('gemini-4-neon-high');
   });
 });

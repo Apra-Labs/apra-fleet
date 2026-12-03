@@ -1,0 +1,107 @@
+import type { Agent, SSHExecResult } from '../types.js';
+import type { ProviderAdapter, ModelCatalogEntry, InvalidModelRejection } from '../providers/provider.js';
+import { getStrategy } from './strategy.js';
+import { getOsCommands } from '../os/index.js';
+import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+
+export type ModelListExecFn = (command: string, timeoutMs?: number) => Promise<SSHExecResult>;
+
+const LIST_MODELS_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs the provider CLI's model listing on the member (wrapped for the
+ * member's OS and shell by OsCommands.agentCommand) and returns the catalog in
+ * the CLI's order. null when the provider has no listing, the command fails,
+ * or it lists nothing -- callers must treat that as "unknown", never as "no
+ * models are valid".
+ */
+export async function listProviderModels(
+  agent: Agent,
+  provider: ProviderAdapter,
+  exec?: ModelListExecFn,
+): Promise<ModelCatalogEntry[] | null> {
+  if (!provider.listModelsArgs || !provider.parseModelList) return null;
+  const run: ModelListExecFn = exec ?? ((cmd, t) => getStrategy(agent).execCommand(cmd, t));
+  const cmd = getOsCommands(getAgentOS(agent), getAgentShell(agent)).agentCommand(provider, provider.listModelsArgs());
+  try {
+    const r = await run(cmd, LIST_MODELS_TIMEOUT_MS);
+    if (r.code !== 0) return null;
+    const entries = provider.parseModelList(r.stdout ?? '');
+    return entries.length > 0 ? entries : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The model to retry an invalid-model rejection with: the first model the
+ * catalog lists (the CLI lists its best model first). Falls back to mapping the
+ * first name the rejection lists back to its id via the catalog. null when
+ * neither yields a model different from the rejected one.
+ */
+export function pickFallbackModel(
+  rejectedModel: string,
+  rejection: InvalidModelRejection,
+  catalog: ModelCatalogEntry[] | null,
+): string | null {
+  if (!catalog || catalog.length === 0) return null;
+  const candidates: string[] = [catalog[0].id];
+  const firstListed = rejection.availableNames[0];
+  if (firstListed) {
+    const mapped = catalog.find(e => e.displayName === firstListed || e.id === firstListed);
+    if (mapped) candidates.push(mapped.id);
+  }
+  return candidates.find(c => c !== rejectedModel) ?? null;
+}
+
+/** The names to show a caller as valid: catalog ids (with display names)
+ *  when known, else the names the rejection itself listed. */
+export function describeAvailableModels(rejection: InvalidModelRejection | null, catalog: ModelCatalogEntry[] | null): string[] {
+  if (catalog && catalog.length > 0) {
+    return catalog.map(e => (e.displayName ? `${e.id} (${e.displayName})` : e.id));
+  }
+  return rejection?.availableNames ?? [];
+}
+
+export interface ModelTierValidation {
+  warnings: string[];
+}
+
+/**
+ * Checks model_tiers against the provider's model listing on the member.
+ * Warns (never refuses) for ids the listing does not contain, like
+ * validateOpenCodeModelTiers; when the listing cannot be run, warns that the
+ * tiers were saved unchecked. Returns no warnings for a provider without a
+ * listing.
+ */
+export async function validateProviderModelTiers(
+  agent: Agent,
+  provider: ProviderAdapter,
+  modelTiers: { cheap?: string; standard?: string; premium?: string },
+  exec?: ModelListExecFn,
+): Promise<ModelTierValidation> {
+  if (!provider.listModelsArgs || !provider.parseModelList) return { warnings: [] };
+  const specified = Object.entries(modelTiers)
+    .filter(([, v]) => !!v)
+    .map(([tier, model]) => ({ tier, model: model as string }));
+  if (specified.length === 0) return { warnings: [] };
+  const listCmd = provider.cliCommand(provider.listModelsArgs());
+  const catalog = await listProviderModels(agent, provider, exec);
+  if (!catalog) {
+    return {
+      warnings: [`model_tiers were saved without checking: "${listCmd}" could not be run on the member. A model the CLI does not accept fails or falls back at dispatch time.`],
+    };
+  }
+  const ids = new Set(catalog.map(e => e.id));
+  const invalid = specified.filter(({ model }) => !ids.has(model));
+  if (invalid.length === 0) return { warnings: [] };
+  const invalidList = invalid.map(({ tier, model }) => `${tier}="${model}"`).join(', ');
+  const availableList = describeAvailableModels(null, catalog).map(m => `  - ${m}`).join('\n');
+  return {
+    warnings: [
+      `The following model_tiers models were not found in "${listCmd}": ${invalidList}\n`
+      + `  Available models:\n${availableList}\n`
+      + `  Use update_member to correct model_tiers.`,
+    ],
+  };
+}

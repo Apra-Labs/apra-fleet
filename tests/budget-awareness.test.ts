@@ -286,7 +286,7 @@ describe('budget-awareness: estimateDispatchCost pricing', () => {
   for (const provider of ['agy', 'opencode', 'codex', 'copilot'] as const) {
     it(`non-Claude (${provider}) usage without cache fields prices input+output only, no NaN`, () => {
       const m = makeTestAgent({ id: `m-${provider}`, llmProvider: provider });
-      const tiers = { agy: 'gemini-3.8-flash-low', opencode: 'opencode/north-mini-code-free', codex: 'gpt-5.4', copilot: 'claude-sonnet-4-5' };
+      const tiers = { agy: 'gemini-4-hydrogen-medium', opencode: 'opencode/north-mini-code-free', codex: 'gpt-5.4', copilot: 'claude-sonnet-4-5' };
       const p = { modelTiers: () => ({ cheap: tiers[provider], standard: tiers[provider], premium: tiers[provider] }) } as unknown as ProviderAdapter;
       const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
       const cost = estimateDispatchCost(m, p, 'standard', usage, 'dollars');

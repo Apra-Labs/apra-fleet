@@ -74,9 +74,9 @@ each adapter's `modelTiers()`; override them per provider in
 
 | Tier | Purpose | Claude | Antigravity | OpenAI Codex | Copilot | OpenCode |
 |------|---------|--------|-------------|--------------|---------|----------|
-| **cheap** | Execution, status, tests, deploys | `haiku` | `gemini-3.5-flash-lite` | `gpt-5.4-mini` | `claude-haiku-4-5` | `opencode/north-mini-code-free` |
-| **standard** | Construction, code, config | `sonnet` | `gemini-3.5-flash` | `gpt-5.4` | `claude-sonnet-4-5` | `opencode/deepseek-v4-flash-free` |
-| **premium** | Planning, review, architecture | `opus` | `claude-sonnet-4.6` | `gpt-5.4` (no separate tier) | `claude-opus-4-5` | `opencode/nemotron-3-ultra-free` |
+| **cheap** | Execution, status, tests, deploys | `haiku` | `gemini-4-hydrogen-medium` | `gpt-5.4-mini` | `claude-haiku-4-5` | `opencode/north-mini-code-free` |
+| **standard** | Construction, code, config | `sonnet` | `gemini-4-neon-high` | `gpt-5.4` | `claude-sonnet-4-5` | `opencode/deepseek-v4-flash-free` |
+| **premium** | Planning, review, architecture | `opus` | `gemini-4-neon-xhigh` | `gpt-5.4` (no separate tier) | `claude-opus-4-5` | `opencode/nemotron-3-ultra-free` |
 
 **Note:** Codex lacks a distinct premium tier beyond its best model. Copilot
 exposes Anthropic's Claude models directly, so it uses the same tier names.

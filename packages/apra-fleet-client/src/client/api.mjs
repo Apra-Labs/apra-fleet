@@ -147,7 +147,10 @@
  *   'provider_none' (member has llm_provider none; use execute_command; no LLM call) |
  *   'agent_file_not_found' (the named `agent` file is missing on the member; no LLM call) |
  *   'interactive_failed' (interactive-session delivery failed, the session died, or the wait
- *   timed out; `dispatched:false` only when delivery itself failed) | ...
+ *   timed out; `dispatched:false` only when delivery itself failed) |
+ *   'invalid_model' (the provider CLI refused the model, and no fallback was found or the
+ *   fallback was refused too; carries requestedModel, fallbackModel when one was tried, and
+ *   availableModels) | ...
  *   Early rejections that invoked no LLM carry `dispatched: false`.
  * @property {PermissionDenied} [permissionDenied] - Present when `reason === 'permission_denied'`:
  *   the member CLI refused tool calls (AGY headless mode auto-denies them and exits 0; Claude
@@ -166,7 +169,14 @@
  *   premium model reports 'standard'). null when the caller passed a literal model id. Present
  *   on every result that got as far as model resolution (success and later failures).
  * @property {string} [resolved_model] - The concrete model string actually passed to the
- *   provider (the model of resolved_tier).
+ *   provider (the model of resolved_tier), or the fallback that ran (see modelFallback).
+ * @property {{requestedModel: string, fallbackModel: string, message: string}} [modelFallback] -
+ *   Present when the provider CLI refused the requested model and the dispatch was retried once
+ *   on the first model the CLI lists: names both models and the setting to fix (the member's
+ *   model_tiers, or the defaults). A warning on whatever result follows.
+ * @property {string} [requestedModel] - On an 'invalid_model' failure: the refused model.
+ * @property {string} [fallbackModel] - On an 'invalid_model' failure: the fallback also refused.
+ * @property {string[]} [availableModels] - On an 'invalid_model' failure: the models the CLI accepts.
  * @property {PermissionDenied} [permissionWarning] - Present on a SUCCESSFUL dispatch whose
  *   session refused tool calls without failing it: a healable:false refusal (never grant it),
  *   or any Claude refusal when `fail_on_permission_denial` was not set. A logged warning.
@@ -432,9 +442,9 @@
  * @property {number} [cloud_idle_timeout_min] - Minutes of inactivity before auto-stop (default: 30)
  * @property {string} [cloud_activity_command] - Custom shell command for workload detection. Must output "busy" or "idle" on stdout.
  * @property {"claude" | "codex" | "copilot" | "agy" | "opencode" | "none"} [llm_provider] - LLM provider for this member (default: "claude")
- * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
- * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
- * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
+ * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
+ * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
+ * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
  * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. A single model fills all tiers.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Code-intelligence provider for this member (default: fleet-wide config)
  * @property {string} [category] - Optional group label
@@ -468,9 +478,9 @@
  * @property {number} [cloud_idle_timeout_min] - Minutes of inactivity before auto-stop
  * @property {string} [cloud_activity_command] - Custom shell command for workload detection. Must output "busy" or "idle". Pass empty string to clear.
  * @property {"claude" | "codex" | "copilot" | "agy" | "opencode"} [llm_provider] - Change the LLM provider
- * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
- * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
- * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Change custom premium model
+ * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
+ * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
+ * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Change custom premium model
  * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. A single model fills all tiers.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Change the code-intelligence provider for this member
  * @property {string} [category] - Group label

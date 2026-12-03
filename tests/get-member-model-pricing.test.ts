@@ -29,9 +29,9 @@ describe('get_member_model_pricing', () => {
   it('agy member with no override returns provider default pricing', async () => {
     addAgent(makeTestAgent({ id: 'm-agy', friendlyName: 'agy-member', llmProvider: 'agy' }));
     const result = JSON.parse(await getMemberModelPricing({ member_id: 'm-agy' }));
-    expect(result.pricing.cheap.model).toBe('gemini-3.8-flash-low');
-    expect(result.pricing.standard.model).toBe('gemini-3.8-flash-high');
-    expect(result.pricing.premium.model).toBe('gemini-3.1-pro-high');
+    expect(result.pricing.cheap.model).toBe('gemini-4-hydrogen-medium');
+    expect(result.pricing.standard.model).toBe('gemini-4-neon-high');
+    expect(result.pricing.premium.model).toBe('gemini-4-neon-xhigh');
     expect(result.pricing.premium.promptPrice).toBeGreaterThan(0);
   });
 

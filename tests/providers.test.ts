@@ -1073,9 +1073,9 @@ describe('AgyProvider', () => {
   it('modelTiers and modelForTier return correct mappings', () => {
     // Pinned against `agy models` (1.2.8): AGY rejects an unknown --model
     // outright, so a stale slug here fails the dispatch, it does not degrade.
-    expect(p.modelForTier('cheap')).toBe('gemini-3.8-flash-low');
-    expect(p.modelForTier('standard')).toBe('gemini-3.8-flash-high');
-    expect(p.modelForTier('premium')).toBe('gemini-3.1-pro-high');
+    expect(p.modelForTier('cheap')).toBe('gemini-4-hydrogen-medium');
+    expect(p.modelForTier('standard')).toBe('gemini-4-neon-high');
+    expect(p.modelForTier('premium')).toBe('gemini-4-neon-xhigh');
   });
 
   it("permissionConfigPaths is the member's own HOME-anchored agy project file", () => {

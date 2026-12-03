@@ -356,7 +356,7 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
     vi.useRealTimers();
   });
 
-  it('execute_prompt with model "gemini-3.1-pro-high" produces --model "gemini-3.1-pro-high" on POSIX and Windows', async () => {
+  it('execute_prompt with model "gemini-4-neon-xhigh" produces --model "gemini-4-neon-xhigh" on POSIX and Windows', async () => {
     for (const os of ['linux', 'windows'] as const) {
       const member = makeTestAgent({
         friendlyName: `agy-explicit-${os}`,
@@ -367,11 +367,11 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
       addAgent(member);
       mockExecCommand.mockResolvedValue({ stdout: '{"result":"done"}', stderr: '', code: 0 });
 
-      await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'gemini-3.1-pro-high' });
+      await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'gemini-4-neon-xhigh' });
 
       const dispatchCall = mockExecCommand.mock.calls.find(c => c[0].includes('agy'));
       expect(dispatchCall).toBeDefined();
-      expect(dispatchCall![0]).toContain('--model "gemini-3.1-pro-high"');
+      expect(dispatchCall![0]).toContain('--model "gemini-4-neon-xhigh"');
     }
   });
 
@@ -394,7 +394,7 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
     }
   });
 
-  it('an agy member with modelTiers {premium: "gemini-3.1-pro-high"} dispatched with tier "premium" gets --model "gemini-3.1-pro-high"', async () => {
+  it('an agy member with modelTiers {premium: "gemini-4-neon-xhigh"} dispatched with tier "premium" gets --model "gemini-4-neon-xhigh"', async () => {
     for (const os of ['linux', 'windows'] as const) {
       const member = makeTestAgent({
         friendlyName: `agy-tier-${os}`,
@@ -402,7 +402,7 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
         agyProjectId: `proj-tier-${os}`,
         os,
         modelTiers: {
-          premium: 'gemini-3.1-pro-high',
+          premium: 'gemini-4-neon-xhigh',
         },
       });
       addAgent(member);
@@ -412,7 +412,7 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
 
       const dispatchCall = mockExecCommand.mock.calls.find(c => c[0].includes('agy'));
       expect(dispatchCall).toBeDefined();
-      expect(dispatchCall![0]).toContain('--model "gemini-3.1-pro-high"');
+      expect(dispatchCall![0]).toContain('--model "gemini-4-neon-xhigh"');
     }
 
     // Also assert custom member modelTiers override (not matching any provider default)
@@ -442,11 +442,11 @@ describe('AgyProvider model resolution and execute_prompt dispatch', () => {
     };
 
     // Explicit model passed through unchanged
-    expect(p.buildPromptCommand({ ...baseOpts, model: 'gemini-3.1-pro-high' })).toContain('--model "gemini-3.1-pro-high"');
+    expect(p.buildPromptCommand({ ...baseOpts, model: 'gemini-4-neon-xhigh' })).toContain('--model "gemini-4-neon-xhigh"');
     expect(p.buildPromptCommand({ ...baseOpts, model: 'foo-bar-model' })).toContain('--model "foo-bar-model"');
-    expect(linux.buildAgentPromptCommand(p, { ...baseOpts, model: 'gemini-3.1-pro-high' })).toContain('--model "gemini-3.1-pro-high"');
+    expect(linux.buildAgentPromptCommand(p, { ...baseOpts, model: 'gemini-4-neon-xhigh' })).toContain('--model "gemini-4-neon-xhigh"');
     expect(linux.buildAgentPromptCommand(p, { ...baseOpts, model: 'foo-bar-model' })).toContain('--model "foo-bar-model"');
-    expect(windows.buildAgentPromptCommand(p, { ...baseOpts, model: 'gemini-3.1-pro-high' })).toContain('--model "gemini-3.1-pro-high"');
+    expect(windows.buildAgentPromptCommand(p, { ...baseOpts, model: 'gemini-4-neon-xhigh' })).toContain('--model "gemini-4-neon-xhigh"');
     expect(windows.buildAgentPromptCommand(p, { ...baseOpts, model: 'foo-bar-model' })).toContain('--model "foo-bar-model"');
 
     // Tier defaults apply correctly
@@ -478,5 +478,144 @@ describe('AgyProvider compose_permissions unmappable token warnings', () => {
     expect(warnings.some(w => w.includes('agy: dropped "Agent"'))).toBe(true);
     expect(warnings.some(w => w.includes('agy: dropped "mcp__badformat"'))).toBe(true);
     expect(warnings.some(w => w.includes('agy: dropped "UnknownToken"'))).toBe(true);
+  });
+});
+
+// agy refuses an unknown --model before any turn, and the trailing transcript
+// reader makes the run exit 0 -- so the refusal used to come back from
+// execute_prompt as a successful reply.
+const AGY_REJECTION = [
+  'invalid model selection (--model "stale-model" --effort ""): model stale-model is not recognized as a known model or custom model in settings',
+  'Available models:',
+  '  Gemini 4 Neon (High)',
+  '  Gemini 4 Neon (XHigh)',
+  '',
+].join('\n');
+const AGY_MODELS_OUTPUT = [
+  'gemini-4-neon-high             Gemini 4 Neon (High)',
+  'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
+  'gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
+].join('\n');
+const AGY_OK = JSON.stringify({ conversation_id: 'conv-ok', status: 'SUCCESS', response: 'done', usage: { input_tokens: 10, output_tokens: 5 } });
+
+describe('AgyProvider invalid-model detection', () => {
+  const p = new AgyProvider();
+
+  it('recognises the plain-text refusal (exit 0) and lists the display names', () => {
+    const rej = p.detectInvalidModel(makeResult(AGY_REJECTION), p.parseResponse(makeResult(AGY_REJECTION)));
+    expect(rej?.requestedModel).toBe('stale-model');
+    expect(rej?.availableNames).toEqual(['Gemini 4 Neon (High)', 'Gemini 4 Neon (XHigh)']);
+  });
+
+  it('recognises the refusal inside a JSON ERROR envelope', () => {
+    const json = JSON.stringify({ conversation_id: '', status: 'ERROR', response: '', error: AGY_REJECTION, usage: { input_tokens: 0, output_tokens: 0 } });
+    expect(p.detectInvalidModel(makeResult(json, 1), p.parseResponse(makeResult(json, 1)))?.requestedModel).toBe('stale-model');
+  });
+
+  it('ignores a real reply that merely quotes the refusal, and any run that used tokens', () => {
+    const quoted = JSON.stringify({ conversation_id: 'c', status: 'SUCCESS', response: `The log said: ${AGY_REJECTION}`, usage: { input_tokens: 0, output_tokens: 0 } });
+    expect(p.detectInvalidModel(makeResult(quoted), p.parseResponse(makeResult(quoted)))).toBeNull();
+    const spent = JSON.stringify({ conversation_id: 'c', status: 'SUCCESS', response: AGY_REJECTION, usage: { input_tokens: 5, output_tokens: 1 } });
+    expect(p.detectInvalidModel(makeResult(spent), p.parseResponse(makeResult(spent)))).toBeNull();
+  });
+
+  it('parses `agy models` slug/display-name columns in order', () => {
+    expect(p.parseModelList(`some banner: v1\n${AGY_MODELS_OUTPUT}\n`)).toEqual([
+      { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)' },
+    ]);
+  });
+});
+
+describe('execute_prompt -- agy model refusal is never a success', () => {
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    restoreRegistry();
+    vi.useRealTimers();
+  });
+
+  function agyMember(os: 'linux' | 'windows', overrides: Partial<Agent> = {}): Agent {
+    const member = makeTestAgent({ friendlyName: `agy-refused-${os}`, llmProvider: 'agy', agyProjectId: `proj-refused-${os}`, os, ...overrides });
+    addAgent(member);
+    return member;
+  }
+
+  function fakeMember(models: { list?: SSHExecResult | Error; accepts: string[] }) {
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      if (/agy models/.test(cmd)) {
+        if (models.list instanceof Error) throw models.list;
+        return models.list ?? makeResult(AGY_MODELS_OUTPUT);
+      }
+      const m = cmd.match(/--model "([^"]*)"/);
+      if (m && cmd.includes('--add-dir')) {
+        return models.accepts.includes(m[1]) ? makeResult(AGY_OK) : makeResult(AGY_REJECTION.replace(/stale-model/g, m[1]));
+      }
+      return makeResult('{"result":"done"}');
+    });
+  }
+
+  it('retries once on the first model `agy models` lists and reports the fallback loudly (POSIX and Windows)', async () => {
+    for (const os of ['linux', 'windows'] as const) {
+      vi.clearAllMocks();
+      const member = agyMember(os, { modelTiers: { standard: 'stale-model' } });
+      fakeMember({ accepts: ['gemini-4-neon-high'] });
+
+      const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+      expect(res.structuredContent.isError).toBeFalsy();
+      expect(res.structuredContent.response).toBe('done');
+      expect(res.structuredContent.resolved_model).toBe('gemini-4-neon-high');
+      expect(res.structuredContent.modelFallback).toMatchObject({ requestedModel: 'stale-model', fallbackModel: 'gemini-4-neon-high' });
+      expect(res.structuredContent.modelFallback.message).toContain('model_tiers');
+      expect(res.text).toContain('[WARN]');
+      const listCall = mockExecCommand.mock.calls.find(c => /agy models/.test(c[0]));
+      expect(listCall![0]).toContain(os === 'windows' ? '$env:Path' : 'export PATH');
+      const dispatches = mockExecCommand.mock.calls.filter(c => c[0].includes('--add-dir')).map(c => c[0].match(/--model "([^"]*)"/)![1]);
+      expect(dispatches).toEqual(['stale-model', 'gemini-4-neon-high']);
+    }
+  });
+
+  it('fails with reason invalid_model, naming the valid models, when the fallback is refused too', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: [] });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+    expect(res.structuredContent.isError).toBe(true);
+    expect(res.structuredContent.reason).toBe('invalid_model');
+    expect(res.structuredContent.requestedModel).toBe('stale-model');
+    expect(res.structuredContent.fallbackModel).toBe('gemini-4-neon-high');
+    expect(res.structuredContent.availableModels).toContain('gemini-4-neon-xhigh (Gemini 4 Neon (XHigh))');
+    expect(res.structuredContent.response).toBeUndefined();
+  });
+
+  it('fails with reason invalid_model, without a retry, when `agy models` cannot run', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ list: new Error('agy: command not found'), accepts: ['gemini-4-neon-high'] });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+    expect(res.structuredContent.isError).toBe(true);
+    expect(res.structuredContent.reason).toBe('invalid_model');
+    expect(res.structuredContent.availableModels).toEqual(['Gemini 4 Neon (High)', 'Gemini 4 Neon (XHigh)']);
+    expect(mockExecCommand.mock.calls.filter(c => c[0].includes('--add-dir'))).toHaveLength(1);
+  });
+
+  it('dispatches on the built-in defaults agy accepts, with no listing and no warning', async () => {
+    const member = agyMember('linux');
+    fakeMember({ accepts: ['gemini-4-hydrogen-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'] });
+
+    for (const tier of ['cheap', 'standard', 'premium'] as const) {
+      const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: tier }) as any;
+      expect(res.structuredContent.isError).toBeFalsy();
+      expect(res.structuredContent.modelFallback).toBeUndefined();
+    }
+    expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
   });
 });
