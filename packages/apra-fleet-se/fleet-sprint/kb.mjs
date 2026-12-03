@@ -885,6 +885,13 @@ export function createKbWorkClient(opts = {}) {
      * earlier (a no-op for any other id). Not yet in a pushed bible commit.
      */
     const restoresPending = new Map();
+    /**
+     * repo -> ids kb_bible_commit restored in a LOCAL commit on the maintainer
+     * whose G-push did not land (they stay in restoresPending). A branch push
+     * from that checkout later (the publish push) can still land the commit:
+     * settlePublishedRestores() then clears them.
+     */
+    const localRestores = new Map();
     /** Ids withdrawn this sprint (queued or committed): excluded from every later knowledge block. */
     const withdrawnIds = new Set();
     /** repo -> (id -> rounds in a row kb_bible_commit skipped it with a retryable reason). */
@@ -1325,6 +1332,9 @@ export function createKbWorkClient(opts = {}) {
         }
         if (isToolError(res)) return { ok: false, stage: 'kb_bible_commit', error: toolErrorText(res) };
         const result = parseResult(res) || {};
+        const restoredLocally = Array.isArray(result.restored) ? result.restored.filter((id) => typeof id === 'string') : [];
+        if (restoredLocally.length > 0) localRestores.set(repo, new Set(restoredLocally));
+        else localRestores.delete(repo);
         // The tool skipped the entry merge (the project KB is remote and has
         // no bible entries to commit). With no withdrawal or restore in the
         // call nothing was written, so there is nothing to check or push.
@@ -1363,6 +1373,7 @@ export function createKbWorkClient(opts = {}) {
         } catch (err) {
             return { ok: false, stage: 'G-push', error: errText(err) };
         }
+        localRestores.delete(repo);
         return { ok: true, result, pushed: true, bibleSkipped };
     }
 
@@ -1867,6 +1878,9 @@ export function createKbWorkClient(opts = {}) {
                 if (!res || res.ok !== true) {
                     readFailed((res && res.error) || 'the read failed');
                 } else {
+                    // A later successful read settles what an earlier failed
+                    // one left unknown: the flag describes the latest read.
+                    detailFor(recordFor(target.repo)).branchReadFailed = false;
                     earlier = (Array.isArray(res.rows) ? res.rows : [])
                         .filter((e) => isDemotableCandidate(e))
                         .map((e) => ({ ...e, withdrawn_on_branch: true }));
@@ -1938,6 +1952,39 @@ export function createKbWorkClient(opts = {}) {
             log(`[kb-work] demotion candidates offered to the final review for ${target.repo}: ${offered.length} id(s): ${offered.map((e) => e.id).join(', ')}`);
         }
         return offered;
+    }
+
+    /**
+     * After the sprint branch was pushed from a maintainer checkout (the
+     * publish push), settle the restores that sat in a local bible commit
+     * whose own push had failed: when origin now holds the checkout's bible
+     * the restore landed, so the PR body must not list the id as withdrawn.
+     * Only origin decides -- a probe that cannot answer, or an answer that
+     * says a commit is still unpushed, leaves the id queued and listed (the
+     * safe direction). Never throws.
+     * @returns {Promise<string[]>} the ids settled
+     */
+    async function settlePublishedRestores() {
+        const settled = [];
+        for (const [repo, ids] of [...localRestores]) {
+            const sel = selector();
+            const target = sel && typeof sel.getKbMaintainer === 'function' ? sel.getKbMaintainer(repo) : null;
+            if (!target || !target.member) continue;
+            const where = await bibleOnOrigin(target.member);
+            if (where.unpushed !== false) continue;
+            const rec = offeringRecord.get(repo);
+            const det = rec ? detailFor(rec) : null;
+            const pendingRestores = restoresPending.get(repo);
+            for (const id of ids) {
+                if (det) det.restoredDone.add(id);
+                if (pendingRestores) pendingRestores.delete(id);
+                settled.push(id);
+            }
+            if (pendingRestores && pendingRestores.size === 0) restoresPending.delete(repo);
+            localRestores.delete(repo);
+            log(`[kb-work] the branch push landed the bible commit holding the restore(s) for ${repo} on maintainer '${target.member}': ${[...ids].join(', ')}`);
+        }
+        return settled;
     }
 
     /** This run's offering record as the PR body report (see kbChangesReport), or null. */
@@ -2623,6 +2670,14 @@ export function createKbWorkClient(opts = {}) {
          * without admitting (they stay CONFIRMED); `restored` counts the ids
          * kb_bible_commit reported restored, not the holds that asked for it.
          */
+        /**
+         * Call after the sprint branch push at publish, before the PR body is
+         * built: settles restores that the push landed (see settlePublishedRestores).
+         * @returns {Promise<string[]>}
+         */
+        branchPublished() {
+            return settlePublishedRestores();
+        },
         kbChangesReport() {
             return buildKbChangesReport();
         },
