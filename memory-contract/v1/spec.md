@@ -990,8 +990,9 @@ that tells an unknown entry from a missing route.
 Fleet's `kb-server` always serves a local SQLite KB: it serves, and its
 capabilities list, every route above, `demote` and `withdraw` included, it
 reports `branch_aware: false`, it lists `query_filters: ["files", "symbols"]`,
-and it reports `semantic: true` while it has an embedder attached (`false`
-when it runs with embedding off, e.g. under `APRA_FLEET_KB_EMBED=off`).
+and it reports `semantic: true` while it has an embedder attached that is not
+disabled (`false` when it runs with embedding off, e.g. under
+`APRA_FLEET_KB_EMBED=off`, or when the embedding model is set to `none`).
 It is the reference implementation of these routes; the http fixtures under
 `fixtures/` and the route fixtures under `route-fixtures/` are recorded against
 it.

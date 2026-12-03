@@ -130,6 +130,8 @@ describe('kb-server promote and tag filter', () => {
     expect(kbServerCapabilities({ embedderAttached: true })).toBe(KB_SERVER_CAPABILITIES);
     expect(kbServerCapabilities({ embedderAttached: true }).semantic).toBe(true);
     expect(kbServerCapabilities({ embedderAttached: false })).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
+    // Attached but disabled (embedding.model none): no semantic ranking either.
+    expect(kbServerCapabilities({ embedderAttached: true }, true)).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
   });
 
   it('HttpKbProvider reads the capabilities of this server: every contract route, demote included', async () => {

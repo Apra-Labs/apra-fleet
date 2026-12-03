@@ -9,7 +9,8 @@
  *   stand-in (a counted request). A keyword-only process never asks.
  * - `apra-fleet kb-server --db <file>`: GET /api/kb/capabilities advertises
  *   semantic: true only while the served provider has an embedder attached,
- *   which only the 'server' role does.
+ *   which only the 'server' role does, and that embedder is not disabled
+ *   (`apra-fleet kb embedding none` turns it to false on the running server).
  *
  * Real pieces: the built CLI (dist/index.js) in child processes on a
  * sandboxed data dir, with APRA_FLEET_KB_EMBED removed from their environment
@@ -23,7 +24,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { getProjectSlug } from '../../src/services/knowledge/kb-providers.js';
@@ -126,7 +127,7 @@ describe('long-lived entry points declare the server KB role', { timeout: 120_00
     }
   });
 
-  it('kb-server --db: capabilities advertise semantic: true (an embedder is attached)', async () => {
+  it('kb-server --db: capabilities advertise semantic: true (an embedder is attached), and false once embedding.model is none', async () => {
     const dataDir = path.join(scratch, 'kb-server-data');
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const tokenFile = path.join(scratch, 'kb-token.txt');
@@ -157,6 +158,16 @@ describe('long-lived entry points declare the server KB role', { timeout: 120_00
         return last.status === 200;
       }, 'kb-server to answer capabilities', 60_000);
       expect(JSON.parse(last.body), out.slice(-1500)).toMatchObject({ contract: 'v1', semantic: true });
+      // The CLI turns embedding off in the same data dir; the running server
+      // re-reads the KB config and stops advertising semantic ranking.
+      const off = spawnSync(process.execPath, [DIST_INDEX, 'kb', 'embedding', 'none'], {
+        cwd: repo, env: childEnv(dataDir), encoding: 'utf-8', timeout: 30_000, windowsHide: true,
+      });
+      expect(off.status, `${off.stdout}
+${off.stderr}`).toBe(0);
+      const after = await capabilities();
+      expect(after.status).toBe(200);
+      expect(JSON.parse(after.body)).toMatchObject({ contract: 'v1', semantic: false });
     } finally {
       if (child.exitCode === null) {
         const exited = new Promise<void>((r) => child.once('exit', () => r()));
