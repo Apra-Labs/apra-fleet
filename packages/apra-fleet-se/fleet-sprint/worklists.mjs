@@ -620,7 +620,10 @@ function assignByEligibility(streaks, doerCount, opts) {
     const taken = new Set();
     let packed = false;
     for (const { tier, members, eligible } of ordered) {
-        const free = eligible.filter((d) => !taken.has(d));
+        // Narrowest doers first (fewest served tiers; stable otherwise), so a
+        // broad doer stays free for a tier only it can serve this round.
+        const width = (d) => (Array.isArray(doerServed[d]) ? doerServed[d].length : Number.POSITIVE_INFINITY);
+        const free = eligible.filter((d) => !taken.has(d)).sort((x, y) => width(x) - width(y) || x - y);
         if (free.length === 0) {
             // Every doer serving this tier already holds a worklist this round.
             overflow.push(...members);

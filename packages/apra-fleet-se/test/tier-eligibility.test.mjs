@@ -151,6 +151,16 @@ test('assignDoerWorklists eligibility: a doer never holds two worklists in one r
     }
 });
 
+test('assignDoerWorklists eligibility: a narrow doer is used before a broad one, so both doers get work in the round', () => {
+    // D0 {cheap,standard}, D1 {standard}; the standard streak is more urgent.
+    const s = { ...bead('s1', 'standard'), priority: 0 };
+    const c = { ...bead('c1', 'cheap'), priority: 2 };
+    const res = assignDoerWorklists([[s], [c]], 2, { eligibility: { doerServed: [['cheap', 'standard'], ['standard']], streakTier: tierOf } });
+    const onDoer = Object.fromEntries(res.worklists.map((wl, i) => [res.doerOf[i], wl.flat().map((b) => b.id)]));
+    assert.deepEqual(onDoer, { 0: ['c1'], 1: ['s1'] });
+    assert.deepEqual(res.overflow, []);
+});
+
 test('assignDoerWorklists eligibility: a streak whose blocks-dependency sits in another tier group overflows to the next round', () => {
     const p = { id: 'p1', title: 'p1', metadata: { model: 'premium' } };
     const c = { id: 'c1', title: 'c1', metadata: { model: 'cheap' }, dependencies: [{ depends_on_id: 'p1', dependency_type: 'blocks' }] };
