@@ -1712,7 +1712,10 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             // (e.g. a standard streak resumed after a cheap streak dispatches
             // with model=standard). Purely additive, same rationale as the
             // `resume` key above.
-            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model });
+            // `kbOff`: the execute_prompt kb_off flag (a KB-off sprint's
+            // dispatches carry it); recorded only when the payload set it, so
+            // every other dispatch record keeps its exact shape.
+            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model, ...(opts.kb_off !== undefined ? { kbOff: opts.kb_off } : {}) });
             await sleep(DELAY_MS);
 
             // --- plan phase: planner ---

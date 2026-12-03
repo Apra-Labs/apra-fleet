@@ -15,7 +15,10 @@ import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { createFakeFleet, buildCallTool, buildOnCommand, REPO_URL, CITED } from './helpers/kb-final-review-mock-fleet.mjs';
 
 // The KB launch switch (sprint arg `kb`, 'on' default): validation in the
-// sprint args, CLI, spawner and supervisor, then a mock sprint with it off.
+// sprint args, CLI, spawner and supervisor, then a mock sprint with it off
+// (zero kb_* calls in the recorded call log, no KNOWLEDGE BANK block or KB step
+// text in any dispatched prompt, every dispatch sent with execute_prompt
+// kb_off: true, the launch log line) paired with the same sprint with it on.
 
 describe('kb switch: sprint arg validation', () => {
     const base = { target_issue: 'x-1', members: ['m1'], branch: 'sprint/a', base_branch: 'main' };
@@ -181,6 +184,10 @@ describe('mock sprint: kb off', () => {
                 assert.doesNotMatch(p, /kb_[a-z]/, 'a prompt carries KB step text: ' + (p.match(/.{60}kb_[a-z]+.{40}/s) || [''])[0]);
             }
             assert.equal(r.logs.filter((l) => l.includes('The knowledge bank is OFF')).length, 1);
+            // Every role dispatch reaches execute_prompt with kb_off: true, so the
+            // fleet server serves the dispatched member sessions no kb_* tool.
+            assert.ok(r.dispatched.length >= 3, 'sanity: dispatches were recorded');
+            assert.deepEqual(r.dispatched.filter((d) => d.kbOff !== true).map((d) => d.agent), [], 'dispatches without kb_off');
         });
     });
 
@@ -192,6 +199,7 @@ describe('mock sprint: kb off', () => {
             assert.ok(prompts.some((p) => /KNOWLEDGE BANK/.test(p)));
             assert.ok(prompts.some((p) => /kb_captures/.test(p)));
             assert.ok(!r.logs.some((l) => l.includes('The knowledge bank is OFF')));
+            assert.ok(r.dispatched.length >= 3 && r.dispatched.every((d) => !('kbOff' in d)), 'a KB-on dispatch carries no kb_off');
         });
     });
 });
