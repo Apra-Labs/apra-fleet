@@ -126,6 +126,10 @@ load: an eligible member that is busy is waited for.
   `fail` the sprint stops there, naming each bead tier and the doers' served
   tiers. A doer pool serving `{cheap, standard}` with no premium bead runs
   normally.
+- The member tiers come from one `list_members` read at launch. If it fails,
+  `fail` refuses the launch; `up`/`down` run without tier routing, with
+  `[tier-routing] WARN: tier routing disabled: could not read member tiers
+  (<reason>)` and a matching line in the sprint summary.
 
 Warnings, for every fallback in play:
 

@@ -45,7 +45,7 @@ const tiersCallTool = (declared) => (executeCommand) => {
  * One scenario: `beads` [{ title, model }] each in its own lane. Returns the
  * doer dispatches as { title, member, model }, the logs and all dispatches.
  */
-async function tierScenario(tag, beads, { members, roleMap, declared, tierOverrides = NO_CAP }) {
+async function tierScenario(tag, beads, { members, roleMap, declared, tierOverrides = NO_CAP, callToolFactory }) {
     const ids = {};
     const scenario = await runDevelopLoopScenario(tag, {
         members,
@@ -53,6 +53,7 @@ async function tierScenario(tag, beads, { members, roleMap, declared, tierOverri
         taskSpecs: beads.map((b) => ({ title: b.title })),
         tierOverrides,
         ...(declared ? { callToolFactory: tiersCallTool(declared) } : {}),
+        ...(callToolFactory ? { callToolFactory } : {}),
         beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
             for (const [i, b] of beads.entries()) {
                 const id = tasks.find((t) => t.title === b.title).id;
@@ -234,5 +235,43 @@ test('mock sprint: a non-doer role under tierFallback=fail refuses the launch na
         assert.ok(scenario.error);
         assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
         assert.match(scenario.error.message, /harvester: standard/);
+    });
+});
+
+/** A callTool whose list_members read fails. */
+const failingListMembers = (executeCommand) => {
+    const base = defaultMockCallTool({ executeCommand });
+    return async (name, args) => {
+        if (name === 'list_members') throw new Error('fleet server unreachable');
+        return base(name, args);
+    };
+};
+
+test('mock sprint: the member-tiers read fails under up -- runs without routing, with an explicit WARN and a summary line', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility read fails up', async () => {
+        const { scenario, doers } = await tierScenario('elig-read-fail-up', [{ title: C1, model: 'cheap' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, callToolFactory: failingListMembers,
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [{ title: C1, member: 'A', model: 'cheap' }]);
+        assert.ok(scenario.logs.some((l) => l.startsWith('[tier-routing] WARN: tier routing disabled: could not read member tiers (fleet server unreachable)')),
+            JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-routing]'))));
+        const harvester = scenario.dispatched.find((d) => d.agent === 'harvester');
+        assert.ok(harvester && harvester.prompt.includes('- Tier routing disabled: could not read member tiers (fleet server unreachable)'), 'the summary says so');
+    });
+});
+
+test('mock sprint: the member-tiers read fails under fail -- the launch is refused, nothing dispatched', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility read fails fail', async () => {
+        const { scenario } = await tierScenario('elig-read-fail-fail', [{ title: C1, model: 'cheap' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, callToolFactory: failingListMembers,
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.ok(scenario.error, 'the run is refused');
+        assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
+        assert.match(scenario.error.message, /could not read member tiers \(fleet server unreachable\)/);
+        assert.deepEqual(scenario.dispatched.filter((d) => d.agent), [], 'nothing was dispatched');
     });
 });

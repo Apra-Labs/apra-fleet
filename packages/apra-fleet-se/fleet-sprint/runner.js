@@ -2094,7 +2094,17 @@ async function runSprintCycle(context) {
                 parsed = { ok: false, error: err && err.message ? err.message : String(err) };
             }
             if (parsed.ok) memberTiers = parsed.tiers;
-            else log(`[tier-routing] WARN: could not read the members' model_tiers (${parsed.error}); every member is treated as serving every tier, so no tier routing or tierFallback applies this run.`);
+            else if (tierPolicy.tierFallback === 'fail') {
+                // fail promises no tier runs unserved; unread tiers cannot keep it.
+                const message = `[tier-routing] launch refused (tierFallback=fail): could not read member tiers (${parsed.error}). ` +
+                    'Fix the fleet connection, or relaunch with tierOverrides {"tierFallback": "up"} (or "down") to run without tier routing.';
+                log(message);
+                throw new TierEligibilityError(message);
+            } else {
+                // Loud, and kept for the sprint summary.
+                sprintState.tierRoutingDisabled = parsed.error;
+                log(`[tier-routing] WARN: tier routing disabled: could not read member tiers (${parsed.error}); every member is treated as serving every tier this run.`);
+            }
         }
         const routing = buildTierRouting({
             policy: tierPolicy,
@@ -5227,6 +5237,7 @@ async function runSprintCycle(context) {
         integTestRunnerSpend, integTestRunnerDispatchCount,
         finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, regressionResult, regressionSkippedBy,
         dispatchToolCalls: sprintState.dispatchToolCalls,
+        tierRoutingDisabled: sprintState.tierRoutingDisabled || null,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbWork,
