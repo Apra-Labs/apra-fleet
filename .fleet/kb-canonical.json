@@ -1311,9 +1311,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T07:29:27.966Z",
       "source_file_hashes": {
-        "src/services/knowledge/embedding/embed-queue.ts": "569700c1b5fb6ff81fb64e89746b48b6b62ad64f",
+        "src/services/knowledge/embedding/embed-queue.ts": "9f92d6bf99e117fb76a2aac96481c638bf9bae8a",
         "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
-        "src/services/knowledge/sqlite-provider.ts": "ccb0f1577c763154f2f6e3d1857907c502441e49"
+        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133"
       }
     },
     {
@@ -1335,7 +1335,7 @@
       "updated_at": "2026-12-03T08:37:03.520Z",
       "source_file_hashes": {
         "src/services/knowledge/hybrid-rank.ts": "2522f334bdc0bbdb666c2a00202975f53e43f7ac",
-        "src/services/knowledge/sqlite-provider.ts": "ccb0f1577c763154f2f6e3d1857907c502441e49"
+        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133"
       }
     },
     {
@@ -1379,10 +1379,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T07:07:30.265Z",
       "source_file_hashes": {
-        "src/services/knowledge/embedding/embed-queue.ts": "569700c1b5fb6ff81fb64e89746b48b6b62ad64f",
+        "src/services/knowledge/embedding/embed-queue.ts": "9f92d6bf99e117fb76a2aac96481c638bf9bae8a",
         "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
-        "src/services/knowledge/sqlite-provider.ts": "ccb0f1577c763154f2f6e3d1857907c502441e49",
-        "tests/knowledge/kb-embed-queue.test.ts": "87d0960ee5808f1cb29f736d4c569c25cecdc743"
+        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133",
+        "tests/knowledge/kb-embed-queue.test.ts": "895c7e004f5d70f8fd98e21fc661fa7d5045bab5"
       }
     },
     {
@@ -2172,8 +2172,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T09:18:14.043Z",
       "source_file_hashes": {
-        "src/services/knowledge/kb-providers.ts": "836907d60e85837894e530fad98e50d531fa2650",
-        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts": "f3b233e98a409b490b71b5cfd963ee5652780f28",
+        "src/services/knowledge/kb-providers.ts": "cf74e6e23ae7857cc7ba694d89ea192ed8836274",
+        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts": "886fa8e1b5af581b6cf60a9cb21bd94cc2984cb2",
         "tests/setup.ts": "48de243e056fb1644455f264fb735f74f4b0259c"
       }
     },
@@ -3839,7 +3839,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T05:59:14.571Z",
       "source_file_hashes": {
-        "src/services/knowledge/embedding/model-store.ts": "bc1b6881e3890965cdbc011dc353f56aff4fd567",
+        "src/services/knowledge/embedding/model-store.ts": "9efcca1ea91c8b199ccb598145807f7b3c7e3e95",
         "tests/knowledge/kb-model-download-network.test.ts": "202e9451106a59874cbcc33ab181260c1152b0e1",
         "tests/knowledge/kb-model-store-download.test.ts": "d9fd88b9a09501c60d34a274c4ae9f6ceca08e77"
       }
@@ -5744,7 +5744,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T07:07:33.877Z",
       "source_file_hashes": {
-        "src/services/knowledge/embedding/model-store.ts": "bc1b6881e3890965cdbc011dc353f56aff4fd567"
+        "src/services/knowledge/embedding/model-store.ts": "9efcca1ea91c8b199ccb598145807f7b3c7e3e95"
       }
     },
     {
