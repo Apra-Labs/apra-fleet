@@ -436,7 +436,7 @@ describe('mock-sprint publish on GitHub with a 20k-character final review', () =
         const notes = longReview(20000, 'ms');
         const full = sanitizePrMarkdown(notes);
         const records = new Map();
-        const branch = 'auto-sprint/mock-pr-overflow-zero-loss';
+        const branch = 'fleet-sprint/mock-pr-overflow-zero-loss';
         const run = await withScenarioMarkers('provf', () => runDevelopLoopScenario('provf', {
             members: ['local'],
             taskSpecs: [{ title: 'Task: long final review' }],

@@ -2,11 +2,11 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { renderBeadsHtml } from '../fleet-sprint/viewer-extensions.mjs';
 
-// auto-sprint-11 (BUG): the dashboard Sprint tree used to nest by `blocks`-type
+// stabilization fix 11 (BUG): the dashboard Sprint tree used to nest by `blocks`-type
 // dependency edges instead of bd's real `parent` (containment) edges -- a
 // grandchild (task under a feature, subtask under that task) with NO `blocks`
 // edges at all would render as a flat, unnested, top-level row alongside its
-// ancestors instead of nested underneath them. auto-sprint-11.3 fixed
+// ancestors instead of nested underneath them. stabilization fix 11.3 fixed
 // renderBeadsHtml to build its tree from `parent` instead; this file is the
 // regression test for that fix.
 //

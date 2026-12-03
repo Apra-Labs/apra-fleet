@@ -649,7 +649,7 @@ describe('createKbWorkClient (KB trust pipeline Phase 2, fleet-sprint half)', ()
         assert.match(logs[0], /^\[kb-work\] kb_query rejected for alpha \(non-fatal\): kb query rejected: cold store$/);
     });
 
-    test('vetKbWork here agrees with apra-pm lib/vet-kb-work.mjs on the reviewer-only rule', () => {
+    test('vetKbWork accepts kb_promotions from the reviewer only', () => {
         assert.deepEqual(vetKbWork('doer', { kb_promotions: [{ id: 'x', reason: GOOD_REASON }] }).promotions, []);
         assert.equal(vetKbWork('reviewer', { kb_promotions: [{ id: 'x', reason: GOOD_REASON }] }).promotions.length, 1);
     });

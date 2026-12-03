@@ -198,7 +198,7 @@ function mockWindowsAbortCallTool(command, { credentialShouldFail = false } = {}
 
 test('finalizeAbort (Windows member): builds a valid PowerShell credential-read command, reads the token, and raises the [ABORTED] PR', async () => {
     clearMemberOsCache();
-    const branch = 'auto-sprint/abort-windows-commits-exist';
+    const branch = 'fleet-sprint/abort-windows-commits-exist';
     const prUrl = 'https://github.com/mock-org/mock-repo/pull/401';
     const { command, log } = buildMockWindowsCommand({ commitCount: 1, prOutcome: 'created', prUrl });
     const logs = [];
@@ -238,7 +238,7 @@ test('finalizeAbort (Windows member): builds a valid PowerShell credential-read 
 
 test('finalizeAbort (Windows member): a failing credential read still throws the existing descriptive error -- no silent degradation', async () => {
     clearMemberOsCache();
-    const branch = 'auto-sprint/abort-windows-credential-fails';
+    const branch = 'fleet-sprint/abort-windows-credential-fails';
     const { command, log } = buildMockWindowsCommand({ commitCount: 1, credentialShouldFail: true });
     const error = new SprintPlanRejectedError('Plan rejected', { notes: null });
 
@@ -333,7 +333,7 @@ function mockGitbashAbortCallTool(command) {
 
 test('finalizeAbort (Windows gitbash member): PR curl uses POSIX quoting, not PowerShell doubling', async () => {
     clearMemberOsCache();
-    const branch = 'auto-sprint/abort-gitbash-quoting';
+    const branch = 'fleet-sprint/abort-gitbash-quoting';
     const prUrl = 'https://github.com/mock-org/mock-repo/pull/402';
     const { command, log } = buildMockGitbashCommand({ commitCount: 1, prUrl });
     // The apostrophe is the real-world trigger: it survives sanitizePrText
@@ -451,7 +451,7 @@ async function runWindowsPublishPrScenario(tag, { pullsQueue } = {}) {
         workflow.on('log', (e) => logs.push(e.msg));
         const engine = new WorkflowEngine(workflow);
         const scriptPath = path.join(__dirname, '../fleet-sprint/runner.js');
-        const branch = `auto-sprint/mock-${tag}`;
+        const branch = `fleet-sprint/mock-${tag}`;
 
         let error = null;
         let result = null;

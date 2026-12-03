@@ -353,17 +353,15 @@ export function parseRunHistory(body) {
     return out;
 }
 
-/** `fleet-sprint [<VERDICT>]: <branch>`. PRs opened before the rename carry the
- *  older `Auto-sprint [<VERDICT>]: <branch>` form; an existing PR is found by
- *  head branch, and isFleetPrTitle() recognises both forms as fleet-written. */
+/** `fleet-sprint [<VERDICT>]: <branch>`. An existing PR is found by head
+ *  branch, and isFleetPrTitle() recognises the title as fleet-written. */
 export function buildSprintPrTitle({ verdict, branch }) {
     return `fleet-sprint [${verdict}]: ${branch}`;
 }
 
-const FLEET_TITLE_RE = /^(?:fleet-sprint|Auto-sprint) \[[A-Z]+\]: /;
+const FLEET_TITLE_RE = /^fleet-sprint \[[A-Z]+\]: /;
 
-/** Whether `title` is one fleet wrote (the `fleet-sprint [<VERDICT>]: ` prefix,
- *  or the older `Auto-sprint [<VERDICT>]: ` one). */
+/** Whether `title` is one fleet wrote (the `fleet-sprint [<VERDICT>]: ` prefix). */
 export function isFleetPrTitle(title) {
     return FLEET_TITLE_RE.test(String(title ?? ''));
 }

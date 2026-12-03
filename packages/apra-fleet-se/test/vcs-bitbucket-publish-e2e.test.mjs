@@ -182,7 +182,7 @@ test('vcs-bitbucket-publish-e2e: buildCreatePrCommand - URL, method, body and Be
         provider: 'bitbucket',
         repoRef: BB_REPO_REF,
         base: 'main',
-        head: 'auto-sprint/feat-x',
+        head: 'fleet-sprint/feat-x',
         title: 'Test PR',
         body: 'Test body',
         token: '{{vcs_token_inline}}',
@@ -193,7 +193,7 @@ test('vcs-bitbucket-publish-e2e: buildCreatePrCommand - URL, method, body and Be
     check(built.provider === 'bitbucket', `Expected provider 'bitbucket', got: ${built.provider}`);
     check(built.action === 'create-pull-request', `Expected action 'create-pull-request', got: ${built.action}`);
 
-    const expectedPayload = '{"title":"Test PR","source":{"branch":{"name":"auto-sprint/feat-x"}},"destination":{"branch":{"name":"main"}},"description":"Test body"}';
+    const expectedPayload = '{"title":"Test PR","source":{"branch":{"name":"fleet-sprint/feat-x"}},"destination":{"branch":{"name":"main"}},"description":"Test body"}';
     const expectedCommand = [
         'curl -sS -X POST',
         "-H 'Authorization: Bearer {{vcs_token_inline}}'",
@@ -230,7 +230,7 @@ test('vcs-bitbucket-publish-e2e: logSafeCommand - redacts the token; no username
         provider: 'bitbucket',
         repoRef: BB_REPO_REF,
         base: 'main',
-        head: 'auto-sprint/feat-x',
+        head: 'fleet-sprint/feat-x',
         title: 'Test PR',
         token: 'mock-bb-api-token',
         os: 'linux',
@@ -272,7 +272,7 @@ test('vcs-bitbucket-publish-e2e: response mapping - a Bitbucket 201 body maps to
 // form.
 // =============================================================================
 test('finalizeAbort (Bitbucket): a canned 201 body maps to a PR URL constructed from the provider-owned response mapping, with both credential halves substituted in order', async () => {
-    const branch = 'auto-sprint/abort-bb-201';
+    const branch = 'fleet-sprint/abort-bb-201';
     const { command, log } = buildMockCommand({
         originUrl: BB_ORIGIN,
         credentialFiles: {},
@@ -475,7 +475,7 @@ test('raiseVcsPrForMember (Bitbucket): a degraded PR attempt carries the provide
         command,
         member: 'bb-member',
         base: 'main',
-        head: 'auto-sprint/feat-x',
+        head: 'fleet-sprint/feat-x',
         title: 'Test PR',
         log: (m) => logs.push(m),
         logPrefix: '[Publish PR]',

@@ -20,7 +20,7 @@ const scriptPath = path.join(__dirname, '../fleet-sprint/runner.js');
 // apra-fleet-ot2z.14: runner.js's main() acquires the machine-local sprint
 // pidfile mutex (fleet-sprint/sprint-lock.mjs) keyed on (branch, members)
 // against the OS-tmpdir-wide default lock directory unless
-// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'auto-sprint/
+// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'fleet-sprint/
 // budget-live'` is a fixed literal shared by every test below, so without
 // isolation it could spuriously collide with an unrelated REAL fleet-sprint
 // concurrently running on the same host under `--test-concurrency=8`. Node's
@@ -30,7 +30,7 @@ const scriptPath = path.join(__dirname, '../fleet-sprint/runner.js');
 process.env.APRA_FLEET_SPRINT_LOCK_DIR = fsSync.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-sprint-lock-budget-live-'));
 
 // N10 (apra-fleet-unw2.8): regression coverage for "cost/budget is live",
-// i.e. that a real auto-sprint run (a) actually debits budget._spent
+// i.e. that a real fleet-sprint run (a) actually debits budget._spent
 // (proven here via the exact `activity:end` event stream the dashboard
 // viewer itself sums into `state.stats.totalCost` -- see
 // packages/apra-fleet-workflow/src/viewer/index.mjs's `workflow.on(
@@ -265,7 +265,7 @@ function baseArgs(epicBead) {
     return {
         target_issue: epicBead.id,
         members: ['local'],
-        branch: 'auto-sprint/budget-live',
+        branch: 'fleet-sprint/budget-live',
         base_branch: 'main',
         goal: 'P1/P2',
         max_cycles: 3,

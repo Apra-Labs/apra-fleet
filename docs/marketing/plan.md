@@ -24,7 +24,7 @@ The architecture separation finally makes the true product visible:
 - apra-fleet = core fleet platform (server, members, credentials,
   workflows runtime)
 - packages/apra-fleet-se = the software-engineering VERTICAL
-- packages/apra-fleet-se/auto-sprint = one flagship WORKFLOW
+- packages/apra-fleet-se/fleet-sprint = one flagship WORKFLOW
 - apra-pm = removed to its own repo entirely
 
 Target audiences: VCs, ProductHunt, YC, high-profile people in agentic AI.
@@ -92,7 +92,7 @@ Reader sees, in order:
    feel seen: Which machine runs which agent? / Which model does which
    job? / Who watches the agents? / Who holds the keys? Ending in the
    drumbeat line.
-5. Pillars table -> flagship (auto-sprint w/ real numbers) -> 4-step
+5. Pillars table -> flagship (fleet-sprint w/ real numbers) -> 4-step
    quickstart -> mermaid architecture -> security paragraph -> package
    map -> roadmap -> closing CTA: "Stop babysitting agents. Start
    operating fleets."
@@ -113,7 +113,7 @@ Reader sees, in order:
   story -- feature it in the hook, not just accuracy.
 - No fabricated numbers, ever. Dogfood stats from real run artifacts.
 - README.md promotion happens at a SPRINT-RUN BOUNDARY only: the
-  auto-sprint harvester appends to the live README during Final Harvest;
+  fleet-sprint harvester appends to the live README during Final Harvest;
   landing mid-run invites merge conflicts with the running fleet.
 - When rewriting README.md, do not delete the current deep-dive sections
   (transport/SSE, service mode, PM skill, cost tables, provider matrix
@@ -137,7 +137,7 @@ Reader sees, in order:
       user confirmation on the target position.
 - [ ] Refresh dogfood numbers from the FINISHED run: cycles run, total
       tests, integ-suite size, bugs self-filed/fixed count. Sources:
-      packages/apra-fleet-se/auto-sprint/docs/stabilization-log.md and
+      packages/apra-fleet-se/fleet-sprint/docs/stabilization-log.md and
       sprint-logs/*.log. Replace the draft's current numbers.
 - [x] Produce GFX-1 hero banner (spec: section 8) -- done, see
       assets/marketing/hero-banner-{dark,light}.svg, wired into the draft
@@ -150,8 +150,8 @@ Reader sees, in order:
       see log entry below.
 - [x] Promote draft -> /README.md; delete draft file; update this plan's
       log -- done 2026-07-24, see log entry below. Note: NOT at a sprint-run
-      boundary via the auto-sprint harvester -- done as a direct user-
-      requested edit on this worktree/branch (auto-sprint/eft-service),
+      boundary via the fleet-sprint harvester -- done as a direct user-
+      requested edit on this worktree/branch (fleet-sprint/eft-service),
       per explicit user instruction after the ground-rule tradeoff was
       surfaced and the user chose "replace, but preserve deep-dive
       sections" over waiting for the two open positioning decisions below.
@@ -190,7 +190,7 @@ Page map (v1):
 | Asset | Spec | Status |
 |---|---|---|
 | GFX-1 hero banner | 1280x320 SVG/PNG, dark+light variants via GitHub picture element. Wordmark + tagline. Visual: constellation of device silhouettes (laptop, tower, rack, cloud) connected by orbit lines to a central control hexagon; small provider glyphs per device; subtle grid background. | done -- assets/marketing/hero-banner-{dark,light}.svg |
-| GFX-2 dashboard GIF | REAL recording of the auto-sprint viewer during a live run: phase transitions, doer dispatch landing, verdict appearing. 20-30s loop, 1200px wide, <8MB. Highest-credibility asset -- prioritize. LANDING PREREQUISITE: draft must not promote to /README.md without it. The old YouTube video (SGdHvIkSbY8) was tried as interim media and REJECTED (user, 2026-07-20): it is PM-skill-era material that contradicts the new positioning. | done -- assets/marketing/dashboard-demo.gif (27 frames, 4.7MB, captions burned in); see docs/marketing/gfx2-story.md for the beat sheet |
+| GFX-2 dashboard GIF | REAL recording of the fleet-sprint viewer during a live run: phase transitions, doer dispatch landing, verdict appearing. 20-30s loop, 1200px wide, <8MB. Highest-credibility asset -- prioritize. LANDING PREREQUISITE: draft must not promote to /README.md without it. The old YouTube video (SGdHvIkSbY8) was tried as interim media and REJECTED (user, 2026-07-20): it is PM-skill-era material that contradicts the new positioning. | done -- assets/marketing/dashboard-demo.gif (27 frames, 4.7MB, captions burned in); see docs/marketing/gfx2-story.md for the beat sheet |
 | GFX-3 fleet topology | 900x520 SVG, static, dark+light variants via GitHub picture element (same convention as GFX-1). Centered control-plane hexagon with radial glow -> 5 heterogeneous member devices (laptop/tower/GPU box/cloud VM/CI rack), provider glyph badges + OS labels, directional dashed spokes with arrowheads, amber pill callouts: "reserved by sprint A", "tier: premium", "credential: scoped". Mono-accent, hero-banner palette and grid. | done (redesigned 2026-07-24) -- assets/marketing/fleet-topology{,-dark}.svg |
 | GFX-4 architecture | mermaid block in README (renders natively on GitHub, diffs in PRs). Already in draft. | in draft |
 | Badges | shields.io: build (GH Actions), latest release, license, "providers: 5+", platform trio (win/mac/linux). No custom infra. | pending README landing |
@@ -219,7 +219,7 @@ tokens are not operating tokens; runtime cost SHRINKS as a workflow
 matures instead of scaling with every step (the CrewAI/AutoGen/LangGraph
 contrast: their orchestration itself burns tokens on every run, forever).
 Why share: answers the VC unit-economics question (improving cost curve),
-is architecturally checkable in the API surface, and auto-sprint is the
+is architecturally checkable in the API surface, and fleet-sprint is the
 lived proof (exploration -> hardened engine; models only as planner/doer/
 reviewer/tester/harvester). Placement discipline: mid-README after "How
 it works" -- too dense for the 30-second window; gets a full page on the
@@ -264,7 +264,7 @@ The honest numbers, usable verbatim:
   believable.
 
 Marketing framing (grounded): "quality is a ROLE in the workflow, not a
-promise" -- auto-sprint ships an adversarial integration gate whose
+promise" -- fleet-sprint ships an adversarial integration gate whose
 verdicts are recorded in the same logs as everything else, and in our own
 dogfood it is the reason a release-candidate FAIL verdict was trustworthy.
 The one-liner: "our integration tester has never said PASS falsely --
@@ -310,7 +310,7 @@ daily; 13/0 will change -- possibly to 13/1, which is a BETTER story:
   unchanged and still the one asset that cannot be hand-authored -- it
   needs a real recording, still blocked on run 16+.
 - 2026-07-24 (Slack feedback, Kashyap + user): the workflow-engine/
-  auto-sprint feature is landing as a genuinely valuable product on its
+  fleet-sprint feature is landing as a genuinely valuable product on its
   own, prompting Kashyap to float a more grounded pitch angle -- "Reliable
   Deterministic Workflows + Memory" -- as possibly stronger than the
   current agent-fleet-platform framing. NOT DECIDED; recorded as an open
@@ -375,18 +375,17 @@ daily; 13/0 will change -- possibly to 13/1, which is a BETTER story:
   "deterministic control flow is cheaper" half); this carries the
   "memory / graceful failure" half nothing else covered.
 - 2026-07-24 (GFX-2 dashboard GIF, real capture, no longer blocked): launched
-  a real `apra-fleet workflow auto-sprint` run (branch auto-sprint/gfx2-demo,
-  base auto-sprint/eft-service, member fleet-rev, viewer at localhost:18300)
+  a real `apra-fleet workflow fleet-sprint` run (branch fleet-sprint/gfx2-demo,
+  base fleet-sprint/eft-service, member fleet-rev, viewer at localhost:18300)
   against two intentionally simple beads (apra-fleet-9te, apra-fleet-20i) to
   get a genuine dashboard to record against, per the delivered-binary launch
   convention (not the docs/README.md raw-cli.mjs bypass pattern -- see
-  auto-sprint-1, and the new apra-fleet-wkg bead filed this session for the
-  "auto-sprint" naming collision between Claude Code's own Workflow-tool
-  skill and apra-fleet's product CLI workflow that caused early confusion).
+  fleet-sprint-1, and the new apra-fleet-wkg bead filed this session for a
+  workflow naming collision that caused early confusion).
   Recorded via claude-in-chrome gif_creator directly against the live
   viewer. The run turned out more interesting than planned: Cycle 1's own
   integration-test gate found two real bugs in apra-fleet itself (a stale
-  vendor/apra-pm install path that broke `workflow auto-sprint` for
+  vendor/apra-pm install path that broke `workflow fleet-sprint` for
   everyone, P1; a stale-status-file handling bug in run-integ-suites.mjs)
   and filed them against itself as apra-fleet-9te.2/9te.3; Cycle 2 planned,
   fixed, reviewer-approved, and closed both. That self-discovered-bug arc

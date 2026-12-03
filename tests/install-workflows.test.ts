@@ -25,7 +25,7 @@ const NODE_MODULES_DIR = path.join(mockHome, '.apra-fleet', 'node_modules');
 const SCHEMAS_DIR = path.join(mockHome, '.apra-fleet', 'schemas');
 const WORKFLOWS_DIR = path.join(mockHome, '.apra-fleet', 'workflows');
 
-const OLD_MANIFEST = { version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {} };
+const OLD_MANIFEST = { version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {} };
 
 const NEW_MANIFEST = {
   ...OLD_MANIFEST,

@@ -264,9 +264,9 @@ jobs:
                 FAIL=1
               fi
             done
-            auto_sprint="$HOME/.claude/workflows/auto-sprint.js"
-            if [ ! -s "$auto_sprint" ]; then
-              echo "::error::Missing or empty auto-sprint workflow: $auto_sprint"
+            cost_js="$HOME/.claude/skills/pm/cost.js"
+            if [ ! -s "$cost_js" ]; then
+              echo "::error::Missing or empty pm cost module: $cost_js"
               FAIL=1
             fi
             for agent in ci-watcher deployer doer harvester integ-test-runner planner plan-reviewer reviewer; do

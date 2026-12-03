@@ -64,7 +64,7 @@ const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
 // invocation its own sprint-lock identity. normalizeText() folds each run's
 // actual, unique branch back to this literal so the fixture needs no
 // regeneration.
-const CANONICAL_GOLDEN_BRANCH = 'auto-sprint/mock-sprint';
+const CANONICAL_GOLDEN_BRANCH = 'fleet-sprint/mock-sprint';
 
 // apra-fleet-7ll: replicate the real execute_command MCP tool's response
 // shape (src/tools/execute-command.ts) -- "Exit code: N\n<output>" display
@@ -585,7 +585,7 @@ function normalizeText(text, idMap, tempDir, branch) {
     }
     // apra-fleet-j918.13.3: runGoldenScenario()'s branch is now unique per
     // invocation (tag + pid, see uniqueGoldenBranch()) instead of the shared
-    // literal 'auto-sprint/mock-sprint', so that concurrent invocations never
+    // literal 'fleet-sprint/mock-sprint', so that concurrent invocations never
     // collide on sprint-lock.mjs's (branch, members) key. Fold the actual,
     // per-run-unique branch string back to that original literal here --
     // exactly the same "normalize away a volatility THIS harness injected"
@@ -664,7 +664,7 @@ function goldenMainRun() {
 // in this process or any other concurrently-running test file/real sprint,
 // can ever share sprint-lock.mjs's (branch, members) key.
 function uniqueGoldenBranch(tag) {
-    return `auto-sprint/mock-sprint-${tag}-${process.pid}`;
+    return `fleet-sprint/mock-sprint-${tag}-${process.pid}`;
 }
 
 async function runGoldenScenario(tag) {
@@ -676,7 +676,7 @@ async function runGoldenScenario(tag) {
     // default (see fleet-sprint/sprint-lock.mjs) -- without this, two
     // concurrent golden-transcript children collided with
     // SprintLockHeldError/SPRINT_LOCK_HELD on the shared literal branch
-    // 'auto-sprint/mock-sprint'. Same save/mkdtemp/restore/rm shape as
+    // 'fleet-sprint/mock-sprint'. Same save/mkdtemp/restore/rm shape as
     // runDevelopLoopScenario() in test/helpers/mock-sprint-harness.mjs;
     // golden-transcript-3bead.test.mjs's alternative (set once at module
     // scope for the whole file) doesn't fit here because THIS file calls

@@ -170,78 +170,12 @@ describe('dev-mode agent install carries nested agents/schemas and agents/_share
   });
 });
 
-describe('auto-sprint-args skill install (GAP B)', () => {
-  const mockHome = '/mock/home';
-
-  function setup(llm: string) {
-    vi.clearAllMocks();
-    vi.mocked(os.homedir).mockReturnValue(mockHome);
-
-    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('version.json')) return true;
-      if (ps.includes('hooks-config.json')) return true;
-      if (ps.replace(/\\/g, '/').includes('packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args')) return true;
-      return false;
-    });
-
-    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.0' });
-      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-      if (ps.replace(/\\/g, '/').endsWith('auto-sprint-args/SKILL.md')) return '---\nname: auto-sprint-args\n---\nArgs contract';
-      return '';
-    });
-
-    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
-      const ps = p.toString().replace(/\\/g, '/');
-      if (ps.endsWith('packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args')) {
-        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
-      }
-      return [];
-    });
-
-    vi.mocked(fs.mkdirSync).mockImplementation(() => undefined as any);
-    vi.mocked(fs.chmodSync).mockImplementation(() => {});
-    vi.mocked(fs.copyFileSync).mockImplementation(() => {});
-    vi.mocked(fs.rmSync).mockImplementation(() => undefined as any);
-    vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-    _setSeaOverride(false);
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-  }
-
-  afterEach(() => {
-    _setSeaOverride(null);
-    _setManifestOverride(null);
-  });
-
-  it('installs the skill into ~/.claude/skills/auto-sprint-args for claude', async () => {
-    setup('claude');
-    await runInstall([]);
-
-    const skillDest = path.join(mockHome, '.claude', 'skills', 'auto-sprint-args', 'SKILL.md');
-    const writtenPaths = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
-    expect(writtenPaths).toContain(skillDest);
-  });
-
-  it('does not install the skill for non-claude providers', async () => {
-    setup('copilot');
-    await runInstall(['--llm', 'copilot']);
-
-    const writtenPaths = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
-    expect(writtenPaths.some(p => p.includes('auto-sprint-args'))).toBe(false);
-  });
-});
-
 // ---------------------------------------------------------------------------
 // npm dist-fallback coverage: when packages/apra-fleet-se/apra-pm is absent (npm-published
 // package, apra-pm package dir not present), install falls back to the
 // dist/ copies that scripts/dist-pm.mjs produces at publish time. Same GAP
 // A/B nested-directory bug applies to this branch independently of the
-// vendor/ branch covered above -- both must carry schemas/, _shared/, and the
-// auto-sprint-args skill.
+// vendor/ branch covered above -- both must carry schemas/ and _shared/.
 // ---------------------------------------------------------------------------
 
 describe('npm dist-fallback: agent install carries nested agents/schemas and agents/_shared', () => {
@@ -314,63 +248,6 @@ describe('npm dist-fallback: agent install carries nested agents/schemas and age
     expect(writtenPaths).toContain(path.join(agentsDestDir, 'schemas', 'doer-output.json'));
     expect(writtenPaths).toContain(path.join(agentsDestDir, '_shared', 'GRAPH-SEMANTICS.md'));
     expect(writtenPaths).toContain(path.join(agentsDestDir, 'doer.md'));
-  });
-});
-
-describe('npm dist-fallback: auto-sprint-args skill install', () => {
-  const mockHome = '/mock/home';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(os.homedir).mockReturnValue(mockHome);
-
-    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-      const ps = p.toString().replace(/\\/g, '/');
-      if (ps.includes('version.json')) return true;
-      if (ps.includes('hooks-config.json')) return true;
-      if (/apra-fleet-se\/apra-pm(\/|$)/.test(ps)) return false; // apra-pm package dir absent (see apra-fleet-c96)
-      if (ps.endsWith('dist/skills/auto-sprint-args')) return true;
-      return false;
-    });
-
-    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.0' });
-      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-      if (ps.replace(/\\/g, '/').endsWith('dist/skills/auto-sprint-args/SKILL.md')) return '---\nname: auto-sprint-args\n---\nArgs contract';
-      return '';
-    });
-
-    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
-      const ps = p.toString().replace(/\\/g, '/');
-      if (ps.endsWith('dist/skills/auto-sprint-args')) {
-        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
-      }
-      return [];
-    });
-
-    vi.mocked(fs.mkdirSync).mockImplementation(() => undefined as any);
-    vi.mocked(fs.chmodSync).mockImplementation(() => {});
-    vi.mocked(fs.copyFileSync).mockImplementation(() => {});
-    vi.mocked(fs.rmSync).mockImplementation(() => undefined as any);
-    vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-    _setSeaOverride(false);
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    _setSeaOverride(null);
-    _setManifestOverride(null);
-  });
-
-  it('installs the skill from dist/skills/auto-sprint-args into ~/.claude/skills/auto-sprint-args when vendor is absent', async () => {
-    await runInstall([]);
-
-    const skillDest = path.join(mockHome, '.claude', 'skills', 'auto-sprint-args', 'SKILL.md');
-    const writtenPaths = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
-    expect(writtenPaths).toContain(skillDest);
   });
 });
 

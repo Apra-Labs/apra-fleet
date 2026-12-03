@@ -1,17 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { loadCostJs } from './helpers/load-cost-js.mjs';
 
-const src = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), '../.claude/workflows/auto-sprint.js'),
-  'utf-8'
-);
-const match = src.match(/\/\/ PURE_FUNCTIONS_BEGIN[^\n]*\n([\s\S]*?)\/\/ PURE_FUNCTIONS_END/);
-if (!match) throw new Error('PURE_FUNCTIONS_BEGIN/END markers not found in auto-sprint.js');
+// Tier names (cost.js keys everything by tier, never by provider model id).
+const MODEL_OPUS = 'premium';
+const MODEL_SONNET = 'standard';
+const MODEL_HAIKU = 'cheap';
 const {
-  MODEL_OPUS, MODEL_SONNET, MODEL_HAIKU,
   DEFAULT_CALIBRATION,
   reviewerModelFor,
   computeSprintQuote,
@@ -20,8 +15,7 @@ const {
   accumulateBucketTokens,
   buildSprintSummary,
   buildExecutionSummary,
-  // eslint-disable-next-line no-new-func
-} = new Function(`${match[1]}; return { MODEL_OPUS, MODEL_SONNET, MODEL_HAIKU, DEFAULT_CALIBRATION, reviewerModelFor, computeSprintQuote, computeSprintAnalysis, computeUpdatedCalibration, accumulateBucketTokens, buildSprintSummary, buildExecutionSummary };`)();
+} = loadCostJs();
 
 // -- reviewerModelFor ----------------------------------------------------------
 

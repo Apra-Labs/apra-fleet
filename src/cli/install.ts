@@ -41,6 +41,7 @@ import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, 
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
+import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
   CLAUDE_MOD_PLUGIN, CLAUDE_MOD_SOURCE_DIR, claudeModRegistered, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
@@ -299,10 +300,6 @@ function getSeaAssetBuffer(key: string): Buffer {
   return Buffer.from(sea.getAsset(key));
 }
 
-// Claude-only helper skill packaged alongside apra-pm's auto-sprint workflow --
-// installed into <configDir>/skills/auto-sprint-args, mirrors apra-pm/install.mjs.
-const AUTO_SPRINT_ARGS_SKILL_NAME = 'auto-sprint-args';
-
 // Helper skill for the fleet-sprint workflow (`apra-fleet workflow
 // fleet-sprint`), shipped inside the fleet-sprint package itself. NOT provider-
 // specific: installed into <configDir>/skills/fleet-sprint-cli for every LLM
@@ -326,16 +323,12 @@ interface AssetManifest {
   skills: Record<string, string>;
   fleetSkills: Record<string, string>;
   agents: Record<string, string>;
-  workflows: Record<string, string>;
   // Optional: added for the workflow subsystem (apra-fleet workflow <name>).
   // Older manifests / existing tests that don't know about these keys still
   // work unmodified since they are additive-only.
   workflowRuntime?: Record<string, string>;
   agentSchemas?: Record<string, string>;
   builtinWorkflows?: Record<string, string>;
-  // Optional for the same additive-only reason (0.3.5's installer shipped it
-  // required, but every consumer already guards with `?? {}`).
-  autoSprintArgsSkill?: Record<string, string>;
   // Optional for the same additive-only reason: older manifests (built before
   // the fleet-sprint rename) simply omit it and the install step skips.
   fleetSprintCliSkill?: Record<string, string>;
@@ -504,16 +497,6 @@ export function buildDevManifest(root: string): AssetManifest {
   const agents = collectFilesRec(agentsDir, agentsBase, agentsBase);
   const fleetSkills = collectFilesRec(path.join(root, 'skills', 'fleet'), 'skills/fleet');
 
-  // auto-sprint-args helper skill (packaged alongside apra-pm's auto-sprint workflow;
-  // claude-only install target, see the install flow's PM cost/workflow step).
-  const vendorArgsSkill = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', 'auto-sprint-args');
-  const distArgsSkill = path.join(root, 'dist', 'skills', 'auto-sprint-args');
-  const argsSkillDir = fs.existsSync(vendorArgsSkill) ? vendorArgsSkill : distArgsSkill;
-  const argsSkillBase = fs.existsSync(vendorArgsSkill)
-    ? 'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args'
-    : 'dist/skills/auto-sprint-args';
-  const autoSprintArgsSkill = collectFilesRec(argsSkillDir, argsSkillBase, argsSkillBase);
-
   // fleet-sprint-cli helper skill (ships inside the fleet-sprint package;
   // documents the `apra-fleet workflow fleet-sprint` CLI flag contract).
   // Provider-agnostic -- installed for every LLM provider.
@@ -535,20 +518,6 @@ export function buildDevManifest(root: string): AssetManifest {
     ? FLEET_SUPERVISOR_SKILL_VENDOR_BASE
     : `dist/skills/${FLEET_SUPERVISOR_SKILL_NAME}`;
   const fleetSupervisorSkill = collectFilesRec(supervisorSkillDir, supervisorSkillBase, supervisorSkillBase);
-
-  // Collect auto-sprint.js from apra-pm/.claude/workflows (or dist/workflows fallback)
-  const vendorWorkflows = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows');
-  const workflowsSrc = fs.existsSync(vendorWorkflows)
-    ? vendorWorkflows
-    : path.join(root, 'dist', 'workflows');
-  const workflows: Record<string, string> = {};
-  if (fs.existsSync(workflowsSrc)) {
-    for (const f of fs.readdirSync(workflowsSrc) as string[]) {
-      if (f.endsWith('.js')) {
-        workflows[f] = path.join(workflowsSrc, f).replace(/\\/g, '/');
-      }
-    }
-  }
 
   // Workflow subsystem parity (mirrors scripts/gen-sea-config.mjs) so `node
   // dist/index.js install` behaves identically to the SEA binary. Each source
@@ -601,8 +570,8 @@ export function buildDevManifest(root: string): AssetManifest {
 
   const vf = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf-8'));
   return {
-    version: vf.version, hooks, scripts, skills, fleetSkills, agents, workflows,
-    workflowRuntime, agentSchemas, builtinWorkflows, autoSprintArgsSkill,
+    version: vf.version, hooks, scripts, skills, fleetSkills, agents,
+    workflowRuntime, agentSchemas, builtinWorkflows,
     fleetSprintCliSkill, fleetSupervisorSkill, claudePlugins,
   };
 }
@@ -797,7 +766,9 @@ function mergePermissions(paths: ProviderInstallConfig, extraPerms: string[] = [
 
   settings.permissions = settings.permissions || {};
   settings.permissions.allow = settings.permissions.allow || [];
-  settings.permissions.allow = pruneInvalidRules(settings.permissions.allow as string[], paths.name);
+  settings.permissions.allow = withoutRetiredPmPermissions(
+    pruneInvalidRules(settings.permissions.allow as string[], paths.name),
+  );
   const existing = new Set(settings.permissions.allow as string[]);
   for (const perm of requiredPerms) {
     if (!existing.has(perm)) {
@@ -1636,7 +1607,7 @@ Nothing was installed.
   }
   let totalSteps = (installFleet && installPm) ? 8 : installFleet ? 7 : installPm ? 8 : 6;
   if (installAgents) totalSteps++;
-  if (installPm) totalSteps++; // cost.js extraction + workflow copy step
+  if (installPm) totalSteps++; // retired PM asset cleanup step
   if (installWorkflows) totalSteps++; // workflow-subsystem runtime/schemas/built-ins step
   totalSteps++; // dolt CLI install step (apra-fleet-ire.3) -- unconditional, mirrors Beads step
   totalSteps++; // KB + code intelligence setup -- unconditional, runs after Beads
@@ -2030,98 +2001,12 @@ ${manualStopHint(pidsAfterStop)}
     }
   }
 
-  // --- Step 8: cost.js extraction + auto-sprint workflow copy (PM only) ---
-  if (installPm) {
-    console.log(`  [8/${totalSteps}] Installing PM cost functions + workflow...`);
-
-    // Locate auto-sprint.js source
-    let workflowContent: string | null = null;
-    if (isSea()) {
-      try { workflowContent = extractAsset('auto-sprint.js'); } catch { /* absent in older SEA build */ }
-    } else {
-      const root = findProjectRoot();
-      const wfPath = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows', 'auto-sprint.js');
-      const wfFallback = path.join(root, 'dist', 'workflows', 'auto-sprint.js');
-      const wfSrc = fs.existsSync(wfPath) ? wfPath : fs.existsSync(wfFallback) ? wfFallback : null;
-      if (wfSrc) workflowContent = fs.readFileSync(wfSrc, 'utf-8');
-    }
-
-    if (workflowContent) {
-      // Extract PURE_FUNCTIONS_BEGIN/END block and write cost.js to skill dir
-      const blockStart  = workflowContent.indexOf('// PURE_FUNCTIONS_BEGIN');
-      const blockEndIdx = workflowContent.indexOf('// PURE_FUNCTIONS_END');
-      const blockEnd    = blockEndIdx >= 0 ? blockEndIdx + '// PURE_FUNCTIONS_END'.length : -1;
-      if (blockStart >= 0 && blockEnd > blockStart) {
-        const block = workflowContent.slice(blockStart, blockEnd);
-        const costJs = [
-          '// Auto-generated by apra-fleet install -- do not edit directly.',
-          '// Source: apra-pm/.claude/workflows/auto-sprint.js (PURE_FUNCTIONS_BEGIN..END block)',
-          '',
-          block,
-          '',
-          "if (typeof module !== 'undefined') {",
-          '  module.exports = {',
-          '    DEFAULT_CALIBRATION,',
-          '    computeSprintQuote,',
-          '    computeSprintAnalysis,',
-          '    accumulateBucketTokens,',
-          '    computeUpdatedCalibration,',
-          '    buildSprintSummary,',
-          '    buildExecutionSummary,',
-          '    reviewerModelFor,',
-          '  };',
-          '}',
-        ].join('\n');
-        writeAssetFile(path.join(paths.skillsDir, 'cost.js'), costJs);
-      } else {
-        console.warn('  [!] PURE_FUNCTIONS_BEGIN/END markers not found -- cost.js not written');
-      }
-
-      // Claude only: copy full auto-sprint.js to ~/.claude/workflows/
-      if (llm === 'claude') {
-        const wfDest = path.join(os.homedir(), '.claude', 'workflows', 'auto-sprint.js');
-        fs.mkdirSync(path.dirname(wfDest), { recursive: true });
-        writeAssetFile(wfDest, workflowContent);
-      }
-    } else {
-      console.warn('  [!] auto-sprint.js not found -- cost.js and workflow not written');
-    }
-
-    // Claude only: install the auto-sprint-args helper skill (args contract for
-    // the auto-sprint workflow) into <configDir>/skills/auto-sprint-args -- mirrors
-    // apra-pm's own install.mjs semantics.
-    if (llm === 'claude') {
-      const argsSkillDest = path.join(paths.configDir, 'skills', AUTO_SPRINT_ARGS_SKILL_NAME);
-      const argsSkillEntries = isSea()
-        ? Object.entries(manifest.autoSprintArgsSkill ?? {}).map(([relPath, assetKey]) => ({
-            relPath,
-            content: extractAsset(assetKey),
-          }))
-        : (() => {
-            const root = findProjectRoot();
-            const vendorArgsSkill = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', AUTO_SPRINT_ARGS_SKILL_NAME);
-            const distArgsSkill = path.join(root, 'dist', 'skills', AUTO_SPRINT_ARGS_SKILL_NAME);
-            const argsSkillSrc = fs.existsSync(vendorArgsSkill) ? vendorArgsSkill : distArgsSkill;
-            const argsSkillBase = fs.existsSync(vendorArgsSkill)
-              ? `packages/apra-fleet-se/apra-pm/.claude/skills/${AUTO_SPRINT_ARGS_SKILL_NAME}`
-              : `dist/skills/${AUTO_SPRINT_ARGS_SKILL_NAME}`;
-            const collected = collectFilesRec(argsSkillSrc, argsSkillBase, argsSkillBase);
-            return Object.entries(collected).map(([relPath, rootRelativeLabel]) => ({
-              relPath,
-              content: fs.readFileSync(path.join(root, rootRelativeLabel), 'utf-8'),
-            }));
-          })();
-
-      if (argsSkillEntries.length > 0) {
-        clearDirSync(argsSkillDest);
-        for (const { relPath, content } of argsSkillEntries) {
-          writeAssetFile(path.join(argsSkillDest, relPath), content);
-        }
-      } else {
-        console.warn(`  [!] ${AUTO_SPRINT_ARGS_SKILL_NAME} skill source not found -- skill not installed`);
-      }
-    }
-  }
+  // --- Step 8: remove retired PM assets an older release left behind ---
+  // cost.js needs no step of its own: it ships inside skills/pm (step 7).
+  // The cleanup runs for every Claude install (not only PM ones) so an
+  // upgraded user who reinstalls without PM still loses the stale copies.
+  if (installPm) console.log(`  [8/${totalSteps}] Removing retired PM assets...`);
+  if (llm === 'claude' && !memberMode) removeRetiredPmAssets(paths.configDir);
 
   // --- fleet-sprint-cli helper skill (all providers) ---
   // Documents the `apra-fleet workflow fleet-sprint` CLI contract for any LLM
@@ -2398,7 +2283,7 @@ ${manualStopHint(pidsAfterStop)}
   // a top-level "permissions" key is invalid in opencode.json
   if (llm !== 'opencode' && !memberMode) {
     const extraPerms = (llm === 'claude' && installPm)
-      ? ['Bash(*)', 'Skill(auto-sprint)', 'Workflow(auto-sprint)']
+      ? ['Bash(*)']
       : [];
     mergePermissions(paths, extraPerms);
   }
@@ -2596,8 +2481,6 @@ ${instructions}${forceNote}${accessNote}
   }
 
   if (llm === 'claude' && installPm) {
-    console.log('  /auto-sprint BD-1              (native workflow, current branch)');
-    console.log('  /auto-sprint BD-1 BD-2         (multiple sprint goals)');
     console.log('  /pm                            (provider-agnostic skill, fleet-ready)');
     console.log('');
   }

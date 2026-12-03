@@ -47,7 +47,7 @@ const AZURE_201 = Object.freeze({
     pullRequestId: 22,
     codeReviewId: 22,
     status: 'active',
-    sourceRefName: 'refs/heads/auto-sprint/feat-x',
+    sourceRefName: 'refs/heads/fleet-sprint/feat-x',
     targetRefName: 'refs/heads/main',
     title: 'Sprint PR',
     url: 'https://dev.azure.com/apralabs/_apis/git/repositories/e1a2b3c4/pullRequests/22',

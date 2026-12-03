@@ -29,7 +29,7 @@ import { validateArgs } from '../fleet-sprint/runner.js';
 // transport, not the local machine; (e) --viewer-port + a clean port-
 // collision error instead of an unhandled crash.
 
-const BASE_ARGV = ['--issue', 'bd-1', '--members', 'local', '--branch', 'auto-sprint/x', '--base', 'main'];
+const BASE_ARGV = ['--issue', 'bd-1', '--members', 'local', '--branch', 'fleet-sprint/x', '--base', 'main'];
 
 // ---------------------------------------------------------------------------
 // (a) parseArgs strict: true -- typo'd flags rejected loudly
@@ -131,7 +131,7 @@ describe('resolveRoleMap + buildRunnerArgs -> runner.js validateArgs (c)', () =>
         const args = buildRunnerArgs({
             targetIssues: ['bd-1'],
             members: ['m1', 'm2', 'm3'],
-            branch: 'auto-sprint/x',
+            branch: 'fleet-sprint/x',
             baseBranch: 'main',
             goal: 'P1/P2',
             maxCycles: 5,
@@ -152,7 +152,7 @@ describe('resolveRoleMap + buildRunnerArgs -> runner.js validateArgs (c)', () =>
             const args = buildRunnerArgs({
                 targetIssues: ['bd-1'],
                 members: ['m1'],
-                branch: 'auto-sprint/x',
+                branch: 'fleet-sprint/x',
                 baseBranch: 'main',
                 goal: 'P1',
                 maxCycles: 2,
@@ -320,7 +320,7 @@ describe('--budget flag (f: CLI budget ceiling)', () => {
         assert.strictEqual(budget, 5);
 
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, requirementsFile: undefined, roleMap: undefined, budget,
         });
         assert.strictEqual(args.budget, 5);
@@ -333,7 +333,7 @@ describe('--budget flag (f: CLI budget ceiling)', () => {
 
     test('buildRunnerArgs omits args.budget entirely when --budget is not passed (unchanged/unlimited behavior)', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, requirementsFile: undefined, roleMap: undefined, budget: undefined,
         });
         assert.strictEqual('budget' in args, false);
@@ -363,7 +363,7 @@ describe('--budget flag (f: CLI budget ceiling)', () => {
 
     test('allows --budget 0 (explicit zero ceiling is a valid non-negative number, matching runner.js validateArgs semantics)', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, requirementsFile: undefined, roleMap: undefined, budget: 0,
         });
         assert.strictEqual(args.budget, 0);
@@ -388,7 +388,7 @@ describe('--service-url flag (apra-fleet-f34.1)', () => {
 
     test('buildRunnerArgs threads --service-url through as args.serviceUrl', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, requirementsFile: undefined, roleMap: undefined, budget: undefined,
             serviceUrl: 'http://localhost:8787',
         });
@@ -401,7 +401,7 @@ describe('--service-url flag (apra-fleet-f34.1)', () => {
 
     test('buildRunnerArgs omits args.serviceUrl entirely when --service-url is not passed (unchanged fallback behavior)', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, requirementsFile: undefined, roleMap: undefined, budget: undefined,
             serviceUrl: undefined,
         });
@@ -436,7 +436,7 @@ describe('--run-id flag (apra-fleet-k7b.1)', () => {
     test('effectiveRunId falls back to the branch name when --run-id is absent (direct/standalone launch)', () => {
         const { values } = parseCliArgs(BASE_ARGV);
         const effectiveRunId = values['run-id'] || values.branch;
-        assert.strictEqual(effectiveRunId, 'auto-sprint/x');
+        assert.strictEqual(effectiveRunId, 'fleet-sprint/x');
     });
 });
 
@@ -457,7 +457,7 @@ describe('--expect-beads flag (beads identity precondition)', () => {
 
     test('buildRunnerArgs forwards the raw JSON as expect_beads and validateArgs parses it', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, expectBeads: EXPECT_JSON,
         });
         assert.strictEqual(args.expect_beads, EXPECT_JSON);
@@ -468,7 +468,7 @@ describe('--expect-beads flag (beads identity precondition)', () => {
 
     test('buildRunnerArgs omits expect_beads when not supplied', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5,
         });
         assert.ok(!('expect_beads' in args));
@@ -477,7 +477,7 @@ describe('--expect-beads flag (beads identity precondition)', () => {
 
     test('invalid --expect-beads JSON is a hard arg error at the runner contract', () => {
         const args = buildRunnerArgs({
-            targetIssues: ['bd-1'], members: ['local'], branch: 'auto-sprint/x', baseBranch: 'main',
+            targetIssues: ['bd-1'], members: ['local'], branch: 'fleet-sprint/x', baseBranch: 'main',
             goal: 'P1/P2', maxCycles: 5, expectBeads: '{oops',
         });
         assert.throws(() => validateArgs(args), /Invalid expect_beads: not valid JSON/);

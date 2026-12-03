@@ -1,7 +1,7 @@
 # Architecture Decision Record (ADR): Monorepo and Domain-Specific Editions
 
 ## 1. Context & Background
-Historically, the ecosystem was split into `apra-fleet` (the core MCP server) and consumer repositories like `apra-pm` (which hosted skills, dynamic workflows like auto-sprint, and the fleet-client). However, the submodule approach created friction (e.g., requiring two installers for fleet and SE skills). 
+Historically, the ecosystem was split into `apra-fleet` (the core MCP server) and consumer repositories like `apra-pm` (which hosted skills, dynamic workflows, and the fleet-client). However, the submodule approach created friction (e.g., requiring two installers for fleet and SE skills). 
 
 Going forward, the architecture will unify these components into a highly cohesive structure organized around domain-specific extensions building upon a powerful, generic core. 
 

@@ -8,7 +8,7 @@ import { StreamableHttpTransport } from '../src/client/transport.mjs';
 // bodyTimeout on response bodies; the persistent SSE GET stream is normally
 // silent, so a single-shot GET deterministically died ~5 minutes into every
 // session, emitted 'close', and rejected EVERY in-flight request -- killing
-// live auto-sprint runs mid-dispatch. The stream must quietly reconnect on
+// live fleet-sprint runs mid-dispatch. The stream must quietly reconnect on
 // idle-death instead, and only surface 'close' on deliberate stop()).
 
 function startSseServer() {

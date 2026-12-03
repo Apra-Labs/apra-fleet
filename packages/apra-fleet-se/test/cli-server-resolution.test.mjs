@@ -224,7 +224,7 @@ describe('resolveRunnerScriptPath', () => {
 
 describe('concurrent children share one fleet server (apra-fleet-eft.7.3)', () => {
     test('multiple concurrent children can resolve the same fleet server connection without self-spawn', async () => {
-        // Simulate a scenario where two children (concurrent auto-sprint
+        // Simulate a scenario where two children (concurrent fleet-sprint
         // processes) both resolve to the same fleet server. Each calls
         // resolveFleetServerConnection() and gets back the SAME singleton URL.
         const sharedServerUrl = 'http://127.0.0.1:7523/mcp';

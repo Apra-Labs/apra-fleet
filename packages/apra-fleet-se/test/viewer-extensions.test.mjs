@@ -1063,9 +1063,9 @@ describe('apra-fleet-eft.27.2: browser-side fetch + localStorage cache (embedded
 // apra-fleet-eft.37.3: renderResultExtrasHtml() is the se-owned piece that
 // moved OUT of core (which used to mint state.verdict/state.prUrl by name)
 // -- it reads the SAME generic state.result object the core Result strip
-// reads, but knows the two auto-sprint-specific keys worth coloring/
+// reads, but knows the two fleet-sprint-specific keys worth coloring/
 // link-ifying. Pure string-builder, same testing pattern as renderBeadsHtml.
-describe('renderResultExtrasHtml: auto-sprint verdict badge + PR link', () => {
+describe('renderResultExtrasHtml: fleet-sprint verdict badge + PR link', () => {
     test('returns an empty string when result has neither verdict nor prUrl', () => {
         assert.strictEqual(renderResultExtrasHtml(null), '');
         assert.strictEqual(renderResultExtrasHtml(undefined), '');

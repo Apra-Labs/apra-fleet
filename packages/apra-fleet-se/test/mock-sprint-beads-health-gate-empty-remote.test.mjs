@@ -119,7 +119,7 @@ test(
                 const result = await engine.executeFile(scriptPath, {
                     target_issue: epicBead.id,
                     members: ['local'],
-                    branch: 'auto-sprint/mock-emptyremotegate',
+                    branch: 'fleet-sprint/mock-emptyremotegate',
                     base_branch: 'main',
                     goal: 'P1/P2',
                     max_cycles: 5,
@@ -223,7 +223,7 @@ test(
                     result = await engine.executeFile(scriptPath, {
                         target_issue: epicBead.id,
                         members: ['local'],
-                        branch: 'auto-sprint/mock-emptyremotegateneg',
+                        branch: 'fleet-sprint/mock-emptyremotegateneg',
                         base_branch: 'main',
                         goal: 'P1/P2',
                         max_cycles: 1,

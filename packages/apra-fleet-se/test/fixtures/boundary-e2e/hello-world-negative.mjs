@@ -1,7 +1,7 @@
 // Fixture for apra-fleet-eft.37.6 boundary e2e test (acceptance 1, NEGATIVE
 // case): a plain, non-se workflow script -- shaped like
 // packages/apra-fleet-workflow/examples/01-hello-world.js -- that never
-// mentions any auto-sprint domain concept (sprintId/verdict/prUrl/beads).
+// mentions any fleet-sprint domain concept (sprintId/verdict/prUrl/beads).
 //
 // Dispatches one command() with output long enough to get capped by
 // command-output-cap.mjs (so the GENERIC GET /activities/:id/output
