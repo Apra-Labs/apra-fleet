@@ -19,6 +19,18 @@ every couple of weeks, the team should run this maintenance procedure to
 prune closed debris and flatten the history back down to a single base
 commit.
 
+## When you will be told to run it
+
+The fleet-sprint supervisor and `/pm` warn when the local Dolt store under
+`.beads` crosses 100 MB (critical: 300 MB): a supervisor log line, a dashboard
+banner, `beadsSize` on `GET /api/health`, every launch's `warnings` and run
+log, and the `/pm` sprint-start check. Check by hand with
+`node <home>/.apra-fleet/workflows/fleet-sprint/bin/beads-size.mjs --cwd <repo>`.
+Tune per project with `beads-size.warn-mb` / `beads-size.critical-mb` in
+`.beads/config.yaml`, or per host with `FLEET_BEADS_SIZE_WARN_MB` /
+`FLEET_BEADS_SIZE_CRITICAL_MB`. The warning never runs this playbook: a person
+does, between sprints, after the prerequisites below.
+
 ## This is a disruptive procedure -- read before running
 
 `bd flatten` (and `bd compact`) rewrite Dolt history: they discard the

@@ -118,6 +118,28 @@ paths:
                   beadsRefreshError:
                     type: string
                     description: present only when ?refresh=1 was requested and the re-probe failed (beads then holds the last good identity, or stays null with an updated beadsWarning)
+                  beadsSize:
+                    type: object
+                    nullable: true
+                    description: >
+                      present only when the supervisor wired its beads size
+                      monitor (bin/serve.mjs); null until the first check
+                      finishes. The cached last check -- health never
+                      measures. See supervisor-api.md "GET /api/health:
+                      beadsSize".
+                    properties:
+                      level: { type: string, enum: [ok, warning, critical, error] }
+                      checkedAt: { type: [string, "null"] }
+                      localBytes: { type: [integer, "null"], description: on-disk size of the local Dolt store (embeddeddolt/ or dolt/) }
+                      localDir: { type: [string, "null"] }
+                      beadsTotalBytes: { type: [integer, "null"], description: "whole .beads folder incl. backup/ and tmp/; informational, never thresholded" }
+                      remoteBytes: { type: [integer, "null"], description: "refs/dolt/data tree on the git-backed sync.remote; measured only when the local store is over the warning threshold" }
+                      remoteUrl: { type: [string, "null"] }
+                      warnBytes: { type: [integer, "null"] }
+                      criticalBytes: { type: [integer, "null"] }
+                      playbookPath: { type: [string, "null"], description: the installed beads maintenance playbook }
+                      errors: { type: array, items: { type: string } }
+                      message: { type: [string, "null"], description: "the warning text (sizes, threshold, playbook path); null when level is ok" }
                   backlogMember:
                     type: object
                     description: >
@@ -542,8 +564,17 @@ paths:
                     items: { type: string }
                     description: >
                       Non-fatal launch warnings, e.g. the roleMap used the
-                      deprecated "orchestrator" key instead of "backlog".
-                      Empty when there is nothing to warn about.
+                      deprecated "orchestrator" key instead of "backlog", or
+                      the beads database is over its size threshold
+                      (beadsSizeWarning). Empty when there is nothing to warn
+                      about.
+                  beadsSizeWarning:
+                    type: string
+                    description: >
+                      present only when the supervisor's last beads size
+                      check was over threshold or failed; the same text is
+                      in warnings[] and at the top of the run log. Never
+                      blocks the launch.
                   staleReservationsReleased:
                     type: array
                     description: >

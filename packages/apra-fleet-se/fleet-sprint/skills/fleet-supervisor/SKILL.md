@@ -115,6 +115,9 @@ a 500 on `/api/members` still means something is broken. A wrong
 `beads.prefix` means it was started from the wrong folder: stop it and
 restart with `--beads-dir`. `beads: null` with a `beadsWarning` means no
 tracker was resolved at all: the warning text says what to do.
+`beadsSize.level` other than `ok` means the beads database is over its size
+threshold (or could not be measured): relay `beadsSize.message` to the user.
+It names the maintenance playbook; never run that playbook yourself.
 
 ## Stop the supervisor
 
