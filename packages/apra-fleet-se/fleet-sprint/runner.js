@@ -169,6 +169,7 @@ import { runDevelopPhase } from './phases/develop.mjs';
 import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
 import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
+import { openAtGoalLeafIds, isNoProgressCycle, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
 import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes } from './verify-carry-over.mjs';
 // apra-fleet-3swo.6.8: the next two phase() boundaries -- the per-cycle Integ
 // Test and the Re-Review that Cycle Evaluation dispatches when the goal-
@@ -3814,6 +3815,13 @@ async function runSprintCycle(context) {
     // named as carry-over in the verdict notes and the run result.
     const belowGoalCarryOverIds = new Set();
 
+    // No-progress detection (./no-progress.mjs): the open at-goal leaf ids seen
+    // at the previous cycle's start, and whether that cycle ran any Develop
+    // round (so may have committed).
+    let previousCycleSnapshot = null;
+    let developRanThisCycle = false;
+    const goalMaxNum = Number(String(goalMax).replace(/^P/i, ''));
+
     // RUN-scoped and sticky -- deliberately NOT reset per cycle (see
     // ./red-build-integ-gate.mjs): true while the last review that genuinely
     // ran reported the build/tests failing. Gates the Integration Test
@@ -3878,6 +3886,15 @@ async function runSprintCycle(context) {
         // (and the beads they block) are dispatchable again this cycle. No bd
         // call at all unless a doer streak of this run failed.
         await reclaimInRunOrphanedClaims({ reasonTag: `Cycle ${cycle} in-run reclaim` });
+
+        // apra-fleet-zrjl.1: remember the open at-goal set this cycle started
+        // with (after Route); the cycle's evaluation compares it with the end
+        // state to detect a no-progress cycle (./no-progress.mjs).
+        {
+            const scopeNow = beadsScope.scopedFromSnapshot(routeBeads);
+            previousCycleSnapshot = { openAtGoalIds: openAtGoalLeafIds(scopeNow, { goalMax: goalMaxNum, verifyIds: verifyEverIds }) };
+            developRanThisCycle = false;
+        }
 
         // =======================
         // 1. Planning Loop
@@ -4126,6 +4143,7 @@ async function runSprintCycle(context) {
         if (readyBeads.length === 0) {
             log('No ready beads to dispatch this cycle (may be blocked/in_progress work remaining) -- skipping Develop/Review loop for this cycle.');
         } else {
+        developRanThisCycle = true;
         // =======================
         // 3. Develop & Review Loop
         // =======================
@@ -4679,6 +4697,44 @@ async function runSprintCycle(context) {
             log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization${carryOverExit.atGoalIds.length > 0 ? '; the sprint verdict will be FAIL' : ''}.`);
             endGroup();
             break;
+        }
+
+        // apra-fleet-zrjl.1: no-progress cycle. The cycle started with the open
+        // at-goal set in `previousCycleSnapshot` and, with the state now fresh,
+        // can neither develop (no Develop round ran, nothing ready), nor
+        // verify (no verify-routed bead was eligible for Integration Test),
+        // and changed nothing in scope. The next cycle would start from this
+        // very state, so end the loop here with a typed carry-over instead of
+        // repeating Plan/Review/Integ. Evaluated before the stall detector
+        // below so the run ends with Final Review rather than an abort. Not
+        // while a failed deploy is being re-attempted or an operator decision
+        // is pending: those cycles wait by design.
+        {
+            const waitingByDesign = lastDeployFailure !== null || collectPendingDecisions(sprintState).length > 0;
+            const eligibleVerifyIds = verifySetThisCycle.filter((id) => !needsEvidenceVerifyIds.has(id) && !deferredVerifyIds.has(id));
+            const currentSnapshot = { openAtGoalIds: openAtGoal.map((b) => String(b.id)).sort() };
+            const unverifiedVerifyIds = stillOpenVerifyIdsForExit({
+                verifyEverIds, closedIds: closedIdsNow, needsEvidence: needsEvidenceVerifyIds, deferred: deferredVerifyIds,
+            });
+            const noProgress = !waitingByDesign && await isNoProgressCycle({
+                cycle, previous: previousCycleSnapshot, current: currentSnapshot,
+                developRanLastCycle: developRanThisCycle, eligibleVerifyIds, unverifiedVerifyIds,
+                readyAtGoalCount: async () => (await dispatchableReadyLeafBeads())
+                    .filter((b) => targetIssueSet.has(b.id) || !b.issue_type || b.issue_type === 'task').length,
+            });
+            if (noProgress) {
+                const scopeNow = await bdListScoped('--json');
+                const rowById = new Map(scopeNow.map((b) => [String(b.id), b]));
+                const blockingIds = [...new Set([...currentSnapshot.openAtGoalIds, ...unverifiedVerifyIds])].sort();
+                const reasons = {};
+                for (const id of blockingIds) reasons[id] = noProgressReason(rowById.get(id) || { id }, scopeNow, { verifyRouted: verifyEverIds.has(id) });
+                carryOverExit = buildNoProgressCarryOver({
+                    cycle, blockingIds, reasons, atGoalIds: blockingIds, closedIds: closedWorkThisRun({ workedOnIds: workedOnBeadIds, verifyEverIds, closedIds: closedIdsNow }),
+                });
+                log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization; the sprint verdict will be FAIL.`);
+                endGroup();
+                break;
+            }
         }
 
         // apra-fleet-b4g.102.1: a cycle spent re-attempting a failed deploy

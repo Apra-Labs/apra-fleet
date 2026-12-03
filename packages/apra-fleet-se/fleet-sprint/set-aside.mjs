@@ -49,6 +49,8 @@ import { unmetPrerequisites } from './beads-scope.mjs';
  * none of its beads (phases/develop.mjs): re-dispatching it would only repeat
  * the same answer, so it is set aside after one round and carried over.
  */
+import { NO_PROGRESS_CARRY_OVER_EXIT, formatNoProgressNotes } from './no-progress.mjs';
+
 export const VERIFY_NO_CHANGE_KIND = 'verify-no-change';
 /** The streak outcome failureReason recorded for such a streak. */
 export const VERIFY_NO_CHANGE_REASON = 'verify-no-change';
@@ -335,6 +337,7 @@ export function buildPlanRejectedCarryOver({ where, cycle, planningRounds = null
  * @returns {string}
  */
 export function formatCarryOverNotes(carryOver) {
+    if (carryOver.reason === NO_PROGRESS_CARRY_OVER_EXIT) return formatNoProgressNotes(carryOver);
     const items = carryOver.entries.map((e) => `${e.id} -- ${e.reason}`).join('; ');
     if (carryOver.reason === PLAN_REJECTED_CARRY_OVER_EXIT) {
         return `Carried over (${carryOver.where}): the plan-reviewer did not approve the plan after ` +
