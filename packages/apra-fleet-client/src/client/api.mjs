@@ -64,6 +64,11 @@
  *   defaults, overridable via config.json's contextAdmission.sizeBucketTokens). Ignored when
  *   expected_context_tokens is also set. Matches src/tools/execute-prompt.ts's context_size field
  *   exactly (enum 'S'|'M'|'L', optional).
+ * @property {boolean} [kb_off] - Knowledge-bank-off dispatch (default false), for a sprint
+ *   launched with the knowledge bank off: for exactly the duration of the call, member sessions
+ *   opened for the member (not engine-origin ones) list no kb_* tools and a kb_* call from one is
+ *   refused with E-KB-OFF naming the sprint (sprint_id). Cleared when the call ends. Matches
+ *   src/tools/execute-prompt.ts's kb_off field exactly (boolean, optional).
  * @property {number} [timeoutMs] - Client-side request timeout override (ms). Not sent to
  *   the server; consumed locally by McpClient.request(). When omitted, a default is derived
  *   from max_total_s/timeout_s (see deriveTimeoutMs in this file).

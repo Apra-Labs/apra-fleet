@@ -1264,7 +1264,10 @@ async function runSprintCycle(context) {
     // from the reservation's OWNING sprint, even when it dispatches through a
     // shared fleet HTTP singleton with no per-sprint identity of its own. One
     // wrapper covers every call site in this file; an explicit `sprint_id` in an
-    // individual call's opts wins via the spread order.
+    // individual call's opts wins via the spread order. In a KB-off sprint
+    // (launch option kb=off) every dispatch also carries kb_off: true, so the
+    // fleet server serves the dispatched member sessions no kb_* tool for the
+    // duration of the dispatch (src/services/kb-off-members.ts).
     //
     // KB audit follow-up: this wrapper is also where the KNOWLEDGE BANK block
     // reaches the roles whose prompt builders do not place it themselves.
@@ -1310,7 +1313,9 @@ async function runSprintCycle(context) {
         // tier_context is engine-internal (bead ids, tierReason, escalations
         // for the tier log line); it never reaches the workflow agent.
         const { tier_context: tierContext, ...optsRest } = opts;
-        opts = optsRest;
+        // KB-off sprint: every dispatch carries execute_prompt kb_off: true
+        // (an explicit kb_off in a call site's opts wins).
+        opts = validated.kb === 'off' ? { kb_off: true, ...optsRest } : optsRest;
         let finalPrompt = prompt;
         if (opts.agentType && KB_BLOCK_ROLES.has(opts.agentType)
             && !KB_SELF_INJECTING_ROLES.has(opts.agentType) && opts.member_name) {

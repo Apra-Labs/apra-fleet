@@ -44,6 +44,7 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
+import { beginMemberKbOff } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
@@ -237,6 +238,14 @@ export const executePromptSchema = z.object({
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
     'is also set.'
+  ),
+  kb_off: z.boolean().optional().describe(
+    'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
+    'true = for exactly the duration of this call, member sessions opened for this member (not engine-origin ' +
+    'ones) list no kb_* tools, and a kb_* call from any member session of this member is refused with ' +
+    'E-KB-OFF naming the KB-off sprint (sprint_id when given). The state is cleared when this call ends, ' +
+    'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
+    'Omitted/false = unchanged behavior.'
   ),
 }).strict();
 
@@ -723,11 +732,16 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   const resolution: PromptResolution = {};
   const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
   let result: string | ExecutePromptResult;
+  // kb_off: mark the member KB-off for exactly this call (released in the
+  // finally, however the call ends).
+  const releaseKbOff = beginKbOffForDispatch(input);
   try {
     result = await executePromptImpl(input, extra, tap, resolution);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
+  } finally {
+    releaseKbOff?.();
   }
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
@@ -751,6 +765,14 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
     return { ...result, structuredContent: { ...result.structuredContent, model, modelSource } };
   }
   return result;
+}
+
+/** Begin the member's KB-off hold for a kb_off dispatch; undefined when none applies. */
+function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefined {
+  if (input.kb_off !== true) return undefined;
+  const agentOrError = resolveMember(input.member_id, input.member_name);
+  if (typeof agentOrError === 'string') return undefined;
+  return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
 async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {

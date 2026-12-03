@@ -9,6 +9,7 @@ import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { isKbToolName, kbOffRefusalText, KB_OFF_ERROR_CODE, memberKbOffState } from './kb-off-members.js';
 
 export type { ToolScope } from './tool-scope.js';
 
@@ -19,7 +20,8 @@ export type { ToolScope } from './tool-scope.js';
  * other property is forwarded to the real server unchanged.
  *
  * MEMBER scope: the member allowlists (isToolInScope); the KB tool profile is
- * never consulted. FULL scope: every tool, except that kb_* tools outside the
+ * never consulted. A non-engine member session opened while a KB-off dispatch
+ * runs on its member (src/services/kb-off-members.ts) registers no kb_* tool. FULL scope: every tool, except that kb_* tools outside the
  * install-wide KB tool profile (src/services/kb-tool-profile.ts) are not
  * registered. With the full profile (the default) the base server is returned
  * unchanged.
@@ -31,7 +33,8 @@ function scopeGatedServer(base: McpServer, scope: ToolScope): McpServer {
     if (profile.name === 'full') return base;
     allowed = (name) => kbToolAllowedByProfile(name, profile);
   } else {
-    allowed = (name) => isToolInScope(name, scope);
+    const kbOff = scope.engineOrigin !== true && memberKbOffState(scope.memberId) !== undefined;
+    allowed = (name) => isToolInScope(name, scope) && !(kbOff && isKbToolName(name));
   }
   return new Proxy(base, {
     get(target, prop, receiver) {
@@ -214,6 +217,19 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // a call that fails still counts as a call. Engine-origin and FULL
       // sessions are not counted (see member-call-counts.ts).
       recordMemberToolCall(sessionMemberId, toolName, engineOrigin);
+      // KB-off sprint: a kb_* call from a non-engine member session of a member
+      // that has a KB-off dispatch running is refused, naming the KB-off state
+      // (a session opened before the dispatch still lists the kb_* tools).
+      const kbOffState = !engineOrigin && isKbToolName(toolName) ? memberKbOffState(sessionMemberId) : undefined;
+      if (kbOffState) {
+        const text = kbOffRefusalText(toolName, kbOffState);
+        logKbCall({ toolName, input, caller: callerKind(sessionMemberId, engineOrigin), memberId: sessionMemberId, elapsedMs: 0, error: text });
+        return {
+          content: [{ type: 'text' as const, text }],
+          isError: true,
+          structuredContent: { isError: true, code: KB_OFF_ERROR_CODE, kb: 'off', ...(kbOffState.sprintId ? { sprint_id: kbOffState.sprintId } : {}) },
+        };
+      }
       // Removed kb_* scope keys (repo_path, repo, repo_remote_url) are refused
       // with a typed error before the handler runs, so an upgraded server
       // never silently re-points an old caller at a different KB.
