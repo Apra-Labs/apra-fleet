@@ -925,7 +925,7 @@ boolean, is dropped); a
 server that does not serve the route yields the default set (`capture`,
 `query`, `promote`, `context`, `prime`, `invalidate`, `feedback`, `list` --
 no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
-set the sample kb-server answers, with `semantic: true` (hybrid keyword plus
+set the sample kb-server answers while it has an embedder attached, with `semantic: true` (hybrid keyword plus
 embedding recall; whether the model is ready right now is reported by
 `fleet_status`). A server without `semantic` answers `kb_query` keyword-only:
 the client sends the same request either way. Both answers also carry fleet's own

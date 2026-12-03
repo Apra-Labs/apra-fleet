@@ -1006,7 +1006,7 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   `apra-fleet kb-server` answers `semantic: false` when it runs with no
   embedder attached, e.g. under `APRA_FLEET_KB_EMBED=off`).
 - **First use and re-embedding.** On a KB with entries but no vectors for the
-  active model (a KB created before semantic search, or after a model switch)
+  active model (entries written with no embedder attached, or after a model switch)
   the server downloads the model once (about 23 MB) and re-embeds the existing
   entries in the background. Hosts that must not download set `apra-fleet kb
   embedding none` before the first KB call, or import the model offline;
