@@ -259,7 +259,7 @@ export function credentialSetValue(name: string, plaintext: string, given: Crede
   if (!persist && stored !== undefined) {
     throw new Error(
       sessionSetBlockedByExpiredPersistent(name, false)
-        ?? `Secret '${name}' was NOT stored: it is persistent, so it cannot have a session value. Omit persist to change its value, or delete it first.`,
+        ?? sessionValueOverPersistentRefusal(name),
     );
   }
   const keptExpiry = existing && !isLiveRecord(existing) ? existing.expiresAt : undefined;
@@ -282,6 +282,16 @@ export function credentialSetValue(name: string, plaintext: string, given: Crede
   );
   const existed = existing !== undefined;
   return dropsExpiry ? { ...meta, existed, kept, droppedExpiredAt: keptExpiry } : { ...meta, existed, kept };
+}
+
+/**
+ * Refusal text for a session value under a name with an unexpired persistent
+ * record. It names both fixes: re-set it persistently, or delete the record first.
+ */
+export function sessionValueOverPersistentRefusal(name: string): string {
+  return `Secret '${name}' was NOT stored: it is persistent, so a session value would be hidden by the persistent record. ` +
+    `Either re-set it with persist: true (or omit persist; CLI: apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `or delete the persistent record first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
 /** True when `name` has a record in the file, which a session value would not replace. */

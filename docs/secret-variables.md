@@ -93,7 +93,7 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 | Persistent | encrypted in `credentials.json` | kept |
 | Session | in the server's memory only | gone |
 
-`persist: false` keeps the secret in memory only: nothing is written to disk. A session secret stays session when re-set, unless you pass `persist: true`. `persist: false` on a persistent secret is refused before any value is asked for: delete the secret first if you really want a session value. Deleting also drops its policy and members.
+`persist: false` keeps the secret in memory only: nothing is written to disk. A session secret stays session when re-set, unless you pass `persist: true`. `persist: false` on a persistent secret is refused (an error result, nothing stored) before any value is asked for, because the persistent record would hide a session value. Either re-set it with `persist: true` (or omit `persist`; CLI: `apra-fleet secret --set NAME --persist`), which keeps its policy and members, or delete the persistent record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) and then set it again. Deleting also drops its policy and members.
 
 Example: `credential_store_set name=one_off persist=false` stores a value that ends at the next server restart.
 

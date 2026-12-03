@@ -42,6 +42,13 @@ const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}
 const CONFIG_PATH = path.join(FLEET_DIR, 'config.json');
 const VALUE_CANARY = `bound-STORE-CANARY-${RUN}`;
 
+/** A credential_store_* refusal: an MCP error result. Returns its text. */
+function refusal(out: unknown): string {
+  expect(out).toMatchObject({ isError: true });
+  return (out as { text: string }).text;
+}
+
+
 let tmp: string;
 let created: string[];
 let savedConfig: string | null;
@@ -286,7 +293,7 @@ describe('bindings are permanent', () => {
 
   it('credential_store_delete surfaces the refusal', async () => {
     const { r, n } = bound();
-    const out = await credentialStoreDelete({ name: r });
+    const out = refusal(await credentialStoreDelete({ name: r }));
     expect(out).toContain(`secret is in use by: ${n}`);
     expect(lookupServerSecret(r).status).toBe('ok');
   });
@@ -327,7 +334,7 @@ describe('bindings are permanent', () => {
     expect(() => credentialSet(r, 'session-value', false, 'allow')).toThrow(/--persist/);
     expect(credentialResolve(r, '*')).toHaveProperty('plaintext', VALUE_CANARY);
 
-    const out = await credentialStoreSet({ name: r, prompt: 'x', persist: false, network_policy: 'allow', members: '*' });
+    const out = refusal(await credentialStoreSet({ name: r, prompt: 'x', persist: false, network_policy: 'allow', members: '*' }));
     expect(out).toContain('[FAIL]');
     expect(out).toContain('persist: true');
 
@@ -354,7 +361,7 @@ describe('bindings are permanent', () => {
 
     expect(() => credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).toThrow(BoundSecretError);
     for (const patch of [{ ttl_seconds: 3600 }, { ttl_seconds: 0 }, { members: 'a' }, { network_policy: 'deny' as const }]) {
-      const out = await credentialStoreUpdate({ name: r, ...patch });
+      const out = refusal(await credentialStoreUpdate({ name: r, ...patch }));
       expect(out).toContain('[FAIL]');
       expect(out).toContain('--persist');
     }

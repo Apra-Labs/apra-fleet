@@ -132,15 +132,15 @@ describe('session-tier set over an expired persistent record', () => {
 
     const out = await credentialStoreSet({ name: NAME, prompt: 'p', persist: false });
 
-    expect(typeof out).toBe('string');
-    const text = out as string;
-    expect(text).toContain('[FAIL]');
-    expect(text).not.toContain('stored [');
-    expect(text).toContain('NOT stored');
-    expect(text).toContain('persistent tier');
-    expect(text).toContain('persist=true');
-    expect(text).toContain(`apra-fleet secret --set ${NAME} --persist`);
-    expect(text).toContain(`apra-fleet secret --delete ${NAME}`);
+    expect(typeof out).toBe('object');
+    const res = out as { text: string; isError: boolean };
+    expect(res.isError).toBe(true);
+    expect(res.text).not.toContain('stored [');
+    expect(res.text).toContain('NOT stored');
+    expect(res.text).toContain('persistent tier');
+    expect(res.text).toContain('persist=true');
+    expect(res.text).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(res.text).toContain(`apra-fleet secret --delete ${NAME}`);
     expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
     const rec = findCredentialInTier(NAME, true);
@@ -174,8 +174,15 @@ describe('session-tier set over an expired persistent record', () => {
   it('a session set over an unexpired persistent record is refused too: that record would hide it', async () => {
     credentialSet(NAME, 'old-value', true, 'deny', ['a'], 3600);
     const out = await credentialStoreSet({ name: NAME, prompt: 'p', persist: false });
-    expect(out).toContain('[FAIL]');
-    expect(out).toContain('is persistent');
+    expect(out).toMatchObject({ isError: true });
+    const text = (out as { text: string }).text;
+    expect(text).toContain('NOT stored');
+    expect(text).toContain('is persistent');
+    // Both fixes: re-set it persistently, or delete the persistent record first.
+    expect(text).toContain('persist: true');
+    expect(text).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(text).toContain('credential_store_delete');
+    expect(text).toContain(`apra-fleet secret --delete ${NAME}`);
     expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
   });

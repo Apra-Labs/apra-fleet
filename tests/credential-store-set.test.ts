@@ -10,6 +10,13 @@ import { encryptPassword } from '../src/utils/crypto.js';
 
 const TEST_DATA_DIR = path.join(os.tmpdir(), `fleet-test-cred-set-${Date.now()}`);
 
+/** A credential_store_* refusal: an MCP error result. Returns its text. */
+function refusal(out: unknown): string {
+  expect(out).toMatchObject({ isError: true });
+  return (out as { text: string }).text;
+}
+
+
 vi.mock('../src/services/auth-socket.js', () => ({
   collectOobApiKey: vi.fn(),
 }));
@@ -226,10 +233,14 @@ describe('credentialStoreSet', () => {
     it('explicit persist: false on a persistent secret is refused before a value is asked for, and changes nothing', async () => {
       stored('demote');
       const before = fs.readFileSync(credsPath());
-      const out = await reset({ name: 'demote', persist: false });
+      const out = refusal(await reset({ name: 'demote', persist: false }));
       expect(out).toContain('[FAIL]');
-      expect(out).toContain("'demote' is persistent");
+      expect(out).toContain("'demote' was NOT stored: it is persistent");
+      // Both fixes: re-set it persistently, or delete the persistent record first.
+      expect(out).toContain('persist: true');
+      expect(out).toContain('apra-fleet secret --set demote --persist');
       expect(out).toContain('credential_store_delete');
+      expect(out).toContain('apra-fleet secret --delete demote');
       expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
       expect(fs.readFileSync(credsPath()).equals(before)).toBe(true);
       expect(credentialResolve('demote', 'a')).toMatchObject({ plaintext: 'old', meta: { scope: 'persistent' } });
@@ -295,7 +306,7 @@ describe('credentialStoreSet', () => {
     });
 
     it('explicit persist: false: refused before any value is asked for', async () => {
-      const result = await credentialStoreSet(credentialStoreSetSchema.parse({ name: bound, prompt: 'test', persist: false }));
+      const result = refusal(await credentialStoreSet(credentialStoreSetSchema.parse({ name: bound, prompt: 'test', persist: false })));
       expect(result).toContain('cannot have a session value');
       expect(result).toContain('consumer_live');
       expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();

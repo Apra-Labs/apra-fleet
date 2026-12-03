@@ -623,29 +623,6 @@
       "updated_at": "2026-09-25T22:26:27.578Z"
     },
     {
-      "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
-      "type": "knowledge",
-      "title": "credential_store_set network_policy/members have no zod default; omission means keep on re-set",
-      "summary": "credentialStoreSetSchema declares network_policy and members as optional with no zod default, so omitting them is observable. Tests or wrappers that expected the parsed input to contain confirm and * must instead check the stored record.",
-      "symbols": [
-        "credentialStoreSetSchema",
-        "credentialStoreSet",
-        "credentialSetKeepingRestrictions"
-      ],
-      "source_files": [
-        "src/tools/credential-store-set.ts",
-        "src/services/credential-store.ts",
-        "tests/credential-store-set-keeps-restrictions.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-01T05:52:54.736Z",
-      "source_file_hashes": {
-        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
-        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2",
-        "tests/credential-store-set-keeps-restrictions.test.ts": "9f096accaa4dd290e9062af487de2ba10748f48f"
-      }
-    },
-    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
@@ -2662,26 +2639,6 @@
       "updated_at": "2026-09-25T22:26:32.922Z"
     },
     {
-      "id": "7ff6e3d3-bfb7-4b86-b464-c1d728d381b7",
-      "type": "learning",
-      "title": "Cross-tier refusal: session set refused when persistent tier holds an expired record",
-      "summary": "Refines credentialSetKeepingRestrictions single re-set rule: a session-tier set is refused, nothing written, when the persistent tier holds an expired record for the name; register_member's OOB store applies the same check.",
-      "symbols": [
-        "sessionSetBlockedByExpiredPersistent",
-        "credentialSetKeepingRestrictions"
-      ],
-      "source_files": [
-        "src/services/credential-store.ts",
-        "src/tools/register-member.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-01T17:23:44.204Z",
-      "source_file_hashes": {
-        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
-        "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
-      }
-    },
-    {
       "id": "81df596b-4490-4862-8cef-3ad5ee7c0785",
       "type": "knowledge",
       "title": "fleet_status kb credential health is per host, read from kb-http-auth-state by URL",
@@ -3940,30 +3897,6 @@
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "44925dff3bcf127bdd594bfd28c1eb12b749a5b5",
         "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "31f45bc59b6e32ddb5a032ad3766c032ea42870f",
         "packages/apra-fleet-se/test/mock-sprint-permission-denied-review-gap.test.mjs": "19d24cdfe587f8b98f3eb7e59debf836169805fc"
-      }
-    },
-    {
-      "id": "bbc08510-41ce-4c90-bfa8-c41b0435d53d",
-      "type": "knowledge",
-      "title": "credentialSetKeepingRestrictions is the single re-set rule for secret --set and credential_store_set",
-      "summary": "Both entry points store via credentialSetKeepingRestrictions in credential-store.ts: omitted network_policy/members/expiry keep the same-tier record's values, an already-passed expiry is dropped and returned as droppedExpiredAt, and a new name gets the caller's defaults (CLI allow/*, MCP confirm/*).",
-      "symbols": [
-        "credentialSetKeepingRestrictions",
-        "findCredentialInTier",
-        "credentialStoreSet",
-        "storeSecret"
-      ],
-      "source_files": [
-        "src/services/credential-store.ts",
-        "src/tools/credential-store-set.ts",
-        "src/cli/secret.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-01T04:02:37.972Z",
-      "source_file_hashes": {
-        "src/cli/secret.ts": "d183616be7797ca57155c3fa689a5f0dac8e1cd1",
-        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
-        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2"
       }
     },
     {
@@ -5654,6 +5587,16 @@
       ]
     },
     {
+      "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
+      "at": "2026-12-03T05:30:42.000Z",
+      "reason": "withdrawn",
+      "note": "The confirm policy was removed and credentialSetKeepingRestrictions no longer exists. credentialStoreSetSchema still has no network_policy/members default, but an omitted field now keeps the stored value via credentialSetValue, and a new name gets allow and all members, not confirm.",
+      "evidence_files": [
+        "src/tools/credential-store-set.ts",
+        "src/services/credential-store.ts"
+      ]
+    },
+    {
       "id": "304fb583-7651-44f4-a038-61bf9927db8b",
       "at": "2026-12-02T20:44:27.364Z",
       "reason": "withdrawn",
@@ -5670,6 +5613,17 @@
       "note": "not re-verified at the sprint head after its cited files changed: the reviewer refused its re-verification: At HEAD 228a7c78, tests/member-fleet-supervisor-stop.test.ts passes timeout: PS_TIMEOUT_MS (60000) and killSignal SIGKILL to every spawnSync (psAvailable and runStop), and turns a timeout into a thrown error. The entry's claim that the file runs the PowerShell with spawnSync and no timeout no longer holds.",
       "evidence_files": [
         "tests/member-fleet-supervisor-stop.test.ts"
+      ]
+    },
+    {
+      "id": "7ff6e3d3-bfb7-4b86-b464-c1d728d381b7",
+      "at": "2026-12-03T05:30:42.000Z",
+      "reason": "withdrawn",
+      "note": "credentialSetKeepingRestrictions no longer exists, and a session-tier set is now refused for ANY persistent record of the name, expired or not (credentialSetValue and credential_store_set's sessionValueRefusal), as an isError result naming both fixes. register_member still applies only the expired-record check.",
+      "evidence_files": [
+        "src/services/credential-store.ts",
+        "src/tools/credential-store-set.ts",
+        "src/tools/register-member.ts"
       ]
     },
     {
@@ -5695,6 +5649,17 @@
       "evidence_files": [
         "tests/retired-name-guard.test.ts",
         "docs/install.md"
+      ]
+    },
+    {
+      "id": "bbc08510-41ce-4c90-bfa8-c41b0435d53d",
+      "at": "2026-12-03T05:30:42.000Z",
+      "reason": "withdrawn",
+      "note": "credentialSetKeepingRestrictions no longer exists: the merge of main into feat/live-secrets folded it into credentialSetValue (src/services/credential-store.ts), the single re-set rule for secret --set and credential_store_set. A new name gets allow and all members at both entry points; the confirm policy was removed.",
+      "evidence_files": [
+        "src/services/credential-store.ts",
+        "src/tools/credential-store-set.ts",
+        "src/cli/secret.ts"
       ]
     }
   ]

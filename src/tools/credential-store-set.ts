@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { collectOobApiKey } from '../services/auth-socket.js';
 import { decryptPassword } from '../utils/crypto.js';
-import { credentialSetValue, getTasksHoldingStaleSecret, hasPersistentRecord, isLiveSecret, secretBoundBy, sessionSetBlockedByExpiredPersistent, staleTaskNotice } from '../services/credential-store.js';
+import { credentialSetValue, getTasksHoldingStaleSecret, hasPersistentRecord, isLiveSecret, secretBoundBy, sessionSetBlockedByExpiredPersistent, sessionValueOverPersistentRefusal, staleTaskNotice } from '../services/credential-store.js';
 import { logLine } from '../utils/log-helpers.js';
 
 /** A caller still passing the removed `confirm` policy is told so, not given a bare enum error. */
@@ -16,7 +16,7 @@ export const networkPolicySchema = z.enum(['allow', 'deny'], {
 export const credentialStoreSetSchema = z.object({
   name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('Credential name (alphanumeric, underscores, hyphens, max 64 chars)'),
   prompt: z.string().describe('Prompt to display to the user when collecting the secret'),
-  persist: z.boolean().optional().describe('true = encrypt it and keep it across server restarts, false = hold it in memory for this server session only. Omitted: a new name is persistent, an existing secret keeps its tier. false is refused on a persistent secret.'),
+  persist: z.boolean().optional().describe('true = encrypt it and keep it across server restarts, false = hold it in memory for this server session only. Omitted: a new name is persistent, an existing secret keeps its tier. false on a persistent secret is refused (an error, nothing stored): re-set it with persist true (or omit persist), or delete the persistent record first with credential_store_delete, then set it again.'),
   network_policy: networkPolicySchema.optional().describe(
     'Network egress policy: "allow" = always proceed, "deny" = block network commands. Omitted: a new name gets "allow", an existing secret keeps its policy.'
   ),
@@ -42,19 +42,22 @@ function sessionValueRefusal(name: string): string | null {
   }
   const expired = sessionSetBlockedByExpiredPersistent(name, false);
   if (expired) return `[FAIL] ${expired}`;
-  if (hasPersistentRecord(name)) {
-    return `[FAIL] '${name}' is persistent, so it cannot have a session value. Omit persist to change its value. If you really want a session value, delete it first with credential_store_delete.`;
-  }
+  if (hasPersistentRecord(name)) return `[FAIL] ${sessionValueOverPersistentRefusal(name)}`;
   return null;
+}
+
+/** A refusal: an MCP error result, so callers and the error registry see a failure. */
+export function toolRefusal(text: string): { text: string; isError: true } {
+  return { text, isError: true };
 }
 
 export async function credentialStoreSet(input: CredentialStoreSetInput): Promise<string | { text: string; isError: true }> {
   if (isLiveSecret(input.name)) {
-    return `[FAIL] '${input.name}' is a live secret and cannot be set through this tool. Replace or remove it from the CLI: apra-fleet secret --set / --delete ${input.name}.`;
+    return toolRefusal(`[FAIL] '${input.name}' is a live secret and cannot be set through this tool. Replace or remove it from the CLI: apra-fleet secret --set / --delete ${input.name}.`);
   }
   // Refused before asking for a value; credentialSetValue holds the same rule.
   const refusal = input.persist === false ? sessionValueRefusal(input.name) : null;
-  if (refusal) return refusal;
+  if (refusal) return toolRefusal(refusal);
   // Checked again when the value is delivered: a record can appear while this waits.
   // A delivery typed with --persist stores it persistently, so only a session store is checked.
   const result = await collectOobApiKey(input.name, 'credential_store_set', {

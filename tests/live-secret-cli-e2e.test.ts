@@ -545,9 +545,14 @@ describe('secret --live (real CLI)', () => {
     register('locked');
     const before = fs.readFileSync(credentialsPath());
 
-    expect(await credentialStoreSet({ name: 'locked', prompt: 'x', persist: true, network_policy: 'allow', members: '*' })).toContain('live secret');
-    expect(await credentialStoreUpdate({ name: 'locked', network_policy: 'deny' })).toContain('live secret');
-    expect(await credentialStoreDelete({ name: 'locked' })).toContain('live secret');
+    for (const out of [
+      await credentialStoreSet({ name: 'locked', prompt: 'x', persist: true, network_policy: 'allow', members: '*' }),
+      await credentialStoreUpdate({ name: 'locked', network_policy: 'deny' }),
+      await credentialStoreDelete({ name: 'locked' }),
+    ]) {
+      expect(out).toMatchObject({ isError: true });
+      expect((out as { text: string }).text).toContain('live secret');
+    }
 
     expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
   });

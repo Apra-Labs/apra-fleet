@@ -1937,8 +1937,11 @@ export class ApraFleet {
      * On an existing secret only the value and the fields passed change
      * (same rule as `apra-fleet secret --set`); an already-passed expiry is
      * dropped, and the result text says when existing restrictions were kept
-     * or an expiry was dropped. persist false on a persistent secret returns
-     * an error and stores nothing. A field the user types on
+     * or an expiry was dropped. Every refusal is an MCP error result
+     * (isError): a live name, persist false on a bound or persistent secret
+     * (the error names both fixes: re-set with persist true, or delete the
+     * persistent record first), or a delivery the waiting call refuses;
+     * nothing is stored. A field the user types on
      * `apra-fleet secret --set` to answer it replaces the one passed here
      * (docs/secret-variables.md).
      * @param {{ name: string, prompt: string, persist?: boolean,
@@ -2042,7 +2045,8 @@ export class ApraFleet {
     }
 
     /**
-     * Delete a named credential from the store.
+     * Delete a named credential from the store. A live secret, or a secret
+     * bound to one, is refused with an MCP error result (isError).
      * @param {{ name: string }} options
      */
     async credentialStoreDelete(options) {
@@ -2051,7 +2055,8 @@ export class ApraFleet {
 
     /**
      * Update metadata (members, TTL, network policy) on an existing
-     * credential without re-entering the secret.
+     * credential without re-entering the secret. A live secret, or an expired
+     * bound secret, is refused with an MCP error result (isError).
      * @param {{ name: string, members?: string, ttl_seconds?: number,
      *           network_policy?: 'allow'|'deny' }} options
      */

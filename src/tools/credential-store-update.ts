@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BoundSecretError, credentialResolve, credentialUpdate, isLiveSecret, type CredentialUpdatePatch } from '../services/credential-store.js';
-import { networkPolicySchema } from './credential-store-set.js';
+import { networkPolicySchema, toolRefusal } from './credential-store-set.js';
 import { logLine } from '../utils/log-helpers.js';
 
 export const credentialStoreUpdateSchema = z.object({
@@ -12,13 +12,13 @@ export const credentialStoreUpdateSchema = z.object({
 
 export type CredentialStoreUpdateInput = z.infer<typeof credentialStoreUpdateSchema>;
 
-export async function credentialStoreUpdate(input: CredentialStoreUpdateInput): Promise<string> {
+export async function credentialStoreUpdate(input: CredentialStoreUpdateInput): Promise<string | { text: string; isError: true }> {
   if (input.members === undefined && input.ttl_seconds === undefined && input.network_policy === undefined) {
     return '❌ No fields to update — specify at least one of: members, ttl_seconds, network_policy.';
   }
 
   if (isLiveSecret(input.name)) {
-    return `[FAIL] '${input.name}' is a live secret and cannot be updated through this tool. Use the CLI: apra-fleet secret --update ${input.name}.`;
+    return toolRefusal(`[FAIL] '${input.name}' is a live secret and cannot be updated through this tool. Use the CLI: apra-fleet secret --update ${input.name}.`);
   }
 
   const existing = credentialResolve(input.name);
@@ -38,7 +38,7 @@ export async function credentialStoreUpdate(input: CredentialStoreUpdateInput): 
     updated = credentialUpdate(input.name, updates);
   } catch (err) {
     if (!(err instanceof BoundSecretError)) throw err;
-    return `[FAIL] ${err.message}`;
+    return toolRefusal(`[FAIL] ${err.message}`);
   }
   if (!updated) {
     return `❌ Credential "${input.name}" not found.`;
