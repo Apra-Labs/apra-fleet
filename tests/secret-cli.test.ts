@@ -312,12 +312,34 @@ describe('runSecret --set', () => {
     [['--persist:true', '--persist:false'], 'cannot be combined'],
     [['--persist:false', '--deny'], 'cannot be combined with --persist:false'],
     [['--persist:false', '--expires-at', 'none'], 'cannot be combined with --persist:false'],
-    [['--ask-persist'], '--ask-persist was removed'],
   ])('--set %j is refused before any value is read', async (flags, text) => {
     await expect(runSecret(['--set', 'my_secret', ...flags])).rejects.toThrow(ExitError);
     expect(exitSpy).toHaveBeenCalledWith(1);
     expect(mockCollectSecret).not.toHaveBeenCalled();
     expect(errSpy.mock.calls.flat().join('\n')).toContain(text);
+  });
+
+  // An older server still passes --ask-persist when it launches this CLI; refusing it reads as a cancelled request.
+  it('--set --ask-persist is accepted, changes nothing, and is not in the help text', async () => {
+    const run = async (flags: string[]) => {
+      mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+        const socket = makeSuccessSocket({ ok: true });
+        if (connectCb) process.nextTick(connectCb);
+        return socket;
+      });
+      await runSecret(['--set', 'my_secret', ...flags]);
+    };
+    await run([]);
+    const baseline = mockCollectSecret.mock.calls.length;
+    const baselineStored = mockCredentialSet.mock.calls.length;
+    await run(['--ask-persist']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(mockCollectSecret.mock.calls.length).toBe(baseline * 2);
+    expect(mockCredentialSet.mock.calls.length).toBe(baselineStored * 2);
+    expect(errSpy.mock.calls.flat().join('\n')).not.toContain('Unknown option');
+    errSpy.mockClear();
+    await expect(runSecret(['--help'])).rejects.toThrow(ExitError);
+    expect(errSpy.mock.calls.flat().join('\n')).not.toContain('--ask-persist');
   });
 
   it('sends the tier on the socket (persistent unless --persist:false) and no typed fields', async () => {

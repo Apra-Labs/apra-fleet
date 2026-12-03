@@ -416,11 +416,8 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  if (args.includes('--ask-persist')) {
-    console.error('Error: --ask-persist was removed: secret --set stores the value persistently. For a memory-only value use --persist:false.');
-    process.exit(1);
-  }
-  const knownFlagExact = new Set(['--launched-by-server', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
+  // --ask-persist is accepted and ignored: an older server still passes it when it launches this CLI.
+  const knownFlagExact = new Set(['--launched-by-server', '--ask-persist', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
     if (knownFlagExact.has(a) || a === '--persist' || a.startsWith('--persist:')) continue;
