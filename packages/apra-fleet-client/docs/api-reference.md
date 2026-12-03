@@ -434,6 +434,15 @@ and a `hint` that the token cannot be refreshed and how to switch to
 `{{secret.NAME}}`. A sqlite config has no `credential`. The token value and
 any JWT claim other than `exp` never appear.
 
+`kbHealth.embedding` (`FleetStatusKbEmbedding`; compact: a `kb embedding:` or
+`semantic search` line) is the local KB semantic-search model state: `state`
+(`idle` -- loads on first use; `downloading`; `loading`; `ready`; `disabled` --
+`embedding.model` none or `APRA_FLEET_KB_EMBED=off`; `failed` -- a `WARNING:`
+line, retried on a backoff), `modelId` and `revision` (absent when disabled),
+`dims` (when ready), and for `downloading`, `failed` and `disabled` a `reason`
+and a `fix` command (`apra-fleet kb model import <folder>`, `apra-fleet kb
+embedding <name|none>`). Reading it never loads or downloads a model.
+
 #### `memberDetail(options)`
 
 Calls `member_detail` -- detailed status for one member: connectivity,
@@ -918,8 +927,8 @@ server that does not serve the route yields the default set (`capture`,
 no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
 set the sample kb-server answers, with `semantic: true` (hybrid keyword plus
 embedding recall; whether the model is ready right now is reported by
-`fleet_status`). A server without `semantic` answers `kb_query` keyword-only,
-exactly as before: the client sends the same request either way. Both answers also carry fleet's own
+`fleet_status`). A server without `semantic` answers `kb_query` keyword-only:
+the client sends the same request either way. Both answers also carry fleet's own
 `fleet_build: {version: string, bible_rules: number}` -- the build of the
 fleet server answering (not of the KB server) and the revision of the bible
 format and `kb_bible_commit` rules it implements; a caller about to run

@@ -365,6 +365,19 @@
  */
 
 /**
+ * Local KB semantic-search (embedding model) state, `kbHealth.embedding` in
+ * fleet_status json output (one compact `kb embedding:` / `semantic search`
+ * line in compact output). Reading it never loads or downloads a model.
+ * @typedef {Object} FleetStatusKbEmbedding
+ * @property {"idle" | "downloading" | "loading" | "ready" | "disabled" | "failed"} state - idle: loads on first use; downloading/loading: in progress (keyword and anchor search serve meanwhile); ready: hybrid recall on; disabled: embedding.model none or APRA_FLEET_KB_EMBED=off; failed: download or load failed, retried on a backoff
+ * @property {string} [modelId] - Model id of the active profile (absent when disabled)
+ * @property {string} [revision] - Pinned model revision (absent when disabled)
+ * @property {number} [dims] - Vector dimensions (state "ready")
+ * @property {string} [reason] - downloading, failed and disabled: why
+ * @property {string} [fix] - downloading, failed and disabled: the command that changes it (apra-fleet kb model import <folder>, apra-fleet kb embedding <name|none>)
+ */
+
+/**
  * @typedef {Object} SendFilesOptions
  * @property {string[]} local_paths - Array of local file paths to upload
  * @property {string} [dest_subdir] - Destination subdirectory relative to work_folder on the member
@@ -1450,8 +1463,10 @@ export class ApraFleet {
     /**
      * Get status of all fleet members. With format "json" the result's
      * kbHealth.credential is a {@link FleetStatusKbCredential} when the KB
-     * config selects the http provider, and kbHealth.toolProfileWarning is a
-     * string when the configured KB tool profile is invalid.
+     * config selects the http provider, kbHealth.toolProfileWarning is a
+     * string when the configured KB tool profile is invalid, and
+     * kbHealth.embedding is a {@link FleetStatusKbEmbedding}: the local KB
+     * semantic-search model state.
      * @param {FleetStatusOptions} [options]
      */
     async fleetStatus(options = {}) {

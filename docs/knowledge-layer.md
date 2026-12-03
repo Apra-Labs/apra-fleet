@@ -941,15 +941,20 @@ verifies it against a pinned sha256 before loading it in a worker thread.
 - **Download sources.** The apra-fleet GitHub release of the running build is
   tried first (override or switch off with `APRA_FLEET_MODEL_RELEASE_URL`;
   `off` disables it), then the Hugging Face hub. The model is stored under
-  `<fleet dir>/models`. A failed download is retried on a backoff (60 s,
-  doubling, capped at 15 minutes), never left failed for the life of the
-  process.
+  `<fleet dir>/models`. The server log has one line when a download starts
+  (sources tried, files, destination) and one when it finishes (bytes, the
+  source that served it, sha256 verified). A failure reason names each source
+  with its underlying error (for example `connect ECONNREFUSED <proxy
+  host:port>` behind an unreachable proxy) and any local model file that failed
+  its sha256 check. A failed download is retried on a backoff (60 s, doubling,
+  capped at 15 minutes), never left failed for the life of the process.
 - **Offline hosts.** On a machine that reaches neither source, fetch the model
   files elsewhere and install them with
   `apra-fleet kb model import <folder | archive.tar | archive.tar.gz>` (every
   file is checked against its pinned sha256; nothing is placed on a mismatch).
-  A running server picks the imported model up on its next retry with no
-  restart.
+  A running server picks the imported model up on its next KB search with no
+  restart (it notices the model folder changed and retries at once instead of
+  waiting out the backoff).
 - **Opting out.** `apra-fleet kb embedding none` (or `kb_setup` with
   `embedding_model: "none"`) turns semantic search off: `kb_query` is keyword
   and anchor only and no model is loaded or downloaded. `apra-fleet kb
@@ -980,6 +985,15 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   anything and never fails either tool. `apra-fleet kb embed-check
   [--model-dir <folder>]` embeds one text and prints one JSON line, to check
   that semantic search works on a host.
+- **Which processes embed.** Only a long-lived server -- the fleet server
+  (`apra-fleet run`, http or stdio) and `apra-fleet kb-server` -- attaches the
+  embedder to its KB providers, declared at its entry point. Every short-lived
+  CLI process (`apra-fleet kb import`, run by the post-merge git hook, and the
+  other `kb` verbs) is keyword-only: it never loads or downloads a model,
+  starts the embed worker or claims a vector index rebuild, so a `git pull`
+  costs no model work. Entries it writes are queued and embedded by the next
+  server that opens the KB. `kb embed-check` and `kb model import` are explicit
+  model commands and work from the CLI.
 - **Sandboxes and CI.** `APRA_FLEET_KB_EMBED=off` in the environment attaches
   no embedder to the KB providers of that process (the test suite sets it).
   `fleet_status` reports the embedding state as disabled under it (no
@@ -988,12 +1002,16 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   the http provider fleet sends the same `kb_query` request as ever, so a server
   without semantic support answers keyword-only and the call never fails because
   of it; the server's `semantic` field in `kb_capabilities` says whether it
-  ranks semantically (the local SQLite answer is `semantic: true`).
-- **Upgrade notes.** Semantic search is new in this release and on by default:
-  the first KB use after an upgrade downloads about 23 MB once and re-embeds
-  existing entries in the background. Hosts that must not download set
-  `apra-fleet kb embedding none` before the first KB call, or import the model
-  offline.
+  ranks semantically (the local SQLite answer is `semantic: true`;
+  `apra-fleet kb-server` answers `semantic: false` when it runs with no
+  embedder attached, e.g. under `APRA_FLEET_KB_EMBED=off`).
+- **First use and re-embedding.** On a KB with entries but no vectors for the
+  active model (a KB created before semantic search, or after a model switch)
+  the server downloads the model once (about 23 MB) and re-embeds the existing
+  entries in the background. Hosts that must not download set `apra-fleet kb
+  embedding none` before the first KB call, or import the model offline;
+  `apra-fleet kb embedding none` also silences the warning on an air-gapped
+  host that would otherwise keep retrying.
 
 ---
 

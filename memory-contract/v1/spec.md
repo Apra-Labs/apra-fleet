@@ -917,8 +917,8 @@ It may also carry the optional boolean `semantic`: true when the server ranks
 `kb_query` with semantic (embedding) recall as well as keywords. The field is
 additive and informational: absence or a non-boolean value means false, and
 fleet sends the same `kb_query` request either way (no new request field), so
-a server without it answers keyword-only exactly as before and a `kb_query`
-never fails because of semantic search. Hybrid ranking is a ranking detail of
+a server without it answers keyword-only and a `kb_query` never fails because
+of semantic search. Hybrid ranking is a ranking detail of
 the SQLite provider (keyword and embedding results fused, with a keyword
 guard): it changes neither the request nor the response shape of `kb_query`.
 Whether a SQLite KB's model is ready right now is not part of this body; it is
@@ -990,7 +990,8 @@ that tells an unknown entry from a missing route.
 Fleet's `kb-server` always serves a local SQLite KB: it serves, and its
 capabilities list, every route above, `demote` and `withdraw` included, it
 reports `branch_aware: false`, it lists `query_filters: ["files", "symbols"]`,
-and it reports `semantic: true`.
+and it reports `semantic: true` while it has an embedder attached (`false`
+when it runs with embedding off, e.g. under `APRA_FLEET_KB_EMBED=off`).
 It is the reference implementation of these routes; the http fixtures under
 `fixtures/` and the route fixtures under `route-fixtures/` are recorded against
 it.
