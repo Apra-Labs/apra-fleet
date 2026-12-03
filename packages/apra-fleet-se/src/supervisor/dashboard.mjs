@@ -938,6 +938,23 @@ export function renderBeadsHeaderHtml(beads, warning) {
 }
 
 /**
+ * The beads database size banner: amber "Beads size: WARNING -- <message>"
+ * when the last size check (beads-size.mjs) was over the warning threshold
+ * or failed, red "Beads size: CRITICAL -- ..." over the critical level.
+ * Renders nothing for an ok check or before the first check finishes.
+ * @param {{ level?: string, message?: string|null }|null|undefined} size
+ * @returns {string}
+ */
+export function renderBeadsSizeBannerHtml(size) {
+    if (!size || typeof size !== 'object' || !size.message || size.level === 'ok') return '';
+    const critical = size.level === 'critical';
+    const label = critical ? 'CRITICAL' : size.level === 'warning' ? 'WARNING' : 'CHECK FAILED';
+    const color = critical ? '#ef4444' : '#f59e0b';
+    return '<div class="beads-size-warning beads-size-' + escapeHtml(String(size.level)) + '" style="font-size: 12px; color: ' + color + '; padding: 4px 16px;' + (critical ? ' font-weight: 600;' : '') + '">' +
+        '<strong>Beads size: ' + label + '</strong> -- ' + escapeHtml(size.message) + '</div>\n';
+}
+
+/**
  * Normalize the cached beads view's snapshot into the wire/render freshness
  * shape. ASCII only. `lastSkip` (a busy/lock round, rows kept) is carried
  * separately from `lastError` (a real failure).
@@ -1014,6 +1031,8 @@ function renderViewerIdentityHtml(viewer) {
  *   toBeadsSummary()), rendered as one header line above the Sprint Stack;
  *   `beadsWarning`: when `beads` is null, why it is unknown (rendered as an
  *   amber warning line in its place).
+ *   `beadsSize`: the last beads database size check (beads-size.mjs), rendered
+ *   as an amber/red banner when it is over threshold or failed.
  *   `viewer` (trusted-front mode only, docs/supervisor-auth.md): the signed-in
  *   caller `{ sub, name, email, roles }`. Adds a "Signed in as" line and hides
  *   the buttons the caller's role may not use (cosmetic -- the server enforces
@@ -1047,6 +1066,7 @@ export function renderIndexPageHtml(views, backlogHtml, launchFormHtml, opts = {
         '<a href="/supervisor/log" target="_blank" rel="noopener" style="font-size: 12px;">Supervisor log</a></div>' +
         '</div>\n' +
         renderBeadsHeaderHtml(opts && opts.beads, opts && opts.beadsWarning) +
+        renderBeadsSizeBannerHtml(opts && opts.beadsSize) +
         renderBeadsFreshnessHtml(opts && opts.beadsFreshness) +
         '<div class="main-content"><div class="content-area">' +
         '<div class="tab-bar" id="tab-bar">' +
@@ -1308,6 +1328,7 @@ export function classifyChildSummary(response, sprintId) {
  *   logger?: { log?: Function, error?: Function },
  *   eventsIntervalMs?: number, // (apra-fleet-siqi.1.1) GET /events signal cadence; defaults to DEFAULT_EVENTS_INTERVAL_MS
  *   beadsIdentity?: { get: () => object|null, getWarning?: () => string|null }, // beads-identity.mjs handle; drives the "Beads: ..." header line (or its warning form)
+ *   beadsSize?: { get: () => object|null }, // beads-size.mjs monitor handle; drives the "Beads size: ..." banner (cached result only)
  * }} [deps]
  * @returns {{
  *   name: string,
@@ -1333,6 +1354,8 @@ export function createDashboard(deps = {}) {
     // createBeadsIdentityState(); bin/serve.mjs wires the real one) -- read
     // on every renderIndexPage() for the header line. Absent -> no line.
     const beadsIdentity = deps.beadsIdentity && typeof deps.beadsIdentity.get === 'function' ? deps.beadsIdentity : null;
+    // Optional beads-size monitor (beads-size.mjs); read, never re-measured, per render.
+    const beadsSizeHandle = deps.beadsSize && typeof deps.beadsSize.get === 'function' ? deps.beadsSize : null;
     // apra-fleet-c4s.1: `deps.expandScope`, when injected, is called verbatim
     // (the pre-existing test seam -- see the module doc comment above). When
     // absent (production default, bin/serve.mjs), buildSprintViews() below
@@ -1662,7 +1685,15 @@ export function createDashboard(deps = {}) {
                     logError('[dashboard] beads identity read failed:', err);
                 }
             }
-            return renderIndexPageHtml(await buildSprintViews(), backlogHtml, launchFormHtml, { beads, beadsWarning, beadsFreshness: beadsFreshness(), ...(viewer ? { viewer } : {}) });
+            let beadsSize = null;
+            if (beadsSizeHandle) {
+                try {
+                    beadsSize = beadsSizeHandle.get();
+                } catch (err) {
+                    logError('[dashboard] beads size read failed:', err);
+                }
+            }
+            return renderIndexPageHtml(await buildSprintViews(), backlogHtml, launchFormHtml, { beads, beadsWarning, beadsSize, beadsFreshness: beadsFreshness(), ...(viewer ? { viewer } : {}) });
         },
     };
 }

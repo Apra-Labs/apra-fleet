@@ -15,7 +15,9 @@ out bigger than expected, promote to a full sprint.
 
 ## Flow
 
-1. Write a concise requirements.md on the branch and commit.
+1. Check the beads database size (`beads.md` Database size check); show any warning
+   to the user verbatim and continue. Write a concise requirements.md on the branch
+   and commit.
 2. Create a small beads sprint root + a task per item, each with `--acceptance="..."` and a
    `--metadata '{"model": "<tier>"}'` tag.
 3. Dispatch the doer (tier sized to the work). The doer claims each task

@@ -23,6 +23,26 @@ commit it on the base or integration branch -- keeping it off the track feature
 branches so parallel tracks share one DB. Tasks reference their track via assignee
 or label.
 
+## Database size check (every sprint start)
+
+A beads database slows every `bd` call as it grows. At sprint start, check its
+size with the apra-fleet install's probe (warn only; it never changes anything):
+
+1. Resolve the home directory to an absolute path first -- `node -p "require('os').homedir()"`
+   -- do not rely on `~` or `$HOME` (PowerShell does not expand them for `node`).
+2. Run `node "<home>/.apra-fleet/workflows/fleet-sprint/bin/beads-size.mjs" --cwd "<repo>"`.
+   If that file does not exist, apra-fleet's workflows are not installed: tell the user
+   the size check was skipped and why, and continue.
+3. The output is one line. `OK: ...` or `SKIPPED: ...` (no local beads database) -> nothing
+   to say. When the remote size is stale it is re-measured first, which can take up to
+   2 minutes. `WARNING: ...`, `CRITICAL: ...`
+   or `ERROR: ...` -> show the user that line verbatim (it names the size, the threshold
+   and the maintenance playbook path), then continue the sprint.
+
+Never run the maintenance playbook (prune / flatten / reset) yourself, and never
+dispatch a role to run it: it rewrites history every clone shares, so a person runs
+it between sprints after notifying everyone who uses this beads database.
+
 ## Lifecycle hooks (not optional)
 
 `bd` is called at these points. The planner, doer, and reviewer run their own `bd`
