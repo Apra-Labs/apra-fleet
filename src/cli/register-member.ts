@@ -219,9 +219,7 @@ export async function runRegisterMember(args: string[]): Promise<void> {
   const text = typeof result === 'string' ? result : result.text;
   const ok = typeof result === 'string' && /registered successfully/i.test(text);
   if (ok) {
-    // Fixed status plus the member name only. registerMember's text is built after the
-    // password is resolved, so it is never printed on the success path.
-    console.log(`Member "${parsed.friendly_name}" registered successfully.`);
+    console.log(text);
   } else {
     console.error(text);
     process.exitCode = 1;
