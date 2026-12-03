@@ -332,7 +332,7 @@ describe('check-kb-bible-drift: entries inherited from the trunk (main -> featur
     expect(runCheck(dir, ['--base', 'main']).status).toBe(0);
     const all = runCheck(dir, ['--all']);
     expect(all.status).toBe(1);
-    expect(all.stderr).toContain('KB BIBLE DRIFT (all entries): 1 of 1 bible entry');
+    expect(all.stderr).toContain('KB BIBLE DRIFT (all entries): 1 drifted of 1 hashed, 0 never hashed (1 entry)');
     expect(all.stderr).toContain(`${TRUNK_ID}`);
     expect(all.stderr).toContain(`${X} (changed)`);
     const warn = runCheck(dir, ['--all', '--warn-only']);
@@ -340,11 +340,74 @@ describe('check-kb-bible-drift: entries inherited from the trunk (main -> featur
     expect(warn.stderr).toContain(`${TRUNK_ID}`);
     expect(runCheck(dir, ['--all', '--restamp', TRUNK_ID]).status).toBe(2);
     expect(runCheck(dir, ['--warn-only']).status).toBe(2);
+    expect(runCheck(dir, ['--summary', 'x.md']).status).toBe(2);
+    // A never-hashed entry is counted apart; --summary takes the list, the log keeps the counts.
+    const neverHashed = { ...entry(SYNC_OWN_ID, X, 'x') };
+    delete (neverHashed as Record<string, unknown>).source_file_hashes;
+    writeBible(dir, [readBible(dir).entries.find((e) => e.id === TRUNK_ID)!, neverHashed]);
+    commitAll(dir, 'main: add a never-hashed entry');
+    const summary = path.join(dir, '..', path.basename(dir) + '-summary.md');
+    tmpDirs.push(summary);
+    const s = runCheck(dir, ['--all', '--warn-only', '--summary', summary]);
+    expect(s.status, s.stderr).toBe(0);
+    expect(s.stderr).toContain('1 drifted of 1 hashed, 1 never hashed (2 entries)');
+    expect(s.stderr).not.toContain(TRUNK_ID);
+    const listed = fs.readFileSync(summary, 'utf8');
+    expect(listed).toContain(`${TRUNK_ID}`);
+    expect(listed).toContain(`${X} (no_basis)`);
     // Clean bible: --all reports OK.
     writeBible(dir, [entry(TRUNK_ID, X, blobAtHead(dir, X))]);
     commitAll(dir, 'main: re-stamp');
     const ok = runCheck(dir, ['--all']);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/all 1 bible entry match their cited files at HEAD/);
+  });
+
+  it('owns an entry rolled back to the trunk version when the branch changed its cited file since (stale stamp is the PR\'s)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+    tmpDirs.push(dir);
+    git(dir, ['init', '--quiet', '-b', 'main']);
+    write(dir, F, 'export const f = 1;\n');
+    commitAll(dir, 'main: f v1');
+    const onMain = entry(OWNED_ID, F, blobAtHead(dir, F));
+    writeBible(dir, [onMain]);
+    commitAll(dir, 'main: stamp E at v1');
+    git(dir, ['checkout', '--quiet', '-b', 'feature']);
+    write(dir, F, 'export const f = 2;\n');
+    commitAll(dir, 'feature: f v2');
+    writeBible(dir, [entry(OWNED_ID, F, blobAtHead(dir, F))]);
+    commitAll(dir, 'feature: re-stamp E at v2');
+    git(dir, ['checkout', '--quiet', '-b', 'pr']);
+    writeBible(dir, [onMain]);
+    commitAll(dir, 'pr: roll E back to main\'s version (bible conflict resolved to main)');
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(OWNED_ID);
+    expect(r.stderr).toContain(`${F} (changed)`);
+  });
+
+  it('owns a main entry whose cited file the sync merge changed (feature edited it): drift caused by the merge, not inherited', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+    tmpDirs.push(dir);
+    git(dir, ['init', '--quiet', '-b', 'main']);
+    write(dir, F, 'export const f = 1;\n');
+    writeBible(dir, []);
+    commitAll(dir, 'main: f v1, empty bible');
+    git(dir, ['branch', 'feature']);
+    writeBible(dir, [entry(TRUNK_ID, F, blobAtHead(dir, F))]);
+    commitAll(dir, 'main: stamp entry at v1 (clean on main)');
+    git(dir, ['checkout', '--quiet', 'feature']);
+    write(dir, F, 'export const f = 2;\n');
+    commitAll(dir, 'feature: f v2');
+    git(dir, ['checkout', '--quiet', '-b', 'sync']);
+    git(dir, ['merge', '--quiet', '--no-edit', 'main']);
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(TRUNK_ID);
+    expect(r.stderr).toContain(`${F} (changed)`);
+    // The sync PR can re-stamp it (after re-verifying) and then pass.
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main', '--restamp', TRUNK_ID]).status).toBe(0);
+    commitAll(dir, 'sync: re-stamp');
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main']).status).toBe(0);
   });
 });
