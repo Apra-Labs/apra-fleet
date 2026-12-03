@@ -37,6 +37,8 @@
 // everything" -- see buildReopenAllowlist() and isDeferredScopeReopen().
 // =============================================================================
 
+import { sanitizePrText } from './sprint-report.mjs';
+
 /**
  * Detects the reviewer contract violation described on
  * `ReviewerContractViolationError`: a `CHANGES_NEEDED` verdict naming nothing
@@ -53,8 +55,6 @@
  * @param {{ verdict: string, reopenIds?: string[], replanIds?: string[], newTasks?: object[] }} verdict
  * @returns {boolean}
  */
-import { sanitizePrText } from './sprint-report.mjs';
-
 export function isReviewerContractViolation(verdict) {
     return verdict.verdict === 'CHANGES_NEEDED'
         && (!verdict.reopenIds || verdict.reopenIds.length === 0)
@@ -407,17 +407,38 @@ export function firstSentence(text, max = 200) {
 }
 
 /**
+ * Upper bound on a reopen reason as written to the bead notes and the run's
+ * reopen log. A bare-string reopen entry falls back to the verdict's blanket
+ * notes, which can be arbitrarily long; the bead notes feed later reviewer
+ * prompts (through the round's bead list), so an uncapped reason would bypass
+ * the prior-findings cap and grow the bd command line without bound.
+ */
+export const REOPEN_REASON_CAP = 1000;
+
+/**
+ * Sanitizes a reopen reason for a command-string argument and caps it at
+ * REOPEN_REASON_CAP characters (marking a cut with "[...truncated]").
+ *
+ * @param {unknown} reason
+ * @returns {string}
+ */
+export function sanitizeReopenReason(reason) {
+    const safe = sanitizePrText(reason);
+    return safe.length > REOPEN_REASON_CAP ? `${safe.slice(0, REOPEN_REASON_CAP).trimEnd()} [...truncated]` : safe;
+}
+
+/**
  * The reopen command for one bead of a per-round reviewer or Re-Review
- * verdict: reopens the bead and APPENDS (never replaces) its own sanitized
- * reason to its notes. A reason that sanitizes to empty still reopens the
- * bead with a generic note -- a reopen is never lost for lack of a reason.
+ * verdict: reopens the bead and APPENDS (never replaces) its own sanitized,
+ * capped reason to its notes. A reason that sanitizes to empty still reopens
+ * the bead with a generic note -- a reopen is never lost for lack of a reason.
  *
  * @param {{ id: string, reason?: string }} entry
  * @param {{ noteLabel: string, label: string }} site - e.g. { noteLabel: 'Re-Review C2', label: 'per re-review verdict' }
  * @returns {{ cmd: string, label: string }}
  */
 export function buildReasonedReopenCommand({ id, reason }, { noteLabel, label }) {
-    const safe = sanitizePrText(reason) || 'no usable reason was recorded by the reviewer';
+    const safe = sanitizeReopenReason(reason) || 'no usable reason was recorded by the reviewer';
     return {
         cmd: `bd update ${id} --status=open --append-notes "[${noteLabel}] Reopened -- ${safe}"`,
         label: `Reopen ${id} ${label}`,
@@ -434,7 +455,7 @@ export function buildReasonedReopenCommand({ id, reason }, { noteLabel, label })
  * @param {{ site: string, cycle: number, logPrefix: string, log: (msg: string) => void }} o
  */
 export function recordReopenApplied(sprintState, { id, reason }, { site, cycle, logPrefix, log }) {
-    const safe = sanitizePrText(reason);
+    const safe = sanitizeReopenReason(reason);
     if (sprintState) {
         if (!Array.isArray(sprintState.reopenLog)) sprintState.reopenLog = [];
         sprintState.reopenLog.push({ id, reason: safe, site, cycle });

@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, firstSentence,
+    REOPEN_REASON_CAP,
 } from '../fleet-sprint/beads-transitions.mjs';
 
 // =============================================================================
@@ -38,6 +39,20 @@ describe('buildReasonedReopenCommand', () => {
             assert.ok(built, `a reopen must never be refused for lack of a reason (${JSON.stringify(reason)})`);
             assert.match(built.cmd, /^bd update x-2 --status=open --append-notes "\[Review C1 R2\] Reopened -- [^"\s]/);
         }
+    });
+
+    test('an oversized reason is capped in the note and the reopen log (blanket-notes fallback)', () => {
+        const tail = 'ZZ-TAIL-SENTINEL';
+        const reason = `real finding. ${'x'.repeat(REOPEN_REASON_CAP * 2)}${tail}`;
+        const { cmd } = buildReasonedReopenCommand({ id: 'x-3', reason }, { noteLabel: 'Review C1 R1', label: 'per reviewer verdict' });
+        assert.ok(!cmd.includes(tail), 'the tail past the cap must not reach the bead notes');
+        assert.ok(cmd.includes('real finding.') && cmd.includes('[...truncated]'), cmd.slice(0, 120));
+        const inner = cmd.slice(cmd.indexOf('"') + 1, cmd.lastIndexOf('"'));
+        assert.ok(inner.length <= REOPEN_REASON_CAP + 64, `note length ${inner.length} exceeds the cap`);
+        const state = {};
+        recordReopenApplied(state, { id: 'x-3', reason }, { site: 'review', cycle: 1, logPrefix: 'Reviewer reopened', log: () => {} });
+        assert.ok(state.reopenLog[0].reason.length <= REOPEN_REASON_CAP + 20);
+        assert.ok(!state.reopenLog[0].reason.includes(tail));
     });
 });
 
