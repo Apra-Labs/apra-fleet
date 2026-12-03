@@ -126,7 +126,7 @@ reach an LLM prompt. Use `execute_command` instead.
 
 - Without `-y`, `secret --set` needs a terminal: with no terminal it exits 1 before reading any value. Piped or headless runs must pass `-y`.
 - A waiting request can refuse a delivered value, for example a session value for a name that has a persistent record. Nothing is stored; the CLI prints `[FAIL] <reason>` and exits 1, pausing for Enter only when the server launched it (`--launched-by-server`). If the terminal is then closed, the waiting tool reports the refusal rather than `cancelled`. Any other `ok:false` answer is a refusal too: the CLI does not fall back to storing locally. Only `no_pending` (nothing waiting for the name) lets it store locally.
-- Delivery and storage: with no request waiting for NAME, `apra-fleet secret --set NAME` stores the value persistently. With one waiting, the value goes to that request; the CLI also stores it only when `--persist` is typed and the request does not store it itself. `--persist:false` only delivers: with nothing waiting it exits 1 and stores nothing. The `apra-fleet secret --set` window the server opens for a waiting request (`--launched-by-server`) never stores the value itself.
+- Delivery and storage: with no request waiting for NAME, `apra-fleet secret --set NAME` stores the value persistently. With one waiting, the value goes to that request; the CLI also stores it only when `--persist` is typed and the request does not store it itself, and otherwise says it was not stored. `--persist:false` only delivers: with nothing waiting it exits 1 and stores nothing. The `apra-fleet secret --set` window the server opens for a waiting request (`--launched-by-server`) never stores the value itself.
 - `credential_store_set` **blocks** - when called, the tool opens an OOB terminal and waits synchronously for the user to enter the secret. It does not return a "Waiting..." intermediate status or require a second call. On success it returns `[OK] NAME stored [session/persistent]. Use {{secret.NAME}} in commands.`
 - A value typed with `apra-fleet secret --set NAME` while `credential_store_set` waits for NAME goes to that call, which stores it with its own tier, policy, members and expiry. Flags typed on the command do not change them, and the command says so; `apra-fleet secret --update NAME` changes them afterwards. `register_member` stores a new secret with policy `deny`, persistently unless the command said `--persist:false`.
 - Failed resolution is always explicit - the tool returns an error and aborts. No silent pass-through of the token string.
@@ -155,8 +155,7 @@ orchestrator runs the helper, keeps the token in memory, never in a file, and us
 it as `{{secret.NAME}}`. A restart empties the cache, and the next use mints again.
 No command, tool or channel returns the value.
 
-> **CURRENT LIMITS.** Live secrets are meant to work like static secrets, everywhere.
-> Currently:
+> **LIMITS.**
 >
 > 1. **Live secrets work only in `execute_command` and the KB.** Every other
 >    `{{secret.NAME}}` field in the table above gives a clear error, because it

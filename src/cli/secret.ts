@@ -124,8 +124,8 @@ function parseLiveArgs(args: string[]): LiveSecretSpec | { failure: string | nul
  * script's output is never shown. No failure path echoes the script text.
  */
 async function handleLive(args: string[]): Promise<void> {
-  // Currently a limit: renewal comes only from the orchestrator, so fleet would
-  // not manage a live secret registered on a remote member. The marker is in the data dir this command would write to.
+  // Limit: renewal comes only from the orchestrator, so fleet would not manage
+  // a live secret registered on a remote member. The marker is in the data dir this command would write to.
   if (hasMemberInstallMarker()) {
     console.error("FAILED: member-install: this is a remote member's install (data/member-install.json), where a live secret cannot be registered. Register it on the orchestrator, which is the only place fleet renews live secrets. If this machine is your orchestrator, rerun apra-fleet install: a full install clears that marker.");
     process.exit(1);
@@ -513,7 +513,7 @@ async function handleSet(args: string[]): Promise<void> {
   // waiting request refused the value). A refusal is printed and never
   // reported as delivered.
   type ServerOutcome =
-    | { kind: 'delivered'; stored?: true }
+    | { kind: 'delivered'; stored?: true; tierFromDelivery?: true }
     | { kind: 'no_server' }
     | { kind: 'no_pending'; error: string }
     | { kind: 'refused'; error: string };
@@ -537,7 +537,9 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          resolve(resp.stored === true ? { kind: 'delivered', stored: true } : { kind: 'delivered' });
+          resolve(resp.stored === true
+            ? { kind: 'delivered', stored: true, ...(resp.tierFromDelivery === true ? { tierFromDelivery: true } : {}) }
+            : { kind: 'delivered' });
         } else {
           const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
           // An older server sends no reason; its no-pending text is recognised.
@@ -595,12 +597,24 @@ async function handleSet(args: string[]): Promise<void> {
       process.exit(1);
     }
   } else if (outcome.kind === 'delivered' && outcome.stored) {
-    // The waiting tool stores it; a write here would race its own.
-    const typed = explicitPersist !== undefined || fields.network_policy !== undefined
-      || fields.allowedMembers !== undefined || expiresAt !== undefined;
-    if (typed) {
-      console.error(`  Stored by the waiting request with its own tier, policy and members; the flags on this command were not applied. Change them with: apra-fleet secret --update ${name}`);
+    // The waiting tool stores it; a write here would race its own. It keeps its
+    // own policy, members and expiry; a request that takes the tier from the
+    // delivery (tierFromDelivery) uses this command's persistent/memory-only choice.
+    if (outcome.tierFromDelivery && explicitPersist !== undefined) {
+      console.error(`  Stored by the waiting request as ${persist ? 'persistent' : 'memory-only'}, as this command asked.`);
     }
+    const notApplied = [
+      ...(explicitPersist !== undefined && !outcome.tierFromDelivery ? [explicitPersist ? '--persist' : '--persist:false'] : []),
+      ...(fields.network_policy !== undefined ? [`--${fields.network_policy}`] : []),
+      ...(fields.allowedMembers !== undefined ? ['--members'] : []),
+      ...(expiresAt !== undefined ? ['--expires-at'] : []),
+    ];
+    if (notApplied.length > 0) {
+      console.error(`  Stored by the waiting request with its own settings; ${notApplied.join(', ')} on this command ${notApplied.length === 1 ? 'was' : 'were'} not applied. Change them with: apra-fleet secret --update ${name}`);
+    }
+  } else if (delivered && explicitPersist === undefined && !serverLaunched) {
+    // A hand-typed --set answered a request that only uses the value.
+    console.error(`  Not stored: the waiting request only uses this value. Add --persist to also keep it as secret ${name}.`);
   } else if (explicitPersist) {
     // Delivered to a request that does not store it. Only a typed --persist
     // also stores it here: a server-launched window (no flag) must not keep a

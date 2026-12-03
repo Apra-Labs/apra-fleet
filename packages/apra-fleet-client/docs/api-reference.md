@@ -252,8 +252,8 @@ before the server's own deadline has a chance to fire.
   attempt and any single retry it runs internally (e.g. a fresh-session
   retry after an SSH inactivity exception) -- a retry's own budget is capped
   to whatever remains of `max_total_s` since the dispatch started, and
-  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`,
-  apra-fleet-y8q.1). Without that server-side sharing, a retry could burn a
+  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`).
+  Without that server-side sharing, a retry could burn a
   second full budget and this client timeout would fire before the server's
   own clean retry-and-report path ever got a chance.
 
@@ -1042,7 +1042,7 @@ otherwise-successful result carries a `Member MCP config NOT edited: <file> is
 clears such a recorded fleetMcp status (`fleetMcp: cleared the stale
 unavailable status (<reason>)` line). Existing `deny` rules are merged by
 union -- a user-authored deny rule is never dropped; only fleet-derived
-`apra-fleet` deny rules compose no longer derives are retired.
+`apra-fleet` deny rules compose does not derive are removed.
 
 #### `setupSshKey(options: SetupSshKeyOptions)`
 

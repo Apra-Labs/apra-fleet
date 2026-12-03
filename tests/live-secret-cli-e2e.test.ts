@@ -105,7 +105,7 @@ describe('secret --live (real CLI)', () => {
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  describe('on a remote member install (currently a limit)', () => {
+  describe('on a remote member install (a limit)', () => {
     /** A script that leaves a file when it runs. */
     function ranScript(): { file: string; ran: () => boolean } {
       const flag = path.join(sandbox, 'script-ran');

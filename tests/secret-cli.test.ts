@@ -358,6 +358,12 @@ describe('runSecret --set', () => {
     await runSecret(['--set', 'my_secret', ...flags]);
     expect(exitSpy).not.toHaveBeenCalled();
     expect(mockCredentialSet).not.toHaveBeenCalled();
+    // A hand-typed command says the value was not kept and how to keep it;
+    // the server-opened window (closed on delivery) does not.
+    const msg = errSpy.mock.calls.flat().join('\n');
+    const note = 'Not stored: the waiting request only uses this value. Add --persist to also keep it as secret my_secret.';
+    if (flags.length === 0) expect(msg).toContain(note);
+    else expect(msg).not.toContain('Not stored');
   });
 
   it('delivered to a request that stores it: not stored again, and typed flags are said not to apply', async () => {
@@ -368,7 +374,32 @@ describe('runSecret --set', () => {
     });
     await runSecret(['--set', 'my_secret', '--deny']);
     expect(mockCredentialSet).not.toHaveBeenCalled();
-    expect(errSpy.mock.calls.flat().join('\n')).toContain('the flags on this command were not applied');
+    expect(errSpy.mock.calls.flat().join('\n')).toContain('--deny on this command was not applied');
+  });
+
+  it('a request that takes the tier from the delivery (register_member): --persist:false is said to apply, not to be ignored', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: true, stored: true, tierFromDelivery: true });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await runSecret(['--set', 'my_secret', '--persist:false']);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('Stored by the waiting request as memory-only, as this command asked.');
+    expect(msg).not.toContain('not applied');
+    expect(mockCredentialSet).not.toHaveBeenCalled();
+  });
+
+  it('a request with its own tier (credential_store_set): --persist:false is said not to apply', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: true, stored: true });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await runSecret(['--set', 'my_secret', '--persist:false']);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('--persist:false on this command was not applied');
+    expect(msg).not.toContain('as this command asked');
   });
 
   it('prints the server refusal and exits 1 when a live server answers ok:false (refused)', async () => {

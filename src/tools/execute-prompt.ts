@@ -752,7 +752,7 @@ interface DispatchTrack { agent?: Agent }
  *   nothing by itself. But apra-fleet-client derives its request deadline
  *   from it (timeout_s + 30 s grace), so while that deadline may still be
  *   pending -- elapsed within [timeout_s - 2 s, timeout_s + 30 s] -- the read
- *   is skipped. Before that window a 20 s read ends well inside it; after it
+ *   is skipped. Before that window a 5 s read ends well inside it; after it
  *   such a client has already given up.
  */
 async function toolErrorsAfterDispatch(agent: Agent, startedAt: number, limits: { maxTotalS?: number; timeoutS?: number }, signal: AbortSignal | undefined): Promise<ToolErrorsReport> {

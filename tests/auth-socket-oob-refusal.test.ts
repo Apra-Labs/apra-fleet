@@ -170,6 +170,15 @@ describe('OOB submit refused by the pending request validator', () => {
     expect(fakePidKilled(killSpy)).toBe(true);
   });
 
+  it('the ack tells the CLI whether the waiting request stores the value, and whether in the delivered tier', () => {
+    createPendingAuth(NAME, { storesSecret: true, tierFromDelivery: true });
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: true, tierFromDelivery: true });
+    createPendingAuth(NAME, { storesSecret: true });
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: true });
+    createPendingAuth(NAME);
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true });
+  });
+
   it('a pending request without a validator accepts a session-tier submit as before', async () => {
     createPendingAuth(NAME);
     const waiting = waitForPassword(NAME, 5000);

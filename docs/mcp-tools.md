@@ -396,7 +396,7 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 1. Looks up the member.
 2. Resolves the working directory -- uses `run_from` if provided, otherwise the member's registered `workFolder`.
-3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...` (previously `-c: line N: ...`).
+3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...`.
 4. Executes via `strategy.execCommand()` with the specified timeout.
 5. Returns stdout, stderr, and exit code.
 
@@ -546,7 +546,7 @@ same host user, in which case nothing is removed. `structuredContent.legacyGloba
 (`outcome`: `removed`, `not_present`, `kept_for_member`, `failed`) and a
 `[WARN] Upgrade:` line in the text say what happened. After `removed`, git run
 OUTSIDE fleet dispatches does not get the fleet token; to keep that, see
-[design-git-auth.md](design-git-auth.md) "Upgrading from 0.4.5 or older".
+[the legacy global helper section of design-git-auth.md](design-git-auth.md#upgrading-from-045-or-older).
 `revoke_vcs_auth`, `remove_member` and the expiry cleanup apply the same
 value-scoped removal to a legacy entry.
 

@@ -163,7 +163,7 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(mockCollectOobApiKey).toHaveBeenCalledWith(
       'MyLinPass',
       'register_member',
-      expect.objectContaining({ storesSecret: true }),
+      expect.objectContaining({ storesSecret: true, tierFromDelivery: true }),
     );
     expect(mockCollectOobApiKey.mock.calls[0][2]).not.toHaveProperty('askPersist');
   });

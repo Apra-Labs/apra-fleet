@@ -15,7 +15,9 @@ apra-fleet secret --set MyPass
 
 **Implicit / on-demand** - a tool call needs a credential it doesn't have:
 - `register_member` with SSH password auth and no password provided -> OOB opens with the SSH context as the prompt
-- Any `{{secret.NAME}}` reference where `NAME` is not yet in the store -> OOB opens; the value is stored persistently unless a memory-only value was asked for
+- `register_member` with a `{{secret.NAME}}` password where `NAME` is not yet in the store -> OOB opens and `register_member` stores the value as NAME (policy `deny`), persistently; for a memory-only value, answer the request by typing `apra-fleet secret --set NAME --persist:false` in a terminal instead of the window the server opens
+- `update_member` switching a remote member to password auth, or with `rotate_password`, and no password given; `provision_llm_auth` with no key when no stored key or OAuth login can be deployed; and `provision_vcs_auth` with its credential field missing (unless `non_interactive`) -> OOB opens; the value is used, not stored
+- Any other `{{secret.NAME}}` where `NAME` is not in the store (`update_member`, `execute_command`, `setup_git_app`, `provision_llm_auth`, `provision_vcs_auth`) -> no OOB: the call fails with `Credential "NAME" not found. Run credential_store_set first.`
 - `credential_store_set` tool call -> OOB always opens; see [Storing and re-setting a secret](../secret-variables.md#storing-and-re-setting-a-secret)
 
 In all cases the UX is identical - only the prompt text changes to give the user context about what they're entering.

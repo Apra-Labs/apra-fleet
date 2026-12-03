@@ -266,7 +266,7 @@ is sent only when the KB server lists the field in `query_filters` of
 `GET /api/kb/capabilities` (fleet's `kb-server` lists `files` and `symbols`);
 otherwise `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter
 before anything is sent, and fleet re-applies the filter to whatever a server
-answers. A request naming neither field gets the same result as before.
+answers. A request naming neither field is not filtered by file or symbol.
 
 **`kb_list` also accepts a single-tier string.** `kb_list`'s `confidence` is a
 list, and one tier as a string (`"INFERRED"`) is accepted too: a string is read as the one-element list, so

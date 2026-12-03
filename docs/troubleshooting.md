@@ -321,7 +321,7 @@ Fix in the product:
   packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs) names the Windows
   process-creation limit in the surfaced error and strips the misleading
   credential hint lines. The failure is still classified as a transient spawn
-  outage and retried as before.
+  outage and retried.
 - Go concurrency is bounded for bd/dolt started by fleet on Windows members.
   dolt (a Go program) starts one git process per remote chunk at once, and
   enough concurrent `CreateProcess` calls fail with this error even with a

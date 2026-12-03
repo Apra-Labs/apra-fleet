@@ -41,7 +41,7 @@ The same issue on Windows: the credential console (a hidden PowerShell launcher 
 
 ### Solution
 
-Two environment-variable checks added to `auth-socket.ts`:
+`auth-socket.ts` has two environment-variable checks:
 
 ```typescript
 // Returns true when X11 or Wayland display is available
@@ -60,7 +60,7 @@ export function hasInteractiveDesktop(): boolean {
 
 - **Linux, `$DISPLAY` and `$WAYLAND_DISPLAY` both unset:** Skip all GUI terminal emulators. Return actionable fallback message.
 - **Windows, `SESSIONNAME !== 'Console'`:** Skip the console launch. Return actionable fallback message.
-- **GUI desktop (display available):** Unchanged -- auto-launches terminal as before.
+- **GUI desktop (display available):** auto-launches a terminal.
 
 ### Why check env vars rather than probing the socket
 
@@ -86,7 +86,10 @@ The `fallback:` prefix is a protocol marker consumed by `collectOobInput` to dis
 
 ## Second terminal
 
-The user runs `apra-fleet secret --set NAME` in any terminal on the fleet machine. Because the UDS socket is a filesystem object, the second terminal's `apra-fleet secret --set` process connects to the same socket and delivers the credential to the waiting fleet server -- no GUI required.
+`apra-fleet secret --set NAME` can run in any terminal on the fleet machine; the UDS socket is a filesystem object, so no GUI is needed.
+
+- **A call is waiting for NAME** (NAME is the name it waits for: the secret name for `credential_store_set` and a missing `{{secret.NAME}}` in `register_member`, the member name for password and API-key prompts): the value goes to that call. A call that stores the value stores it; a call that only uses it (an SSH password, an LLM or VCS key) does not, unless `--persist` is typed, and the CLI says so.
+- **Nothing is waiting for NAME**, as after a headless fallback (the fallback clears the pending request): the command stores NAME persistently. Call the tool again with `{{secret.NAME}}`.
 
 ---
 

@@ -40,6 +40,8 @@ export interface SubmitResult {
   reason?: SubmitRefusalReason;
   /** The waiting tool stores the value itself, so a `secret --set` CLI must not write it again. */
   stored?: true;
+  /** That tool stores it in the tier the delivery named (persistent unless --persist:false). */
+  tierFromDelivery?: true;
 }
 
 interface PendingAuth {
@@ -49,6 +51,8 @@ interface PendingAuth {
   persist?: boolean;
   /** The waiting tool stores the value as a secret under this name itself, with the policy it was asked for. */
   storesSecret?: boolean;
+  /** It stores the value in the tier the delivery names, having no tier of its own. */
+  tierFromDelivery?: boolean;
   validator?: OobSubmitValidator;
   /**
    * Text of the most recent validator refusal for this request. When the
@@ -183,6 +187,7 @@ export async function ensureAuthSocket(): Promise<void> {
 /** What the waiting tool does with the value: see PendingAuth. */
 export interface PendingAuthOptions {
   storesSecret?: boolean;
+  tierFromDelivery?: boolean;
   validator?: OobSubmitValidator;
 }
 
@@ -197,6 +202,7 @@ export function createPendingAuth(memberName: string, opts: PendingAuthOptions =
   pendingRequests.set(memberName, {
     createdAt: now,
     ...(opts.storesSecret ? { storesSecret: true } : {}),
+    ...(opts.tierFromDelivery ? { tierFromDelivery: true } : {}),
     ...(opts.validator ? { validator: opts.validator } : {}),
   });
 }
@@ -265,7 +271,8 @@ export function submitPassword(
     waiter.resolve(pending.encryptedPassword);
     fleetEvents.emit('credential:stored', { name: memberName });
   }
-  return pending.storesSecret ? { ok: true, stored: true } : { ok: true };
+  if (!pending.storesSecret) return { ok: true };
+  return pending.tierFromDelivery ? { ok: true, stored: true, tierFromDelivery: true } : { ok: true, stored: true };
 }
 
 /**
@@ -400,7 +407,7 @@ async function collectOobInput(
   mode: 'password' | 'api-key',
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; tierFromDelivery?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
@@ -436,7 +443,7 @@ async function collectOobInput(
   }
 
   await ensureAuthSocket();
-  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, validator: _opts?.validator });
+  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, tierFromDelivery: _opts?.tierFromDelivery, validator: _opts?.validator });
 
   // Tear-down for the local browser UI if it ends up being the active
   // collector; called on every exit path. A holder object (rather than a bare
@@ -566,7 +573,7 @@ export async function collectOobPassword(
 export async function collectOobApiKey(
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; storesSecret?: boolean; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; storesSecret?: boolean; tierFromDelivery?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
   return collectOobInput('api-key', memberName, toolName, _opts);
 }

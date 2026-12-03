@@ -241,6 +241,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       // operator sees the refusal at delivery time instead of 'delivered'.
       const oob = await collectOobApiKey(name, 'register_member', {
         storesSecret: true,
+        tierFromDelivery: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
       });
       // A refusal fallback (the terminal ended after the validator refused the
