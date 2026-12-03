@@ -189,11 +189,16 @@ describe('verdict mapping (PASS / FAIL / INCONCLUSIVE)', () => {
 });
 
 describe('rf-outlives-session classification', () => {
-  it('SURVIVED only when the start exited 0 and a later status says running', () => {
-    expect(outlivesKeyline(0, 'apra-fleet status\n  State:    running\n  PID:      12\n')).toBe(SERVER_SURVIVED);
-    expect(outlivesKeyline(0, 'apra-fleet status\n  State:    stopped\n')).toBe('SERVER-GONE');
-    expect(outlivesKeyline(1, '  State:    running\n')).toBe('START-FAILED');
-    expect(outlivesKeyline('ERR spawn ssh ENOENT', '')).toBe('START-FAILED');
+  const started = 'Server starting via service manager...\nThe task did not run. Started the server directly instead. It outlives this session, but nothing revives it\nServer started at http://127.0.0.1:7523/mcp pid=12\n';
+  const running = (pid: number) => `apra-fleet status\n  State:    running\n  PID:      ${pid}\n`;
+  it('SURVIVED only for a newly started, detached server whose pid a later status shows running', () => {
+    expect(outlivesKeyline(0, started, running(12))).toBe(SERVER_SURVIVED);
+    expect(outlivesKeyline(0, started, running(123))).toBe('SERVER-GONE');
+    expect(outlivesKeyline(0, started, 'apra-fleet status\n  State:    stopped\n')).toBe('SERVER-GONE');
+    expect(outlivesKeyline(0, 'Server already running at http://127.0.0.1:7523/mcp pid=12\n', running(12))).toBe('START-FAILED');
+    expect(outlivesKeyline(0, started.replace('It outlives this session', 'It stops when this session ends'), running(12))).toBe('NOT-DETACHED');
+    expect(outlivesKeyline(1, started, running(12))).toBe('START-FAILED');
+    expect(outlivesKeyline('ERR spawn ssh ENOENT', '', '')).toBe('START-FAILED');
   });
 });
 
@@ -431,10 +436,10 @@ describe('rollback (RB / RBS)', () => {
     expect(restoreChecks({ preReplace: null, post: snap({ fleetKeySha256: '' }), releaseVersion: 'v0.4.5' }).key.keyline).toBe('MISMATCH');
   });
 
-  it('fleet.key absent before replace and absent after rollback is a MATCH; any other absence mix is a MISMATCH', () => {
+  it('fleet.key absent before replace is a MATCH (nothing to restore); a key present before must come back unchanged', () => {
     const key = (pre: string, post: string) => restoreChecks({ preReplace: snap({ fleetKeySha256: pre }), post: snap({ fleetKeySha256: post }), releaseVersion: 'v0.4.5' }).key.keyline;
     expect(key('', '')).toBe('MATCH');
-    expect(key('', 'k2')).toBe('MISMATCH');
+    expect(key('', 'k2')).toBe('MATCH');
     expect(key('k1', '')).toBe('MISMATCH');
     expect(key('k1', 'k2')).toBe('MISMATCH');
     expect(key('k1', 'k1')).toBe('MATCH');

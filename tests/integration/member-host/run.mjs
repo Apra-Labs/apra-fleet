@@ -317,8 +317,8 @@ async function realRun(o) {
         const startCmd = `"${MH}/bin/apra-fleet.exe" stop; "${MH}/bin/apra-fleet.exe" start`;
         const st = run('ssh', ['-n', ...sshOpts, '-p', String(info.port ?? 22), `${info.user}@127.0.0.1`, startCmd], { timeoutMs: 180000 });
         const ss = await exec(`sleep 3; "${MH}/bin/apra-fleet.exe" status`, 60);
-        rec('RF', 'rf-outlives-session', `ssh: ${startCmd}; later session: status`, ss.exitCode, outlivesKeyline(st.code, ss.stdout),
-          `start (exit ${st.code}): ${tail(st.out, 200)} | status: ${tail(out(ss), 160)}`);
+        rec('RF', 'rf-outlives-session', `ssh: ${startCmd}; later session: status`, ss.exitCode, outlivesKeyline(st.code, st.out, ss.stdout),
+          `start (exit ${st.code}): ${tail(st.out, 230)} | status: ${tail(out(ss), 150)}`);
       } else if (pass === 'RFS') {
         if (!baseline.tag || !baseline.asset) throw new Error('no usable release baseline');
         await installBaselineOnMember(pass);

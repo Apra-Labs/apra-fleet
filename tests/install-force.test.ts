@@ -542,6 +542,17 @@ describe('isApraFleetRunning / killApraFleet helpers (#96)', () => {
     expect(isApraFleetRunning()).toBe(false);
   });
 
+  it('isApraFleetRunning falls back to Get-Process when tasklist fails (WMI refused over SSH) (Windows)', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    vi.mocked(execSync).mockImplementation((cmd: any) => {
+      const c = cmd.toString();
+      if (c.startsWith('tasklist')) throw Object.assign(new Error('ERROR: Access denied'), { status: 1 });
+      if (c.startsWith('powershell')) return '5678|C:\\Users\\u\\.apra-fleet\\bin\\apra-fleet.exe\r\n' as any;
+      return '' as any;
+    });
+    expect(isApraFleetRunning()).toBe(true);
+  });
+
   it('isApraFleetRunning returns false when tasklist finds no match (Windows)', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     vi.mocked(execSync).mockReturnValue('INFO: No tasks are running which match the specified criteria.' as any);

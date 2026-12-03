@@ -129,9 +129,11 @@ export function rollbackSucceeded(result) {
  * (one-shot notices, TRANSIENT_DATA_FILES, left out) and the SAME fleet.key hash. A missing pre-replace snapshot, or an empty
  * data listing on it, is a MISMATCH -- a rollback can only be shown to restore
  * what was recorded before. An empty fleet.key hash means the key was ABSENT
- * (it is created lazily): absent before and absent after is a MATCH; absent
- * before but present after, or present before but absent/different after, is
- * a MISMATCH.
+ * (it is created lazily, e.g. by the first /shutdown of a server that ran
+ * after replace-full). The documented rollback restores fleet.key only when
+ * one existed, so: absent before is a MATCH whatever is there after (nothing
+ * to restore; the detail says whether a key was created); present before
+ * needs the SAME hash after.
  */
 export function restoreChecks({ preReplace, post, releaseVersion }) {
   const version = String(post?.binaryVersion ?? '');
@@ -156,10 +158,12 @@ export function restoreChecks({ preReplace, post, releaseVersion }) {
   };
   const keyBefore = String(preReplace.fleetKeySha256 ?? '');
   const keyAfter = String(post?.fleetKeySha256 ?? '');
-  const keyOk = keyBefore === keyAfter;
+  const keyOk = keyBefore === '' || keyBefore === keyAfter;
   out.key = {
     keyline: keyOk ? 'MATCH' : 'MISMATCH',
-    detail: keyOk ? (keyAfter || '(absent before and after)') : `before replace-full: ${preReplace.fleetKeySha256 || '(none)'}; after rollback: ${post?.fleetKeySha256 || '(none)'}`,
+    detail: !keyOk
+      ? `before replace-full: ${preReplace.fleetKeySha256 || '(none)'}; after rollback: ${post?.fleetKeySha256 || '(none)'}`
+      : keyBefore === '' ? (keyAfter ? `(absent before; created after replace-full: ${keyAfter})` : '(absent before and after)') : keyAfter,
   };
   return out;
 }

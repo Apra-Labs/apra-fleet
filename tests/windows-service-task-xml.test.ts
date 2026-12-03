@@ -146,7 +146,7 @@ describe('WindowsServiceManager lifecycle', () => {
   let verbatim: boolean[];
   let sleeps: number;
   let breakawayLaunches: string[];
-  let breakawayResult: { pid: number; breakaway: boolean } | null;
+  let breakawayResult: { pid: number; breakaway: boolean } | { error: string };
 
   function mgr(env: Record<string, string | undefined> = USER_ENV) {
     return new WindowsServiceManager(schtasks as any, wrapper, {
@@ -397,7 +397,7 @@ describe('WindowsServiceManager lifecycle', () => {
 
     it('breakaway launcher unavailable -> falls back to a plain detached launch, still tied to the session', async () => {
       verbose = () => row('N/A', TASK_HAS_NOT_RUN);
-      breakawayResult = null;
+      breakawayResult = { error: 'powershell launcher failed: blocked' };
       await mgr().register('x.exe', [], 'l');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await mgr().start();
@@ -438,9 +438,27 @@ describe('WindowsServiceManager lifecycle', () => {
       expect(parseBreakawayLaunch('LAUNCHED rc=0 pid=12 breakaway=no')).toEqual({ pid: 12, breakaway: false });
       expect(parseBreakawayLaunch('LAUNCHED rc=5 pid=0')).toBeNull();
       expect(parseBreakawayLaunch('')).toBeNull();
-      const script = breakawayLaunchScript(`"C:\\a b\\w.exe" "it's"`, 'C:\\d');
-      expect(script).toContain(`'"C:\\a b\\w.exe" "it''s"'`);
-      expect(script).toContain('0x01000000u');
+      // Every value travels base64 (UTF-16LE): no quote of any kind reaches the script text.
+      const cmdLine = `"C:\\a b\\w.exe" "it's" O\u2019Brien`;
+      const cwd = 'C:\\Users\\O\u2018Neil';
+      const script = breakawayLaunchScript(cmdLine, cwd);
+      expect(script).not.toContain("it's");
+      expect(script).not.toMatch(/[\u2018\u2019]/);
+      expect(/[^\x00-\x7f]/.test(script)).toBe(false);
+      const decoded = [...script.matchAll(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/g)].map(m => Buffer.from(m[1], 'base64').toString('utf16le'));
+      expect(decoded).toHaveLength(3);
+      expect(decoded[0]).toContain('0x01000000u');
+      expect(decoded.slice(1)).toEqual([cmdLine, cwd]);
+    });
+
+    it('a failed breakaway launcher names its reason in the message', async () => {
+      verbose = () => row('N/A', TASK_HAS_NOT_RUN);
+      breakawayResult = { error: 'powershell launcher failed: Cannot add type. Definition of new types is not supported' };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().start();
+      expect(warn.mock.calls.join(' ')).toMatch(/could not be started outside this session \(powershell launcher failed: Cannot add type/);
+      expect(spawned).toHaveLength(2);
+      warn.mockRestore();
     });
   });
 

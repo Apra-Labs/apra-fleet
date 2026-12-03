@@ -32,7 +32,7 @@ import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInsta
 import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
 import {
-  classifyRunningServer, relevantServerPids, getInstallDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
+  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
@@ -1047,13 +1047,24 @@ export function apraFleetPids(): string[] {
   try {
     const currentPid = process.pid.toString();
     if (process.platform === 'win32') {
-      const out = execSync('tasklist /FI "IMAGENAME eq apra-fleet.exe" /NH /FO CSV', { encoding: 'utf-8', stdio: 'pipe', windowsHide: true });
-      // Each CSV line: "apra-fleet.exe","<PID>","..." - exclude the current installer process
-      return out.split('\n')
-        .map(line => line.match(/"apra-fleet\.exe","(\d+)"/))
-        .filter((match): match is RegExpMatchArray => match !== null)
-        .map(match => match[1])
-        .filter(pid => pid !== currentPid);
+      let listed: string[];
+      try {
+        const out = execSync('tasklist /FI "IMAGENAME eq apra-fleet.exe" /NH /FO CSV', { encoding: 'utf-8', stdio: 'pipe', windowsHide: true });
+        // Each CSV line: "apra-fleet.exe","<PID>","..."
+        listed = out.split('\n')
+          .map(line => line.match(/"apra-fleet\.exe","(\d+)"/))
+          .filter((match): match is RegExpMatchArray => match !== null)
+          .map(match => match[1]);
+      } catch {
+        // tasklist goes through WMI, which is Access denied for a key-auth SSH
+        // user: ask Get-Process instead.
+        listed = (getProcessApraFleet() ?? []).map(p => String(p.pid));
+      }
+      // The server recorded live for this data dir counts even when neither
+      // lister sees it. Exclude the current installer process.
+      const live = liveInstancePidForDataDir();
+      if (live !== null && !listed.includes(String(live))) listed.push(String(live));
+      return listed.filter(pid => pid !== currentPid);
     } else {
       // -x = exact name match; the installer itself may be named apra-fleet,
       // so the current PID is excluded.

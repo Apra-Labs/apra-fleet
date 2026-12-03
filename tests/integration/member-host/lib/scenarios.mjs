@@ -29,14 +29,21 @@ export const KNOWN_GAP_FIXED_IN = [0, 4, 7];
 export const SERVER_SURVIVED = 'SURVIVED';
 
 /**
- * rf-outlives-session keyline: SURVIVED when the start over the separate SSH
- * connection exited 0 and `apra-fleet status` from a later session reports
- * the server running; SERVER-GONE when status says it is not; START-FAILED
- * when the start itself failed.
+ * rf-outlives-session keyline. SURVIVED only when the start over the separate
+ * SSH connection exited 0, launched a NEW server ("Server started at ...
+ * pid=N", never "already running"), said it outlives the session (the
+ * breakaway fallback note), and `apra-fleet status` from a later session
+ * reports that same pid running. START-FAILED: the start failed or did not
+ * start a server; NOT-DETACHED: no outlives note; SERVER-GONE: status does
+ * not show pid N running.
  */
-export function outlivesKeyline(startExit, statusText) {
-  if (startExit !== 0) return 'START-FAILED';
-  return /State:\s+running/.test(String(statusText ?? '')) ? SERVER_SURVIVED : 'SERVER-GONE';
+export function outlivesKeyline(startExit, startText, statusText) {
+  const start = String(startText ?? '');
+  const pid = /Server started at \S+ pid=(\d+)/.exec(start)?.[1];
+  if (startExit !== 0 || !pid) return 'START-FAILED';
+  if (!/It outlives this session/.test(start)) return 'NOT-DETACHED';
+  const status = String(statusText ?? '');
+  return /State:\s+running/.test(status) && new RegExp(`PID:\\s+${pid}\\b`).test(status) ? SERVER_SURVIVED : 'SERVER-GONE';
 }
 
 /** rf-tools keyline when the member's server could not be auto-started (the known gap's signature). */

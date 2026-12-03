@@ -87,8 +87,10 @@ old binary), as docs/install.md says: uninstall; put the old data back from
 `data.replaced-<stamp>` (data/ kept if never moved; the backup's data/ only
 when neither exists); restore fleet.key only if missing; reinstall the old
 binary. Each step is gated on the previous one (`&&`) and ending in `ROLLBACK-OK`. RB and
-RBS then require the data dir listing and fleet.key hash to EQUAL the snapshot
-taken right before that pass's replace-full. RBS's refusal attempt runs only
+RBS then require the data dir listing to EQUAL the snapshot taken right before
+that pass's replace-full, and a fleet.key that existed then to come back with
+the same hash (a key absent then has nothing to restore: one created later,
+e.g. by the first /shutdown of the candidate's server, is reported, not failed). RBS's refusal attempt runs only
 the guarded step (the old binary's reinstall) with the supervisor running, so
 an unguarded uninstall or data restore can never run during the attempt that
 must prove nothing changed.
@@ -126,8 +128,9 @@ top of report.md and as a CI warning. Any other `rf-tools` failure is FAIL.
 `rf-outlives-session` (after rf-tools) runs `apra-fleet stop; apra-fleet start`
 over a separate `ssh` connection that closes when the command ends, then runs
 `apra-fleet status` (which never auto-starts) from a later session: SURVIVED
-only when status reports the server running, so the directly started server
-must outlive the SSH connection that started it.
+only when the start printed "Server started ... pid=N" and the "It outlives
+this session" note, and status reports pid N running, so the directly started
+server must outlive the SSH connection that started it.
 
 A stale or missing release baseline is INCONCLUSIVE (exit 3), never PASS. Every spawned process gets HOME,
 USERPROFILE and GIT_CONFIG_GLOBAL pointed at a temp sandbox.
