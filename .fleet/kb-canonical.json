@@ -5636,6 +5636,33 @@
       }
     },
     {
+      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
+      "type": "knowledge",
+      "title": "Doer and reviewer kb_used/kb_wrong are consumed in the kb-apply post-result step",
+      "summary": "runner.js's 'kb-apply' step records [kb-usage] for doer/reviewer personas through sprintState.kbUsage; kb_wrong ids join the final review demotion block via the reportedWrong option of createKbWorkClient.",
+      "symbols": [
+        "recordKbUsage",
+        "vetKbUsage",
+        "createKbUsageTracker",
+        "buildKbUsageSection",
+        "buildKbUsageReport"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/kb-usage.mjs",
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T12:13:19.344Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/kb-usage.mjs": "e33eb04a096d3062addd1db15335a1efc96c5b0a",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "4212bdeb58927825985cfaafcb898012a94c3bd7",
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "855456c46d109cc46d0ee9ff8b3fab3f700e6ca0",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "0a6f1f08724b82008f508a6fbf0937f6cb4ece36"
+      }
+    },
+    {
       "id": "ff02b32b-5d77-4af5-ad6b-0d7288e2476f",
       "type": "knowledge",
       "title": "dolt-orphan-sweep owner scoping is opt-in via FLEET_SE_SWEEP_OWNER_DATA_DIR, and must stay opt-in",
