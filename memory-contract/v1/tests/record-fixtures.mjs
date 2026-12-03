@@ -428,6 +428,8 @@ console.log('== PASS 1: happy-path corpus ==');
 // No member session is served kb_setup (it writes the machine-wide provider
 // config), so it is recorded in the FULL session over repo A.
 await withSession('FULL_A', () => recordHappy('kb_setup', 'happy', { provider: 'sqlite' }));
+// embedding_model alone is a pure machine-wide config edit (no repo, no hook).
+await withSession('FULL_A', () => recordHappy('kb_setup', 'embedding-model', { embedding_model: 'none' }));
 
 // --- kb_capture (two ordinary entries to build on) -----------------------
 const captureFoo = await recordHappy('kb_capture', 'happy', {
@@ -666,10 +668,13 @@ function withoutFleetBuild(caps) {
   return rest;
 }
 // The local implementation's answer: every route, withdraw and demote
-// included -- the same value the sample kb-server answers.
+// included -- the same value the sample kb-server answers. This recorder is
+// not a server process, so no embedder is attached and both answer semantic
+// false.
+const RECORDED_KB_CAPABILITIES = { ...KB_SERVER_CAPABILITIES, semantic: false };
 {
   const caps = parseEnvelopeText(await recordHappy('kb_capabilities', 'happy', {}));
-  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(KB_SERVER_CAPABILITIES) || !caps?.routes?.includes('withdraw')) {
+  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(RECORDED_KB_CAPABILITIES) || !caps?.routes?.includes('withdraw')) {
     failures++;
     console.log(`  [FAIL] kb_capabilities/happy is not the sample kb-server's capabilities answer: ${JSON.stringify(caps)}`);
   }
@@ -1270,7 +1275,7 @@ await recordNonErrorOutcome('kb_capture', 'non-error-confidence-clamped', {
 // GET /api/kb/capabilities body, passed through unchanged.
 {
   const caps = parseEnvelopeText(await withSession('HTTP_A', () => recordHappy('kb_capabilities', 'http-happy', {})));
-  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(KB_SERVER_CAPABILITIES)) {
+  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(RECORDED_KB_CAPABILITIES)) {
     failures++;
     console.log(`  [FAIL] kb_capabilities/http-happy is not the sample kb-server's capabilities answer: ${JSON.stringify(caps)}`);
   }
