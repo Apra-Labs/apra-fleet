@@ -49,7 +49,7 @@ describe('capture lint through the engine apply path', () => {
                 base({ title: 'Bad first person capture', summary: 'We found that the widget cache keys every entry by tenant id.' }),
                 base({ title: 'Good capture survives siblings' }),
                 base({ title: 'Bad line reference capture', summary: 'The widget cache keys by tenant id; see widget-cache.ts:130 for the code.' }),
-                base({ title: 'Bad non-ASCII capture', summary: 'The widget cache keys every entry by tenant id — so tenants never share a hit.' }),
+                base({ title: 'Bad non-ASCII capture', summary: 'The widget cache keys every entry by tenant id \u2014 so tenants never share a hit.' }),
                 base({ title: 'Bad placeholder capture', content: `Launch the loader with ${placeholder} exported so the widget cache can authenticate every request.` }),
             ],
         });
