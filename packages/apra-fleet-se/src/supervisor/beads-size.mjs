@@ -129,7 +129,11 @@ export function resolveBeadsSizeConfig(opts = {}) {
     const warn = pick(ENV_WARN_MB, CONFIG_KEY_WARN_MB, DEFAULT_WARN_MB);
     const crit = pick(ENV_CRITICAL_MB, CONFIG_KEY_CRITICAL_MB, DEFAULT_CRITICAL_MB);
     const timeout = positiveNumber(env[ENV_REMOTE_TIMEOUT_MS]);
-    const remoteInterval = positiveNumber(env[ENV_REMOTE_INTERVAL_MS]);
+    // 0 is meaningful here: never measure the remote.
+    const rawRemoteInterval = env[ENV_REMOTE_INTERVAL_MS];
+    const remoteInterval = rawRemoteInterval !== undefined && String(rawRemoteInterval).trim() === '0'
+        ? 0
+        : positiveNumber(rawRemoteInterval);
     return {
         remoteIntervalMs: remoteInterval ?? DEFAULT_REMOTE_INTERVAL_MS,
         warnBytes: Math.round(warn.value * MB),
@@ -140,9 +144,35 @@ export function resolveBeadsSizeConfig(opts = {}) {
     };
 }
 
-/** Periodic check interval (supervisor): env override, else 4 hours. */
+/** Largest delay setInterval honours; above it Node fires every 1 ms. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Periodic check interval (supervisor): env override, else 4 hours; clamped to the timer max. */
 export function resolveBeadsSizeIntervalMs(env = process.env) {
-    return positiveNumber(env[ENV_CHECK_INTERVAL_MS]) ?? DEFAULT_CHECK_INTERVAL_MS;
+    return Math.min(positiveNumber(env[ENV_CHECK_INTERVAL_MS]) ?? DEFAULT_CHECK_INTERVAL_MS, MAX_TIMER_MS);
+}
+
+/**
+ * bd's `.beads/redirect`: the first non-blank, non-# line names the real
+ * beads directory, relative to the project root (the parent of .beads) unless
+ * absolute. Followed once, like bd; an unusable target keeps `beadsDir`.
+ */
+export function followBeadsRedirect(beadsDir, fsImpl = fs) {
+    if (!beadsDir) return beadsDir;
+    let text;
+    try {
+        text = fsImpl.readFileSync(path.join(beadsDir, 'redirect'), 'utf8');
+    } catch {
+        return beadsDir;
+    }
+    const line = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+    if (!line) return beadsDir;
+    const target = path.isAbsolute(line) ? line : path.resolve(path.dirname(beadsDir), line);
+    try {
+        return fsImpl.statSync(target).isDirectory() ? target : beadsDir;
+    } catch {
+        return beadsDir;
+    }
 }
 
 /**
@@ -215,9 +245,12 @@ export function gitUrlFromSyncRemote(syncRemote) {
     return { reason: `sync.remote '${redactUrl(v)}' is not a git-backed remote, so its size is not measured` };
 }
 
-/** Strip any user:password@ from a URL before it is shown anywhere. */
+/**
+ * Mask every user:password@ in a URL -- or in any text that embeds URLs, such
+ * as git's stderr -- before it is shown, logged or cached anywhere.
+ */
 export function redactUrl(u) {
-    return String(u ?? '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1');
+    return String(u ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^@/\s'"]*@/gi, '$1***@');
 }
 
 /** Read sync.remote straight from the .beads config files (no bd). */
@@ -241,16 +274,30 @@ function killTree(child) {
  * spawns a transport helper). Never prompts for credentials.
  * @returns {Promise<{ code: number|null, stdout: string, stderr: string, timedOut: boolean }>}
  */
-export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env } = {}) {
+/**
+ * The env every probe git runs with: no prompt of any kind (terminal, GCM,
+ * askpass helpers), and no inherited GIT_DIR/GIT_WORK_TREE that could point
+ * the init/fetch at some other repository.
+ */
+export function probeGitEnv(env = process.env) {
+    const out = { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' };
+    for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete out[k];
+    return out;
+}
+
+/** git's leading `-c` options for every probe step: ssh never prompts either. */
+export const PROBE_GIT_CONFIG = Object.freeze(['-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'credential.interactive=never']);
+
+export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env, killWaitMs = 5000 } = {}) {
     return new Promise((resolve) => {
         let child;
         try {
-            child = spawn('git', args, {
+            child = spawn('git', [...PROBE_GIT_CONFIG, ...args], {
                 cwd,
                 windowsHide: true,
                 detached: process.platform !== 'win32',
                 stdio: ['ignore', 'pipe', 'pipe'],
-                env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+                env: probeGitEnv(env),
             });
         } catch (err) {
             resolve({ code: null, stdout: '', stderr: err && err.message ? err.message : String(err), timedOut: false });
@@ -263,7 +310,14 @@ export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = p
             clearTimeout(timer);
             resolve({ code, stdout, stderr, timedOut });
         };
-        const timer = setTimeout(() => { timedOut = true; killTree(child); finish(null); }, timeoutMs);
+        // On the deadline: kill the tree, then wait (bounded) for git to exit
+        // so the caller does not delete the temp repo under a live process.
+        const timer = setTimeout(() => {
+            timedOut = true;
+            killTree(child);
+            const giveUp = setTimeout(() => finish(null), killWaitMs);
+            if (typeof giveUp.unref === 'function') giveUp.unref();
+        }, Math.max(1, timeoutMs));
         if (typeof timer.unref === 'function') timer.unref();
         child.stdout?.on('data', (d) => { stdout += d; });
         child.stderr?.on('data', (d) => { stderr += d; });
@@ -284,32 +338,60 @@ export function sumLsTreeSizes(text) {
 
 /**
  * Measure the remote refs/dolt/data tree: fetch it (depth 1) into a temp bare
- * repo and sum `ls-tree -r -l`. Bounded by `timeoutMs` per git step.
- * @returns {Promise<{ bytes: number }|{ error: string }>}
+ * repo and sum `ls-tree -r -l`. `timeoutMs` is ONE overall deadline for all
+ * three git steps together. The temp repo is always removed; a failed removal
+ * is reported (`cleanupError`) rather than swallowed. Stale `beads-size-*`
+ * temp dirs (a supervisor killed mid-fetch) older than a day are swept first.
+ * @returns {Promise<({ bytes: number }|{ error: string }) & { cleanupError?: string }>}
  */
-export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs } = {}) {
+export const TEMP_PREFIX = 'beads-size-';
+export const STALE_TEMP_MS = 24 * 60 * 60 * 1000;
+
+export function sweepStaleTempDirs({ tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now } = {}) {
+    let names = [];
+    try { names = fsImpl.readdirSync(tmpRoot); } catch { return; }
+    for (const n of names) {
+        if (!n.startsWith(TEMP_PREFIX)) continue;
+        const p = path.join(tmpRoot, n);
+        try {
+            const st = fsImpl.statSync(p);
+            if (st.isDirectory() && now() - st.mtimeMs > STALE_TEMP_MS) fsImpl.rmSync(p, { recursive: true, force: true, maxRetries: 3 });
+        } catch { /* in use or already gone; next sweep */ }
+    }
+}
+
+export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now } = {}) {
+    sweepStaleTempDirs({ tmpRoot, fsImpl, now });
     let dir;
     try {
-        dir = fsImpl.mkdtempSync(path.join(tmpRoot, 'beads-size-'));
+        dir = fsImpl.mkdtempSync(path.join(tmpRoot, TEMP_PREFIX));
     } catch (err) {
         return { error: `could not create a temp dir for the remote measurement: ${err && err.message ? err.message : err}` };
     }
     const shown = redactUrl(url);
+    const deadline = now() + timeoutMs;
+    const remaining = () => Math.max(1, deadline - now());
     const fail = (step, r) => {
-        if (r.timedOut) return { error: `measuring ${DOLT_DATA_REF} on ${shown} timed out after ${Math.round(timeoutMs / 1000)}s (${step})` };
+        if (r.timedOut) return { error: `measuring ${DOLT_DATA_REF} on ${shown} timed out after ${Math.round(timeoutMs / 1000)}s total (${step})` };
         const detail = (r.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' / ') || `exit ${r.code}`;
         return { error: `measuring ${DOLT_DATA_REF} on ${shown} failed at '${step}': ${redactUrl(detail)}` };
     };
+    let out;
     try {
-        let r = await runGit(['init', '--bare', '-q', dir], { cwd: tmpRoot, timeoutMs });
-        if (r.code !== 0) return fail('git init', r);
-        r = await runGit(['fetch', '--depth=1', '--no-tags', '-q', url, `+${DOLT_DATA_REF}:${DOLT_DATA_REF}`], { cwd: dir, timeoutMs });
-        if (r.code !== 0) return fail('git fetch', r);
-        r = await runGit(['ls-tree', '-r', '-l', DOLT_DATA_REF], { cwd: dir, timeoutMs });
-        if (r.code !== 0) return fail('git ls-tree', r);
-        return { bytes: sumLsTreeSizes(r.stdout).bytes };
+        let r = await runGit(['init', '--bare', '-q', dir], { cwd: tmpRoot, timeoutMs: remaining() });
+        if (r.code !== 0) { out = fail('git init', r); return out; }
+        r = await runGit([`--git-dir=${dir}`, 'fetch', '--depth=1', '--no-tags', '-q', url, `+${DOLT_DATA_REF}:${DOLT_DATA_REF}`], { cwd: dir, timeoutMs: remaining() });
+        if (r.code !== 0) { out = fail('git fetch', r); return out; }
+        r = await runGit([`--git-dir=${dir}`, 'ls-tree', '-r', '-l', DOLT_DATA_REF], { cwd: dir, timeoutMs: remaining() });
+        if (r.code !== 0) { out = fail('git ls-tree', r); return out; }
+        out = { bytes: sumLsTreeSizes(r.stdout).bytes };
+        return out;
     } finally {
-        try { fsImpl.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* temp dir; best effort */ }
+        try {
+            fsImpl.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+        } catch (err) {
+            if (out) out.cleanupError = `could not remove the temp repo ${dir}: ${err && err.message ? err.message : err}`;
+        }
     }
 }
 
@@ -343,7 +425,12 @@ export function createFileRemoteCache({ filePath = path.join(defaultDataDir(), R
                 const tmp = `${filePath}.${process.pid}.tmp`;
                 fsImpl.writeFileSync(tmp, JSON.stringify(all, null, 2));
                 fsImpl.renameSync(tmp, filePath);
-            } catch { /* cache is an optimisation; the result itself is still reported */ }
+                return null;
+            } catch (err) {
+                // The result itself is still reported; the caller surfaces this
+                // so a cache that never persists (= a download every check) is visible.
+                return `could not write the remote size cache ${filePath}: ${err && err.message ? err.message : err}`;
+            }
         },
     };
 }
@@ -421,7 +508,7 @@ export function formatBeadsSizeMessage(r) {
  */
 export async function probeBeadsSize(opts = {}) {
     const fsImpl = opts.fs ?? fs;
-    const beadsDir = opts.beadsDir ? path.resolve(opts.beadsDir) : null;
+    const beadsDir = opts.beadsDir ? followBeadsRedirect(path.resolve(opts.beadsDir), fsImpl) : null;
     const cfg = resolveBeadsSizeConfig({ beadsDir, env: opts.env, fs: fsImpl });
     const now = opts.now ?? Date.now;
     const errors = [];
@@ -460,7 +547,7 @@ export async function probeBeadsSize(opts = {}) {
     }
 
     let level = result.local ? levelFor(result.local.bytes, cfg) : 'error';
-    if (result.local && level !== 'ok' && !opts.skipRemote) {
+    if (result.local && level !== 'ok' && !opts.skipRemote && cfg.remoteIntervalMs > 0) {
         // Only now pay for the remote measurement (bounded, off the hot path),
         // and at most once per remote interval: a fresh cached result (from
         // this process or another on the same host) is reused with its age.
@@ -478,8 +565,10 @@ export async function probeBeadsSize(opts = {}) {
                 const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs });
                 entry = rm && typeof rm.bytes === 'number'
                     ? { bytes: rm.bytes, measuredAt: t }
-                    : { error: (rm && rm.error) || 'unknown error', measuredAt: t };
-                if (cache) cache.write(key, entry);
+                    : { error: redactUrl((rm && rm.error) || 'unknown error'), measuredAt: t };
+                if (rm && rm.cleanupError) errors.push(rm.cleanupError);
+                const writeError = cache ? cache.write(key, entry) : null;
+                if (writeError) errors.push(writeError);
             }
             const ageMs = Math.max(0, t - entry.measuredAt);
             if (typeof entry.bytes === 'number') {
@@ -492,7 +581,10 @@ export async function probeBeadsSize(opts = {}) {
         }
     }
     result.level = level;
-    result.message = formatBeadsSizeMessage(result);
+    // No local .beads at all is a supported mode (the beads live on the
+    // members); health still says level 'error' with the reason, but there is
+    // no message, so no log line, banner, launch warning or run-log line.
+    result.message = beadsDir ? formatBeadsSizeMessage(result) : null;
     return result;
 }
 

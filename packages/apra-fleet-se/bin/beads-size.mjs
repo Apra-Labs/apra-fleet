@@ -45,7 +45,10 @@ export async function beadsSizeMain(argv = process.argv.slice(2), deps = {}) {
         out(JSON.stringify(r, null, 2));
         return 0;
     }
-    if (r.message) {
+    if (!r.local && !r.message) {
+        // No local .beads (the beads may live elsewhere): nothing to measure here.
+        out(`SKIPPED: ${(r.errors && r.errors[0]) || 'no local beads database to measure'} (searched up from ${cwd}).`);
+    } else if (r.message) {
         const tag = r.level === 'critical' ? 'CRITICAL' : r.level === 'warning' ? 'WARNING' : 'ERROR';
         out(`${tag}: ${r.message}`);
     } else {

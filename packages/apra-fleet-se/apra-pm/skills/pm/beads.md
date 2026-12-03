@@ -33,7 +33,9 @@ size with the apra-fleet install's probe (warn only; it never changes anything):
 2. Run `node "<home>/.apra-fleet/workflows/fleet-sprint/bin/beads-size.mjs" --cwd "<repo>"`.
    If that file does not exist, apra-fleet's workflows are not installed: tell the user
    the size check was skipped and why, and continue.
-3. The output is one line. `OK: ...` -> nothing to say. `WARNING: ...`, `CRITICAL: ...`
+3. The output is one line. `OK: ...` or `SKIPPED: ...` (no local beads database) -> nothing
+   to say. When the remote size is stale it is re-measured first, which can take up to
+   2 minutes. `WARNING: ...`, `CRITICAL: ...`
    or `ERROR: ...` -> show the user that line verbatim (it names the size, the threshold
    and the maintenance playbook path), then continue the sprint.
 

@@ -29,7 +29,8 @@ Check by hand with
 `node <home>/.apra-fleet/workflows/fleet-sprint/bin/beads-size.mjs --cwd <repo>`.
 Per project, edit by hand `.beads/config.yaml` (shared) or `.beads/config.local.yaml` (this clone):
 flat lines `beads-size.warn-mb: 150` and `beads-size.critical-mb: 400`; env `FLEET_BEADS_SIZE_WARN_MB` / `_CRITICAL_MB` override both.
-The remote `refs/dolt/data` size is measured at most once a day. The warning
+The remote `refs/dolt/data` size is measured at most once a day
+(`FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS`; `0` never measures it). The warning
 never runs this playbook: a person does, between sprints, after the
 prerequisites below.
 

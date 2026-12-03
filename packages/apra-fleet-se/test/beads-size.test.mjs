@@ -27,7 +27,13 @@ import {
     createFileRemoteCache,
     formatAge,
     beadsSizeLaunchLine,
+    sweepStaleTempDirs,
+    probeGitEnv,
+    followBeadsRedirect,
+    resolveBeadsSizeIntervalMs,
 } from '../src/supervisor/beads-size.mjs';
+import { EventEmitter } from 'node:events';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { beadsSizeMain } from '../bin/beads-size.mjs';
 
 // src/supervisor/beads-size.mjs: the shared beads database size probe (local
@@ -114,11 +120,20 @@ describe('local measurement', () => {
         } finally { p.cleanup(); }
     });
 
-    test('no .beads / no store -> level error with the reason, never silent', async () => {
+    test('no local .beads -> level error + reason for health only, NO message (no log, banner, launch or run-log line)', async () => {
         const r = await probeBeadsSize({ beadsDir: null, env: NO_ENV });
         assert.equal(r.level, 'error');
-        assert.match(r.message, /beads database size check failed/);
-        assert.match(r.message, /no \.beads directory was found/);
+        assert.match(r.errors[0], /no \.beads directory was found/);
+        assert.equal(r.message, null);
+        const lines = [];
+        const m = createBeadsSizeMonitor({ getBeadsDir: () => null, probe: (o) => probeBeadsSize({ ...o, env: NO_ENV }), log: (l) => lines.push(l), intervalMs: 0 });
+        await m.start();
+        assert.deepEqual(lines, [], 'no WARNING line');
+        assert.equal(m.getWarning(), null, 'so no launch warning and no run-log preamble');
+        assert.equal(toBeadsSizeSummary(m.get()).level, 'error', 'health still reports it');
+    });
+
+    test('a broken local .beads (no Dolt store) still warns', async () => {
         const p = mkProject();
         fs.rmSync(path.join(p.beads, 'embeddeddolt'), { recursive: true });
         try {
@@ -142,7 +157,7 @@ describe('over threshold: remote measured, message names sizes, threshold, playb
             });
             assert.equal(asked.url, 'https://user:tok@example.invalid/o/r.git');
             assert.equal(r.level, 'warning');
-            assert.equal(r.remote.url, 'https://example.invalid/o/r.git', 'credentials are redacted');
+            assert.equal(r.remote.url, 'https://***@example.invalid/o/r.git', 'credentials are redacted');
             const m = r.message;
             assert.match(m, /local Dolt store 3\.0 MB/);
             assert.match(m, /remote refs\/dolt\/data 4\.0 MB/);
@@ -220,9 +235,9 @@ describe('remote measurement against a real git remote (file://, no network)', (
     test('a git step past its deadline is killed and reported as a timeout', async () => {
         const r = await measureRemoteDoltData({
             url: 'https://h/r.git', timeoutMs: 5, tmpRoot: tmp,
-            runGit: async (args) => (args[0] === 'fetch' ? { code: null, stdout: '', stderr: '', timedOut: true } : { code: 0, stdout: '', stderr: '' }),
+            runGit: async (args) => (args.includes('fetch') ? { code: null, stdout: '', stderr: '', timedOut: true } : { code: 0, stdout: '', stderr: '' }),
         });
-        assert.match(r.error, /timed out after 0s \(git fetch\)/);
+        assert.match(r.error, /timed out after 0s total \(git fetch\)/);
         const real = await runGitBounded(['--version'], { cwd: tmp, timeoutMs: 30_000 });
         assert.equal(real.code, 0);
     });
@@ -231,7 +246,8 @@ describe('remote measurement against a real git remote (file://, no network)', (
         const t = '100644 blob 0123abcd     12\ta\n040000 tree 89ab -\tsub\n100644 blob 4567ef 30\tsub/b\n';
         assert.deepEqual(sumLsTreeSizes(t), { bytes: 42, blobs: 2 });
         assert.deepEqual(gitUrlFromSyncRemote('git+ssh://git@h/r.git'), { url: 'ssh://git@h/r.git' });
-        assert.equal(redactUrl('https://u:p@h/r'), 'https://h/r');
+        assert.equal(redactUrl('https://u:p@h/r'), 'https://***@h/r');
+        assert.equal(redactUrl("fatal: unable to access 'https://u:tok@h/r.git/': x; also ssh://git:pw@h2/r"), "fatal: unable to access 'https://***@h/r.git/': x; also ssh://***@h2/r");
     });
 });
 
@@ -335,19 +351,19 @@ describe('remote measured at most once per remote interval (default 24h), age sh
             });
             const r1 = await run();
             assert.equal(measured, 1);
-            assert.match(r1.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/h\/r\.git, measured just now\)/);
-            assert.deepEqual([...cache.m.keys()], ['https://h/r.git'], 'keyed by the redacted URL');
+            assert.match(r1.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/\*\*\*@h\/r\.git, measured just now\)/);
+            assert.deepEqual([...cache.m.keys()], ['https://***@h/r.git'], 'keyed by the redacted URL');
 
             t += 3 * H;
             const r2 = await run();
             assert.equal(measured, 1, 'not re-measured within 24h');
-            assert.match(r2.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/h\/r\.git, measured 3h ago\)/);
+            assert.match(r2.message, /remote refs\/dolt\/data 4\.0 MB \(https:\/\/\*\*\*@h\/r\.git, measured 3h ago\)/);
             assert.equal(r2.remote.measuredAt, new Date(t - 3 * H).toISOString());
 
             t += 22 * H; // 25h after the measurement
             const r3 = await run();
             assert.equal(measured, 2, 're-measured once the cached result is 24h old');
-            assert.match(r3.message, /5\.0 MB \(https:\/\/h\/r\.git, measured just now\)/);
+            assert.match(r3.message, /5\.0 MB \(https:\/\/\*\*\*@h\/r\.git, measured just now\)/);
         } finally { p.cleanup(); }
     });
 
@@ -435,5 +451,137 @@ describe('direct sprint CLI launch: one local-only line at the top of the run lo
         const at = src.indexOf('await beadsSizeLaunchLine({ cwd: process.cwd() })');
         assert.ok(at > src.indexOf('Missing required flags'), 'after the required-flag check');
         assert.ok(at < src.indexOf("console.log('Starting fleet-sprint')"), 'before the launch banner');
+    });
+});
+
+describe('hardening: redaction in git errors, temp-dir cleanup, prompts, deadline, cache, intervals, redirect', () => {
+    test('fail(): a credentialed URL inside git stderr is masked in the error', async () => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bsz-redact-'));
+        try {
+            const r = await measureRemoteDoltData({
+                url: 'https://u:tok@h/r.git', timeoutMs: 60_000, tmpRoot,
+                runGit: async (args) => (args.includes('fetch')
+                    ? { code: 128, stdout: '', stderr: "fatal: unable to access 'https://u:tok@h/r.git/': x" }
+                    : { code: 0, stdout: '', stderr: '' }),
+            });
+            assert.ok(!r.error.includes('tok'), r.error);
+            assert.match(r.error, /unable to access 'https:\/\/\*\*\*@h\/r\.git\/': x/);
+            assert.deepEqual(fs.readdirSync(tmpRoot), [], 'temp repo removed on the failure path');
+        } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+    });
+
+    test('temp repo removed on init failure and on a real timeout; a failed removal is reported', async () => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bsz-clean-'));
+        try {
+            const r1 = await measureRemoteDoltData({ url: 'https://h/r.git', timeoutMs: 60_000, tmpRoot, runGit: async () => ({ code: 1, stdout: '', stderr: 'boom' }) });
+            assert.match(r1.error, /failed at 'git init'/);
+            assert.deepEqual(fs.readdirSync(tmpRoot), []);
+            // A real child that never answers is killed at the deadline and awaited before cleanup.
+            const r2 = await measureRemoteDoltData({
+                url: 'https://h/r.git', timeoutMs: 1500, tmpRoot,
+                runGit: (args, o) => (args.includes('fetch')
+                    ? runGitBounded(['--version'], { ...o, spawn: (cmd, a, so) => nodeSpawn(process.execPath, ['-e', 'setTimeout(()=>{}, 60000)'], so) })
+                    : runGitBounded(args, o)),
+            });
+            assert.match(r2.error, /timed out after 2s total \(git fetch\)/);
+            assert.deepEqual(fs.readdirSync(tmpRoot), [], 'temp repo removed after the kill');
+            const fakeFs = { ...fs, mkdtempSync: fs.mkdtempSync, readdirSync: fs.readdirSync, statSync: fs.statSync, rmSync: () => { throw new Error('EBUSY'); } };
+            const r3 = await measureRemoteDoltData({ url: 'https://h/r.git', timeoutMs: 60_000, tmpRoot, fsImpl: fakeFs, runGit: async () => ({ code: 0, stdout: '100644 blob ab 5\ta\n', stderr: '' }) });
+            assert.equal(r3.bytes, 5);
+            assert.match(r3.cleanupError, /could not remove the temp repo .*EBUSY/);
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+            fs.mkdirSync(tmpRoot);
+            // ...and probeBeadsSize lists it in errors.
+            const p = mkProject({ storeBytes: 2 * MB });
+            try {
+                const r = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1' }, remoteCache: null, measureRemote: async () => ({ bytes: MB, cleanupError: 'could not remove the temp repo X: EBUSY' }) });
+                assert.ok(r.errors.includes('could not remove the temp repo X: EBUSY'));
+            } finally { p.cleanup(); }
+        } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
+    });
+
+    test('one overall deadline across the three git steps', async () => {
+        let t = 0;
+        const seen = [];
+        const r = await measureRemoteDoltData({
+            url: 'https://h/r.git', timeoutMs: 100_000, tmpRoot: os.tmpdir(), now: () => t,
+            runGit: async (args, o) => { seen.push(o.timeoutMs); t += 40_000; return { code: 0, stdout: '', stderr: '' }; },
+        });
+        assert.deepEqual(seen, [100_000, 60_000, 20_000]);
+        assert.equal(r.bytes, 0);
+    });
+
+    test('stale beads-size-* temp dirs older than a day are swept; fresh ones kept', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bsz-sweep-'));
+        try {
+            fs.mkdirSync(path.join(root, 'beads-size-old'));
+            fs.mkdirSync(path.join(root, 'beads-size-new'));
+            fs.mkdirSync(path.join(root, 'other-old'));
+            const old = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+            fs.utimesSync(path.join(root, 'beads-size-old'), old, old);
+            fs.utimesSync(path.join(root, 'other-old'), old, old);
+            sweepStaleTempDirs({ tmpRoot: root });
+            assert.deepEqual(fs.readdirSync(root).sort(), ['beads-size-new', 'other-old']);
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    });
+
+    test('git runs with no prompts and no inherited GIT_DIR/GIT_WORK_TREE; fetch/ls-tree use --git-dir', async () => {
+        const env = probeGitEnv({ PATH: 'x', GIT_DIR: '/r/.git', GIT_WORK_TREE: '/r', GIT_ASKPASS: 'a', SSH_ASKPASS: 'b' });
+        assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+        assert.equal(env.GCM_INTERACTIVE, 'Never');
+        for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_ASKPASS', 'SSH_ASKPASS']) assert.equal(k in env, false, k);
+        let spawned;
+        await runGitBounded(['status'], { cwd: os.tmpdir(), timeoutMs: 5000, env: { GIT_DIR: '/x' }, spawn: (cmd, args, o) => { spawned = { args, env: o.env }; const c = new EventEmitter(); c.pid = 1; setImmediate(() => c.emit('close', 0)); return c; } });
+        assert.deepEqual(spawned.args.slice(0, 4), ['-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'credential.interactive=never']);
+        assert.equal('GIT_DIR' in spawned.env, false);
+        const calls = [];
+        await measureRemoteDoltData({ url: 'https://h/r.git', tmpRoot: os.tmpdir(), runGit: async (args) => { calls.push(args); return { code: 0, stdout: '', stderr: '' }; } });
+        assert.match(calls[1][0], /^--git-dir=.*beads-size-/);
+        assert.match(calls[2][0], /^--git-dir=.*beads-size-/);
+    });
+
+    test('a failed cache write is reported in errors', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            const r = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1' }, measureRemote: async () => ({ bytes: MB }), remoteCache: { read: () => null, write: () => 'could not write the remote size cache /c: EACCES' } });
+            assert.ok(r.errors.includes('could not write the remote size cache /c: EACCES'));
+            const blocked = path.join(p.root, 'file-not-dir');
+            fs.writeFileSync(blocked, 'x');
+            assert.match(createFileRemoteCache({ filePath: path.join(blocked, 'c.json') }).write('u', { bytes: 1, measuredAt: 1 }), /could not write the remote size cache/);
+        } finally { p.cleanup(); }
+    });
+
+    test('FLEET_BEADS_SIZE_INTERVAL_MS is clamped to the timer max; REMOTE_INTERVAL_MS=0 never measures the remote', async () => {
+        assert.equal(resolveBeadsSizeIntervalMs({ FLEET_BEADS_SIZE_INTERVAL_MS: String(2 ** 40) }), 2 ** 31 - 1);
+        assert.equal(resolveBeadsSizeIntervalMs({}), 4 * 3600 * 1000);
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            const r = await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+https://h/r.git', env: { [ENV_WARN_MB]: '1', FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS: '0' }, remoteCache: null, measureRemote: () => assert.fail('remote disabled') });
+            assert.equal(r.level, 'warning');
+            assert.equal(r.remote, null);
+            assert.ok(!/remote/.test(r.message));
+        } finally { p.cleanup(); }
+    });
+
+    test('.beads/redirect is followed once, relative to the project root', async () => {
+        const main = mkProject({ storeBytes: 2 * MB });
+        const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'bsz-wt-'));
+        try {
+            fs.mkdirSync(path.join(wt, '.beads'));
+            fs.writeFileSync(path.join(wt, '.beads', 'redirect'), '# bd worktree\n' + path.relative(wt, main.beads) + '\n');
+            assert.equal(followBeadsRedirect(path.join(wt, '.beads')), main.beads);
+            const r = await probeBeadsSize({ beadsDir: path.join(wt, '.beads'), env: NO_ENV });
+            assert.equal(r.level, 'ok');
+            assert.equal(r.local.dir, path.join(main.beads, 'embeddeddolt'));
+            fs.writeFileSync(path.join(wt, '.beads', 'redirect'), 'does/not/exist\n');
+            assert.equal(followBeadsRedirect(path.join(wt, '.beads')), path.join(wt, '.beads'), 'unusable target keeps the original');
+        } finally { main.cleanup(); fs.rmSync(wt, { recursive: true, force: true }); }
+    });
+
+    test('CLI prints SKIPPED (not a crash) when there is no local .beads', async () => {
+        const out = [];
+        const code = await beadsSizeMain(['--cwd', os.tmpdir()], { out: (l) => out.push(l), probe: (o) => probeBeadsSize({ ...o, beadsDir: null, env: NO_ENV }) });
+        assert.equal(code, 0);
+        assert.match(out[0], /^SKIPPED: no \.beads directory was found/);
     });
 });

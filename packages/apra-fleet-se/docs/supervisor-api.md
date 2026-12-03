@@ -629,9 +629,11 @@ background) and every 4 hours (`FLEET_BEADS_SIZE_INTERVAL_MS`), with
 `src/supervisor/beads-size.mjs`: the local Dolt store under `.beads`
 (`embeddeddolt/` or `dolt/`) every time, and -- only when that is over the
 warning threshold -- the git-backed `sync.remote`'s `refs/dolt/data` tree
-(a depth-1 fetch into a temp bare repo, bounded by
-`FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s). The remote is measured
-at most once per `FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS` (default 24 h): the
+(a depth-1 fetch into a temp bare repo; one overall deadline for the whole
+measurement, `FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s; git never
+prompts, ssh runs with BatchMode; credentials are masked in every message).
+The remote is measured at most once per `FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS`
+(default 24 h; `0` = never measure the remote): the
 last result (or failure) per remote is cached with its timestamp in
 `<FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/beads-size-remote.json`, shared with
 `bin/beads-size.mjs` on the same host, and messages say `measured <age> ago`.
@@ -650,8 +652,12 @@ Thresholds: `FLEET_BEADS_SIZE_WARN_MB` / `FLEET_BEADS_SIZE_CRITICAL_MB`, else
 `beads-size.warn-mb` / `beads-size.critical-mb` in `.beads/config.local.yaml`
 or `.beads/config.yaml` (flat keys, edited by hand), else 100 / 300 MB. Only
 the Dolt store is compared; `beadsTotalBytes` (incl. `backup/`, `tmp/`) is
-informational. `error` means the size could not be measured (no `.beads`, no
-store); remote problems (non-git or unset remote, timeout, fetch failure) are
+informational. `error` means the size could not be measured. With no local `.beads` at all
+(a supported mode: the beads live on the members) that stays on health only --
+`message` is null, so there is no log line, banner, launch warning or run-log
+line. A `.beads/redirect` is followed once, as bd does. Other `error` cases
+(e.g. no Dolt store) do warn. A failed temp-repo removal or cache write is
+listed in `errors`; remote problems (non-git or unset remote, timeout, fetch failure) are
 listed in `errors`. When `level` is not `ok`, `message` names the size(s),
 the threshold and the playbook path; the same text is logged once per check
 as `[supervisor] WARNING: ...`, shown as the dashboard's "Beads size" banner,
