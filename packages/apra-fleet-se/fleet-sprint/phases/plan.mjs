@@ -51,6 +51,7 @@ import { buildPlannerPrompt, buildPlanReviewerPrompt } from '../prompts.mjs';
 import { collectParentNotesStalenessNotes } from '../parent-notes-staleness.mjs';
 import { PlanReviewDispatchFailedError, SprintPlanRejectedError, SprintBlockedOnOperatorError } from '../errors.mjs';
 import { buildSettleCallback } from '../dolt-settle.mjs';
+import { planningFingerprint } from '../plan-fingerprint.mjs';
 import {
     applyPlannerDecision, decisionSetAsideEntries, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings,
     parsePlannerReport, plannerBlockedDecisionRequest, recordPendingDecision, collectPendingDecisions,
@@ -140,6 +141,39 @@ export async function runPlanPhase({
     // planner<->plan-reviewer approval loop. Only the outer `cycle`
     // controls the delta-vs-full prompt framing.
     const isDeltaCycle = cycle > 1;
+
+    // apra-fleet-lqdz.1: fingerprint of this cycle's planning input. The first
+    // cycle always plans. A later cycle whose fingerprint equals the one
+    // recorded at the last APPROVED plan would only re-derive the same DAG, so
+    // neither the planner nor the plan-reviewer is dispatched and the approved
+    // plan is reused. Any change (reopen, new child, edited description /
+    // notes / acceptance, an answered decision, a new gap bug) changes it.
+    // Needs the scoped listing; without it every cycle plans as before.
+    const currentPlanFingerprint = async () => {
+        if (typeof bdListScoped !== 'function') return null;
+        try {
+            const scopeBeads = await bdListScoped('');
+            const { heldIds, gateIds } = operatorHeldBeadIds(scopeBeads, sprintState, typeof fetchAllBeads === 'function' ? await fetchAllBeads() : null);
+            return planningFingerprint({
+                scopeBeads,
+                verifyIds: verifySetThisCycle || [],
+                pendingRejectedNewTasks,
+                heldIds: [...heldIds, ...gateIds],
+            });
+        } catch (err) {
+            log(`[fleet-sprint] Plan C${cycle}: could not fingerprint the planning input (${(err && err.message) || err}); planning as usual.`);
+            return null;
+        }
+    };
+    const lastApprovedPlan = sprintState && sprintState.lastApprovedPlan ? sprintState.lastApprovedPlan : null;
+    if (isDeltaCycle && lastApprovedPlan) {
+        const fingerprint = await currentPlanFingerprint();
+        if (fingerprint && fingerprint === lastApprovedPlan.fingerprint) {
+            log(`[fleet-sprint] Plan C${cycle} skipped: the in-scope open work is unchanged since the plan approved in cycle ${lastApprovedPlan.cycle}; ` +
+                'neither the planner nor the plan-reviewer is dispatched and that approved plan is reused.');
+            return { planCapDeferredIds: [], lastVerdict: lastApprovedPlan.verdict, planningRounds: 0, pendingRejectedNewTasks, planSkipped: true };
+        }
+    }
 
     // apra-fleet-fsxg: compute the tooling's parent-NOTES staleness signal ONCE
     // for this Plan phase, before the planner<->plan-reviewer loop, from the
@@ -525,6 +559,14 @@ export async function runPlanPhase({
         }
         await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
         planCapDeferredIds = contestedIds;
+    }
+
+    // Record the approved plan's input fingerprint (after the planner's own
+    // bead mutations, so it describes what the next cycle will find) for the
+    // skip check at the top of the next cycle's Plan phase.
+    if (sprintState && typeof bdListScoped === 'function') {
+        const fingerprint = planApproved ? await currentPlanFingerprint() : null;
+        sprintState.lastApprovedPlan = fingerprint ? { fingerprint, verdict: lastVerdict, cycle } : null;
     }
 
     return { planCapDeferredIds, lastVerdict, planningRounds, pendingRejectedNewTasks };
