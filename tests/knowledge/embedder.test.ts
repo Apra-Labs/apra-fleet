@@ -189,6 +189,32 @@ describe('Embedder backoff in a load-then-crash loop', () => {
   });
 });
 
+describe('Embedder document batch deadline', () => {
+  it('a hung worker (alive, never answers a batch) is terminated and marked failed; queries are not cut', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const close = vi.fn(async () => undefined);
+    const factory = vi.fn<EmbeddingRuntimeFactory>(async () => ({
+      dims: 4,
+      embed: (texts: string[], opts?: { priority?: 'high' | 'normal' }) => opts?.priority === 'high'
+        ? new Promise<Float32Array[]>((r) => setTimeout(() => r(texts.map(() => Float32Array.from([1, 0, 0, 0]))), 120))
+        : new Promise<Float32Array[]>(() => undefined), // hung
+      close,
+    }));
+    const lines: string[] = [];
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: factory, log: (m) => lines.push(m), docBatchDeadlineMs: 50, retry: { initialMs: 3_600_000 } });
+    // A query slower than the document deadline still answers: the deadline is for documents only.
+    expect(await e.embedQuery('slow query')).not.toBeNull();
+    const started = Date.now();
+    await expect(e.embedDocuments(['stuck batch'])).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(e.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/did not finish within/) });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(lines.some((l) => /retrying in/.test(l))).toBe(true);
+    await e.close();
+  });
+});
+
 describe('Embedder query-vector cache', () => {
   function countingFactory() {
     const embedCalls: Array<{ texts: string[]; priority?: string }> = [];

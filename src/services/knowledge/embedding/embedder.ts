@@ -34,7 +34,8 @@
  * numThreads 1 -- the threaded build would spawn its own workers from a
  * script URL, which a SEA does not have.
  *
- * Failure policy: any download or load failure (or a worker that dies) moves
+ * Failure policy: any download or load failure (or a worker that dies, or a
+ * document batch past EMBEDDER_DOC_BATCH_DEADLINE_MS) moves
  * the embedder to failed, logged once per attempt with the reason;
  * embedQuery/embedDocuments then resolve to null (never throw or reject) so
  * callers fall back to keyword and anchor search. A failed load is retried in
@@ -79,12 +80,22 @@ export interface EmbedderOptions {
   log?: EmbedderLog;
   /** Retry backoff after a failed load (defaults: EMBEDDER_RETRY_INITIAL_MS, EMBEDDER_RETRY_MAX_MS). */
   retry?: { initialMs?: number; maxMs?: number };
+  /** Deadline for one document batch (default EMBEDDER_DOC_BATCH_DEADLINE_MS). */
+  docBatchDeadlineMs?: number;
 }
 
 /** First retry after a failed model load. */
 export const EMBEDDER_RETRY_INITIAL_MS = 60_000;
 /** Longest wait between load retries. */
 export const EMBEDDER_RETRY_MAX_MS = 15 * 60_000;
+/**
+ * Longest one document batch may run in the embed worker. A worker still
+ * running a batch after this is treated as lost: terminated, the embedder
+ * marked failed (so the embed queue releases its rebuild claim) and retried
+ * after the backoff. Generous, because a slow host legitimately needs seconds
+ * per batch, and a batch cut off here backs off like a crash.
+ */
+export const EMBEDDER_DOC_BATCH_DEADLINE_MS = 5 * 60_000;
 
 /** Wait before retry number `failures` (1-based): initial, doubling, capped at max. */
 export function embedderRetryDelayMs(
@@ -118,6 +129,7 @@ export class Embedder {
   private loading: Promise<EmbeddingRuntime | null> | null = null;
   private readonly retryInitialMs: number;
   private readonly retryMaxMs: number;
+  private readonly docBatchDeadlineMs: number;
   /**
    * Consecutive failures -- failed loads and lost workers -- driving the
    * backoff. Reset only when a document batch succeeds, not when a load
@@ -138,6 +150,7 @@ export class Embedder {
     this.choice = opts.choice;
     this.retryInitialMs = opts.retry?.initialMs ?? EMBEDDER_RETRY_INITIAL_MS;
     this.retryMaxMs = opts.retry?.maxMs ?? EMBEDDER_RETRY_MAX_MS;
+    this.docBatchDeadlineMs = opts.docBatchDeadlineMs ?? EMBEDDER_DOC_BATCH_DEADLINE_MS;
     this.store = opts.store ?? new ModelStore();
     this.runtimeFactory = opts.runtimeFactory ?? createOrtRuntime;
     this.log = opts.log ?? defaultLog;
@@ -250,8 +263,11 @@ export class Embedder {
     try {
       const runtime = await this.ensureLoaded();
       if (!runtime) return null;
-      const out = await runtime.embed(texts.map((t) => prefix + t), { priority });
-      if (priority === 'normal') this.failures = 0;
+      const run = runtime.embed(texts.map((t) => prefix + t), { priority });
+      // Queries have their own deadline (QUERY_EMBED_DEADLINE_MS in the caller).
+      if (priority === 'high') return await run;
+      const out = await this.withinDocDeadline(runtime, run);
+      if (out) this.failures = 0;
       return out;
     } catch (err) {
       if (err instanceof EmbedWorkerLostError) {
@@ -264,6 +280,32 @@ export class Embedder {
       this.log(`embedding failed for ${this.modelId ?? 'model'}: ${errMessage(err)}`);
       return null;
     }
+  }
+
+  /**
+   * Wait for a document batch, at most docBatchDeadlineMs. A runtime that does
+   * not answer in time is hung: marked lost (failed, backoff) and closed,
+   * which terminates the worker. Resolves null on timeout.
+   */
+  private async withinDocDeadline(runtime: EmbeddingRuntime, run: Promise<Float32Array[]>): Promise<Float32Array[] | null> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), this.docBatchDeadlineMs);
+      timer.unref?.();
+    });
+    try {
+      const out = await Promise.race([run, timedOut]);
+      if (out) return out;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    run.catch(() => undefined); // close() below rejects it
+    if (this.runtime === runtime) {
+      this.markLost(`a document batch did not finish within ${seconds(this.docBatchDeadlineMs)}; embed worker terminated`);
+    }
+    // Not awaited: a stuck terminate must not hold the caller (and its rebuild claim).
+    void Promise.resolve().then(() => runtime.close?.()).catch(() => undefined);
+    return null;
   }
 
   /** The runtime died on its own (worker crash/exit): failed, keyword search keeps serving. */

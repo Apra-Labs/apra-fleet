@@ -7,6 +7,9 @@ import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js'
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { FakeEmbedder, until } from '../helpers/fake-embedder.js';
 import { EmbedQueue } from '../../src/services/knowledge/embedding/embed-queue.js';
+import { Embedder, type EmbeddingRuntimeFactory } from '../../src/services/knowledge/embedding/embedder.js';
+import { resolveEmbeddingModel } from '../../src/services/knowledge/embedding/profiles.js';
+import { writeTinyModel } from '../helpers/tiny-embedding-model.js';
 
 // Background embed queue of SqliteProvider: captures never wait for or fail
 // on embedding, a model change is rebuilt by exactly one of several handles on
@@ -242,6 +245,55 @@ describe('embed queue', () => {
     } finally {
       q1.close();
       q2.close();
+    }
+  });
+
+  it('a hung embed worker gives up the rebuild claim at the batch deadline; another handle then rebuilds', async () => {
+    const file = path.join(tmp, `hung-${n++}.sqlite`);
+    const p1 = await provider(file);
+    const p2 = await provider(file);
+    const seed = new FakeEmbedder('acme/model-a');
+    p1.attachEmbedder(() => seed);
+    await p1.capture(entry('Hung worker entry', 'one batch the worker never answers', 'HungBatch'));
+    expect(await p1.waitForEmbeddings(5000)).toBe(true);
+    p1.attachEmbedder(null);
+    const queueFor = (p: SqliteProvider) => new EmbedQueue({
+      getDb: () => (p as unknown as { db: DatabaseSync | null }).db,
+      store: p.vectorStore,
+      inputsFor: (id, limit) => (p as unknown as { entryVectorInputs(id: string, l: number): never }).entryVectorInputs(id, limit),
+      rebuildStaleMs: 300,
+      log: (_l, m) => logs.push(m),
+    });
+    const folder = writeTinyModel(path.join(tmp, `hung-model-${n++}`));
+    const choice = resolveEmbeddingModel({ path: folder, pooling: 'cls', normalize: true }, () => {});
+    const close = vi.fn(async () => undefined);
+    const hungFactory: EmbeddingRuntimeFactory = async () => ({
+      dims: 4,
+      embed: () => new Promise<Float32Array[]>(() => undefined), // alive, never answers
+      close,
+    });
+    const hung = new Embedder({ choice, runtimeFactory: hungFactory, log: (m) => logs.push(m), docBatchDeadlineMs: 400, retry: { initialMs: 3_600_000 } });
+    const q1 = queueFor(p1);
+    const q2 = queueFor(p2);
+    const meta = (k: string) => ((p1 as unknown as { db: DatabaseSync }).db
+      .prepare('SELECT value FROM kb_index_meta WHERE key = ?').get(k) as { value: string } | undefined)?.value ?? null;
+    try {
+      q1.attach(() => hung);
+      await until(() => meta('vec_rebuild_owner') !== null);
+      expect(await q1.whenIdle(5000)).toBe(true);
+      expect(q1.lastStop).toBe('unusable');
+      expect(meta('vec_rebuild_owner')).toBeNull();
+      expect(close).toHaveBeenCalledTimes(1);
+      // The claim is free: another handle with a working embedder for the same model rebuilds.
+      const other = new FakeEmbedder(hung.modelId!, hung.revision!);
+      q2.attach(() => other);
+      expect(await q2.whenIdle(5000)).toBe(true);
+      expect(q2.lastStop).toBe('drained');
+      expect(other.calls.length).toBeGreaterThan(0);
+    } finally {
+      q1.close();
+      q2.close();
+      await hung.close();
     }
   });
 
