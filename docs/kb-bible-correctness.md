@@ -94,15 +94,29 @@ the branch owns. The engine is not involved in that merge, so check it locally:
 
 The check reads the bible committed at HEAD and the one committed at the
 merge-base of HEAD and `--base` (so a base that moved on after your last merge
-does not make you own its entries). It takes the entries the branch owns and hashes their cited files at HEAD the
+does not make you own its entries). It also reads the trunk bible (`--trunk`,
+default `origin/main`) at the merge-base of HEAD and the trunk. An entry
+identical to the base bible is inherited. An entry identical to the trunk
+bible is inherited only if every cited file has the same blob at HEAD as at
+the trunk merge-base, i.e. the drift already existed on main. So a
+main -> feature sync PR does not own main's stale entries, but it does own
+drift that it or its merge caused. It takes the entries the branch owns and hashes their cited files at HEAD the
 same way `kb_bible_commit` does (the git blob id of `HEAD:<path>`). It exits 1
 and names each drifted entry and file (`changed`, `absent` or `no_basis`).
 Entries that are identical to the base bible are never reported or touched.
 The failure message prints the exact `--restamp` command for the drifted ids.
 
 CI runs the same check on every pull request (`ci.yml`, ubuntu job,
-`--base origin/<base branch>`) against the PR merge checkout. It fails only on
-entries the PR itself adds or changes, never on entries inherited from the base.
+`--base origin/<base branch> --trunk origin/main`) against the PR merge
+checkout. It fails only on entries the PR itself adds or changes, never on
+entries inherited from the base or from main.
+
+No PR re-checks main's own entries, so every push to main runs
+`--all --warn-only --summary "$GITHUB_STEP_SUMMARY"`: it checks every entry
+(not just owned ones), logs `N drifted of M hashed, K never hashed` as a
+warning, writes the full list to the step summary, and never fails the build.
+Without `--warn-only`, `--all` exits 1 on drift. `--all` does not combine with
+`--restamp`.
 
 To re-stamp after a base merge, first re-verify each named entry's claim
 against the files at HEAD. Then use one of these:
