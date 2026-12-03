@@ -3440,7 +3440,7 @@
       "id": "96ddadc7-93e6-4293-a9a1-d068739e01bc",
       "type": "knowledge",
       "title": "Windows uninstall claims deferred bin removal only after a start-marker handshake",
-      "summary": "runUninstall reports that a background process will remove bin/ only when launchDeferredDelete (WMI Win32_Process.Create plus a JS-chosen start-marker file, polled for up to 10s) returns started:true. A throw or started:false reports bin/ as NOT removed, prints the manual Remove-Item command and exits 1.",
+      "summary": "runUninstall moves the running exe aside and reports a background delete only when launchDeferredDelete returns started:true: it starts the deferred-delete PowerShell through WMI Win32_Process.Create, falling back to a detached cmd /c start child, and a start counts only once a JS-chosen start-marker file appears (polled for up to 10s each). The deferred script deletes only the moved-aside exe (while its size and write time match), then bin/ only if empty. A throw or started:false moves the exe back, reports bin/ as NOT removed, prints the manual Remove-Item command and exits 1.",
       "symbols": [
         "launchDeferredDelete",
         "deferredDeleteScript",
@@ -3455,9 +3455,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T14:46:26.101Z",
       "source_file_hashes": {
-        "src/cli/uninstall.ts": "6425792a23f2cbe08afdebec8a82c5c6f1bf314d",
-        "tests/uninstall-deferred-delete-real.test.ts": "2bcbc8f9bf45c69584d5a493214fbecf23f32b17",
-        "tests/uninstall.test.ts": "daa99cd44929ec218de8483b7dd638d5302e9bf5"
+        "src/cli/uninstall.ts": "e2174704a5e40ed8f546f5a424cbb89c63510896",
+        "tests/uninstall-deferred-delete-real.test.ts": "568abd33fbdedac1a05f6575a6dc3f16d9c771a1",
+        "tests/uninstall.test.ts": "8f6ad0435ee3c11b0bb43cd8e61527de329276ca"
       }
     },
     {
