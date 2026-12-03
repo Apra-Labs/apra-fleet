@@ -3102,7 +3102,7 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
         "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
-        "src/services/kb-off-members.ts": "81d19934491b1f23dc23d0746a070a38c17c7a41",
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
         "src/tools/execute-prompt.ts": "122c0db250fc968b7080243fcd03c1f7c84d5d45",
         "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
@@ -3876,7 +3876,7 @@
       "updated_at": "2026-12-03T13:32:09.760Z",
       "source_file_hashes": {
         "src/commands/kb-server.ts": "598a62dc66ccc386e963193d9335d510912b4af8",
-        "src/services/knowledge/http-provider.ts": "a6051ca2697a77f5907dd41de8df7b521f933363",
+        "src/services/knowledge/http-provider.ts": "4f769b54ce361ad887076ff777b80146947205b7",
         "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
         "src/services/knowledge/sqlite-provider.ts": "02ff13567e71601bd6b6691ae64bfe2948593b05",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
@@ -5580,7 +5580,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T13:52:28.545Z",
       "source_file_hashes": {
-        "src/services/kb-off-members.ts": "81d19934491b1f23dc23d0746a070a38c17c7a41",
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
         "src/services/tool-registry.ts": "025b4d4c857d7432ab0ba399cadaa14c23a8ce05",
         "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
       }
