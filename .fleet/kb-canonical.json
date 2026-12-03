@@ -3971,7 +3971,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T06:25:48.818Z",
       "source_file_hashes": {
-        ".github/workflows/ci.yml": "8e4c25ebc65f7c2047b13c1503f2007db421c0ca",
+        ".github/workflows/ci.yml": "83da4237e63af161af2ebee1e87ff82ab8c8d01c",
         "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
         "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
         "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
