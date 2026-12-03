@@ -1320,7 +1320,7 @@
       "id": "3dc03c1a-85be-4cf9-9331-fdffc420c4c8",
       "type": "knowledge",
       "title": "Hybrid kb_query returns null from hybridRows without a ready embedder",
-      "summary": "SqliteProvider.hybridRows returns null unless an embedder is attached and in state ready, so the plain keyword path runs and ranks exactly as before. Loading a model never changes a query it cannot help.",
+      "summary": "SqliteProvider.hybridRows returns null unless an embedder is attached and in state ready, so the plain keyword path runs and ranks by keywords, anchors and trust priors alone. Loading a model never changes a query it cannot help.",
       "symbols": [
         "hybridRows",
         "guardKeywordTop",

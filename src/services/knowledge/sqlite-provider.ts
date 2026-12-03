@@ -1704,7 +1704,8 @@ export class SqliteProvider implements MemoryProvider {
    *
    * Returns null when there is nothing to fuse beyond the keyword list (no
    * free-text query, or no ready embedder): the caller then takes the plain
-   * keyword path, so a read without an embedder ranks exactly as before. An
+   * keyword path, so a read without a ready embedder ranks by keywords,
+   * anchors and trust priors alone. An
    * embedder that throws or misses QUERY_EMBED_DEADLINE_MS only drops the
    * semantic list.
    *

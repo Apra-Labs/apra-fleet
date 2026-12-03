@@ -1,11 +1,12 @@
 /**
- * The real embedder, end to end, from the built CLI: `node dist/index.js kb
- * embed-check --model-dir <tiny model>` loads a real ONNX model through
+ * The real embedder runtime from the built CLI: `node dist/index.js kb
+ * embed-check --model-dir <tiny model>` loads an ONNX model through
  * onnxruntime-web (WASM) in the embed worker thread and embeds one text. No
- * mock runtime and no network: the model is the tiny generated one
- * (tests/helpers/tiny-embedding-model.ts). Runs in `npm test` on every CI OS
- * (ubuntu, macos arm64, windows), so a platform where the real embedder cannot
- * load and embed fails CI.
+ * mock runtime and no network. Scope: the tiny generated model
+ * (tests/helpers/tiny-embedding-model.ts), not the default model, run through
+ * `node dist`, not the SEA binary (its embedded WASM asset is not exercised
+ * here). Runs in `npm test` on every CI OS (ubuntu, macos arm64, windows), so
+ * a platform where the WASM runtime cannot load and embed in a worker fails CI.
  *
  * It also checks the embedder's no-native-addon claim (embedder.ts header):
  * the child runs with process.dlopen replaced by a function that records the
