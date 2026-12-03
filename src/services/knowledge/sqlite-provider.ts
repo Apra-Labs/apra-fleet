@@ -8,6 +8,7 @@
 // how a total KB outage stayed invisible. node:sqlite is a builtin, so it is
 // SEA-safe by construction. FTS5 is compiled in (kb_query depends on it).
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { usageCounted } from './kb-usage-counting.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -24,6 +25,13 @@ import { computeFileHashBatch, computeHeadFileHashBatch, KbHeadHashError } from 
 import { isRepoRelativePath } from './bible-basis-filter.js';
 import { ensureKeywordIndex, keywordMatchExpression, keywordSearch } from './kb-keyword-index.js';
 import { validateFilePaths } from './path-validation.js';
+import { VectorStore, type VectorModel, type VectorScore } from './embedding/vector-store.js';
+import { buildVectorInputs, type VectorInput } from './embedding/chunker.js';
+import { EmbedQueue, type EmbedQueueStatus } from './embedding/embed-queue.js';
+import type { EmbedderLike, EmbedderSource } from './embedding/embedder-types.js';
+import { semanticFloorFor, type EmbeddingProfile } from './embedding/profiles.js';
+import { guardKeywordTop, hybridOrder, keywordGuardFor, ranksFromOrder, reciprocalRankFusion, trustPrior, type RankedList } from './hybrid-rank.js';
+import { logWarn } from '../../utils/log-helpers.js';
 import { citedFilterSql, hasCitedFilter, normalizeCitedFilter, normalizeCitedPath } from './cited-filter.js';
 import { clampBibleTimeToNow, standingAgainstTombstone } from './bible-import.js';
 import { KbCaptureRejected, type DiscardResult, type PromoteResult, type PromoteUnstampedFile, type RetireOptions } from './types.js';
@@ -143,6 +151,68 @@ function trustFilterSql(filter: EntryTrustFilter | undefined): { conditions: str
   return { conditions, params };
 }
 
+/**
+ * Longest a read waits for its query vector. A query normally embeds in tens of
+ * milliseconds and a burst of 6 takes about 500 ms on a slow host, even during a
+ * rebuild, because the worker serves one text at a time with queries first. A
+ * worker that hangs (one that dies is reported at once) must not hold every
+ * dispatch's KB reads until the caller's own timeout, so the read drops the
+ * semantic list and answers from keyword matches.
+ */
+export const QUERY_EMBED_DEADLINE_MS = 5_000;
+
+async function withinQueryEmbedDeadline(
+  pending: Promise<Float32Array | null>,
+  modelId: string | null,
+): Promise<Float32Array | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      logWarn('kb_query', `query embedding took over ${QUERY_EMBED_DEADLINE_MS} ms on ${modelId ?? 'model'}; answering without the semantic list`);
+      resolve(null);
+    }, QUERY_EMBED_DEADLINE_MS);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([pending, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Most characters of the query text a read sends to the embedder. A long
+ * query embeds at a cost that grows with its length while the title / first
+ * sentence carries most of the meaning.
+ * A query at or under the cap is embedded unchanged.
+ */
+export const QUERY_EMBED_MAX_CHARS = 200;
+
+/**
+ * Leading part of `text` of at most `max` chars, cut at a sentence end when
+ * one falls in the second half of the window, else at the last word
+ * boundary -- never mid-word (a single word longer than `max` is the only
+ * case that is hard-cut). Text at or under `max` is returned unchanged.
+ */
+export function capEmbedText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const window = text.slice(0, max + 1);
+  let sentenceEnd = -1;
+  const re = /[.!?](?=\s)|\n/g;
+  for (let m = re.exec(window); m; m = re.exec(window)) {
+    if (m.index < max) sentenceEnd = m.index + 1;
+  }
+  if (sentenceEnd >= Math.floor(max / 2)) return text.slice(0, sentenceEnd).trimEnd();
+  // window[max] is the char just past the cap: whitespace there means the
+  // cut at max lands on a word boundary.
+  let cut = -1;
+  for (let i = max; i > 0; i--) {
+    if (/\s/.test(window[i])) { cut = i; break; }
+  }
+  if (cut <= 0) return text.slice(0, max);
+  return text.slice(0, cut).trimEnd();
+}
+
 // A caller's path as given and in canonical form (normalizeCitedPath: forward
 // slashes, no leading './', no repeated or trailing '/'). capture() stores
 // source_files as given, so an exact-path lookup matches a row stored in the
@@ -154,6 +224,15 @@ function storedPathForms(file: string): [string, string] {
 
 export class SqliteProvider implements MemoryProvider {
   private db: DatabaseSync | null = null;
+  /** Per-entry multi-vectors tagged with the model that made them; see embedding/vector-store.ts. */
+  readonly vectorStore = new VectorStore(() => this.db);
+  /** Off-request-path embedding of kb_embed_pending; see embedding/embed-queue.ts. */
+  private readonly embedQueue = new EmbedQueue({
+    getDb: () => this.db,
+    store: this.vectorStore,
+    inputsFor: (id, tokenLimit) => this.entryVectorInputs(id, tokenLimit),
+  });
+  private embedderSource: EmbedderSource | null = null;
   readonly dbPath: string;
   readonly projectSlug: string;
   /**
@@ -390,8 +469,94 @@ export class SqliteProvider implements MemoryProvider {
 
     // Keyword index (kb-keyword-index.ts): created on open and rebuilt from
     // entries when its version is missing (a KB from before it existed) or
-    // older. Runs last, after every column migration above.
+    // older. Runs after every column migration above.
     ensureKeywordIndex(this.db);
+
+    // Vector index: entry_vectors (float16 multi-vectors tagged with the model
+    // that made them) and the kb_embed_pending queue, kept in step with entries
+    // by pure-SQL triggers. Additive and idempotent: a KB from before it
+    // (0.4.5, 0.4.6) gets empty tables, and keyword reads serve meanwhile.
+    this.vectorStore.init();
+
+    // Model-change check and backlog: a run OFF this call stack compares the
+    // recorded model identity with the active embedder and starts a
+    // background rebuild when they differ (no-op without an embedder).
+    this.embedQueue.reopen();
+    this.embedQueue.kick();
+  }
+
+  /**
+   * Set where this KB gets its embedder (production wiring passes the process
+   * embedder; tests pass a fake). Null detaches: entries are still queued by
+   * the triggers but nothing embeds them. Never loads a model here.
+   */
+  attachEmbedder(source: EmbedderSource | null): void {
+    this.embedderSource = source;
+    this.embedQueue.attach(source);
+  }
+
+  /** True while an embedder source is attached (hybrid recall and background embedding can run). */
+  get embedderAttached(): boolean {
+    return this.embedderSource !== null;
+  }
+
+  /**
+   * Stop background embedding for good WITHOUT closing the database (drops
+   * the queue's embedder subscriptions and recheck timer). Reads keep working;
+   * entries still pending stay unembedded. For a provider being discarded.
+   */
+  releaseEmbedQueue(): void {
+    this.embedQueue.close();
+  }
+
+  /**
+   * Resolve true once background embedding has nothing scheduled or in
+   * flight (false on timeout). Captures never need this; tests and
+   * maintenance callers do.
+   */
+  waitForEmbeddings(timeoutMs?: number): Promise<boolean> {
+    this.embedQueue.kick();
+    return this.embedQueue.whenIdle(timeoutMs);
+  }
+
+  /** Recorded vector model identity, queue depth and rebuild state. */
+  vectorIndexStatus(): EmbedQueueStatus {
+    return this.embedQueue.status();
+  }
+
+  /** This provider's rebuild-claim owner id (kb_index_meta.vec_rebuild_owner when it rebuilds). */
+  get vectorRebuildOwnerId(): string {
+    return this.embedQueue.ownerId;
+  }
+
+  /**
+   * Score live entries against a query vector made by the ACTIVE embedder:
+   * only rows of its model id, revision and dims are read. Empty when no
+   * embedder is attached or it has no model.
+   */
+  scoreVectors(query: Float32Array, opts?: { limit?: number; entryIds?: string[] }): VectorScore[] {
+    const emb = this.embedderSource?.() ?? null;
+    if (!emb || emb.modelId === null || emb.revision === null) return [];
+    return this.vectorStore.score(query, { modelId: emb.modelId, revision: emb.revision, dims: query.length }, opts);
+  }
+
+  /** Brute-force cosine over `model`'s vectors only; one score (best vector) per live entry, best first. */
+  scoreVectorsForModel(query: Float32Array, model: VectorModel, opts?: { limit?: number; entryIds?: string[] }): VectorScore[] {
+    return this.vectorStore.score(query, model, opts);
+  }
+
+  /**
+   * The vector inputs (chunks) of one entry at `tokenLimit`, or null when the
+   * id is unknown. What the embed queue embeds; exposed for tests and tools.
+   */
+  entryVectorInputs(id: string, tokenLimit: number): VectorInput[] | null {
+    const row = this.getDb().prepare('SELECT * FROM entries WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const e = this.rowToEntry(row);
+    return buildVectorInputs({
+      title: e.title, summary: e.summary, content: e.content, module: e.module ?? null,
+      source_files: e.source_files, symbols: e.symbols, type: e.type,
+    }, tokenLimit);
   }
 
   /**
@@ -1185,7 +1350,18 @@ export class SqliteProvider implements MemoryProvider {
     }
   }
 
+  /**
+   * Store an entry (or AUDN-link it) and return. Its embedding is NOT awaited:
+   * the insert/update triggers queued it in kb_embed_pending and the kick
+   * below only schedules a background run.
+   */
   async capture(input: KBEntryInput, opts?: CaptureOpts): Promise<CaptureResult> {
+    const result = await this.captureEntry(input, opts);
+    this.embedQueue.kick();
+    return result;
+  }
+
+  private async captureEntry(input: KBEntryInput, opts?: CaptureOpts): Promise<CaptureResult> {
     const db = this.getDb();
     const now = new Date().toISOString();
 
@@ -1375,8 +1551,11 @@ export class SqliteProvider implements MemoryProvider {
   // machine and read on another, so an id with no local row is the normal case,
   // not an error. Returns how many rows were actually bumped -- the caller can
   // tell "delivered from our own KB" from "delivered from someone else's".
+  //
+  // Only agent-session reads count (kb-usage-counting.ts): inside an engine read
+  // (usage counting off) nothing is bumped and 0 is returned.
   async touch(ids: string[]): Promise<number> {
-    if (ids.length === 0) return 0;
+    if (ids.length === 0 || !usageCounted()) return 0;
     const db = this.getDb();
     const placeholders = ids.map(() => '?').join(',');
     const res = db.prepare(`
@@ -1389,6 +1568,10 @@ export class SqliteProvider implements MemoryProvider {
 
   async query(opts: QueryOptions): Promise<KBResult> {
     const db = this.getDb();
+    // Writes that do not kick the embed queue themselves (promote, demote,
+    // feedback, import, contradiction resolution) were still queued by the
+    // triggers; a read is a cheap moment to schedule the background run.
+    this.embedQueue.kick();
     const conditions: string[] = [];
     const params: SQLInputValue[] = [];
 
@@ -1400,7 +1583,7 @@ export class SqliteProvider implements MemoryProvider {
       ).all(...opts.ids) as Record<string, unknown>[];
 
       const results = rows.map(r => this.rowToEntry(r));
-      if (results.length > 0) {
+      if (results.length > 0 && usageCounted()) {
         db.prepare(`
           UPDATE entries SET use_count = use_count + 1, last_accessed = ?
           WHERE id IN (${results.map(() => '?').join(',')})
@@ -1461,7 +1644,10 @@ export class SqliteProvider implements MemoryProvider {
 
     let rows: Record<string, unknown>[];
 
-    if (opts.query || opts.fts_terms?.length) {
+    const hybrid = opts.flagged_only ? null : await this.hybridRows(opts, conditions, params, limit);
+    if (hybrid) {
+      rows = hybrid;
+    } else if (opts.query || opts.fts_terms?.length) {
       // ONE sanitization point. Free text and discrete terms go through the
       // same normalizer the keyword index was built with (identifier split,
       // stemming); free text is bounded to MAX_QUERY_KEYWORD_TERMS distinct
@@ -1490,7 +1676,9 @@ export class SqliteProvider implements MemoryProvider {
       return entry;
     });
 
-    if (results.length > 0) {
+    // Usage telemetry: bumped only for an agent-session read; an engine read
+    // (usage counting off, kb-usage-counting.ts) leaves it alone.
+    if (results.length > 0 && usageCounted()) {
       db.prepare(`
         UPDATE entries SET use_count = use_count + 1, last_accessed = ?
         WHERE id IN (${results.map(() => '?').join(',')})
@@ -1498,6 +1686,124 @@ export class SqliteProvider implements MemoryProvider {
     }
 
     return { results, total: results.length, l1_only: opts.l1_only ?? false };
+  }
+
+  /**
+   * The embedder usable for a query-time semantic list, or null. Only an
+   * already-loaded (state 'ready') embedder with embedQuery qualifies: a read
+   * never waits for a model load or download -- the background embed queue
+   * loads it, and until then the search is keyword-only.
+   */
+  private queryEmbedder(): (EmbedderLike & { embedQuery(text: string): Promise<Float32Array | null> }) | null {
+    const emb = this.embedderSource?.() ?? null;
+    if (!emb || typeof emb.embedQuery !== 'function') return null;
+    if (emb.modelId === null || emb.revision === null || emb.state.state !== 'ready') return null;
+    return emb as EmbedderLike & { embedQuery(text: string): Promise<Float32Array | null> };
+  }
+
+  /**
+   * Hybrid search: reciprocal rank fusion of the keyword list (query text)
+   * and the semantic list (query text, best vector of the active model), then
+   * trust priors (hybrid-rank.ts). Every row returned passes `conditions`, the
+   * same filters as the keyword path -- the semantic candidates are checked
+   * against them, so a semantic hit outside a filter is never returned.
+   *
+   * Returns null when there is nothing to fuse beyond the keyword list (no
+   * free-text query, or no ready embedder): the caller then takes the plain
+   * keyword path, so a read without a ready embedder ranks by keywords,
+   * anchors and trust priors alone. An
+   * embedder that throws or misses QUERY_EMBED_DEADLINE_MS only drops the
+   * semantic list.
+   *
+   * Semantic candidates below the active model's similarity floor
+   * (profiles.ts SEMANTIC_FLOORS) are dropped. When that leaves no semantic
+   * list the result is the plain keyword result, so loading a model changes
+   * nothing for a query it cannot help. A request carrying fts_terms takes
+   * the keyword path (null here): fts_terms decides the keyword match there,
+   * with or without a query, so hybrid would rank a different keyword list
+   * than the one the caller asked for. Every id in
+   * the keyword list's top 5 is guaranteed a place in the first min(8, limit)
+   * of the final order (keywordGuardFor / guardKeywordTop).
+   */
+  private async hybridRows(
+    opts: QueryOptions,
+    conditions: string[],
+    params: SQLInputValue[],
+    limit: number,
+  ): Promise<Record<string, unknown>[] | null> {
+    if (opts.fts_terms?.length) return null;
+    const off = new Set(opts.disable_lists ?? []);
+    const semanticText = capEmbedText(opts.query?.trim() ?? '', QUERY_EMBED_MAX_CHARS);
+    const embedder = semanticText !== '' && !off.has('semantic') ? this.queryEmbedder() : null;
+    if (!embedder) return null;
+
+    const db = this.getDb();
+    const depth = Math.max(limit * 3, 50);
+    const lists: RankedList[] = [];
+    const rowById = new Map<string, Record<string, unknown>>();
+
+    let keywordRows: Record<string, unknown>[] = [];
+    if (!off.has('keyword')) {
+      const match = keywordMatchExpression({ query: opts.query! });
+      keywordRows = match ? keywordSearch(db, match, conditions, params, depth) : [];
+      for (const r of keywordRows) rowById.set(r.id as string, r);
+      lists.push({ name: 'keyword', ranks: ranksFromOrder(keywordRows.map(r => r.id as string)) });
+    }
+
+    let semanticIds: string[] = [];
+    try {
+      const vec = await withinQueryEmbedDeadline(embedder.embedQuery(semanticText), embedder.modelId);
+      if (vec) {
+        // Similarity floor (per model): a dense model gives every text some
+        // similarity, so without it a nonsense query would still pull in the
+        // least-unrelated entries.
+        const floor = opts.semantic_floor ?? semanticFloorFor(
+          embedder.modelId, embedder.revision, (embedder as { profile?: EmbeddingProfile | null }).profile ?? null,
+        );
+        // A wider window than depth, so filtered-out ids do not starve it.
+        const top = this.vectorStore
+          .score(vec, { modelId: embedder.modelId!, revision: embedder.revision!, dims: vec.length }, { limit: depth * 4 })
+          .filter(sc => sc.score >= floor)
+          .map(sc => sc.entry_id);
+        // Filters apply on the bounded id list, never a scan of the table.
+        const ok = new Set<string>();
+        for (let i = 0; i < top.length; i += 500) {
+          const chunk = top.slice(i, i + 500);
+          const rs = db.prepare(`SELECT e.id FROM entries e WHERE ${[`e.id IN (${chunk.map(() => '?').join(',')})`, ...conditions].join(' AND ')}`)
+            .all(...chunk, ...params) as { id: string }[];
+          for (const r of rs) ok.add(r.id);
+        }
+        semanticIds = top.filter(id => ok.has(id)).slice(0, depth);
+      }
+    } catch {
+      // Semantic is best-effort: an embedder error leaves the keyword list.
+    }
+    if (semanticIds.length === 0) {
+      // Nothing cleared the floor (or no vector): the plain keyword answer.
+      return off.has('keyword') ? [] : keywordRows.slice(0, limit);
+    }
+    lists.push({ name: 'semantic', ranks: ranksFromOrder(semanticIds) });
+
+    const fused = reciprocalRankFusion(lists);
+    // Load rows for ids no keyword search returned, re-applying the filters as a backstop.
+    const missing = [...fused.keys()].filter(id => !rowById.has(id));
+    for (let i = 0; i < missing.length; i += 500) {
+      const chunk = missing.slice(i, i + 500);
+      const rs = db.prepare(`SELECT e.* FROM entries e WHERE ${[`e.id IN (${chunk.map(() => '?').join(',')})`, ...conditions].join(' AND ')}`)
+        .all(...chunk, ...params) as Record<string, unknown>[];
+      for (const r of rs) rowById.set(r.id as string, r);
+    }
+    for (const id of [...fused.keys()]) if (!rowById.has(id)) fused.delete(id);
+
+    const order = hybridOrder(fused, (id) => {
+      const r = rowById.get(id)!;
+      return trustPrior({ confidence: r.confidence as string, use_count: Number(r.use_count ?? 0), stale: Number(r.stale ?? 0) === 1 });
+    }, lists[0] ? [...lists[0].ranks.keys()] : []);
+    const guard = keywordGuardFor(limit);
+    const guarded = keywordRows.length > 0
+      ? guardKeywordTop(order, keywordRows.map(r => r.id as string), guard.keep, guard.within)
+      : order;
+    return guarded.slice(0, limit).map(id => rowById.get(id)!);
   }
 
   async context(files: string[], confidence?: Confidence[], excludeDisputed?: boolean, ownerTag?: string): Promise<FileContextResult[]> {
@@ -2880,6 +3186,7 @@ export class SqliteProvider implements MemoryProvider {
   }
 
   close(): void {
+    this.embedQueue.close();
     this.db?.close();
     this.db = null;
   }

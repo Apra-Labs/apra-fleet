@@ -191,6 +191,10 @@ export interface PromptOptions {
    *  `--mcp-config <file>`), already written by the caller. Ignored by
    *  providers without {@link ProviderAdapter.mcpConfigFlag}. */
   mcpConfigPath?: string;
+  /** Tool names the dispatched session must not be given (Claude:
+   *  `--disallowedTools`). Ignored by providers without
+   *  {@link ProviderAdapter.deniedToolsFlag}; the caller checks for it. */
+  deniedTools?: string[];
 }
 
 /**
@@ -600,6 +604,10 @@ export interface ProviderAdapter {
    *  version and writes the option only at or above this, logging a WARN
    *  otherwise. Optional: providers without one never get the option. */
   mcpAlwaysLoadMinVersion?(): string;
+  /** The CLI flag that removes `names` from the dispatched session's tools.
+   *  Same placement rule as mcpConfigFlag (after every positional argument).
+   *  Optional: a provider without one cannot deny a tool per dispatch. */
+  deniedToolsFlag?(names: string[]): string;
 
   // Permission bypass flag
   skipPermissionsFlag(): string;

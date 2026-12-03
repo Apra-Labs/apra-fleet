@@ -12,6 +12,8 @@ import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
 import { OWN_BIBLE_REL, readCommittedBibleBlob } from '../services/knowledge/bible-blob-id.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
+import { kbConfigSelectsHttp, kbReportedEmbeddingState } from '../services/knowledge/kb-providers.js';
 
 export const kbSessionPrimeSchema = z.object({
   confidence: z.array(z.enum(['CONFIRMED', 'INFERRED', 'UNVERIFIED'])).min(1).optional()
@@ -209,7 +211,33 @@ function parseContextNeighbors(result: unknown): string[] {
   }
 }
 
+/**
+ * Add one `embedding_warning` line when local semantic search is downloading
+ * or failed, so an agent knows results are keyword-only for now. Omitted when
+ * the model is ready or loading, when it is deliberately off (embedding.model
+ * none: no warning on every prime that could invite an assistant to undo the
+ * choice) and when the project KB is a remote http server (it ranks on its
+ * own; the local model is irrelevant). Reads the state only: never loads or
+ * downloads a model, never throws, never changes the result otherwise.
+ */
+function withEmbeddingWarning(json: string): string {
+  try {
+    if (kbConfigSelectsHttp()) return json;
+    const notice = embeddingNotice(kbReportedEmbeddingState());
+    if (!notice || notice.state === 'off') return json;
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return json;
+    return JSON.stringify({ ...(parsed as Record<string, unknown>), embedding_warning: notice.line });
+  } catch {
+    return json;
+  }
+}
+
 export async function kbSessionPrime(input: KbSessionPrimeInput, anchor?: KbAnchor): Promise<string> {
+  return withEmbeddingWarning(await kbSessionPrimeCore(input, anchor));
+}
+
+async function kbSessionPrimeCore(input: KbSessionPrimeInput, anchor?: KbAnchor): Promise<string> {
   if (input.session_files?.length) validateFilePaths(input.session_files);
 
   // Prime the calling session's own KB (kb-self.ts): a member session's work

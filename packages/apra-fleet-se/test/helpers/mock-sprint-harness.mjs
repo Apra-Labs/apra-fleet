@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { runCmd as bdRunCmd } from './bd-replay.mjs';
 import { FleetWorkflow, AgentDispatchError, FleetTransportError } from '@apralabs/apra-fleet-workflow';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
+import { withKbOffNotice } from '../../fleet-sprint/kb-off.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1677,7 +1678,9 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             const isFinalReview = opts.agent === 'reviewer' && (
                 isResumedDispatch(opts.resume)
                     ? lastFreshReviewerWasFinalReview
-                    : opts.prompt.startsWith('Final review for sprint scope issue id(s):')
+                    // A KB-off sprint opens every prompt with the KB-off notice.
+                    : [opts.prompt, opts.prompt.replace(withKbOffNotice(true, ''), '')]
+                        .some((p) => p.startsWith('Final review for sprint scope issue id(s):'))
             );
             if (opts.agent === 'reviewer' && !isResumedDispatch(opts.resume)) {
                 lastFreshReviewerWasFinalReview = isFinalReview;
@@ -1712,7 +1715,10 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             // (e.g. a standard streak resumed after a cheap streak dispatches
             // with model=standard). Purely additive, same rationale as the
             // `resume` key above.
-            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model });
+            // `kbOff`: the execute_prompt kb_off flag (a KB-off sprint's
+            // dispatches carry it); recorded only when the payload set it, so
+            // every other dispatch record keeps its exact shape.
+            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model, ...(opts.kb_off !== undefined ? { kbOff: opts.kb_off } : {}) });
             await sleep(DELAY_MS);
 
             // --- plan phase: planner ---
@@ -2335,6 +2341,8 @@ export async function runDevelopLoopScenario(tag, {
     kbInjection,
     // Optional `args.kb_demotion_loop` passthrough ('on' | 'off').
     kbDemotionLoop,
+    // Optional `args.kb` passthrough ('on' | 'off'): the sprint KB switch.
+    kb,
     // apra-fleet-eft.79: optional passthroughs for the multi-streak worklist
     // args (validateArgs: doer_worklist_mode 'resume'|'batch',
     // resume_model_switch boolean, worklist_effort_budget positive number) --
@@ -2499,6 +2507,7 @@ export async function runDevelopLoopScenario(tag, {
                 ...(roleMapWarnings !== undefined ? { roleMapWarnings } : {}),
                 ...(expectBeads !== undefined ? { expect_beads: expectBeads } : {}),
                 ...(kbDemotionLoop !== undefined ? { kb_demotion_loop: kbDemotionLoop } : {}),
+                ...(kb !== undefined ? { kb } : {}),
                 ...(skipRegression !== undefined ? { skip_regression: skipRegression } : {}),
                 ...(decisionNotify !== undefined ? { decision_notify: decisionNotify } : {}),
                 ...(tierPolicy !== undefined ? { tier_policy: tierPolicy } : {}),

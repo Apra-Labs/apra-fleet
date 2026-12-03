@@ -102,7 +102,7 @@ describe('HttpKbProvider capabilities', () => {
       'GET /api/kb/capabilities', 'GET /api/kb/query', 'GET /api/kb/query', 'GET /api/kb/context',
     ]);
     expect(await provider.capabilities()).toEqual({
-      contract: 'v1', routes: ['capture', 'query', 'promote', 'context'], branch_aware: false,
+      contract: 'v1', routes: ['capture', 'query', 'promote', 'context'], branch_aware: false, semantic: false,
     });
   });
 

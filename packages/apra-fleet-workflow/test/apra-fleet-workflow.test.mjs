@@ -282,6 +282,18 @@ describe('FleetWorkflow.agent()/command() against a schema-validated fleetApi', 
         assert.strictEqual(fakeApi.calls.executePrompt[0].prompt, 'hello there');
     });
 
+    test('agent() passes kb_off through to execute_prompt, and sends none when unset', async () => {
+        const fakeApi = createSchemaValidatedFakeApi();
+        const wf = new FleetWorkflow(fakeApi);
+
+        await wf.agent('kb off', { member_name: 'fake-member', kb_off: true, sprint_id: 'feat/x' });
+        await wf.agent('kb on', { member_name: 'fake-member' });
+
+        assert.strictEqual(fakeApi.calls.executePrompt[0].kb_off, true);
+        assert.strictEqual(fakeApi.calls.executePrompt[0].sprint_id, 'feat/x');
+        assert.ok(!('kb_off' in fakeApi.calls.executePrompt[1]), 'kb_off must not be sent when unset');
+    });
+
     test('command() builds a payload that still matches the real execute_command tool schema', async () => {
         const fakeApi = createSchemaValidatedFakeApi();
         const wf = new FleetWorkflow(fakeApi);
