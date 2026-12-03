@@ -23,18 +23,16 @@
 // sprint engine warns on any kb_* call the dispatch's session_stats delta shows.
 
 import { registeredKbToolNames } from './kb-tool-profile.js';
-import { LEGACY_MEMBER_MCP_SERVER_NAME, MEMBER_MCP_SERVER_NAME } from './member-config-io.js';
+import { MEMBER_MCP_SERVER_NAME } from './member-config-io.js';
 
 export const KB_OFF_ERROR_CODE = 'E-KB-OFF';
 
 /** Every kb_* tool as the dispatched session names it, under the apra-fleet
- *  server name and its legacy per-folder name. */
+ *  server name. The retired apra-fleet-member name is not listed: fleet no
+ *  longer registers it (compose prunes it), and each extra name lengthens a
+ *  command that must fit cmd.exe's 8191-character line. */
 export function kbOffDeniedToolNames(): string[] {
-  const out: string[] = [];
-  for (const server of [MEMBER_MCP_SERVER_NAME, LEGACY_MEMBER_MCP_SERVER_NAME]) {
-    for (const tool of registeredKbToolNames()) out.push(`mcp__${server}__${tool}`);
-  }
-  return out;
+  return registeredKbToolNames().map(tool => `mcp__${MEMBER_MCP_SERVER_NAME}__${tool}`);
 }
 
 export interface MemberKbOffState {

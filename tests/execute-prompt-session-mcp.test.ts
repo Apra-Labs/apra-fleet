@@ -264,23 +264,22 @@ describe('execute_prompt: per-session member MCP config', () => {
 
   // kb_off: a remote member's session connects to the member's OWN server,
   // which never sees this server's KB-off hold, so the CLI itself is told to
-  // deny every kb_* tool (both apra-fleet server names).
+  // deny every kb_* tool on the apra-fleet server.
   describe('kb_off denies the kb_* tools on the command line', () => {
     const KB_TOOLS = ['kb_query', 'kb_capture', 'kb_session_prime', 'kb_demote', 'kb_feedback'];
     const denied = (main: string) => /--disallowedTools "([^"]*)"/.exec(main)?.[1].split(',') ?? [];
 
-    it('remote Linux bash member: --disallowedTools lists every kb_* tool under both server names, before --mcp-config', async () => {
+    it('remote Linux bash member: --disallowedTools lists every kb_* tool on the apra-fleet server, before --mcp-config', async () => {
       const member = makeTestAgent({ friendlyName: 'kboff-lin', os: 'linux', workFolder: '/home/u/repo', fleetMcp: AVAILABLE });
       addAgent(member);
       stubMember();
       await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5, kb_off: true });
       const main = mainCmd();
       const names = denied(main);
-      for (const t of KB_TOOLS) {
-        expect(names).toContain(`mcp__apra-fleet__${t}`);
-        expect(names).toContain(`mcp__apra-fleet-member__${t}`);
-      }
-      expect(names.every(n => /^mcp__apra-fleet(-member)?__kb_[a-z_]+$/.test(n))).toBe(true);
+      for (const t of KB_TOOLS) expect(names).toContain(`mcp__apra-fleet__${t}`);
+      // Only the registered server name: the retired apra-fleet-member alias
+      // would only lengthen the command.
+      expect(names.every(n => /^mcp__apra-fleet__kb_[a-z_]+$/.test(n))).toBe(true);
       expect(main.indexOf('--disallowedTools')).toBeLessThan(main.indexOf('--mcp-config'));
     });
 
@@ -291,9 +290,16 @@ describe('execute_prompt: per-session member MCP config', () => {
       await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5, kb_off: true });
       const names = denied(mainCmd());
       for (const t of KB_TOOLS) expect(names).toContain(`mcp__apra-fleet__${t}`);
-      // The encoded command stays well inside cmd.exe's 8191-char line limit.
-      const raw = allCmds().find(c => decoded(c) === mainCmd())!;
-      expect(raw.length).toBeLessThan(8000);
+      // The encoded command stays well inside cmd.exe's 8191-char line limit,
+      // and the deny flag itself costs under 1000 encoded characters (one
+      // server name only: the retired alias would double it).
+      const rawMain = () => allCmds().find(c => decoded(c) === mainCmd())!;
+      const withDeny = rawMain().length;
+      expect(withDeny).toBeLessThan(8000);
+      vi.clearAllMocks();
+      stubMember();
+      await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5 });
+      expect(withDeny - rawMain().length).toBeLessThan(1000);
     });
 
     it('without kb_off the command carries no deny flag', async () => {

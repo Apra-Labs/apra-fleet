@@ -82,8 +82,8 @@ When off:
 `execute_prompt` `kb_off` gates the dispatched session in two ways:
 
 - **Provider deny flag** (any member): a provider with a per-dispatch tool deny
-  flag (Claude `--disallowedTools`) is denied every `kb_*` tool, under both
-  apra-fleet server names, whichever server the session connects to.
+  flag (Claude `--disallowedTools`) is denied every `kb_*` tool on the
+  `apra-fleet` server, whichever server the session connects to.
 - **Server marker** (local members only): the dispatching server holds a
   per-member marker for exactly the call's duration, released in a `finally`
   (overlapping holds are counted). While held, non-engine sessions it serves
