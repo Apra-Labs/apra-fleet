@@ -259,7 +259,7 @@ describe('secret --live (real CLI)', () => {
       const js = `process.stdout.write(JSON.stringify({token:process.argv[1].length+"x",expires_at:new Date(Date.now()+3600000).toISOString()}))`;
       // The value goes to node on stdin-free env only: the script checks its own env var.
       const inline = process.platform === 'win32'
-        ? `$v={{secret.sp-secret}}; if ($v -ne '${SECRET_CANARY}') { exit 9 }; & ${node} -e '${js.replace(/"/g, '\\"')}' ok`
+        ? `$v={{secret.sp-secret}}; if ($v -ne '${SECRET_CANARY}') { exit 9 }; & ${node} -e '${js.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}' ok`
         : `v={{secret.sp-secret}}; [ "$v" = '${SECRET_CANARY}' ] || exit 9; ${node} -e '${js}' ok`;
       // The canary in this script text is only there to compare with the delivered value.
       // Windows refuses double quotes in an --inline argument, so there it goes on stdin.
