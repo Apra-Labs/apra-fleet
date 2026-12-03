@@ -203,7 +203,7 @@ for every option.
   <img src="assets/marketing/fleet-stack-light.svg" alt="apra-fleet layered architecture stack: dependencies from OS primitives up to autonomous engineering orchestrators" width="100%">
 </picture>
 
-**Component Docs:** [fleet-sprint](packages/apra-fleet-se/fleet-sprint/docs/README.md) | [auto-sprint.js](packages/apra-fleet-se/apra-pm/docs/sprint-workflow.md) | [apra-fleet-client](packages/apra-fleet-client/docs/overview.md) | [apra-pm](packages/apra-fleet-se/apra-pm/README.md) | [apra-fleet-mcp](docs/mcp-tools.md) | [Agent Roles](packages/apra-fleet-se/docs/role-contracts.md) | [Sprint reliability gates](docs/sprint-reliability-gates.md) | [Dispatch spend design](docs/fleet-sprint-dispatch-spend-design.md)
+**Component Docs:** [fleet-sprint](packages/apra-fleet-se/fleet-sprint/docs/README.md) | [apra-fleet-client](packages/apra-fleet-client/docs/overview.md) | [apra-pm](packages/apra-fleet-se/apra-pm/README.md) | [apra-fleet-mcp](docs/mcp-tools.md) | [Agent Roles](packages/apra-fleet-se/docs/role-contracts.md) | [Sprint reliability gates](docs/sprint-reliability-gates.md) | [Dispatch spend design](docs/fleet-sprint-dispatch-spend-design.md)
 
 ### Fleet Dispatch Topology
 
@@ -242,11 +242,11 @@ MCP tools that ship with the KB:
 | `kb_invalidate` | Mark files stale immediately (also called by the git hook), or discard own entries by `ids` |
 | `kb_promote` | Advance confidence: UNVERIFIED -> INFERRED -> CONFIRMED (FULL session, or the sprint's kb_maintainer member session only) |
 | `kb_demote` | Withdraw trust: lower a CONFIRMED entry back to INFERRED (the one reversible rung; never a ladder in its own direction) |
-| `kb_capabilities` | Report what the project KB serves: `{contract, routes, branch_aware, query_filters?}` (the KB server's GET /api/kb/capabilities body for http KBs; read-only), plus `fleet_build` `{version, bible_rules}` of the answering fleet server |
+| `kb_capabilities` | Report what the project KB serves: `{contract, routes, branch_aware, query_filters?, semantic?}` (the KB server's GET /api/kb/capabilities body for http KBs; read-only), plus `fleet_build` `{version, bible_rules}` of the answering fleet server |
 | `kb_harvest` | Extract learnings from a session transcript (auto-fires after execute_prompt) |
 | `kb_export` | Additively merge live CONFIRMED entries whose cited files still match their recorded hashes into `.fleet/kb-canonical.json` -- the git-shareable team bible (FULL session only) |
 | `kb_bible_commit` | Merge confirmed entry ids into the bible (format v3, per-entry file hashes), remove superseded or invalidated entries, and commit locally with base-branch provenance (used by the sprint kb_maintainer); `withdrawals` records a reviewer's withdrawal as a bible tombstone (no local row change; applied by `kb_import` only once merged) and `restore_ids` undoes one (`ids` never clears a withdrawn tombstone; `demoted_ids` tombstones only ids the base bible carries); on an http KB project entries are skipped (`bible_skipped: true`) but withdrawals are still written as tombstones; a withdrawn tombstone outranks a demotion, an id is never both an entry and a tombstone, and an unreadable base bible is reported as `base_bible_error`. To apply merged withdrawals from the CLI run `apra-fleet kb import --ref refs/remotes/origin/main --base-branch main` after fetching |
-| `kb_setup` | Install git hook, write provider config, store remote token encrypted (FULL session only) |
+| `kb_setup` | Install git hook, write provider config, store remote token encrypted, set the KB tool profile and the `embedding_model` for semantic search (FULL session only) |
 
 `kb_query` accepts `files` (repo-relative paths; a directory matches the files under it) and `symbols` as a hard filter: only entries citing one of those files or naming one of those symbols come back, with or without a `query`. Against an http KB server it needs the server to list the field in `query_filters`, otherwise it fails with `E-KB-HTTP-UNSUPPORTED`. A MEMBER `kb_query` without `limit` returns at most 6 slim summary rows (pass `limit` for full rows). See [docs/knowledge-layer.md](docs/knowledge-layer.md) and [docs/kb-recall-measurements.md](docs/kb-recall-measurements.md).
 
@@ -262,6 +262,8 @@ per-folder MCP entry, recorded as `fleetMcp` (see
 [docs/member-fleet-mcp-wiring.md](docs/member-fleet-mcp-wiring.md)).
 `session_stats` reports each member's `kb_*` / `code_*` call counts, which
 fleet-sprint shows per dispatch in its Knowledge & Code Intel viewer tab.
+Sprints report which KB entries helped or proved wrong, and can run with
+`kb=off` for a no-KB baseline; see [docs/kb-telemetry.md](docs/kb-telemetry.md).
 
 `kb_setup --remote <url> --token <key>` takes effect immediately: the next
 KB tool call resolves its project provider from this config, so a stock build
@@ -304,6 +306,14 @@ boundary. `developer` hides `kb_setup` and the tools the PM skills `kb-review`,
 `kb-reconcile` and `knowledge-agent` need, so get back with
 `apra-fleet kb profile full` (and reconnect) before running those. See
 [KB tool profiles](docs/knowledge-layer.md#5-kb-tool-profiles-which-kb_-tools-interactive-sessions-see).
+
+**Semantic search.** `kb_query` on the local KB is hybrid (keywords plus embeddings)
+and on by default: the default model (about 23 MB) downloads in the background on
+first use, with keyword search serving meanwhile. `apra-fleet kb embedding none`
+(or `kb_setup` `embedding_model: "none"`) turns it off, `apra-fleet kb embedding
+<name>` switches model on a running server, `apra-fleet kb model import <folder>`
+installs the model offline, and `fleet_status` / `kb_session_prime` report its state.
+See [Semantic search](docs/knowledge-layer.md#6-semantic-search-on-by-default).
 
 Every KB tool call is scoped to the calling session's own repo -- a fleet
 server handling many members across many repos never lets one repo's
@@ -1016,7 +1026,7 @@ build the manifest differently.
 
 ## PM Skill
 
-The PM skill and its role agent definitions (planner, plan-reviewer, doer, reviewer, deployer, integ-test-runner, ci-watcher, harvester), plus their shared `agents/schemas/` and `agents/_shared/` assets, live in this monorepo at `packages/apra-fleet-se/apra-pm/`. At build time, `scripts/dist-pm.mjs` copies the skill and agent files into `dist/` (and `scripts/gen-sea-config.mjs` embeds them as SEA assets for the standalone binary), so all three install paths -- dev-mode, npm, and SEA binary -- carry the same set. At install time, agents are written to the provider's agents directory (e.g. `~/.claude/agents/`); `uninstall` removes that directory in the same pass. For OpenCode members, agent frontmatter is transformed from Claude format to OpenCode format during installation. Claude installs additionally get the `auto-sprint-args` skill (the args contract for the `/auto-sprint` workflow), written to `~/.claude/skills/auto-sprint-args`.
+The PM skill and its role agent definitions (planner, plan-reviewer, doer, reviewer, deployer, integ-test-runner, ci-watcher, harvester), plus their shared `agents/schemas/` and `agents/_shared/` assets, live in this monorepo at `packages/apra-fleet-se/apra-pm/`. At build time, `scripts/dist-pm.mjs` copies the skill and agent files into `dist/` (and `scripts/gen-sea-config.mjs` embeds them as SEA assets for the standalone binary), so all three install paths -- dev-mode, npm, and SEA binary -- carry the same set. At install time, agents are written to the provider's agents directory (e.g. `~/.claude/agents/`); `uninstall` removes that directory in the same pass. For OpenCode members, agent frontmatter is transformed from Claude format to OpenCode format during installation.
 
 Remote fleet members do not share the operator's home directory, so `register_member`, `update_member`, and (starting with the first dispatch after an orchestrator upgrade) `execute_prompt` each independently hash-diff the canonical agent set against the remote box and push anything missing or stale. See [docs/mcp-tools.md](mcp-tools.md) for per-tool behavior details.
 
@@ -1253,9 +1263,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.apra-fleet/workflows/` | Installed workflows (`.installed.json` + one directory per workflow, built-in or user-authored); run with `apra-fleet workflow <name> [args...]` -- see `docs/authoring-workflows.md` |
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
-| `~/.claude/skills/pm/cost.js` | Auto-generated CJS module with sprint cost functions (all providers with PM) |
-| `~/.claude/workflows/auto-sprint.js` | Full auto-sprint workflow (Claude only) |
-| `~/.claude/skills/auto-sprint-args/` | Args contract for the `/auto-sprint` workflow (Claude only) |
+| `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
@@ -1284,18 +1292,14 @@ project-scope one also wins over the user-scope entry. Re-run `apra-fleet
 install` to (re)register. See "Dynamic Client Registration rejected (HTTP 404)" in
 [Troubleshooting](troubleshooting.md).
 
-### Two sprint entry points -- do not confuse them
+### The sprint engine
 
-`apra-fleet` ships **two separate, independently maintained** sprint
-implementations:
-
-| | `auto-sprint` (Claude Code workflow) | `fleet-sprint` (apra-fleet CLI workflow) |
-|---|---|---|
-| Written by | `install` (table above) | `install` populates `~/.apra-fleet/workflows/`; the engine ships as source inside the `@apralabs/apra-fleet` package |
-| Providers | Claude Code only | Any provider a fleet member is registered with (Claude, Codex, Copilot, Antigravity/agy, OpenCode) |
-| Source package | `packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js` | `packages/apra-fleet-se` (shipped unbundled as source) |
-| Model selection | Literal Claude model names | Fleet's `cheap`/`standard`/`premium` tier keywords, per-member |
-| How you run it | `/auto-sprint <bead-ids>` inside a Claude Code session (the Workflow tool) | `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ... --base ...`. See `packages/apra-fleet-se/docs/cli-reference.md` |
+`fleet-sprint` is the sprint engine: it runs against any provider a fleet
+member is registered with (Claude, Codex, Copilot, Antigravity/agy,
+OpenCode), uses Fleet's `cheap`/`standard`/`premium` tier keywords per
+member, and ships unbundled as source in `packages/apra-fleet-se`. Run it
+with `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ...
+--base ...` (see `packages/apra-fleet-se/docs/cli-reference.md`).
 
 There is no separate `fleet-sprint` bin: the root package's `bin` field
 contains only `apra-fleet`, and the engine is reached through
@@ -3475,7 +3479,7 @@ Cloud compute features are designed and tested for **Linux** EC2 instances (Ubun
 
 Fleet ships the `fleet` skill (the MCP tool reference) and the `pm` skill (the
 Project Manager workflow), plus two small companion skills -
-`auto-sprint-args` and `fleet-sprint-cli`. A skill is how you package a
+`fleet-sprint-cli` and `fleet-supervisor`. A skill is how you package a
 *workflow* on top of Fleet so it can be invoked by name and reused. This page explains what a skill is and how to
 build your own.
 
@@ -3499,8 +3503,8 @@ Skills are installed into your provider's skills directory:
 | Claude | `~/.claude/skills/<name>/` |
 | Antigravity (agy) | `~/.gemini/antigravity-cli/skills/<name>/` |
 
-Fleet's installer writes `fleet/`, `pm/`, `auto-sprint-args/` and
-`fleet-sprint-cli/` there. Your own skill is just another directory alongside
+Fleet's installer writes `fleet/`, `pm/`, `fleet-sprint-cli/` and
+`fleet-supervisor/` there. Your own skill is just another directory alongside
 them.
 
 ## Anatomy
@@ -4332,9 +4336,7 @@ Have an idea? [Open a feature request](https://github.com/Apra-Labs/apra-fleet/i
 - **`fleet-sprint`: an autonomous multi-agent sprint engine** -- plan ->
   develop -> review -> harvest cycles run by planner/doer/reviewer role
   agents against a real git repo, with beads (`bd`) as the task DAG and
-  Dolt as the sync backend. Renamed from `auto-sprint` to end the
-  confusion with Claude Code's unrelated `/auto-sprint` script; source
-  lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
+  Dolt as the sync backend. Source lives in `packages/apra-fleet-se/fleet-sprint/`, and this repository is
   itself built by it (see the dashboard recording in README.md).
 - **`apra-fleet workflow <name>`: a general-purpose workflow runner** --
   the `packages/apra-fleet-workflow` engine gives workflows typed errors,

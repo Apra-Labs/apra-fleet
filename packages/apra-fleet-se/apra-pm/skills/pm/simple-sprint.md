@@ -15,7 +15,9 @@ out bigger than expected, promote to a full sprint.
 
 ## Flow
 
-1. Write a concise requirements.md on the branch and commit.
+1. Check the beads database size (`beads.md` Database size check); show any warning
+   to the user verbatim and continue. Write a concise requirements.md on the branch
+   and commit.
 2. **First check the bd version** (before this first bd write): run `bd version`. If its
    major.minor differs from the pinned `@beads/bd@1.3.4` (1.3), or bd is missing or its
    output is unparseable, **STOP** and tell the user to run `npm install -g @beads/bd@1.3.4`

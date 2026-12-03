@@ -8,6 +8,7 @@ import { kbExport } from '../../src/tools/kb-export.js';
 import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Bible format v3 WRITERS: kb_export (scope=project) and kb_bible_commit write
 // version 3, each newly written entry carries source_file_hashes equal to the
@@ -96,15 +97,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(tmpDir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_export (scope=project) writes bible v3', () => {
+describe('kb_export (scope=project) writes bible v3', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes version 3 and every exported entry carries the provider stored basis', async () => {
     const one = await confirmed('First knowledge claim', ['src/z.ts', 'src/b.ts']);
     const two = await confirmed('Second knowledge claim', ['src/a.ts']);
@@ -155,7 +156,7 @@ describe('kb_export (scope=project) writes bible v3', () => {
   });
 });
 
-describe('kb_bible_commit writes bible v3', () => {
+describe('kb_bible_commit writes bible v3', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes version 3 with per-entry hashes for merged ids; a pre-existing v2 entry is preserved byte-for-byte', async () => {
     const id = await confirmed('Committed claim', ['src/z.ts', 'src/a.ts']);
     const head = git(tmpDir, ['rev-parse', 'HEAD']).trim();

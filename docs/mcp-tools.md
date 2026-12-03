@@ -308,6 +308,7 @@ Runs an LLM prompt on a member. This is the primary tool for doing actual work a
 | `sprint_id` | string | no | Identity of the sprint issuing the dispatch, compared against the server-side member reservation instead of the `APRA_FLEET_SPRINT_ID` env var |
 | `expected_context_tokens` | number | no | Estimated tokens this dispatch adds to the session's context. Checked against remaining headroom before the LLM is invoked; too little headroom rejects with `insufficient_context_headroom` and no spawn |
 | `context_size` | `"S"` \| `"M"` \| `"L"` | no | Size-bucket shorthand for `expected_context_tokens`, mapped via `contextAdmission.sizeBucketTokens` in `config.json`. Ignored when `expected_context_tokens` is set |
+| `kb_off` | boolean | no | Knowledge-bank-off dispatch, for a sprint launched with `kb=off` (fleet-sprint passes it then). The dispatched session is denied every `kb_*` tool where the provider CLI has a per-dispatch deny flag (claude `--disallowedTools`). On the dispatching server, for exactly the duration of the call, member sessions opened for the member (not engine-origin ones; local members only, since a remote member's session uses its own server) list no `kb_*` tools, and a `kb_*` call from one is refused with `E-KB-OFF` naming the sprint (`sprint_id`). A remote member on a provider without a deny flag is not gated: the server logs a WARN. Cleared when the call ends, however it ends. The marker is per member, not per session: any other non-engine session on that member, such as an operator's interactive session, is affected too |
 
 **Provider-specific behavior:**
 
@@ -446,6 +447,8 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 3. Returns a human-readable status message.
 
 `stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
+
+**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process, and so does an HTTP fleet server shutting down -- also for dispatches already detached (a stdio server exits without killing anything). A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector and `timeout_s`/`max_total_s`, and releases its busy lock and temp files when it ends. `stop_prompt` ends a detached `execute_prompt`; for a detached `execute_command` it is best effort (the member keeps one stored pid, which a later dispatch replaces). Its outcome is shown in `member_detail` (`session.detachedDispatch`). While a detached `execute_prompt` runs, a new one is rejected `busy` with `structuredContent.detachedDispatch` (incl. `sessionId` when known); once it ended, its session is stored, so `resume: true` (or that session id) continues it. The fleet client (`packages/apra-fleet-client`) cancels its own unanswered requests before releasing a session (on `close()` and when a reconnect replaces it), so programmatic callers such as fleet-sprint keep kill-and-retry semantics; fleet-sprint never resets a member checkout after a busy rejection that names a detached holder.
 
 ### `monitor_task`
 
@@ -687,7 +690,7 @@ Deep-dive status for a single member -- connectivity, provider CLI, session stat
 Assembles a multi-section report covering:
 - **Connectivity:** SSH status, latency in ms, and auth method.
 - **LLM CLI:** Installed semver string and authentication method.
-- **Session:** Active session ID and last-used timestamp.
+- **Session:** Active session ID and last-used timestamp. `session.detachedDispatch` (when present): the most recent `execute_prompt`/`execute_command` whose caller disconnected -- `{ tool, inv, disconnectedAt, finishedAt?, outcome?, exitCode?, reason?, sessionId? }`, no output; `finishedAt` absent while it still runs. In memory, cleared by a server restart.
 - **System Resources:** CPU load, memory usage, and working folder disk space.
 - **Git:** Current branch in the member's working folder.
 - **Token Usage:** Accumulated lifetime token totals.

@@ -60,3 +60,10 @@ should fail fast.
 - Tests that exercise scheduled-task XML or launcher generation must not
   write into the working directory: assert by name that no such file appears in
   the cwd and that launcher paths are absolute and inside the tmp dir.
+- Every git-spawning `tests/knowledge` suite (each top-level `describe` and each
+  hook) carries an explicit `GIT_HEAVY_TIMEOUT_MS` (30s), because the default
+  test timeout is too short for git on a loaded Windows host. A lint test
+  (`tests/knowledge-git-timeout-lint.test.ts`) enforces it. Its limits: it
+  checks only column-0 `describe(` blocks and hooks in the file itself, so a
+  file that runs git solely through a helper other than `commitWorkTree` is not
+  detected.

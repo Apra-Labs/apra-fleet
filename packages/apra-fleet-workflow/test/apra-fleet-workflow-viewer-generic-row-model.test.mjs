@@ -4,7 +4,7 @@
 // apra-fleet-eft.69's HARD CONSTRAINT (acceptance-level, from the user) is
 // that the viewer must implement GENERIC concepts only -- how to render an
 // agent call, a command call, and other/log rows -- and must NEVER
-// special-case auto-sprint's own role/phase names (Planner, Reviewer, Plan
+// special-case fleet-sprint's own role/phase names (Planner, Reviewer, Plan
 // Reviewer, Streak Assignment, Doer, Deployer, Integ Test Runner, Final
 // Verdict, Harvester) in viewer code. This file covers both halves of
 // apra-fleet-eft.69.2's acceptance criteria for the VIEWER side:
@@ -31,7 +31,7 @@ import { escapeHtml } from '../src/viewer/html-utils.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIEWER_DIR = path.join(__dirname, '..', 'src', 'viewer');
 
-// The exact auto-sprint role/phase names apra-fleet-eft.69's HARD CONSTRAINT
+// The exact fleet-sprint role/phase names apra-fleet-eft.69's HARD CONSTRAINT
 // forbids the viewer from special-casing (the full dispatch roster named in
 // apra-fleet-eft.69.1's commit message).
 const ROLE_PHASE_NAMES = [
@@ -89,7 +89,7 @@ function loadViewerContents() {
     return contents;
 }
 
-test('viewer source never special-cases an auto-sprint role/phase name (apra-fleet-eft.69 HARD CONSTRAINT)', () => {
+test('viewer source never special-cases a fleet-sprint role/phase name (apra-fleet-eft.69 HARD CONSTRAINT)', () => {
     const contents = loadViewerContents();
     const hits = scanForSpecialCasing(contents);
     assert.deepStrictEqual(

@@ -73,7 +73,7 @@ test('flat multi-id target scope: targets invisible to the orchestrator clone ge
                 await engine.executeFile(scriptPath, {
                     target_issues: ids,
                     members: ['local'],
-                    branch: 'auto-sprint/mock-flat-leaf-invisible',
+                    branch: 'fleet-sprint/mock-flat-leaf-invisible',
                     base_branch: 'main',
                     goal: 'P1/P2',
                     max_cycles: 1,

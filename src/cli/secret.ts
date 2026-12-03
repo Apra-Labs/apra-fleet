@@ -144,7 +144,8 @@ async function handleList(): Promise<void> {
 
   for (const cred of credentials) {
     const membersStr = Array.isArray(cred.allowedMembers) ? cred.allowedMembers.join(',') : cred.allowedMembers;
-    const expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    let expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
+    if (cred.expiresAt && Date.now() > new Date(cred.expiresAt).getTime()) expiresStr += ' [expired]';
     rows.push([cred.name, cred.scope, cred.network_policy, membersStr, expiresStr]);
   }
 
@@ -193,9 +194,10 @@ async function handleUpdate(args: string[]): Promise<void> {
   // Parse --ttl
   const ttlIdx = args.indexOf('--ttl');
   if (ttlIdx !== -1 && ttlIdx + 1 < args.length) {
-    const ttlSeconds = parseInt(args[ttlIdx + 1], 10);
-    if (isNaN(ttlSeconds) || ttlSeconds < 0) {
-      console.error('✗ Invalid TTL: must be a positive number, or 0 to clear the expiry');
+    const ttlRaw = args[ttlIdx + 1];
+    const ttlSeconds = /^[0-9]+$/.test(ttlRaw) ? Number(ttlRaw) : NaN;
+    if (!Number.isSafeInteger(ttlSeconds)) {
+      console.error(`[FAIL] Invalid TTL '${ttlRaw}': must be a whole number of seconds, or 0 to clear the expiry`);
       process.exit(1);
     }
     patch.expiresAt = ttlSeconds === 0 ? null : Date.now() + ttlSeconds * 1000;
@@ -272,6 +274,11 @@ async function handleSet(args: string[]): Promise<void> {
   const name = args[0];
   const persist = args.includes('--persist');
   const askPersist = args.includes('--ask-persist');
+  // Set when the fleet server opened this terminal for a waiting request
+  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts; --ask-persist is also
+  // only passed by the server). A refusal then waits for Enter before exiting
+  // so the operator can read it; a manual run never pauses.
+  const serverLaunched = askPersist || args.includes('--launched-by-server');
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
@@ -288,7 +295,7 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  const knownFlagExact = new Set(['--persist', '--ask-persist', '-y', '--prompt']);
+  const knownFlagExact = new Set(['--persist', '--ask-persist', '--launched-by-server', '-y', '--prompt']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
     if (knownFlagExact.has(a)) continue;
@@ -350,7 +357,17 @@ async function handleSet(args: string[]): Promise<void> {
   // the OOB delivery succeeded) still has a value to store instead of
   // silently persisting an empty string.
   let persistValue = secretValue;
-  const waitForServer = new Promise<boolean>((resolve) => {
+  // Outcomes: 'delivered'; 'no_server' (nothing answered on the socket);
+  // 'no_pending' (a live server has no request waiting for this name -- with
+  // --persist the value is still stored locally below); 'refused' (a live
+  // server answered ok:false for any other reason, e.g. the waiting request
+  // refused the value). A refusal is printed and never reported as delivered.
+  type ServerOutcome =
+    | { kind: 'delivered' }
+    | { kind: 'no_server' }
+    | { kind: 'no_pending'; error: string }
+    | { kind: 'refused'; error: string };
+  const waitForServer = new Promise<ServerOutcome>((resolve) => {
     const client = net.connect(sockPath, () => {
       const msg = JSON.stringify({ type: 'auth', member_name: name, password: secretValue, persist: finalPersist }) + '\n';
       secretValue = '';
@@ -368,33 +385,50 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          resolve(true);
+          resolve({ kind: 'delivered' });
         } else {
-          resolve(false);
+          const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
+          // An older server sends no reason; its no-pending text is recognised.
+          const noPending = resp.reason === 'no_pending'
+            || (resp.reason === undefined && error.startsWith('No pending auth for '));
+          resolve(noPending ? { kind: 'no_pending', error } : { kind: 'refused', error });
         }
       } catch {
-        console.error('✗ Invalid response from server.');
-        resolve(false);
+        resolve({ kind: 'refused', error: 'Invalid response from server.' });
       }
       client.end();
     });
 
     client.on('error', () => {
       // No server listening: handle based on persist flag
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
 
     client.on('close', () => {
       // If we haven't resolved yet, the server wasn't listening
-      resolve(false);
+      resolve({ kind: 'no_server' });
     });
   });
 
-  const delivered = await waitForServer;
+  const outcome = await waitForServer;
+  const delivered = outcome.kind === 'delivered';
+
+  if (outcome.kind === 'refused') {
+    persistValue = '';
+    console.error(`[FAIL] ${outcome.error}`);
+    // Pause only for an attended window: with no TTY on stdin there is nobody
+    // to press Enter (readline on an ended stdin would never settle).
+    if (serverLaunched && process.stdin.isTTY) await waitForEnterToClose();
+    process.exit(1);
+  }
 
   if (!delivered) {
     if (!persist) {
-      console.error(`ℹ No waiting request — use --persist to store.`);
+      if (outcome.kind === 'no_pending') {
+        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value; use --persist to store it.`);
+      } else {
+        console.error(`[INFO] No waiting request -- use --persist to store.`);
+      }
       process.exit(1);
     }
 
@@ -419,6 +453,25 @@ async function handleSet(args: string[]): Promise<void> {
     }
   }
   persistValue = '';
+}
+
+/**
+ * Hold a server-launched window open until the operator presses Enter (or
+ * stdin ends), so a refusal printed just before exit can be read.
+ */
+function waitForEnterToClose(): Promise<void> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      rl.close();
+      resolve();
+    };
+    rl.on('close', finish);
+    rl.question('Press Enter to close', () => finish());
+  });
 }
 
 /**

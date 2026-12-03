@@ -11,6 +11,7 @@ import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { createKbWorkClient } from '../../packages/apra-fleet-se/fleet-sprint/kb.mjs';
 import { selfMaintainer } from '../../packages/apra-fleet-se/test/helpers/kb-maintainer-fakes.mjs';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // End to end over a REAL git work tree acting as the kb_maintainer's checkout
 // (a bare origin plus one clone), with the REAL kb_bible_commit and kb_export
@@ -99,15 +100,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('bible admission on a real maintainer work tree: dirty edits never flip the verdict, commits do', () => {
+describe('bible admission on a real maintainer work tree: dirty edits never flip the verdict, commits do', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a dirty cited file leaves the entry admitted by both tools; committing a change refuses it in both', async () => {
     const id = await confirmedCiting('Admitted at HEAD', ['src/a.ts']);
     write('src/a.ts', 'export const a = 1; // dirty, not committed\n');
@@ -162,7 +163,7 @@ describe('bible admission on a real maintainer work tree: dirty edits never flip
   });
 });
 
-describe('the engine bible queue against the real kb_bible_commit: a transient basis_mismatch is retried, not lost', () => {
+describe('the engine bible queue against the real kb_bible_commit: a transient basis_mismatch is retried, not lost', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const MAINT = { id: 'maint-uuid', name: 'maint', type: 'local' };
 
   function engine() {

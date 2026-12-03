@@ -112,9 +112,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.apra-fleet/workflows/` | Installed workflows (`.installed.json` + one directory per workflow, built-in or user-authored); run with `apra-fleet workflow <name> [args...]` -- see `docs/authoring-workflows.md` |
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
-| `~/.claude/skills/pm/cost.js` | Auto-generated CJS module with sprint cost functions (all providers with PM) |
-| `~/.claude/workflows/auto-sprint.js` | Full auto-sprint workflow (Claude only) |
-| `~/.claude/skills/auto-sprint-args/` | Args contract for the `/auto-sprint` workflow (Claude only) |
+| `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
@@ -143,18 +141,14 @@ project-scope one also wins over the user-scope entry. Re-run `apra-fleet
 install` to (re)register. See "Dynamic Client Registration rejected (HTTP 404)" in
 [Troubleshooting](troubleshooting.md).
 
-### Two sprint entry points -- do not confuse them
+### The sprint engine
 
-`apra-fleet` ships **two separate, independently maintained** sprint
-implementations:
-
-| | `auto-sprint` (Claude Code workflow) | `fleet-sprint` (apra-fleet CLI workflow) |
-|---|---|---|
-| Written by | `install` (table above) | `install` populates `~/.apra-fleet/workflows/`; the engine ships as source inside the `@apralabs/apra-fleet` package |
-| Providers | Claude Code only | Any provider a fleet member is registered with (Claude, Codex, Copilot, Antigravity/agy, OpenCode) |
-| Source package | `packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js` | `packages/apra-fleet-se` (shipped unbundled as source) |
-| Model selection | Literal Claude model names | Fleet's `cheap`/`standard`/`premium` tier keywords, per-member |
-| How you run it | `/auto-sprint <bead-ids>` inside a Claude Code session (the Workflow tool) | `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ... --base ...`. See `packages/apra-fleet-se/docs/cli-reference.md` |
+`fleet-sprint` is the sprint engine: it runs against any provider a fleet
+member is registered with (Claude, Codex, Copilot, Antigravity/agy,
+OpenCode), uses Fleet's `cheap`/`standard`/`premium` tier keywords per
+member, and ships unbundled as source in `packages/apra-fleet-se`. Run it
+with `apra-fleet workflow fleet-sprint --issue ... --members ... --branch ...
+--base ...` (see `packages/apra-fleet-se/docs/cli-reference.md`).
 
 There is no separate `fleet-sprint` bin: the root package's `bin` field
 contains only `apra-fleet`, and the engine is reached through

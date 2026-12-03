@@ -16,6 +16,7 @@ import { getKbProviders, getGlobalKbProvider } from '../../src/services/knowledg
 import { requireSqliteProject } from '../../src/services/knowledge/require-sqlite-project.js';
 import { computeFileHash } from '../../src/services/knowledge/file-hash.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER mixed-tier reads (a tier list naming CONFIRMED plus another tier):
 // the CONFIRMED part comes from the member's checkout bible view, the other
@@ -126,19 +127,19 @@ beforeAll(async () => {
       },
     ],
   }), 'utf-8');
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_query in a MEMBER session with a mixed tier list', () => {
+describe('kb_query in a MEMBER session with a mixed tier list', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('returns the bible CONFIRMED entry and the caller\'s own capture, never another member\'s', async () => {
     // An explicit limit keeps the full row shape and the L2 fetch this test checks.
     const out = JSON.parse(await as(memberA, () => kbQuery({ query: WORD, confidence: [...MIXED], limit: 20 })));
@@ -188,7 +189,7 @@ describe('kb_query in a MEMBER session with a mixed tier list', () => {
 
 });
 
-describe('kb_list in a MEMBER session with a mixed tier list', () => {
+describe('kb_list in a MEMBER session with a mixed tier list', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('returns the bible CONFIRMED entries and the caller\'s own captures, never another member\'s, bible half first', async () => {
     const out = JSON.parse(await as(memberA, () => kbList({ confidence: [...MIXED] })));
     const got = ids(out.results);
@@ -238,7 +239,7 @@ function statusByFile(out: Ctx): Record<string, string> {
   return by;
 }
 
-describe('kb_session_prime in a MEMBER session with a mixed tier list', () => {
+describe('kb_session_prime in a MEMBER session with a mixed tier list', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const prime = (member: string, confidence?: string[]) => as(member, async () => JSON.parse(await kbSessionPrime({
     hint_modules: [WORD], session_files: FILES,
     ...(confidence ? { confidence: confidence as Array<'CONFIRMED' | 'INFERRED' | 'UNVERIFIED'> } : {}),
@@ -283,7 +284,7 @@ describe('kb_session_prime in a MEMBER session with a mixed tier list', () => {
   });
 });
 
-describe('kb_context in a MEMBER session with a mixed tier list', () => {
+describe('kb_context in a MEMBER session with a mixed tier list', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const context = (member: string, confidence?: string[]) => as(member, async () => JSON.parse(await kbContext({
     files: FILES,
     ...(confidence ? { confidence: confidence as Array<'CONFIRMED' | 'INFERRED' | 'UNVERIFIED'> } : {}),
@@ -317,7 +318,7 @@ describe('kb_context in a MEMBER session with a mixed tier list', () => {
   });
 });
 
-describe('FULL session with the same mixed tier list is unchanged (no bible-view split)', () => {
+describe('FULL session with the same mixed tier list is unchanged (no bible-view split)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const full = <T>(fn: () => Promise<T>): Promise<T> => {
     vi.spyOn(process, 'cwd').mockReturnValue(repo);
     return runWithSessionMember(undefined, fn);
@@ -353,7 +354,7 @@ describe('FULL session with the same mixed tier list is unchanged (no bible-view
 // requested tier, so it is still returned; another member's DB-only CONFIRMED
 // entry is not (CONFIRMED is the bible's for everything but own captures).
 // Own word and files (F4/F5) keep the shared fixtures' exact lists untouched.
-describe('MEMBER mixed-tier reads keep the caller\'s own CONFIRMED-in-DB captures', () => {
+describe('MEMBER mixed-tier reads keep the caller\'s own CONFIRMED-in-DB captures', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const WORD2 = 'gearpromo';
   const F4 = 'src/f4.ts';
   const F5 = 'src/f5.ts';
@@ -405,7 +406,7 @@ describe('MEMBER mixed-tier reads keep the caller\'s own CONFIRMED-in-DB capture
     expect(stored).toHaveLength(4);
     for (const e of stored) expect(e.confidence).toBe('CONFIRMED');
     for (const id of [aConf, bConf, aCtxF4, bCtxF5]) expect(BIBLE_IDS()).not.toContain(id);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('kb_query returns the caller\'s own CONFIRMED-in-DB capture, not another member\'s', async () => {
     const out = JSON.parse(await as(memberA, () => kbQuery({ query: WORD2, confidence: [...MIXED], limit: 20 })));
@@ -444,7 +445,7 @@ describe('MEMBER mixed-tier reads keep the caller\'s own CONFIRMED-in-DB capture
   });
 });
 
-describe('MEMBER mixed-tier reads with a limit are a superset of the CONFIRMED-only read', () => {
+describe('MEMBER mixed-tier reads with a limit are a superset of the CONFIRMED-only read', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // An own INFERRED capture whose id sorts before every bible id: under an
   // id-sorted merge it would push bible entries out of a limited result.
   let firstOwn: string;
@@ -458,7 +459,7 @@ describe('MEMBER mixed-tier reads with a limit are a superset of the CONFIRMED-o
       source_files: ['src/sprocket.ts'], symbols: ['sprocketZero'],
       tags: [`member:${memberA}`], flagged_for_review: false, author: 'doer', source: 'session', confidence: 'INFERRED',
     } as Parameters<typeof db.capture>[0], { preferredId: firstOwn } as never);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('the fixture id really sorts before every bible id', () => {
     for (const id of BIBLE_IDS()) expect(firstOwn < id).toBe(true);
@@ -492,7 +493,7 @@ describe('MEMBER mixed-tier reads with a limit are a superset of the CONFIRMED-o
   });
 });
 
-describe('kb_query in a MEMBER session: default read with a global CONFIRMED row and many own captures', () => {
+describe('kb_query in a MEMBER session: default read with a global CONFIRMED row and many own captures', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const GW = 'gizmoquuxmix';
   it('the mixed default result contains every row of the CONFIRMED-only result', async () => {
     const globalKb = await getGlobalKbProvider();
@@ -528,7 +529,7 @@ describe('kb_query in a MEMBER session: default read with a global CONFIRMED row
 // file, different content, links the new entry to its predecessor) so
 // related_claims is non-empty and a leak would show. A bible entry can carry no
 // edge here: the checkout bible view imports verbatim, with no AUDN and no links.
-describe('kb_query expand_related in a MEMBER session with a mixed tier list', () => {
+describe('kb_query expand_related in a MEMBER session with a mixed tier list', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const WORD3 = 'cogwheel';
   const SYM = 'cogwheelShared';
   const FILE = 'src/cogwheel.ts';
@@ -565,7 +566,7 @@ describe('kb_query expand_related in a MEMBER session with a mixed tier list', (
     const edge = (x: string, y: string) => links.some(l => (l.from_id === x && l.to_id === y) || (l.from_id === y && l.to_id === x));
     expect(edge(aTop, aBase)).toBe(true);
     expect(edge(aTop, bLinked)).toBe(true);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   const related = async (member: string) => {
     const out = JSON.parse(await as(member, () => kbQuery({ query: member === memberA ? TOP_WORD : WORD3, confidence: [...MIXED], expand_related: true, limit: 20 })));

@@ -448,6 +448,11 @@ export const GUARDED_MODULES = [
     // Per-dispatch kb_* and code_* accounting: reads session_stats through the
     // injected memberCall around each dispatch. No command() or agent() site.
     'dispatch-accounting.mjs',
+    // KB usage telemetry (kb_used / kb_wrong vetting, [kb-usage] line, per-entry
+    // counts): pure and in-memory, no command() or agent() site.
+    'kb-usage.mjs',
+    // KB-off switch helpers (stub injection, schema kb_* stripping): pure, no command() or agent() site.
+    'kb-off.mjs',
     // NEEDS-DECISION recording: member_name-bearing command() sites (the
     // decision bead create and the work-bead note, each staged through
     // stageCommandBodyMemberSide), no agent(), no push of its own (callers

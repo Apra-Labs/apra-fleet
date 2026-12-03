@@ -10,6 +10,7 @@ import { isolateGitConfig } from './isolate-git-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -18,12 +19,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-setup-worktree'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-setup-worktree', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -82,16 +83,16 @@ beforeEach(() => {
   rootDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-setup-wt-')));
   savedConfig = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf-8') : null;
   fs.rmSync(configPath, { force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   fs.rmSync(rootDir, { recursive: true, force: true });
   if (savedConfig === null) fs.rmSync(configPath, { force: true });
   else fs.writeFileSync(configPath, savedConfig);
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_setup hook install resolves the hooks dir through git', () => {
+describe('kb_setup hook install resolves the hooks dir through git', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('installs the hook from a linked worktree into the main repo hooks dir', async () => {
     const main = path.join(rootDir, 'main');
     const wt = path.join(rootDir, 'wt');
@@ -141,7 +142,7 @@ describe('kb_setup hook install resolves the hooks dir through git', () => {
   });
 });
 
-describe('kb_setup never overwrites a post-commit hook it did not write', () => {
+describe('kb_setup never overwrites a post-commit hook it did not write', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const SKIP_PREFIX = 'Skipped git hook: ';
 
   function defaultHookPath(repo: string): string {

@@ -9,6 +9,7 @@ import { FLEET_DIR } from '../../src/paths.js';
 import { decryptPassword } from '../../src/utils/crypto.js';
 import { credentialSet, credentialDelete } from '../../src/services/credential-store.js';
 import { isolateGitConfig } from './isolate-git-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const configPath = path.join(FLEET_DIR, 'knowledge', 'config.json');
 const NAME = 'KBSETUP_REF_TEST';
@@ -26,7 +27,7 @@ beforeEach(() => {
   savedConfig = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf-8') : null;
   fs.rmSync(configPath, { force: true });
   credentialSet(NAME, CANARY, true, 'allow');
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   credentialDelete(NAME);
@@ -34,7 +35,7 @@ afterEach(() => {
   if (savedConfig === null) fs.rmSync(configPath, { force: true });
   else fs.writeFileSync(configPath, savedConfig);
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 const hookPath = () => path.join(tmpDir, '.git', 'hooks', 'post-commit');
 const readConfig = () => JSON.parse(fs.readFileSync(configPath, 'utf-8'));
@@ -43,7 +44,7 @@ function writeConfig(content: string): void {
   fs.writeFileSync(configPath, content);
 }
 
-describe('kb_setup named secret token', () => {
+describe('kb_setup named secret token', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('stores only the placeholder for an existing secret', async () => {
     const out = await kbSetup({ remote: REMOTE, token: `{{secret.${NAME}}}` }, { folder: tmpDir });
     expect(JSON.parse(out).success).toBe(true);
@@ -161,7 +162,7 @@ describe('kb_setup named secret token', () => {
   });
 });
 
-describe('kb_setup literal token regression', () => {
+describe('kb_setup literal token regression', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes token_encrypted for a literal token, no token_ref', async () => {
     const token = crypto.randomBytes(8).toString('hex');
     await kbSetup({ remote: REMOTE, token }, { folder: tmpDir });

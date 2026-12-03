@@ -96,11 +96,6 @@ const fleetSkills = collectFiles(join(root, 'skills', 'fleet'), 'skills/fleet');
 // nothing left for dist-pm.mjs to resolve here.)
 const agentsDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents');
 const agents = collectFiles(agentsDir, 'packages/apra-fleet-se/apra-pm/agents', 'packages/apra-fleet-se/apra-pm/agents');
-const autoSprintArgsSkill = collectFiles(
-  join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', 'auto-sprint-args'),
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args',
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args'
-);
 // fleet-sprint-cli helper skill -- ships inside the fleet-sprint package and is
 // installed for EVERY LLM provider (not provider-specific).
 const fleetSprintCliSkill = collectFiles(
@@ -151,17 +146,6 @@ if (Object.keys(skills).length === 0) {
 if (Object.keys(agents).length === 0) {
   console.error('Error: apra-pm directory is missing (agents is empty).');
   process.exit(1);
-}
-
-// Workflows: apra-pm source preferred, dist/ fallback (from dist-pm.mjs copy)
-const workflowsVendorDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows');
-const workflowsDistDir = join(root, 'dist', 'workflows');
-const workflowsSrcDir = existsSync(workflowsVendorDir) ? workflowsVendorDir : workflowsDistDir;
-const workflows = {};
-if (existsSync(workflowsSrcDir)) {
-  for (const [name, assetPath] of Object.entries(collectFiles(workflowsSrcDir, workflowsSrcDir.replace(/\\/g, '/'), workflowsSrcDir.replace(/\\/g, '/')))) {
-    if (name.endsWith('.js')) workflows[name] = assetPath;
-  }
 }
 
 // Workflow runtime: the two @apralabs packages (workflow engine + client) plus
@@ -222,8 +206,19 @@ const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
 // test/docs/scripts) plus the hello-world example authored in-repo.
+// docs/ is excluded from the package tree, except the one doc the runtime
+// points operators at (the beads size warning names its installed path).
+// Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
+const FLEET_SPRINT_SHIPPED_DOCS = ['docs/beads-maintenance-playbook.md'];
+for (const rel of FLEET_SPRINT_SHIPPED_DOCS) {
+  if (!existsSync(join(root, 'packages', 'apra-fleet-se', rel))) {
+    console.error(`Error: packages/apra-fleet-se/${rel} is missing.`);
+    process.exit(1);
+  }
+}
 const builtinWorkflows = {
   ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
+  ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
 };
 
@@ -236,11 +231,9 @@ const manifest = {
   skills,
   fleetSkills,
   agents,
-  workflows,
   workflowRuntime,
   agentSchemas,
   builtinWorkflows,
-  autoSprintArgsSkill,
   fleetSprintCliSkill,
   fleetSupervisorSkill,
   claudePlugins,
@@ -253,11 +246,9 @@ console.log(`  Scripts:      ${Object.keys(scripts).length} files`);
 console.log(`  Skills (pm):  ${Object.keys(skills).length} files`);
 console.log(`  Skills (fleet): ${Object.keys(fleetSkills).length} files`);
 console.log(`  Agents:       ${Object.keys(agents).length} files`);
-console.log(`  Workflows:    ${Object.keys(workflows).length} files`);
 console.log(`  Workflow runtime:   ${Object.keys(workflowRuntime).length} files`);
 console.log(`  Agent schemas:      ${Object.keys(agentSchemas).length} files`);
 console.log(`  Built-in workflows: ${Object.keys(builtinWorkflows).length} files`);
-console.log(`  Skill (auto-sprint-args): ${Object.keys(autoSprintArgsSkill).length} files`);
 console.log(`  Skill (fleet-sprint-cli): ${Object.keys(fleetSprintCliSkill).length} files`);
 console.log(`  Skill (fleet-supervisor): ${Object.keys(fleetSupervisorSkill).length} files`);
 console.log(`  Claude plugins (fleet-status mod): ${Object.keys(claudePlugins).length} files`);
@@ -293,11 +284,6 @@ for (const [, relPath] of Object.entries(agents)) {
   assets[relPath] = join(root, relPath);
 }
 
-// Add auto-sprint.js workflow as a named asset for SEA extraction
-for (const [name, relPath] of Object.entries(workflows)) {
-  assets[name] = existsSync(relPath) ? relPath : join(root, relPath);
-}
-
 // Add workflow-runtime, agent-schema, and built-in-workflow files
 for (const [, relPath] of Object.entries(workflowRuntime)) {
   assets[relPath] = join(root, relPath);
@@ -306,10 +292,6 @@ for (const [, relPath] of Object.entries(agentSchemas)) {
   assets[relPath] = join(root, relPath);
 }
 for (const [, relPath] of Object.entries(builtinWorkflows)) {
-  assets[relPath] = join(root, relPath);
-}
-// Add auto-sprint-args skill files
-for (const [, relPath] of Object.entries(autoSprintArgsSkill)) {
   assets[relPath] = join(root, relPath);
 }
 // Add fleet-sprint-cli skill files
@@ -324,6 +306,30 @@ for (const [, relPath] of Object.entries(fleetSupervisorSkill)) {
 for (const [, relPath] of Object.entries(claudePlugins)) {
   assets[relPath] = join(root, relPath);
 }
+
+// onnxruntime-web WASM binary for the KB embedder. The asset name must equal
+// WASM_SEA_ASSET in src/services/knowledge/embedding/embedder.ts. Embedded
+// (rather than fetched at runtime) so the binary works offline and stays
+// version-locked to the Emscripten glue esbuild bundled from the same
+// package; the embedding MODEL is never shipped (it downloads on first use).
+const ortWasm = join(root, 'node_modules', 'onnxruntime-web', 'dist', 'ort-wasm-simd-threaded.wasm');
+if (!existsSync(ortWasm)) {
+  console.error('Error: node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm is missing (KB embedder runtime).');
+  console.error('Run: npm install');
+  process.exit(1);
+}
+assets['onnxruntime-web/ort-wasm-simd-threaded.wasm'] = ortWasm;
+
+// KB embed worker script (built by build-sea.mjs). The asset name must equal
+// EMBED_WORKER_SEA_ASSET in src/services/knowledge/embedding/worker-runtime.ts:
+// in the binary the worker is started from this asset's source (eval), since
+// a SEA has no script file on disk.
+const embedWorker = join(distDir, 'kb-embed-worker.cjs');
+if (!existsSync(embedWorker)) {
+  console.error('Error: dist/kb-embed-worker.cjs is missing (KB embed worker). Run: npm run build:sea');
+  process.exit(1);
+}
+assets['kb/embed-worker.cjs'] = embedWorker;
 
 const seaConfig = {
   main: join(distDir, 'sea-bundle.cjs'),

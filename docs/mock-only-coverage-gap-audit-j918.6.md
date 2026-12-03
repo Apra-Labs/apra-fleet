@@ -139,7 +139,7 @@ mid-run, and is not counted as a suite result either way.)
 **Known residual flake, out of this bead's scope:** that first, discarded
 run did surface a real but unrelated concurrency defect --
 `test/golden-transcript.test.mjs`'s `runGoldenScenario()` uses a hardcoded
-branch (`auto-sprint/mock-sprint`) and never sets
+branch (`fleet-sprint/mock-sprint`) and never sets
 `APRA_FLEET_SPRINT_LOCK_DIR`, unlike `test/helpers/mock-sprint-harness.mjs`'s
 `runMockSprint` (apra-fleet-ot2z.14) and
 `test/golden-transcript-3bead.test.mjs`, both of which isolate their sprint

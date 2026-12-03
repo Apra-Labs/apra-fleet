@@ -9,6 +9,7 @@ import { kbExport } from '../../src/tools/kb-export.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit removes bible entries the maintainer KB holds as superseded
 // or invalidated, and lists each removal (id + reason) in the response and the
@@ -112,15 +113,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit removes superseded and invalidated entries', () => {
+describe('kb_bible_commit removes superseded and invalidated entries', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('removes a superseded and an invalidated entry at the next commit, listing id and reason in the response and the commit message', async () => {
     const { a, b, c } = await seedBible();
     await supersede(a, 'Alpha', 'src/alpha.ts');
@@ -228,7 +229,7 @@ describe('kb_bible_commit removes superseded and invalidated entries', () => {
   });
 });
 
-describe('bibleCommitMessage', () => {
+describe('bibleCommitMessage', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('keeps the single-line subject when nothing is removed', () => {
     expect(bibleCommitMessage(2, [], 5)).toBe('chore(kb): commit 2 confirmed entries to the knowledge bible -- 5 total');
   });

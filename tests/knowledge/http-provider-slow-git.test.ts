@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { HttpKbProvider } from '../../src/services/knowledge/http-provider.js';
 import { headCommitReader } from '../../src/services/knowledge/repository-header.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // A slow git HEAD read must never block the event loop, and a request issued
 // while it runs is served with the previous X-Repository-Commit
@@ -63,11 +64,11 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(() => {
   seen.length = 0;
@@ -93,14 +94,14 @@ beforeEach(() => {
   savedEnv = { FAKE_GIT_MODE_FILE: process.env.FAKE_GIT_MODE_FILE };
   process.env.FAKE_GIT_MODE_FILE = modeFile;
   process.env.PATH = `${binDir}${path.delimiter}${savedPath ?? ''}`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   process.env.PATH = savedPath;
   if (savedEnv.FAKE_GIT_MODE_FILE === undefined) delete process.env.FAKE_GIT_MODE_FILE;
   else process.env.FAKE_GIT_MODE_FILE = savedEnv.FAKE_GIT_MODE_FILE;
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 async function withProvider(ttlMs: number, body: (p: HttpKbProvider) => Promise<void>): Promise<void> {
   const provider = new HttpKbProvider(baseUrl, TOKEN, {
@@ -114,7 +115,7 @@ async function withProvider(ttlMs: number, body: (p: HttpKbProvider) => Promise<
   }
 }
 
-describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not block KB HTTP requests', () => {
+describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not block KB HTTP requests', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('keeps the event loop responsive, serves the stale commit during the refresh, then the new one', async () => {
     const first = realGit(repo, 'rev-parse', 'HEAD');
     await withProvider(0, async provider => {

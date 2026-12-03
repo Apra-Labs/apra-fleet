@@ -49,13 +49,9 @@ const distDir = join(root, 'dist');
 
 const submoduleSkills = join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'skills', 'pm');
 const submoduleAgents = join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents');
-const submoduleWorkflows = join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows');
-const submoduleArgsSkill = join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', 'auto-sprint-args');
 
 const distSkills = join(distDir, 'skills', 'pm');
 const distAgents = join(distDir, 'agents');
-const distWorkflows = join(distDir, 'workflows');
-const distArgsSkill = join(distDir, 'skills', 'auto-sprint-args');
 
 // fleet-sprint-cli skill: sourced from the fleet-sprint package (NOT apra-pm),
 // vendored to dist/ so npm-global installs (no packages/ tree) still find it.
@@ -74,18 +70,6 @@ if (isNonEmptyDir(submoduleSkills) && isNonEmptyDir(submoduleAgents)) {
   cpSync(submoduleAgents, distAgents, { recursive: true });
   console.log(`Vendored agents -> dist/agents`);
   injectGraphSemantics(distAgents);
-
-  if (existsSync(submoduleWorkflows)) {
-    mkdirSync(distWorkflows, { recursive: true });
-    cpSync(submoduleWorkflows, distWorkflows, { recursive: true });
-    console.log(`Vendored .claude/workflows -> dist/workflows`);
-  }
-
-  if (existsSync(submoduleArgsSkill)) {
-    mkdirSync(distArgsSkill, { recursive: true });
-    cpSync(submoduleArgsSkill, distArgsSkill, { recursive: true });
-    console.log(`Vendored .claude/skills/auto-sprint-args -> dist/skills/auto-sprint-args`);
-  }
 
   if (existsSync(fleetSprintCliSkill)) {
     mkdirSync(distCliSkill, { recursive: true });

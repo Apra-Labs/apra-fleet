@@ -20,6 +20,7 @@ import { commitWorkTree } from '../helpers/commit-work-tree.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -30,12 +31,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // (E-KB-HTTP-PROJECT-MISMATCH naming the other suite's kb-server project).
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-withdrawal-round-trip'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-withdrawal-round-trip', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -161,7 +162,7 @@ beforeEach(async () => {
   providerB = new SqliteProvider(path.join(root, 'kb-b.sqlite'), cloneB);
   await providerA.init();
   await providerB.init();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   providerA.close();
@@ -173,7 +174,7 @@ afterEach(() => {
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   expect(fs.existsSync(root)).toBe(false);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 /** Route the SQLite scenarios' handlers to the two clones' providers. */
 function useSqliteProviders(): void {
@@ -183,7 +184,7 @@ function useSqliteProviders(): void {
   });
 }
 
-describe('merge-carried withdrawals, end to end', () => {
+describe('merge-carried withdrawals, end to end', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('scenario 1 (SQLite): branch tombstone, deferred before the merge, applied from the merged base ref', async () => {
     useSqliteProviders();
     const { y } = await publishBaseEntry();

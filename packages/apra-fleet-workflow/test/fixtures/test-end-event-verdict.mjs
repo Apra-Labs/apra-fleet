@@ -1,5 +1,5 @@
 // Fixture for apra-fleet-workflow-sprint-state.test.mjs (apra-fleet-eft.2.2).
-// Returns a { verdict, prUrl } shaped result, like the auto-sprint runner's
+// Returns a { verdict, prUrl } shaped result, like the fleet-sprint runner's
 // own workflow script return value, so the "end" handler's enrichment of
 // state.result (src/viewer/index.mjs, apra-fleet-eft.37.3 -- core stores the
 // return value WHOLESALE and opaquely, it never mints verdict/prUrl by name)

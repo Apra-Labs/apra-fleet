@@ -9,6 +9,7 @@ import { kbExport } from '../../src/tools/kb-export.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit admission = kb_export (scope=project) admission: both pass a
 // CONFIRMED entry only through the shared bible basis predicate, against a REAL
@@ -87,15 +88,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit admission (shared basis predicate)', () => {
+describe('kb_bible_commit admission (shared basis predicate)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('scenario 1: a CONFIRMED id whose cited file is unchanged is merged and committed', async () => {
     writeSrc('src/a.ts', 'export const a = 1;\n');
     const id = await confirmedCiting('Unchanged', ['src/a.ts']);

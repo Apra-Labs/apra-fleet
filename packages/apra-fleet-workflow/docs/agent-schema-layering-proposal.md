@@ -2,7 +2,7 @@
 
 Status: implemented. This document records the design that the role-contract
 layering across `packages/apra-fleet-se/apra-pm` (the agent-role definitions consumed by
-fleet members), `packages/apra-fleet-se/fleet-sprint/contracts.mjs` (auto-sprint's
+fleet members), `packages/apra-fleet-se/fleet-sprint/contracts.mjs` (fleet-sprint's
 application-layer adapter), and `packages/apra-fleet-workflow/src/workflow/index.mjs`'s
 `agent()` schema handling now follows, plus the reasoning that produced it. Code in all
 three places cross-references the section numbers below, so they are stable.
@@ -17,7 +17,7 @@ Each agent role owns its own contract. `apra-pm` ships a real JSON Schema file p
 direction -- `agents/schemas/<role>-output.json` and `agents/schemas/<role>-input.json` --
 next to the role's `agents/<role>.md` prose. Every caller that wants structured output
 **reads** those files rather than re-authoring a parallel schema; `contracts.mjs` is the
-reader/re-exporter for auto-sprint, with a `$id`-major-version pin that fails loudly at
+reader/re-exporter for fleet-sprint, with a `$id`-major-version pin that fails loudly at
 module load if a package update changes a contract. Input schemas are never shown to the
 LLM: they are a caller-side pre-flight check run before any dispatch. Where a schema is also
 present in the dispatch prompt, the personas declare that prompt-side schema authoritative,
@@ -28,7 +28,7 @@ so a model shown two statements of the same contract has a deterministic tiebrea
 `packages/apra-fleet-se/apra-pm` is a generic, reusable agent-role package. Its `agents/*.md`
 files are consumed by at least three distinct callers:
 
-1. **auto-sprint** (`packages/apra-fleet-se/fleet-sprint/runner.js`) via the
+1. **fleet-sprint** (`packages/apra-fleet-se/fleet-sprint/runner.js`) via the
    fleet -- `agent(prompt, { agentType: 'reviewer', ... })`.
 2. **The manual pm skill** (`packages/apra-fleet-se/apra-pm/skills/pm/SKILL.md`) -- a human or
    Claude Code orchestrator session dispatching the same roles as local
@@ -62,18 +62,12 @@ its own `planner-output.json` is a thin routable report over that work (`status`
 `featureIds`/`taskIds` it touched), which replaced an earlier free-prose "confirm with any text
 when done" dispatch.
 
-The check that keeps this true is a grep of `agents/` for caller names (`auto-sprint`,
+The check that keeps this true is a grep of `agents/` for caller names (`fleet-sprint`,
 `contracts.mjs`, `apra-fleet-se`, `apra-fleet-workflow`, `runner.js`).
 
-### 1.2 `skills/pm/*` and the intra-repo auto-sprint
+### 1.2 `skills/pm/*`
 
-`apra-pm` ships its own workflow at `.claude/workflows/auto-sprint.js`. Most `skills/pm`
-mentions of "auto-sprint" refer to that sibling file, not to `packages/apra-fleet-se` --
-same-repo coupling, not a cross-repo layering violation. The name collision with
-`apra-fleet-se/fleet-sprint` invites confusion, so the distinction is worth keeping in mind
-when reading those files.
-
-The rule that applies intra-repo too: a role's output shape is defined by the role's own
+The same rule applies intra-repo: a role's output shape is defined by the role's own
 contract, never by a workflow's private schema constant. `skills/pm/cost.md` describes the
 `taskAssignments` shape by pointing at `agents/schemas/plan-reviewer-output.json`, not at a
 workflow-private `PLAN_REVIEW_SCHEMA`.
@@ -129,7 +123,7 @@ reinforcement -- with a documented precedence clause as a belt for any residual 
 ### 2.4 The drift this replaced
 
 Before role-owned schema files existed, each role contract had three independent copies:
-`apra-pm`'s own `.claude/workflows/auto-sprint.js` inline schemas, `contracts.mjs`'s
+`apra-pm`'s own workflow script's inline schemas, `contracts.mjs`'s
 hand-copied literals, and each `.md`'s Output-schema prose. They had already drifted -- the
 reviewer verdict enum was `'CHANGES NEEDED'` (space) in one and `'CHANGES_NEEDED'`
 (underscore) in the other two; doer's status enum, its required `closedIds`, and the integ
@@ -179,7 +173,7 @@ declaration** instead of defining a parallel one.
 
 - Pro: matches reality -- the schemas in contracts.mjs were reverse-engineered
   *from* the `.md` prose in the first place. Ownership follows authorship.
-- Pro: one physical source per contract; drift between auto-sprint, the pm
+- Pro: one physical source per contract; drift between fleet-sprint, the pm
   skill, and any future caller becomes impossible rather than merely
   discouraged.
 - Pro: the manual pm skill keeps a real contract with zero extra machinery --
@@ -251,7 +245,7 @@ itself.** Concretely:
      orchestrator is reading; plain text otherwise. Agents also treat their
      *inputs* as possibly structured or textual -- the `wrapUntrustedBlock`
      fencing from contracts.mjs covers the untrusted-input side.
-3. **`contracts.mjs` is auto-sprint's thin adapter, not the canonical
+3. **`contracts.mjs` is fleet-sprint's thin adapter, not the canonical
    source.** It keeps everything genuinely application-level
    (`ROLES`, `normalizeRole`/`validateRole`, `wrapUntrustedBlock`,
    `appendSchemaInstruction`, and `finalVerdict` -- which correctly has no
@@ -273,17 +267,6 @@ itself.** Concretely:
    parallel definition; the dispatch-time schema is the one validated and is
    authoritative at the member per the persona's precedence clause.
 5. **Drift guards** (the versioning story):
-   - apra-pm's own `.claude/workflows/auto-sprint.js` no longer hand-writes its
-     role schemas: its `REVIEW_SCHEMA`, `PLAN_REVIEW_SCHEMA`,
-     `DOER_STATUS_SCHEMA`, `INTEG_RUN_SCHEMA`, `CI_SCHEMA` and `HARVEST_SCHEMA`
-     are generated from `agents/schemas/*.json` by
-     `scripts/gen-auto-sprint-schemas.mjs`, inside a marked
-     `ROLE_SCHEMAS_GENERATED` block. Workflow-private schemas that are not role
-     contracts (`SETUP_SCHEMA`, `SHELL_OUTPUTS_SCHEMA`,
-     `BEADS_BLOCKERS_SCHEMA`, `READY_STREAKS_SCHEMA`) rightly stay inline --
-     they are call-site-owned, which is exactly the boundary this design
-     draws: *role* contracts belong to the role; *orchestration* contracts
-     belong to the orchestrator.
    - An apra-fleet-se test loads, compiles, and version-pins the vendored files,
      so a package bump that drifts a contract fails CI.
 
@@ -310,8 +293,6 @@ single source with a deterministic tiebreak.
   `.md` whose prose it mirrors. A role carries only the directions that apply
   to it: planner and kb-reconciler have an output schema but no input schema,
   because no caller assembles a required dispatch context for them.
-- `.claude/workflows/auto-sprint.js`'s role schemas are generated from those
-  files (`scripts/gen-auto-sprint-schemas.mjs`) rather than hand-copied.
 
 ### 5.2 In contracts.mjs
 
@@ -343,7 +324,7 @@ runner.js is a bug: it reintroduces the copy this design exists to remove.
 2. Double specification becomes single-source redundancy with a
    deterministic tiebreak -- no more coin-flip between contradictory schemas,
    no repair-loop burn from enum drift.
-3. auto-sprint, the manual pm skill, and apra-pm's own workflow cannot drift
+3. fleet-sprint and the manual pm skill cannot drift
    apart: they read the same files, and version pins turn any future contract
    change into a loud CI failure on both sides.
 4. Graceful degradation is preserved and written down in the personas:

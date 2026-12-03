@@ -11,6 +11,7 @@ import {
   isValidBranchValue,
   resolveRepositoryIdentity,
 } from '../../src/services/knowledge/repository-header.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Obviously fake credential material: it must never survive normalisation.
 const FAKE_SECRET = 'NOT_A_REAL_KEY';
@@ -23,7 +24,7 @@ function makeDir(): string {
 }
 afterAll(() => {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
@@ -31,7 +32,7 @@ function git(cwd: string, args: string[]): string {
   }).trim();
 }
 
-describe('normaliseRepositoryRemote', () => {
+describe('normaliseRepositoryRemote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it.each([
     ['https://github.com/Apra-Labs/apra-fleet.git', 'github.com/Apra-Labs/apra-fleet'],
     ['https://github.com/Apra-Labs/apra-fleet', 'github.com/Apra-Labs/apra-fleet'],
@@ -152,7 +153,7 @@ describe('normaliseRepositoryRemote', () => {
   });
 });
 
-describe('isValidRepositoryValue (mirrors the receiving server)', () => {
+describe('isValidRepositoryValue (mirrors the receiving server)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('refuses a scheme, user info before the host, spaces and over-long values', () => {
     expect(isValidRepositoryValue('github.com/o/r')).toBe(true);
     expect(isValidRepositoryValue('github.com/o/r@v1')).toBe(true);
@@ -164,7 +165,7 @@ describe('isValidRepositoryValue (mirrors the receiving server)', () => {
   });
 });
 
-describe('headCommitReader / resolveRepositoryIdentity', () => {
+describe('headCommitReader / resolveRepositoryIdentity', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('reads the HEAD sha of a local repo; after the TTL it serves the stale sha and refreshes in the background', async () => {
     const dir = makeDir();
     git(dir, ['init', '-q', '.']);
@@ -243,7 +244,7 @@ describe('headCommitReader / resolveRepositoryIdentity', () => {
   });
 });
 
-describe('branchHeaderValue escapes percent', () => {
+describe('branchHeaderValue escapes percent', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a branch literally named a%C3%A9 differs from a + e-acute', () => {
     const literal = branchHeaderValue('a%C3%A9');
     const accented = branchHeaderValue('a\u00e9');

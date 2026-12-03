@@ -11,6 +11,7 @@ import { kbPromote } from '../../src/tools/kb-promote.js';
 import { isToolInScope, memberToolScope } from '../../src/services/tool-scope.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit (and kb_export provenance) against a REAL temp git setup: a
 // bare origin plus a clone. The tool runs in the clone; the bare origin's refs
@@ -99,15 +100,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit', () => {
+describe('kb_bible_commit', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('merges exactly the given ids into the existing bible, commits locally, and does not push', async () => {
     const a = await confirmed(provider, 'Alpha');
     const b = await confirmed(provider, 'Beta');
@@ -188,7 +189,7 @@ describe('kb_bible_commit', () => {
   });
 });
 
-describe('kb_bible_commit: concurrent change, retried after a rejected rebase', () => {
+describe('kb_bible_commit: concurrent change, retried after a rejected rebase', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('after rebase --abort, dropping the local bible commit, pulling and re-running with the same ids, the bible holds both clones\' entries', async () => {
     // Clone 1 commits its round locally (not pushed yet).
     const mine = await confirmed(provider, 'Mine');
@@ -237,7 +238,7 @@ describe('kb_bible_commit: concurrent change, retried after a rejected rebase', 
   });
 });
 
-describe('bible provenance names the target base branch, not HEAD', () => {
+describe('bible provenance names the target base branch, not HEAD', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_bible_commit writes the given baseBranch/baseCommit even when HEAD is on a different branch', async () => {
     const base = git(clone, ['rev-parse', 'HEAD']).trim();
     git(clone, ['checkout', '--quiet', '-b', 'feature/sprint-work']);
@@ -271,7 +272,7 @@ describe('bible provenance names the target base branch, not HEAD', () => {
 // populated end to end: a capture -> promote -> bible commit -> export round
 // trip exports a CONFIRMED entry whose cited files are unchanged and leaves
 // out one whose cited file changed after capture.
-describe('capture -> promote -> bible commit -> export round trip (basis filter)', () => {
+describe('capture -> promote -> bible commit -> export round trip (basis filter)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   async function confirmedCiting(title: string, file: string): Promise<string> {
     const { id } = await provider.capture(makeInput({
       title, summary: 'Summary of ' + title, symbols: ['sym' + title], source_files: [file],
@@ -334,7 +335,7 @@ describe('capture -> promote -> bible commit -> export round trip (basis filter)
 // promote of an already-CONFIRMED entry with a drifted basis re-stamps it
 // (rebased), so a reviewer re-verification turns a basis_mismatch skip into a
 // merge. A basis_mismatch skip names the files behind it (changed_files).
-describe('kb_promote basis stamp at HEAD and kb_bible_commit changed_files', () => {
+describe('kb_promote basis stamp at HEAD and kb_bible_commit changed_files', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const REASON = 'test fixture: re-read src/a.ts at HEAD and the claim holds';
 
   function headBlob(rel: string): string {

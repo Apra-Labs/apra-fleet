@@ -11,6 +11,7 @@ import { resetKbHttpAuthState } from '../../src/services/knowledge/kb-http-auth-
 import { credentialSet, credentialDelete } from '../../src/services/credential-store.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { headBranchReader } from '../../src/services/knowledge/repository-header.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Named-secret token and repository headers together, against a real local
 // HTTP server: the 401 retry re-reads the secret but resends the SAME
@@ -89,14 +90,14 @@ beforeAll(async () => {
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 const tempDirs: string[] = [];
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function git(cwd: string, args: string[]): void {
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
@@ -109,11 +110,11 @@ beforeEach(() => {
   stub.seen.length = 0;
   stub.on401 = undefined;
   resetKbHttpAuthState();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   try { credentialDelete(NAME); } catch { /* best effort */ }
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 async function withProvider(
   commit: ReturnType<typeof countingCommit>,
@@ -132,7 +133,7 @@ async function withProvider(
   }
 }
 
-describe('HttpKbProvider: named secret + repository headers', () => {
+describe('HttpKbProvider: named secret + repository headers', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a 401 retried after secret rotation sends X-Repository and the same commit on both attempts', async () => {
     setSecret(TOKEN_A);
     stub.on401 = () => { setSecret(TOKEN_B); stub.on401 = undefined; };

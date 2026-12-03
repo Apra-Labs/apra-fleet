@@ -64,6 +64,13 @@
  *   defaults, overridable via config.json's contextAdmission.sizeBucketTokens). Ignored when
  *   expected_context_tokens is also set. Matches src/tools/execute-prompt.ts's context_size field
  *   exactly (enum 'S'|'M'|'L', optional).
+ * @property {boolean} [kb_off] - Knowledge-bank-off dispatch (default false), for a sprint
+ *   launched with the knowledge bank off: the dispatched session is denied every kb_* tool where
+ *   the provider CLI has a per-dispatch deny flag (claude); on the dispatching server, for exactly
+ *   the duration of the call, member sessions opened for the member (local members only) list no
+ *   kb_* tools and a kb_* call from one is refused with E-KB-OFF naming the sprint (sprint_id). A
+ *   remote member on a provider without a deny flag is not gated (WARN). Cleared when the call ends. Matches
+ *   src/tools/execute-prompt.ts's kb_off field exactly (boolean, optional).
  * @property {number} [timeoutMs] - Client-side request timeout override (ms). Not sent to
  *   the server; consumed locally by McpClient.request(). When omitted, a default is derived
  *   from max_total_s/timeout_s (see deriveTimeoutMs in this file).
@@ -175,6 +182,11 @@
  *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
  *   result (including a 'max_total_time' that stopped a running dispatch);
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
+ * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
+ *   an execute_prompt whose MCP caller disconnected and that is still running:
+ *   { tool, inv, disconnectedAt, sessionId? } (sessionId: the session it runs in, when known).
+ *   Wait for it to end, then resume that session by explicit id rather than redoing the work.
+ *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.detachedDispatch`.
  * @property {string} [response] - The LLM's actual reply text on success.
  * @property {string} [sessionId] - The session id this dispatch landed on, when known --
  *   present on success AND on a 'usage_limit' or typed-failure result ('max_turns_exhausted',
@@ -357,6 +369,19 @@
  * @property {string | null} lastSuccessfulCall - Last KB call accepted by the remote server in this server process; null when none yet
  * @property {string | null} lastRejectedCall - Last KB call rejected with HTTP 401 in this server process; null when none yet
  * @property {string} [hint] - kind "literal": the token cannot be refreshed; how to switch to {{secret.NAME}}
+ */
+
+/**
+ * Local KB semantic-search (embedding model) state, `kbHealth.embedding` in
+ * fleet_status json output (one compact `kb embedding:` / `semantic search`
+ * line in compact output). Reading it never loads or downloads a model.
+ * @typedef {Object} FleetStatusKbEmbedding
+ * @property {"idle" | "downloading" | "loading" | "ready" | "disabled" | "failed"} state - idle: loads on first use; downloading/loading: in progress (keyword and anchor search serve meanwhile); ready: hybrid recall on; disabled: embedding.model none or APRA_FLEET_KB_EMBED=off; failed: download or load failed, retried on a backoff
+ * @property {string} [modelId] - Model id of the active profile (absent when disabled)
+ * @property {string} [revision] - Pinned model revision (absent when disabled)
+ * @property {number} [dims] - Vector dimensions (state "ready")
+ * @property {string} [reason] - downloading, failed and disabled: why
+ * @property {string} [fix] - downloading, failed and disabled: the command that changes it (apra-fleet kb model import <folder>, apra-fleet kb embedding <name|none>)
  */
 
 /**
@@ -543,7 +568,10 @@
  *   stored dispatch pid) or "fleet-process" (the member-side probe found a fleet-launched CLI process
  *   -- argv carries the dispatch prompt file plus this member's session id or quoted work folder;
  *   busyPid = the matched pid). busyPid is null when no pid was captured. Processes of the same CLI
- *   name that fleet did not launch never make a member busy.
+ *   name that fleet did not launch never make a member busy. detachedDispatch (when present): the
+ *   latest execute_prompt/execute_command whose MCP caller disconnected and that kept running --
+ *   { tool, inv, disconnectedAt, finishedAt?, outcome?: 'ok'|'failed', exitCode?, reason?, sessionId? };
+ *   finishedAt is absent while it still runs. No output. In server memory only.
  * @property {Object} [resources] - System resource snapshot: { cpu, memory, disk, gpu }
  * @property {string} [branch] - Current git branch in `folder`, when it is a git repo
  * @property {Object} [cloud] - Cloud instance details, for cloud-backed members only
@@ -925,13 +953,19 @@
  * @property {string} contract - Contract version the KB serves, e.g. "v1".
  * @property {string[]} routes - Route names the KB serves. Over an http KB this is the
  *   server's own GET /api/kb/capabilities body passed through as sent (unknown route
- *   names and extra fields kept; a query_filters that is not an array of strings is
- *   dropped); a server without the route yields the default set
+ *   names and extra fields kept; a query_filters that is not an array of strings, or a
+ *   semantic that is not a boolean, is dropped); a server without the route yields the default set
  *   (capture, query, promote, context, prime, invalidate, feedback, list -- no demote
  *   or withdraw). Over a local SQLite KB it is the set the sample kb-server answers.
  * @property {boolean} branch_aware - Whether the KB is branch aware.
  * @property {string[]} [query_filters] - Optional kb_query filters the KB honours
  *   (files, symbols); absent when the server does not list any.
+ * @property {boolean} [semantic] - True when the KB ranks kb_query with semantic
+ *   (embedding) recall as well as keywords; a local SQLite KB answers true while embedding is
+ *   on in the fleet server and false when it is off (APRA_FLEET_KB_EMBED=off or
+ *   embedding.model none), as the sample kb-server does. Absent (read
+ *   it as false) when a server does not report it: such a server answers kb_query
+ *   keyword-only and the call never fails because of it.
  * @property {{version: string, bible_rules: number}} [fleet_build] - The answering
  *   fleet server's own build (not the KB server's): its version string and the
  *   integer revision of the bible format / kb_bible_commit rules it implements.
@@ -1438,8 +1472,10 @@ export class ApraFleet {
     /**
      * Get status of all fleet members. With format "json" the result's
      * kbHealth.credential is a {@link FleetStatusKbCredential} when the KB
-     * config selects the http provider, and kbHealth.toolProfileWarning is a
-     * string when the configured KB tool profile is invalid.
+     * config selects the http provider, kbHealth.toolProfileWarning is a
+     * string when the configured KB tool profile is invalid, and
+     * kbHealth.embedding is a {@link FleetStatusKbEmbedding}: the local KB
+     * semantic-search model state.
      * @param {FleetStatusOptions} [options]
      */
     async fleetStatus(options = {}) {
@@ -1740,7 +1776,7 @@ export class ApraFleet {
 
     /**
      * Report what the calling session's project KB serves: {contract, routes,
-     * branch_aware, query_filters?} (KbCapabilitiesResult), the shape of the KB
+     * branch_aware, query_filters?, semantic?} (KbCapabilitiesResult), the shape of the KB
      * server's GET /api/kb/capabilities body. Over an http KB it is that body
      * passed through; a server without the route yields the documented default
      * set. Read-only. Extract with parseToolJson(). The removed scope keys are

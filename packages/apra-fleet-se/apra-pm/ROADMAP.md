@@ -26,9 +26,6 @@ the design intent behind these.
 
 - **Deploy runbook template.** A starter `deploy.md` structure for teams that
   have not yet written one.
-- **Parallel doers by default.** Worktree fan-out exists but ships opt-in
-  (`parallelism.max_doers` defaults to 1) until cross-platform worktree handling
-  is hardened. See `docs/auto-sprint-parallel-doers.md`.
 - **Broader e2e coverage.** More scenarios across providers.
 
 ## Open questions

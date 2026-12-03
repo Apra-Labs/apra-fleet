@@ -189,11 +189,11 @@ test('checkHarvesterContract: hardened check catches blank analysisText/analysis
     await withScenarioMarkers('harvester-contract-check hardening regression', async () => {
         console.log('Running harvester-contract-check hardening regression (blank analysisText/analysisArtifactFile)...');
         const realArgs = {
-            branch: 'auto-sprint/regression-check',
+            branch: 'fleet-sprint/regression-check',
             baseBranch: 'main',
             targetIssues: ['bd-1'],
-            analysisArtifactFile: 'docs/sprint-analysis-auto-sprint-regression-check-deadbeef.md',
-            analysisText: '# Sprint Analysis: auto-sprint/regression-check\n\nCycles run: 3.\n\nFinal verdict: PASS.',
+            analysisArtifactFile: 'docs/sprint-analysis-fleet-sprint-regression-check-deadbeef.md',
+            analysisText: '# Sprint Analysis: fleet-sprint/regression-check\n\nCycles run: 3.\n\nFinal verdict: PASS.',
         };
 
         // "Revert" case first (real, non-trivial content): the hardened check

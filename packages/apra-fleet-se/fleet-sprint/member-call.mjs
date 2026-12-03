@@ -207,7 +207,9 @@ export function createMemberCall(deps = {}) {
     const resolveTarget = deps.resolveTarget || resolveMemberTarget;
     const connectLocal = deps.connectLocal || (async (memberId, opts = {}) => {
         const m = await import('@apralabs/apra-fleet-client/server-resolution');
-        // origin=engine: the engine's own reads are excluded from the member's session_stats counts.
+        // origin=engine: the engine's own reads are excluded from the member's session_stats counts,
+        // and its KB reads (candidate reads, priming for the knowledge block) are not counted as
+        // usage: no use_count/last_accessed bump, so kb_stats hit_rate counts agent reads only.
         return m.connectFleetMember(memberId, { origin: 'engine', ...(opts.kbMaintainer === true ? { kbMaintainer: true } : {}) });
     });
 

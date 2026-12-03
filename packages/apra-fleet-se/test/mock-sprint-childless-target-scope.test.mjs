@@ -62,7 +62,7 @@ test('childless leaf target: bdListScoped(\'\') includes the target itself, pre-
             const result = await engine.executeFile(scriptPath, {
                 target_issue: epicBead.id,
                 members: ['local'],
-                branch: 'auto-sprint/mock-childless-a',
+                branch: 'fleet-sprint/mock-childless-a',
                 base_branch: 'main',
                 goal: 'P1/P2',
                 max_cycles: 1,
@@ -160,7 +160,7 @@ test('childless leaf target: bdListScoped(--status=...) also includes the target
                 result = await engine.executeFile(scriptPath, {
                     target_issue: epicBead.id,
                     members: ['local'],
-                    branch: 'auto-sprint/mock-childless-b',
+                    branch: 'fleet-sprint/mock-childless-b',
                     base_branch: 'main',
                     goal: 'P1/P2',
                     max_cycles: 1,
@@ -215,7 +215,7 @@ test('decomposed-target regression guard: a target with children is never return
             const result = await engine.executeFile(scriptPath, {
                 target_issue: epicBead.id,
                 members: ['local'],
-                branch: 'auto-sprint/mock-childless-c',
+                branch: 'fleet-sprint/mock-childless-c',
                 base_branch: 'main',
                 goal: 'P1/P2',
                 max_cycles: 1,

@@ -9,6 +9,7 @@ import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js
 import * as logHelpers from '../../src/utils/log-helpers.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // T2.3 (F6a, D5 AMENDED -- USER DIRECTIVE 2026-07-07): auto-commit inside
 // kb_export. All five D5 test behaviors: content-unchanged -> no commit;
@@ -72,7 +73,7 @@ beforeEach(async () => {
   // tests/setup.ts, shared with kb-setup.test.ts) so autoCommit-off tests can
   // restore it afterward without polluting other test files' shared state.
   priorConfigContent = fs.existsSync(KB_CONFIG_PATH) ? fs.readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
@@ -84,7 +85,7 @@ afterEach(() => {
   } else if (fs.existsSync(KB_CONFIG_PATH)) {
     fs.rmSync(KB_CONFIG_PATH, { force: true });
   }
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // KB-TRUST PHASE 1 (decided 2026-08-03): bible.autoCommit now defaults to FALSE,
 // so the tests below -- which are about the COMMIT MECHANICS, not the default --
@@ -95,7 +96,7 @@ function enableAutoCommit(): void {
   fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify({ bible: { autoCommit: true } }));
 }
 
-describe('kb_export auto-commit (T2.3, F6a, D5 amended)', () => {
+describe('kb_export auto-commit (T2.3, F6a, D5 amended)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('changed -> exactly one pathspec commit with pm-kb identity', async () => {
     enableAutoCommit();
     const a = await provider.capture(makeInput({ title: 'A', symbols: ['symA'] }));

@@ -115,6 +115,9 @@ a 500 on `/api/members` still means something is broken. A wrong
 `beads.prefix` means it was started from the wrong folder: stop it and
 restart with `--beads-dir`. `beads: null` with a `beadsWarning` means no
 tracker was resolved at all: the warning text says what to do.
+`beadsSize.level` other than `ok` means the beads database is over its size
+threshold (or could not be measured): relay `beadsSize.message` to the user.
+It names the maintenance playbook; never run that playbook yourself.
 
 ## Stop the supervisor
 
@@ -403,6 +406,7 @@ Field names, exactly as the API expects them:
 | `roleMap` | no | `{"doer":["m1","m2"], "reviewer":["m3"]}`. Leave out `backlog`: the supervisor injects its own backlog member; naming any other member there is a 400. `orchestrator` is the deprecated alias of `backlog` (removed in v0.5). |
 | `budget` | no | USD cap. |
 | `phases` | no | `{"regression": "skip"}` skips the regression pass (`"run"` is the default). Any other key or value is a 400. |
+| `kb` | no | `"on"` (default) or `"off"`: the KB switch for this sprint, forwarded as `--kb`. Off: no KNOWLEDGE BANK block, priming, KB reads/writes or bible commits, and no KB fields in role prompts. While a dispatch runs, the member's other sessions (an interactive one too) also get no `kb_*` tools. Any other value is a 400. |
 | `kbDemotionLoop` | no | `"on"` (default) or `"off"`: the reviewer KB demotion loop switch, forwarded as `--kb-demotion-loop`. Any other value is a 400. |
 | `tierPolicy` | no | `"balanced"` (default), `"economy"` or `"quality"`: the model-tier policy preset; `quality` restores the previous engine tiers (the planner and plan-reviewer tier rules apply under every preset). Any other value is a 400. See docs/fleet-sprint-tier-policy.md. |
 | `tierOverrides` | no | Object. A fixed-role key (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`) pins that role's tier; `doerDefault` (tier of an untiered doer dispatch) and `doerCeiling` (escalation stops there) take a tier; `premiumCapPct` (integer 0..100 or null) replaces the premium cap. Any other key or value is a 400. See docs/fleet-sprint-tier-policy.md. |

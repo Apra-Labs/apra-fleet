@@ -12,6 +12,7 @@ import { getProjectSlug, resetKbProviders } from '../../src/services/knowledge/k
 import { resetMemberBibleViews } from '../../src/services/knowledge/member-bible-view.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // A bible entry that AUDN routes on a fresh clone -- LINKED to a related local
 // entry ('update') or DEDUPLICATED against a near-identical one ('none') -- must
@@ -162,7 +163,7 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockImplementation(
     async () => ({ project: provider, global: provider, projectSlug: 'test' }) as any,
   );
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(async () => {
   const s = server;
@@ -174,7 +175,7 @@ afterEach(async () => {
   resetKbProviders();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 describe('a merged tombstone reaches a bible entry a fresh clone imported as linked or duplicate', { timeout: 30_000 }, () => {
   it('kb_import at the merged base ref: withdrawn tombstones answer withdrawn and lower both rows', async () => {

@@ -5,6 +5,10 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { exporterSerialization, checkBibleFile } from '../scripts/check-kb-canonical.mjs';
 
+// Each test builds a real git repo fixture and spawns the drift script several
+// times; that exceeds the 5 s vitest default on loaded Windows runners.
+const GIT_TEST_TIMEOUT_MS = 60_000;
+
 // The local check for a merge of the base branch INTO a KB branch: it must
 // name every bible entry the branch owns (absent from the base bible, or
 // different there) whose cited files changed at HEAD, exit non-zero, and exit
@@ -125,7 +129,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const second = runCheck(dir, ['--base', 'main']);
     expect(second.status, second.stderr).toBe(0);
     expect(second.stdout).toMatch(/all 1 bible entry this branch owns \(vs main\) match/);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('refuses to re-stamp an entry the branch does not own, leaving the bible unchanged', () => {
     const dir = mergedKbBranch();
@@ -134,7 +138,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     expect(r.status).toBe(2);
     expect(r.stderr).toContain(`entry ${BASE_ID} is not an owned entry with a drifted basis`);
     expect(fs.readFileSync(path.join(dir, BIBLE), 'utf8')).toBe(before);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('reports an owned entry whose cited file is gone at HEAD and refuses to re-stamp it', () => {
     const dir = mergedKbBranch();
@@ -147,7 +151,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const re = runCheck(dir, ['--base', 'main', '--restamp', OWNED_ID]);
     expect(re.status).toBe(2);
     expect(re.stderr).toMatch(/withdraw it instead of re-stamping/);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('names the exact one-line re-stamp command for the drifted ids', () => {
     const dir = mergedKbBranch();
@@ -160,7 +164,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     expect(runCheck(dir, args).status).toBe(0);
     commitAll(dir, 'kb: re-stamp');
     expect(runCheck(dir, ['--base', 'main']).status).toBe(0);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('passes a branch whose own entry is fine when the base changed a file only an entry the BASE owns cites', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
@@ -184,7 +188,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const r = runCheck(dir, ['--base', 'main']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/all 1 bible entry this branch owns/);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('decides ownership against the merge-base: a base entry the base changed after the branch last merged it is not the branch\'s', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
@@ -204,7 +208,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const r = runCheck(dir, ['--base', 'main']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/all 0 bible entries this branch owns/);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('with core.autocrlf=true (CRLF work tree) the work-tree bible is not "uncommitted": --restamp works and writes exporter-format (LF) JSON', () => {
     const dir = mergedKbBranch();
@@ -221,7 +225,7 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     expect(checkBibleFile(path.join(dir, BIBLE)).problems).toEqual([]);
     commitAll(dir, 'kb: re-stamp (crlf)');
     expect(runCheck(dir, ['--base', 'main']).status).toBe(0);
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
   it('still refuses to re-stamp when the work-tree bible has a real uncommitted change (autocrlf on)', () => {
     const dir = mergedKbBranch();
@@ -231,9 +235,9 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const r = runCheck(dir, ['--base', 'main', '--restamp', OWNED_ID]);
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('has uncommitted changes');
-  });
+  }, GIT_TEST_TIMEOUT_MS);
 
-  it('exits 0 with no bible at HEAD, and 2 for a base ref that does not exist', () => {
+  it('exits 0 with no bible at HEAD, and 2 for a base or explicit trunk ref that does not exist', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
     tmpDirs.push(dir);
     git(dir, ['init', '--quiet', '-b', 'main']);
@@ -248,5 +252,166 @@ describe('check-kb-bible-drift: owned bible entries after a base merge (real git
     const bad = runCheck(dir, ['--base', 'no-such-branch']);
     expect(bad.status).toBe(2);
     expect(bad.stderr).toMatch(/does not name a commit/);
-  });
+    const badTrunk = runCheck(dir, ['--base', 'main', '--trunk', 'no-such-trunk']);
+    expect(badTrunk.status).toBe(2);
+    expect(badTrunk.stderr).toMatch(/--trunk ref "no-such-trunk" does not name a commit/);
+  }, GIT_TEST_TIMEOUT_MS);
+});
+
+const TRUNK_ID = 'c0c0-trunk-entry-citing-x';
+const SYNC_OWN_ID = 'd0d0-sync-pr-own-entry-citing-x';
+const X = 'src/x.ts';
+
+/**
+ * main: X at v1, an empty bible; `feature` branches here. main then adds
+ * TRUNK_ID (cites X, stamped at v1) and changes X to v2 without re-stamping:
+ * TRUNK_ID is drifted ON MAIN. refs/remotes/origin/main = main (the default
+ * trunk). `sync` = feature with main merged in: the head of a main -> feature
+ * sync PR whose base is `feature`.
+ */
+function mainToFeatureSync(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+  tmpDirs.push(dir);
+  git(dir, ['init', '--quiet', '-b', 'main']);
+  write(dir, X, 'export const x = 1;\n');
+  writeBible(dir, []);
+  commitAll(dir, 'main: file + empty bible');
+  git(dir, ['branch', 'feature']);
+  writeBible(dir, [entry(TRUNK_ID, X, blobAtHead(dir, X))]);
+  commitAll(dir, 'main: add entry');
+  write(dir, X, 'export const x = 2;\n');
+  commitAll(dir, 'main: change the cited file, entry left drifted');
+  git(dir, ['update-ref', 'refs/remotes/origin/main', 'main']);
+  git(dir, ['checkout', '--quiet', '-b', 'sync', 'feature']);
+  git(dir, ['merge', '--quiet', '--no-edit', 'main']);
+  return dir;
+}
+
+describe('check-kb-bible-drift: entries inherited from the trunk (main -> feature sync PR)', () => {
+  it('passes a sync PR that only inherits entries already drifted on the trunk (default --trunk origin/main)', () => {
+    const dir = mainToFeatureSync();
+    const r = runCheck(dir, ['--base', 'feature']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/all 0 bible entries this branch owns \(vs feature\) match/);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it('passes the same sync PR with an explicit --trunk', () => {
+    const dir = mainToFeatureSync();
+    git(dir, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it('still fails a sync PR on an entry it adds itself, prints a working re-stamp command, and leaves the trunk entry alone', () => {
+    const dir = mainToFeatureSync();
+    const trunkEntry = readBible(dir).entries.find((e) => e.id === TRUNK_ID);
+    // Own entry stamped at the OLD blob of X (v1), so drifted at HEAD.
+    const v1 = git(dir, ['rev-parse', 'feature:' + X]).trim();
+    writeBible(dir, [trunkEntry!, entry(SYNC_OWN_ID, X, v1)]);
+    commitAll(dir, 'sync: add own drifted entry');
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${SYNC_OWN_ID}`);
+    expect(r.stderr).toContain(`${X} (changed)`);
+    expect(r.stderr).not.toContain(TRUNK_ID);
+    const line = r.stderr.split('\n').find((l) => l.startsWith('Re-stamp (after re-verifying): '));
+    expect(line).toBe(`Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs --base feature --trunk main --restamp ${SYNC_OWN_ID}`);
+    const args = line!.replace('Re-stamp (after re-verifying): node scripts/check-kb-bible-drift.mjs ', '').split(' ');
+    expect(runCheck(dir, args).status).toBe(0);
+    // The trunk entry is not the PR's to re-stamp.
+    const refused = runCheck(dir, ['--base', 'feature', '--trunk', 'main', '--restamp', TRUNK_ID]);
+    expect(refused.status).toBe(2);
+    expect(readBible(dir).entries.find((e) => e.id === TRUNK_ID)).toEqual(trunkEntry);
+    expect(checkBibleFile(path.join(dir, BIBLE)).problems).toEqual([]);
+    commitAll(dir, 'sync: re-stamp own entry');
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main']).status).toBe(0);
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it('--all lists every drifted entry on the trunk itself; exits 1, or 0 with --warn-only; refuses --restamp', () => {
+    const dir = mainToFeatureSync();
+    git(dir, ['checkout', '--quiet', 'main']);
+    // The ownership check on main sees nothing to judge.
+    expect(runCheck(dir, ['--base', 'main']).status).toBe(0);
+    const all = runCheck(dir, ['--all']);
+    expect(all.status).toBe(1);
+    expect(all.stderr).toContain('KB BIBLE DRIFT (all entries): 1 drifted of 1 hashed, 0 never hashed (1 entry)');
+    expect(all.stderr).toContain(`${TRUNK_ID}`);
+    expect(all.stderr).toContain(`${X} (changed)`);
+    const warn = runCheck(dir, ['--all', '--warn-only']);
+    expect(warn.status).toBe(0);
+    expect(warn.stderr).toContain(`${TRUNK_ID}`);
+    expect(runCheck(dir, ['--all', '--restamp', TRUNK_ID]).status).toBe(2);
+    expect(runCheck(dir, ['--warn-only']).status).toBe(2);
+    expect(runCheck(dir, ['--summary', 'x.md']).status).toBe(2);
+    // A never-hashed entry is counted apart; --summary takes the list, the log keeps the counts.
+    const neverHashed = { ...entry(SYNC_OWN_ID, X, 'x') };
+    delete (neverHashed as Record<string, unknown>).source_file_hashes;
+    writeBible(dir, [readBible(dir).entries.find((e) => e.id === TRUNK_ID)!, neverHashed]);
+    commitAll(dir, 'main: add a never-hashed entry');
+    const summary = path.join(dir, '..', path.basename(dir) + '-summary.md');
+    tmpDirs.push(summary);
+    const s = runCheck(dir, ['--all', '--warn-only', '--summary', summary]);
+    expect(s.status, s.stderr).toBe(0);
+    expect(s.stderr).toContain('1 drifted of 1 hashed, 1 never hashed (2 entries)');
+    expect(s.stderr).not.toContain(TRUNK_ID);
+    const listed = fs.readFileSync(summary, 'utf8');
+    expect(listed).toContain(`${TRUNK_ID}`);
+    expect(listed).toContain(`${X} (no_basis)`);
+    // Clean bible: --all reports OK.
+    writeBible(dir, [entry(TRUNK_ID, X, blobAtHead(dir, X))]);
+    commitAll(dir, 'main: re-stamp');
+    const ok = runCheck(dir, ['--all']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/all 1 bible entry match their cited files at HEAD/);
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it('owns an entry rolled back to the trunk version when the branch changed its cited file since (stale stamp is the PR\'s)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+    tmpDirs.push(dir);
+    git(dir, ['init', '--quiet', '-b', 'main']);
+    write(dir, F, 'export const f = 1;\n');
+    commitAll(dir, 'main: f v1');
+    const onMain = entry(OWNED_ID, F, blobAtHead(dir, F));
+    writeBible(dir, [onMain]);
+    commitAll(dir, 'main: stamp E at v1');
+    git(dir, ['checkout', '--quiet', '-b', 'feature']);
+    write(dir, F, 'export const f = 2;\n');
+    commitAll(dir, 'feature: f v2');
+    writeBible(dir, [entry(OWNED_ID, F, blobAtHead(dir, F))]);
+    commitAll(dir, 'feature: re-stamp E at v2');
+    git(dir, ['checkout', '--quiet', '-b', 'pr']);
+    writeBible(dir, [onMain]);
+    commitAll(dir, 'pr: roll E back to main\'s version (bible conflict resolved to main)');
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(OWNED_ID);
+    expect(r.stderr).toContain(`${F} (changed)`);
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it('owns a main entry whose cited file the sync merge changed (feature edited it): drift caused by the merge, not inherited', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bible-drift-'));
+    tmpDirs.push(dir);
+    git(dir, ['init', '--quiet', '-b', 'main']);
+    write(dir, F, 'export const f = 1;\n');
+    writeBible(dir, []);
+    commitAll(dir, 'main: f v1, empty bible');
+    git(dir, ['branch', 'feature']);
+    writeBible(dir, [entry(TRUNK_ID, F, blobAtHead(dir, F))]);
+    commitAll(dir, 'main: stamp entry at v1 (clean on main)');
+    git(dir, ['checkout', '--quiet', 'feature']);
+    write(dir, F, 'export const f = 2;\n');
+    commitAll(dir, 'feature: f v2');
+    git(dir, ['checkout', '--quiet', '-b', 'sync']);
+    git(dir, ['merge', '--quiet', '--no-edit', 'main']);
+    const r = runCheck(dir, ['--base', 'feature', '--trunk', 'main']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(TRUNK_ID);
+    expect(r.stderr).toContain(`${F} (changed)`);
+    // The sync PR can re-stamp it (after re-verifying) and then pass.
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main', '--restamp', TRUNK_ID]).status).toBe(0);
+    commitAll(dir, 'sync: re-stamp');
+    expect(runCheck(dir, ['--base', 'feature', '--trunk', 'main']).status).toBe(0);
+  }, GIT_TEST_TIMEOUT_MS);
 });

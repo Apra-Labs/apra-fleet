@@ -16,7 +16,7 @@ const RUNNER_SCRIPT = path.join(__dirname, '../fleet-sprint/runner.js');
 // apra-fleet-ot2z.14: runner.js's main() acquires the machine-local sprint
 // pidfile mutex (fleet-sprint/sprint-lock.mjs) keyed on (branch, members)
 // against the OS-tmpdir-wide default lock directory unless
-// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'auto-sprint/
+// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'fleet-sprint/
 // 19o3-resurface'` is a fixed literal, so without isolation it could
 // spuriously collide with an unrelated REAL fleet-sprint concurrently
 // running on the same host under `--test-concurrency=8`. Node's test runner
@@ -199,7 +199,7 @@ describe('apra-fleet-19o.3: bracketed titles validate and rejected newTasks reap
                     result = await engine.executeFile(RUNNER_SCRIPT, {
                         target_issue: epicBead.id,
                         members: ['local'],
-                        branch: 'auto-sprint/19o3-resurface',
+                        branch: 'fleet-sprint/19o3-resurface',
                         base_branch: 'main',
                         goal: 'P1/P2',
                         max_cycles: 3,

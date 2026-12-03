@@ -74,14 +74,14 @@ site.
 
 ## Guard export-style writes by comparing the identity set, not size
 
-The beads issue export (`bd export -o .beads/issues.jsonl`, invoked from
-`auto-sprint.js` and then `git add`-ed automatically) must be guarded against
+The beads issue export (`bd export -o .beads/issues.jsonl`, invoked by a
+sprint workflow and then `git add`-ed automatically) must be guarded against
 silently replacing the committed issue-id set with a different, unrelated
 one. A size or line-count based check is not sufficient: a replacement
 export can grow in total lines while still dropping the majority of
 previously-committed ids and adding a disjoint set of foreign ones -- that is
-exactly the failure mode observed and fixed. The guard (in
-`export-shrink-guard.mjs`) instead compares the *set of ids* between the
+exactly the failure mode observed and fixed. The guard
+instead compares the *set of ids* between the
 committed file and the new export and refuses (or requires an explicit
 opt-in) whenever the new export would drop ids present in the committed
 file. This mirrors an existing precedent in `src/tools/kb-export.ts`, where a

@@ -8,6 +8,7 @@ import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit builds the new bible from the bible COMMITTED at HEAD, never
 // from the work-tree .fleet/kb-canonical.json, and records as trusted only the
@@ -22,7 +23,7 @@ import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
 
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-bible-commit-worktree-drift'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 const BIBLE_REL = '.fleet/kb-canonical.json';
 
@@ -95,15 +96,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit ignores a hand-edited work-tree bible', () => {
+describe('kb_bible_commit ignores a hand-edited work-tree bible', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a fake CONFIRMED entry added to the work-tree bible never reaches the committed bible', async () => {
     const real = await confirmed('Real queued claim');
     handEditWorkTreeBible();

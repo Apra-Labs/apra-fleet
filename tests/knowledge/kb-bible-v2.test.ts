@@ -7,6 +7,7 @@ import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js'
 import { kbExport } from '../../src/tools/kb-export.js';
 import { kbImport } from '../../src/tools/kb-import.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 /**
  * Phase 3a of docs/superpowers/specs/2026-08-03-kb-trust-pipeline-design.md.
@@ -83,7 +84,7 @@ beforeEach(async () => {
     global: provider,
     projectSlug: 'test',
   } as any);
-}, 20000);
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
@@ -93,9 +94,9 @@ afterEach(() => {
   // the process exits) instead of throwing and cascading into the next
   // case's beforeEach hook timeout.
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-}, 20000);
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_export writes the v2 envelope with its export commit', () => {
+describe('kb_export writes the v2 envelope with its export commit', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('records version and branch; the verified commit goes in the commit trailer, not the file', async () => {
     await seedConfirmed(['Alpha claim', 'Beta claim']);
     // HEAD *before* the export. Since the 2026-08-11 default flip, kb_export
@@ -115,7 +116,7 @@ describe('kb_export writes the v2 envelope with its export commit', () => {
     expect(head).toMatch(/^[0-9a-f]{40}$/);
     const trailer = execFileSync('git', ['log', '-1', '--format=%(trailers:key=Verified-Against,valueonly)'], { cwd: repo, encoding: 'utf-8' }).trim();
     expect(trailer).toBe(head);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('writes an explicit target base branch and base commit into provenance, not the HEAD branch', async () => {
     await seedConfirmed(['Target claim']);
@@ -126,7 +127,7 @@ describe('kb_export writes the v2 envelope with its export commit', () => {
     expect(bible.provenance).toEqual({ branch: 'release/main-target' });
     const trailer = execFileSync('git', ['log', '-1', '--format=%(trailers:key=Verified-Against,valueonly)'], { cwd: repo, encoding: 'utf-8' }).trim();
     expect(trailer).toBe('feedface');
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('omitting baseBranch keeps the export HEAD branch (unchanged behaviour)', async () => {
     await seedConfirmed(['Head claim']);
@@ -134,7 +135,7 @@ describe('kb_export writes the v2 envelope with its export commit', () => {
     await kbExport({}, { folder: repo });
 
     expect(readBible().provenance.branch).toBe('feature/head-branch');
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('writes no entry_count: the count is the entry array length, never a line two branches both rewrite', async () => {
     await seedConfirmed(['One claim', 'Two claim', 'Three claim']);
@@ -143,7 +144,7 @@ describe('kb_export writes the v2 envelope with its export commit', () => {
     const bible = readBible();
     expect(bible.provenance.entry_count).toBeUndefined();
     expect(bible.entries).toHaveLength(3);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('refuses with E-BIBLE-BASIS-NOT-GIT, writing nothing, when the folder has no git', async () => {
     // Bible admission reads cited files at HEAD; with no git there is no HEAD,
@@ -153,10 +154,10 @@ describe('kb_export writes the v2 envelope with its export commit', () => {
 
     await expect(kbExport({}, { folder: repo })).rejects.toMatchObject({ code: 'E-BIBLE-BASIS-NOT-GIT' });
     expect(fs.existsSync(path.join(repo, '.fleet', 'kb-canonical.json'))).toBe(false);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 });
 
-describe('two exports at the same commit are byte-identical (the no-timestamp property)', () => {
+describe('two exports at the same commit are byte-identical (the no-timestamp property)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('produces an identical file when nothing changed', async () => {
     await seedConfirmed(['Stable claim']);
 
@@ -166,7 +167,7 @@ describe('two exports at the same commit are byte-identical (the no-timestamp pr
     const second = fs.readFileSync(path.join(repo, '.fleet', 'kb-canonical.json'), 'utf-8');
 
     expect(second).toBe(first);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('changes only when the entry set changes', async () => {
     await seedConfirmed(['First claim']);
@@ -179,10 +180,10 @@ describe('two exports at the same commit are byte-identical (the no-timestamp pr
 
     expect(after).not.toBe(before);
     expect(JSON.parse(after).entries).toHaveLength(2);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 });
 
-describe('kb_import accepts BOTH bible shapes identically', () => {
+describe('kb_import accepts BOTH bible shapes identically', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const ENTRIES = [
     {
       id: 'shape-a',
@@ -214,7 +215,7 @@ describe('kb_import accepts BOTH bible shapes identically', () => {
 
     expect(report.imported).toBe(2);
     expect(report.rejected).toBe(0);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('imports a v2 object bible', async () => {
     const p = path.join(tmp, 'v2.json');
@@ -228,7 +229,7 @@ describe('kb_import accepts BOTH bible shapes identically', () => {
 
     expect(report.imported).toBe(2);
     expect(report.rejected).toBe(0);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('both shapes produce the same stored entry set', async () => {
     const legacyPath = path.join(tmp, 'legacy2.json');
@@ -256,17 +257,17 @@ describe('kb_import accepts BOTH bible shapes identically', () => {
       .map((e) => `${e.id}:${e.title}:${e.confidence}`).sort();
 
     expect(fromV2).toEqual(fromLegacy);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('still refuses a shape that is neither an array nor an entries object', async () => {
     const p = path.join(tmp, 'bogus.json');
     fs.writeFileSync(p, JSON.stringify({ version: 2, provenance: {} }));
 
     await expect(kbImport({ path: p }, { folder: repo })).rejects.toThrow(/not a JSON array of entries/);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 });
 
-describe('a v2 export round-trips back through import', () => {
+describe('a v2 export round-trips back through import', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('preserves the entry set across export -> import', async () => {
     await seedConfirmed(['Round trip claim', 'Second round trip claim']);
     await kbExport({}, { folder: repo });
@@ -289,10 +290,10 @@ describe('a v2 export round-trips back through import', () => {
 
     const stored = (await provider.query({ ids: exportedIds })).results.map((e) => e.id).sort();
     expect(stored).toEqual(exportedIds);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 });
 
-describe('every bible reader handles both shapes', () => {
+describe('every bible reader handles both shapes', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // kb_stats degrades quietly by design (it never throws over the bible file),
   // so a reader that understood only the legacy array would silently report
   // present:false and a drift of every live CONFIRMED entry against a valid v2
@@ -306,7 +307,7 @@ describe('every bible reader handles both shapes', () => {
 
     expect(stats.bible.present).toBe(true);
     expect(stats.bible.entries).toBe(2);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('kb_stats still reports a legacy bare-array bible as present', async () => {
     const { kbStats } = await import('../../src/tools/kb-stats.js');
@@ -323,5 +324,5 @@ describe('every bible reader handles both shapes', () => {
 
     expect(stats.bible.present).toBe(true);
     expect(stats.bible.entries).toBe(1);
-  }, 20000);
+  }, GIT_HEAVY_TIMEOUT_MS);
 });

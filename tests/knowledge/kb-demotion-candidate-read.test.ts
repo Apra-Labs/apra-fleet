@@ -25,6 +25,7 @@ import {
   buildDemotionCandidateQuery,
   isDemotableCandidate,
 } from '../../packages/apra-fleet-se/fleet-sprint/kb.mjs';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // =============================================================================
 // THE DEMOTION-CANDIDATE READ, END TO END, AGAINST A REAL MEMBER SESSION.
@@ -164,15 +165,15 @@ beforeAll(async () => {
     }],
   }));
   resetMemberBibleViews();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe("demotionCandidates' real read path", () => {
+describe("demotionCandidates' real read path", { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('returns the maintainer\'s own CONFIRMED rows from the per-repo DB -- NON-EMPTY, which is the whole fix', async () => {
     const out = JSON.parse(await asMaintainer(() => kbQuery(buildDemotionCandidateQuery(maintainer))));
 

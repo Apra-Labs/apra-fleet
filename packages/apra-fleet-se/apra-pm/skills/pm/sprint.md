@@ -75,6 +75,9 @@ than it saves.
    differs from the pinned `@beads/bd@1.3.4` (1.3), or bd is missing, or its output is
    unparseable, **STOP the sprint** and tell the user to run
    `npm install -g @beads/bd@1.3.4`. Reason: other bd versions are unsupported -- an older bd can silently revert closed tasks (bd 1.0.4 re-imports a stale `.beads/issues.jsonl` on git checkout/merge), and bd 1.4.x is not yet supported: it migrates the shared beads remote one way and locks out every 1.3.x clone. Patch versions inside the pinned minor are accepted. On a match, run `bd recompute-blocked` once (idempotent; repairs beads a bd 1.3 migration wrongly marked blocked, which otherwise drop out of `bd ready`; if it fails, tell the user and continue).
+   Then **check the beads database size** (see `beads.md` Database size check). A
+   warning is shown to the user verbatim and the sprint continues; never run the
+   maintenance playbook yourself.
 4. Create the beads sprint root and record its id:
    `bd create "sprint: <name>" -p 1` -> `<sprint-id>` (see `beads.md`).
 5. Create the track worktree(s) off the base branch (one per track):

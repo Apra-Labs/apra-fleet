@@ -30,7 +30,7 @@ const mockHome = '/mock/home';
 const WORKFLOWS_DIR = path.join(mockHome, '.apra-fleet', 'workflows');
 
 const NEW_MANIFEST = {
-  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {}, workflows: {},
+  version: '0.1.0', hooks: {}, scripts: {}, skills: {}, fleetSkills: {}, agents: {},
   workflowRuntime: {
     '@apralabs/apra-fleet-workflow/package.json': '@apralabs/apra-fleet-workflow/package.json',
   },

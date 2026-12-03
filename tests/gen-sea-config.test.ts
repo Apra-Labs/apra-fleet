@@ -7,8 +7,7 @@
  * (no mocking -- this script has no exported functions to unit test, and its
  * only job is to describe what's actually on disk). Guards against
  * regressions like the GAP A bug: a nested-directory walker that silently
- * drops agents/schemas/ and agents/_shared/, or omits the auto-sprint-args
- * skill from the manifest entirely.
+ * drops agents/schemas/ and agents/_shared/.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -22,7 +21,6 @@ const configPath = path.join(root, 'dist', 'sea-config.json');
 describe('gen-sea-config.mjs -- generated SEA manifest', () => {
   let manifest: {
     agents: Record<string, string>;
-    autoSprintArgsSkill: Record<string, string>;
     skills: Record<string, string>;
   };
 
@@ -30,8 +28,21 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
     if (!existsSync(path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents'))) {
       throw new Error('packages/apra-fleet-se/apra-pm package directory is missing -- re-clone the repo.');
     }
+    // The generator refuses to run without the KB embed worker bundle, which
+    // only build:sea produces; a plain `npm run build` tree does not have it.
+    if (!existsSync(path.join(root, 'dist', 'kb-embed-worker.cjs'))) {
+      execFileSync('node', ['scripts/build-sea.mjs'], { cwd: root, stdio: 'pipe' });
+    }
     execFileSync('node', ['scripts/gen-sea-config.mjs'], { cwd: root, stdio: 'pipe' });
     manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
+  }, 120_000);
+
+  it('ships only the beads maintenance playbook from packages/apra-fleet-se/docs into the fleet-sprint workflow', () => {
+    const bw = (manifest as unknown as { builtinWorkflows: Record<string, string> }).builtinWorkflows;
+    expect(bw['fleet-sprint/docs/beads-maintenance-playbook.md']).toBe('packages/apra-fleet-se/docs/beads-maintenance-playbook.md');
+    expect(Object.keys(bw).filter((k) => k.startsWith('fleet-sprint/docs/'))).toEqual(['fleet-sprint/docs/beads-maintenance-playbook.md']);
+    const cfg = JSON.parse(readFileSync(configPath, 'utf-8'));
+    expect(Object.values(cfg.assets ?? {}).some((p) => String(p).replace(/\\/g, '/').endsWith('packages/apra-fleet-se/docs/beads-maintenance-playbook.md'))).toBe(true);
   });
 
   it('includes agents/schemas/*.json role I/O contracts', () => {
@@ -44,10 +55,22 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
     expect(Object.keys(manifest.agents)).toContain('_shared/GRAPH-SEMANTICS.md');
   });
 
-  it('includes the auto-sprint-args skill file collection', () => {
-    const keys = Object.keys(manifest.autoSprintArgsSkill);
-    expect(keys.length).toBeGreaterThan(0);
-    expect(keys).toContain('SKILL.md');
+  it('embeds the onnxruntime-web WASM binary under the asset name the KB embedder reads', async () => {
+    const { WASM_SEA_ASSET } = await import('../src/services/knowledge/embedding/embedder.js');
+    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { assets: Record<string, string> };
+    const wasm = config.assets[WASM_SEA_ASSET];
+    expect(wasm).toBe(path.join(root, 'node_modules', 'onnxruntime-web', 'dist', 'ort-wasm-simd-threaded.wasm'));
+    expect(existsSync(wasm)).toBe(true);
+  });
+
+  it('embeds the KB embed worker bundle under the asset name the worker runtime reads', async () => {
+    const { EMBED_WORKER_SEA_ASSET } = await import('../src/services/knowledge/embedding/embedder.js');
+    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { assets: Record<string, string> };
+    expect(config.assets[EMBED_WORKER_SEA_ASSET]).toBe(path.join(root, 'dist', 'kb-embed-worker.cjs'));
+  });
+
+  it('ships the pm cost.js with the pm skill files', () => {
+    expect(Object.keys(manifest.skills)).toContain('cost.js');
   });
 
   it('still includes plain role-agent files alongside the nested ones', () => {

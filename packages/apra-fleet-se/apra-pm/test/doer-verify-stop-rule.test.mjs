@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 // the live doer.md and asserts that rule is present in the VERIFY section
 // specifically, so a future edit to this file cannot silently drop it again.
 // Mirrors the markdown-guidance assertion pattern used elsewhere in this
-// suite (e.g. doer-jit-close.test.mjs, pm-integ-scope.test.mjs) for pinning a
+// suite (e.g. pm-integ-scope.test.mjs) for pinning a
 // prose directive against silent regression.
 
 const __dir = dirname(fileURLToPath(import.meta.url));

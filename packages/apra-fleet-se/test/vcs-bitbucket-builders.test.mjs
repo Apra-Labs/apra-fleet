@@ -48,7 +48,7 @@ const PR_PARAMS = Object.freeze({
     provider: 'bitbucket',
     repoRef: REPO_REF,
     base: 'main',
-    head: 'auto-sprint/feat-x',
+    head: 'fleet-sprint/feat-x',
     title: "Sprint's PR",
     body: 'Body line',
     token: TOKEN,
@@ -62,7 +62,7 @@ const POSIX_CREATE_PR = "curl -sS -X POST"
     + " -w '\n%{http_code}'"
     + ' -D -'
     + ` ${API_BASE}/pullrequests`;
-const CREATE_PR_BODY = { title: "Sprint's PR", source: { branch: { name: 'auto-sprint/feat-x' } }, destination: { branch: { name: 'main' } }, description: 'Body line' };
+const CREATE_PR_BODY = { title: "Sprint's PR", source: { branch: { name: 'fleet-sprint/feat-x' } }, destination: { branch: { name: 'main' } }, description: 'Body line' };
 
 // The JSON body is staged in a file on every OS: the Windows command differs
 // only in the curl binary and the staged (Windows) path.
@@ -190,7 +190,7 @@ test('bitbucket create-pull-request: interpret declares 2xx success + probeExist
 // -----------------------------------------------------------------------------
 
 const FIND_PARAMS = Object.freeze({
-    provider: 'bitbucket', repoRef: REPO_REF, base: 'main', head: 'auto-sprint/feat-x', token: TOKEN,
+    provider: 'bitbucket', repoRef: REPO_REF, base: 'main', head: 'fleet-sprint/feat-x', token: TOKEN,
 });
 
 test('bitbucket find-pull-request: GET open PRs filtered by source+destination branch, BBQL fully percent-encoded (no literal double quote reaches the shell)', () => {
@@ -200,7 +200,7 @@ test('bitbucket find-pull-request: GET open PRs filtered by source+destination b
         assert.match(built.command, os === 'linux' ? /^curl -sS -X GET / : /^curl\.exe -sS -X GET /);
         assert.ok(built.command.includes(`-H 'Authorization: Bearer ${TOKEN}'`) && !/ -u /.test(built.command), built.command);
         const expectedUrl = `${API_BASE}/pullrequests?state=OPEN&q=`
-            + encodeURIComponent('source.branch.name="auto-sprint/feat-x" AND destination.branch.name="main"')
+            + encodeURIComponent('source.branch.name="fleet-sprint/feat-x" AND destination.branch.name="main"')
             + '&fields=' + encodeURIComponent('values.id,values.title,values.description,values.summary.raw,values.links.html.href,values.source.repository.full_name');
         assert.ok(built.command.endsWith(` '${expectedUrl}'`), `unexpected URL: ${built.command}`);
         assert.ok(!built.command.includes('"'), `no literal double quote may reach the member shell: ${built.command}`);

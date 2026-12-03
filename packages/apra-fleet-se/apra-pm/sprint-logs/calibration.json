@@ -2,7 +2,7 @@
   "_doc": "Sprint cost calibration. All estimation constants live here -- nothing is hardcoded in agents. Fields named _doc are documentation strings; skip them when reading values. The historical section is written automatically by the harvester after each sprint; do not edit it manually.",
   "schema_version": 1,
   "model_prices_per_1m_output_tokens": {
-    "_doc": "USD per 1M output tokens, keyed by tier name (cheap/standard/premium). Source: Anthropic published pricing 2026-06-04. Update when pricing changes. Provider-specific model IDs are resolved from tier names in auto-sprint.js TIER_TO_MODEL -- they never appear in this file.",
+    "_doc": "USD per 1M output tokens, keyed by tier name (cheap/standard/premium). Source: Anthropic published pricing 2026-06-04. Update when pricing changes. Provider-specific model IDs never appear in this file.",
     "cheap": 5,
     "standard": 15,
     "premium": 25
@@ -25,7 +25,7 @@
     "model": "standard"
   },
   "reviewer_model_rule": {
-    "_doc": "Reviewer tier is max(doer_task_tier, minimum). If the doer used premium, reviewer uses premium; otherwise reviewer uses standard. This mirrors the reviewerModel selection in auto-sprint.js.",
+    "_doc": "Reviewer tier is max(doer_task_tier, minimum). If the doer used premium, reviewer uses premium; otherwise reviewer uses standard.",
     "minimum": "standard"
   },
   "complexity_buckets": {
@@ -72,14 +72,8 @@
     "outlier_pct": 200,
     "calibration_failure_pct": 500
   },
-  "doer_token_ceiling": {
-    "_doc": "Maximum output tokens for a single doer streak, keyed by tier name. Streaks that exceed this token budget are split and re-queued.",
-    "cheap": 40000,
-    "standard": 80000,
-    "premium": 150000
-  },
   "historical": {
-    "_doc": "Written by harvester after each sprint. Contains actual per-role output token averages from sprint-log JSONL files. Used by auto-sprint.js computeSprintQuote() to improve future estimates. Do not edit manually.",
+    "_doc": "Written by harvester after each sprint. Contains actual per-role output token averages from sprint-log JSONL files. Used by computeSprintQuote() to improve future estimates. Do not edit manually.",
     "max_sprints_in_sample": 5,
     "sprints_sampled": 5,
     "last_updated": "2026-07-01",
