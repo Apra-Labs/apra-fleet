@@ -467,6 +467,20 @@ function collectPackageTree(
   return results;
 }
 
+// docs/ is excluded from the package tree (PACKAGE_TREE_EXCLUDE_DIRS), except
+// the docs the runtime itself points operators at: the beads size warning
+// names the installed playbook path. Keep in step with
+// scripts/gen-sea-config.mjs FLEET_SPRINT_SHIPPED_DOCS (and package.json files).
+export const FLEET_SPRINT_SHIPPED_DOCS = ['docs/beads-maintenance-playbook.md'];
+function collectShippedDocs(root: string, fleetSprintDir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const base = path.relative(root, fleetSprintDir).replace(/\\/g, '/');
+  for (const rel of FLEET_SPRINT_SHIPPED_DOCS) {
+    if (fs.existsSync(path.join(fleetSprintDir, ...rel.split('/')))) out[`fleet-sprint/${rel}`] = `${base}/${rel}`;
+  }
+  return out;
+}
+
 // Exported for tests: the dev-mode manifest is what gates the entire workflow
 // subsystem install, and its inputs are filesystem paths that can silently go
 // stale when directories move (see agentSchemasDir below).
@@ -556,6 +570,7 @@ export function buildDevManifest(root: string): AssetManifest {
   if (fs.existsSync(fleetSprintDir) || fs.existsSync(helloWorldDir)) {
     builtinWorkflows = {
       ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint') : {}),
+      ...collectShippedDocs(root, fleetSprintDir),
       ...(fs.existsSync(helloWorldDir) ? collectPackageTree(root, helloWorldDir, 'hello-world') : {}),
     };
   }
