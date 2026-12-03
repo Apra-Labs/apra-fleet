@@ -3728,32 +3728,6 @@
       }
     },
     {
-      "id": "b306ff5c-dfd4-42a4-8834-2ed573d0fae6",
-      "type": "knowledge",
-      "title": "check-kb-bible-drift: owned entries judged against the merge-base, one-line restamp, git-decided uncommitted, run in CI",
-      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version, so a base that moved after the last merge never makes the branch own entries it did not touch. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. ci.yml runs it on pull requests.",
-      "symbols": [
-        "findOwnedDrift",
-        "mergeBaseOf",
-        "restampEntries",
-        "formatDrift"
-      ],
-      "source_files": [
-        "scripts/check-kb-bible-drift.mjs",
-        "tests/check-kb-bible-drift.test.ts",
-        "docs/kb-bible-correctness.md",
-        ".github/workflows/ci.yml"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-26T03:02:15.851Z",
-      "source_file_hashes": {
-        ".github/workflows/ci.yml": "9eef909d896e4420c66d9b6dac166c41eded1c38",
-        "docs/kb-bible-correctness.md": "b4141ac203bf40aa0be9b88d4435b65f3a95a591",
-        "scripts/check-kb-bible-drift.mjs": "0b0423ce7773e3a76f42345a83390ef2b95d694b",
-        "tests/check-kb-bible-drift.test.ts": "356a20cd29b4e6e29d22310bcf12d2971cfd0c7d"
-      }
-    },
-    {
       "id": "b417d1be-a8d5-4662-9b71-97c5f851dbc0",
       "type": "knowledge",
       "title": "kb_import keeps bible ids on every AUDN path; duplicates resolve via bible_id_aliases",
@@ -3973,6 +3947,34 @@
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "af50c1624ea6e08e2b3597fa3235487376343097",
         "src/os/windows.ts": "4e30fc426292eec7f636c70a854ae9a2f00be248"
+      }
+    },
+    {
+      "id": "bd1b0bbc-abee-45ba-ad0f-e2b11a12f8b0",
+      "type": "knowledge",
+      "title": "check-kb-bible-drift: owned entries vs merge-base and trunk, one-line restamp, --all report, run in CI",
+      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version and it is not trunk-inherited: --trunk (default origin/main) is read at merge-base(HEAD, trunk), and an entry identical to the trunk version is inherited only when every cited file has the same blob at HEAD as there. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp re-stamps only owned entries, refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. --all checks every entry and reports 'N drifted of M hashed, K never hashed'; ci.yml runs the owned check (--trunk origin/main) on pull requests and --all --warn-only --summary on pushes to main.",
+      "symbols": [
+        "findOwnedDrift",
+        "ownedEntries",
+        "mergeBaseOf",
+        "restampEntries",
+        "formatDrift",
+        "allDriftCounts"
+      ],
+      "source_files": [
+        "scripts/check-kb-bible-drift.mjs",
+        "tests/check-kb-bible-drift.test.ts",
+        "docs/kb-bible-correctness.md",
+        ".github/workflows/ci.yml"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T06:25:48.818Z",
+      "source_file_hashes": {
+        ".github/workflows/ci.yml": "83da4237e63af161af2ebee1e87ff82ab8c8d01c",
+        "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
+        "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
+        "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
       }
     },
     {

@@ -15,6 +15,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 import {
     REPO_ROOT,
@@ -170,5 +172,28 @@ describe('ascii-only gate behaviour (apra-fleet-oomh.18)', () => {
             files: ['scripts/check-ascii-only.mjs', 'scripts/ascii-baseline.mjs'],
         });
         expect(result.ok, JSON.stringify(result.findings)).toBe(true);
+    });
+});
+
+describe('loadBaseline (absolute filesystem path)', () => {
+    // Run under plain node: vitest's own module loader tolerates drive-letter
+    // specifiers in import(), so only a real node process reproduces
+    // ERR_UNSUPPORTED_ESM_URL_SCHEME on Windows.
+    it('loads a baseline module given a path.resolve()d absolute path (drive-letter path on Windows)', () => {
+        const dir = makeTmpDir();
+        const file = path.resolve(dir, 'baseline.mjs');
+        fs.writeFileSync(file, 'export default { "a.txt": 2 };\n');
+        expect(path.isAbsolute(file)).toBe(true);
+        const checker = path.resolve(REPO_ROOT, 'scripts', 'check-ascii-only.mjs');
+        const code =
+            'import(process.argv[1]).then(async m => {' +
+            ' console.log(JSON.stringify(await m.loadBaseline(process.argv[2])));' +
+            '});';
+        const out = execFileSync(
+            process.execPath,
+            ['-e', code, pathToFileURL(checker).href, file],
+            { encoding: 'utf8' },
+        );
+        expect(JSON.parse(out.trim())).toEqual({ 'a.txt': 2 });
     });
 });
