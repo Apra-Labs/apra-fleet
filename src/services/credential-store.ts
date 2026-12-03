@@ -716,6 +716,8 @@ interface TaskCredential {
   plaintext: string;
   fingerprint: string;
   launchedAt: string;
+  /** A live secret's token: the expires_at it was minted with. */
+  liveExpiresAt?: string;
 }
 const taskCredentials = new Map<string, TaskCredential[]>();
 
@@ -723,7 +725,7 @@ function fingerprintSecret(plaintext: string): string {
   return crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
 }
 
-export function registerTaskCredentials(taskId: string, credentials: { name: string; plaintext: string }[]): void {
+export function registerTaskCredentials(taskId: string, credentials: { name: string; plaintext: string; liveExpiresAt?: string }[]): void {
   if (credentials.length > 0) {
     const launchedAt = new Date().toISOString();
     taskCredentials.set(taskId, credentials.map(c => ({
@@ -731,6 +733,7 @@ export function registerTaskCredentials(taskId: string, credentials: { name: str
       plaintext: c.plaintext,
       fingerprint: fingerprintSecret(c.plaintext),
       launchedAt,
+      ...(c.liveExpiresAt ? { liveExpiresAt: c.liveExpiresAt } : {}),
     })));
   }
 }
@@ -744,6 +747,8 @@ export type TaskSecretChangeKind = 'rotated' | 'deleted' | 'expired';
 export interface TaskSecretChange {
   name: string;
   change: TaskSecretChangeKind;
+  /** A live secret: a relaunch mints a fresh token, nothing needs setting. */
+  live?: true;
 }
 
 /**
@@ -760,6 +765,15 @@ function currentSecretState(name: string): { status: 'ok'; fingerprint: string }
   return { status: 'ok', fingerprint: fingerprintSecret(found.value) };
 }
 
+/** True when `name` is a live record now; an unreadable store answers false. */
+function stillLive(name: string): boolean {
+  try {
+    return isLiveSecret(name);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compare each secret bound to a long_running task at launch with its
  * current value. Returns only the secrets that are no longer the launch
@@ -768,7 +782,20 @@ function currentSecretState(name: string): { status: 'ok'; fingerprint: string }
  */
 export function getTaskSecretChanges(taskId: string): TaskSecretChange[] {
   const changes: TaskSecretChange[] = [];
-  for (const cred of getTaskCredentials(taskId)) {
+  const liveSeen = new Set<string>();
+  const creds = getTaskCredentials(taskId);
+  for (const cred of creds) {
+    // Still a live secret: the cache refreshing its token is not a rotation of
+    // the task's copy, which stays valid until the expiry it was minted with.
+    // command and restart_command can hold two tokens of one name.
+    if (cred.liveExpiresAt !== undefined && stillLive(cred.name)) {
+      if (liveSeen.has(cred.name)) continue;
+      liveSeen.add(cred.name);
+      if (creds.some(c => c.name === cred.name && isExpired(c.liveExpiresAt))) {
+        changes.push({ name: cred.name, change: 'expired', live: true });
+      }
+      continue;
+    }
     let state: ReturnType<typeof currentSecretState>;
     try {
       state = currentSecretState(cred.name);
@@ -799,6 +826,8 @@ export function getTasksHoldingStaleSecret(name: string): string[] {
   for (const [taskId, creds] of taskCredentials) {
     const cred = creds.find(c => c.name === name);
     if (!cred) continue;
+    // A live token the task holds is not made stale by a set or delete elsewhere.
+    if (cred.liveExpiresAt !== undefined && stillLive(name)) continue;
     if (current.status !== 'ok' || current.fingerprint !== cred.fingerprint) ids.push(taskId);
   }
   return ids;

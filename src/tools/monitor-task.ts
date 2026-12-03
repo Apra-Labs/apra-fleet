@@ -72,14 +72,17 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
 export function secretChangeWarning(taskId: string, changes: TaskSecretChange[], isWindows: boolean): string {
   const list = changes.map(c => `${c.name} (${c.change})`).join(', ');
   const step = stopTaskStep(taskId, isWindows);
-  const reset = changes.some(c => c.change !== 'rotated')
+  const reset = changes.some(c => c.change !== 'rotated' && !c.live)
     ? ' A deleted or expired secret must be set again with credential_store_set before relaunching, or the relaunch cannot resolve its placeholder.'
+    : '';
+  const live = changes.some(c => c.live)
+    ? ' A live secret needs nothing set: the relaunch mints a fresh token.'
     : '';
   return `WARNING: secret(s) ${list} changed after task ${taskId} launched. ` +
     'A long_running task resolves each {{secret.NAME}} once at launch, so this task still uses the OLD value and cannot pick up the new one ' +
     '(expect authentication failures). Restart it: ' +
     `1) stop it on the member with execute_command running: ${step.command} -- that is a ${step.description}; ` +
-    '2) relaunch the command with execute_command long_running=true.' + reset;
+    '2) relaunch the command with execute_command long_running=true.' + reset + live;
 }
 
 export async function monitorTask(input: MonitorTaskInput): Promise<string> {

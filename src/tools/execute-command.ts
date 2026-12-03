@@ -85,6 +85,8 @@ interface ResolvedCredential {
   name: string;
   plaintext: string;
   network_policy: NetworkPolicy;
+  /** Set for a live secret: the minted token's expires_at. */
+  liveExpiresAt?: string;
 }
 
 /**
@@ -122,7 +124,10 @@ async function resolveSecretTokens(
     if ('denied' in entry) return { error: entry.denied };
     if ('expired' in entry) return { error: entry.expired };
     if ('failed' in entry) return { error: entry.failed };
-    credentials.push({ name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy });
+    credentials.push({
+      name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy,
+      ...(entry.meta.kind === 'live' && entry.meta.expiresAt ? { liveExpiresAt: entry.meta.expiresAt } : {}),
+    });
   }
 
   // Substitute tokens with shell-escaped values, chosen by the member's actual

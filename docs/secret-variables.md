@@ -312,7 +312,7 @@ run is the typed error `E-LIVE-SECRET`, naming the secret and the cause, such as
 never a value or stderr.
 
 The value of a long-running `execute_command` is fixed at launch, so it keeps a dead token
-until restarted.
+until restarted. `monitor_task` reports it `expired` once that token's expiry passes.
 
 ### Managing a live secret
 

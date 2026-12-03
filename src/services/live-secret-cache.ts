@@ -370,12 +370,14 @@ export async function resolveCommandSecret(name: string, callingMember: string):
     return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
   }
   try {
-    const plaintext = await getLiveToken(name, live);
+    // The token's own expiry, from the same mint, so a long_running task that
+    // keeps it can be told when it expires.
+    const { token: plaintext, expiresAt } = await getLiveTokenDetail(name, live);
     return {
       plaintext,
       meta: {
         name, scope: 'persistent', kind: 'live', network_policy: live.network_policy,
-        created_at: live.created_at, allowedMembers,
+        created_at: live.created_at, allowedMembers, expiresAt,
       },
     };
   } catch (err) {

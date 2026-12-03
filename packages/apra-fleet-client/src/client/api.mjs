@@ -371,9 +371,11 @@
  * @property {number} [gpuUtilization] - Cloud members only.
  * @property {string|null} logTail - Last lines of task.log (credential values redacted).
  * @property {boolean} [autoStopped] - Set when auto_stop stopped the cloud instance.
- * @property {Array<{name: string, change: 'rotated'|'deleted'|'expired'}>} [secretChanges] -
+ * @property {Array<{name: string, change: 'rotated'|'deleted'|'expired', live?: true}>} [secretChanges] -
  *   Present only when a {{secret.NAME}} the task resolved at launch has since been rotated,
  *   deleted or has expired: the task still uses the old value. Never carries a value.
+ *   A live secret (live: true) is reported only as expired, once the token minted at
+ *   launch is past its expires_at; a relaunch mints a fresh one.
  * @property {string} [secretWarning] - Present with secretChanges: the warning, with the
  *   member-OS stop step and the relaunch instruction.
  */
