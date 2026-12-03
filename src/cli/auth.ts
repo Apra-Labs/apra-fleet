@@ -421,21 +421,24 @@ function escapeRegExp(s: string): string {
 /**
  * Rewrite one profile's text: replace EVERY `export NAME=` line (marked,
  * hand-written or indented -- the unanchored unsetEnvSedExpr(name, {all:true})
- * match; `export NAME_OTHER=` does not match) with `<indent>: # removed by
- * apra-fleet auth`, so the key is gone but an enclosing `if ...; then` block
- * never ends up empty (a syntax error); drop any earlier source line for NAME
+ * match; `export NAME_OTHER=` does not match). A line that starts with the
+ * export becomes `<indent>: # removed by apra-fleet auth`, so an enclosing
+ * `if ...; then` block never ends up empty (a syntax error); any other matching
+ * line (e.g. a one-line `case` arm, where a no-op would drop the pattern and
+ * `;;`) is deleted. Drop any earlier source line for NAME
  * (envSourceLineSedExpr semantics); keep every other line unchanged; then
  * append exactly one envSourceLine(NAME) on its own line.
  */
 export function migrateProfileContent(content: string, envVarName: string): string {
   const exportRe = new RegExp(`export ${escapeRegExp(envVarName)}=`);
+  const leadingExportRe = new RegExp(`^\\s*export ${escapeRegExp(envVarName)}=`);
   const sourceRe = new RegExp(`\\.apra-fleet/env/${escapeRegExp(envVarName)}".*# ${escapeRegExp(FLEET_ENV_MARKER)}`);
   const hadTrailingNewline = content.endsWith('\n');
   const lines = content.split('\n');
   if (hadTrailingNewline) lines.pop();
   let kept = lines
-    .filter(l => !sourceRe.test(l))
-    .map(l => (exportRe.test(l) ? `${/^\s*/.exec(l)![0]}: # removed by apra-fleet auth` : l))
+    .filter(l => !sourceRe.test(l) && (!exportRe.test(l) || leadingExportRe.test(l)))
+    .map(l => (exportRe.test(l) ?`${/^\s*/.exec(l)![0]}: # removed by apra-fleet auth` : l))
     .join('\n');
   if (kept.length > 0) kept += '\n';
   return `${kept}${envSourceLine(envVarName)}\n`;

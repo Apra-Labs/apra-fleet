@@ -148,6 +148,9 @@ for (const platform of ['linux', 'darwin'] as const) {
         'if true; then',
         `  export ${VAR}="in-block"`,
         'fi',
+        'case "$HOSTNAME" in',
+        `  work) export ${VAR}=in-case-arm ;;`,
+        'esac',
         'alias ll="ls -l"',
         '',
       ].join('\n');
@@ -157,7 +160,8 @@ for (const platform of ['linux', 'darwin'] as const) {
 
       for (const p of profilePaths()) {
         const content = fs.readFileSync(p, 'utf-8');
-        // Each export line becomes a no-op at the same indent, so a block never empties.
+        // A line starting with the export becomes a no-op at the same indent, so a
+        // block never empties; a one-line case arm is deleted (a no-op would drop its pattern).
         expect(content).toBe([
           '# my profile',
           REMOVED,
@@ -168,6 +172,8 @@ for (const platform of ['linux', 'darwin'] as const) {
           'if true; then',
           `  ${REMOVED}`,
           'fi',
+          'case "$HOSTNAME" in',
+          'esac',
           'alias ll="ls -l"',
           SOURCE_LINE,
           '',
@@ -252,6 +258,8 @@ for (const platform of ['linux', 'darwin'] as const) {
       for (const p of good) expect(cleanLine).toContain(p);
       const out = lines.join('\n');
       expect(out).not.toContain('[OK]');
+      // Reported once, not re-caught as a generic failure.
+      expect(out).not.toContain('Failed to set API key');
       expect(out).not.toContain(KEY);
       expect(await spawnCallCount()).toBe(0);
     }
