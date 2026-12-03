@@ -2335,6 +2335,8 @@ export async function runDevelopLoopScenario(tag, {
     kbInjection,
     // Optional `args.kb_demotion_loop` passthrough ('on' | 'off').
     kbDemotionLoop,
+    // Optional `args.kb` passthrough ('on' | 'off'): the sprint KB switch.
+    kb,
     // apra-fleet-eft.79: optional passthroughs for the multi-streak worklist
     // args (validateArgs: doer_worklist_mode 'resume'|'batch',
     // resume_model_switch boolean, worklist_effort_budget positive number) --
@@ -2499,6 +2501,7 @@ export async function runDevelopLoopScenario(tag, {
                 ...(roleMapWarnings !== undefined ? { roleMapWarnings } : {}),
                 ...(expectBeads !== undefined ? { expect_beads: expectBeads } : {}),
                 ...(kbDemotionLoop !== undefined ? { kb_demotion_loop: kbDemotionLoop } : {}),
+                ...(kb !== undefined ? { kb } : {}),
                 ...(skipRegression !== undefined ? { skip_regression: skipRegression } : {}),
                 ...(decisionNotify !== undefined ? { decision_notify: decisionNotify } : {}),
                 ...(tierPolicy !== undefined ? { tier_policy: tierPolicy } : {}),

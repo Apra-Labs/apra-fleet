@@ -60,6 +60,7 @@ import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMember
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
 import { KB_USAGE_ROLES, recordKbUsage, buildKbUsageReport } from './kb-usage.mjs';
+import { createKbOffInjection, withoutKbSchemaFields, KB_OFF_LOG_LINE } from './kb-off.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -1732,7 +1733,14 @@ async function runSprintCycle(context) {
     // constructs nothing extra.
     let memberCaller = context.memberCall ?? null;
     const canMemberCall = !!memberCaller || !!(args && typeof args.callTool === 'function');
-    const kbMemberCall = canMemberCall
+    // KB switch for this sprint (launch option kb). Off: every KB client below
+    // is built without a member channel, so it is inert -- no kb_* call, no
+    // priming, no candidate read, no KB write, no bible commit -- the injection
+    // is a stub that adds no block, and the role output schemas lose their kb_*
+    // fields. Non-KB member calls (code index, session stats) are unaffected.
+    const kbOff = validated.kb === 'off';
+    if (kbOff) log(KB_OFF_LOG_LINE);
+    const memberCallFn = canMemberCall
         ? (member, tool, toolArgs, callOpts) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             // callOpts carries the kb_maintainer grant (kb.mjs passes it only
@@ -1742,6 +1750,7 @@ async function runSprintCycle(context) {
                 : memberCaller.memberCall(member, tool, toolArgs, callOpts);
         }
         : undefined;
+    const kbMemberCall = kbOff ? undefined : memberCallFn;
     // One beads-identity prober per run, shared by kb_maintainer selection
     // (which reads each member's origin remote from it) and the beads identity
     // precondition below: each member's probes run once, never twice.
@@ -1776,17 +1785,19 @@ async function runSprintCycle(context) {
     // context (context.memberInit) and in the published viewer state. The
     // KNOWLEDGE BANK injection does not read them: it is on for every member.
     // context.memberInitProbe is the test seam.
-    const kbListTools = canMemberCall
+    const memberToolsList = canMemberCall
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             if (typeof memberCaller.listTools !== 'function') throw new Error('member session channel has no listTools');
             return memberCaller.listTools(member);
         }
         : undefined;
+    // The KB clients' listTools: absent when the KB is off.
+    const kbListTools = kbOff ? undefined : memberToolsList;
     // The member-call --kb-maintainer capability verdict (cached per member on
     // the same memberCaller the KB writes use): member-init warns about a
     // remote kb_maintainer whose install cannot open the grant.
-    const kbMaintainerCapability = canMemberCall
+    const kbMaintainerCapability = canMemberCall && !kbOff
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             return typeof memberCaller.kbMaintainerCapability === 'function' ? memberCaller.kbMaintainerCapability(member) : 'inconclusive';
@@ -1796,8 +1807,9 @@ async function runSprintCycle(context) {
         members: physicalMembers,
         roleMap: validated.roleMap,
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
-        memberCall: kbMemberCall,
-        listTools: kbListTools,
+        memberCall: memberCallFn,
+        kbOff,
+        listTools: memberToolsList,
         fleetApi: sprintState.fleetApi,
         kbMaintainers: () => context.kbMaintainers,
         kbMaintainerCapability,
@@ -1842,7 +1854,7 @@ async function runSprintCycle(context) {
     // reads themselves are not counted); records land in sprint state and
     // are published to the viewer. context.dispatchAccounting is a test seam.
     dispatchAccounting = context.dispatchAccounting ?? createDispatchAccounting({
-        memberCall: kbMemberCall,
+        memberCall: memberCallFn,
         memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null),
         getMemberInit: (name) => sprintState.memberInit.find((r) => r && r.member === name) || null,
         store: sprintState.dispatchToolCalls,
@@ -1944,7 +1956,7 @@ async function runSprintCycle(context) {
     if (typeof validated.goal === 'string' && validated.goal.trim() && !isPriorityTierToken(validated.goal.trim())) {
         kbSprintContext.goals = [validated.goal.trim()];
     }
-    kbInjection = context.kbInjection ?? createKbInjection({
+    kbInjection = context.kbInjection ?? (kbOff ? createKbOffInjection() : createKbInjection({
         kbWork,
         // Deploy targets: the file paths named in the runbook the role follows
         // (deploy.md for the deployer, the playbooks for the test runners).
@@ -1964,7 +1976,7 @@ async function runSprintCycle(context) {
             return String(res.output || '').split('\n').map((l) => l.trim()).filter(Boolean);
         },
         log,
-    });
+    }));
     // Dispatch lifecycle for the KB write queue: a member is busy from the
     // moment its dispatch bracket opens until it closes, and writes queued for
     // a repository it maintains are applied when it goes idle. Both hooks are
@@ -2328,7 +2340,7 @@ async function runSprintCycle(context) {
             REGRESSION_TEST_MAX_TOTAL_S,
             ...usageLimitBudgets,
         },
-        schemas: {
+        schemas: withoutKbSchemaFields(kbOff, {
             planReviewerVerdict,
             streakAssignment,
             harvesterReport,
@@ -2338,7 +2350,7 @@ async function runSprintCycle(context) {
             finalVerdict,
             reviewerVerdict,
             doerReport,
-        },
+        }),
         isNoMutationDispatchFailure,
         invalidateAllBeadsCache,
         // The named steps role-policies.mjs records for a row, implemented
