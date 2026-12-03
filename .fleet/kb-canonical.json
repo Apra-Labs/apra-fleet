@@ -3051,9 +3051,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "0e011147847b190d76ab6bf612534c4141776750",
-        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
-        "tests/secret-cli.test.ts": "845d52897331cd3de24925b07173558d134e599e"
+        "src/cli/secret.ts": "c968cc228953f22fd263568a416a7efc768e259e",
+        "src/services/auth-socket.ts": "6e9e4d48578bbbddda6a1c13c2da4d3cff3deb20",
+        "tests/secret-cli.test.ts": "10a6e0c24b13e23e0c0981e163e0c5294199f466"
       }
     },
     {
@@ -3236,8 +3236,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T10:28:28.076Z",
       "source_file_hashes": {
-        "memory-contract/v1/taxonomy.json": "f0ab598ada18a91952df3cc23ddfc78929aedd7a",
-        "src/services/knowledge/http-provider.ts": "08b2fa23a9d75f262fe1ec373174b31cc4ee556b",
+        "memory-contract/v1/taxonomy.json": "bb6ca1c2ee437b88d6856d07f5d677663e8e5415",
+        "src/services/knowledge/http-provider.ts": "a8fbffde5366b9019a0e3302de752c1a40872761",
         "tests/knowledge/kb-http-error-mapping.test.ts": "8cd14c4e56834bfd554a12eae8e93ab0530bc69d"
       }
     },
@@ -4806,7 +4806,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T22:06:23.175Z",
       "source_file_hashes": {
-        "src/os/linux.ts": "1cafc003b3d76b86af2a5b8fb95712ef661754c2",
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
         "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
         "src/os/windows-gitbash.ts": "b2b18aa6e62eb87b84533edce20df30419085876",
         "src/os/windows.ts": "bb9ba216b35323e462931ad393db763a66ff58c4",
@@ -5057,8 +5057,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "0e011147847b190d76ab6bf612534c4141776750",
-        "src/services/auth-socket.ts": "f494355825cad3b00e260538be908d11494ea97b",
+        "src/cli/secret.ts": "c968cc228953f22fd263568a416a7efc768e259e",
+        "src/services/auth-socket.ts": "6e9e4d48578bbbddda6a1c13c2da4d3cff3deb20",
         "src/tools/register-member.ts": "910b8e63c38f9b6814666ea631fcc32e4499c6b3"
       }
     },
