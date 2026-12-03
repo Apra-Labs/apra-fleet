@@ -75,7 +75,7 @@
       ],
       "side_effect_class": "append",
       "idempotent": false,
-      "idempotent_note": "Read result is stable but each call bumps use_count/last_accessed telemetry.",
+      "idempotent_note": "Read result is stable but each call from an agent session bumps use_count/last_accessed telemetry; a call from an engine-origin session (an engine read) bumps nothing (spec 4.6, Usage counting).",
       "error_codes": ["E-SCOPE-KEY-REMOVED", "E-SELF-NO-WORKFOLDER", "E-SELF-NOT-A-REPO", "E-SELF-NO-REMOTE", "E-QUERY-NO-SELECTOR", "E-BIBLE-MALFORMED", "E-MEMBER-VIEW-REMOTE", "E-KB-HTTP-AUTH", "E-KB-HTTP-UNREACHABLE", "E-KB-HTTP-UNSUPPORTED", "E-PROVIDER-UNINITIALIZED"],
       "see_also": ["Query modes"]
     },
@@ -190,7 +190,7 @@
       "kind": "interface-method",
       "interface": "MemoryProvider",
       "signature": "stats(opts?: {symbols?}): Promise<ProviderStats>",
-      "purpose": "Read-only KB health aggregation: totals by confidence/type, stale/flagged/superseded counts, retrieval hit_rate, promote_ratio, coverage.",
+      "purpose": "Read-only KB health aggregation: totals by confidence/type, stale/flagged/superseded counts, retrieval hit_rate (agent-session reads only, spec 4.6 Usage counting), promote_ratio, coverage.",
       "tools": [
         { "name": "kb_stats", "request_schema_ref": "schemas/kb_stats.request.json", "response_schema_ref": "schemas/kb_stats.response.json", "anchor_validation": "self-validated" }
       ],
@@ -207,7 +207,7 @@
       "kind": "interface-method",
       "interface": "MemoryProvider",
       "signature": "touch(ids: string[]): Promise<number>",
-      "purpose": "Bump use_count/last_accessed telemetry for the given entry ids.",
+      "purpose": "Bump use_count/last_accessed telemetry for the given entry ids (agent-session reads only; a no-op returning 0 inside an engine read, spec 4.6 Usage counting).",
       "tools": [
         { "name": "kb_session_prime", "request_schema_ref": "schemas/kb_session_prime.request.json", "response_schema_ref": "schemas/kb_session_prime.response.json", "anchor_validation": "self-validated" }
       ],

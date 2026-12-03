@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import { runWithUsageCounting } from '../services/knowledge/kb-usage-counting.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { FLEET_DIR } from '../paths.js';
@@ -344,12 +345,17 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
           ? { files: files ?? undefined, symbols: symbols ?? undefined }
           : undefined;
 
+        // count_usage=false: an engine read, not counted as usage (spec 4.6) --
+        // use_count/last_accessed are left alone. Absent or any other value:
+        // counted, as before.
+        const countUsage = url.searchParams.get('count_usage') !== 'false';
+
         let result;
         try {
-          result = await provider.query({
+          result = await runWithUsageCounting(countUsage, () => provider.query({
             query, type, tag, limit, l1_only, confidence, exclude_disputed, include_stale, include_superseded,
             flagged_only, fts_terms: fts_terms ?? undefined, ids: ids ?? undefined, cited,
-          });
+          }));
         } catch (err) {
           if (err instanceof CitedFilterError) {
             return jsonResponse(res, 400, { error: err.message, code: 'BAD_REQUEST' });
@@ -545,11 +551,13 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       // POST /api/kb/prime
       if (pathname === '/api/kb/prime' && method === 'POST') {
         const body = await readBody(req);
-        const opts = JSON.parse(body);
+        // count_usage: false in the body is an engine read, not counted as
+        // usage (spec 4.6); it is not a prime option and is not passed on.
+        const { count_usage: countUsageField, ...opts } = JSON.parse(body);
 
         if (opts.session_files?.length) validateFilePaths(opts.session_files);
 
-        const result = await provider.prime(opts);
+        const result = await runWithUsageCounting(countUsageField !== false, () => provider.prime(opts));
         return jsonResponse(res, 200, result as unknown as Record<string, unknown>);
       }
 

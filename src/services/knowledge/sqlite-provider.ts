@@ -8,6 +8,7 @@
 // how a total KB outage stayed invisible. node:sqlite is a builtin, so it is
 // SEA-safe by construction. FTS5 is compiled in (kb_query depends on it).
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { usageCounted } from './kb-usage-counting.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1375,8 +1376,11 @@ export class SqliteProvider implements MemoryProvider {
   // machine and read on another, so an id with no local row is the normal case,
   // not an error. Returns how many rows were actually bumped -- the caller can
   // tell "delivered from our own KB" from "delivered from someone else's".
+  //
+  // Only agent-session reads count (kb-usage-counting.ts): inside an engine read
+  // (usage counting off) nothing is bumped and 0 is returned.
   async touch(ids: string[]): Promise<number> {
-    if (ids.length === 0) return 0;
+    if (ids.length === 0 || !usageCounted()) return 0;
     const db = this.getDb();
     const placeholders = ids.map(() => '?').join(',');
     const res = db.prepare(`
@@ -1400,7 +1404,7 @@ export class SqliteProvider implements MemoryProvider {
       ).all(...opts.ids) as Record<string, unknown>[];
 
       const results = rows.map(r => this.rowToEntry(r));
-      if (results.length > 0) {
+      if (results.length > 0 && usageCounted()) {
         db.prepare(`
           UPDATE entries SET use_count = use_count + 1, last_accessed = ?
           WHERE id IN (${results.map(() => '?').join(',')})
@@ -1490,7 +1494,9 @@ export class SqliteProvider implements MemoryProvider {
       return entry;
     });
 
-    if (results.length > 0) {
+    // Usage telemetry: bumped only for an agent-session read; an engine read
+    // (usage counting off, kb-usage-counting.ts) leaves it alone.
+    if (results.length > 0 && usageCounted()) {
       db.prepare(`
         UPDATE entries SET use_count = use_count + 1, last_accessed = ?
         WHERE id IN (${results.map(() => '?').join(',')})

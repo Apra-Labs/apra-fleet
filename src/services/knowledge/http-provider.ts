@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { usageCounted } from './kb-usage-counting.js';
 import type { SqliteProvider } from './sqlite-provider.js';
 import type {
   MemoryProvider,
@@ -973,6 +974,9 @@ export class HttpKbProvider implements MemoryProvider {
     // from an owner-tagged read.
     const tag = opts.tag ?? opts.owner_tag;
     if (tag) params.tag = tag;
+    // An engine read (usage counting off, kb-usage-counting.ts) asks the server
+    // not to count it (spec 4.6); an agent read sends nothing.
+    if (!usageCounted()) params.count_usage = 'false';
     // The cited filter (files / symbols) is sent only to a server whose
     // capabilities list it in query_filters: a server that does not would
     // ignore the unknown parameter and answer unfiltered, so the filter is
@@ -1080,7 +1084,9 @@ export class HttpKbProvider implements MemoryProvider {
   async prime(opts: PrimeOptions): Promise<PrimedContext> {
     // owner_tag is internal (never part of the contract body); it is applied
     // to the server's answer here instead.
-    const { owner_tag: ownerTag, ...body } = opts;
+    const { owner_tag: ownerTag, ...rest } = opts;
+    // An engine read asks the server not to count it (spec 4.6).
+    const body = usageCounted() ? rest : { ...rest, count_usage: false };
     const primed = await this.readRequest<PrimedContext>('prime', 'POST', '/api/kb/prime', body);
     if (!ownerTag) return primed;
     const owned = await this.ownedIds(ownerTag);
