@@ -32,6 +32,9 @@ const REPO = 'Test/rel-model';
 const REV = 'rel0123456789abcdef';
 const RELEASE = 'http://release.test/download/v9.9.9';
 const HUB = 'http://hub.test';
+/** Host of a URL (compared whole, never as a string prefix). */
+const hostOf = (u: string): string => new URL(u).host;
+const HUB_HOST = hostOf(HUB);
 const bodies: Record<string, string> = {
   'config.json': '{"a":1}',
   'tokenizer.json': '{"t":1}',
@@ -57,7 +60,7 @@ function seam(opts: { releaseDown?: boolean; hubDown?: boolean; releaseBad?: str
   return vi.fn<ModelDownloadFn>(async (url, dest) => {
     const rel = fileOf(url);
     if (!rel) throw new Error(`unexpected url ${url}`);
-    const fromRelease = url.startsWith(RELEASE);
+    const fromRelease = url.startsWith(`${RELEASE}/`);
     if (fromRelease && opts.releaseDown) throw new Error('connect ECONNREFUSED release');
     if (!fromRelease && opts.hubDown) throw new Error('HTTP 503 Service Unavailable');
     fs.writeFileSync(dest, fromRelease && opts.releaseBad === rel ? 'TAMPERED' : bodies[rel]);
@@ -112,7 +115,7 @@ describe('release asset names', () => {
     const urls = download.mock.calls.map((c) => c[0]);
     expect(urls.filter((u) => u.startsWith(`${PRE}/`)).length).toBe(1);
     expect(urls.filter((u) => u.startsWith(`${RELEASE}/`)).length).toBe(3);
-    expect(urls.some((u) => u.startsWith(HUB))).toBe(false);
+    expect(urls.some((u) => hostOf(u) === HUB_HOST)).toBe(false);
   });
 });
 
@@ -122,7 +125,7 @@ describe('source order: release, then Hugging Face', () => {
     const state = await store(download).ensure({ kind: 'enabled', profile: profile() });
     expect(state.state).toBe('ready');
     const urls = download.mock.calls.map((c) => c[0]);
-    expect(urls.every((u) => u.startsWith(RELEASE))).toBe(true);
+    expect(urls.every((u) => u.startsWith(`${RELEASE}/`))).toBe(true);
     expect(urls.length).toBe(3);
   });
 
@@ -135,7 +138,7 @@ describe('source order: release, then Hugging Face', () => {
     const download = seam({ releaseDown: true });
     const state = await store(download).ensure({ kind: 'enabled', profile: profile() });
     expect(state.state).toBe('ready');
-    const releaseCalls = download.mock.calls.filter((c) => c[0].startsWith(RELEASE));
+    const releaseCalls = download.mock.calls.filter((c) => c[0].startsWith(`${RELEASE}/`));
     expect(releaseCalls.length).toBe(1);
   });
 
@@ -160,7 +163,7 @@ describe('source order: release, then Hugging Face', () => {
     const download = seam();
     const state = await store(download).ensure({ kind: 'enabled', profile: profile(false) });
     expect(state.state).toBe('ready');
-    expect(download.mock.calls.every((c) => c[0].startsWith(HUB))).toBe(true);
+    expect(download.mock.calls.every((c) => hostOf(c[0]) === HUB_HOST)).toBe(true);
   });
 });
 

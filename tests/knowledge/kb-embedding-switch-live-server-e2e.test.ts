@@ -7,7 +7,8 @@
  * a sandboxed data dir (APRA_FLEET_DATA_DIR) and port, a real MCP SDK client,
  * the real Embedder and ModelStore inside the server, the built CLI in child
  * processes, and a real local HTTP server standing in for the model hub
- * (HF_ENDPOINT). Nothing in the server is mocked or stubbed.
+ * (HF_ENDPOINT) and for the GitHub release source (APRA_FLEET_MODEL_RELEASE_URL),
+ * so the test never reaches the network. Nothing in the server is mocked or stubbed.
  *
  * "No model load attempted" is observed through the hub stand-in: it counts
  * every request. While it serves nothing (404), an enabled embedder that tries
@@ -156,6 +157,8 @@ async function startServer(): Promise<void> {
     APRA_FLEET_DATA_DIR: dataDir,
     APRA_FLEET_PORT: String(port),
     HF_ENDPOINT: `http://127.0.0.1:${hubPort}`,
+    // The GitHub release source is the stand-in too: the test never reaches the network.
+    APRA_FLEET_MODEL_RELEASE_URL: `http://127.0.0.1:${hubPort}/release`,
     NO_PROXY: '127.0.0.1,localhost',
     no_proxy: '127.0.0.1,localhost',
   };
@@ -225,7 +228,10 @@ async function waitForState(ok: (s: string) => boolean, timeoutMs: number): Prom
 
 /** Run the built CLI verb as a separate process against the server's data dir. */
 function cli(args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, APRA_FLEET_DATA_DIR: dataDir, HF_ENDPOINT: `http://127.0.0.1:${hubPort}` };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, APRA_FLEET_DATA_DIR: dataDir, HF_ENDPOINT: `http://127.0.0.1:${hubPort}`,
+    APRA_FLEET_MODEL_RELEASE_URL: `http://127.0.0.1:${hubPort}/release`,
+  };
   const r = spawnSync(process.execPath, [DIST_INDEX, 'kb', 'embedding', ...args], { encoding: 'utf-8', env, timeout: 30_000, cwd: repo });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -336,6 +342,9 @@ describe('semantic search off and model switch on a real running server', { time
     expect(state.modelId).toBe(PROFILE.modelId);
     // The re-enabled embedder really tries to load the model.
     await waitForState((s) => s !== 'idle', 60_000);
+    // The state flips to downloading before the request reaches the stand-in.
+    const reqDeadline = Date.now() + 30_000;
+    while (hubRequests <= before && Date.now() < reqDeadline) await new Promise((r) => setTimeout(r, 50));
     expect(hubRequests).toBeGreaterThan(before);
     if (REAL_MODEL) {
       await waitForState((s) => s === 'ready', 120_000);
