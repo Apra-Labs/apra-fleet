@@ -133,7 +133,8 @@ describe('stale reservations -- launch-time release rule', () => {
         await assert.rejects(
             () => sys.controller.launch(launchBody(['alice'], 'R2')),
             (err) => err instanceof ApiError && err.status === 409
-                && err.message === `member overlap rejects launch: sprint '${first.sprintId}' already claims [alice]`,
+                && err.message.startsWith(`member overlap rejects launch: sprint '${first.sprintId}' already claims [alice]`)
+                && err.message.includes(`/api/reservations/${encodeURIComponent(first.sprintId)}/force-release`),
         );
         assert.deepEqual(fleet.calls, []);
         assert.equal(fleet.members[0].reservedBy, first.sprintId);

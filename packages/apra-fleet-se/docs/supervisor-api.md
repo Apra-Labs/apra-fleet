@@ -209,6 +209,10 @@ short-circuits before anything downstream runs:
    holder that the stale-holder rule (see "Stale server-side reservations"
    below) proves dead, so such a holder never blocks the launch; the `201`
    response then carries `staleReservationsReleased: [{member, holder, event}]`.
+   A conflict whose holder IS in this supervisor's ledger gets the recovery
+   appended too: `POST /api/reservations/<sprintId>/force-release` (admin
+   role, sprint id URL-encoded), noting that the fleet `member_reservation`
+   tool does not clear a supervisor-ledger hold.
    This check runs strictly BEFORE `ledger.claim()`, so a rejected launch
    never touches the ledger -- byte-identical, no partial claim.
 4. **Issue-scope overlap guard** (`createScopeGuard().checkLaunch()` in
