@@ -126,6 +126,9 @@ load: an eligible member that is busy is waited for.
   `fail` the sprint stops there, naming each bead tier and the doers' served
   tiers. A doer pool serving `{cheap, standard}` with no premium bead runs
   normally.
+- The supervisor (POST /api/sprints) checks fixed roles up front: under
+  `fail`, a fixed role whose member does not serve its tier is a 400 on
+  `tierOverrides` naming the role and tier, before any spawn.
 - The member tiers come from one `list_members` read at launch. If it fails,
   `fail` refuses the launch; `up`/`down` run without tier routing, with
   `[tier-routing] WARN: tier routing disabled: could not read member tiers

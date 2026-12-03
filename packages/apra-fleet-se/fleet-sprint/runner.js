@@ -105,6 +105,7 @@ import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, 
 import { verifyBeadsIdentity, createBeadsIdentityProber, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
+import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
@@ -1990,77 +1991,11 @@ async function runSprintCycle(context) {
         started: (memberName) => (typeof kbWork.dispatchStarted === 'function' ? kbWork.dispatchStarted(memberName) : undefined),
         ended: (memberName) => (typeof kbWork.dispatchEnded === 'function' ? kbWork.dispatchEnded(memberName) : undefined),
     };
-    // A member named in ANY roleMap value is a "specialist" for whatever
-    // role(s) named it -- e.g. a member pinned to roleMap.reviewer has been
-    // deliberately reserved for review. Without this, a role the caller left
-    // UNMAPPED falls back to raw array position (physicalMembers[0], or "all
-    // members" for doer/reviewer), which can silently hand that specialist's
-    // dedicated machine an unrelated role (or vice versa) purely because of
-    // where it happens to sit in `members` -- not because anyone intended it.
-    // Members named in NO roleMap value ("generalists") are therefore the
-    // correct default pool for any unmapped role: they are, by construction,
-    // the members nobody has already committed to something specific.
-    // If every member is a specialist (no generalists exist), there is no
-    // safer pool to prefer, so this degrades to the original physicalMembers
-    // fallback -- unchanged behavior in that case, and also unchanged
-    // whenever roleMap is absent entirely (every member is a generalist).
-    const roleMapSpecialists = new Set();
-    if (validated.roleMap) {
-        for (const [role, list] of Object.entries(validated.roleMap)) {
-            // kb_maintainer is not a dispatched role: naming a member as its
-            // repository's KB maintainer must not take it out of the
-            // generalist pool for unmapped roles.
-            if (role === ROLE_KB_MAINTAINER) continue;
-            if (Array.isArray(list)) for (const m of list) roleMapSpecialists.add(m);
-        }
-    }
-    // apra-fleet: roleMap.backlog members are excluded from BOTH the
-    // generalist pool and its degenerate physicalMembers fallback -- not just
-    // from the generalist filter -- because the orchestrator role may be a
-    // shared/unreservable, git-less member (docs/design-orchestrator-
-    // worktree-model-v2.md). Without this, the "every member is a specialist"
-    // degradation re-selects the orchestrator for OTHER unmapped roles
-    // (harvester/planner/deployer/etc.), silently undoing the branchEnsureMembers
-    // removal and every probeFileExists/publishGitMember fix elsewhere in this
-    // file: those call getMemberForRole()/getMembersForRole() for roles that
-    // still expect a real git checkout.
-    const backlogRoleMapMembers = new Set(
-        (validated.roleMap && Array.isArray(validated.roleMap[ROLE_BACKLOG]))
-            ? validated.roleMap[ROLE_BACKLOG]
-            : []
-    );
-    const unmappedRoleFallbackPool = (() => {
-        const eligible = physicalMembers.filter((m) => !backlogRoleMapMembers.has(m));
-        const generalists = eligible.filter((m) => !roleMapSpecialists.has(m));
-        if (generalists.length > 0) return generalists;
-        if (eligible.length > 0) return eligible;
-        // Every physical member IS the mapped orchestrator (e.g. a single-member
-        // launch that role-maps the same member as both a dispatch role and
-        // orchestrator): there is no other member to fall back to, so this
-        // degrades to the original physicalMembers behavior rather than
-        // resolving to an empty pool.
-        return physicalMembers;
-    })();
-
-    const getMemberForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role] && validated.roleMap[role].length > 0) {
-            return validated.roleMap[role][0];
-        }
-        return unmappedRoleFallbackPool[0];
-    };
-
-    const getMembersForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role]) {
-            return validated.roleMap[role];
-        }
-        // Role keys MUST be the canonical lowercase contracts.ROLES strings
-        // (ROLE_DOER/ROLE_REVIEWER), which is exactly what every call site
-        // passes -- a capitalized literal here would silently never match.
-        if (role === ROLE_DOER || role === ROLE_REVIEWER) {
-            return unmappedRoleFallbackPool; // generalists act as Doers/Reviewers by default
-        }
-        return [unmappedRoleFallbackPool[0]];
-    };
+    // Role -> member resolution (role-members.mjs), shared with the
+    // supervisor's launch preflight so both agree on who serves a role.
+    const {
+        backlogRoleMapMembers, getMemberForRole, getMembersForRole,
+    } = createRoleMemberResolver({ members: physicalMembers, roleMap: validated.roleMap });
 
     // Uses the canonical ROLE_BACKLOG constant, not a literal -- see its
     // doc comment for why 'orchestrator' is an application-level pseudo-role

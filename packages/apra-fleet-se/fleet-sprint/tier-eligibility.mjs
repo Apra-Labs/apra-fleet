@@ -23,6 +23,7 @@
 
 import { WorkflowError } from '@apralabs/apra-fleet-workflow';
 import { TIERS, DEFAULT_TIER_FALLBACK, roleTier } from './tier-policy.mjs';
+import { createRoleMemberResolver } from './role-members.mjs';
 
 /**
  * The tiers a declared model_tiers map serves, in tier order. A missing,
@@ -123,7 +124,7 @@ export class TierEligibilityError extends WorkflowError {
  *   active: boolean,                    false when no assigned member declares tiers
  *   fallback: 'up'|'down'|'fail',
  *   warnings: string[],                 launch WARN lines, one per fixed role+tier fallback
- *   unserved: Array<{ role: string, tier: string }>,  tierFallback=fail refusals (fixed roles)
+ *   unserved: Array<{ role: string, tier: string, members: string[] }>,  tierFallback=fail refusals (fixed roles)
  *   served: (member: string) => string[],
  *   effectiveTier: (member: string, requested: string|undefined) => string|undefined,
  *   roleEffectiveTier: (memberRole: string, requested: string) => string|null,
@@ -156,7 +157,7 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
             if (union.includes(tier)) continue;
             const eff = fallbackTier(tier, union, fallback);
             if (eff === null) {
-                unserved.push({ role: entry.role, tier });
+                unserved.push({ role: entry.role, tier, members });
                 continue;
             }
             warnings.push(fallbackWarning(`${entry.role} member`, 'dispatches', tier, members, eff, fallback));
@@ -221,6 +222,32 @@ export function formatDoerTierRefusal(unserved, doerServedSummary) {
     return `[tier-routing] Develop refused (tierFallback=fail): no doer serves the tier of these planned task beads -- ${list}. ` +
         `Doers serve: ${doerServedSummary}. Add the tier to a doer's model_tiers, assign a doer that serves it, or relaunch with ` +
         'tierOverrides {"tierFallback": "up"} (or "down").';
+}
+
+/**
+ * The fixed-role tiers no assigned member serves under tierFallback=fail, as
+ * the supervisor sees them before spawning: the same role -> member rule as
+ * the engine (role-members.mjs) over the launch's members and roleMap, and
+ * the declared tiers from a list_members-shaped result (array or {members}).
+ * Empty unless tierFallback is fail. Doer tiers need the plan; not checked.
+ * @returns {{ unserved: Array<{ role: string, tier: string, members: string[] }>, served: (m: string) => string[] }}
+ */
+export function launchTierRefusals({ policy, members, roleMap, membersList }) {
+    if (!policy || policy.tierFallback !== 'fail') return { unserved: [], served: () => [...TIERS] };
+    const list = Array.isArray(membersList) ? membersList : (membersList && Array.isArray(membersList.members) ? membersList.members : []);
+    const memberTiers = new Map();
+    for (const m of list) {
+        if (m && typeof m === 'object' && typeof m.name === 'string') {
+            memberTiers.set(m.name, m.modelTiers && typeof m.modelTiers === 'object' ? m.modelTiers : null);
+        }
+    }
+    const resolver = createRoleMemberResolver({ members, roleMap });
+    const routing = buildTierRouting({
+        policy,
+        membersForRole: (role) => (role === 'doer' ? resolver.getMembersForRole(role) : [resolver.getMemberForRole(role)]),
+        memberTiers,
+    });
+    return { unserved: routing.unserved, served: routing.served };
 }
 
 /** The launch refusal message for tierFallback=fail. */

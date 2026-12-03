@@ -18,7 +18,7 @@ const NOW = () => '2026-10-01T00:00:00.000Z';
 const LAUNCH = { issue: 'PROJ-1', members: ['alice'], branch: 'feat/x', base: 'main' };
 const BASE_ARGS = { target_issue: 'x-1', members: ['m1'], branch: 'sprint/a', base_branch: 'main' };
 
-async function makeController(captured, dir, ledgerOverride) {
+async function makeController(captured, dir, ledgerOverride, listMembers = () => ({ members: [] })) {
     const ledger = ledgerOverride ?? createLedger({ filePath: path.join(dir, LEDGER_FILENAME), now: NOW });
     await ledger.start();
     const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME), now: NOW });
@@ -37,17 +37,17 @@ async function makeController(captured, dir, ledgerOverride) {
     });
     const controller = createSprintController({
         ledger, history, spawner,
-        listMembers: () => ({ members: [] }),
+        listMembers,
         getBacklog: () => ({ tasks: [] }),
     });
     return { controller, ledger };
 }
 
-async function withController(fn) {
+async function withController(fn, listMembers) {
     const captured = [];
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'tierpolicy-api-'));
     try {
-        const ctx = await makeController(captured, dir);
+        const ctx = await makeController(captured, dir, undefined, listMembers);
         return await fn({ ...ctx, captured, dir });
     } finally {
         await fsp.rm(dir, { recursive: true, force: true });
@@ -140,6 +140,34 @@ describe('tier policy launch: supervisor POST /api/sprints', () => {
         assert.equal(v.tierPolicy.tierFallback, 'fail');
         assert.equal(validateArgs(BASE_ARGS).tierPolicy.tierFallback, 'up');
     }));
+
+    // tierFallback=fail: the supervisor refuses a launch whose fixed-role
+    // tiers it can already see no assigned member serves (from listMembers'
+    // declared modelTiers); doer tiers need the plan and stay with the engine.
+    const declared = (map) => () => ({ members: Object.entries(map).map(([name, modelTiers]) => ({ name, modelTiers })) });
+
+    test('tierFallback=fail: a fixed role whose member does not serve its tier is a 400 naming the role and tier, no child spawned', () => withController(async ({ controller, captured }) => {
+        await assert.rejects(
+            controller.launch({ ...LAUNCH, members: ['alice', 'hank'], roleMap: { harvester: ['hank'] }, tierOverrides: { harvester: 'standard', tierFallback: 'fail' } }),
+            (err) => {
+                assert.ok(err instanceof ApiError);
+                assert.equal(err.status, 400);
+                assert.equal(err.field, 'tierOverrides');
+                assert.match(err.message, /role 'harvester' runs at tier 'standard', which member 'hank' \(serves cheap\) does not serve/);
+                assert.doesNotMatch(err.message, /'planner'/, 'roles whose member serves every tier are not named');
+                return true;
+            },
+        );
+        assert.equal(captured.length, 0);
+    }, declared({ alice: null, hank: { cheap: 'model-h' } })));
+
+    test('tierFallback=fail: doer tiers are not checked at launch (they need the plan); up/down never refuse here', () => withController(async ({ controller, captured }) => {
+        // bob, the only doer, serves cheap and standard only.
+        await controller.launch({ ...LAUNCH, branch: 'feat/a', members: ['alice', 'bob'], roleMap: { doer: ['bob'] }, tierOverrides: { tierFallback: 'fail' } });
+        // hank cannot serve the pinned harvester tier, but up falls back.
+        await controller.launch({ ...LAUNCH, issue: 'PROJ-2', branch: 'feat/b', members: ['carol', 'hank'], roleMap: { harvester: ['hank'] }, tierOverrides: { harvester: 'standard', tierFallback: 'up' } });
+        assert.equal(captured.length, 2);
+    }, declared({ alice: null, bob: { cheap: 'model-b', standard: 'model-b2' }, carol: null, hank: { cheap: 'model-h' } })));
 
     test('overrides given as a JSON string are accepted', () => withController(async ({ controller, captured }) => {
         await controller.launch({ ...LAUNCH, tierPolicy: 'quality', tierOverrides: '{"premiumCapPct":9}' });
