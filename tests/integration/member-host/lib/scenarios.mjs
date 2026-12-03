@@ -25,6 +25,20 @@ export const REPLACE_REFUSAL_REASON = 'fleet-se-running';
 export const KNOWN_GAP_MEMBER_SERVER = 'KNOWN-GAP (member server needs an interactive logon on Windows; tracked for v0.4.7)';
 /** The first core version expected to fix the gap: from it on the gap is a plain FAIL. */
 export const KNOWN_GAP_FIXED_IN = [0, 4, 7];
+/** rf-outlives-session keyline: the server started over a closed SSH connection still runs. */
+export const SERVER_SURVIVED = 'SURVIVED';
+
+/**
+ * rf-outlives-session keyline: SURVIVED when the start over the separate SSH
+ * connection exited 0 and `apra-fleet status` from a later session reports
+ * the server running; SERVER-GONE when status says it is not; START-FAILED
+ * when the start itself failed.
+ */
+export function outlivesKeyline(startExit, statusText) {
+  if (startExit !== 0) return 'START-FAILED';
+  return /State:\s+running/.test(String(statusText ?? '')) ? SERVER_SURVIVED : 'SERVER-GONE';
+}
+
 /** rf-tools keyline when the member's server could not be auto-started (the known gap's signature). */
 export const SERVER_NOT_STARTED = 'SERVER-NOT-STARTED';
 /** rf-tools keyline when the gap's signature came with a crash in the named server log (never excused). */
@@ -184,6 +198,10 @@ export const PASSES = Object.freeze([
       {
         id: 'rf-tools', title: 'member tool list: kb_ and code_ present, execute_/register_/credential_ absent', expect: { exit: 0, keyline: '^TOOLS-OK$' },
         envLimited: [{ platforms: ['windows'], keyline: `^${SERVER_NOT_STARTED}$`, note: KNOWN_GAP_MEMBER_SERVER }],
+      },
+      {
+        id: 'rf-outlives-session', title: 'apra-fleet stop + start over a separate SSH connection that then closes; a later session sees the server running (status, no auto-start)',
+        expect: { exit: 0, keyline: `^${SERVER_SURVIVED}$` },
       },
     ],
   },

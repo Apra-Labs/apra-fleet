@@ -199,7 +199,9 @@ the SSH session stops when that session ends. `apra-fleet status` shows which
 one you got. The scheduled task itself runs only in an interactive logon of
 that user: on a host reached only over SSH it never runs, so `apra-fleet start`
 (and a client auto-start) waits a few seconds for it, then starts the server
-directly and says so. Nothing revives that server; the next start or client
+directly, outside the SSH session's job object so it outlives the session,
+and says so. When the session's job forbids that, the message says the server
+stops with the session. Nothing revives that server; the next start or client
 auto-start launches it again.
 
 `apra-fleet status` also prints a **Supervisor** line, read from the `supervisor.json` heartbeat

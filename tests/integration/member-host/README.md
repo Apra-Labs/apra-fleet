@@ -123,5 +123,11 @@ server on Windows. A crash is `SERVER-CRASHED` (FAIL). The log tails and the
 task's Last Result go to the notes. The gap is listed under Overall at the
 top of report.md and as a CI warning. Any other `rf-tools` failure is FAIL.
 
+`rf-outlives-session` (after rf-tools) runs `apra-fleet stop; apra-fleet start`
+over a separate `ssh` connection that closes when the command ends, then runs
+`apra-fleet status` (which never auto-starts) from a later session: SURVIVED
+only when status reports the server running, so the directly started server
+must outlive the SSH connection that started it.
+
 A stale or missing release baseline is INCONCLUSIVE (exit 3), never PASS. Every spawned process gets HOME,
 USERPROFILE and GIT_CONFIG_GLOBAL pointed at a temp sandbox.

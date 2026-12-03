@@ -35,7 +35,8 @@ vi.mock('../src/services/service-start-guard.js', () => ({
 import {
   WindowsServiceManager, buildTaskXml, resolveTaskUserId, localStartBoundary, repeatMinutesFrom,
   RUN_KEY, RUN_VALUE, buildWrapperBat, buildLauncherJs, launcherPathFor, launcherArguments, wscriptPath, asciiJsString,
-  schtasksErrorReason, parseTaskRunInfo, taskDidNotRun, TASK_HAS_NOT_RUN,
+  schtasksErrorReason, parseTaskRunInfo, taskDidNotRun, TASK_HAS_NOT_RUN, TASK_IS_RUNNING, TASK_RUN_WAIT_MS,
+  parseBreakawayLaunch, breakawayLaunchScript,
 } from '../src/services/service-manager/windows.js';
 import { spawnSync } from 'node:child_process';
 import { formatServiceLabel } from '../src/cli/status.js';
@@ -143,12 +144,17 @@ describe('WindowsServiceManager lifecycle', () => {
   let wsh: boolean;
   let stoppedByUser: boolean;
   let verbatim: boolean[];
+  let sleeps: number;
+  let breakawayLaunches: string[];
+  let breakawayResult: { pid: number; breakaway: boolean } | null;
 
   function mgr(env: Record<string, string | undefined> = USER_ENV) {
     return new WindowsServiceManager(schtasks as any, wrapper, {
       runReg: reg as any, env, now: () => NOW, whoami: () => 'BOX\\alice',
       spawnDetached: (c, a, v) => { spawned.push([c, a]); verbatim.push(!!v); order.push(`spawn ${c} ${a.join(' ')}`); },
-      probeWsh: () => wsh, stoppedByUser: () => stoppedByUser, sleep: async () => {},
+      probeWsh: () => wsh, stoppedByUser: () => stoppedByUser,
+      sleep: async () => { sleeps++; },
+      launchBreakaway: (cmdLine, cwd) => { breakawayLaunches.push(cmdLine); void cwd; return breakawayResult; },
     });
   }
 
@@ -161,6 +167,9 @@ describe('WindowsServiceManager lifecycle', () => {
     wsh = true;
     stoppedByUser = true;
     verbatim = [];
+    sleeps = 0;
+    breakawayLaunches = [];
+    breakawayResult = { pid: 4242, breakaway: true };
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-wintask-'));
     wrapper = path.join(dir, 'apra-fleet-service.bat');
     spawned = [];
@@ -324,35 +333,77 @@ describe('WindowsServiceManager lifecycle', () => {
       schtasks.mockImplementation((args: string[]) => (args[0] === '/query' && args.includes('/v') ? verbose() : base(args)));
     });
 
-    it('never ran after /run -> launches the hidden launcher directly and says why', async () => {
+    it('never ran after /run -> launches the hidden launcher out of the session job and names the no-logon cause', async () => {
       verbose = () => row('11/30/1999 12:00:00 AM', TASK_HAS_NOT_RUN);
       await mgr().register('x.exe', [], 'l');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await mgr().start();
-      expect(spawned).toEqual([
-        ['C:/Windows/System32/schtasks.exe', ['/run', '/tn', 'ApraFleet']],
-        ['C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', '//E:JScript', launcherPathFor(wrapper)]],
-      ]);
-      expect(warn.mock.calls.join(' ')).toMatch(/did not run: it runs only in an interactive logon session/);
+      expect(spawned).toEqual([['C:/Windows/System32/schtasks.exe', ['/run', '/tn', 'ApraFleet']]]);
+      expect(breakawayLaunches).toEqual([`"C:\\Windows\\System32\\wscript.exe" //B //Nologo //E:JScript "${launcherPathFor(wrapper)}"`]);
+      const text = warn.mock.calls.join(' ');
+      expect(text).toMatch(/did not run: it runs only in an interactive logon session/);
+      expect(text).toMatch(/It outlives this session/);
       warn.mockRestore();
     });
 
-    it('Last Run Time unchanged after /run (task ran before, not now) -> direct launch; WSH unavailable -> cmd with the wrapper', async () => {
+    it('waits the bound (taskRunWaitMs / 500 ms sleeps) before launching', async () => {
+      verbose = () => row('N/A', TASK_HAS_NOT_RUN);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().start();
+      expect(sleeps).toBe(TASK_RUN_WAIT_MS / 500);
+      expect(breakawayLaunches).toHaveLength(1);
+      warn.mockRestore();
+    });
+
+    it('not run at first, ran mid-wait -> stops waiting, no direct launch', async () => {
+      verbose = () => (sleeps < 3 ? row('N/A', TASK_HAS_NOT_RUN) : row('12/3/2026 9:00:01 AM', TASK_IS_RUNNING));
+      await mgr().start();
+      expect(sleeps).toBe(3);
+      expect(breakawayLaunches).toEqual([]);
+      expect(spawned).toHaveLength(1);
+    });
+
+    it('already running (Last Result 267009, Last Run Time unchanged: /run ignored) -> no direct launch, no warning', async () => {
+      verbose = () => row('12/3/2026 9:00:00 AM', TASK_IS_RUNNING);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().start();
+      expect(breakawayLaunches).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('Last Run Time unchanged with another result -> neutral message; WSH unavailable -> cmd with the wrapper', async () => {
       wsh = false;
       verbose = () => row('5/1/2026 9:00:00 AM', '1');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await mgr().register('x.exe', [], 'l');
       await mgr().start();
-      expect(spawned[1]).toEqual(['C:/Windows/System32/cmd.exe', ['/d', '/s', '/c', `""${wrapper}""`]]);
-      expect(verbatim[1]).toBe(true);
+      expect(breakawayLaunches).toEqual([`"C:/Windows/System32/cmd.exe" /d /s /c ""${wrapper}""`]);
+      const text = warn.mock.calls.join(' ');
+      expect(text).toMatch(/did not run within 5 s \(Last Result 1\)/);
+      expect(text).not.toMatch(/interactive logon/);
       warn.mockRestore();
     });
 
-    it('the task ran after /run -> no direct launch', async () => {
-      verbose = () => (spawned.length === 0 ? row('N/A', TASK_HAS_NOT_RUN) : row('12/3/2026 9:00:01 AM', '267009'));
-      await mgr().register('x.exe', [], 'l');
+    it('breakaway refused by the job -> says the server stops with this session', async () => {
+      verbose = () => row('N/A', TASK_HAS_NOT_RUN);
+      breakawayResult = { pid: 7, breakaway: false };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await mgr().start();
-      expect(spawned).toEqual([['C:/Windows/System32/schtasks.exe', ['/run', '/tn', 'ApraFleet']]]);
+      expect(warn.mock.calls.join(' ')).toMatch(/stops when this session ends/);
+      expect(spawned).toHaveLength(1);
+      warn.mockRestore();
+    });
+
+    it('breakaway launcher unavailable -> falls back to a plain detached launch, still tied to the session', async () => {
+      verbose = () => row('N/A', TASK_HAS_NOT_RUN);
+      breakawayResult = null;
+      await mgr().register('x.exe', [], 'l');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await mgr().start();
+      expect(spawned[1]).toEqual(['C:\\Windows\\System32\\wscript.exe', ['//B', '//Nologo', '//E:JScript', launcherPathFor(wrapper)]]);
+      expect(warn.mock.calls.join(' ')).toMatch(/stops when this session ends/);
+      warn.mockRestore();
     });
 
     it('unreadable task info never launches anything extra', async () => {
@@ -360,16 +411,36 @@ describe('WindowsServiceManager lifecycle', () => {
       await mgr().register('x.exe', [], 'l');
       await mgr().start();
       expect(spawned).toHaveLength(1);
+      expect(breakawayLaunches).toEqual([]);
     });
 
-    it('parseTaskRunInfo reads columns by position; taskDidNotRun never claims on missing info', () => {
+    it('parseTaskRunInfo reads columns by position from the first of several rows and UTF-16 output', () => {
       expect(parseTaskRunInfo(row('N/A', '267011'))).toEqual({ lastRunTime: 'N/A', lastResult: '267011' });
+      const twoRows = row('12/3/2026 9:00:00 AM', '0') + row('12/3/2026 9:00:00 AM', '0');
+      expect(parseTaskRunInfo(twoRows)).toEqual({ lastRunTime: '12/3/2026 9:00:00 AM', lastResult: '0' });
+      const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(twoRows, 'utf16le')]);
+      expect(parseTaskRunInfo(utf16)).toEqual({ lastRunTime: '12/3/2026 9:00:00 AM', lastResult: '0' });
       expect(parseTaskRunInfo('"\\ApraFleet","N/A","Ready"\r\n')).toBeNull();
       expect(parseTaskRunInfo('')).toBeNull();
+    });
+
+    it('taskDidNotRun: never claims on missing info; 267009 counts as ran; 267011 or an unchanged time does not', () => {
       expect(taskDidNotRun(null, null)).toBe(false);
       expect(taskDidNotRun(null, { lastRunTime: 'x', lastResult: '0' })).toBe(false);
-      expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'y', lastResult: '267009' })).toBe(false);
+      expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'y', lastResult: '0' })).toBe(false);
+      expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'x', lastResult: TASK_IS_RUNNING })).toBe(false);
       expect(taskDidNotRun({ lastRunTime: 'x', lastResult: '0' }, { lastRunTime: 'x', lastResult: '0' })).toBe(true);
+      expect(taskDidNotRun(null, { lastRunTime: 'N/A', lastResult: TASK_HAS_NOT_RUN })).toBe(true);
+    });
+
+    it('breakaway launch output parsing', () => {
+      expect(parseBreakawayLaunch('LAUNCHED rc=0 pid=12 breakaway=yes\r\n')).toEqual({ pid: 12, breakaway: true });
+      expect(parseBreakawayLaunch('LAUNCHED rc=0 pid=12 breakaway=no')).toEqual({ pid: 12, breakaway: false });
+      expect(parseBreakawayLaunch('LAUNCHED rc=5 pid=0')).toBeNull();
+      expect(parseBreakawayLaunch('')).toBeNull();
+      const script = breakawayLaunchScript(`"C:\\a b\\w.exe" "it's"`, 'C:\\d');
+      expect(script).toContain(`'"C:\\a b\\w.exe" "it''s"'`);
+      expect(script).toContain('0x01000000u');
     });
   });
 

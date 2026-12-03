@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   PASS_IDS, PASSES, REFUSAL_CODE, REPLACE_REFUSAL_REASON, buildChecklist, compareSnapshots, planPasses, resolveBaseline,
   KNOWN_GAP_MEMBER_SERVER, SERVER_NOT_STARTED, SERVER_CRASHED, toolListKeyline, namedServerLog, serverLogCrashed, predatesGapFix, taskRunState,
+  outlivesKeyline, SERVER_SURVIVED,
 } from './integration/member-host/lib/scenarios.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -184,6 +185,15 @@ describe('verdict mapping (PASS / FAIL / INCONCLUSIVE)', () => {
     const ok = buildReport({ passIds: ['RF'], recordsByPass: { RF: okRecords('RF') }, startedAt: 's', finishedAt: 'f' });
     expect(ok.knownGaps).toEqual([]);
     expect(ok.markdown).not.toMatch(/KNOWN-GAP/);
+  });
+});
+
+describe('rf-outlives-session classification', () => {
+  it('SURVIVED only when the start exited 0 and a later status says running', () => {
+    expect(outlivesKeyline(0, 'apra-fleet status\n  State:    running\n  PID:      12\n')).toBe(SERVER_SURVIVED);
+    expect(outlivesKeyline(0, 'apra-fleet status\n  State:    stopped\n')).toBe('SERVER-GONE');
+    expect(outlivesKeyline(1, '  State:    running\n')).toBe('START-FAILED');
+    expect(outlivesKeyline('ERR spawn ssh ENOENT', '')).toBe('START-FAILED');
   });
 });
 

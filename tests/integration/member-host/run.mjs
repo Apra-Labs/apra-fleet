@@ -39,7 +39,7 @@ import {
 import {
   TASK_SKIPPED, supervisorTaskOutcome,
   PASS_IDS, REFUSAL_CODE, compareSnapshots, planPasses, resolveBaseline, toolListKeyline, namedServerLog, serverLogCrashed, taskRunState,
-  SERVER_NOT_STARTED, SERVER_CRASHED,
+  SERVER_NOT_STARTED, SERVER_CRASHED, outlivesKeyline,
 } from './lib/scenarios.mjs';
 import { assertInside, resolveSandbox, sandboxEnv } from './lib/sandbox.mjs';
 import {
@@ -310,6 +310,15 @@ async function realRun(o) {
         rec('RF', 'rf-tools', 'call --list-tools', t.exitCode, toolsKey, tail(out(t)));
         // The gap path above already recorded the service diag.
         if (toolsKey === 'TOOLS-WRONG') await serviceDiag('RF, after the candidate member install');
+        // The server start launches over SSH must outlive that SSH connection:
+        // stop + start over a separate ssh connection that closes when the
+        // command ends, then ask status from a later session (status never
+        // auto-starts the server).
+        const startCmd = `"${MH}/bin/apra-fleet.exe" stop; "${MH}/bin/apra-fleet.exe" start`;
+        const st = run('ssh', ['-n', ...sshOpts, '-p', String(info.port ?? 22), `${info.user}@127.0.0.1`, startCmd], { timeoutMs: 180000 });
+        const ss = await exec(`sleep 3; "${MH}/bin/apra-fleet.exe" status`, 60);
+        rec('RF', 'rf-outlives-session', `ssh: ${startCmd}; later session: status`, ss.exitCode, outlivesKeyline(st.code, ss.stdout),
+          `start (exit ${st.code}): ${tail(st.out, 200)} | status: ${tail(out(ss), 160)}`);
       } else if (pass === 'RFS') {
         if (!baseline.tag || !baseline.asset) throw new Error('no usable release baseline');
         await installBaselineOnMember(pass);
