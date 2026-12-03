@@ -2280,7 +2280,7 @@ Probing (attempting a spawn and checking exit code) is what caused the misleadin
 
 Edge case accepted: X11 forwarding where `$DISPLAY` is set but the forwarded display is unreachable. This is acceptable -- if the terminal fails to launch, existing fallback logic catches it, and a user with X11 forwarding active almost certainly has a working display.
 
-**Windows OOB window close:** Closing the OOB terminal window on Windows now returns immediately with a cancellation message. Previously, closing the window caused the tool call to hang for up to 5 minutes waiting for a password that would never arrive. The fix attaches a close-signal handler so that window dismissal resolves the pending Promise with a cancellation error immediately.
+**Windows OOB window close:** Closing the OOB terminal window on Windows returns at once with a cancellation message: a close-signal handler resolves the pending request with a cancellation error, so the tool call does not wait for a password that will never arrive.
 
 ---
 
@@ -3962,7 +3962,7 @@ What fleet does about it:
 - `compose_permissions` never grants a process-killing command (`kill`,
   `pkill`, `killall`, `taskkill`, `tskill`, `Stop-Process`, `wmic process`
   delete/terminate). It refuses such a `grant` and strips any from the
-  composed allow list. The dev profile no longer allows `Bash(kill:*)` or
+  composed allow list. The dev profile does not allow `Bash(kill:*)` or
   `Bash(pkill:*)`.
 - Every composed config carries deny rules for those commands: claude
   `permissions.deny`, agy `permissionGrants.deny` and copilot `tools.deny`.
@@ -4023,11 +4023,11 @@ main AI coding session instead -- it has your full git credentials. See
 
 **Git has no credential outside a fleet dispatch after re-provisioning**
 
-The fleet git credential helper is no longer registered in global git config; it
+The fleet git credential helper is not registered in global git config; it
 reaches git only through the environment of fleet dispatches (`execute_command`,
 `execute_prompt`, `vcs_credential_exec`). Git run by hand or by another tool on
 the member host, and any legacy global helper once the label is re-provisioned,
-no longer gets it. Run the command through a dispatch instead. If every git
+does not get it. Run the command through a dispatch instead. If every git
 command to one member fails with `bogus format in GIT_CONFIG_PARAMETERS`, the
 member home path contains an apostrophe, which the prefix cannot quote. See
 [docs/design-git-auth.md](design-git-auth.md).
@@ -4057,7 +4057,7 @@ bd -> dolt -> git) copies the whole block -- and (b) desktop-heap
 exhaustion in a non-interactive session (service / scheduled-task context),
 which grows with the number of live console processes.
 
-Evidence (measured 2026-10-06):
+Evidence:
 
 - NOT reproduced on Windows: no Windows member was reachable from the
   session that did this work, so the failure itself was not re-triggered and

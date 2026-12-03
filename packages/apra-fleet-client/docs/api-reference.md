@@ -577,7 +577,7 @@ Calls `register_member` -- adds a machine to the fleet.
 
 Calls `update_member` -- changes a member's settings. Every field is optional
 and means "new value for this field". Unknown input keys are rejected with an
-error naming the key (the member is not updated) -- they are no longer silently dropped. Identifies the target member via
+error naming the key (the member is not updated). Identifies the target member via
 `member_id` or `member_name`.
 
 | Field | Type | Notes |
@@ -1243,8 +1243,7 @@ Resolution order:
    compared again (`AUTOSTART_VERSION_SKEW` on a mismatch; that server stays up, so the
    error says to `apra-fleet stop` it before `apra-fleet install`). Other codes: `AUTOSTART_TIMEOUT`,
    `AUTOSTART_NO_BINARY`, `SERVER_UNRESPONSIVE`. An unresponsive server gets
-   the actionable error and no start. This replaces the old private stdio
-   self-spawn fallback; stdio is now only the explicit
+   the actionable error and no start. stdio is used only through the explicit
    `APRA_FLEET_TRANSPORT=stdio` / `APRA_FLEET_SERVER_CMD`/`_BIN` path
    (`resolveFleetServerCommand()`'s four tiers: CMD string, BIN via `PATH`,
    bundled sibling `index.js`, dev `../../../dist/index.js`).
@@ -1332,7 +1331,7 @@ HTTP headers or child-process spawn options).
   an `execute_prompt`/`execute_command`; the server does the same when it
   evicts a session abandoned mid-call.
 - `isNeverDeliveredError(err)` -- the predicate behind that retry rule.
-  `StreamableHttpTransport` send errors now carry `.status`.
+  `StreamableHttpTransport` send errors carry `.status`.
 
 ## `src/client/factory.mjs`
 

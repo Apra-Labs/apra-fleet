@@ -68,7 +68,7 @@ Probing (attempting a spawn and checking exit code) is what caused the misleadin
 
 Edge case accepted: X11 forwarding where `$DISPLAY` is set but the forwarded display is unreachable. This is acceptable -- if the terminal fails to launch, existing fallback logic catches it, and a user with X11 forwarding active almost certainly has a working display.
 
-**Windows OOB window close:** Closing the OOB terminal window on Windows now returns immediately with a cancellation message. Previously, closing the window caused the tool call to hang for up to 5 minutes waiting for a password that would never arrive. The fix attaches a close-signal handler so that window dismissal resolves the pending Promise with a cancellation error immediately.
+**Windows OOB window close:** Closing the OOB terminal window on Windows returns at once with a cancellation message: a close-signal handler resolves the pending request with a cancellation error, so the tool call does not wait for a password that will never arrive.
 
 ---
 

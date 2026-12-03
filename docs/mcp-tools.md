@@ -346,7 +346,7 @@ is rejected for them and `execute_command` should be used instead.
   - `acceptEdits` (no `unattended`, `unattended: false`, or `auto` on a model without auto support such as Haiku): `healable: true`; the refusal is a missing allow rule, healable with `compose_permissions` `grant`.
   - `auto` / `bypassPermissions`: the refusal came from the safety classifier or a deny rule. `healable: false` and `suggestedGrants` is empty (overall and per call): never grant it.
   - Any mode, a fleet tool outside the member allowlist (denied by the member's own `.claude/settings.local.json` on purpose): `healable: false`, `cause: "policy_deny"`, `suggestedGrants` empty -- the whole denial, even when other calls in it were missing an allow rule. Never grant it. Member-allowlisted tools (kb_*, code_*, ...) always have an allow rule in the composed config, so an acceptEdits session is not refused them.
-  - Default (no `fail_on_permission_denial`): the reply stands, as in v0.4.3. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
+  - Default (no `fail_on_permission_denial`): the reply stands. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
   - `fail_on_permission_denial: true` (fleet-sprint passes it): any refusal fails `reason: "permission_denied"` with the `permissionDenied` block, any partial reply in `response`, and the same session/usage/budget bookkeeping as a completed dispatch -- except a `healable: false` refusal on a complete reply, which stays a `permissionWarning`.
   - Either way a typed failure wins: a `max_turns_exhausted`, `auth`, `server`, `overloaded` or `workspace_not_trusted` result keeps its reason, with the refusals attached as `permissionDenied`.
 - `compose_permissions` `dry_run: true` returns the allow list it would deliver for the role/tags (plus detected stacks, plus the ledger when `project_folder` is given) as JSON `{"dry_run":true,"mode","stacks","allow"}` and writes nothing -- use it to check whether a grant is within the member's composed policy.
@@ -536,16 +536,16 @@ anyone's gh or git identity, provision it under its own `label` (for example
 `github-issues` with `git_access: "issues"`) and use that token per call
 through `vcs_credential_exec` with the same `label`.
 
-**Upgrade from 0.4.5 or older:** the helper is no longer registered in the
-global git config; fleet dispatches get it through `GIT_CONFIG_PARAMETERS`.
-The first re-provision of a label an older release deployed removes from the
-global key `credential.<scope>.helper` ONLY the values fleet wrote (its legacy
-helper path, then the empty reset entry if nothing else is left) -- never an
-operator's or another tool's helper -- unless another member runs as the same
-host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
+**Global git config:** the helper is not registered in the global git config;
+fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper
+is found on the global key `credential.<scope>.helper` (a legacy global
+helper), re-provisioning that label removes ONLY the values fleet wrote there
+(its helper path, then the empty reset entry if nothing else is left) -- never
+an operator's or another tool's helper -- unless another member runs as the
+same host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
 (`outcome`: `removed`, `not_present`, `kept_for_member`, `failed`) and a
 `[WARN] Upgrade:` line in the text say what happened. After `removed`, git run
-OUTSIDE fleet dispatches no longer gets the fleet token; to keep that, see
+OUTSIDE fleet dispatches does not get the fleet token; to keep that, see
 [design-git-auth.md](design-git-auth.md) "Upgrading from 0.4.5 or older".
 `revoke_vcs_auth`, `remove_member` and the expiry cleanup apply the same
 value-scoped removal to a legacy entry.
@@ -566,7 +566,7 @@ expiry, so the earlier process's cleanup leaves the newer token in place).
 
 The deployed helper always uses the fixed git username
 `x-bitbucket-api-token-auth` (never an email). Re-provisioning a member whose
-helper still carries an email username (0.4.4) rewrites it. Verification runs
+helper still carries an email username rewrites it. Verification runs
 two channels against the member's `origin` remote: an authenticated REST
 `GET /2.0/repositories/<workspace>/<repo>` with `Authorization: Bearer`
 (`rest_unauthorized` on 401/403, `rest_failed` otherwise), then a
