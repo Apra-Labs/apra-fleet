@@ -19,4 +19,7 @@ export const KB_LOCAL_CAPABILITIES = Object.freeze({
   branch_aware: false,
   // The optional kb_query filters the local query honours (the cited filter).
   query_filters: Object.freeze(['files', 'symbols']),
+  // The sqlite provider implements hybrid (keyword + embedding) recall. Whether
+  // the model is ready right now is reported by fleet_status, not here.
+  semantic: true,
 });

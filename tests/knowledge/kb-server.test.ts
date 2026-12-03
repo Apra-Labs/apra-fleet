@@ -117,6 +117,7 @@ describe('kb-server promote and tag filter', () => {
       routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
       branch_aware: false,
       query_filters: ['files', 'symbols'],
+      semantic: true,
     });
     const unauthenticated = await request('GET', '/api/kb/capabilities', { token: null });
     expect(unauthenticated.status).toBe(401);

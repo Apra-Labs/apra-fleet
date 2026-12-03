@@ -8,10 +8,10 @@ import { fleetBuild } from '../services/knowledge/bible-rules.js';
 
 // kb_capabilities: what the calling session's project KB serves, in the shape
 // of the KB server's GET /api/kb/capabilities body {contract, routes,
-// branch_aware, query_filters?} (memory-contract/v1 spec section 2.9.1).
+// branch_aware, query_filters?, semantic?} (memory-contract/v1 spec section 2.9.1).
 //
 // - HTTP provider: the server's body as it sent it (unknown route names and
-//   extra fields kept; a malformed query_filters dropped), NOT the normalized view HttpKbProvider.capabilities()
+//   extra fields kept; a malformed query_filters or semantic dropped), NOT the normalized view HttpKbProvider.capabilities()
 //   keeps for route gating. A server without the route yields the documented
 //   default set; errors map exactly as the capabilities read does.
 // - SQLite provider: KB_LOCAL_CAPABILITIES, the same object the sample
