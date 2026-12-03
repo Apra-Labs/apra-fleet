@@ -250,7 +250,9 @@ export function gitUrlFromSyncRemote(syncRemote) {
  * as git's stderr -- before it is shown, logged or cached anywhere.
  */
 export function redactUrl(u) {
-    return String(u ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^@/\s'"]*@/gi, '$1***@');
+    // Greedy up to the LAST '@' before the host, so a password containing '@'
+    // (https://u:p@ss@h) is masked whole.
+    return String(u ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s'"]*@/gi, '$1***@');
 }
 
 /** Read sync.remote straight from the .beads config files (no bd). */
@@ -285,14 +287,30 @@ export function probeGitEnv(env = process.env) {
     return out;
 }
 
-/** git's leading `-c` options for every probe step: ssh never prompts either. */
-export const PROBE_GIT_CONFIG = Object.freeze(['-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'credential.interactive=never']);
+/** git's leading `-c` options for every probe step. */
+export const PROBE_GIT_CONFIG = Object.freeze(['-c', 'credential.interactive=never']);
+/** Added only when the user has no ssh command of their own (see userSshCommandSet). */
+export const PROBE_SSH_BATCH_CONFIG = Object.freeze(['-c', 'core.sshCommand=ssh -o BatchMode=yes']);
 
-export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env, killWaitMs = 5000 } = {}) {
+/**
+ * Does the user already choose how git runs ssh -- GIT_SSH_COMMAND / GIT_SSH
+ * in the env, or core.sshCommand configured for the project repo (local or
+ * global)? Then the probe leaves it alone and relies on its deadline plus
+ * GIT_TERMINAL_PROMPT=0 instead of forcing BatchMode.
+ * @returns {Promise<boolean>}
+ */
+export async function userSshCommandSet({ env = process.env, projectDir, runGit = runGitBounded } = {}) {
+    if ((env.GIT_SSH_COMMAND && String(env.GIT_SSH_COMMAND).trim()) || (env.GIT_SSH && String(env.GIT_SSH).trim())) return true;
+    const args = projectDir ? ['-C', projectDir, 'config', '--get', 'core.sshCommand'] : ['config', '--global', '--get', 'core.sshCommand'];
+    const r = await runGit(args, { cwd: projectDir || os.tmpdir(), timeoutMs: 10_000, env, config: [] });
+    return r.code === 0 && String(r.stdout || '').trim() !== '';
+}
+
+export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env, killWaitMs = 5000, config = PROBE_GIT_CONFIG } = {}) {
     return new Promise((resolve) => {
         let child;
         try {
-            child = spawn('git', [...PROBE_GIT_CONFIG, ...args], {
+            child = spawn('git', [...config, ...args], {
                 cwd,
                 windowsHide: true,
                 detached: process.platform !== 'win32',
@@ -360,8 +378,14 @@ export function sweepStaleTempDirs({ tmpRoot = os.tmpdir(), fsImpl = fs, now = D
     }
 }
 
-export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now } = {}) {
+export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now, projectDir, env = process.env, sshCommandSet = userSshCommandSet } = {}) {
     sweepStaleTempDirs({ tmpRoot, fsImpl, now });
+    // Respect a user's own ssh setup; otherwise make ssh non-interactive too.
+    let ownSsh = false;
+    try { ownSsh = await sshCommandSet({ env, projectDir }); } catch { ownSsh = false; }
+    const config = ownSsh ? [...PROBE_GIT_CONFIG] : [...PROBE_SSH_BATCH_CONFIG, ...PROBE_GIT_CONFIG];
+    const baseRunGit = runGit;
+    runGit = (a, o) => baseRunGit(a, { ...o, config, env });
     let dir;
     try {
         dir = fsImpl.mkdtempSync(path.join(tmpRoot, TEMP_PREFIX));
@@ -562,7 +586,7 @@ export async function probeBeadsSize(opts = {}) {
             let entry = cache ? cache.read(key) : null;
             if (!entry || !(entry.measuredAt <= t && t - entry.measuredAt < cfg.remoteIntervalMs)) {
                 const measure = opts.measureRemote ?? measureRemoteDoltData;
-                const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs });
+                const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs, projectDir: path.dirname(beadsDir) });
                 entry = rm && typeof rm.bytes === 'number'
                     ? { bytes: rm.bytes, measuredAt: t }
                     : { error: redactUrl((rm && rm.error) || 'unknown error'), measuredAt: t };

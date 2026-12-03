@@ -31,6 +31,7 @@ import {
     probeGitEnv,
     followBeadsRedirect,
     resolveBeadsSizeIntervalMs,
+    userSshCommandSet,
 } from '../src/supervisor/beads-size.mjs';
 import { EventEmitter } from 'node:events';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -532,7 +533,7 @@ describe('hardening: redaction in git errors, temp-dir cleanup, prompts, deadlin
         for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_ASKPASS', 'SSH_ASKPASS']) assert.equal(k in env, false, k);
         let spawned;
         await runGitBounded(['status'], { cwd: os.tmpdir(), timeoutMs: 5000, env: { GIT_DIR: '/x' }, spawn: (cmd, args, o) => { spawned = { args, env: o.env }; const c = new EventEmitter(); c.pid = 1; setImmediate(() => c.emit('close', 0)); return c; } });
-        assert.deepEqual(spawned.args.slice(0, 4), ['-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'credential.interactive=never']);
+        assert.deepEqual(spawned.args.slice(0, 2), ['-c', 'credential.interactive=never']);
         assert.equal('GIT_DIR' in spawned.env, false);
         const calls = [];
         await measureRemoteDoltData({ url: 'https://h/r.git', tmpRoot: os.tmpdir(), runGit: async (args) => { calls.push(args); return { code: 0, stdout: '', stderr: '' }; } });
@@ -583,5 +584,58 @@ describe('hardening: redaction in git errors, temp-dir cleanup, prompts, deadlin
         const code = await beadsSizeMain(['--cwd', os.tmpdir()], { out: (l) => out.push(l), probe: (o) => probeBeadsSize({ ...o, beadsDir: null, env: NO_ENV }) });
         assert.equal(code, 0);
         assert.match(out[0], /^SKIPPED: no \.beads directory was found/);
+    });
+});
+
+describe('review nits: user ssh setup respected; greedy redaction', () => {
+    const okGit = async () => ({ code: 0, stdout: '', stderr: '' });
+    async function configFor(sshCommandSet) {
+        const seen = [];
+        await measureRemoteDoltData({ url: 'ssh://git@h/r.git', tmpRoot: os.tmpdir(), sshCommandSet, runGit: async (args, o) => { seen.push(o.config); return okGit(); } });
+        return seen;
+    }
+
+    test('no user ssh command -> BatchMode is forced on every step', async () => {
+        const seen = await configFor(async () => false);
+        assert.equal(seen.length, 3);
+        for (const c of seen) assert.deepEqual(c, ['-c', 'core.sshCommand=ssh -o BatchMode=yes', '-c', 'credential.interactive=never']);
+    });
+
+    test('a user ssh command -> core.sshCommand is not overridden', async () => {
+        const seen = await configFor(async () => true);
+        for (const c of seen) {
+            assert.deepEqual(c, ['-c', 'credential.interactive=never']);
+            assert.ok(!c.some((x) => /sshCommand/.test(x)));
+        }
+    });
+
+    test('userSshCommandSet: GIT_SSH_COMMAND / GIT_SSH in env, or core.sshCommand configured in the project repo', async () => {
+        const noGit = () => assert.fail('env decides first');
+        assert.equal(await userSshCommandSet({ env: { GIT_SSH_COMMAND: 'ssh -i k' }, runGit: noGit }), true);
+        assert.equal(await userSshCommandSet({ env: { GIT_SSH: 'plink' }, runGit: noGit }), true);
+        // Real git, real repo-local config (HOME is a temp dir in tests, so no global one).
+        const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bsz-ssh-'));
+        try {
+            execFileSync('git', ['init', '-q', repo]);
+            const env = { ...process.env, GIT_SSH_COMMAND: '', GIT_SSH: '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(repo, 'no-global') };
+            assert.equal(await userSshCommandSet({ env, projectDir: repo }), false);
+            execFileSync('git', ['-C', repo, 'config', 'core.sshCommand', 'ssh -i mykey']);
+            assert.equal(await userSshCommandSet({ env, projectDir: repo }), true);
+        } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+    });
+
+    test('probeBeadsSize passes the project root (parent of .beads) for the ssh check', async () => {
+        const p = mkProject({ storeBytes: 2 * MB });
+        try {
+            let asked;
+            await probeBeadsSize({ beadsDir: p.beads, syncRemote: 'git+ssh://git@h/r.git', env: { [ENV_WARN_MB]: '1' }, remoteCache: null, measureRemote: async (o) => { asked = o; return { bytes: MB }; } });
+            assert.equal(asked.projectDir, p.root);
+        } finally { p.cleanup(); }
+    });
+
+    test('a password containing @ is masked whole', () => {
+        assert.equal(redactUrl('https://u:p@ss@h/r.git'), 'https://***@h/r.git');
+        assert.equal(redactUrl("fatal: unable to access 'https://u:p@ss@h/r.git/': x"), "fatal: unable to access 'https://***@h/r.git/': x");
+        assert.equal(redactUrl('https://h/r.git'), 'https://h/r.git');
     });
 });

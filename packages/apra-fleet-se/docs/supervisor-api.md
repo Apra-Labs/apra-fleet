@@ -631,7 +631,9 @@ background) and every 4 hours (`FLEET_BEADS_SIZE_INTERVAL_MS`), with
 warning threshold -- the git-backed `sync.remote`'s `refs/dolt/data` tree
 (a depth-1 fetch into a temp bare repo; one overall deadline for the whole
 measurement, `FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS`, default 120 s; git never
-prompts, ssh runs with BatchMode; credentials are masked in every message).
+prompts; ssh runs with BatchMode unless `GIT_SSH_COMMAND`/`GIT_SSH` or the
+project's `core.sshCommand` is set, which is left alone; credentials are
+masked in every message).
 The remote is measured at most once per `FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS`
 (default 24 h; `0` = never measure the remote): the
 last result (or failure) per remote is cached with its timestamp in
