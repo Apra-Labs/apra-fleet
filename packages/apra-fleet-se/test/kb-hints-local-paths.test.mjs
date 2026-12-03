@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { roleHints } from '../fleet-sprint/kb-hints.mjs';
+import { roleHints, cleanQueryTerms } from '../fleet-sprint/kb-hints.mjs';
 import { kbQueryTerms } from '../fleet-sprint/kb.mjs';
 
 // Bug: local absolute paths in goals / bead titles leaked the machine user name
@@ -28,6 +28,23 @@ describe('role KB hints are stable across machines differing only by user name',
             assert.ok(a.terms.includes('loader') && a.terms.includes('parser'));
         });
     }
+
+    test('a user name with a space or an apostrophe leaks no part of the path', () => {
+        const texts = [
+            'Fix C:\\Users\\John Smith\\repo\\src\\kb.mjs startup',
+            'Fix /Users/john smith/repo/a.ts parsing',
+            "Fix C:\\Users\\O'Brien\\repo\\src\\loader.ts and C:\\Users\\O'Brien",
+            "Fix '/home/o'brien/repo/parser.ts' quoting",
+        ];
+        const terms = cleanQueryTerms(texts);
+        for (const t of terms) assert.doesNotMatch(t, /john|smith|brien|users|home|repo|[\\/]/i, JSON.stringify(terms));
+        for (const t of ['kb', 'startup', 'parsing', 'loader', 'parser', 'quoting']) assert.ok(terms.includes(t), `${t}: ${JSON.stringify(terms)}`);
+    });
+
+    test('a URL is not a local path', () => {
+        const terms = cleanQueryTerms(['See https://example.com/org/widget-cache/blob/main/src/eviction.ts for the code']);
+        assert.ok(terms.some((t) => t.includes('widget-cache/blob/main/src/eviction.ts')), JSON.stringify(terms));
+    });
 
     test('kbQueryTerms identical and free of the user name', () => {
         const beads = (u) => ctxFor(u).beadTitles;

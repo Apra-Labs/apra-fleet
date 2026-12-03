@@ -67,14 +67,20 @@ function tokenize(text) {
 // Local absolute paths carry the machine's user name and directory layout, so
 // they must never become query terms. Matched on the raw text (before
 // tokenize splits off a drive colon): Windows drive (C:\ or C:/), UNC / rooted
-// backslash, home-relative (~/), and POSIX multi-segment absolute paths.
-const PATH_CHARS = '[^\\s,;:()\\[\\]{}"\'`<>!?=+*|]';
+// backslash, home-relative (~/), and POSIX multi-segment absolute paths. A
+// directory segment may hold spaces and apostrophes (C:\Users\John Smith\,
+// /Users/O'Brien/); a URL (scheme://) is not a local path.
+const PATH_EXCL = ',;:()\\[\\]{}"`<>!?=+*|\\\\/';
+const PATH_CHAR = `[^\\s${PATH_EXCL}]`;
+// Words joined by spaces; a word after a space never starts a new path (~/).
+const DIR_SEG = `${PATH_CHAR}+(?:[ \\t]+(?!~)${PATH_CHAR}+)*`;
+const DIRS = `(?:${DIR_SEG}[\\\\/])*`;
 const LOCAL_ABS_PATH_RE = new RegExp(
-    '(?<![A-Za-z0-9_.\\-/\\\\])(?:'
-    + `[A-Za-z]:[\\\\/]${PATH_CHARS}*`
-    + `|\\\\{1,2}${PATH_CHARS}+`
-    + `|~[\\\\/]${PATH_CHARS}*`
-    + `|/${PATH_CHARS}+(?:/${PATH_CHARS}+)+`
+    '(?<![A-Za-z0-9_.\\-/\\\\:])(?:'
+    + `[A-Za-z]:[\\\\/]${DIRS}${PATH_CHAR}*`
+    + `|\\\\{1,2}${DIRS}${PATH_CHAR}+`
+    + `|~[\\\\/]${DIRS}${PATH_CHAR}*`
+    + `|/(?:${DIR_SEG}/)+${PATH_CHAR}+`
     + ')',
     'g',
 );
@@ -86,7 +92,7 @@ const LOCAL_ABS_PATH_RE = new RegExp(
  */
 function stripLocalAbsolutePaths(text) {
     return text.replace(LOCAL_ABS_PATH_RE, (m) => {
-        const cleaned = m.replace(/[.\-]+$/, '');
+        const cleaned = m.replace(/[.\-']+$/, '');
         const segs = cleaned.split(/[\\/]/);
         const last = segs[segs.length - 1];
         const ext = /^(.+)\.[A-Za-z0-9]{1,6}$/.exec(last);
