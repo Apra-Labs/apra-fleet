@@ -21,7 +21,7 @@
       "updated_at": "2026-11-25T20:25:53.680Z",
       "source_file_hashes": {
         "packages/apra-fleet-workflow/src/viewer/header-selection.mjs": "9c7d6b8b6cc39944555a79372fdb6c32fd43be1c",
-        "packages/apra-fleet-workflow/src/viewer/index.mjs": "22ca76fef5bd9b54cfdcdd6ac5c65db4f2a44351"
+        "packages/apra-fleet-workflow/src/viewer/index.mjs": "3f65e6f6744514b48243067b49f3012b3fedf402"
       }
     },
     {
@@ -114,9 +114,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-26T01:37:04.615Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "57624219376581c27437a27de93060c601762909",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
         "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "4b963d0ba2163f7f72998723a3cf777597aef4d7",
-        "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "278226fb5cdacdc1263ce024d322beab577cbe16"
+        "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "7308dcd6410c6258ba647cc21f77f776d497ae5f"
       }
     },
     {
@@ -676,9 +676,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T22:48:34.993Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/usage-limit-controller.mjs": "431096fa4c3fd906dddacaf1c9bf12953f70d7af",
+        "packages/apra-fleet-se/fleet-sprint/usage-limit-controller.mjs": "3a33db6e580fe428863731d916badaae212eb899",
         "packages/apra-fleet-se/test/supervisor-stop-usage-limit-pause.test.mjs": "98125038ce9be65aa315d0e5b7f427be162148a7",
-        "packages/apra-fleet-workflow/src/workflow/engine.mjs": "987aaa26996e8dc801cbec51694e1f11eaf2e1cd"
+        "packages/apra-fleet-workflow/src/workflow/engine.mjs": "3b45095ccae57b41bdf2fd018c83ca2d5c9af711"
       }
     },
     {
@@ -754,7 +754,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T10:54:32.317Z",
       "source_file_hashes": {
-        "scripts/lib/strip-comments.mjs": "4d0dff7d00fd1fdf2d8fc46d8ddca2e87ca2a164"
+        "scripts/lib/strip-comments.mjs": "a5f9c2167f99750bd7d4686f06a7c5353e87da80"
       }
     },
     {
@@ -911,7 +911,7 @@
         "src/tools/kb-bible-commit.ts": "a65c27f1551df51f6891d36c7d04ed72d6803d36",
         "src/tools/kb-export.ts": "c6a6f23af469cc8969864b46bdb8f8ac637de6b7",
         "src/tools/kb-import.ts": "ea4858060b85621ef8d18eb7fb31c34d678a73a7",
-        "tests/knowledge/kb-bible-commit-worktree-drift.test.ts": "f12fe59c582f5253ae6df30d78a584007951cc0f"
+        "tests/knowledge/kb-bible-commit-worktree-drift.test.ts": "308df58c5d5a97150981826e0721bb2d3fedeac1"
       }
     },
     {
@@ -1073,7 +1073,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-22T10:49:16.367Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "41f6e273087e48bc4a34fbbe77b3cbfb59ac66e9",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
         "packages/apra-fleet-se/test/helpers/kb-maintainer-fakes.mjs": "9d6fd51813a107db9ef86f14bd3698a5b3a548e8",
         "src/services/knowledge/bible-rules.ts": "6be475869f42004dae5c10598680d0d9f20fcfc4",
         "src/tools/kb-capabilities.ts": "8d4680b17b5894d503df0ae1b5c0724181dc586f",
@@ -1114,7 +1114,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-22T10:49:19.979Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "3d8ee9355d2eb103d8f45df98dc553b6c51df32b",
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "eedab3b27a2f8fee221f7af08431bf24d7411b40",
         "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs": "c38865f8485acc15aefb765864ba60822b3d81c7"
       }
     },
@@ -1650,10 +1650,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T07:54:02.692Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "39912907f01b3ab84f8b3ce1c240cce6c949bcdc",
-        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "b9fafdb63bc1601d2143235bb8cb4f7f006facd1",
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "7357a8441d315941600b8819411869a289c08644",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "76de259a5916a4f8f229844f55f17dead831427e"
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "62a1b851d2f1a096b4dc52b86cff9a5e4cea807c",
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "a17c21b36bb459a86a920dcf60148febfa202133",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "7ceb36990855933272d03a42910a25343a73f520",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "0e57e48e1c38cc65e650e7e72f5eade747a07bb5"
       }
     },
     {
@@ -1982,9 +1982,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-26T03:02:16.392Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "57624219376581c27437a27de93060c601762909",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "be16f5c287cf5539e543d83216d0794e5d3faee5",
-        "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "278226fb5cdacdc1263ce024d322beab577cbe16"
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "0e57e48e1c38cc65e650e7e72f5eade747a07bb5",
+        "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "7308dcd6410c6258ba647cc21f77f776d497ae5f"
       }
     },
     {
@@ -2150,7 +2150,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T08:30:23.491Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/test/dolt-push-verify-links-real-bd.test.mjs": "b8c2ddc4015cb728ae913a45e243e8c55847fe5a"
+        "packages/apra-fleet-se/test/dolt-push-verify-links-real-bd.test.mjs": "f648d78248bfb9b66a1f7a947e0ce4420094db86"
       }
     },
     {
@@ -2332,10 +2332,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T08:30:19.934Z",
       "source_file_hashes": {
-        "src/cli/install.ts": "75a80d49fce97454f64a4d4dd134516bf0305966",
-        "src/cli/uninstall.ts": "22699f50d66aa7bff10e2c65bc04c11374de8ac3",
-        "src/services/member-fleet-install.ts": "ee70ed7181753b307c2108a45dd9b0fea6003705",
-        "tests/integration/member-host/lib/rollback.mjs": "1ac14f76b11c130fd8838b2be97f91c5e0e09c4e"
+        "src/cli/install.ts": "16a9242451a113a9e9b23331677970b54d035350",
+        "src/cli/uninstall.ts": "3dfdd9429458fc593700ff5d49b9b018f0d6df5f",
+        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71",
+        "tests/integration/member-host/lib/rollback.mjs": "62bb6f69eecc694d9976765504f80fa4bb01ab9a"
       }
     },
     {
@@ -2922,7 +2922,6 @@
       "symbols": [
         "createBeadsPushedProbe",
         "readUnpushedWith",
-        "hasUncommittedChanges",
         "createSprintController"
       ],
       "source_files": [
@@ -2934,10 +2933,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T07:20:56.090Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "da026e276040f342b7d945c74200e489cc20c29e",
-        "packages/apra-fleet-se/src/supervisor/api.mjs": "d372fca3a6a791f869c9e29776515eadbe9e53a2",
-        "packages/apra-fleet-se/src/supervisor/beads-pushed-check.mjs": "a0fb3eb0bfa48f74d4c52a40622b81ccef87ab35",
-        "packages/apra-fleet-se/src/supervisor/lib/exec-bd.mjs": "1f416b6ab922fa972b6ce278941da105d424fd2a"
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "7ceb36990855933272d03a42910a25343a73f520",
+        "packages/apra-fleet-se/src/supervisor/api.mjs": "baa8e10214065f855014669212547af55c7c8275",
+        "packages/apra-fleet-se/src/supervisor/beads-pushed-check.mjs": "07387e4a6de88ebf893c24ddf804a9ddfef30c8d",
+        "packages/apra-fleet-se/src/supervisor/lib/exec-bd.mjs": "3f6fcf37dba5915b935d066e0346df5a08cf4a6a"
       }
     },
     {
@@ -3006,9 +3005,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "e74698036d13854b62c860ee3bea096f2cb9a105",
-        "src/services/auth-socket.ts": "210846a771ffbfd7b910e11287ec897ab16d0b43",
-        "tests/secret-cli.test.ts": "2d2a17381a4d62e67e407c0d2cf1e65bb2fa9cd9"
+        "src/cli/secret.ts": "35af135f39c5755da29499b74c431d810b93aa7d",
+        "src/services/auth-socket.ts": "33b3252f0e7674e41c5fdf19dc6ec80d7bf62971",
+        "tests/secret-cli.test.ts": "f66fbe0864f04acb9529b5664ddd8c3d57099261"
       }
     },
     {
@@ -3032,7 +3031,7 @@
       "source_file_hashes": {
         "src/services/knowledge/member-bible-view.ts": "dcc07c3ed11bccf65f2472d7a3e913fe879f51a6",
         "src/tools/kb-session-prime.ts": "42304d0bf9c0e9fbc4bdf4997cd4beaa98708326",
-        "tests/knowledge/kb-session-prime.test.ts": "fe05ca2b1fbbdbc27bb524328646ed433aaef35c"
+        "tests/knowledge/kb-session-prime.test.ts": "57436d28cacafc300c639b30be09cf08fd2e4144"
       }
     },
     {
@@ -3074,9 +3073,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-22T20:36:30.978Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "b1b25cc3f8cab5fe95a04d339c25962a16b20268",
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "41f6e273087e48bc4a34fbbe77b3cbfb59ac66e9",
-        "packages/apra-fleet-se/test/mock-sprint-kb-final-head-recheck.test.mjs": "310f907df46b9d3f661f9240ccfc4f6afcacc40e"
+        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "b4f59e07b966c7aa43d25562c6bd3716db5f6f1c",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
+        "packages/apra-fleet-se/test/mock-sprint-kb-final-head-recheck.test.mjs": "7a16594b76cc7b7a39f2a8aa33c53e75e4951080"
       }
     },
     {
@@ -3167,8 +3166,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T10:45:13.390Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "85ee0163d92ed5288b25a1d4bef3a5b7711ed4dd",
-        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs": "cb9acc0d73068a5228f477fa468af585ae6e5e6d"
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "62a1b851d2f1a096b4dc52b86cff9a5e4cea807c",
+        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs": "95dcefb0056c5374686cddd1765c1f354d9ede3a"
       }
     },
     {
@@ -3191,8 +3190,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T10:28:28.076Z",
       "source_file_hashes": {
-        "memory-contract/v1/taxonomy.json": "c884fff3dbdf3132cadc13761a5c0c70c0a58642",
-        "src/services/knowledge/http-provider.ts": "5aaf24d42386d2f516a193e307ced2132159af5b",
+        "memory-contract/v1/taxonomy.json": "7217786373399d5ecf28ad286b69c95bda055a4f",
+        "src/services/knowledge/http-provider.ts": "d7d1f4609dfaf59ed542f9a0204d6ba8ae250d56",
         "tests/knowledge/kb-http-error-mapping.test.ts": "8cd14c4e56834bfd554a12eae8e93ab0530bc69d"
       }
     },
@@ -3236,8 +3235,8 @@
       "updated_at": "2026-11-22T11:07:00.549Z",
       "source_file_hashes": {
         "src/cli/kb-merge-driver.ts": "cb44162c5dfe39b177f783dc8e8526e25a8bdd59",
-        "src/tools/kb-setup.ts": "d1e12f8ea1553555a5613c6ec33cec2b6a318067",
-        "tests/knowledge/kb-bible-merge-driver.test.ts": "36b5005e32482dfebae733bcc242fded39f8ca85"
+        "src/tools/kb-setup.ts": "bd86137288309b090820aacb03791aeabd183ddc",
+        "tests/knowledge/kb-bible-merge-driver.test.ts": "dd05f44198e15c2613c277f0498471c182305565"
       }
     },
     {
@@ -3259,9 +3258,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T13:59:29.295Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "dbbf833b9ff1c0927b4354c41cbdb08b19945032",
-        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "26b8aee7190d9af80079474027b48001db8f4362",
-        "packages/apra-fleet-se/fleet-sprint/parent-link-guard.mjs": "e5e420c466fabc4cfc513e891e3b1697844c007c"
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
+        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "b4f59e07b966c7aa43d25562c6bd3716db5f6f1c",
+        "packages/apra-fleet-se/fleet-sprint/parent-link-guard.mjs": "7e10b6be30687c9dab6beda7d4d1a6534ab77c91"
       }
     },
     {
@@ -3490,8 +3489,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T14:20:04.383Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "dbbf833b9ff1c0927b4354c41cbdb08b19945032",
-        "packages/apra-fleet-se/fleet-sprint/parent-link-guard.mjs": "e5e420c466fabc4cfc513e891e3b1697844c007c"
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
+        "packages/apra-fleet-se/fleet-sprint/parent-link-guard.mjs": "7e10b6be30687c9dab6beda7d4d1a6534ab77c91"
       }
     },
     {
@@ -3634,8 +3633,8 @@
       "updated_at": "2026-11-22T20:36:34.512Z",
       "source_file_hashes": {
         "src/services/knowledge/bible-basis-filter.ts": "a06bae05cb1825115cf8249b10257975abe6c674",
-        "src/services/knowledge/sqlite-provider.ts": "c8f57fb87eb24391e03c2806936b60bc937c159f",
-        "tests/knowledge/kb-bible-commit.test.ts": "7c0e78838b793e3591784074e8d3ca9f8e077840"
+        "src/services/knowledge/sqlite-provider.ts": "03592df7d7efbe0d356d293121deae6e452a6daa",
+        "tests/knowledge/kb-bible-commit.test.ts": "080b47383a5731ba62e38cfedd4acca1a0bff316"
       }
     },
     {
@@ -3748,8 +3747,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-26T03:02:15.851Z",
       "source_file_hashes": {
-        ".github/workflows/ci.yml": "8a0230d43278672242beb16b2f791637f074ee24",
-        "docs/kb-bible-correctness.md": "0104d331dbce99b14153f5602dd5878d04f20a7c",
+        ".github/workflows/ci.yml": "9eef909d896e4420c66d9b6dac166c41eded1c38",
+        "docs/kb-bible-correctness.md": "b4141ac203bf40aa0be9b88d4435b65f3a95a591",
         "scripts/check-kb-bible-drift.mjs": "0b0423ce7773e3a76f42345a83390ef2b95d694b",
         "tests/check-kb-bible-drift.test.ts": "356a20cd29b4e6e29d22310bcf12d2971cfd0c7d"
       }
@@ -4104,7 +4103,7 @@
       "updated_at": "2026-11-25T21:10:39.800Z",
       "source_file_hashes": {
         "src/cli/install-guard.ts": "bf21b887fcac428afc4214d1c8de2c038ad65e23",
-        "src/os/windows-executable.ts": "31722fab66aacfdfa1c34e20d5b58c8f436a90dd",
+        "src/os/windows-executable.ts": "492755000786d6a7e2891309d5706b08c831d043",
         "tests/install-force.test.ts": "f0b5116b00a7c1a9d44b9d2d247e223eb4e87b64"
       }
     },
@@ -4194,8 +4193,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-22T20:36:27.365Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "41f6e273087e48bc4a34fbbe77b3cbfb59ac66e9",
-        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "1b26c88531cfa3021e26a2d3ccf72db71e73b969",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
+        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "fcd68635472e1776fb38f35de8c85670d29e71aa",
         "packages/apra-fleet-se/test/kb-bible-commit-round.test.mjs": "58fa49455f60d0f2c72910a2552ff7333e708528"
       }
     },
@@ -4215,7 +4214,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-26T03:02:15.310Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "57624219376581c27437a27de93060c601762909",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "3ec24ec49a3ac1b2212dfac15a4bc57cb9954add",
         "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "4b963d0ba2163f7f72998723a3cf777597aef4d7"
       }
     },
@@ -4270,7 +4269,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T18:33:04.247Z",
       "source_file_hashes": {
-        "src/services/member-fleet-install.ts": "ff30b7965f24260207cd2fa0bfaa7a7eeb869da2"
+        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71"
       }
     },
     {
@@ -4759,10 +4758,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T22:06:23.175Z",
       "source_file_hashes": {
-        "src/os/linux.ts": "2b4ca3d832d20e44c6a8396ff5808c940a9d069f",
-        "src/os/os-commands.ts": "2d9c7a63807f22ff8873d95152151046aed7979e",
-        "src/os/windows-gitbash.ts": "17cabf7b3a6752ee12ee99c36af3f2c2ee4ffc14",
-        "src/os/windows.ts": "d5647a86c4632c326188c7a2b28efb9263eed6f2",
+        "src/os/linux.ts": "1cafc003b3d76b86af2a5b8fb95712ef661754c2",
+        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
+        "src/os/windows-gitbash.ts": "b2b18aa6e62eb87b84533edce20df30419085876",
+        "src/os/windows.ts": "bb9ba216b35323e462931ad393db763a66ff58c4",
         "src/services/session-status.ts": "246616c246cb70bf2ff9d52ad507c0b31b874d6a",
         "src/tools/member-detail.ts": "06705529e2382c19e42012d8479ca9d9c11457f0"
       }
@@ -5010,9 +5009,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "e74698036d13854b62c860ee3bea096f2cb9a105",
-        "src/services/auth-socket.ts": "210846a771ffbfd7b910e11287ec897ab16d0b43",
-        "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+        "src/cli/secret.ts": "35af135f39c5755da29499b74c431d810b93aa7d",
+        "src/services/auth-socket.ts": "33b3252f0e7674e41c5fdf19dc6ec80d7bf62971",
+        "src/tools/register-member.ts": "59f78c352d8099c72cacc880dedd763c6b6c3486"
       }
     },
     {
@@ -5132,8 +5131,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T22:48:33.576Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "0f7c718e4c96493acc044d868c6032211cf94d62",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "7f45d28961e8d0252642625b1ac49b8d9be008ab",
+        "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "4b963d0ba2163f7f72998723a3cf777597aef4d7",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "0e57e48e1c38cc65e650e7e72f5eade747a07bb5",
         "packages/apra-fleet-se/test/mock-sprint-analysis-persisted.test.mjs": "7e7b6cac58d8a7063a71acccb6d0c653e2695f72"
       }
     },
@@ -5493,8 +5492,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-26T07:42:24.871Z",
       "source_file_hashes": {
-        "src/cli/uninstall.ts": "715191cb9f877de91ccd6dab1f073773b7ae71b7",
-        "src/services/member-fleet-install.ts": "ff30b7965f24260207cd2fa0bfaa7a7eeb869da2"
+        "src/cli/uninstall.ts": "3dfdd9429458fc593700ff5d49b9b018f0d6df5f",
+        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71"
       }
     },
     {
