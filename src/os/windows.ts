@@ -2,7 +2,7 @@ import { defaultWindowsPidWrapper } from './windows-wrapper.js';
 export { defaultWindowsPidWrapper as pidWrapWindows };
 ﻿import { execFileSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, FLEET_KILL_SURVIVORS_MARKER, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
@@ -64,6 +64,41 @@ export function fleetProcessCheckPs(folder: string, sessionId: string | undefine
     `$fleet = @($procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${lit(FLEET_TASK_PROMPT_FILE)}') -and (${owners.join(' -or ')}) })`,
     `if ($procs.Count -eq 0) { echo 'idle' } elseif ($fleet.Count -gt 0) { echo ('fleet-busy ' + $fleet[0].ProcessId) } else { echo 'other-busy' }`,
   ];
+}
+
+/**
+ * Windows process-tree kill of the command rooted at `pid` (apra-fleet-lqdz.9),
+ * as a PowerShell script (killPid wraps it with wrapPowerShellEncoded).
+ *
+ * Takes only pids tied to `pid`, never a process name:
+ *  1. Snapshot Win32_Process and collect the descendants of `pid` by
+ *     ParentProcessId, admitting a child only when it was created no earlier
+ *     than its parent (Windows reuses pids; a stale ParentProcessId must not
+ *     pull an unrelated process in).
+ *  2. `taskkill /F /T /PID <pid>` on the root, then `taskkill /F /PID` on each
+ *     snapshotted descendant -- that also takes one whose parent already
+ *     exited (re-parented), which taskkill /T from the root cannot reach.
+ *  3. Print `FLEET_KILL_SURVIVORS:<pids>` with the snapshotted pids still
+ *     alive. Ends with exit code 0 whatever taskkill reported.
+ */
+export function windowsTreeKillScript(pid: number): string {
+  const root = String(Math.trunc(pid));
+  return [
+    `$ErrorActionPreference = 'Continue'`,
+    `$ProgressPreference = 'SilentlyContinue'`,
+    `$fkRoot = ${root}`,
+    `$fkAll = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, CreationDate)`,
+    `$fkBorn = @{}; foreach ($p in $fkAll) { $fkBorn[[int]$p.ProcessId] = $p.CreationDate }`,
+    `$fkTree = @($fkRoot); $fkNew = $true`,
+    `while ($fkNew) { $fkNew = $false; foreach ($p in $fkAll) { $c = [int]$p.ProcessId; $pp = [int]$p.ParentProcessId; `
+      + `if ($c -ne $pp -and ($fkTree -contains $pp) -and -not ($fkTree -contains $c) -and ($p.CreationDate -ge $fkBorn[$pp])) { $fkTree += $c; $fkNew = $true } } }`,
+    `& taskkill.exe /F /T /PID $fkRoot 2>$null | Out-Null`,
+    `foreach ($c in $fkTree) { if ($c -ne $fkRoot) { & taskkill.exe /F /PID $c 2>$null | Out-Null } }`,
+    `Start-Sleep -Milliseconds 500`,
+    `$fkLeft = @($fkTree | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })`,
+    `Write-Output ('${FLEET_KILL_SURVIVORS_MARKER}' + ($fkLeft -join ' '))`,
+    `$LASTEXITCODE = 0`,
+  ].join('; ');
 }
 
 export function wrapPowerShellEncoded(psScript: string): string {
@@ -573,8 +608,10 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
 
   // --- Process management ---
 
+  // apra-fleet-lqdz.9: PowerShell-encoded so it runs the same from any member
+  // shell -- see windowsTreeKillScript.
   killPid(pid: number): string {
-    return `taskkill /F /T /PID ${pid}`;
+    return wrapPowerShellEncoded(windowsTreeKillScript(pid));
   }
 
   // --- GPU activity ---

@@ -1,4 +1,4 @@
-import { spawn, execSync, execFileSync } from 'node:child_process';
+import { spawn, exec, execSync, execFileSync } from 'node:child_process';
 import { windowsExecutable } from '../os/windows-executable.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +12,7 @@ import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/s
 import { logWarn } from '../utils/log-helpers.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
+import { parseKillSurvivors, trackTreeKill } from '../utils/tree-kill-tracker.js';
 
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -79,6 +80,29 @@ export function killLocalProcessTree(pid: number, posixKillCommand: string, shel
       });
     }
   } catch { /* best-effort; process may already be dead, or the kill timed out */ }
+}
+
+/**
+ * Asynchronously run a POSIX member's killPid string on THIS (POSIX) host and
+ * resolve with the pids it reported still alive (apra-fleet-lqdz.9).
+ *
+ * Async because the kill waits a grace period between TERM and KILL
+ * (posixTreeKill) and must not hold the server's event loop for it. Safe to
+ * run async: the caller does NOT kill the wrapper first, so the walk still
+ * finds the tree from its root, and the dispatch runs in its own process
+ * group (detached spawn), which the kill signals as a whole. Never rejects;
+ * a failed or timed-out kill resolves with whatever survivors it printed.
+ */
+export function killLocalProcessTreeAsync(posixKillCommand: string, shell?: string): Promise<number[]> {
+  return new Promise((resolve) => {
+    try {
+      exec(posixKillCommand, { windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS, ...(shell ? { shell } : {}) }, (_err, stdout) => {
+        resolve(parseKillSurvivors(typeof stdout === 'string' ? stdout : String(stdout ?? '')));
+      });
+    } catch {
+      resolve([]);
+    }
+  });
 }
 
 export interface AgentStrategy {
@@ -264,7 +288,14 @@ class LocalStrategy implements AgentStrategy {
         onCommandFile(file);
         spawnCommand = gitBashSourceCommand(file);
       }
-      const child = spawn(spawnCommand, { shell: shell ?? true, cwd: this.agent.workFolder, env, windowsHide: true });
+      // POSIX host: the dispatch gets a process group of its own (detached ->
+      // setsid), so a timeout/stall/cancel kill can signal the whole group --
+      // including a descendant whose parent already exited and that no
+      // parent-pid walk can find (apra-fleet-lqdz.9). Without it the command
+      // shares the fleet server's group, which the kill must never signal.
+      const ownGroup = process.platform !== 'win32';
+      const child = spawn(spawnCommand, { shell: shell ?? true, cwd: this.agent.workFolder, env, windowsHide: true, ...(ownGroup ? { detached: true } : {}) });
+      const agentId = this.agent.id;
 
       // child.kill() only signals the immediate spawned process (the shell
       // wrapper -- powershell.exe / sh). The actual provider CLI runs as a
@@ -293,6 +324,27 @@ class LocalStrategy implements AgentStrategy {
         killLocalProcessTree(child.pid, cmds.killPid(child.pid), shell, msysTreeKill);
       }
 
+      // Stop the command and its whole process tree. POSIX host: the
+      // group-aware TERM -> grace -> KILL tree kill runs async and takes the
+      // wrapper with it, so the wrapper is NOT killed first (its pid is the
+      // root the kill walks from); the belt-and-suspenders SIGKILL follows the
+      // kill. Its survivors are tracked for the tool result. Windows host: the
+      // synchronous taskkill, then SIGKILL, exactly as before.
+      function stopChild() {
+        if (ownGroup && child.pid !== undefined) {
+          const outcome = killLocalProcessTreeAsync(cmds.killPid(child.pid), shell);
+          trackTreeKill(agentId, outcome);
+          void outcome.then(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try { child.kill('SIGKILL'); } catch { /* best-effort */ }
+            }
+          });
+          return;
+        }
+        killTree();
+        child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
+      }
+
       let settled = false;
       let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
       function settle(fn: () => void) {
@@ -309,8 +361,7 @@ class LocalStrategy implements AgentStrategy {
       function resetInactivityTimer() {
         clearTimeout(inactivityTimer);
         inactivityTimer = setTimeout(() => {
-          killTree();
-          child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
+          stopChild();
           settle(() => reject(new Error(`Command timed out after ${timeoutMs}ms of inactivity`)));
         }, timeoutMs);
         inactivityTimer.unref();
@@ -321,8 +372,7 @@ class LocalStrategy implements AgentStrategy {
       let maxTotalTimer: ReturnType<typeof setTimeout> | undefined;
       if (maxTotalMs !== undefined) {
         maxTotalTimer = setTimeout(() => {
-          killTree();
-          child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
+          stopChild();
           settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
         }, maxTotalMs);
         maxTotalTimer.unref();
@@ -481,8 +531,7 @@ class LocalStrategy implements AgentStrategy {
 
       if (abortSignal) {
         const onAbort = () => {
-          killTree();
-          child.kill('SIGKILL');
+          stopChild();
           settle(() => reject(new Error('Command aborted by client')));
         };
         if (abortSignal.aborted) onAbort();

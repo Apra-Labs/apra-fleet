@@ -178,10 +178,13 @@ describe('powershell5 golden comparison: the widened getOsCommands signature mus
       .toBe(legacy.readTextFile('C:\\Users\\alice\\project\\file.txt'));
   });
 
-  it('killPid output is byte-identical (still native taskkill, PowerShell slash form)', () => {
+  it('killPid output is byte-identical (native taskkill in PowerShell slash form, encoded)', () => {
     expect(powershell5.killPid(4242)).toBe(legacy.killPid(4242));
-    expect(powershell5.killPid(4242)).toContain('/F');
-    expect(powershell5.killPid(4242)).not.toContain('//F');
+    const m = /^powershell -EncodedCommand (\S+)$/.exec(powershell5.killPid(4242));
+    expect(m).not.toBeNull();
+    const script = Buffer.from(m![1], 'base64').toString('utf16le');
+    expect(script).toContain('taskkill.exe /F /T /PID $fkRoot');
+    expect(script).not.toContain('//F');
   });
 
   it('disk output is byte-identical (still the PowerShell DriveInfo query)', () => {

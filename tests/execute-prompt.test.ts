@@ -44,6 +44,7 @@ import { seedWorkspaceTrust } from '../src/utils/workspace-trust.js';
 import { preflightCheck } from '../src/services/preflight-check.js';
 import { ClaudeProvider } from '../src/providers/claude.js';
 import type { UsageLimitSignal } from '../src/providers/provider.js';
+import { TRY_KILL_PID_TIMEOUT_MS } from '../src/utils/pid-helpers.js';
 
 // AGY project binding (src/services/agy-project.ts) is covered by
 // tests/agy-project.test.ts and tests/tool-provider.test.ts; here it is
@@ -707,7 +708,7 @@ describe('kill-before-retry (T5)', () => {
     expect(mockExecCommand).toHaveBeenCalledTimes(3);
   });
 
-  it('kill command has short timeout (5000ms)', async () => {
+  it('kill command has a short timeout (TRY_KILL_PID_TIMEOUT_MS, room for the TERM grace)', async () => {
     const member = makeTestAgent({ friendlyName: 'kill-timeout' });
     memberId = member.id;
     addAgent(member);
@@ -721,8 +722,8 @@ describe('kill-before-retry (T5)', () => {
 
     await executePrompt({ member_id: memberId, prompt: 'hi', resume: false, timeout_s: 300 });
 
-    // Kill call must use 5000ms timeout, not the full 300000ms prompt timeout
-    expect(mockExecCommand.mock.calls[0][1]).toBe(5000);
+    // Kill call must use its own short timeout, not the full 300000ms prompt timeout
+    expect(mockExecCommand.mock.calls[0][1]).toBe(TRY_KILL_PID_TIMEOUT_MS);
   });
 });
 

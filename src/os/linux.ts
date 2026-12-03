@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, FLEET_KILL_SURVIVORS_MARKER, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
@@ -59,6 +59,52 @@ const CLI_PATH = `export PATH="$HOME/.local/bin:$PATH:${FLEET_BIN_PATH_POSIX}" &
  */
 export function pidWrapUnix(cmd: string): string {
   return `{ ${cmd}; } & _fleet_pid=$!; printf 'FLEET_PID:%s\\n' "$_fleet_pid"; wait "$_fleet_pid"; exit $?`;
+}
+
+/** Seconds a POSIX tree kill waits after TERM before it sends KILL. */
+export const POSIX_KILL_GRACE_S = 2;
+
+/**
+ * POSIX process-tree kill of the command rooted at `pid` (apra-fleet-lqdz.9).
+ *
+ * Takes only the pids it can tie to `pid` -- never a process name:
+ *  1. `_fleet_kill_tree` walks the descendants by parent pid (pgrep -P),
+ *     recording every pid (pre-order, so the root comes first).
+ *  2. The process group of every recorded pid is collected, except the
+ *     killer's own group, its parent's group (a local member's kill shell is
+ *     a child of the fleet server; its group must never be signalled) and
+ *     groups 0/1. A dispatch runs in a group of its own (an SSH session, or a
+ *     detached local spawn), so its group holds a descendant whose parent
+ *     already exited (re-parented, invisible to the walk); a grandchild that
+ *     started its own group is in the walk while its parent lives, and its
+ *     group takes its own children with it.
+ *  3. TERM to every group and pid, wait up to POSIX_KILL_GRACE_S for them to
+ *     go, then KILL whatever is left; a zombie counts as gone.
+ *  4. Print `FLEET_KILL_SURVIVORS:<pids>` -- the pids (from the walk and the
+ *     groups) still alive. Ends `; true`: never a non-zero exit.
+ * POSIX sh only (pgrep, ps -o pgid=/stat=, kill, sleep).
+ */
+export function posixTreeKill(pid: number): string {
+  const root = String(Math.trunc(pid));
+  const ticks = POSIX_KILL_GRACE_S * 10;
+  return [
+    // A member's login shell may be zsh, which does not word-split $vars.
+    '[ -n "${ZSH_VERSION:-}" ] && setopt SH_WORD_SPLIT 2>/dev/null',
+    '_fk_all=; _fk_g=',
+    '_fleet_kill_tree() { _fk_all="$_fk_all $1"; for _fleet_child in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$_fleet_child"; done; }',
+    `[ ${root} -gt 1 ] && _fleet_kill_tree ${root}`,
+    '_fk_me=$(ps -o pgid= -p $$ 2>/dev/null | tr -d \' \'); _fk_up=$(ps -o pgid= -p $PPID 2>/dev/null | tr -d \' \')',
+    'for _fk_p in $_fk_all; do _fk_x=$(ps -o pgid= -p "$_fk_p" 2>/dev/null | tr -d \' \'); '
+      + '[ -n "$_fk_x" ] && [ "$_fk_x" -gt 1 ] 2>/dev/null && [ "$_fk_x" != "$_fk_me" ] && [ "$_fk_x" != "$_fk_up" ] || continue; '
+      + 'case " $_fk_g " in *" $_fk_x "*) ;; *) _fk_g="$_fk_g $_fk_x";; esac; done',
+    '_fk_sig() { for _fk_x in $_fk_g; do kill -s "$1" -- "-$_fk_x" 2>/dev/null; done; for _fk_p in $_fk_all; do kill -s "$1" "$_fk_p" 2>/dev/null; done; }',
+    '_fk_live() { _fk_l=; for _fk_p in $_fk_all $(for _fk_x in $_fk_g; do pgrep -g "$_fk_x" 2>/dev/null; done); do '
+      + '_fk_s=$(ps -o stat= -p "$_fk_p" 2>/dev/null); case "$_fk_s" in ""|Z*) ;; *) case " $_fk_l " in *" $_fk_p "*) ;; *) _fk_l="$_fk_l $_fk_p";; esac;; esac; done; }',
+    '_fk_wait() { _fk_i=0; _fk_live; while [ -n "$_fk_l" ] && [ $_fk_i -lt $1 ]; do sleep 0.1; _fk_i=$((_fk_i+1)); _fk_live; done; }',
+    `_fk_sig TERM; _fk_wait ${ticks}`,
+    'if [ -n "$_fk_l" ]; then _fk_sig KILL; _fk_wait 10; fi',
+    `printf '${FLEET_KILL_SURVIVORS_MARKER}%s\\n' "\${_fk_l# }"; true`,
+  ].join('; ');
 }
 
 /**
@@ -540,8 +586,16 @@ export class LinuxCommands implements OsCommands {
   // just sees no children, kill failures (already-exited process) redirect
   // to /dev/null too, and the trailing `; true` guarantees this command
   // never reports a non-zero exit even when the whole tree is already gone.
+  //
+  // apra-fleet-lqdz.9: the pid walk alone misses a descendant whose parent
+  // already exited (re-parented to init), and it only reaches a grandchild
+  // that started its own process group while that grandchild's parent is
+  // still alive. posixTreeKill also signals every process GROUP the tree's
+  // members lead or belong to (never the killer's own group nor its parent's,
+  // and never group 0/1), sends TERM first and KILL after a grace period, and
+  // prints the pids still alive afterwards (FLEET_KILL_SURVIVORS line).
   killPid(pid: number): string {
-    return `_fleet_kill_tree() { for _fleet_child in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$_fleet_child"; done; kill -9 "$1" 2>/dev/null; }; _fleet_kill_tree ${pid}; true`;
+    return posixTreeKill(pid);
   }
 
   // --- GPU activity ---

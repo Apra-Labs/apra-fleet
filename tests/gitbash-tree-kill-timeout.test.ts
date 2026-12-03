@@ -21,6 +21,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Agent } from '../src/types.js';
+import { posixTreeKill } from '../src/os/linux.js';
+import { wrapPowerShellEncoded, windowsTreeKillScript } from '../src/os/windows.js';
 
 // The real execFileSync, for running the captured kill through bash: the
 // node:child_process mock below replaces it for the code under test.
@@ -126,6 +128,7 @@ function runGitBashKill(command: string, procs: Proc[]): Action[] {
 const cp = vi.hoisted(() => ({
   execFileCalls: [] as Array<{ file: string; args: string[] }>,
   execSyncCalls: [] as Array<{ command: string; shell?: string }>,
+  execCalls: [] as Array<{ command: string; shell?: string }>,
   children: [] as Array<EventEmitter & { pid: number }>,
   nextPid: 9100,
   realExecFileSync: undefined as undefined | typeof import('node:child_process').execFileSync,
@@ -156,6 +159,12 @@ vi.mock('node:child_process', async (importOriginal) => {
     execSync: vi.fn((command: string, opts?: { shell?: string }) => {
       cp.execSyncCalls.push({ command, shell: opts?.shell });
       return Buffer.from('');
+    }),
+    // The POSIX-host local kill runs async (killLocalProcessTreeAsync).
+    exec: vi.fn((command: string, opts: { shell?: string }, cb: (e: null, out: string, err: string) => void) => {
+      cp.execCalls.push({ command, shell: opts?.shell });
+      cb(null, 'FLEET_KILL_SURVIVORS:\n', '');
+      return new EventEmitter();
     }),
   };
 });
@@ -193,10 +202,10 @@ vi.mock('../src/os/windows-executable.js', async (importOriginal) => ({
 }));
 const TASKKILL_EXE = 'C:\\Windows\\System32\\taskkill.exe';
 
-// --- Pinned kill strings for the other shells (byte-identical to before) ---
+// --- Kill strings for the other shells: each OS's own tree kill -----------
 
-const POSIX_KILL_9200 = '_fleet_kill_tree() { for _fleet_child in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$_fleet_child"; done; kill -9 "$1" 2>/dev/null; }; _fleet_kill_tree 9200; true';
-const POWERSHELL_KILL_9200 = 'taskkill /F /T /PID 9200';
+const POSIX_KILL_9200 = posixTreeKill(9200);
+const POWERSHELL_KILL_9200 = wrapPowerShellEncoded(windowsTreeKillScript(9200));
 
 type Trigger = 'inactivity' | 'max-total' | 'abort';
 const TRIGGERS: Trigger[] = ['inactivity', 'max-total', 'abort'];
@@ -207,6 +216,7 @@ beforeEach(() => {
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-gitbash-tree-kill-'));
   cp.execFileCalls.length = 0;
   cp.execSyncCalls.length = 0;
+  cp.execCalls.length = 0;
   cp.children.length = 0;
   cp.nextPid = 9100;
   clients = [];
@@ -276,7 +286,7 @@ describe('SSH path: a timed-out command on a remote member gets a whole-tree kil
     });
   }
 
-  it('linux, macOS and PowerShell members still get their unchanged kill command', async () => {
+  it('linux, macOS and PowerShell members get their own OS tree kill command', async () => {
     expect(await killCommandFor(remoteAgent({ os: 'linux' }), 'inactivity')).toBe(POSIX_KILL_9200);
     clients = [];
     expect(await killCommandFor(remoteAgent({ os: 'macos' }), 'inactivity')).toBe(POSIX_KILL_9200);
@@ -392,11 +402,12 @@ describe('Local path: a timed-out command on a local Windows member gets a whole
   });
 
   for (const [osName, plat] of [['linux', 'linux'], ['macos', 'darwin']] as const) {
-    it(`${osName} local member: the unchanged killPid string through the member shell`, async () => {
+    it(`${osName} local member: the killPid string through the member shell, async, in the dispatch's own process group`, async () => {
       setPlatform(plat);
       cp.nextPid = 9200;
       await driveLocal(localAgent({ os: osName }), 'inactivity', 'FLEET_PID:9200\n');
-      expect(cp.execSyncCalls).toEqual([{ command: POSIX_KILL_9200, shell: '/bin/bash' }]);
+      expect(cp.execCalls).toEqual([{ command: POSIX_KILL_9200, shell: '/bin/bash' }]);
+      expect(cp.execSyncCalls).toEqual([]);
       expect(cp.execFileCalls).toEqual([]);
     });
   }

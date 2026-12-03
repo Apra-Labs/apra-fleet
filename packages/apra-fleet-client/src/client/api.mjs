@@ -175,6 +175,10 @@
  *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
  *   result (including a 'max_total_time' that stopped a running dispatch);
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
+ * @property {number[]} [reapSurvivors] - Present on a failure whose dispatch was stopped by a
+ *   process-tree kill on the member ('max_total_time', 'stalled', 'agent_never_started', or a
+ *   'dispatch_failed' after a timeout/cancel) when that kill left processes of the agent's tree
+ *   alive: their pids on the member. Absent when the whole tree went down.
  * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
  *   an execute_prompt whose MCP caller disconnected and that is still running:
  *   { tool, inv, disconnectedAt, sessionId? } (sessionId: the session it runs in, when known).

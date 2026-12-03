@@ -10,6 +10,7 @@ import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../util
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { parseKillSurvivors, trackTreeKill } from '../utils/tree-kill-tracker.js';
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -342,6 +343,11 @@ export async function execCommand(
     // before the kill is sent (a PID kill works over any connection to the
     // member), and a refused open retries once on a fresh connection.
     // stdin EOF + a safety close so this channel can never outlive the kill.
+    // The kill's FLEET_KILL_SURVIVORS line is collected and tracked for the
+    // tool result (apra-fleet-lqdz.9); the promise never rejects.
+    let resolveSurvivors: (pids: number[]) => void = () => {};
+    trackTreeKill(agent.id, new Promise<number[]>((r) => { resolveSurvivors = r; }));
+    let killOut = '';
     openPooledChannel(agent, (c) => openExec(c, killCmd)).then(({ channel: killStream, release }) => {
       let done = false;
       const finish = (): void => {
@@ -349,6 +355,7 @@ export async function execCommand(
         done = true;
         clearTimeout(killTimer);
         release();
+        resolveSurvivors(parseKillSurvivors(killOut));
       };
       const killTimer = setTimeout(() => {
         try { killStream.close(); } catch { /* best-effort */ }
@@ -356,14 +363,14 @@ export async function execCommand(
       }, 30000);
       killTimer.unref();
       try { killStream.end(); } catch { /* best-effort */ }
-      killStream.on('data', () => {});
+      killStream.on('data', (d: Buffer) => { if (killOut.length < 65536) killOut += d.toString(); });
       killStream.stderr?.on('data', () => {});
       killStream.on('close', finish);
       killStream.on('error', () => {
         try { killStream.close(); } catch { /* best-effort */ }
         finish();
       });
-    }).catch(() => { /* best-effort; the member may be unreachable */ });
+    }).catch(() => { resolveSurvivors([]); /* best-effort; the member may be unreachable */ });
   }
 
   return new Promise<SSHExecResult>((resolve, reject) => {
