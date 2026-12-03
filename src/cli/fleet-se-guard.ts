@@ -37,7 +37,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { isPidAlive, processCommandLine } from '../utils/process-utils.js';
-import { WORKFLOWS_DIR } from './config.js';
+import { WORKFLOWS_DIR, BIN_DIR } from './config.js';
 
 /** Installed supervisor entry point, resolved here (no shell ~ expansion). */
 export const INSTALLED_SERVE_SCRIPT = path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs');
@@ -45,7 +45,38 @@ export const INSTALLED_SERVE_SCRIPT = path.join(WORKFLOWS_DIR, 'fleet-sprint', '
 export const IGNORE_RUNNING_SPRINTS_FLAG = '--ignore-running-sprints';
 export const DEFAULT_SUPERVISOR_PORT = 8787;
 
-export interface RunningSupervisor { pid: number; port: number }
+export interface RunningSupervisor {
+  pid: number; port: number;
+  /** Command line of the supervisor pid could not be read: refused, not proven to belong to the target. */
+  unverified?: boolean;
+}
+
+/**
+ * The install an upgrade writes: a supervisor or sprint belongs to it when its
+ * command line runs a script under one of these roots (the workflow dir or the
+ * binary prefix). Without a target the detector is unscoped (any supervisor/sprint).
+ */
+export interface FleetSeTarget { roots: string[] }
+
+/** The default install target: this user's workflow dir and binary prefix. */
+export function installFleetSeTarget(): FleetSeTarget {
+  return { roots: [WORKFLOWS_DIR, BIN_DIR] };
+}
+
+function normalizeForMatch(p: string): string {
+  const n = p.split('\\').join('/');
+  return process.platform === 'win32' ? n.toLowerCase() : n;
+}
+
+/** True when `cmd` mentions a path at or under one of the target roots (normalized). */
+export function commandLineRunsUnderTarget(cmd: string, target: FleetSeTarget): boolean {
+  const hay = normalizeForMatch(cmd);
+  return target.roots.some(root => {
+    let r = normalizeForMatch(root);
+    if (!r.endsWith('/')) r += '/';
+    return r !== '/' && hay.includes(r);
+  });
+}
 export interface RunningSprint {
   pid: number; sprintId?: string; lockFile?: string;
   /** Live lock pid whose command line could not be read: refused, not proven a sprint. */
@@ -128,7 +159,7 @@ function loggedSupervisorPort(probes: FleetSeProbes): number | null {
  * What fleet-se work is running for this OS user. Throws only on an
  * unexpected detection error (the caller then warns and proceeds).
  */
-export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSeProbes): Promise<RunningFleetSe> {
+export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSeProbes, target?: FleetSeTarget): Promise<RunningFleetSe> {
   const sprints = new Map<number, RunningSprint>();
   const warnings: string[] = [];
 
@@ -148,6 +179,8 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
       sprints.set(pid, { pid, lockFile, unverified: true });
       continue;
     }
+    // Another install's sprint does not block this install.
+    if (target && !commandLineRunsUnderTarget(cmd, target)) continue;
     // Otherwise a stale lock whose pid was reused by an unrelated process.
     if (isFleetSprintCommandLine(cmd)) sprints.set(pid, { pid, lockFile });
   }
@@ -161,7 +194,13 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
       { status?: unknown; seams?: unknown; pid?: unknown } | null;
     if (!health || health.status !== 'ok' || typeof health.seams !== 'object' || health.seams === null) continue;
     if (typeof health.pid !== 'number' || !probes.isPidAlive(health.pid)) continue;
-    supervisor = { pid: health.pid, port };
+    let unverifiedSup = false;
+    if (target) {
+      const supCmd = probes.commandLine(health.pid);
+      if (supCmd === null) unverifiedSup = true; // fail closed
+      else if (!commandLineRunsUnderTarget(supCmd, target)) continue; // another install's supervisor
+    }
+    supervisor = unverifiedSup ? { pid: health.pid, port, unverified: true } : { pid: health.pid, port };
     const list = await probes.getJson(`http://127.0.0.1:${port}/api/sprints`) as
       { sprints?: Array<{ sprintId?: unknown; childPid?: unknown }> } | null;
     for (const s of list?.sprints ?? []) {
