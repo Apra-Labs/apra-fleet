@@ -31,9 +31,9 @@
  *   - scoping (install target given): a supervisor or sprint is skipped only
  *     when its command line names an absolute path to another install's fleet
  *     script (commandLineOwner 'other'). One running under the target is
- *     refused; one naming no install path at all (an in-process
- *     `apra-fleet workflow fleet-sprint` run from PATH, or an npm-global
- *     node_modules entry point shared by every HOME) is refused as unverified.
+ *     refused; one that cannot be attributed (an in-process
+ *     `apra-fleet workflow fleet-sprint` run not from the target prefix, or a
+ *     command line naming no install path) is refused as unverified.
  *   - supervisor: GET /api/health on the default port 8787 and on the port the
  *     supervisor last logged in <FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/logs/
  *     supervisor.log; a 200 with status ok + seams + a live pid is the
@@ -98,13 +98,6 @@ function commandLineTokens(cmd: string): string[] {
  * True when `cmd` names an absolute path to a fleet script (a path with an
  * apra-fleet / fleet-sprint / fleet-se component) outside every target root:
  * positive evidence that the process runs another install's code.
- *
- * A path inside node_modules is never such evidence: an npm-global
- * `node <prefix>/node_modules/apra-fleet/dist/index.js workflow fleet-sprint`
- * is shared by every user and HOME, and its in-process sprint loads the
- * workflow from its own HOME's install, which the command line does not name.
- * A bare `apra-fleet workflow fleet-sprint` (POSIX SEA from PATH) names no
- * absolute path at all. Neither form proves the process belongs elsewhere.
  */
 export function commandLineRunsOutsideTarget(cmd: string, target: FleetSeTarget): boolean {
   const roots = target.roots.map(rootPrefix).filter(r => r !== '/');
@@ -112,21 +105,32 @@ export function commandLineRunsOutsideTarget(cmd: string, target: FleetSeTarget)
     const p = normalizeForMatch(tok);
     const absolute = p.startsWith('/') || /^[a-z]:\//i.test(p);
     if (!absolute) return false;
-    const segments = p.split('/');
-    if (segments.some(s => s.toLowerCase() === 'node_modules')) return false;
-    if (!segments.some(s => /apra-fleet|fleet-sprint|fleet-se/i.test(s))) return false;
+    if (!p.split('/').some(s => /apra-fleet|fleet-sprint|fleet-se/i.test(s))) return false;
     return !roots.some(r => p.startsWith(r));
   });
+}
+
+/** The in-process form: `<apra-fleet executable or script> workflow fleet-sprint ...`. */
+export function isInProcessFleetSprintCommandLine(cmd: string): boolean {
+  return /\bworkflow\s+fleet-sprint\b/i.test(cmd);
 }
 
 /**
  * Who runs a live process, for a scoped guard: 'target' (its command line runs
  * code under the target install), 'other' (it names another install's fleet
- * script and none of the target's), or 'unknown' (neither: it cannot be
- * attributed, so the caller fails closed).
+ * script and none of the target's), or 'unknown' (it cannot be attributed, so
+ * the caller fails closed).
+ *
+ * An in-process `... workflow fleet-sprint` run is never 'other': workflow.ts
+ * loads the sprint entry from the WORKFLOWS_DIR of the process's own HOME, not
+ * from beside its executable, so the executable path (an npm-global
+ * node_modules entry, a POSIX npm shim such as /usr/local/bin/apra-fleet, a SEA
+ * copied anywhere, or a bare `apra-fleet` from PATH) does not say which
+ * install's workflow runs. Only the target's own binary prefix attributes it.
  */
 export function commandLineOwner(cmd: string, target: FleetSeTarget): 'target' | 'other' | 'unknown' {
   if (commandLineRunsUnderTarget(cmd, target)) return 'target';
+  if (isInProcessFleetSprintCommandLine(cmd)) return 'unknown';
   return commandLineRunsOutsideTarget(cmd, target) ? 'other' : 'unknown';
 }
 export interface RunningSprint {

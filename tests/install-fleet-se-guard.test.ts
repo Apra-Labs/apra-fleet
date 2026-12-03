@@ -185,12 +185,30 @@ describe('detectRunningFleetSe scoped to the install target', () => {
     expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), sprintId: 'sprint-1' }]);
   });
 
-  it('an SEA run from the target prefix counts; a sibling dir with the same name prefix does not', async () => {
+  it('an SEA run from the target prefix counts; a sibling dir with the same name prefix is not the target', async () => {
     const t = { roots: ['/inst/B/bin'] };
-    const r1 = await detectRunningFleetSe(world({ 500: A_SERVE, 700: '/inst/B/bin/apra-fleet workflow fleet-sprint' }), t);
-    expect(r1.sprints.map(s => s.pid)).toEqual([700]);
-    const r2 = await detectRunningFleetSe(world({ 500: A_SERVE, 700: '/inst/B/binary/apra-fleet workflow fleet-sprint' }), t);
-    expect(r2.sprints).toEqual([]);
+    const lockOnly = (c: string) => fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } });
+    const r1 = await detectRunningFleetSe(lockOnly('/inst/B/bin/apra-fleet workflow fleet-sprint'), t);
+    expect(r1.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock') }]);
+    // Not attributed to the target (B/binary is not B/bin), but an in-process
+    // run cannot be attributed elsewhere either: refused as unverified.
+    const r2 = await detectRunningFleetSe(lockOnly('/inst/B/binary/apra-fleet workflow fleet-sprint'), t);
+    expect(r2.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    // A script path in the sibling dir is another install's code: skipped.
+    const r3 = await detectRunningFleetSe(lockOnly('node /inst/B/binary/fleet-sprint/bin/cli.mjs'), t);
+    expect(r3.sprints).toEqual([]);
+  });
+
+  it('a POSIX npm-global shim or a SEA copied outside the prefix running an in-process sprint is refused as unverified', async () => {
+    for (const c of [
+      'node /usr/local/bin/apra-fleet workflow fleet-sprint --branch b',
+      'node /home/u/.nvm/versions/node/v22.16.0/bin/apra-fleet workflow fleet-sprint',
+      '/home/u/Downloads/apra-fleet workflow fleet-sprint',
+      '/inst/A/bin/apra-fleet workflow fleet-sprint',
+    ]) {
+      const r = await detectRunningFleetSe(fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } }), TARGET);
+      expect(r.sprints, c).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    }
   });
 
   it('an unreadable command line of a live lock pid or of the supervisor pid still refuses (unverified)', async () => {
