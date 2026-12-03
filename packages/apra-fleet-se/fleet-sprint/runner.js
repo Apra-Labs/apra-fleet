@@ -59,7 +59,7 @@ import { resultText, toolErrorText } from './mcp-result.mjs';
 import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMemberKind } from './member-target.mjs';
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
-import { KB_USAGE_ROLES, recordKbUsage } from './kb-usage.mjs';
+import { KB_USAGE_ROLES, recordKbUsage, buildKbUsageReport } from './kb-usage.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -5189,6 +5189,7 @@ async function runSprintCycle(context) {
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbChanges: await kbChangesForPrBody(kbWork, log),
+        kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : []),
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

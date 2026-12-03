@@ -223,3 +223,31 @@ export function recordKbUsage({ sprintState, policy, value, member, opts } = {})
         return null;
     }
 }
+
+/**
+ * The sprint KB report handed to pr-body.mjs buildKbUsageSection: the
+ * tracker's used and wrong entries and per-role kb_* query totals, with each
+ * wrong entry's fate at the final review taken from `verdicts` (kbWork
+ * demotionVerdicts(): [{ offered, demoted, held, noVerdict }]). With no
+ * verdicts at all the offer status is unknown (null), never "not offered".
+ * Returns null when there is no tracker. Never throws.
+ *
+ * @param {ReturnType<typeof createKbUsageTracker>|null|undefined} tracker
+ * @param {Array<{ offered: string[], demoted: string[], held: string[], noVerdict: string[] }>} [verdicts]
+ */
+export function buildKbUsageReport(tracker, verdicts = []) {
+    try {
+        if (!tracker) return null;
+        const list = Array.isArray(verdicts) ? verdicts : [];
+        const has = (key, id) => list.some((v) => v && Array.isArray(v[key]) && v[key].includes(id));
+        const wrong = tracker.wrongEntries().map((w) => {
+            if (list.length === 0) return { ...w, offered: null, verdict: null };
+            const offered = has('offered', w.id);
+            const verdict = !offered ? null : (has('demoted', w.id) ? 'demote' : (has('held', w.id) ? 'holds' : 'none'));
+            return { ...w, offered, verdict };
+        });
+        return { used: tracker.usedEntries(), wrong, roles: tracker.roleQueries() };
+    } catch {
+        return null;
+    }
+}
