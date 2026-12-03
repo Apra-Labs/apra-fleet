@@ -398,7 +398,9 @@ async function handleSet(args: string[]): Promise<void> {
   // Set when the fleet server opened this terminal for a waiting request
   // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts). A refusal then waits for
   // Enter before exiting so the operator can read it; a manual run never pauses.
-  const serverLaunched = args.includes('--launched-by-server');
+  // --ask-persist is what an older server passes when it opens the window.
+  const askPersist = args.includes('--ask-persist');
+  const serverLaunched = args.includes('--launched-by-server') || askPersist;
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
@@ -416,7 +418,8 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  // --ask-persist is accepted and ignored: an older server still passes it when it launches this CLI.
+  // --ask-persist: an older server passes it when it opens this window, and
+  // stores the value in the tier the delivery names (asked below).
   const knownFlagExact = new Set(['--launched-by-server', '--ask-persist', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
@@ -430,7 +433,8 @@ async function handleSet(args: string[]): Promise<void> {
     process.exit(1);
     return;
   }
-  const { persist, explicit: explicitPersist } = tier;
+  const { explicit: explicitPersist } = tier;
+  let persist = tier.persist;
   // Checked before the value is read, so a bad expiry stores nothing.
   let expiresAt: string | null | undefined;
   if (expiresIdx !== -1) {
@@ -496,6 +500,12 @@ async function handleSet(args: string[]): Promise<void> {
     secretValue = await collectSecret(displayPrompt);
   }
 
+  // An older server's window: it keeps the value persistently only if asked to,
+  // so ask, as it expects, instead of defaulting to persistent.
+  if (askPersist && explicitPersist === undefined) {
+    persist = nonInteractive ? false : await askYesNo('  Persist this secret? (y/n): ');
+  }
+
   const sockPath = getSocketPath();
   // Captured before the socket handler below wipes secretValue, so the local
   // store (which runs after that wipe, once we know whether the OOB delivery
@@ -510,7 +520,7 @@ async function handleSet(args: string[]): Promise<void> {
   // waiting request refused the value). A refusal is printed and never
   // reported as delivered.
   type ServerOutcome =
-    | { kind: 'delivered'; stored?: true; tierFromDelivery?: true }
+    | { kind: 'delivered'; stored?: boolean; tierFromDelivery?: true }
     | { kind: 'no_server' }
     | { kind: 'no_pending'; error: string }
     | { kind: 'refused'; error: string };
@@ -534,9 +544,10 @@ async function handleSet(args: string[]): Promise<void> {
         const resp = JSON.parse(line);
         if (resp.ok) {
           console.error(`✓ Secret delivered for ${name}. You can close this window.`);
+          // No stored field (an older server): no claim either way about where the value went.
           resolve(resp.stored === true
             ? { kind: 'delivered', stored: true, ...(resp.tierFromDelivery === true ? { tierFromDelivery: true } : {}) }
-            : { kind: 'delivered' });
+            : resp.stored === false ? { kind: 'delivered', stored: false } : { kind: 'delivered' });
         } else {
           const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
           // An older server sends no reason; its no-pending text is recognised.
@@ -609,8 +620,8 @@ async function handleSet(args: string[]): Promise<void> {
     if (notApplied.length > 0) {
       console.error(`  Stored by the waiting request with its own settings; ${notApplied.join(', ')} on this command ${notApplied.length === 1 ? 'was' : 'were'} not applied. Change them with: apra-fleet secret --update ${name}`);
     }
-  } else if (delivered && explicitPersist === undefined && !serverLaunched) {
-    // A hand-typed --set answered a request that only uses the value.
+  } else if (outcome.kind === 'delivered' && outcome.stored === false && explicitPersist === undefined && !serverLaunched) {
+    // A hand-typed --set answered a request that said it only uses the value.
     console.error(`  Not stored: the waiting request only uses this value. Add --persist to also keep it as secret ${name}.`);
   } else if (explicitPersist) {
     // Delivered to a request that does not store it. Only a typed --persist
@@ -626,6 +637,21 @@ async function handleSet(args: string[]): Promise<void> {
     }
   }
   persistValue = '';
+}
+
+/** Ask a y/n question on stderr; only y or yes is a yes, and an ended stdin is a no. */
+function askYesNo(question: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    let answered = false;
+    rl.on('close', () => { if (!answered) resolve(false); });
+    rl.question(question, (ans) => {
+      answered = true;
+      rl.close();
+      const a = ans.trim().toLowerCase();
+      resolve(a === 'y' || a === 'yes');
+    });
+  });
 }
 
 /**

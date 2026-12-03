@@ -38,8 +38,12 @@ export interface SubmitResult {
   ok: boolean;
   error?: string;
   reason?: SubmitRefusalReason;
-  /** The waiting tool stores the value itself, so a `secret --set` CLI must not write it again. */
-  stored?: true;
+  /**
+   * true: the waiting tool stores the value itself, so a `secret --set` CLI must
+   * not write it again. false: the request only uses the value and stores nothing.
+   * Absent only on a refusal.
+   */
+  stored?: boolean;
   /** That tool stores it in the tier the delivery named (persistent unless --persist:false). */
   tierFromDelivery?: true;
 }
@@ -226,9 +230,10 @@ export function getPendingPassword(memberName: string): string | null {
  * immediately, store it on the pending entry, and resolve any waiting tool
  * handler. Shared by the socket handler (CLI entry) and the browser fallback
  * (local web UI entry) so both delivery paths behave identically. `stored`
- * tells a `secret --set` CLI that the waiting tool stores the value itself, so
- * the CLI must not write it again. The waiting tool uses its own tier, policy
- * and members; flags typed on the CLI do not change them.
+ * tells a `secret --set` CLI whether the waiting tool stores the value itself
+ * (true: the CLI must not write it again) or only uses it (false). The waiting
+ * tool uses its own tier, policy and members; flags typed on the CLI do not
+ * change them.
  *
  * When the pending request carries a validator, it runs first with the
  * effective persist flag. On refusal NOTHING changes: the value is not
@@ -271,7 +276,7 @@ export function submitPassword(
     waiter.resolve(pending.encryptedPassword);
     fleetEvents.emit('credential:stored', { name: memberName });
   }
-  if (!pending.storesSecret) return { ok: true };
+  if (!pending.storesSecret) return { ok: true, stored: false };
   return pending.tierFromDelivery ? { ok: true, stored: true, tierFromDelivery: true } : { ok: true, stored: true };
 }
 

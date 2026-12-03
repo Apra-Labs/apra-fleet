@@ -319,27 +319,68 @@ describe('runSecret --set', () => {
     expect(errSpy.mock.calls.flat().join('\n')).toContain(text);
   });
 
-  // An older server still passes --ask-persist when it launches this CLI; refusing it reads as a cancelled request.
-  it('--set --ask-persist is accepted, changes nothing, and is not in the help text', async () => {
-    const run = async (flags: string[]) => {
+  // An older server opens its window with --ask-persist and replies {ok:true}
+  // with no stored field. It keeps the value persistently when the delivery
+  // says persist:true, so the window asks, as that server expects.
+  describe('a window opened by an older server (--ask-persist, reply without stored)', () => {
+    let sockets: any[];
+    let questions: string[];
+    const answer = (ans: string) => mockReadlineCreateInterface.mockReturnValue({
+      question: vi.fn((prompt: string, cb: (a: string) => void) => { questions.push(prompt); cb(ans); }),
+      close: vi.fn(),
+      on: vi.fn(),
+    });
+    beforeEach(() => {
+      sockets = [];
+      questions = [];
       mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
         const socket = makeSuccessSocket({ ok: true });
+        sockets.push(socket);
         if (connectCb) process.nextTick(connectCb);
         return socket;
       });
-      await runSecret(['--set', 'my_secret', ...flags]);
-    };
-    await run([]);
-    const baseline = mockCollectSecret.mock.calls.length;
-    const baselineStored = mockCredentialSet.mock.calls.length;
-    await run(['--ask-persist']);
-    expect(exitSpy).not.toHaveBeenCalled();
-    expect(mockCollectSecret.mock.calls.length).toBe(baseline * 2);
-    expect(mockCredentialSet.mock.calls.length).toBe(baselineStored * 2);
-    expect(errSpy.mock.calls.flat().join('\n')).not.toContain('Unknown option');
-    errSpy.mockClear();
-    await expect(runSecret(['--help'])).rejects.toThrow(ExitError);
-    expect(errSpy.mock.calls.flat().join('\n')).not.toContain('--ask-persist');
+    });
+    const sent = () => JSON.parse(String(sockets[0].write.mock.calls[0][0]));
+
+    it('asks whether to persist; no answer y sends persist:false, and nothing is stored here or claimed', async () => {
+      answer('n');
+      await runSecret(['--set', 'my_secret', '--ask-persist']);
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(questions.some((q) => q.includes('Persist this secret?'))).toBe(true);
+      expect(sent().persist).toBe(false);
+      expect(mockCredentialSet).not.toHaveBeenCalled();
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain('delivered');
+      expect(msg).not.toContain('Not stored');
+      expect(msg).not.toContain('Unknown option');
+    });
+
+    it('answer y sends persist:true', async () => {
+      answer('y');
+      await runSecret(['--set', 'my_secret', '--ask-persist']);
+      expect(sent().persist).toBe(true);
+      expect(mockCredentialSet).not.toHaveBeenCalled();
+      expect(errSpy.mock.calls.flat().join('\n')).not.toContain('Not stored');
+    });
+
+    it('an explicit --persist:false is not asked again', async () => {
+      await runSecret(['--set', 'my_secret', '--ask-persist', '--persist:false']);
+      expect(questions).toEqual([]);
+      expect(sent().persist).toBe(false);
+    });
+
+    it('a window it opens with no flags makes no claim about where the value went', async () => {
+      await runSecret(['--set', 'my_secret']);
+      expect(mockCredentialSet).not.toHaveBeenCalled();
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain('delivered');
+      expect(msg).not.toContain('Not stored');
+    });
+
+    it('--ask-persist is not in the help text', async () => {
+      await expect(runSecret(['--help'])).rejects.toThrow(ExitError);
+      expect(errSpy.mock.calls.flat().join('\n')).not.toContain('--ask-persist');
+    });
   });
 
   it('sends the tier on the socket (persistent unless --persist:false) and no typed fields', async () => {
@@ -373,7 +414,7 @@ describe('runSecret --set', () => {
     // e.g. the window the server opens for an SSH password or API key: the
     // value is handed over, never kept under the member's name.
     mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
-      const socket = makeSuccessSocket({ ok: true });
+      const socket = makeSuccessSocket({ ok: true, stored: false });
       if (connectCb) process.nextTick(connectCb);
       return socket;
     });
@@ -460,7 +501,7 @@ describe('runSecret --set', () => {
       mockReadlineCreateInterface.mockReturnValue({ question: questionMock, close: vi.fn(), on: vi.fn() });
     });
 
-    for (const flag of ['--launched-by-server']) {
+    for (const flag of ['--launched-by-server', '--ask-persist']) {
       it(`with ${flag}: prints [FAIL] <error>, then waits for Enter before exiting 1`, async () => {
         const run = runSecret(['--set', 'my_secret', flag]);
         const settled = run.then(() => 'resolved', (e) => e);

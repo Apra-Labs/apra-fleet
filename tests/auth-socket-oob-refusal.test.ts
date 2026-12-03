@@ -122,7 +122,7 @@ describe('OOB submit refused by the pending request validator', () => {
 
     // A later persist=true submit for the same request is accepted.
     const ok = submitPassword(NAME, 'new-value', true);
-    expect(ok).toEqual({ ok: true });
+    expect(ok).toEqual({ ok: true, stored: false });
     expect(decryptPassword(await waiting)).toBe('new-value');
   });
 
@@ -176,14 +176,14 @@ describe('OOB submit refused by the pending request validator', () => {
     createPendingAuth(NAME, { storesSecret: true });
     expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: true });
     createPendingAuth(NAME);
-    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true });
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: false });
   });
 
   it('a pending request without a validator accepts a session-tier submit as before', async () => {
     createPendingAuth(NAME);
     const waiting = waitForPassword(NAME, 5000);
     const res = submitPassword(NAME, 'new-value', false);
-    expect(res).toEqual({ ok: true });
+    expect(res).toEqual({ ok: true, stored: false });
     expect(decryptPassword(await waiting)).toBe('new-value');
   });
 
