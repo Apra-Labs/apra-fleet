@@ -59,6 +59,7 @@ import { resultText, toolErrorText } from './mcp-result.mjs';
 import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMemberKind } from './member-target.mjs';
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
+import { KB_USAGE_ROLES, recordKbUsage } from './kb-usage.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -1457,6 +1458,7 @@ async function runSprintCycle(context) {
     const sprintState = createSprintState({
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
         log,
+        publishState: typeof publishState === 'function' ? publishState : undefined,
     });
     // One-step tier escalations (tier-escalation.mjs), held on the run
     // context like the tier policy so a resume never escalates a bead twice.
@@ -2346,11 +2348,17 @@ async function runSprintCycle(context) {
             // role and the engine hands back the member it dispatched, so this
             // one implementation serves the harvester, the doer, the per-round
             // reviewer and the final review alike.
-            'kb-apply': async ({ policy, value, member }) => {
+            'kb-apply': async ({ policy, value, member, opts }) => {
                 // `member` is the member the engine dispatched: it names the
                 // repository the writes belong to, and kbWork routes them to
                 // that repository's kb_maintainer.
                 await kbWork.apply(policy.agentType, member, value);
+                // One [kb-usage] line per doer/reviewer dispatch, and the
+                // per-entry counts behind it (kb-usage.mjs). Telemetry only:
+                // it never fails the dispatch and never calls a KB write.
+                if (KB_USAGE_ROLES.has(policy.agentType)) {
+                    recordKbUsage({ sprintState, policy, value, member, opts });
+                }
             },
             // deploy.md's active-sprints gate stops for a FOREIGN reservation,
             // so a deployer prompt that does not state this sprint's OWN
@@ -2773,6 +2781,8 @@ async function runSprintCycle(context) {
         //     cannot be repaired in place. Once the budget is spent the caller
         //     gets a ReviewerContractViolationError, never a fabricated verdict.
         const reviewOutcome = await dispatchRole(dispatchCtx, 'reviewer', {
+            // The beads under review, for the per-dispatch [kb-usage] line.
+            usageBeadIds: Array.isArray(beadIds) ? beadIds : [],
             prompt: buildReviewerPrompt({
                 beadIds,
                 acceptanceCriteriaJson,

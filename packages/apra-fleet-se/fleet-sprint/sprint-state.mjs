@@ -1,6 +1,7 @@
 import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { resolveMemberTarget } from './member-target.mjs';
 import { createMemberVcsProviderResolver } from './vcs-auth.mjs';
+import { createKbUsageTracker } from './kb-usage.mjs';
 
 // =============================================================================
 // PER-SPRINT RESOLVED STATE (apra-fleet-3swo.6.1).
@@ -152,6 +153,10 @@ export async function resolveSettleShellWith({ fleetApi, member, log = () => {} 
  * presence, CONFIRMED count and code index state. Filled once at sprint init
  * and read by the KNOWLEDGE BANK injection and the viewer.
  *
+ * `kbUsage` is the sprint's KB usage tracker (kb-usage.mjs): the per-entry
+ * used/wrong counts and per-role kb_* query totals behind the [kb-usage] log
+ * lines, read by the final review's demotion offer and the PR body KB report.
+ *
  * `pendingDecisions` holds every NEEDS-DECISION request a doer or reviewer
  * raised this run and that is still unanswered: Map decisionId -> {
  * decisionId, beadId, question, options: [{ id, text }], recommendation,
@@ -172,7 +177,7 @@ export async function resolveSettleShellWith({ fleetApi, member, log = () => {} 
  * engine replays the recorded dispatch/command results through the same code
  * path, so the same ids are added in the same order.
  */
-export function createSprintState({ callTool, log = () => {}, createFleetApi } = {}) {
+export function createSprintState({ callTool, log = () => {}, createFleetApi, publishState } = {}) {
     const active = typeof callTool === 'function';
     const fleetApi = active ? sprintScopedFleetApi({ callTool, log, createFleetApi }) : null;
     // The RELOCATED single construction (see this file's header, point 2).
@@ -202,5 +207,6 @@ export function createSprintState({ callTool, log = () => {}, createFleetApi } =
         dispatchToolCalls: [],
         memberInit: [],
         reviewedScopeIds: new Set(),
+        kbUsage: createKbUsageTracker({ log, publishState }),
     };
 }

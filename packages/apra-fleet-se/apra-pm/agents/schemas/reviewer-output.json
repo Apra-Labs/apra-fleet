@@ -199,6 +199,27 @@
         "minLength": 1
       }
     },
+    "kb_used": {
+      "type": "array",
+      "description": "Optional telemetry: ids of knowledge bank entries that actually shaped your work (copy each id verbatim from the entry you read). Omit or send [] when none did. The engine only counts them.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kb_wrong": {
+      "type": "array",
+      "description": "Optional telemetry: knowledge bank entries you found WRONG or STALE in practice, each as {id, reason} (id copied verbatim; reason says what is false and how you know). Omit or send [] when none. Malformed items are dropped by the engine; it never fails the dispatch.",
+      "items": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "kb_captures": {
       "type": "array",
       "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
