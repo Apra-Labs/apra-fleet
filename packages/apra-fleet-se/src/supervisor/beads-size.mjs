@@ -1,0 +1,519 @@
+// =============================================================================
+// Beads database size probe -- warn (never act) when a project's beads Dolt
+// store grows past a threshold, and point a person at the maintenance
+// playbook (docs/beads-maintenance-playbook.md, shipped next to this package).
+//
+// Shared by the supervisor (bin/serve.mjs: startup + periodic check, health
+// field, dashboard banner, launch warnings, run-log preamble) and the /pm
+// skill (bin/beads-size.mjs, a small CLI around probeBeadsSize()).
+//
+// Two measurements:
+//   - LOCAL (cheap, every check): the on-disk size of the project's Dolt store
+//     under .beads -- `embeddeddolt/` (embedded mode) or `dolt/` (server mode),
+//     chosen from .beads/metadata.json. Sibling folders such as `backup/` and
+//     `tmp/` are NOT part of the store (the playbook does not shrink them), so
+//     they are reported separately as the .beads total, never thresholded.
+//   - REMOTE (only when the local store is over the warning threshold, and
+//     bounded by a timeout): the git-backed Dolt remote's refs/dolt/data tree.
+//     A throwaway bare repo under the OS temp dir fetches that one ref at depth
+//     1 and `git ls-tree -r -l` sums its blob sizes; the temp repo is removed
+//     afterwards. A non-git remote, an unset remote, a timeout or a fetch
+//     failure is reported in `errors`, never silently skipped.
+//
+// No `bd` command runs here: anything that opens the Dolt engine would contend
+// with the supervisor's own pulls for the store lock. And no code path here
+// (or anywhere in this feature) runs the destructive maintenance itself --
+// that is a person's call, between sprints, after notifying everyone.
+//
+// Thresholds: env var > project config (.beads/config.local.yaml, then
+// .beads/config.yaml, flat keys `beads-size.warn-mb` / `beads-size.critical-mb`)
+// > default (100 MB warning, 300 MB critical).
+// =============================================================================
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const MB = 1024 * 1024;
+export const DEFAULT_WARN_MB = 100;
+export const DEFAULT_CRITICAL_MB = 300;
+export const DEFAULT_REMOTE_TIMEOUT_MS = 120_000;
+export const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
+export const ENV_WARN_MB = 'FLEET_BEADS_SIZE_WARN_MB';
+export const ENV_CRITICAL_MB = 'FLEET_BEADS_SIZE_CRITICAL_MB';
+export const ENV_REMOTE_TIMEOUT_MS = 'FLEET_BEADS_SIZE_REMOTE_TIMEOUT_MS';
+export const ENV_CHECK_INTERVAL_MS = 'FLEET_BEADS_SIZE_INTERVAL_MS';
+
+export const CONFIG_KEY_WARN_MB = 'beads-size.warn-mb';
+export const CONFIG_KEY_CRITICAL_MB = 'beads-size.critical-mb';
+const CONFIG_FILES = ['config.local.yaml', 'config.yaml'];
+
+export const DOLT_DATA_REF = 'refs/dolt/data';
+export const PLAYBOOK_FILE_NAME = 'beads-maintenance-playbook.md';
+
+/**
+ * Absolute path of the maintenance playbook as this install ships it: the
+ * package's own docs/ folder, a sibling of src/ in the repo and in the
+ * installed workflow tree alike.
+ * @param {{ moduleUrl?: string, exists?: (p: string) => boolean }} [opts]
+ * @returns {{ path: string, exists: boolean }}
+ */
+export function resolvePlaybookPath(opts = {}) {
+    const here = path.dirname(fileURLToPath(opts.moduleUrl ?? import.meta.url));
+    const p = path.resolve(here, '..', '..', 'docs', PLAYBOOK_FILE_NAME);
+    const exists = (opts.exists ?? fs.existsSync)(p);
+    return { path: p, exists: !!exists };
+}
+
+function positiveNumber(v) {
+    if (v === undefined || v === null || v === '') return null;
+    const n = Number(String(v).trim().replace(/^["']|["']$/g, ''));
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Reads one flat `key: value` line from a bd YAML config file. bd writes its
+ * own dotted keys flat (`sync.remote: "..."`), so no YAML parser is needed.
+ * @returns {string|null}
+ */
+export function readFlatYamlKey(text, key) {
+    if (typeof text !== 'string') return null;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^\\s*${escaped}\\s*:\\s*(.*?)\\s*(?:#.*)?$`, 'm');
+    const m = re.exec(text);
+    if (!m) return null;
+    return m[1].replace(/^["']|["']$/g, '');
+}
+
+function readBeadsConfigKey(beadsDir, key, fsImpl) {
+    if (!beadsDir) return null;
+    for (const name of CONFIG_FILES) {
+        let text;
+        try {
+            text = fsImpl.readFileSync(path.join(beadsDir, name), 'utf8');
+        } catch {
+            continue;
+        }
+        const v = readFlatYamlKey(text, key);
+        if (v !== null && v !== '') return { value: v, source: `${name} ${key}` };
+    }
+    return null;
+}
+
+/**
+ * Resolve the warning/critical thresholds and the remote-measurement timeout.
+ * Precedence per value: env var, then the project's .beads config, then the
+ * default. A critical level at or below the warning level is lifted to the
+ * warning level (the message then just says CRITICAL at that size).
+ * @param {{ beadsDir?: string|null, env?: object, fs?: object }} [opts]
+ */
+export function resolveBeadsSizeConfig(opts = {}) {
+    const env = opts.env ?? process.env;
+    const fsImpl = opts.fs ?? fs;
+    const pick = (envName, cfgKey, dflt) => {
+        const fromEnv = positiveNumber(env[envName]);
+        if (fromEnv !== null) return { value: fromEnv, source: `env ${envName}` };
+        const cfg = readBeadsConfigKey(opts.beadsDir, cfgKey, fsImpl);
+        const fromCfg = cfg ? positiveNumber(cfg.value) : null;
+        if (fromCfg !== null) return { value: fromCfg, source: cfg.source };
+        return { value: dflt, source: 'default' };
+    };
+    const warn = pick(ENV_WARN_MB, CONFIG_KEY_WARN_MB, DEFAULT_WARN_MB);
+    const crit = pick(ENV_CRITICAL_MB, CONFIG_KEY_CRITICAL_MB, DEFAULT_CRITICAL_MB);
+    const timeout = positiveNumber(env[ENV_REMOTE_TIMEOUT_MS]);
+    return {
+        warnBytes: Math.round(warn.value * MB),
+        criticalBytes: Math.round(Math.max(crit.value, warn.value) * MB),
+        warnSource: warn.source,
+        criticalSource: crit.source,
+        remoteTimeoutMs: timeout ?? DEFAULT_REMOTE_TIMEOUT_MS,
+    };
+}
+
+/** Periodic check interval (supervisor): env override, else 4 hours. */
+export function resolveBeadsSizeIntervalMs(env = process.env) {
+    return positiveNumber(env[ENV_CHECK_INTERVAL_MS]) ?? DEFAULT_CHECK_INTERVAL_MS;
+}
+
+/**
+ * Sum of regular-file sizes under `dir` (lstat, symlinks not followed). A
+ * file that vanishes or is locked mid-walk is skipped and counted in
+ * `skipped`; an unreadable root throws.
+ * @returns {Promise<{ bytes: number, files: number, skipped: number }>}
+ */
+export async function measureDirBytes(dir, fsImpl = fs) {
+    const fsp = fsImpl.promises;
+    let bytes = 0, files = 0, skipped = 0;
+    const walk = async (d, isRoot) => {
+        let entries;
+        try {
+            entries = await fsp.readdir(d, { withFileTypes: true });
+        } catch (err) {
+            if (isRoot) throw err;
+            skipped++;
+            return;
+        }
+        for (const e of entries) {
+            const p = path.join(d, e.name);
+            if (e.isSymbolicLink()) continue;
+            if (e.isDirectory()) { await walk(p, false); continue; }
+            try {
+                const st = await fsp.lstat(p);
+                if (st.isFile()) { bytes += st.size; files++; }
+            } catch {
+                skipped++;
+            }
+        }
+    };
+    await walk(dir, true);
+    return { bytes, files, skipped };
+}
+
+/**
+ * Which folder under .beads holds the Dolt store: metadata.json's dolt_mode
+ * picks `embeddeddolt` (embedded) or `dolt` (server); otherwise whichever of
+ * the two exists.
+ * @returns {string|null} absolute store dir, or null when none exists
+ */
+export function resolveDoltStoreDir(beadsDir, fsImpl = fs) {
+    const candidates = [];
+    try {
+        const meta = JSON.parse(fsImpl.readFileSync(path.join(beadsDir, 'metadata.json'), 'utf8'));
+        if (meta && meta.dolt_mode === 'embedded') candidates.push('embeddeddolt');
+        else if (meta && meta.dolt_mode) candidates.push('dolt');
+    } catch { /* no/invalid metadata.json: fall back to probing both */ }
+    for (const c of ['embeddeddolt', 'dolt']) if (!candidates.includes(c)) candidates.push(c);
+    for (const c of candidates) {
+        const p = path.join(beadsDir, c);
+        try {
+            if (fsImpl.statSync(p).isDirectory()) return p;
+        } catch { /* try next */ }
+    }
+    return null;
+}
+
+/**
+ * The git URL to fetch for a bd `sync.remote` value, or why it cannot be
+ * measured. bd's git-backed Dolt remotes are written `git+<url>`; any other
+ * scheme (a Dolt remote API, cloud storage, file://) is not a git remote.
+ * @returns {{ url: string }|{ reason: string }}
+ */
+export function gitUrlFromSyncRemote(syncRemote) {
+    const v = typeof syncRemote === 'string' ? syncRemote.trim() : '';
+    if (!v) return { reason: 'no sync.remote is configured (local-only beads database)' };
+    if (/^git\+/i.test(v)) return { url: v.slice(4) };
+    return { reason: `sync.remote '${redactUrl(v)}' is not a git-backed remote, so its size is not measured` };
+}
+
+/** Strip any user:password@ from a URL before it is shown anywhere. */
+export function redactUrl(u) {
+    return String(u ?? '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, '$1');
+}
+
+/** Read sync.remote straight from the .beads config files (no bd). */
+export function readSyncRemoteFromConfig(beadsDir, fsImpl = fs) {
+    const hit = readBeadsConfigKey(beadsDir, 'sync.remote', fsImpl);
+    return hit ? hit.value : '';
+}
+
+function killTree(child) {
+    if (!child || typeof child.pid !== 'number') return;
+    if (process.platform === 'win32') {
+        try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch { /* best effort */ }
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    } else {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    }
+}
+
+/**
+ * Run git with a hard deadline that kills the whole process tree (git fetch
+ * spawns a transport helper). Never prompts for credentials.
+ * @returns {Promise<{ code: number|null, stdout: string, stderr: string, timedOut: boolean }>}
+ */
+export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env } = {}) {
+    return new Promise((resolve) => {
+        let child;
+        try {
+            child = spawn('git', args, {
+                cwd,
+                windowsHide: true,
+                detached: process.platform !== 'win32',
+                stdio: ['ignore', 'pipe', 'pipe'],
+                env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+            });
+        } catch (err) {
+            resolve({ code: null, stdout: '', stderr: err && err.message ? err.message : String(err), timedOut: false });
+            return;
+        }
+        let stdout = '', stderr = '', timedOut = false, done = false;
+        const finish = (code) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve({ code, stdout, stderr, timedOut });
+        };
+        const timer = setTimeout(() => { timedOut = true; killTree(child); finish(null); }, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        child.stdout?.on('data', (d) => { stdout += d; });
+        child.stderr?.on('data', (d) => { stderr += d; });
+        child.on('error', (err) => { stderr += err && err.message ? err.message : String(err); finish(null); });
+        child.on('close', (code) => finish(code));
+    });
+}
+
+/** Sum the size column of `git ls-tree -r -l` output (blobs only). */
+export function sumLsTreeSizes(text) {
+    let bytes = 0, blobs = 0;
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+        const m = /^\d+\s+blob\s+[0-9a-f]+\s+(\d+)\t/.exec(line);
+        if (m) { bytes += Number(m[1]); blobs++; }
+    }
+    return { bytes, blobs };
+}
+
+/**
+ * Measure the remote refs/dolt/data tree: fetch it (depth 1) into a temp bare
+ * repo and sum `ls-tree -r -l`. Bounded by `timeoutMs` per git step.
+ * @returns {Promise<{ bytes: number }|{ error: string }>}
+ */
+export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs } = {}) {
+    let dir;
+    try {
+        dir = fsImpl.mkdtempSync(path.join(tmpRoot, 'beads-size-'));
+    } catch (err) {
+        return { error: `could not create a temp dir for the remote measurement: ${err && err.message ? err.message : err}` };
+    }
+    const shown = redactUrl(url);
+    const fail = (step, r) => {
+        if (r.timedOut) return { error: `measuring ${DOLT_DATA_REF} on ${shown} timed out after ${Math.round(timeoutMs / 1000)}s (${step})` };
+        const detail = (r.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' / ') || `exit ${r.code}`;
+        return { error: `measuring ${DOLT_DATA_REF} on ${shown} failed at '${step}': ${redactUrl(detail)}` };
+    };
+    try {
+        let r = await runGit(['init', '--bare', '-q', dir], { cwd: tmpRoot, timeoutMs });
+        if (r.code !== 0) return fail('git init', r);
+        r = await runGit(['fetch', '--depth=1', '--no-tags', '-q', url, `+${DOLT_DATA_REF}:${DOLT_DATA_REF}`], { cwd: dir, timeoutMs });
+        if (r.code !== 0) return fail('git fetch', r);
+        r = await runGit(['ls-tree', '-r', '-l', DOLT_DATA_REF], { cwd: dir, timeoutMs });
+        if (r.code !== 0) return fail('git ls-tree', r);
+        return { bytes: sumLsTreeSizes(r.stdout).bytes };
+    } finally {
+        try { fsImpl.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* temp dir; best effort */ }
+    }
+}
+
+/** "412.3 MB" -- one decimal, MiB. */
+export function formatMb(bytes) {
+    return `${(bytes / MB).toFixed(1)} MB`;
+}
+
+function levelFor(bytes, cfg) {
+    if (bytes == null) return 'ok';
+    if (bytes >= cfg.criticalBytes) return 'critical';
+    if (bytes >= cfg.warnBytes) return 'warning';
+    return 'ok';
+}
+const RANK = { ok: 0, warning: 1, critical: 2 };
+
+/**
+ * The one operator-facing sentence set every surface shows (log line, health,
+ * dashboard, launch warning, run log, /pm). Names the size(s), the threshold,
+ * the playbook path, and that a person runs it between sprints after
+ * notifying everyone. Returns null when there is nothing to say.
+ */
+export function formatBeadsSizeMessage(r) {
+    if (!r || !r.level || r.level === 'ok') return null;
+    const thr = `warning threshold ${formatMb(r.warnBytes)}, critical ${formatMb(r.criticalBytes)}`;
+    const sizes = [];
+    if (r.local && typeof r.local.bytes === 'number') {
+        sizes.push(`local Dolt store ${formatMb(r.local.bytes)} (${r.local.dir})`);
+    } else {
+        sizes.push('local Dolt store size unknown');
+    }
+    if (r.remote && typeof r.remote.bytes === 'number') {
+        sizes.push(`remote ${DOLT_DATA_REF} ${formatMb(r.remote.bytes)} (${r.remote.url})`);
+    }
+    const head = r.level === 'critical'
+        ? `beads database is CRITICALLY large: ${sizes.join(', ')} -- ${thr}. Schedule maintenance before the next sprint.`
+        : r.level === 'warning'
+            ? `beads database is large: ${sizes.join(', ')} -- ${thr}.`
+            : `beads database size check failed: ${sizes.join(', ')} -- ${thr}.`;
+    const problems = r.errors && r.errors.length ? ` Probe problems: ${r.errors.join('; ')}.` : '';
+    const book = r.playbook && r.playbook.exists
+        ? `the beads maintenance playbook at ${r.playbook.path}`
+        : `the beads maintenance playbook (not found at ${r.playbook ? r.playbook.path : '(unknown)'} -- this install did not ship it)`;
+    const lead = r.level === 'error' ? 'If it is over the threshold, shrink it with' : 'To shrink it, follow';
+    return `${head}${problems} ${lead} ${book}. It is destructive (it rewrites the beads history every clone shares): ` +
+        'a person must run it between sprints, after notifying everyone who uses this beads database. Nothing runs it automatically.';
+}
+
+/**
+ * One full size check. Never throws: every failure lands in `errors` and,
+ * when the local size itself is unknown, `level` is 'error'.
+ * @param {{
+ *   beadsDir: string|null,
+ *   syncRemote?: string,            // bd's sync.remote; read from config when omitted
+ *   env?: object,
+ *   fs?: object,
+ *   measureRemote?: typeof measureRemoteDoltData,
+ *   playbook?: { path: string, exists: boolean },
+ *   now?: () => number,
+ * }} opts
+ */
+export async function probeBeadsSize(opts = {}) {
+    const fsImpl = opts.fs ?? fs;
+    const beadsDir = opts.beadsDir ? path.resolve(opts.beadsDir) : null;
+    const cfg = resolveBeadsSizeConfig({ beadsDir, env: opts.env, fs: fsImpl });
+    const now = opts.now ?? Date.now;
+    const errors = [];
+    const result = {
+        level: 'ok',
+        checkedAt: new Date(now()).toISOString(),
+        beadsDir,
+        local: null,
+        beadsTotalBytes: null,
+        remote: null,
+        warnBytes: cfg.warnBytes,
+        criticalBytes: cfg.criticalBytes,
+        thresholdSource: cfg.warnSource,
+        playbook: opts.playbook ?? resolvePlaybookPath(),
+        errors,
+        message: null,
+    };
+    if (!beadsDir) {
+        errors.push('no .beads directory was found, so the beads database size cannot be measured');
+    } else {
+        const store = resolveDoltStoreDir(beadsDir, fsImpl);
+        if (!store) {
+            errors.push(`no Dolt store (embeddeddolt/ or dolt/) found under ${beadsDir}`);
+        } else {
+            try {
+                const m = await measureDirBytes(store, fsImpl);
+                result.local = { dir: store, bytes: m.bytes };
+                if (m.skipped) errors.push(`${m.skipped} entr${m.skipped === 1 ? 'y' : 'ies'} under ${store} could not be read and were not counted`);
+            } catch (err) {
+                errors.push(`measuring ${store} failed: ${err && err.message ? err.message : err}`);
+            }
+        }
+        try {
+            result.beadsTotalBytes = (await measureDirBytes(beadsDir, fsImpl)).bytes;
+        } catch { /* informational only; the store measurement above is what counts */ }
+    }
+
+    let level = result.local ? levelFor(result.local.bytes, cfg) : 'error';
+    if (result.local && level !== 'ok') {
+        // Only now pay for the remote measurement (bounded, off the hot path).
+        const syncRemote = opts.syncRemote !== undefined ? opts.syncRemote : readSyncRemoteFromConfig(beadsDir, fsImpl);
+        const target = gitUrlFromSyncRemote(syncRemote);
+        if ('reason' in target) {
+            errors.push(`remote size not measured: ${target.reason}`);
+        } else {
+            const measure = opts.measureRemote ?? measureRemoteDoltData;
+            const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs });
+            if (rm && typeof rm.bytes === 'number') {
+                result.remote = { url: redactUrl(target.url), bytes: rm.bytes };
+                const rl = levelFor(rm.bytes, cfg);
+                if (RANK[rl] > RANK[level]) level = rl;
+            } else {
+                errors.push(`remote size not measured: ${(rm && rm.error) || 'unknown error'}`);
+            }
+        }
+    }
+    result.level = level;
+    result.message = formatBeadsSizeMessage(result);
+    return result;
+}
+
+/**
+ * The supervisor's cached size state: one check at start(), then one every
+ * `intervalMs` (unref'd timer). Readers (health, dashboard, launch) only ever
+ * read the cache -- they never trigger a measurement. Each check that is not
+ * 'ok' logs exactly one WARNING line.
+ * @param {{
+ *   getBeadsDir: () => string|null,
+ *   getSyncRemote?: () => string|undefined,
+ *   intervalMs?: number,
+ *   probe?: typeof probeBeadsSize,
+ *   log?: (line: string) => void,
+ *   setInterval?: typeof setInterval,
+ *   clearInterval?: typeof clearInterval,
+ * }} deps
+ */
+export function createBeadsSizeMonitor(deps = {}) {
+    const probe = deps.probe ?? probeBeadsSize;
+    const log = deps.log ?? ((line) => console.warn(line));
+    const setIntervalImpl = deps.setInterval ?? setInterval;
+    const clearIntervalImpl = deps.clearInterval ?? clearInterval;
+    const intervalMs = deps.intervalMs ?? resolveBeadsSizeIntervalMs();
+    let current = null;
+    let inFlight = null;
+    let timer = null;
+
+    async function checkNow() {
+        if (inFlight) return inFlight;
+        inFlight = (async () => {
+            let r;
+            try {
+                r = await probe({
+                    beadsDir: deps.getBeadsDir ? deps.getBeadsDir() : null,
+                    ...(deps.getSyncRemote ? { syncRemote: deps.getSyncRemote() } : {}),
+                });
+            } catch (err) {
+                // probeBeadsSize never throws; an injected probe might.
+                r = { level: 'error', checkedAt: new Date().toISOString(), errors: [String(err && err.message ? err.message : err)], message: `beads database size check failed: ${err && err.message ? err.message : err}` };
+            }
+            current = r;
+            if (r && r.message) log(`[supervisor] WARNING: ${r.message}`);
+            return r;
+        })();
+        try {
+            return await inFlight;
+        } finally {
+            inFlight = null;
+        }
+    }
+
+    return {
+        name: 'beadsSize',
+        get() { return current; },
+        /** The launch/run-log warning text, or null when the last check was ok or none has finished. */
+        getWarning() { return current && current.message ? current.message : null; },
+        checkNow,
+        start() {
+            const first = checkNow();
+            if (!timer && intervalMs > 0) {
+                timer = setIntervalImpl(() => { checkNow(); }, intervalMs);
+                if (timer && typeof timer.unref === 'function') timer.unref();
+            }
+            return first;
+        },
+        stop() {
+            if (timer) { clearIntervalImpl(timer); timer = null; }
+        },
+    };
+}
+
+/**
+ * The /api/health `beadsSize` shape (null until the first check finishes).
+ */
+export function toBeadsSizeSummary(r) {
+    if (!r) return null;
+    return {
+        level: r.level,
+        checkedAt: r.checkedAt ?? null,
+        localBytes: r.local ? r.local.bytes : null,
+        localDir: r.local ? r.local.dir : null,
+        beadsTotalBytes: r.beadsTotalBytes ?? null,
+        remoteBytes: r.remote ? r.remote.bytes : null,
+        remoteUrl: r.remote ? r.remote.url : null,
+        warnBytes: r.warnBytes ?? null,
+        criticalBytes: r.criticalBytes ?? null,
+        playbookPath: r.playbook ? r.playbook.path : null,
+        errors: Array.isArray(r.errors) ? r.errors : [],
+        message: r.message ?? null,
+    };
+}
