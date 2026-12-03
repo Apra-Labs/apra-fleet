@@ -64,8 +64,39 @@ function tokenize(text) {
     return String(text).split(/[\s,;:()[\]{}"'`<>!?=+*|]+/).map((t) => t.replace(/^[.\-/]+|[.\-]+$/g, '')).filter(Boolean);
 }
 
+// Local absolute paths carry the machine's user name and directory layout, so
+// they must never become query terms. Matched on the raw text (before
+// tokenize splits off a drive colon): Windows drive (C:\ or C:/), UNC / rooted
+// backslash, home-relative (~/), and POSIX multi-segment absolute paths.
+const PATH_CHARS = '[^\\s,;:()\\[\\]{}"\'`<>!?=+*|]';
+const LOCAL_ABS_PATH_RE = new RegExp(
+    '(?<![A-Za-z0-9_.\\-/\\\\])(?:'
+    + `[A-Za-z]:[\\\\/]${PATH_CHARS}*`
+    + `|\\\\{1,2}${PATH_CHARS}+`
+    + `|~[\\\\/]${PATH_CHARS}*`
+    + `|/${PATH_CHARS}+(?:/${PATH_CHARS}+)+`
+    + ')',
+    'g',
+);
+
+/**
+ * Replace each local absolute path with its file basename without extension,
+ * or drop it when it has no file extension (a directory or bare name could be
+ * a user name). Never keeps a directory segment.
+ */
+function stripLocalAbsolutePaths(text) {
+    return text.replace(LOCAL_ABS_PATH_RE, (m) => {
+        const cleaned = m.replace(/[.\-]+$/, '');
+        const segs = cleaned.split(/[\\/]/);
+        const last = segs[segs.length - 1];
+        const ext = /^(.+)\.[A-Za-z0-9]{1,6}$/.exec(last);
+        return ext && segs.length > 1 ? ` ${ext[1]} ` : ' ';
+    });
+}
+
 /**
  * Query terms from free text: stopwords and tracker-id tokens removed,
+ * local absolute paths reduced to a basename (or dropped),
  * lower-case duplicates collapsed, order preserved.
  *
  * @param {Array<string|null|undefined>} texts
@@ -77,7 +108,7 @@ export function cleanQueryTerms(texts, opts = {}) {
     const seen = new Set();
     for (const text of Array.isArray(texts) ? texts : []) {
         if (typeof text !== 'string') continue;
-        for (const tok of tokenize(text)) {
+        for (const tok of tokenize(stripLocalAbsolutePaths(text))) {
             const low = tok.toLowerCase();
             if (low.length < 2 || KB_STOPWORDS.has(low)) continue;
             if (isTrackerIdToken(tok, opts.knownIds) || isPriorityTierToken(tok)) continue;

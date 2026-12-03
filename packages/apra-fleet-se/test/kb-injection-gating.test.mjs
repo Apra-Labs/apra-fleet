@@ -256,3 +256,30 @@ describe('engine-supplied hint sources and priority-tier goals (b4g.19.1)', () =
         assert.match(src, /!isPriorityTierToken\(validated\.goal\.trim\(\)\)/);
     });
 });
+
+// =============================================================================
+// Local absolute paths never become KB query terms: the machine user name and
+// directory layout must not leak into (or destabilise) the hints.
+// =============================================================================
+
+describe('local absolute paths in KB hint terms', () => {
+    const prose = (user) => `Fix C:\\Users\\${user}\\git\\repo\\src\\alpha.ts and /home/${user}/git/repo/src/beta.ts loader in ~/${user}/notes.md plus D:/work/${user}/gamma.js and \\\\host\\share\\${user}\\delta.ts`;
+
+    test('no directory segment of a Windows, POSIX, ~/ or UNC path is emitted', () => {
+        const terms = cleanQueryTerms([prose('akhil')]);
+        assert.deepEqual(terms, ['Fix', 'alpha', 'beta', 'loader', 'notes', 'plus', 'gamma', 'delta']);
+        for (const t of terms) assert.doesNotMatch(t, /akhil|users|home|host|share|[\\/]/i);
+    });
+
+    test('terms are identical for inputs differing only in the user-name segment', () => {
+        assert.deepEqual(cleanQueryTerms([prose('akhil')]), cleanQueryTerms([prose('someone-else')]));
+    });
+
+    test('directories and extensionless absolute paths are dropped', () => {
+        assert.deepEqual(cleanQueryTerms(['see /home/akhil and /home/akhil/git/ plus C:\\Users\\akhil']), ['see', 'plus']);
+    });
+
+    test('repo-relative paths and ordinary words are unchanged', () => {
+        assert.deepEqual(cleanQueryTerms(['Edit src/a.ts and/or fleet-sprint/kb-hints.mjs parser']), ['Edit', 'src/a.ts', 'and/or', 'fleet-sprint/kb-hints.mjs', 'parser']);
+    });
+});
