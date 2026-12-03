@@ -34,7 +34,7 @@ Usage:
   apra-fleet auth --oauth [--llm <provider>] <token>          Write OAuth token to provider credential file
   apra-fleet auth --oauth [--llm <provider>] secret.<name>    Resolve token from persistent credential store
   apra-fleet auth --oauth --member <name> secret.<name>       Provision a member's encryptedEnvVars.CLAUDE_CODE_OAUTH_TOKEN directly (no credential file)
-  apra-fleet auth --api-key [--llm <provider>] <token>        Store API key in ~/.apra-fleet/env/<VAR> (0600; profiles only source it) / Windows user env
+  apra-fleet auth --api-key [--llm <provider>] <token>        Store API key (0600 file/Win user env)
   apra-fleet auth --api-key [--llm <provider>] secret.<name>  Resolve API key from persistent credential store
   apra-fleet operator-auth github [--label <l>] [--access <level>] [--repos o/n,...]  Give host git a self-refreshing GitHub App token (see 'operator-auth --help')
   apra-fleet operator-auth github --remove [--label <l>]  Undo operator-auth github

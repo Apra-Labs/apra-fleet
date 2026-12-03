@@ -1299,8 +1299,8 @@
     {
       "id": "3b17f34a-6437-4ceb-9cdf-ae858abf2fd3",
       "type": "learning",
-      "title": "Full npm test can time out on a loaded Windows host; scope vitest via APRA_TEST_SUITES_JSON",
-      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. A targeted run still goes through the bounded, sandboxed runner when APRA_TEST_SUITES_JSON names an npm exec vitest run with explicit files.",
+      "title": "Full npm test can exceed the per-suite wall-clock limit on a loaded Windows host; raise APRA_TEST_TIMEOUT_MS",
+      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. Raise APRA_TEST_TIMEOUT_MS for that run; APRA_TEST_SUITES_JSON exists only so the runner's own timeout test can drive it, not for scoping runs.",
       "symbols": [],
       "source_files": [
         "scripts/run-all-tests.mjs"
