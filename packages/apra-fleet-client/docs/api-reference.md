@@ -925,9 +925,10 @@ boolean, is dropped); a
 server that does not serve the route yields the default set (`capture`,
 `query`, `promote`, `context`, `prime`, `invalidate`, `feedback`, `list` --
 no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
-set the sample kb-server answers while it has an embedder attached, with `semantic: true` (hybrid keyword plus
-embedding recall; whether the model is ready right now is reported by
-`fleet_status`). A server without `semantic` answers `kb_query` keyword-only:
+same answer the sample kb-server gives, with `semantic: true` (hybrid keyword plus
+embedding recall) while embedding is on in the fleet server and `false` when it
+is off (`APRA_FLEET_KB_EMBED=off` or `embedding.model` `none`); whether the
+model is ready right now is reported by `fleet_status`. A server without `semantic` answers `kb_query` keyword-only:
 the client sends the same request either way. Both answers also carry fleet's own
 `fleet_build: {version: string, bible_rules: number}` -- the build of the
 fleet server answering (not of the KB server) and the revision of the bible

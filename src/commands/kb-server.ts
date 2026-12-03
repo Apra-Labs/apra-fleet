@@ -12,8 +12,7 @@ import { validateAuthor } from '../tools/kb-feedback.js';
 import { KbCaptureRejected } from '../services/knowledge/types.js';
 import { requireSqliteProject } from '../services/knowledge/require-sqlite-project.js';
 import { CitedFilterError } from '../services/knowledge/cited-filter.js';
-import { KB_LOCAL_CAPABILITIES } from '../services/knowledge/kb-local-capabilities.js';
-import { getEmbeddingState } from '../services/knowledge/embedding/embedder.js';
+import { KB_LOCAL_CAPABILITIES, localKbCapabilities } from '../services/knowledge/kb-local-capabilities.js';
 import type { KBEntry, KBEntryInput, Confidence } from '../services/knowledge/types.js';
 
 // my-beads-db-0cd.15 (reopened): startKbServer is an exported library function
@@ -39,21 +38,16 @@ export const KB_PROJECT_HEADER = 'x-kb-project';
 
 /**
  * What GET /api/kb/capabilities answers: every contract route (the server
- * always serves a local SQLite KB). Built from the object kb_capabilities
- * returns for a SQLite project KB (KB_LOCAL_CAPABILITIES), so the routes and
- * filters cannot drift; `semantic` is true only while the served provider has
- * an embedder attached and that embedder is not disabled (false when embedding
- * is off for this process, e.g. APRA_FLEET_KB_EMBED=off, or embedding.model is
- * none), so the server never advertises a ranking it cannot do.
+ * always serves a local SQLite KB): localKbCapabilities, the answer
+ * kb_capabilities returns for a SQLite project KB, so routes, filters and
+ * `semantic` cannot drift. `semantic` is true only while the served provider
+ * has an embedder attached and embedding is not disabled (false when it is off
+ * for this process, e.g. APRA_FLEET_KB_EMBED=off, or embedding.model is none),
+ * so the server never advertises a ranking it cannot do.
  */
 export const KB_SERVER_CAPABILITIES = KB_LOCAL_CAPABILITIES;
 
-export function kbServerCapabilities(
-  provider: { embedderAttached: boolean },
-  embeddingDisabled = false,
-): Omit<typeof KB_LOCAL_CAPABILITIES, 'semantic'> & { semantic: boolean } {
-  return provider.embedderAttached && !embeddingDisabled ? KB_LOCAL_CAPABILITIES : { ...KB_LOCAL_CAPABILITIES, semantic: false };
-}
+export const kbServerCapabilities = localKbCapabilities;
 
 /** A demote refusal's taxonomy code at the start of SqliteProvider.demote's message (answered 422). */
 const DEMOTE_REFUSAL_CODE = /^(E-DEMOTE-[A-Z-]+):/;
@@ -305,7 +299,7 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // with no per-branch truth (X-Repository-Branch is not used).
     if (pathname === '/api/kb/capabilities' && method === 'GET') {
       // Read per request: embedding.model can change while the server runs.
-      return jsonResponse(res, 200, kbServerCapabilities(provider, provider.embedderAttached && getEmbeddingState().state === 'disabled'));
+      return jsonResponse(res, 200, kbServerCapabilities(provider));
     }
 
     try {

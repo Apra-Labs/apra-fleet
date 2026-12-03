@@ -127,11 +127,12 @@ describe('kb-server promote and tag filter', () => {
   });
 
   it('semantic is advertised only while the served provider has an embedder attached', () => {
-    expect(kbServerCapabilities({ embedderAttached: true })).toBe(KB_SERVER_CAPABILITIES);
-    expect(kbServerCapabilities({ embedderAttached: true }).semantic).toBe(true);
+    // Attached but off (this process runs with APRA_FLEET_KB_EMBED=off), or
+    // not attached: no semantic ranking. The attached-and-on and
+    // embedding.model none cases run on real servers in
+    // kb-process-role-entry-points-e2e and kb-embedding-switch-live-server-e2e.
+    expect(kbServerCapabilities({ embedderAttached: true })).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
     expect(kbServerCapabilities({ embedderAttached: false })).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
-    // Attached but disabled (embedding.model none): no semantic ranking either.
-    expect(kbServerCapabilities({ embedderAttached: true }, true)).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
   });
 
   it('HttpKbProvider reads the capabilities of this server: every contract route, demote included', async () => {

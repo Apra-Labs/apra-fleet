@@ -136,12 +136,12 @@ describe('kb_capabilities against the sample kb-server and a SQLite KB', () => {
       expect(caps.routes).toEqual(expect.arrayContaining(['withdraw', 'demote']));
       expect(caps.branch_aware).toBe(false);
       expect(caps.query_filters).toEqual(['files', 'symbols']);
-      expect(caps.semantic).toBe(true);
-      // Single source: the same value the sample kb-server answers.
-      expect(caps).toEqual(JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)));
-      // The sample server here has no embedder attached (this process runs
-      // with APRA_FLEET_KB_EMBED=off), so it alone answers semantic: false.
-      expect(caps).toEqual({ ...(await directGet()), semantic: true });
+      // Embedding is off in this process (APRA_FLEET_KB_EMBED=off), so the
+      // SQLite answer and the sample kb-server both say semantic: false.
+      expect(caps.semantic).toBe(false);
+      expect(caps).toEqual({ ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), semantic: false });
+      // Single source: exactly what the sample kb-server answers.
+      expect(caps).toEqual(await directGet());
     } finally {
       provider.close();
       fs.rmSync(dir, { recursive: true, force: true });

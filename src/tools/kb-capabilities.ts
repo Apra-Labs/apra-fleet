@@ -3,7 +3,7 @@ import { KB_REMOVED_SCOPE_KEYS_SHAPE } from '../services/knowledge/kb-removed-sc
 import { getSelfKbProviders, type KbAnchor } from '../services/knowledge/kb-self.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { isSqliteProject } from '../services/knowledge/require-sqlite-project.js';
-import { KB_LOCAL_CAPABILITIES } from '../services/knowledge/kb-local-capabilities.js';
+import { localKbCapabilities } from '../services/knowledge/kb-local-capabilities.js';
 import { fleetBuild } from '../services/knowledge/bible-rules.js';
 
 // kb_capabilities: what the calling session's project KB serves, in the shape
@@ -14,8 +14,9 @@ import { fleetBuild } from '../services/knowledge/bible-rules.js';
 //   extra fields kept; a malformed query_filters or semantic dropped), NOT the normalized view HttpKbProvider.capabilities()
 //   keeps for route gating. A server without the route yields the documented
 //   default set; errors map exactly as the capabilities read does.
-// - SQLite provider: KB_LOCAL_CAPABILITIES, the same object the sample
-//   kb-server answers on GET /api/kb/capabilities.
+// - SQLite provider: localKbCapabilities, the same answer the sample
+//   kb-server gives on GET /api/kb/capabilities (semantic false while
+//   embedding is off for this process or embedding.model is none).
 //
 // Both answers also carry fleet's own `fleet_build` field
 // ({version, bible_rules}): the build of the fleet server answering, not of
@@ -39,7 +40,7 @@ export async function kbCapabilities(_input: KbCapabilitiesInput, anchor?: KbAnc
     return JSON.stringify({ ...(await project.capabilitiesBody()), fleet_build: fleetBuild() });
   }
   if (isSqliteProject(project)) {
-    return JSON.stringify({ ...KB_LOCAL_CAPABILITIES, fleet_build: fleetBuild() });
+    return JSON.stringify({ ...localKbCapabilities(project), fleet_build: fleetBuild() });
   }
   throw new Error('kb_capabilities: the configured KB provider reports no capabilities (only the sqlite and http providers are supported)');
 }

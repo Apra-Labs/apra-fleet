@@ -408,10 +408,20 @@ describe('semantic search off and model switch on a real running server', { time
     expectSameServer();
   });
 
-  it('5. kb_capabilities on the running server advertises semantic: true', async () => {
+  it('5. kb_capabilities on the running server advertises semantic: true, and false once embedding.model is none', async () => {
     const r = await tool('kb_capabilities', {});
     expect(r.isError, r.text).toBe(false);
     expect(JSON.parse(r.text)).toMatchObject({ contract: 'v1', semantic: true });
+    // The same rule as the kb-server route (kb-process-role-entry-points-e2e):
+    // a CLI write of none turns it false on the running server, no restart.
+    const off = cli(['none']);
+    expect(off.status, off.stderr).toBe(0);
+    const after = await tool('kb_capabilities', {});
+    expect(after.isError, after.text).toBe(false);
+    expect(JSON.parse(after.text)).toMatchObject({ contract: 'v1', semantic: false });
+    const on = cli([DEFAULT_EMBEDDING_PROFILE]);
+    expect(on.status, on.stderr).toBe(0);
+    expect(JSON.parse((await tool('kb_capabilities', {})).text)).toMatchObject({ semantic: true });
   });
 
   // A failed model load (download answered 500, or a body that fails its

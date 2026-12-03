@@ -128,8 +128,10 @@ mutates anything and never bumps `use_count`.
 - Under a SQLite KB it answers from the local implementation:
   `contract` `"v1"`, every route (`demote` and `withdraw` included),
   `branch_aware` false, `query_filters` `["files", "symbols"]`, `semantic`
-  true -- the same
-  value fleet's `kb-server` answers on `GET /api/kb/capabilities`.
+  true while embedding is on in the answering fleet server and false when it
+  is off (`APRA_FLEET_KB_EMBED=off`, or the embedding model set to `none`) --
+  the same value fleet's `kb-server` answers on `GET /api/kb/capabilities`,
+  decided by one shared rule.
 - It is served to every member session (the base member allowlist, no
   kb_maintainer grant needed, section 2.5a) and to FULL sessions subject to
   the install-wide KB tool profile (`full` and a `custom` list naming it serve

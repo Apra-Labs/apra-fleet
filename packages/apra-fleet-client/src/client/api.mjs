@@ -954,7 +954,9 @@
  * @property {string[]} [query_filters] - Optional kb_query filters the KB honours
  *   (files, symbols); absent when the server does not list any.
  * @property {boolean} [semantic] - True when the KB ranks kb_query with semantic
- *   (embedding) recall as well as keywords; a local SQLite KB answers true. Absent (read
+ *   (embedding) recall as well as keywords; a local SQLite KB answers true while embedding is
+ *   on in the fleet server and false when it is off (APRA_FLEET_KB_EMBED=off or
+ *   embedding.model none), as the sample kb-server does. Absent (read
  *   it as false) when a server does not report it: such a server answers kb_query
  *   keyword-only and the call never fails because of it.
  * @property {{version: string, bible_rules: number}} [fleet_build] - The answering

@@ -1511,10 +1511,12 @@ trying them.
   a server without `semantic` answers `kb_query` keyword-only). It is
   fetched fresh and not cached; the normalized view used internally to gate
   routes is a separate, cached read of the same endpoint.
-- **SQLite KB**: a fixed local answer (`KB_LOCAL_CAPABILITIES`) that includes
-  `demote` and `withdraw` and `semantic: true` (whether the model is ready is
-  reported by `fleet_status`, not here). The sample kb-server imports this same constant, so
-  the local answer and the reference server answer cannot drift apart.
+- **SQLite KB**: the local answer (`localKbCapabilities`) that includes
+  `demote` and `withdraw`, with `semantic: true` while embedding is on and
+  `false` when it is off (`APRA_FLEET_KB_EMBED=off` or `embedding.model`
+  `none`); whether the model is ready is reported by `fleet_status`, not here.
+  The sample kb-server answers with the same function, so the local answer and
+  the reference server answer cannot drift apart.
 - **Any other provider**: a loud error, never a guessed answer.
 - **`fleet_build`**: both answers also carry `{version, bible_rules}` -- the
   answering fleet server's own version string and the integer revision of the

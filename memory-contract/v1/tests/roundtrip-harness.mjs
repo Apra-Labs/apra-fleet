@@ -327,15 +327,14 @@ function assertNoForeignEntry(parsed) {
 // kb_capabilities: the GET /api/kb/capabilities shape of fleet's local
 // implementation, which is also what the sample kb-server answers -- so the
 // SQLite answer and the http pass-through of that server's body must both
-// equal it (demote and withdraw among the routes). The one difference: the
-// sample server reports semantic false while it has no embedder attached, as
-// in this harness (embedding is off in the process that runs it).
+// equal it (demote and withdraw among the routes). semantic is false in both:
+// embedding is off in the process that runs this harness.
 const LOCAL_KB_CAPABILITIES = {
   contract: 'v1',
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
   branch_aware: false,
   query_filters: ['files', 'symbols'],
-  semantic: true,
+  semantic: false,
 };
 // Both answers also carry fleet's own fleet_build ({version, bible_rules}),
 // checked for shape and then left out of the comparison (version is volatile).
@@ -348,11 +347,6 @@ function assertLocalCapabilities(parsed) {
   return JSON.stringify(rest) === JSON.stringify(LOCAL_KB_CAPABILITIES)
     ? null
     : `expected ${JSON.stringify(LOCAL_KB_CAPABILITIES)}, got ${JSON.stringify(rest)}`;
-}
-/** The sample kb-server's body passed through an http provider: semantic false without an embedder. */
-function assertServerCapabilities(parsed) {
-  if (!parsed || parsed.semantic !== false) return `expected semantic false (no embedder attached to the sample server), got ${JSON.stringify(parsed && parsed.semantic)}`;
-  return assertLocalCapabilities({ ...parsed, semantic: true });
 }
 
 // kb_bible_commit over an http project KB: skipped, with nothing merged,
@@ -763,7 +757,7 @@ export const SCENARIO = [
   { tool: 'kb_invalidate', case: 'refusal-kb-http-unsupported' },
   // kb_capabilities over an http project KB: the sample kb-server's body,
   // passed through unchanged.
-  { tool: 'kb_capabilities', case: 'http-happy', assertParsed: assertServerCapabilities },
+  { tool: 'kb_capabilities', case: 'http-happy', assertParsed: assertLocalCapabilities },
   // Member own-scope over an http project KB: another member's entry is
   // absent from an INFERRED kb_query (a member read asks the server for the
   // entries carrying its own tag).
