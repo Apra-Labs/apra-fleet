@@ -11,7 +11,7 @@ import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Deterministic, CI-friendly mock of a full auto-sprint cycle driven against
+// Deterministic, CI-friendly mock of a full fleet-sprint cycle driven against
 // packages/apra-fleet-se/fleet-sprint/runner.js. No live MCP server, no
 // Math.random(), no fixed multi-second sleeps -- every branch below matches
 // the EXACT lowercase `agentType` strings runner.js dispatches:
@@ -81,7 +81,7 @@ export const MOCK_REVIEW_MERGE_BASE_SHA = 'c0ffee0000000000000000000000000000c0f
 // sprint_id -- can compute the identical value with the same `tag` from
 // inside its OWN process).
 export function uniqueMockBranch(tag) {
-    return `auto-sprint/mock-sprint-${tag}-${process.pid}`;
+    return `fleet-sprint/mock-sprint-${tag}-${process.pid}`;
 }
 
 // Helper to run shell commands in JS
@@ -1011,7 +1011,7 @@ const BEADS_IDENTITY_PROBE_KEYS = [
     ['repoRemote', /^git remote get-url origin$/],
     // The sprint-start tool version pin probes (same override map).
     ['bdVersion', /^bd --version$/],
-    ['doltVersion', /^dolt version$/],
+    ['doltVersion', /^(?:& )?(?:dolt|"[^"]*[\/]\.apra-fleet[\/]bin[\/]dolt(?:\.exe)?") version$/],
 ];
 
 /**
@@ -1532,7 +1532,7 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                         pullRequestId: 101,
                         codeReviewId: 101,
                         status: 'active',
-                        sourceRefName: 'refs/heads/auto-sprint/mock-sprint',
+                        sourceRefName: 'refs/heads/fleet-sprint/mock-sprint',
                         targetRefName: 'refs/heads/main',
                         title: 'Sprint PR',
                         url: 'https://dev.azure.com/mock-org/_apis/git/repositories/e1a2b3c4/pullRequests/101',
@@ -2316,6 +2316,8 @@ export async function runDevelopLoopScenario(tag, {
     // separate scenario runs against the exact SAME branch to simulate a
     // re-run of finalization.
     gitGhFailurePattern, gitGhFailureMessage, prExistsState, branchOverride,
+    // Optional args.run_id (a supervisor forwards its sprint id as --run-id).
+    runIdOverride,
     // Existing-PR update path record store -- see buildMockFleetApi's
     // `prRecordState` option comment.
     prRecordState,
@@ -2360,6 +2362,9 @@ export async function runDevelopLoopScenario(tag, {
     tierPolicy, tierOverrides,
     // Optional injected KB work client: main() reads context.kbWork.
     kbWork,
+    // Optional injected KNOWLEDGE BANK injection (kb-injection.mjs shape):
+    // main() reads context.kbInjection.
+    kbInjection,
     // Optional `args.kb_demotion_loop` passthrough ('on' | 'off').
     kbDemotionLoop,
     // apra-fleet-eft.79: optional passthroughs for the multi-streak worklist
@@ -2500,7 +2505,7 @@ export async function runDevelopLoopScenario(tag, {
         const engine = new WorkflowEngine(workflow);
         const scriptPath = path.join(__dirname, '../../fleet-sprint/runner.js');
 
-        const branch = branchOverride || `auto-sprint/mock-${tag}`;
+        const branch = branchOverride || `fleet-sprint/mock-${tag}`;
         let error = null;
         let result = null;
         try {
@@ -2511,6 +2516,7 @@ export async function runDevelopLoopScenario(tag, {
                 base_branch: 'main',
                 goal,
                 max_cycles: maxCycles,
+                ...(runIdOverride !== undefined ? { run_id: runIdOverride } : {}),
                 ...(dispatchTimeoutS !== undefined ? { dispatch_timeout_s: dispatchTimeoutS } : {}),
                 // apra-fleet-3swo.7.18: same executeCommand-threading as
                 // runOnce() above, for the default (no per-scenario callTool
@@ -2532,8 +2538,12 @@ export async function runDevelopLoopScenario(tag, {
             };
             // An injected kbWork client is not a CLI arg; hand it to main() the way
             // WorkflowEngine.executeFile hands over its context.
-            result = kbWork !== undefined
-                ? await workflow.runWithContext(sprintArgs, async (ctx) => (await import('../../fleet-sprint/runner.js')).main({ ...ctx, kbWork }))
+            result = (kbWork !== undefined || kbInjection !== undefined)
+                ? await workflow.runWithContext(sprintArgs, async (ctx) => (await import('../../fleet-sprint/runner.js')).main({
+                    ...ctx,
+                    ...(kbWork !== undefined ? { kbWork } : {}),
+                    ...(kbInjection !== undefined ? { kbInjection } : {}),
+                }))
                 : await engine.executeFile(scriptPath, sprintArgs, true);
         } catch (err) {
             error = err;

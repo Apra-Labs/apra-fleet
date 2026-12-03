@@ -102,6 +102,10 @@ ${m.KB_SERVER_USAGE}`);
         console.log(m.KB_SERVER_USAGE);
         process.exit(0);
       }
+      if (opts.generateToken) {
+        m.runGenerateToken(opts.tokenFile);
+        process.exit(0);
+      }
       await m.startKbServer(opts.port, opts.generateToken, opts.dbPath, opts.tokenFile);
     })
     .catch(err => { logError('cli', `kb-server failed: ${err.message}`); process.exit(1); });
@@ -164,6 +168,17 @@ ${m.KB_SERVER_USAGE}`);
     console.error(`Error: unknown kb subcommand '${subCmd}'`);
     process.exit(1);
   }
+} else if (arg === 'git-credential') {
+  // git credential helper: stdout carries ONLY the protocol lines.
+  import('./cli/operator-auth.js')
+    .then(m => m.runGitCredential(process.argv.slice(3)))
+    .then(code => process.exit(code))
+    .catch(err => { process.stderr.write(`apra-fleet git-credential failed: ${err.message}\n`); process.exit(1); });
+} else if (arg === 'operator-auth') {
+  import('./cli/operator-auth.js')
+    .then(m => m.runOperatorAuth(process.argv.slice(3)))
+    .then(code => process.exit(code))
+    .catch(err => { process.stderr.write(`apra-fleet operator-auth failed: ${err.message}\n`); process.exit(1); });
 } else if (arg === 'watch') {
   import('./cli/watch.js')
     .then(m => m.runWatch(process.argv.slice(3)))
@@ -300,7 +315,6 @@ async function startStdioServer() {
   const { idleManager } = await import('./services/cloud/idle-manager.js');
   const { cleanupStaleTasks } = await import('./services/task-cleanup.js');
   const { checkForUpdate } = await import('./services/update-check.js');
-  const { purgeExpiredCredentials } = await import('./services/credential-store.js');
   const { getStallDetector } = await import('./services/stall/index.js');
 
   // serverVersion is "v0.0.1_abc123" -- strip 'v' prefix for semver-like version field
@@ -355,7 +369,6 @@ async function startStdioServer() {
   idleManager.start();
   void cleanupStaleTasks();
   reconcileStartupBusy();
-  purgeExpiredCredentials();
   void checkForUpdate();
 
   // GitHub #562: leave a trace when the event loop freezes.
@@ -430,7 +443,6 @@ async function startHttpServer() {
   const { idleManager } = await import('./services/cloud/idle-manager.js');
   const { cleanupStaleTasks } = await import('./services/task-cleanup.js');
   const { checkForUpdate } = await import('./services/update-check.js');
-  const { purgeExpiredCredentials } = await import('./services/credential-store.js');
   const { getStallDetector } = await import('./services/stall/index.js');
   const { cleanupAuthSocket } = await import('./services/auth-socket.js');
   const { setHttpHandle } = await import('./tools/shutdown-server.js');
@@ -524,7 +536,6 @@ async function startHttpServer() {
   idleManager.start();
   void cleanupStaleTasks();
   reconcileStartupBusy();
-  purgeExpiredCredentials();
   void checkForUpdate();
 
   // GitHub #562: leave a trace when the event loop freezes.

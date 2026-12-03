@@ -42,7 +42,9 @@ interface World {
   claudeJson: Record<string, unknown> | null;
   listTools: string[];
   /** Installer outcome: 'ok' upgrades; 'killed' exits 143 (Terminated); 'no-upgrade' exits 0 but leaves the old version. */
-  installer?: 'ok' | 'killed' | 'no-upgrade';
+  installer?: 'ok' | 'killed' | 'no-upgrade' | 'other-outdated' | 'replaced-then-autostart-fail' | 'replaced-then-unreadable';
+  /** Set by the installer double: later --version probes fail. */
+  probeBroken?: boolean;
   /** The installer is a release asset to download; 'timeout' makes the download time out. */
   releaseAsset?: 'timeout';
   /** The installer transfer to the member fails. */
@@ -92,6 +94,7 @@ function deps(world: World, local?: { connect: (id: string) => Promise<MemberSes
       }
       if (c.includes('command -v bd')) return ok('bd version 1.3.0'+String.fromCharCode(10));
       if (c.includes('--version')) {
+        if (world.probeBroken) return { stdout: '', stderr: 'probe exploded', code: 1 };
         return ok(world.installed ? `apra-fleet ${world.installed}\n` : `${NO_INSTALL_SENTINEL}\n`);
       }
       if (c.includes('uname -m')) return ok('x86_64');
@@ -100,6 +103,14 @@ function deps(world: World, local?: { connect: (id: string) => Promise<MemberSes
           return { stdout: 'Registered service detected -- stopping it through the service manager.\n', stderr: 'Terminated', code: 143 };
         }
         if (world.installer === 'no-upgrade') return ok('installed');
+        // Exits 0 but leaves a third, still-outdated version on disk.
+        if (world.installer === 'other-outdated') { world.installed = 'v0.4.1'; return ok('installed'); }
+        // The installer replaces the binary, THEN fails (E-MEMBER-AUTOSTART).
+        if (world.installer === 'replaced-then-autostart-fail' || world.installer === 'replaced-then-unreadable') {
+          world.installed = VERSION; world.marker = true;
+          if (world.installer === 'replaced-then-unreadable') world.probeBroken = true;
+          return { stdout: '', stderr: 'E-MEMBER-AUTOSTART: no systemd on this member', code: 1 };
+        }
         world.installed = VERSION; world.marker = true; return ok('installed');
       }
       if (c.includes('CLAUDE_CONFIG_DIR')) return ok('');
@@ -335,7 +346,7 @@ describe('a failed member install is reported as such', () => {
     expect(s).toMatchObject({ state: 'unavailable', reason: 'install-failed', version: OLD });
     expect(s.detail).toContain('installer exited 143');
     expect(s.detail).toContain('Terminated');
-    expect(s.detail).toContain(`still has apra-fleet ${OLD}, which was not used`);
+    expect(s.detail).toContain(`has apra-fleet ${OLD} on disk, which was not used`);
     expect(world.execLog.some(c => c.includes("'register-member'"))).toBe(false);
     expect(world.recorded).toEqual([s]);
   });
@@ -349,6 +360,41 @@ describe('a failed member install is reported as such', () => {
     expect(s.detail).toContain(`reports ${OLD}`);
     expect(s.detail).toContain('which was not used');
     expect(world.execLog.some(c => c.includes("'register-member'"))).toBe(false);
+  });
+
+  it('installer exits 0 but leaves a third, still-outdated version: install-unverified names the on-disk version, not the pre-install one', async () => {
+    const agent = remoteClaude();
+    const world = newWorld({ installed: OLD, installer: 'other-outdated', register: 'long-error' });
+    world.claudeJson = entryFor(agent);
+    const s = await probeMemberFleetMcp(agent, deps(world), { install: true });
+    expect(s).toMatchObject({ state: 'unavailable', reason: 'install-unverified', version: 'v0.4.1' });
+    expect(s.detail).toContain('reports v0.4.1');
+    expect(s.detail).toContain('has apra-fleet v0.4.1 on disk, which was not used');
+    expect(s.detail).not.toContain(`apra-fleet ${OLD}`);
+  });
+
+  it('installer replaces the binary then fails (E-MEMBER-AUTOSTART): names the on-disk version, never the pre-install one', async () => {
+    const agent = remoteClaude();
+    const world = newWorld({ installed: OLD, installer: 'replaced-then-autostart-fail', register: 'long-error' });
+    world.claudeJson = entryFor(agent);
+    const s = await refreshMemberFleetMcp(agent, deps(world), { install: true });
+    expect(s).toMatchObject({ state: 'unavailable', reason: 'install-failed', version: VERSION });
+    expect(s.detail).toContain('E-MEMBER-AUTOSTART');
+    expect(s.detail).toContain(`has apra-fleet ${VERSION} on disk, which was not used`);
+    expect(s.detail).not.toContain(`apra-fleet ${OLD}`);
+    expect(s.detail).not.toContain('still has');
+  });
+
+  it('installer fails and the post-run probe cannot read a version: no version is claimed', async () => {
+    const agent = remoteClaude();
+    const world = newWorld({ installed: OLD, installer: 'replaced-then-unreadable', register: 'long-error' });
+    world.claudeJson = entryFor(agent);
+    const s = await refreshMemberFleetMcp(agent, deps(world), { install: true });
+    expect(s).toMatchObject({ state: 'unavailable', reason: 'install-failed' });
+    expect(s).not.toHaveProperty('version');
+    expect(s.detail).toContain('E-MEMBER-AUTOSTART');
+    expect(s.detail).not.toContain(`apra-fleet ${OLD}`);
+    expect(s.detail).not.toContain('which was not used');
   });
 
   it('a failure with no prior install keeps the plain install reason and detail', async () => {

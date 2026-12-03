@@ -7,6 +7,7 @@ import { kbImportCmd, parseKbImportArgs, KB_IMPORT_USAGE, type KbImportFn } from
 import { kbImport } from '../../src/tools/kb-import.js';
 import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // T2.2 (F4, D3): `apra-fleet kb import [--repo <path>] [--path <file>]`. Handler
 // unit tests use a mocked KbImportFn (never touching a real KB); the smoke test
@@ -18,13 +19,13 @@ let errSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('parseKbImportArgs', () => {
+describe('parseKbImportArgs', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('defaults to no repo and no path', () => {
     expect(parseKbImportArgs([])).toEqual({ repo: undefined, path: undefined });
   });
@@ -44,7 +45,7 @@ describe('parseKbImportArgs', () => {
   });
 });
 
-describe('KB_IMPORT_USAGE carries the trust-boundary line', () => {
+describe('KB_IMPORT_USAGE carries the trust-boundary line', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('mentions caller-asserted trust for --path', () => {
     expect(KB_IMPORT_USAGE).toContain('--path');
     expect(KB_IMPORT_USAGE).toContain('caller-asserted trust');
@@ -56,7 +57,7 @@ describe('KB_IMPORT_USAGE carries the trust-boundary line', () => {
   });
 });
 
-describe('kbImportCmd (handler unit)', () => {
+describe('kbImportCmd (handler unit)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('prints the report and exits 0 on success', async () => {
     const importFn: KbImportFn = vi.fn(async () =>
       JSON.stringify({ imported: 3, skipped: 1, linked: 2, flagged: 1, sweep: { checked: 5, staled: 2, unstaled: 1 } })
@@ -111,7 +112,7 @@ describe('kbImportCmd (handler unit)', () => {
   });
 });
 
-describe('kbImportCmd smoke (real kbImport, temp repo + bible)', () => {
+describe('kbImportCmd smoke (real kbImport, temp repo + bible)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let provider: SqliteProvider;
   let tmpRepo: string;
 
@@ -123,12 +124,12 @@ describe('kbImportCmd smoke (real kbImport, temp repo + bible)', () => {
     vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
       project: provider, global: provider, projectSlug: 'test',
     } as any);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     provider.close();
     fs.rmSync(tmpRepo, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('happy path: imports a bible and exits 0', async () => {
     fs.writeFileSync(path.join(tmpRepo, '.fleet', 'kb-canonical.json'), JSON.stringify([
@@ -148,7 +149,7 @@ describe('kbImportCmd smoke (real kbImport, temp repo + bible)', () => {
   });
 });
 
-describe('kbImportCmd --ref/--base-branch applies withdrawn tombstones (real kbImport, git clone fixture)', () => {
+describe('kbImportCmd --ref/--base-branch applies withdrawn tombstones (real kbImport, git clone fixture)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let root: string;
   let repo: string;
   let provider: SqliteProvider;
@@ -197,12 +198,12 @@ describe('kbImportCmd --ref/--base-branch applies withdrawn tombstones (real kbI
     git(['commit', '--quiet', '-m', 'bible']);
     git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
     // No refs/remotes/origin/HEAD: only --base-branch can name the base.
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     provider.close();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('with the flags the withdrawn tombstone is applied; exit 0', async () => {
     const code = await kbImportCmd(kbImport, ['--repo', repo, '--ref', 'refs/remotes/origin/main', '--base-branch', 'main']);

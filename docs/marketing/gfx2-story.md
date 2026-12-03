@@ -9,8 +9,8 @@ The captioned version is the one to wire into the README. The beat sheet below
 was used to time the captions frame-by-frame (verified against extracted PNGs,
 not guessed) -- reuse this mapping if the GIF is ever re-cut or re-captioned.
 
-Real capture, not staged: `apra-fleet workflow auto-sprint --issue apra-fleet-9te,apra-fleet-20i
---members fleet-rev --branch auto-sprint/gfx2-demo --base auto-sprint/eft-service
+Real capture, not staged: `apra-fleet workflow fleet-sprint --issue apra-fleet-9te,apra-fleet-20i
+--members fleet-rev --branch fleet-sprint/gfx2-demo --base fleet-sprint/eft-service
 --viewer-port 18300 --max-cycles 2`, dashboard at `localhost:18300`. No frames were
 recorded over a repeated-failure state; every beat below is a real, successful
 transition pulled from the live run.
@@ -48,7 +48,7 @@ itself" claim from the README draft, caught on camera instead of asserted.
    shot: `Integration tests FAILED this cycle (C1, bugsFiled: apra-fleet-9te.2,
    apra-fleet-9te.3)`. Expanded, the full line reads: real integ suite run
    against a deploy-verified SHA, one part blocked by a stale status file, one
-   part failing on a real `workflow auto-sprint not found` install bug --
+   part failing on a real `workflow fleet-sprint not found` install bug --
    both filed as new beads on the spot.
    Caption idea: "The integration tester found two real bugs -- and filed them
    against itself." This is the single most important beat; give it the most

@@ -71,7 +71,7 @@ const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
 // apra-fleet-ot2z.14: runner.js's main() acquires the machine-local sprint
 // pidfile mutex (fleet-sprint/sprint-lock.mjs) keyed on (branch, members)
 // against the OS-tmpdir-wide default lock directory unless
-// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'auto-sprint/
+// APRA_FLEET_SPRINT_LOCK_DIR is set. This file's `branch: 'fleet-sprint/
 // mock-sprint-3bead'` is a fixed literal shared by every test below, so
 // without isolation it could spuriously collide with an unrelated REAL
 // fleet-sprint concurrently running on the same host under
@@ -692,7 +692,7 @@ async function run3BeadScenario(tag) {
         const result = await engine.executeFile(scriptPath, {
             target_issue: epicBead.id,
             members: ['local'],
-            branch: 'auto-sprint/mock-sprint-3bead',
+            branch: 'fleet-sprint/mock-sprint-3bead',
             base_branch: 'main',
             goal: 'P1/P2',
             max_cycles: 5,

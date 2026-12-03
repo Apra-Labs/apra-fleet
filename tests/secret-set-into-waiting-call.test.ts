@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 
 // A value typed with `apra-fleet secret --set NAME` while credential_store_set
 // waits for NAME: each flag typed on the CLI replaces what the call asked for,
@@ -17,7 +17,7 @@ vi.mock('../src/services/auth-socket.js', async (importOriginal) => {
 });
 
 const VALUE = `zqcanary-waiting-${Date.now().toString(36)}`;
-vi.mock('../src/utils/collect-secret.js', () => ({ collectSecret: async () => VALUE }));
+vi.mock('../src/utils/collect-secret.js', () => ({ collectSecret: async () => VALUE, NON_TTY_SET_MESSAGE: 'needs a terminal' }));
 
 import { hasPendingAuth, cleanupAuthSocket, getSocketPath } from '../src/services/auth-socket.js';
 import { credentialStoreSet } from '../src/tools/credential-store-set.js';
@@ -50,6 +50,13 @@ function stored(): [string, string, string[] | '*', string | undefined] {
 /** Run `apra-fleet secret` into the waiting call, returning what it printed to stderr. */
 async function typed(args: string[]): Promise<string> {
   const errors: string[] = [];
+  // An interactive run: --set without -y needs a terminal.
+  const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true, writable: true });
+  onTestFinished(() => {
+    if (tty) Object.defineProperty(process.stdin, 'isTTY', tty);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
+  });
   vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.join(' ')); });
   await runSecret(args);
   return errors.join('\n');

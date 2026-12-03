@@ -192,7 +192,7 @@ export const GITHUB_ALREADY_EXISTS_422 = Object.freeze({
     errors: [{
         resource: 'PullRequest',
         code: 'custom',
-        message: 'A pull request already exists for mock-org:auto-sprint/stub. https://github.com/mock-org/mock-repo/pull/1.',
+        message: 'A pull request already exists for mock-org:fleet-sprint/stub. https://github.com/mock-org/mock-repo/pull/1.',
     }],
     documentation_url: 'https://docs.github.com/rest/pulls/pulls#create-a-pull-request',
 });
@@ -229,7 +229,7 @@ export const AZURE_CREATE_PR_201 = Object.freeze({
     pullRequestId: 22,
     codeReviewId: 22,
     status: 'active',
-    sourceRefName: 'refs/heads/auto-sprint/stub',
+    sourceRefName: 'refs/heads/fleet-sprint/stub',
     targetRefName: 'refs/heads/main',
     title: 'Sprint PR',
     url: 'https://dev.azure.com/mock-org/_apis/git/repositories/e1a2b3c4/pullRequests/22',

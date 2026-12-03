@@ -5,14 +5,20 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
-const mockExecFile = vi.hoisted(() => vi.fn());
+const { mockExecFile, realExecFile } = vi.hoisted(() => ({
+  mockExecFile: vi.fn(),
+  realExecFile: { fn: undefined as unknown as (...args: unknown[]) => unknown },
+}));
 
 // Only execFile (the async hasher) is mocked; execFileSync stays real so the
 // kb (self) git checks and makeSelfRepo() below run against real repos.
-vi.mock('node:child_process', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
-  execFile: mockExecFile,
-}));
+// setupGitSuccess fakes `git hash-object` only; every other async git call
+// (the cold-seed's read of the bible committed at HEAD) runs for real.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  realExecFile.fn = actual.execFile as unknown as (...args: unknown[]) => unknown;
+  return { ...actual, execFile: mockExecFile };
+});
 
 import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
@@ -25,6 +31,7 @@ function gitBlobHash(data: Buffer): string {
 
 function setupGitSuccess(): void {
   mockExecFile.mockImplementation((...allArgs: unknown[]) => {
+    if (!(allArgs[1] as string[]).includes('hash-object')) return realExecFile.fn(...allArgs);
     const cb = allArgs[allArgs.length - 1] as (err: Error | null, stdout: string, stderr: string) => void;
     const fileArgs = (allArgs[1] as string[]).slice(1);
     const hashes = fileArgs.map((f: string) => {
@@ -66,14 +73,14 @@ beforeEach(async () => {
   setupGitSuccess();
   provider = new SqliteProvider(':memory:');
   await provider.init();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_session_prime', () => {
+describe('kb_session_prime', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('cold session: stale_files has entries, session_warm=false', async () => {
     const filePath = path.join(tmpDir, 'cold.ts');
     fs.writeFileSync(filePath, 'const cold = true;');
@@ -135,6 +142,7 @@ describe('kb_session_prime', () => {
 // ---------------------------------------------------------------------------
 
 import type { KBEntry } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const mockPrime = vi.hoisted(() => vi.fn());
 const mockProjectQuery = vi.hoisted(() => vi.fn());
@@ -221,7 +229,14 @@ function makeSelfRepo(dir: string): string {
   return dir;
 }
 
-describe('kb_session_prime graph-neighbor expansion', () => {
+/** Commit <dir>/.fleet/kb-canonical.json: the cold-seed reads only the bible committed at HEAD. */
+function commitBible(dir: string): void {
+  execFileSync('git', ['add', '.fleet/kb-canonical.json'], { cwd: dir });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '-q', '--no-verify', '-m', 'bible', '--', '.fleet/kb-canonical.json'], { cwd: dir });
+}
+
+describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // ISOLATION (F1/D1, KB c5a129ed): the canonical-bible cold-seed resolves the
   // repo root via resolveRepoPath() -> process.cwd() when no repo_path is given
   // (kb-session-prime.ts:90-91). Any test here whose live+neighbor hits stay
@@ -260,12 +275,12 @@ describe('kb_session_prime graph-neighbor expansion', () => {
 
     emptyCwdDir = makeSelfRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-prime-neighbor-cwd-')));
     cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(emptyCwdDir);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(emptyCwdDir, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('appends neighbor-derived entries below direct hits with via marker', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a'), entry('b')]));
@@ -454,7 +469,7 @@ describe('kb_session_prime graph-neighbor expansion', () => {
 // dynamic import per test.
 // ---------------------------------------------------------------------------
 
-describe('kb_session_prime canonical-bible cold-seed', () => {
+describe('kb_session_prime canonical-bible cold-seed', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let cwdSpy: ReturnType<typeof vi.spyOn>;
   let bibleTmpDir: string;
 
@@ -480,6 +495,7 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
       typeof entries === 'string' ? entries : JSON.stringify(entries),
       'utf-8',
     );
+    commitBible(bibleTmpDir);
   }
 
   beforeEach(() => {
@@ -511,12 +527,12 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
 
     bibleTmpDir = makeSelfRepo(fs.mkdtempSync(path.join(os.tmpdir(), 'kb-canonical-test-')));
     cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(bibleTmpDir);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(bibleTmpDir, { recursive: true, force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('cold KB + fixture canonical file: entries appear via canonical-bible below live hits', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a')]));
@@ -540,6 +556,53 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
 
     expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
     expect(parsed.top_entries.some((e: KBEntry & { via?: string }) => e.via)).toBe(false);
+  });
+
+  // COMMITTED ONLY. The cold-seed's bible entries reach prompts as CONFIRMED,
+  // so it reads the bible committed at HEAD, never the work-tree file an agent
+  // sharing the folder can hand-edit.
+  //
+  // FALSIFICATION: reading <folder>/.fleet/kb-canonical.json from disk again in
+  // kb-session-prime.ts seeds the uncommitted entries (test 1) and the
+  // work-tree-only edit (test 2).
+  function writeWorkTreeBible(entries: unknown): void {
+    fs.mkdirSync(path.join(bibleTmpDir, '.fleet'), { recursive: true });
+    fs.writeFileSync(path.join(bibleTmpDir, '.fleet', 'kb-canonical.json'), JSON.stringify(entries), 'utf-8');
+  }
+
+  it('cold KB + an uncommitted work-tree bible: none of its entries are seeded, and the skip is logged with its reason', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    writeWorkTreeBible([canonicalEntry('hand-made-1'), canonicalEntry('hand-made-2')]);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+      const parsed = JSON.parse(await kbSessionPrime({}));
+
+      expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
+      expect(parsed.top_entries.some((e: KBEntry & { via?: string }) => e.via === 'canonical-bible')).toBe(false);
+      expect(mockTouch).not.toHaveBeenCalled();
+      const logged = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(logged).toMatch(/kb_session_prime bible cold-seed skipped: .*no committed copy at HEAD/);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('cold KB + a committed bible with an extra uncommitted work-tree edit: only the committed entries are seeded', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    writeCanonicalFile([canonicalEntry('c1'), canonicalEntry('c2')]);
+    writeWorkTreeBible([canonicalEntry('c1'), canonicalEntry('c2'), canonicalEntry('hand-made-3')]);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+      const parsed = JSON.parse(await kbSessionPrime({}));
+
+      expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a', 'c1', 'c2']);
+      const logged = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(logged).toMatch(/kb_session_prime bible cold-seed reads the .* committed at HEAD .*differs from it and is ignored/);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('malformed JSON: output identical to today', async () => {
@@ -782,7 +845,7 @@ describe('kb_session_prime canonical-bible cold-seed', () => {
 // mockGetProvider/mockGetKbProviders/mockValidateFilePaths).
 // ---------------------------------------------------------------------------
 
-describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
+describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const globalBibleDir = path.join(FLEET_DIR, 'knowledge', 'global');
   const globalBiblePath = path.join(globalBibleDir, 'kb-canonical-global.json');
   let cwdSpy: ReturnType<typeof vi.spyOn>;
@@ -846,13 +909,13 @@ describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
 
     // Clean slate in case a prior run left the real global bible file behind.
     fs.rmSync(globalBiblePath, { force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     cwdSpy.mockRestore();
     fs.rmSync(emptyCwdDir, { recursive: true, force: true });
     fs.rmSync(globalBiblePath, { force: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('cold KB + fixture global bible: entries appear via canonical-bible-global below live hits', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a')]));
@@ -895,6 +958,7 @@ describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
       JSON.stringify([canonicalEntry('p1')]),
       'utf-8',
     );
+    commitBible(emptyCwdDir);
     writeGlobalBibleFile([canonicalEntry('g1')]);
 
     const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
@@ -967,6 +1031,7 @@ describe('kb_session_prime global-bible cold-seed (T3.5, F9c, D8)', () => {
       JSON.stringify([canonicalEntry('shared')]),
       'utf-8',
     );
+    commitBible(emptyCwdDir);
     // Global bible carries the SAME id -- must not duplicate.
     writeGlobalBibleFile([canonicalEntry('shared'), canonicalEntry('g1')]);
 

@@ -153,7 +153,7 @@ describe('buildSprintArgv', () => {
         const args = buildSprintArgv({
             issue: 'epic-1,epic-2',
             members: 'm1,m2',
-            branch: 'auto-sprint/x',
+            branch: 'fleet-sprint/x',
             base: 'main',
             goal: 'P1/P2',
             maxCycles: 5,
@@ -167,7 +167,7 @@ describe('buildSprintArgv', () => {
         assert.deepEqual(args, [
             '--issue', 'epic-1,epic-2',
             '--members', 'm1,m2',
-            '--branch', 'auto-sprint/x',
+            '--branch', 'fleet-sprint/x',
             '--base', 'main',
             '--viewer-port', '9000',
             '--goal', 'P1/P2',

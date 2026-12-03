@@ -145,7 +145,7 @@ work (`runner.js:1798`):
 const result = await callTool('member_reservation', { member_name: member, action, sprint_id: sprintId });
 ```
 
-By contrast, `primeKB()` in `auto-sprint.js:1652` dispatches a Haiku agent with
+By contrast, `primeKB()` in the Claude Workflow script dispatches a Haiku agent with
 `maxTurns: 10` whose entire job is to call one tool and parse its JSON, with a
 silent-failure escape hatch ("If ToolSearch returns no KB tools, return
 {entries:[], sessionWarm:false, imported:false}"). An LLM round-trip is being
@@ -260,7 +260,7 @@ these directly through the injected `callTool`, exactly as
 kb_session_prime, kb_import, kb_export, kb_list
 ```
 
-This replaces `primeKB()`'s Haiku dispatch in `auto-sprint.js` and gives
+This replaces `primeKB()`'s Haiku dispatch in the Workflow script and gives
 `fleet-sprint/runner.js` KB priming it currently lacks (`apra-fleet-e28`).
 
 Judgment stays with the LLM, but the agent returns a decision rather than
@@ -288,16 +288,15 @@ mints CONFIRMED; widening capture does not widen promotion.
 **The planner needs a new output schema.** Seven roles have generated output
 contracts (`agents/schemas/<role>-output.json`): reviewer, plan-reviewer, doer,
 deployer, integ-test-runner, ci-watcher, harvester. The planner has none -- its
-dispatch (`auto-sprint.js:2377`) passes no `schema` and ends "Confirm with any
+dispatch in the Workflow script passes no `schema` and ends "Confirm with any
 text when done." Adding planner capture therefore requires:
 
 - a new `agents/schemas/planner-output.json`
-- regenerating the inlined block via `scripts/gen-auto-sprint-schemas.mjs`
-  (the region is marked `ROLE_SCHEMAS_GENERATED_BEGIN`, do not hand-edit)
+- regenerating the Workflow script's inlined schema block
 - converting the planner dispatch to structured output
 
 This is a larger change than the other three roles and should be its own task.
-The harvester, by contrast, already has `HARVEST_SCHEMA` (`auto-sprint.js:1502`,
+The harvester, by contrast, already has `HARVEST_SCHEMA` (in the Workflow script,
 currently `{status, notes}`) and only needs the field added.
 
 The change is additive. All new fields are optional; an engine that does not
@@ -329,8 +328,7 @@ a recorded reason, under the Phase 1 invariants. Anything that fails
 verification is dropped, not patched.
 
 **Step 3: gap-fill.** Capture entries for what the refactor created and the
-bible has no coverage of: the `fleet-sprint` engine, the deterministic
-auto-sprint workflow, the 8 role contracts, `getKbProviders` repo-scoping, and
+bible has no coverage of: the `fleet-sprint` engine, the 8 role contracts, `getKbProviders` repo-scoping, and
 the two-plane KB/code-intelligence split.
 
 **Step 4: export.** A single `kb_export` with `autoCommit` false, followed by a

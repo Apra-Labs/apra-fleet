@@ -140,7 +140,7 @@ async function runGatedSprint({ branch, members, lockDir, onFirstCommand }) {
 describe('runner.js main(): sprint-lock wiring (apra-fleet-eft.75.2)', () => {
     test('a duplicate engine start for the SAME branch+members while the first is still running fails fast with SprintLockHeldError, and the lock is released once the first run settles', async () => {
         const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-sprint-lock-wiring-'));
-        const branch = 'auto-sprint/lock-wiring-dup';
+        const branch = 'fleet-sprint/lock-wiring-dup';
         const members = ['local'];
 
         let releaseGate;

@@ -65,7 +65,7 @@ describe('dashboard -- renderSprintStackHtml / renderSprintSection', () => {
     test('renders branch, goal, status badge, bead count, and members+roles', () => {
         const html = renderSprintSection({
             sprintId: 'sprint-1',
-            branch: 'auto-sprint/eft-service',
+            branch: 'fleet-sprint/eft-service',
             goal: 'P1/P2',
             status: WATCHDOG_STATUS.RUNNING_HEALTHY,
             issueRoots: ['apra-fleet-eft.6'],
@@ -76,7 +76,7 @@ describe('dashboard -- renderSprintStackHtml / renderSprintSection', () => {
             ],
         });
         assert.ok(html.includes('sprint-1'));
-        assert.ok(html.includes('auto-sprint/eft-service'));
+        assert.ok(html.includes('fleet-sprint/eft-service'));
         assert.ok(html.includes('P1/P2'));
         assert.ok(html.includes('>' + WATCHDOG_STATUS.RUNNING_HEALTHY + '<'));
         assert.ok(html.includes('7 bead'));

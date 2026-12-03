@@ -48,6 +48,23 @@ healthy index has one row per id, and one incremental run on a repo of about
 reproduce it). `tests/code-index-corrupt-real-gitnexus.test.ts` proves this
 against a real index, nightly.
 
+That test is opt-in and slow (several minutes). It pins one exact analyzer
+version for both the CLI half and the MCP child (the child's package spec and
+analyze args come from the same mocked constants), so the two halves cannot
+drift. Because the corruption loses a random subset of ids, it does not assume
+a fixed lost symbol: it asks the child about each lost candidate (capped at 50)
+until one is reported not found, and fails listing how many it tried and what the
+child answered. The CLI's `cypher` output is read from files rather than a pipe
+and a run with no JSON fails with the captured output, since a truncated pipe
+read had produced an opaque "Unexpected end of JSON input".
+
+When the integrity check itself cannot run, a not-found answer is reported as
+unverified rather than as genuinely absent: `index_integrity` carries
+`checked: false` with reason `check_failed` (the query threw or returned an
+error result) or `check_unreadable` (the output could not be parsed), the
+confidence is LOW, and a warning is added. No rebuild is scheduled in this
+case, and the behaviour for an index judged corrupt is unchanged.
+
 ## indexedCommit
 
 Every `code_*` result carries `indexedCommit` (applied centrally by

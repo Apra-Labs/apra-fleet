@@ -6,10 +6,12 @@ import { execFileSync } from 'node:child_process';
 import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
 import { kbBibleCommit } from '../../src/tools/kb-bible-commit.js';
 import { kbExport } from '../../src/tools/kb-export.js';
+import { kbCapabilities } from '../../src/tools/kb-capabilities.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { createKbWorkClient } from '../../packages/apra-fleet-se/fleet-sprint/kb.mjs';
 import { selfMaintainer } from '../../packages/apra-fleet-se/test/helpers/kb-maintainer-fakes.mjs';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // End to end over a REAL git work tree acting as the kb_maintainer's checkout
 // (a bare origin plus one clone), with the REAL kb_bible_commit and kb_export
@@ -98,15 +100,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('bible admission on a real maintainer work tree: dirty edits never flip the verdict, commits do', () => {
+describe('bible admission on a real maintainer work tree: dirty edits never flip the verdict, commits do', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a dirty cited file leaves the entry admitted by both tools; committing a change refuses it in both', async () => {
     const id = await confirmedCiting('Admitted at HEAD', ['src/a.ts']);
     write('src/a.ts', 'export const a = 1; // dirty, not committed\n');
@@ -132,7 +134,7 @@ describe('bible admission on a real maintainer work tree: dirty edits never flip
     commit('src/a.ts', 'change a');
     const r2 = JSON.parse(await kbBibleCommit({ ids: [id], ...base() }, { folder: clone }));
     expect(r2.merged).toEqual([]);
-    expect(r2.skipped).toEqual([{ id, reason: 'basis_mismatch' }]);
+    expect(r2.skipped).toEqual([{ id, reason: 'basis_mismatch', changed_files: [{ path: 'src/a.ts', reason: 'changed' }] }]);
     expect(fs.existsSync(biblePath())).toBe(false);
     await kbExport({}, { folder: clone });
     expect(bibleIds()).toEqual([]);
@@ -153,7 +155,7 @@ describe('bible admission on a real maintainer work tree: dirty edits never flip
     const second = JSON.parse(await kbBibleCommit({ ids: [drift, noFiles], ...base() }, { folder: clone }));
     expect(second.merged).toEqual([]);
     expect(second.skipped).toEqual([
-      { id: drift, reason: 'basis_mismatch' },
+      { id: drift, reason: 'basis_mismatch', changed_files: [{ path: 'src/a.ts', reason: 'changed' }] },
       { id: noFiles, reason: 'no_source_files' },
     ]);
     expect(second.committed).toBe(false);
@@ -161,7 +163,7 @@ describe('bible admission on a real maintainer work tree: dirty edits never flip
   });
 });
 
-describe('the engine bible queue against the real kb_bible_commit: a transient basis_mismatch is retried, not lost', () => {
+describe('the engine bible queue against the real kb_bible_commit: a transient basis_mismatch is retried, not lost', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const MAINT = { id: 'maint-uuid', name: 'maint', type: 'local' };
 
   function engine() {
@@ -180,6 +182,8 @@ describe('the engine bible queue against the real kb_bible_commit: a transient b
         return { id: args.id, previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' };
       }
       if (tool === 'kb_bible_commit') return kbBibleCommit(args, { folder: clone });
+      // The engine's bible-commit build gate reads the real tool's fleet_build.
+      if (tool === 'kb_capabilities') return kbCapabilities({}, { folder: clone });
       return {};
     };
     const client = createKbWorkClient({

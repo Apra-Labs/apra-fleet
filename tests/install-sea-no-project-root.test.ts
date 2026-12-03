@@ -75,7 +75,6 @@ describe('SEA install with no project root on disk (apra-fleet-installer.exe sce
       skills: {},
       fleetSkills: {},
       agents: {},
-      workflows: {},
     });
   });
 

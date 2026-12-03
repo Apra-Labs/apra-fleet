@@ -42,6 +42,8 @@ this pair as "member identifier" rather than repeating it.
 **Credential store:** `credential_store_set`, `credential_store_list`,
 `credential_store_update`, `credential_store_delete`. For defaults and re-setting, see
 [Storing and re-setting a secret](secret-variables.md#storing-and-re-setting-a-secret).
+The re-set rule is shared with `apra-fleet secret --set`; the result text says when
+existing restrictions were kept and when an already-passed expiry was dropped.
 A secret generated on
 demand is a [live secret](knowledge-layer.md#live-secrets): CLI-only to register,
 and these tools refuse its name. A secret bound to a live secret cannot be deleted
@@ -176,7 +178,7 @@ Modifies an existing member's registration. All fields except `member_id` are op
 | `shell` | `"gitbash"` \| `"pwsh7"` \| `"powershell5"` | no | Override the probed Windows shell |
 | `unreservable` | boolean | no | Make the member shareable across sprints |
 | `cloud_region` / `cloud_profile` / `cloud_idle_timeout_min` / `cloud_activity_command` | - | no | Cloud settings; pass an empty string to clear `cloud_activity_command` |
-| `fleet_install` | `"auto"` \| `"skip"` \| `"replace-full"` | no | `"auto"`: for a remote member, installs or upgrades its own apra-fleet when missing or older (build-aware) even when nothing else changed, then self-registers and verifies; an install/upgrade that ran (or an install that only now became available) also adds the member apra-fleet tool rules to a claude member's permission allow-list through `compose_permissions` grant mode, keeping its role and grants (a `NOTICE` says so; a failure is a `WARNING`); a local member gets only the MEMBER-session probe; the result carries the `fleetMcp` line. `"skip"`: never installs (a refresh triggered by another change runs with install off). Omitted: install only on a provider change. A member whose apra-fleet lacks the member-install marker is not touched and records `full-install-running` (see docs/member-fleet-mcp-wiring.md). `"replace-full"`: everything `"auto"` does, plus an explicit opt-in to REPLACE such an unmarked (full) install with a member install. Allowed only when the marker probe answers cleanly "absent" on a working install; a marker probe failure refuses with no destructive command (`probe-failed`). The installer is fetched and staged first; then, each command built per member OS/shell (POSIX shells get the command as base64 + `eval`, PowerShell as `-EncodedCommand`, so no shell or sshd quoting layer can drop the arguments): (-1) the staged installer's read-only `fleet-se-check` (the install guard's own detection: supervisor `/api/health` on the default and logged ports, live sprint locks): a running fleet-sprint supervisor or sprint refuses before anything is stopped with `fleet-se-running`, naming the `POST /api/shutdown` call (Content-Type application/json, body `{}`); stopping and restarting the supervisor stay manual because how it was started is not known generically; (0) `<home>/.apra-fleet/bin/apra-fleet stop`, then `status` must report `State: stopped` (running, unresponsive, empty or unknown output all refuse), else the call refuses before any change with `stop-failed` (it names `stop`/`status` to run by hand and the `start` that undoes it); (1) copy `<home>/.apra-fleet/data`, `<home>/.apra-fleet/fleet.key` and the old `apra-fleet` binary into `<home>/.apra-fleet-replace-backup-<UTC stamp>`; (2) `<backup>/apra-fleet uninstall --force --yes` with the BACKUP copy of the installed binary (a running exe cannot delete itself on Windows); (3) linux: stop and disable the `fleet-supervisor` user unit if its unit file exists, move the file into the backup, `daemon-reload`; (4) move `data` aside to `<home>/.apra-fleet/data.replaced-<stamp>`; (5) run the staged current installer `install --member --llm <provider> --force`; then self-register and write the per-folder MCP entry as `"auto"` does. The `fleetMcp` line and `fleetMcp.replacedFullInstall` report what was removed, the backup path and the new version. A failure records `replace-failed` naming the failed step and, from step 2 on, the rollback commands; the rollback reinstalls the PREVIOUS version from the binary copy in the backup (`<backup>/apra-fleet install --llm <provider> --force`), never from the newly staged installer, and the hint names that version. A marked install is upgraded as with `"auto"` (no replace). `register_member` accepts the same value |
+| `fleet_install` | `"auto"` \| `"skip"` \| `"replace-full"` | no | `"auto"`: for a remote member, installs or upgrades its own apra-fleet when missing or older (build-aware) even when nothing else changed, then self-registers and verifies; an install/upgrade that ran (or an install that only now became available) also adds the member apra-fleet tool rules to a claude member's permission allow-list through `compose_permissions` grant mode, keeping its role and grants (a `NOTICE` says so; a failure is a `WARNING`); a local member gets only the MEMBER-session probe; the result carries the `fleetMcp` line. `"skip"`: never installs (a refresh triggered by another change runs with install off). Omitted: install only on a provider change. A member whose apra-fleet lacks the member-install marker is not touched and records `full-install-running` (see docs/member-fleet-mcp-wiring.md). `"replace-full"`: everything `"auto"` does, plus an explicit opt-in to REPLACE such an unmarked (full) install with a member install. Allowed only when the marker probe answers cleanly "absent" on a working install; a marker probe failure refuses with no destructive command (`probe-failed`). The installer is fetched and staged first; then, each command built per member OS/shell (POSIX shells get the command as base64 + `eval`, PowerShell as `-EncodedCommand`, so no shell or sshd quoting layer can drop the arguments): (-1) the staged installer's read-only `fleet-se-check` (the install guard's own detection: supervisor `/api/health` on the default and logged ports, live sprint locks): a live sprint refuses before anything is stopped with `fleet-se-running`; an idle supervisor (no sprint) is stopped first -- on Windows its `ApraFleetSupervisor` scheduled task is ended (`schtasks /End`) when that is what runs it, on linux the `fleet-supervisor` user unit is stopped when active, then `POST /api/shutdown` on its port (Content-Type application/json, body `{}`) and a wait for the port to close -- and the check runs again: still running refuses with `fleet-se-running` before anything destructive (the detail names the restart). The supervisor stays stopped through steps 0-5 and, after the version check, is restarted the way it ran (`schtasks /Run`, or the unit file put back, enabled and started); one started by hand, or a restart that fails, is reported in `fleetMcp.replacedFullInstall.notes` with what to run (a warning, not a failed replacement); (0) `<home>/.apra-fleet/bin/apra-fleet stop`, then `status` must report `State: stopped` (running, unresponsive, empty or unknown output all refuse), else the call refuses before any change with `stop-failed` (it names `stop`/`status` to run by hand and the `start` that undoes it); (1) copy `<home>/.apra-fleet/data`, `<home>/.apra-fleet/fleet.key` and the old `apra-fleet` binary into `<home>/.apra-fleet-replace-backup-<UTC stamp>`; (1b) Windows members only: the installed `apra-fleet.exe` is opened read-write exclusively (the file is not changed) to prove no other process holds it; a holder (a server or fleet-sprint supervisor started from that exe), or a check that cannot confirm it is free, refuses before the uninstall with `exe-locked` (nothing uninstalled; the detail names the backup and the `start` that brings the server back); (2) `<backup>/apra-fleet uninstall --force --yes` with the BACKUP copy of the installed binary (a running exe cannot delete itself on Windows); (3) linux: stop and disable the `fleet-supervisor` user unit if its unit file exists, move the file into the backup, `daemon-reload`; (4) move `data` aside to `<home>/.apra-fleet/data.replaced-<stamp>`; (5) run the staged current installer `install --member --llm <provider> --force`; then self-register and write the per-folder MCP entry as `"auto"` does. The `fleetMcp` line and `fleetMcp.replacedFullInstall` report what was removed, the backup path and the new version. A failure records `replace-failed` naming the failed step and, from step 2 on, the rollback commands; the rollback reinstalls the PREVIOUS version from the binary copy in the backup (`<backup>/apra-fleet install --llm <provider> --force`), never from the newly staged installer, and the hint names that version; with a supervisor stopped in step 0, every rollback sequence from step 2 on begins with the supervisor stop (the old binary's install refuses with E-FLEET-SE-RUNNING while one runs) and ends with its restart, and the detail says the order matters. A marked install is upgraded as with `"auto"` (no replace). `register_member` accepts the same value |
 
 **What it does:**
 
@@ -383,7 +385,8 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 |------|------|----------|-------------|
 | member identifier | string | yes | `member_id` or `member_name` |
 | `command` | string | yes | The shell command to execute |
-| `timeout_s` | number | no | Default: 120 (2 minutes). Max time to wait for the command to finish |
+| `timeout_s` | number | no | Default: 120 (2 minutes). **Inactivity timeout** -- resets on every stdout/stderr chunk, so a command that keeps printing runs past it; not a total limit (relay members: see below) |
+| `max_total_s` | number | no | Hard wall-clock ceiling in seconds, max 2147483. The command is killed after this total time regardless of output; the call returns an error with reason `max_total_time`. Omitted = no total limit (relay members: see below). Refused with `long_running` |
 | `run_from` | string | no | Override directory to run from. Defaults to member's registered work folder |
 | `long_running` | boolean | no | Default `false`. Run as a background task and return a `task_id` for `monitor_task` |
 | `max_retries` | number | no | Default 3 (0-10). Max crash retries; `long_running` only |
@@ -399,7 +402,15 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 **Output:** Exit code followed by stdout (and stderr prefixed with `[stderr]` if present).
 
+**Timeout semantics and known limits:**
+
+- `timeout_s` is purely an inactivity timer on the member. A chatty command is never killed by it; use `max_total_s` when a hard cap is needed.
+- Relay members: the server waits for the relayed result with a total deadline. Without `max_total_s` that deadline is `timeout_s`, so the call fails with reason `timeout` after `timeout_s` in total even while output flows; the command keeps running on the member until it exits or goes silent for `timeout_s`. With `max_total_s` the member kills the command at `max_total_s`, the server waits 15s longer for that result, and either way the call fails with reason `max_total_time`.
+- When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
+
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
+
+**`long_running` and secrets (launch-time resolution):** each `{{secret.NAME}}` in a `long_running` command (and its `restart_command`) is resolved ONCE, at launch, and baked into the task wrapper on the member. A running process cannot receive a new value, so rotating or deleting the secret afterwards does not reach the task: it keeps the old value until it is restarted. After rotating a secret that a `long_running` task uses, restart that task. `monitor_task` reports such a change (see below), and `credential_store_set` (overwriting the name with a different value) and `credential_store_delete` append a warning naming the bound task ids. The fleet server tracks these bindings in memory only, so after a server restart no warning can be produced -- the restart rule still applies.
 
 A local Windows Git Bash member receives any command longer than 4KB through an owner-only temp file that bash sources, not as one `bash -c` argument (Git Bash corrupts single arguments above about 8KB). The file is deleted when the command ends.
 
@@ -434,6 +445,24 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 2. Sets a stopped flag on the member in the in-memory registry.
 3. Returns a human-readable status message.
 
+`stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
+
+### `monitor_task`
+
+Reports the state of a `long_running` task started by `execute_command`.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| member identifier | string | yes | `member_id` or `member_name` |
+| `task_id` | string | yes | Task id returned by `execute_command` with `long_running=true` |
+| `auto_stop` | boolean | no | Default `false`. Stop the cloud instance when the task completes |
+
+**Output:** JSON with `taskId`, `status`, `exitCode`, `retries`, `started`, `updated`, `pidAlive`, `logTail` (credential values redacted), and when they apply `reason`, `gpuUtilization` and `autoStopped`.
+
+**Secret changes:** when a `{{secret.NAME}}` the task resolved at launch has since changed, the result also carries `secretChanges` -- an array of `{ name, change }` with `change` one of `rotated` (the current value differs from the launch value), `deleted` (no longer in the store) or `expired` (past its TTL) -- and a `secretWarning` string. The warning says the task still uses the old value and how to restart it: stop it on the member with the given `execute_command` step, then relaunch with `execute_command` `long_running=true` (setting a deleted or expired secret again first). The stop step is built for the member's OS: on Linux/macOS a `kill` of the PID in `~/.fleet-tasks/<task_id>/task.pid`; on Windows `Stop-Process` on the PID in `%USERPROFILE%\.fleet-tasks\<task_id>\task.pid`. That PID is the task wrapper, so stopping it first ends its crash-retry loop (which would otherwise relaunch with the old value); the step then stops the wrapper's child processes. A rotation done by another process, such as the `apra-fleet secret --set` CLI, is detected too. The comparison uses a fingerprint kept in server memory only; neither the value nor its fingerprint appears in any result or log. With no change, neither field is present. Checking does not delete an expired secret or apply member scoping.
+
 ---
 
 ## 3. Infrastructure Tools
@@ -461,6 +490,15 @@ The correct env var name is automatically determined from the member's
 | Copilot | `COPILOT_GITHUB_TOKEN` |
 | AGY | `ANTIGRAVITY_API_KEY` |
 | OpenCode | none (auth is handled by the OpenCode CLI itself) |
+
+**Where the key lives on the member:** Linux and macOS members get
+`~/.apra-fleet/env/<ENV_VAR>`, owner-only (0600, dir 0700). Windows Git Bash
+members get the same file, protected by the user-profile ACL instead (chmod
+has no effect on NTFS). `~/.bashrc` and `~/.profile` (on macOS also
+`~/.zshrc` and `~/.zshenv`) only source it and never hold the key. Windows
+PowerShell members get a User env var. A member provisioned by an older
+release keeps the key in its profiles until the next `provision_llm_auth`;
+run `provision_llm_auth {member_id}` once to migrate it.
 
 ### `provision_vcs_auth`
 

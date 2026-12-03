@@ -208,8 +208,9 @@ export function credentialSet(
   network_policy: NetworkPolicy,
   allowedMembers: string[] | '*' = '*',
   ttl_seconds?: number,
+  absoluteExpiresAt?: string,
 ): CredentialMeta {
-  return writeCredential(name, plaintext, persist, network_policy, allowedMembers, expiryFromTtl(ttl_seconds));
+  return writeCredential(name, plaintext, persist, network_policy, allowedMembers, absoluteExpiresAt ?? expiryFromTtl(ttl_seconds));
 }
 
 function expiryFromTtl(ttl_seconds: number | undefined): string | undefined {
@@ -228,22 +229,48 @@ export interface CredentialSetFields {
   expiresAt?: string | null;
 }
 
+/** credentialSetValue's result: the stored metadata, plus what an existing record supplied. */
+export interface CredentialSetResult extends CredentialMeta {
+  /** True when the name already had a record. */
+  existed: boolean;
+  /** True when an existing record supplied at least one field the caller left out. */
+  kept: boolean;
+  /** The existing record's expiry, when it had already passed and was not carried over. */
+  droppedExpiredAt?: string;
+}
+
 /**
  * Set a secret's value, as credential_store_set and `secret --set --persist` do.
  * On a name that exists, only the value and the fields named in `given` change; a
  * new name gets persistent, allow, all members. A stored expiry stays unless it has
- * passed, because a kept past expiry would make the new value resolve as expired.
+ * passed, because a kept past expiry would make the new value resolve as expired;
+ * a dropped one is reported in droppedExpiredAt.
+ *
+ * A session value is refused (nothing written) while the name has a persistent
+ * record: resolution reads the persistent tier first, so it would never be used.
  *
  * Only this process's session values are visible: a CLI process sees the file alone.
  */
-export function credentialSetValue(name: string, plaintext: string, given: CredentialSetFields = {}): CredentialMeta {
+export function credentialSetValue(name: string, plaintext: string, given: CredentialSetFields = {}): CredentialSetResult {
   const stored = loadCredentialFile().credentials[name];
   const session = sessionStore.get(name);
   const existing = stored ?? session;
   const persist = given.persist ?? (stored !== undefined || session === undefined);
+  if (!persist && stored !== undefined) {
+    throw new Error(
+      sessionSetBlockedByExpiredPersistent(name, false)
+        ?? `Secret '${name}' was NOT stored: it is persistent, so it cannot have a session value. Omit persist to change its value, or delete it first.`,
+    );
+  }
   const keptExpiry = existing && !isLiveRecord(existing) ? existing.expiresAt : undefined;
+  const dropsExpiry = given.expiresAt === undefined && given.ttl_seconds === undefined && isExpired(keptExpiry);
+  const kept = existing !== undefined && (
+    given.network_policy === undefined
+    || given.allowedMembers === undefined
+    || (given.expiresAt === undefined && given.ttl_seconds === undefined && keptExpiry !== undefined && !dropsExpiry)
+  );
 
-  return writeCredential(
+  const meta = writeCredential(
     name,
     plaintext,
     persist,
@@ -253,11 +280,64 @@ export function credentialSetValue(name: string, plaintext: string, given: Crede
       ? given.expiresAt ?? undefined
       : given.ttl_seconds !== undefined || isExpired(keptExpiry) ? expiryFromTtl(given.ttl_seconds) : keptExpiry,
   );
+  const existed = existing !== undefined;
+  return dropsExpiry ? { ...meta, existed, kept, droppedExpiredAt: keptExpiry } : { ...meta, existed, kept };
 }
 
 /** True when `name` has a record in the file, which a session value would not replace. */
 export function hasPersistentRecord(name: string): boolean {
   return loadCredentialFile().credentials[name] !== undefined;
+}
+
+/**
+ * Metadata of the record stored under `name` in one tier (persistent when
+ * `persist`, otherwise session), or undefined. Expired records are returned
+ * as-is: nothing is deleted.
+ */
+export function findCredentialInTier(name: string, persist: boolean): CredentialMeta | undefined {
+  if (persist) {
+    const record = loadCredentialFile().credentials[name];
+    if (!record) return undefined;
+    if (isLiveRecord(record)) {
+      return { name: record.name, scope: 'persistent', kind: 'live', network_policy: record.network_policy, created_at: record.created_at, allowedMembers: record.allowedMembers ?? '*' };
+    }
+    return {
+      name: record.name,
+      scope: 'persistent',
+      network_policy: record.network_policy,
+      created_at: record.created_at,
+      allowedMembers: record.allowedMembers ?? '*',
+      expiresAt: record.expiresAt,
+    };
+  }
+  const entry = sessionStore.get(name);
+  if (!entry) return undefined;
+  return {
+    name: entry.name,
+    scope: 'session',
+    network_policy: entry.network_policy,
+    created_at: entry.created_at,
+    allowedMembers: entry.allowedMembers,
+    expiresAt: entry.expiresAt,
+  };
+}
+
+/**
+ * Refusal text for a session-tier set of `name` while the persistent tier
+ * holds an EXPIRED record for it, else null. Resolution checks the persistent
+ * tier first, so such a session value could never be used. The write is
+ * refused rather than redirected: redirecting would put the value on disk
+ * against the caller's storage choice, and letting resolve fall through to
+ * the session entry would drop the expired record's policy and members.
+ */
+export function sessionSetBlockedByExpiredPersistent(name: string, persist: boolean): string | null {
+  if (persist) return null;
+  const rec = findCredentialInTier(name, true);
+  if (!rec?.expiresAt || !isExpired(rec.expiresAt)) return null;
+  return `Secret '${name}' was NOT stored: the persistent tier holds an expired record for this name ` +
+    `(expired ${rec.expiresAt}), and it would hide a session-tier value. Either re-set it in the persistent tier ` +
+    `(credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
 function writeCredential(
@@ -612,18 +692,117 @@ export function credentialDelete(name: string): boolean {
 
 // ---------------------------------------------------------------------------
 // Task-scoped credential registry for long-running task output redaction (H2)
+// and launch-time fingerprints for secret-rotation detection.
+//
+// A long_running task resolves each {{secret.NAME}} once, at launch, and
+// bakes the value into its wrapper: a later rotation never reaches it. The
+// launch fingerprint (sha256 of the plaintext) lets monitor_task and
+// credential_store_set/delete tell the caller the task still holds the old
+// value. The fingerprint is compared only; it never leaves this module.
+// The registry is in-memory: after a server restart no warning is possible.
 // ---------------------------------------------------------------------------
-interface TaskCredential { name: string; plaintext: string; }
+interface TaskCredential {
+  name: string;
+  plaintext: string;
+  fingerprint: string;
+  launchedAt: string;
+}
 const taskCredentials = new Map<string, TaskCredential[]>();
+
+function fingerprintSecret(plaintext: string): string {
+  return crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
+}
 
 export function registerTaskCredentials(taskId: string, credentials: { name: string; plaintext: string }[]): void {
   if (credentials.length > 0) {
-    taskCredentials.set(taskId, credentials.map(c => ({ name: c.name, plaintext: c.plaintext })));
+    const launchedAt = new Date().toISOString();
+    taskCredentials.set(taskId, credentials.map(c => ({
+      name: c.name,
+      plaintext: c.plaintext,
+      fingerprint: fingerprintSecret(c.plaintext),
+      launchedAt,
+    })));
   }
 }
 
 export function getTaskCredentials(taskId: string): TaskCredential[] {
   return taskCredentials.get(taskId) ?? [];
+}
+
+export type TaskSecretChangeKind = 'rotated' | 'deleted' | 'expired';
+
+export interface TaskSecretChange {
+  name: string;
+  change: TaskSecretChangeKind;
+}
+
+/**
+ * Current fingerprint of a named secret, read without side effects:
+ * persistent wins over session (same precedence as credentialResolve),
+ * allowedMembers is not applied, and an expired record is reported as
+ * expired, never deleted. Reads the persisted file on every call, so a
+ * rotation written by another process (the CLI) is seen.
+ */
+function currentSecretState(name: string): { status: 'ok'; fingerprint: string } | { status: 'missing' } | { status: 'expired' } {
+  const found = lookupServerSecret(name);
+  if (found.status === 'missing') return { status: 'missing' };
+  if (found.status === 'expired') return { status: 'expired' };
+  return { status: 'ok', fingerprint: fingerprintSecret(found.value) };
+}
+
+/**
+ * Compare each secret bound to a long_running task at launch with its
+ * current value. Returns only the secrets that are no longer the launch
+ * value (rotated), gone (deleted) or past their TTL (expired); an empty
+ * array when nothing changed or the task has no bound secrets.
+ */
+export function getTaskSecretChanges(taskId: string): TaskSecretChange[] {
+  const changes: TaskSecretChange[] = [];
+  for (const cred of getTaskCredentials(taskId)) {
+    let state: ReturnType<typeof currentSecretState>;
+    try {
+      state = currentSecretState(cred.name);
+    } catch {
+      // Unreadable store or undecryptable record: no claim either way.
+      continue;
+    }
+    if (state.status === 'missing') changes.push({ name: cred.name, change: 'deleted' });
+    else if (state.status === 'expired') changes.push({ name: cred.name, change: 'expired' });
+    else if (state.fingerprint !== cred.fingerprint) changes.push({ name: cred.name, change: 'rotated' });
+  }
+  return changes;
+}
+
+/**
+ * Task ids of long_running tasks launched with a value of `name` that is no
+ * longer its current effective value (call after a set or delete). Read
+ * without side effects, like getTaskSecretChanges.
+ */
+export function getTasksHoldingStaleSecret(name: string): string[] {
+  let current: ReturnType<typeof currentSecretState>;
+  try {
+    current = currentSecretState(name);
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const [taskId, creds] of taskCredentials) {
+    const cred = creds.find(c => c.name === name);
+    if (!cred) continue;
+    if (current.status !== 'ok' || current.fingerprint !== cred.fingerprint) ids.push(taskId);
+  }
+  return ids;
+}
+
+/**
+ * The line credential_store_set/delete append when long_running tasks were
+ * launched with the previous value of `name`. Empty string when none.
+ */
+export function staleTaskNotice(name: string, taskIds: string[]): string {
+  if (taskIds.length === 0) return '';
+  return `\nWARNING: long_running task(s) ${taskIds.join(', ')} launched with the previous value of ${name} ` +
+    'and may still be running. A long_running task resolves {{secret.' + name + '}} once at launch and keeps that old value. ' +
+    'Check each with monitor_task (it shows how to stop the task on its member), then relaunch it with execute_command long_running.';
 }
 
 /**
@@ -636,8 +815,8 @@ export function getTaskCredentials(taskId: string): TaskCredential[] {
  *     live secret (only execute_command and the KB provider consume those:
  *     every other caller would keep the value in a file or use it where a
  *     short-lived token cannot work)
- *   - { expired } if the credential has passed its TTL (entry is also deleted,
- *     unless a live secret is bound to it: the binding is to the name)
+ *   - { expired } if the credential has passed its TTL (the entry is kept, with
+ *     its policy and members; a bound one names the live secrets using it)
  *   - null if the credential does not exist
  */
 export function credentialResolve(
@@ -666,10 +845,7 @@ export function credentialResolve(
       if (consumers.length > 0) {
         return { expired: `Credential '${name}' has expired and is in use by: ${consumers.join(', ')}. Update its value: apra-fleet secret --set ${name} --persist` };
       }
-      delete file.credentials[name];
-      saveCredentialFile(file);
-      sessionStore.delete(name);
-      return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
+      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
     }
 
     return {
@@ -696,8 +872,7 @@ export function credentialResolve(
 
     // TTL check
     if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
-      sessionStore.delete(name);
-      return { expired: `Credential '${name}' has expired. Re-set with credential_store_set.` };
+      return { expired: `Credential '${name}' (session) has expired. Re-set it with credential_store_set, or extend it with credential_store_update ttl_seconds.` };
     }
 
     return {
@@ -856,36 +1031,4 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
   }
 
   return null;
-}
-
-/**
- * Purge expired credentials from the persistent store, except those bound to a
- * live secret. Called at server startup to clean up stale entries.
- */
-export function purgeExpiredCredentials(): void {
-  let file: CredentialFile;
-  try {
-    file = loadCredentialFile();
-  } catch {
-    return;
-  }
-
-  const now = Date.now();
-  let changed = false;
-  for (const [name, record] of Object.entries(file.credentials)) {
-    if (isLiveRecord(record) || consumersOf(file, name).length > 0) continue;
-    if (record.expiresAt && now > new Date(record.expiresAt).getTime()) {
-      delete file.credentials[name];
-      sessionStore.delete(name);
-      changed = true;
-    }
-  }
-
-  if (changed) {
-    try {
-      saveCredentialFile(file);
-    } catch {
-      // best-effort
-    }
-  }
 }

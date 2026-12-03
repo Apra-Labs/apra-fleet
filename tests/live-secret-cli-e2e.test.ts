@@ -476,7 +476,7 @@ describe('secret --live (real CLI)', () => {
 
     const again = cli(['--set', 'scoped', '--persist', '-y'], 'two\n');
     expect(again.status).toBe(0);
-    expect(again.stderr).toContain('Network policy: deny');
+    expect(again.stderr).toContain('Kept existing restrictions: policy=deny');
     expect(readRecords().scoped).toMatchObject({ network_policy: 'deny', allowedMembers: ['a'] });
     expect(readRecords().scoped.encryptedValue).not.toBe(before);
   });

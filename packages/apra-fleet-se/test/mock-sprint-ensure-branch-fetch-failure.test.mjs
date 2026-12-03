@@ -4,14 +4,14 @@ import { runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-spri
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
-// auto-sprint-9 follow-up (fable-review finding): the Ensure Sprint Branch
+// stabilization fix 9 follow-up (fable-review finding): the Ensure Sprint Branch
 // phase's failSoft fetch of `origin/<branch>` must only fall back to
 // resetting to base when git says the branch genuinely doesn't exist yet
 // (`fatal: couldn't find remote ref <branch>`). Any OTHER fetch failure
 // (network blip, auth expiry, DNS hiccup) must abort loudly instead of
 // silently taking the same fallback path -- collapsing both cases would
 // silently discard real pushed work on a transient failure, exactly the
-// data-loss bug auto-sprint-9 fixed in the first place.
+// data-loss bug stabilization fix 9 fixed in the first place.
 test('mock sprint: a non-"branch doesn\'t exist" fetch failure on Ensure Sprint Branch aborts loudly, does not silently reset to base', async () => {
     await withScenarioMarkers('branchfetcherr', async () => {
         console.log('Running mock sprint scenario (Ensure Sprint Branch: transient fetch failure must not silently fall back)...');
@@ -19,7 +19,7 @@ test('mock sprint: a non-"branch doesn\'t exist" fetch failure on Ensure Sprint 
             members: ['local'],
             taskSpecs: [{ title: 'Task: branch-fetch-failure injection scenario' }],
             maxCycles: 1,
-            gitGhFailurePattern: /^git fetch origin auto-sprint\/mock-branchfetcherr\b/,
+            gitGhFailurePattern: /^git fetch origin fleet-sprint\/mock-branchfetcherr\b/,
             gitGhFailureMessage: 'fatal: unable to access remote: Could not resolve host',
         });
         check(!!scenario.error, 'Expected the transient fetch failure to abort the sprint, not be silently swallowed');
@@ -91,8 +91,8 @@ test('mock sprint: a genuine "branch doesn\'t exist yet" fetch failure still fal
             members: ['local'],
             taskSpecs: [{ title: 'Task: brand-new-branch scenario' }],
             maxCycles: 1,
-            gitGhFailurePattern: /^git fetch origin auto-sprint\/mock-branchnotexist\b/,
-            gitGhFailureMessage: "fatal: couldn't find remote ref auto-sprint/mock-branchnotexist",
+            gitGhFailurePattern: /^git fetch origin fleet-sprint\/mock-branchnotexist\b/,
+            gitGhFailureMessage: "fatal: couldn't find remote ref fleet-sprint/mock-branchnotexist",
         });
         check(!scenario.error, `Expected no error for a legitimately-new branch, got: ${scenario.error ? scenario.error.message : 'n/a'}`);
         const checkoutCommands = scenario.commandLog.filter((c) => c.startsWith('git checkout -B'));

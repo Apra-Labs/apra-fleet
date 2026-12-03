@@ -50,7 +50,9 @@ Example: re-setting a secret that expires tomorrow keeps tomorrow's expiry. Re-s
 
 `apra-fleet secret --set NAME --persist --expires-at <time> -y` sets an absolute expiry instead, whatever was stored: an ISO 8601 time with a zone (`Z` or `+hh:mm`), in the future. `--expires-at none` clears it. `provision_kb_auth` stores a token on a remote member this way, with `--allow --members '*'`.
 
-An expired secret that is not bound to a live secret is removed at server start or when it is next read. After that its name is new, so the new-secret defaults apply.
+An expired secret is kept, unusable, with its policy and members, until `apra-fleet secret --delete NAME` or a re-set; `secret --list` marks it `[expired]`. A re-set keeps the policy and members and drops the passed expiry; the result says so and points to `secret --update NAME --ttl`. `apra-fleet secret --update NAME --ttl N` (or `credential_store_update ttl_seconds`) extends it instead, and `--ttl 0` clears the expiry. `--ttl` takes digits only: `0abc`, `1.5`, `10s` or `-1` is refused and nothing changes.
+
+Both report when existing restrictions were kept (`Kept existing restrictions: ...`).
 
 ### Network policy
 
@@ -59,17 +61,15 @@ An expired secret that is not bound to a live secret is removed at server start 
 | Policy | What it does |
 |--------|--------------|
 | `allow` | No restriction. |
-| `deny` | A command that uses the secret is blocked and does not run if the text of `command` contains one of the words below. `send_email` refuses the secret. Any other command still runs. The KB refuses every call that would use it: see [Who can use a secret](#who-can-use-a-secret-deny-and-allowedmembers). |
+| `deny` | A command that uses the secret is blocked and does not run if the text of `command` or `restart_command` contains one of the words below, or a git network subcommand. `send_email` refuses the secret. Any other command still runs. The KB refuses every call that would use it: see [Who can use a secret](#who-can-use-a-secret-deny-and-allowedmembers). |
 
-`deny` looks for these whole words, in any case: `curl`, `wget`, `ssh`, `sftp`, `scp`, `rsync`, `nc`, `netcat`, `http`, `fetch`, `Invoke-WebRequest`, `Invoke-RestMethod`.
+`deny` looks for these whole words, in any case: `curl`, `wget`, `ssh`, `sftp`, `scp`, `rsync`, `nc`, `netcat`, `http`, `fetch`, `Invoke-WebRequest`, `Invoke-RestMethod`. It also blocks the git network subcommands `push`, `pull`, `fetch`, `clone`, `ls-remote` and `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`. Local git (`status`, `log`, `commit`, `diff`, `add`) is not blocked.
 
 Example: with `deny` on `tok`, `curl -H {{secret.tok}} https://example.com` is blocked and `echo {{secret.tok}}` runs.
 
 This is a word check, not a network firewall:
 
-- `git push` and `git clone` are not blocked, because `git` is not on the list. `git fetch` is, because of `fetch`.
-- A script that calls `curl` inside itself is not blocked unless `command` also has a listed word.
-- Only `command` is checked for these words. A `deny` secret used only in `restart_command` is blocked when `command` has a listed word, but a listed word only in `restart_command` is not noticed.
+- A script that calls `curl` or `git push` inside itself is not blocked unless `command` or `restart_command` also has a listed word.
 
 `confirm` is removed. Passing `network_policy: confirm` is refused with a message saying so, and `secret --confirm` fails the same way. A secret already stored with `confirm` keeps working and reads as `allow`, so it no longer prompts. Each such secret writes one log line naming it. To block its network use, run `apra-fleet secret --update NAME --deny`.
 
@@ -124,6 +124,8 @@ reach an LLM prompt. Use `execute_command` instead.
 ## Behavior notes
 
 
+- Without `-y`, `secret --set` needs a terminal: with no terminal it exits 1 before reading any value. Piped or headless runs must pass `-y`.
+- A waiting request can refuse a delivered value, for example a session value for a name that has a persistent record. Nothing is stored; the CLI prints `[FAIL] <reason>` and exits 1, pausing for Enter only when the server launched it (`--launched-by-server` or `--ask-persist`). If the terminal is then closed, the waiting tool reports the refusal rather than `cancelled`. Any other `ok:false` answer is a refusal too: with `--persist` the CLI does not fall back to storing locally. Only `no_pending` (nothing waiting for the name) lets `--persist` store locally.
 - Delivery vs. persistence: Running `apra-fleet secret --set NAME` without `--persist` delivers to a waiting OOB request but does NOT store in the vault. `{{secret.NAME}}` requires vault storage - use `--persist`.
 - `credential_store_set` **blocks** - when called, the tool opens an OOB terminal and waits synchronously for the user to enter the secret. It does not return a "Waiting..." intermediate status or require a second call. On success it returns `[OK] NAME stored [session/persistent]. Use {{secret.NAME}} in commands.`
 - A value typed with `apra-fleet secret --set NAME` while `credential_store_set` waits for NAME goes to that call, which stores it. Each of `--persist`, `--allow`/`--deny`, `--members` and `--expires-at` typed on that command replaces what the call asked for; anything not typed is as the call asked, and the command says which flags applied. `register_member` stores it with policy `deny`, taking only `--persist` from the command. A CLI older than this rule does not say which flags were typed, so the call stores the value with its own fields; with `--persist`, that CLI then overwrites them with its own.
@@ -277,7 +279,7 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
   keeps its policy and members. That does not re-run the test, and a token minted with the old value stays cached until
   it is replaced.
 - **An expired bound secret is kept:** the binding is to the name, not the value. Member
-  commands get `expired` for it, the startup purge skips it, and a helper run that uses it
+  commands get `expired` for it, and a helper run that uses it
   writes a warning to the fleet log. `secret --update` and `credential_store_update` refuse
   it until it has a new value, so neither can bring the old one back.
 - **A bound name cannot have a session value.** Setting one is refused: use `--persist`.

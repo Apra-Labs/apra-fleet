@@ -20,6 +20,7 @@ import { kbContext } from '../../src/tools/kb-context.js';
 import { kbList } from '../../src/tools/kb-list.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER reads under the http project provider while the KB server is
 // unreachable. The KB server is the only source of truth: every read fails
@@ -162,12 +163,12 @@ beforeAll(async () => {
   expect(idsOf(await perRepo.relatedClaims(['bible-1'], undefined, { confidence: ['CONFIRMED'] }))).toContain(refinerId);
 
   unreachablePort = await closedPort();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   resetMemberBibleViews();
   await configureUnreachableHttp();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -175,9 +176,9 @@ afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('MEMBER reads with the KB server unreachable fail with E-KB-HTTP-UNREACHABLE', () => {
+describe('MEMBER reads with the KB server unreachable fail with E-KB-HTTP-UNREACHABLE', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query, kb_session_prime, kb_context and kb_list: typed error, never the checkout bible or the per-repo DB', async () => {
     const before = await useCounts();
     const reads = [

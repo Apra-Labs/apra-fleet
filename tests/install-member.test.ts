@@ -88,7 +88,6 @@ beforeEach(() => {
   _setManifestOverride({
     version: '0.1.0', hooks: {}, scripts: {},
     skills: { 'SKILL.md': 'x' }, fleetSkills: { 'SKILL.md': 'x' },
-    workflows: { 'auto-sprint.js': 'x' },
   } as any);
   _setSeaOverride(true);
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -125,7 +124,7 @@ describe('install --member', () => {
     await runInstall(['--transport', 'http', '--member']);
     const w = writtenPaths();
     expect(w.filter(p => p.includes('/skills/'))).toEqual([]);
-    expect(w.filter(p => p.includes('/workflows/') || p.includes('auto-sprint'))).toEqual([]);
+    expect(w.filter(p => p.includes('/workflows/'))).toEqual([]);
     expect(vi.mocked(console.log).mock.calls.flat().join('\n')).not.toMatch(/Installing (fleet|PM) skill|Installing workflow runtime/);
   });
 

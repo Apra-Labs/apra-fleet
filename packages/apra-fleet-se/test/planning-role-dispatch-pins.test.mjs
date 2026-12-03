@@ -21,7 +21,7 @@ import {
     formatSiteLocations,
 } from './helpers/dispatch-pin-scanner.mjs';
 import { planReviewerVerdict, streakAssignment } from '../fleet-sprint/contracts.mjs';
-import { KB_SELF_INJECTING_ROLES, FIXED_ROLE_TIER as RUNNER_FIXED_ROLE_TIER } from '../fleet-sprint/runner.js';
+import { KB_SELF_INJECTING_ROLES, KB_BLOCK_ROLES, FIXED_ROLE_TIER as RUNNER_FIXED_ROLE_TIER } from '../fleet-sprint/runner.js';
 // PLANNING_ENGINE_DISPATCHES, not the shared ENGINE_DISPATCHES union: this
 // file pins the PLANNING side. Once the execution-side migration
 // (apra-fleet-3swo.5.7) starts adding its own engine-served dispatches to the
@@ -33,6 +33,7 @@ import { PLANNING_LADDERS, PLANNING_ENGINE_DISPATCHES } from './helpers/planning
 
 const ENGINE_DISPATCHES = PLANNING_ENGINE_DISPATCHES;
 import { dispatchRole } from '../fleet-sprint/dispatch-role.mjs';
+import { LlmAuthSelfHealFailedError } from '../fleet-sprint/errors.mjs';
 import {
     createRecordingCtx,
     driveEngineDispatch,
@@ -272,7 +273,7 @@ describe('planning-role dispatch ladders: per-dispatch pins', () => {
 
             // --- KB knowledge injection -----------------------------------------
             // agent() injects the KNOWLEDGE BANK block only for a dispatch that
-            // carries an agentType outside KB_SELF_INJECTING_ROLES; a dispatch
+            // carries an agentType in KB_BLOCK_ROLES outside KB_SELF_INJECTING_ROLES; a dispatch
             // with no agentType (streak assignment) gets none.
             const agentType = merged.get('agentType') ?? null;
             assert.strictEqual(
@@ -281,7 +282,7 @@ describe('planning-role dispatch ladders: per-dispatch pins', () => {
                 `${pin.name} must pass agentType=${pin.agentType === null ? '(absent)' : pin.agentType}.`
             );
             const roleLiteral = agentType ? agentType.replace(/^['"]|['"]$/g, '') : null;
-            const kbInjected = Boolean(roleLiteral) && !KB_SELF_INJECTING_ROLES.has(roleLiteral);
+            const kbInjected = Boolean(roleLiteral) && KB_BLOCK_ROLES.has(roleLiteral) && !KB_SELF_INJECTING_ROLES.has(roleLiteral);
             assert.strictEqual(
                 kbInjected,
                 pin.agentType !== null,
@@ -330,13 +331,14 @@ describe('planning-role dispatch: cross-cutting invariants', () => {
     test('the KNOWLEDGE BANK block reaches planning roles from the engine, not from a kb_* tool call', () => {
         const stripped = stripComments(SRC);
         assert.ok(
-            /if\s*\(opts\.agentType\s*&&\s*!KB_SELF_INJECTING_ROLES\.has\(opts\.agentType\)\s*&&\s*opts\.member_name\)/.test(stripped),
-            'agent() must inject the knowledge block for any dispatch carrying an agentType that is not self-injecting.'
+            /if\s*\(opts\.agentType\s*&&\s*KB_BLOCK_ROLES\.has\(opts\.agentType\)\s*&&\s*!KB_SELF_INJECTING_ROLES\.has\(opts\.agentType\)\s*&&\s*opts\.member_name\)/.test(stripped),
+            'agent() must inject the knowledge block only for a KB_BLOCK_ROLES persona that is not self-injecting.'
         );
         // Neither planning role places the block itself, so both depend on the
         // wrapper above; doer/reviewer are the documented self-injecting pair.
         assert.ok(!KB_SELF_INJECTING_ROLES.has('planner'), 'planner must receive its knowledge block from the agent() wrapper.');
         assert.ok(!KB_SELF_INJECTING_ROLES.has('plan-reviewer'), 'plan-reviewer must receive its knowledge block from the agent() wrapper.');
+        assert.ok(KB_BLOCK_ROLES.has('planner') && KB_BLOCK_ROLES.has('plan-reviewer'), 'both planning roles are block roles.');
     });
 
     test('only the planner family and the audited long-unattended-phase roles arm a dispatch watchdog', () => {
@@ -526,7 +528,9 @@ describe('planning-role dispatch: retry and degrade ladders', () => {
         assert.strictEqual(trust.rec.authHeals.length, 0, 'Workspace trust is not something LLM-auth self-heal can fix.');
 
         const unhealable = createRecordingCtx({ responses: [authError(), authError()], healed: false });
-        await assert.rejects(() => dispatchRole(unhealable.ctx, 'planner', ROLE_CALL_OPTS.planner));
+        await assert.rejects(() => dispatchRole(unhealable.ctx, 'planner', ROLE_CALL_OPTS.planner), LlmAuthSelfHealFailedError);
+        assert.ok(!unhealable.rec.logs.some((m) => /self-heal succeeded/.test(m)), 'A failed heal never logs success.');
+        assert.ok(!unhealable.rec.logs.some((m) => /waiting [\d.]+s before retry attempt/.test(m)), 'A failed heal requests no backoff wait.');
         assert.strictEqual(
             unhealable.rec.authHeals.length,
             1,
@@ -632,12 +636,20 @@ describe('planning-role dispatch: retry and degrade ladders', () => {
             'An unrecognised error class must still propagate rather than being degraded silently.'
         );
 
-        // An unhealed LLM-auth failure would reproduce on every remaining
-        // planning round, so one self-heal attempt runs here.
+        // An LLM-auth failure would reproduce on every remaining planning
+        // round, so one self-heal attempt runs here. A heal that does NOT heal
+        // ends the ladder: the ladder degrades after
+        // the one heal, with no second attempt, and never aborts the sprint.
         const auth = createRecordingCtx({ responses: [authError(), authError()], healed: false });
         await dispatchRole(auth.ctx, 'plan-reviewer', opts);
-        assert.strictEqual(auth.rec.authHeals.length, 2, 'Each failing attempt self-heals, so the next round has a real chance.');
+        assert.strictEqual(auth.rec.authHeals.length, 1, 'An unhealed auth failure gets exactly one self-heal and then ends the ladder (degrading, not aborting).');
+        assert.strictEqual(auth.rec.dispatches.length, 1, 'No further attempt follows a failed heal.');
         assert.strictEqual(auth.rec.authHeals[0].label, 'Plan Reviewer dispatch');
+        // A heal that DID heal leaves the ladder's own second attempt to run.
+        const healedAuth = createRecordingCtx({ responses: [authError(), { verdict: 'APPROVED', notes: 'ok', taskAssignments: [] }], healed: true });
+        const healedOutcome = await dispatchRole(healedAuth.ctx, 'plan-reviewer', opts);
+        assert.strictEqual(healedAuth.rec.dispatches.length, 2, 'A healed auth failure is retried by the ladder.');
+        assert.strictEqual(healedOutcome.value.verdict, 'APPROVED');
     });
 
     // apra-fleet-3swo.5.3: RE-ANCHORED onto the engine, same facts.
@@ -672,6 +684,7 @@ describe('planning-role dispatch: retry and degrade ladders', () => {
 
         // A scoped replan auth failure self-heals so the next cycle's planner
         // does not hit the identical wall.
+        // A heal that does not heal ends the ladder, which degrades as before.
         const auth = createRecordingCtx({ responses: [authError()], healed: false });
         await dispatchRole(auth.ctx, 'scoped-replan-planner', opts);
         assert.strictEqual(auth.rec.authHeals.length, 1);
@@ -716,6 +729,7 @@ describe('planning-role dispatch: retry and degrade ladders', () => {
 
         // Same rationale as the scoped planner: self-heal before deferring to
         // the next cycle's planner/plan-reviewer pass.
+        // A heal that does not heal ends the ladder, which degrades as before.
         const auth = createRecordingCtx({ responses: [authError()], healed: false });
         await dispatchRole(auth.ctx, 'scoped-replan-plan-reviewer', opts);
         assert.strictEqual(auth.rec.authHeals.length, 1);
@@ -749,6 +763,7 @@ describe('planning-role dispatch: retry and degrade ladders', () => {
 
         // Streak Assignment self-heals an auth failure because the SAME member
         // is dispatched again later in the cycle.
+        // A heal that does not heal ends the ladder, which degrades as before.
         const auth = createRecordingCtx({ responses: [authError()], healed: false });
         await dispatchRole(auth.ctx, 'streak-assignment', opts);
         assert.strictEqual(auth.rec.authHeals.length, 1);
@@ -1021,7 +1036,7 @@ describe('planning-role dispatch ladders: per-dispatch pins (engine-served)', ()
 
             // --- KB knowledge injection -----------------------------------------
             assert.strictEqual(o.agentType ?? null, pin.agentType, `${pin.name}: persona.`);
-            const kbInjected = Boolean(pin.agentType) && !KB_SELF_INJECTING_ROLES.has(pin.agentType);
+            const kbInjected = Boolean(pin.agentType) && KB_BLOCK_ROLES.has(pin.agentType) && !KB_SELF_INJECTING_ROLES.has(pin.agentType);
             assert.strictEqual(
                 kbInjected,
                 pin.agentType !== null,

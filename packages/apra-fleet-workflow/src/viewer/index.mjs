@@ -9,6 +9,7 @@ import { buildListStatePayload, resolveStringRefs } from './lean-state.mjs';
 import { capCommandActivityMeta, getFullOutput } from './command-output-cap.mjs';
 import { buildRunTitle } from './run-title.mjs';
 import { billedTokens } from '../workflow/pricing.mjs';
+import { shouldSuppressToggle } from './header-selection.mjs';
 import { createRunSummary, refreshSummaryCore, applyExtensionSummary, backfillExtensionSummaries } from './run-summary.mjs';
 import { checkMutatingRequest, checkRequestHost } from './request-guard.mjs';
 
@@ -103,7 +104,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
        scroll. flex-shrink: 0 pins each row to its content size so the bounded
        pane scrolls, rather than crushing its children to fit. */
     .tree-group { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
-    .group-header { padding: 12px 16px; background: rgba(0,0,0,0.4); cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none; outline: none; list-style: none; }
+    .group-header { padding: 12px 16px; background: rgba(0,0,0,0.4); cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: text; outline: none; list-style: none; }
     .group-header h3 { font-size: 14px; font-weight: 700; color: var(--accent); margin: 0; }
     .group-header:hover { background: rgba(0,0,0,0.6); }
     .group-header::-webkit-details-marker { display: none; }
@@ -111,7 +112,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
 
     /* Tree Phase */
     .tree-phase { background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
-    .phase-header { padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none; border-bottom: 1px solid rgba(255,255,255,0.02); outline: none; list-style: none; }
+    .phase-header { padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: text; border-bottom: 1px solid rgba(255,255,255,0.02); outline: none; list-style: none; }
     .phase-header h4 { font-size: 13px; font-weight: 600; color: #e4e4e7; margin: 0; }
     .phase-header:hover { background: rgba(255,255,255,0.05); }
     .phase-header::-webkit-details-marker { display: none; }
@@ -131,7 +132,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
     details.event-activity.log-multiline { border-color: rgba(255,255,255,0.02); background: transparent; }
     details.event-activity.log-multiline summary { padding: 4px 8px; }
     
-    summary.activity-header { display: flex; align-items: center; padding: 6px 8px; font-size: 12px; gap: 8px; cursor: pointer; user-select: none; list-style: none; outline: none; }
+    summary.activity-header { display: flex; align-items: center; padding: 6px 8px; font-size: 12px; gap: 8px; cursor: pointer; user-select: text; list-style: none; outline: none; }
     summary.activity-header::-webkit-details-marker { display: none; }
     summary.activity-header:hover { background: rgba(255,255,255,0.04); }
     
@@ -139,7 +140,8 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
     .activity-title .muted { color: #a1a1aa; font-weight: normal; font-size: 11px; margin-left: 6px; }
     .activity-meta { display: flex; gap: 12px; align-items: center; font-size: 11px; color: #a1a1aa; flex-shrink: 0; }
     
-    .toggle-icon { margin-left: 8px; font-family: monospace; font-size: 14px; color: var(--text-muted); width: 14px; text-align: center; }
+    /* Header text is selectable (copy/paste); the disclosure marker is not. */
+    .toggle-icon { user-select: none; margin-left: 8px; font-family: monospace; font-size: 14px; color: var(--text-muted); width: 14px; text-align: center; }
     details:not([open]) > summary .toggle-icon::after { content: "+"; }
     details[open] > summary .toggle-icon::after { content: "-"; }
     
@@ -214,7 +216,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
            state.result's top-level SCALAR fields -- populated (or hidden,
            when empty) by renderState() below. Core never knows what keys
            live inside 'result'; any richer, workflow-specific rendering
-           (e.g. auto-sprint's verdict badge/PR link) is layered on by a
+           (e.g. a verdict badge/PR link) is layered on by a
            dashboard extension's own js, not here. -->
       <div class="stats-banner" id="result-strip" style="display: none;"></div>
       <!-- (apra-fleet-p2to.2.1) 'paused since <ts>' badge + reason card --
@@ -423,6 +425,20 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
     // own <summary> header, which keeps its native <details> expand/collapse
     // behavior untouched.
     let expandedMoreBtn = null;
+    // Selecting header text by dragging must not toggle the <details> when the
+    // mouse is released inside the header: suppress the click's default
+    // toggle when a non-collapsed selection touches that header. Keyboard
+    // Enter/Space (a click with detail === 0) is never suppressed.
+    ${shouldSuppressToggle.toString()}
+    document.addEventListener('click', (e) => {
+        const header = e.target && e.target.closest ? e.target.closest('summary.group-header, summary.phase-header, summary.activity-header') : null;
+        if (!header) return;
+        const sel = window.getSelection();
+        const info = sel
+            ? { isCollapsed: sel.isCollapsed, rangeCount: sel.rangeCount, anchorNode: sel.anchorNode, focusNode: sel.focusNode, keyboard: e.detail === 0 }
+            : null;
+        if (shouldSuppressToggle(info, header)) e.preventDefault();
+    });
     function collapseMoreBtn(btn) {
         if (!btn) return;
         const span = btn.previousElementSibling;
@@ -671,7 +687,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
                             // completed activity may carry -- never on
                             // act.type, act.label, act.member, or any
                             // role/phase name (the HARD CONSTRAINT from
-                            // apra-fleet-eft.69: no auto-sprint-specific
+                            // apra-fleet-eft.69: no workflow-specific
                             // special-casing in viewer code):
                             //   1. hasField('error') true -> render the error
                             //      block (plus Output: underneath, if any).
@@ -885,7 +901,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
         // registration needed. Core does not know or care what these keys
         // mean; it only knows how to display a scalar. \`workflow:result\`
         // is also dispatched (below) so a dashboard extension can layer
-        // richer, workflow-specific rendering (e.g. auto-sprint's verdict
+        // richer, workflow-specific rendering (e.g. a verdict
         // badge/PR link) on top of the same \`state.result\` object.
         const resultStrip = document.getElementById('result-strip');
         if (resultStrip) {
@@ -1049,7 +1065,7 @@ export function createDashboardViewer(workflow, opts = {}) {
     // HHMMSS-style clock key (see run-state-paths.mjs) -- this is what
     // running/<id>.json / old_runs/<id>.json are keyed by, so two runs started
     // in the same second on different days never collide. Callers that already
-    // know a meaningful id (e.g. the auto-sprint runner's own runId) can pass
+    // know a meaningful id (e.g. a workflow runner's own runId) can pass
     // opts.runId; otherwise one is generated here.
     const env = opts.env || process.env;
     // BOUNDARY-COMPAT: opts.sprintId is the pre-rename alias for opts.runId.
@@ -1095,7 +1111,7 @@ export function createDashboardViewer(workflow, opts = {}) {
         // apra-fleet-eft.37.3: `result` is the workflow script's own return
         // value, stored WHOLESALE and OPAQUELY -- core never inspects or
         // mints individual keys inside it (that used to be `verdict`/`prUrl`,
-        // auto-sprint domain concepts that have no business in the generic
+        // workflow-domain concepts that have no business in the generic
         // engine). Null until the run ends; see the 'end' handler below and
         // the generic Result-strip renderer in HTML_TEMPLATE's client script.
         result: null,
@@ -1232,7 +1248,7 @@ export function createDashboardViewer(workflow, opts = {}) {
     // core stays domain-neutral -- opts.stateSnapshotDir (default
     // `workflow-logs`, resolved under process.cwd() when relative) and
     // opts.stateSnapshotPrefix (default `run_`, giving `run_<HHMMSS>.json`).
-    // auto-sprint passes `sprint-logs`/`sprint_` explicitly so its user-facing
+    // fleet-sprint passes `sprint-logs`/`sprint_` explicitly so its user-facing
     // convention is unchanged.
     const stateSnapshotDir = opts.stateSnapshotDir || 'workflow-logs';
     const stateSnapshotPrefix = opts.stateSnapshotPrefix || 'run_';
@@ -1498,6 +1514,8 @@ export function createDashboardViewer(workflow, opts = {}) {
             // (run-summary.mjs) -- no tree, no string table, no raw
             // extension data. Never calls any summarize() hook.
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate' });
+            // elapsedMs is live: recompute the O(1) core fields on read.
+            refreshSummary();
             res.end(JSON.stringify(state.summary));
         } else if (req.url.startsWith('/state')) {
             // apra-fleet-eft.27.1: GET /state is the RECURRING poll endpoint

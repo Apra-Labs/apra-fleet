@@ -1,4 +1,21 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
+import { exec } from 'node:child_process';
+
+// A REMOTE member's checkout bible is read over the member transport. Stub that
+// transport with a strategy that runs the exact commands the bible view builds
+// in a real local shell, against a temp folder standing in for the member's host
+// (same approach as kb-remote-member-bible-view.test.ts). Local members never
+// reach it.
+vi.mock('../../src/services/strategy.js', () => ({
+  getStrategy: () => ({
+    execCommand: (command: string) => new Promise((resolve, reject) => {
+      exec(command, { shell: '/bin/sh' }, (err, stdout, stderr) => {
+        if (err && typeof err.code !== 'number') { reject(new Error(`spawn /bin/sh ${String(err.code)}`)); return; }
+        resolve({ stdout, stderr, code: err ? (err.code as number) : 0 });
+      });
+    }),
+  }),
+}));
 
 // kb (self) resolution end to end over REAL HTTP: the real createHttpTransport,
 // the real registerAllTools per session, a real MCP SDK client, real kb_*
@@ -28,6 +45,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { resolveProjectSlug } from '../../src/services/knowledge/project-slug.js';
 import { getKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -58,9 +76,9 @@ function register(key: string, workFolder: string): void {
   folders[key] = workFolder;
 }
 
-function registerRemote(key: string, gitRepos: string[]): void {
+function registerRemote(key: string, gitRepos: string[], workFolder = `/home/testuser/kb-self-${key}-${RUN}`): void {
   const agent = makeTestAgent({
-    friendlyName: `kb-self-${key}-${RUN}`, workFolder: `/home/testuser/kb-self-${key}-${RUN}`, gitRepos,
+    friendlyName: `kb-self-${key}-${RUN}`, workFolder, gitRepos, os: 'linux',
   });
   addAgent(agent);
   members[key] = agent.id;
@@ -111,23 +129,34 @@ beforeAll(async () => {
   register('plain', plain);
   register('noremote', gitRepo('noremote', false));
   // Remote members: the work folder is on another host (it does not exist here).
-  registerRemote('remote', [remoteFor('remote')]);
+  // The stand-in host folder of the 'remote' member holds its checkout bible.
+  const remoteHost = path.join(scratch, 'remote-host');
+  fs.mkdirSync(path.join(remoteHost, '.fleet'), { recursive: true });
+  fs.writeFileSync(path.join(remoteHost, '.fleet', 'kb-canonical.json'), JSON.stringify({
+    version: 2,
+    entries: [{
+      id: 'remote-bible-1', type: 'knowledge', title: 'Remote bible confirmed fact',
+      summary: 'Remote bible confirmed fact: the remote gateway is confirmed to retry.',
+      symbols: [], source_files: ['src/remote.ts'], confidence: 'CONFIRMED', updated_at: '2026-09-01T00:00:00.000Z',
+    }],
+  }), 'utf-8');
+  registerRemote('remote', [remoteFor('remote')], remoteHost);
   registerRemote('remotenone', []);
   handle = await createHttpTransport({ registerTools: registerAllTools, preferredPort: 0 });
 }, 30_000);
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   for (const c of clients.splice(0)) { try { await c.close(); } catch { /* ignore */ } }
   try { await handle?.close(); } catch { /* ignore */ }
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb (self): two MEMBER sessions on one server each operate on their own member folder', () => {
+describe('kb (self): two MEMBER sessions on one server each operate on their own member folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query and kb_list resolve each member\'s own KB with no scope argument; a capture by A is invisible to B', async () => {
     const alpha = await connect(members.alpha);
     const beta = await connect(members.beta);
@@ -160,7 +189,7 @@ describe('kb (self): two MEMBER sessions on one server each operate on their own
   });
 });
 
-describe('kb (self): typed E-SELF errors carry a one-line remediation', () => {
+describe('kb (self): typed E-SELF errors carry a one-line remediation', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('E-SELF-NO-WORKFOLDER when the member work folder does not exist', async () => {
     const out = await call(await connect(members.missing), 'kb_query', { query: 'anything' });
     expect(out.isError).toBe(true);
@@ -190,7 +219,7 @@ describe('kb (self): typed E-SELF errors carry a one-line remediation', () => {
   });
 });
 
-describe('kb (self): a FULL session resolves the server working folder', () => {
+describe('kb (self): a FULL session resolves the server working folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_capture over a FULL session lands in the KB of the server cwd repo, not in any member KB', async () => {
     const serverRepo = gitRepo('server', true);
     vi.spyOn(process, 'cwd').mockReturnValue(serverRepo);
@@ -225,7 +254,7 @@ describe('kb (self): a FULL session resolves the server working folder', () => {
   });
 });
 
-describe('kb (self): the removed scope keys are refused, never silently stripped', () => {
+describe('kb (self): the removed scope keys are refused, never silently stripped', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('every kb_* tool listed over HTTP carries repo, repo_path, repo_remote_url only as REMOVED markers', async () => {
     const tools = (await (await connect()).listTools()).tools.filter(t => t.name.startsWith('kb_'));
     expect(tools.length).toBe(19);
@@ -258,7 +287,7 @@ describe('kb (self): the removed scope keys are refused, never silently stripped
   });
 });
 
-describe('kb (self): a REMOTE member session resolves the KB from its single known origin remote', () => {
+describe('kb (self): a REMOTE member session resolves the KB from its single known origin remote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a remote member with one git_repos entry reads the KB for that URL\'s slug', async () => {
     // Seed the KB for the remote's slug from a local checkout of the same
     // origin (the KB file is keyed by the slug, not the folder). The entry is
@@ -289,6 +318,29 @@ describe('kb (self): a REMOTE member session resolves the KB from its single kno
     // A local member on a different origin does not see it.
     const alphaHits = await callJson(await connect(members.alpha), 'kb_query', { query: 'gateway retries idempotent', confidence: ALL_TIERS });
     expect(alphaHits.l1_results.map((e: { id: string }) => e.id)).not.toContain(id);
+  });
+
+  it.skipIf(process.platform === 'win32')('a remote member\'s mixed-tier kb_query and kb_list return the bible CONFIRMED set plus its own captures, never another member\'s', async () => {
+    const seedDir = gitRepo('remotemixed', false);
+    execFileSync('git', ['remote', 'add', 'origin', remoteFor('remote')], { cwd: seedDir });
+    const providers = await getKbProviders(seedDir);
+    const seed = async (owner: string, title: string, symbol: string): Promise<string> => (await providers.project.capture({
+      type: 'knowledge', title, summary: `${title} gatewaymix batches.`, content: `${title} gatewaymix batches.`,
+      source_files: ['src/remotemixed.ts'], symbols: [symbol], tags: [`member:${owner}`], content_hash: '', content_hash_type: 'sha256',
+      flagged_for_review: false, author: 'test', source: 'session', confidence: 'INFERRED',
+    } as any)).id;
+    const own = await seed(members.remote, 'Gatewaymix remote own capture', 'gwMixOwn');
+    const foreign = await seed(members.alpha, 'Gatewaymix other member capture', 'gwMixForeign');
+
+    const remote = await connect(members.remote);
+    const hits = await callJson(remote, 'kb_query', { query: 'gatewaymix OR remote bible confirmed', confidence: ALL_TIERS, limit: 20 });
+    const queried = hits.l1_results.map((e: { id: string }) => e.id);
+    expect(queried).toEqual(expect.arrayContaining(['remote-bible-1', own]));
+    expect(queried).not.toContain(foreign);
+    const listed = await callJson(remote, 'kb_list', { confidence: ALL_TIERS });
+    const listedIds = listed.results.map((e: { id: string }) => e.id);
+    expect(listedIds).toEqual(expect.arrayContaining(['remote-bible-1', own]));
+    expect(listedIds).not.toContain(foreign);
   });
 
   it('a remote member with no known origin remote gets E-SELF-NO-REMOTE with the update_member remediation', async () => {

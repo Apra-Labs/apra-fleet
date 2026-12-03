@@ -9,6 +9,7 @@ import { kbDemote } from '../../src/tools/kb-demote.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_bible_commit: a WITHDRAWN tombstone outranks a demotion, and a base bible
 // that cannot be read is REPORTED (base_bible_error), end to end against a REAL
@@ -116,15 +117,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit: a withdrawn tombstone outranks a demotion (sqlite)', () => {
+describe('kb_bible_commit: a withdrawn tombstone outranks a demotion (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('demoted_ids never replaces a withdrawn tombstone, and a later ids re-promotion cannot clear it', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
     const other = await confirmedCiting('Beta', 'src/beta.ts');
@@ -189,7 +190,7 @@ describe('kb_bible_commit: a withdrawn tombstone outranks a demotion (sqlite)', 
   });
 });
 
-describe('kb_bible_commit: an unreadable base bible is reported (sqlite)', () => {
+describe('kb_bible_commit: an unreadable base bible is reported (sqlite)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('writes no demoted tombstone and reports base_bible_error when the bible at baseCommit does not parse', async () => {
     const y = await confirmedCiting('Yankee', 'src/yankee.ts');
     const z = await confirmedCiting('Zulu', 'src/zulu.ts');
@@ -202,7 +203,9 @@ describe('kb_bible_commit: an unreadable base bible is reported (sqlite)', () =>
 
     // The branch carries a valid bible: entries y and z, and a withdrawn tombstone for z.
     git(clone, ['checkout', '--quiet', '-b', 'feat/broken-base']);
-    fs.rmSync(biblePath());
+    // kb_bible_commit builds from the bible committed at HEAD: drop the broken one in a commit.
+    git(clone, ['rm', '--quiet', BIBLE_REL]);
+    git(clone, ['commit', '--quiet', '-m', 'drop broken bible']);
     await kbBibleCommit({ ids: [y, z], ...base(brokenBase) }, { folder: clone });
     await kbBibleCommit({ ids: [], withdrawals: [{ id: z, note: NOTE, evidence_files: EVIDENCE }], ...base(brokenBase) }, { folder: clone });
     const tombstones = readBible().demotions;

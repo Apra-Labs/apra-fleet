@@ -129,14 +129,13 @@ describe('a restriction reported by the CLI takes effect in the server', () => {
 });
 
 describe('unbound secrets across the two processes, as on main', () => {
-  it('after the server resolved an expired secret, the CLI update reports not found', () => {
+  it('after the server resolved an expired secret, it is kept: the CLI can extend it and the server then uses it', () => {
     const r = name('unbound');
     cli.credentialSet(r, 'old-value', true, 'deny', ['alpha'], -1);
     expect(server.credentialResolve(r, 'alpha')).toHaveProperty('expired');
 
-    server.credentialSet(r, 'fresh-value', false, 'allow');
-
-    expect(cli.credentialUpdate(r, { network_policy: 'deny' })).toBeNull();
-    expect(server.credentialResolve(r, 'beta')).toHaveProperty('plaintext', 'fresh-value');
+    expect(cli.credentialUpdate(r, { expiresAt: Date.now() + 3_600_000 })).toMatchObject({ network_policy: 'deny', members: 'alpha' });
+    expect(server.credentialResolve(r, 'alpha')).toHaveProperty('plaintext', 'old-value');
+    expect(server.credentialResolve(r, 'beta')).toHaveProperty('denied');
   });
 });

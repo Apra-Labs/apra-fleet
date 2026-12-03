@@ -353,17 +353,15 @@ export function parseRunHistory(body) {
     return out;
 }
 
-/** `fleet-sprint [<VERDICT>]: <branch>`. PRs opened before the rename carry the
- *  older `Auto-sprint [<VERDICT>]: <branch>` form; an existing PR is found by
- *  head branch, and isFleetPrTitle() recognises both forms as fleet-written. */
+/** `fleet-sprint [<VERDICT>]: <branch>`. An existing PR is found by head
+ *  branch, and isFleetPrTitle() recognises the title as fleet-written. */
 export function buildSprintPrTitle({ verdict, branch }) {
     return `fleet-sprint [${verdict}]: ${branch}`;
 }
 
-const FLEET_TITLE_RE = /^(?:fleet-sprint|Auto-sprint) \[[A-Z]+\]: /;
+const FLEET_TITLE_RE = /^fleet-sprint \[[A-Z]+\]: /;
 
-/** Whether `title` is one fleet wrote (the `fleet-sprint [<VERDICT>]: ` prefix,
- *  or the older `Auto-sprint [<VERDICT>]: ` one). */
+/** Whether `title` is one fleet wrote (the `fleet-sprint [<VERDICT>]: ` prefix). */
 export function isFleetPrTitle(title) {
     return FLEET_TITLE_RE.test(String(title ?? ''));
 }
@@ -915,6 +913,13 @@ export function normalizeRecommendationForVerdict(verdictResult) {
  *   `previousHadOverflow` says whether `previousBody` pointed at overflow
  *   comments (so a relaunch knows to clean them up).
  */
+// One-line pointer to the sprint analysis. Never the analysis text itself
+// (provider description limits): the full analysis lives in the persisted run
+// state (extension namespace `sprint-analysis`), whether the run was launched
+// from the CLI or a supervisor; a supervisor also serves it as the
+// GET /api/sprints/<id> `analysis` field.
+export const ANALYSIS_POINTER_LINE = '- **Analysis:** in the run state (`sprint-analysis`; supervisor: `GET /api/sprints/<id>`).';
+
 export function buildSprintPrBody({
     verdict, goal, branch, baseBranch, runId, now = new Date(),
     notes, notesHeading = 'Reviewer notes', mergeAssessment, mergeAssessmentIncomplete, sections = [],
@@ -944,6 +949,7 @@ export function buildSprintPrBody({
         goal ? `- **Goal:** ${inline(goal)}` : null,
         `- **Branch:** ${codeSpan(inline(branch))}${baseBranch ? ` -> ${codeSpan(inline(baseBranch))}` : ''}`,
         `- **Run:** ${codeSpan(run)} (${stamp})`,
+        ANALYSIS_POINTER_LINE,
         '',
     ].filter((l) => l !== null);
 

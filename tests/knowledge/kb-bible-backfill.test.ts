@@ -8,6 +8,7 @@ import { kbBibleCommit, bibleCommitMessage } from '../../src/tools/kb-bible-comm
 import { BIBLE_FORMAT_VERSION } from '../../src/tools/kb-export.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // Legacy-bible backfill at kb_bible_commit: an entry carried over from a v2
 // bible (no source_file_hashes) gains the STORED basis the maintainer KB holds
@@ -114,7 +115,7 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
@@ -127,9 +128,9 @@ afterEach(() => {
   const leftovers = fs.readdirSync(sandboxTmp);
   fs.rmSync(rootDir, { recursive: true, force: true });
   expect(leftovers).toEqual([]);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_bible_commit legacy backfill', () => {
+describe('kb_bible_commit legacy backfill', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('attaches the stored basis to exactly the KB-held, HEAD-matching legacy entries; ids, count and text unchanged; one commit', async () => {
     // K = 2 legacy entries the KB holds with a basis matching HEAD.
     const k1 = await confirmed('Claim one', ['src/a.ts']);
@@ -243,7 +244,7 @@ describe('kb_bible_commit legacy backfill', () => {
   });
 });
 
-describe('bibleCommitMessage with a backfill count', () => {
+describe('bibleCommitMessage with a backfill count', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('keeps the pre-existing messages when nothing was backfilled', () => {
     expect(bibleCommitMessage(2, [], 5)).toBe('chore(kb): commit 2 confirmed entries to the knowledge bible -- 5 total');
     expect(bibleCommitMessage(0, [{ id: 'x', reason: 'superseded' }], 4, 0))

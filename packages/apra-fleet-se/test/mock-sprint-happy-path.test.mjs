@@ -67,7 +67,7 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
         // string (a single commandLog entry) -- split into two sequential
         // command() calls so this phase works on Windows PowerShell 5.1, which
         // rejects `&&` outright.
-        // auto-sprint-9: a THIRD command was added -- a failSoft fetch of the
+        // stabilization fix 9: a THIRD command was added -- a failSoft fetch of the
         // sprint branch itself (origin/<branch>), so real pushed sprint work
         // is adopted instead of always being force-reset to base. The mock's
         // git/gh interceptor succeeds for any command by default (it's a
@@ -95,16 +95,20 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
         // Exactly three here: run1 is a single-member sprint. The bd/dolt
         // version pin probes (`bd --version`, `dolt version`) run before
         // them, on every member, ahead of any beads set-up or pull.
-        const IDENTITY_PROBES = ['bd --version', 'dolt version', 'bd where --json', 'bd config get sync.remote --json', 'git remote get-url origin'];
+        const IDENTITY_PROBES = ['bd --version', '"$HOME/.apra-fleet/bin/dolt" version', 'dolt version', 'bd where --json', 'bd config get sync.remote --json', 'git remote get-url origin'];
         const identityEnd = IDENTITY_PROBES.length;
         assert.deepEqual(run1.commandLog.slice(0, identityEnd), IDENTITY_PROBES, `Expected the beads identity probes to open the commandLog, got: ${JSON.stringify(run1.commandLog.slice(0, 4))}`);
         // The backlog member's VCS-credential preflight (before its first
         // beads D-pull) adds one `git remote get-url origin` repo probe.
         const PREFLIGHT_PROBE = 'git remote get-url origin';
+        // The gate first lists the backlog member's work folder for a beads
+        // recovery backup an interrupted flattened-remote recovery left
+        // behind (beads-flatten-recovery.mjs).
+        const LEFTOVER_PROBE = "ls -1A -- '.'";
         const firstGitIdx = run1.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE);
         check(firstGitIdx > identityEnd, `Expected at least one pre-flight beads-health-gate command before the first git command, got commandLog: ${JSON.stringify(run1.commandLog)}`);
         check(
-            run1.commandLog.slice(identityEnd, firstGitIdx).every((c) => c === 'bd config get sync.remote --json' || c === 'bd dolt pull' || c === PREFLIGHT_PROBE),
+            run1.commandLog.slice(identityEnd, firstGitIdx).every((c) => c === 'bd config get sync.remote --json' || c === 'bd dolt pull' || c === PREFLIGHT_PROBE || c === LEFTOVER_PROBE),
             `Expected only the pre-flight beads-health gate's own bd command(s) before the first git command, got: ${JSON.stringify(run1.commandLog.slice(identityEnd, firstGitIdx))}`
         );
         // apra-fleet-co4: the branch-fetch succeeded (this mock's git/gh
@@ -484,7 +488,7 @@ test('mock sprint: multi-member doer pool distributes work and ensures branch on
         // member's checkout is never ensured, so both the per-member command-log
         // assertion and the per-member git-state assertion below FAIL; against the
         // fixed runner (ensure over the union of the pools) both PASS.
-        const ensureBranch = 'auto-sprint/mock-multidoer';
+        const ensureBranch = 'fleet-sprint/mock-multidoer';
         const ensureLog = multiDoer.commandLogDetailed.filter((e) => e.command.includes(`git checkout -B ${ensureBranch}`));
         const ensuredMembers = new Set(ensureLog.map((e) => e.member));
         check(
