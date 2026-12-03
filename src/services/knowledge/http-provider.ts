@@ -439,6 +439,14 @@ export interface KbServerCapabilities {
    * any; a server that does not list a filter is never sent it.
    */
   query_filters?: CitedFilterField[];
+  /**
+   * True when the server ranks kb_query with semantic (embedding) recall. The
+   * wire field is an optional top-level boolean (spec 2.9.1); absence or a
+   * non-boolean value reads as false here. Informational only: fleet sends
+   * the same kb_query request either way, so a server without it answers
+   * keyword-only as it always has.
+   */
+  semantic: boolean;
 }
 
 /**
@@ -450,6 +458,7 @@ export const KB_DEFAULT_CAPABILITIES: Readonly<KbServerCapabilities> = Object.fr
   contract: 'v1',
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list'] as KbRoute[],
   branch_aware: false,
+  semantic: false,
 });
 
 function defaultCapabilities(): KbServerCapabilities {
@@ -735,7 +744,7 @@ export class HttpKbProvider implements MemoryProvider {
   /**
    * GET /api/kb/capabilities exactly as the server answered it (kb_capabilities):
    * the validated body, unknown route names, query_filters and extra fields
-   * included (a query_filters that is not an array of strings is dropped),
+   * included (a query_filters that is not an array of strings, or a semantic that is not a boolean, is dropped),
    * never the normalized view capabilities() keeps for route gating. Same error semantics as that read: a server without the route
    * (404/501, or a body carrying none of contract/routes/branch_aware) yields
    * KB_DEFAULT_CAPABILITIES, a partially-typed body is E-KB-HTTP-UNSUPPORTED,
@@ -777,8 +786,14 @@ export class HttpKbProvider implements MemoryProvider {
     // strings. Such a field is dropped, so neither kb_capabilities nor route
     // gating reports a filter the server never validly listed; a well-formed
     // body is returned as the same object (byte-for-byte pass-through).
-    if ('query_filters' in caps && !isStringArray((caps as { query_filters?: unknown }).query_filters)) {
-      const { query_filters: _malformed, ...rest } = caps as Record<string, unknown>;
+    // semantic is additive the same way: a non-boolean value is dropped (read
+    // as false), never reported as a claim the server did not validly make.
+    const malformedFilters = 'query_filters' in caps && !isStringArray((caps as { query_filters?: unknown }).query_filters);
+    const malformedSemantic = 'semantic' in caps && typeof (caps as { semantic?: unknown }).semantic !== 'boolean';
+    if (malformedFilters || malformedSemantic) {
+      const rest = { ...(caps as Record<string, unknown>) };
+      if (malformedFilters) delete rest.query_filters;
+      if (malformedSemantic) delete rest.semantic;
       return rest;
     }
     return caps as Record<string, unknown>;
@@ -790,7 +805,12 @@ export class HttpKbProvider implements MemoryProvider {
     const caps = body as unknown as KbServerCapabilities;
     // Unknown route names are ignored: a newer server may list routes this client does not call.
     const routes = (caps.routes as string[]).filter((r): r is KbRoute => KNOWN_ROUTES.includes(r));
-    const read: KbServerCapabilities = { contract: caps.contract, routes, branch_aware: caps.branch_aware };
+    const read: KbServerCapabilities = {
+      contract: caps.contract,
+      routes,
+      branch_aware: caps.branch_aware,
+      semantic: (caps as { semantic?: unknown }).semantic === true,
+    };
     // query_filters is additive: absent, or not an array of strings (dropped by
     // fetchCapabilitiesBody), means the server honours no optional kb_query
     // filter. Unknown names are ignored.
