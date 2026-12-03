@@ -44,6 +44,7 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
+import { beginMemberKbOff, kbOffDeniedToolNames } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
@@ -238,6 +239,17 @@ export const executePromptSchema = z.object({
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
     'is also set.'
+  ),
+  kb_off: z.boolean().optional().describe(
+    'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
+    'true = the dispatched session is denied every kb_* tool where the provider CLI has a per-dispatch ' +
+    'deny flag (claude), whichever server the session connects to. On THIS server, for exactly the duration ' +
+    'of this call, member sessions opened for this member (not engine-origin ones) list no kb_* tools and a ' +
+    'kb_* call from one is refused with E-KB-OFF naming the KB-off sprint (sprint_id when given); this ' +
+    'covers local members only, since the session of a remote member uses its own server. A remote member on a ' +
+    'provider without a deny flag is not gated: a WARN is logged. The state is cleared when this call ends, ' +
+    'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
+    'Omitted/false = unchanged behavior.'
   ),
 }).strict();
 
@@ -722,11 +734,16 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   const resolution: PromptResolution = {};
   const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
   let result: string | ExecutePromptResult;
+  // kb_off: mark the member KB-off for exactly this call (released in the
+  // finally, however the call ends).
+  const releaseKbOff = beginKbOffForDispatch(input);
   try {
     result = await executePromptImpl(input, extra, tap, resolution);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
+  } finally {
+    releaseKbOff?.();
   }
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
@@ -750,6 +767,14 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
     return { ...result, structuredContent: { ...result.structuredContent, model, modelSource } };
   }
   return result;
+}
+
+/** Begin the member's KB-off hold for a kb_off dispatch; undefined when none applies. */
+function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefined {
+  if (input.kb_off !== true) return undefined;
+  const agentOrError = resolveMember(input.member_id, input.member_name);
+  if (typeof agentOrError === 'string') return undefined;
+  return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
 async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
@@ -1416,7 +1441,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     fork: forkDescriptor,
     projectId: agyProjectId,
     ...(sessionMcpPath ? { mcpConfigPath: sessionMcpPath } : {}),
+    // kb_off: the provider CLI denies the kb_* tools to the session, whichever
+    // server answers it (a remote member's own server never sees the hold).
+    ...(input.kb_off === true && provider.deniedToolsFlag ? { deniedTools: kbOffDeniedToolNames() } : {}),
   };
+  if (input.kb_off === true && !provider.deniedToolsFlag && agent.agentType !== 'local') {
+    scope.warn(`kb_off: provider ${provider.name} cannot deny tools per dispatch; this remote member's session still lists the kb_* tools (its kb_* calls show in session_stats)`);
+  }
 
   // apra-fleet issue #390: session log paths live on the MEMBER's machine, under
   // the MEMBER's home directory, joined with the MEMBER's OS convention. Before

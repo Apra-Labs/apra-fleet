@@ -411,6 +411,7 @@ paths:
                 target_issue: { type: string, description: "alias of issue" }
                 base_branch: { type: string, description: "alias of base" }
                 kbDemotionLoop: { type: string, enum: ["on", "off"] }
+                kb: { type: string, enum: ["on", "off"] }
                 decisionNotify:
                   description: decision-notify config (object or JSON string); see supervisor-api.md
                   oneOf: [ { type: object }, { type: string } ]
