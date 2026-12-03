@@ -1313,7 +1313,7 @@
       "source_file_hashes": {
         "src/services/knowledge/embedding/embed-queue.ts": "9f92d6bf99e117fb76a2aac96481c638bf9bae8a",
         "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
-        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133"
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f"
       }
     },
     {
@@ -1335,7 +1335,7 @@
       "updated_at": "2026-12-03T08:37:03.520Z",
       "source_file_hashes": {
         "src/services/knowledge/hybrid-rank.ts": "2522f334bdc0bbdb666c2a00202975f53e43f7ac",
-        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133"
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f"
       }
     },
     {
@@ -1381,7 +1381,7 @@
       "source_file_hashes": {
         "src/services/knowledge/embedding/embed-queue.ts": "9f92d6bf99e117fb76a2aac96481c638bf9bae8a",
         "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
-        "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133",
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f",
         "tests/knowledge/kb-embed-queue.test.ts": "4f9e59339cebdb1cf197e7ad45fd1baf91a5a340"
       }
     },
