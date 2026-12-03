@@ -210,7 +210,7 @@ describe('restart on a KB that already has vectors', () => {
       await vi.advanceTimersByTimeAsync(1);
       await settle(() => e.state.state === 'ready');
       expect(factory).toHaveBeenCalledTimes(2);
-      expect(log.mock.calls.filter(([m]) => /retry/.test(String(m)))).toHaveLength(2);
+      expect(log.mock.calls.filter(([m]) => /retrying in|loaded after 1 failure;/.test(String(m)))).toHaveLength(2);
       expect((await semanticHits(p, e, PARAPHRASE))[0]).toBe(target);
     } finally {
       p.close();

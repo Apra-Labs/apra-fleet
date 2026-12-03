@@ -191,6 +191,40 @@ describe('Embedder backoff in a load-then-crash loop', () => {
   });
 });
 
+describe('Embedder recovery log', () => {
+  it('counts only the failures since the model was last ready', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    let loads = 0;
+    const lost: ((reason: string) => void)[] = [];
+    const factory = vi.fn<EmbeddingRuntimeFactory>(async () => {
+      if (++loads === 1) throw new Error('first load fails');
+      return {
+        dims: 4,
+        async embed(texts: string[]) { return texts.map(() => Float32Array.from([1, 0, 0, 0])); },
+        onLost(cb: (reason: string) => void) { lost.push(cb); },
+      };
+    });
+    const lines: string[] = [];
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: factory, log: (m) => lines.push(m), retry: { initialMs: 20, maxMs: 20 } });
+    const waitFor = async (ok: () => boolean) => {
+      const end = Date.now() + 5000;
+      while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+    };
+    const counts = () => lines.map((l) => /loaded (?:on retry|after) (\d+)/.exec(l)?.[1]).filter((n): n is string => n !== undefined);
+    try {
+      expect(await e.embedQuery('q1')).toBeNull(); // the failed first load
+      await waitFor(() => e.state.state === 'ready');
+      // Only queries ran (no document batch), then the worker is lost once.
+      expect(await e.embedQuery('q2')).not.toBeNull();
+      for (const cb of lost.splice(0)) cb('worker exited');
+      await waitFor(() => counts().length >= 2);
+      expect(counts()).toEqual(['1', '1']);
+    } finally {
+      await e.close();
+    }
+  });
+});
+
 describe('Embedder document batch deadline', () => {
   it('a hung worker (alive, never answers a batch) is terminated and marked failed; queries are not cut', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));

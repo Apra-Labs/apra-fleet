@@ -140,6 +140,8 @@ export class Embedder {
    * backing off further instead of reloading every 60 s.
    */
   private failures = 0;
+  /** Failures since the runtime was last ready: for the recovery log line only. */
+  private failedSinceReady = 0;
   private retryTimer: NodeJS.Timeout | null = null;
   private readonly readyListeners = new Set<() => void>();
   /** Query text -> vector (or the in-flight embedding), oldest first. See embedQuery. */
@@ -341,6 +343,7 @@ export class Embedder {
   private scheduleRetry(profile: EmbeddingProfile): number {
     try { this.failedFolderSig = this.store.folderSignature?.(profile) ?? null; } catch { this.failedFolderSig = null; }
     this.failures++;
+    this.failedSinceReady++;
     const delay = embedderRetryDelayMs(this.failures, this.retryInitialMs, this.retryMaxMs);
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
@@ -366,6 +369,7 @@ export class Embedder {
     this.runtime = null;
     this.loading = null;
     this.failures = 0;
+    this.failedSinceReady = 0;
     if (this.choice.kind === 'enabled') {
       this.current = { state: 'idle', modelId: this.choice.profile.modelId, revision: this.choice.profile.revision };
     }
@@ -411,8 +415,10 @@ export class Embedder {
         this.current = { state: 'ready', ...ids, dims: runtime.dims };
         this.loading = null;
         runtime.onLost?.((reason) => { if (this.runtime === runtime) this.markLost(reason); });
-        if (this.failures > 0) {
-          this.log(`embedding model ${profile.modelId}@${profile.revision} loaded on retry ${this.failures}; semantic search on`);
+        if (this.failedSinceReady > 0) {
+          const n = this.failedSinceReady;
+          this.log(`embedding model ${profile.modelId}@${profile.revision} loaded after ${n} failure${n === 1 ? '' : 's'}; semantic search on`);
+          this.failedSinceReady = 0;
         }
         for (const cb of [...this.readyListeners]) {
           try { cb(); } catch { /* a listener must not break the load */ }
