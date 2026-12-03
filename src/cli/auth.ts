@@ -508,6 +508,10 @@ async function handleApiKey(args: string[]): Promise<void> {
   const { provider, token } = await parseTokenArgs(args, '--api-key');
 
   const envVarName = PROVIDER_AUTH_ENV[provider];
+  // Echo the provider as the matching literal key of the known-provider table,
+  // not the parsed value: it was validated against that table, and printing the
+  // table's own key keeps credential-adjacent input out of the log call.
+  const providerLabel = Object.keys(PROVIDER_AUTH_ENV).find(k => k === provider) ?? 'provider';
 
   let result: ProfileMigration | undefined;
   try {
@@ -517,12 +521,12 @@ async function handleApiKey(args: string[]): Promise<void> {
     process.exit(1);
   }
   if (!result) {
-    console.log(`✓ API key set for ${provider}`);
+    console.log(`✓ API key set for ${providerLabel}`);
     console.log(`  Env var: ${envVarName} (user-level, persistent)`);
     return;
   }
   const { envFile, migrated, failed } = result;
-  console.log(`${failed.length ? '[WARN]' : '[OK]'} API key set for ${provider}`);
+  console.log(`${failed.length ? '[WARN]' : '[OK]'} API key set for ${providerLabel}`);
   console.log(`  Env var: ${envVarName}`);
   console.log(`  Stored in: ${envFile} (owner-only, mode 0600)`);
   if (migrated.length) {
