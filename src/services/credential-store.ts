@@ -157,7 +157,7 @@ function readRemovedConfirmAsAllow(file: CredentialFile): CredentialFile {
     confirmReadAsAllow.add(rec);
     if (!loggedConfirmRecords.has(name)) {
       loggedConfirmRecords.add(name);
-      logLine('credential_store', `secret '${name}' has the removed network policy confirm; treating it as allow. Use apra-fleet secret --update ${name} --deny to block network commands.`);
+      logLine('credential_store', `secret '${name}' has network_policy confirm; a stored confirm reads as allow. Use apra-fleet secret --update ${name} --deny to block network commands.`);
     }
   }
   return file;

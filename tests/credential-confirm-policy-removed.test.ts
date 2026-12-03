@@ -163,7 +163,7 @@ describe('a stored record with network_policy confirm', () => {
     const lines = policyLogLines(s);
     expect(lines).toHaveLength(1);
     expect(lines[0][0]).toBe('credential_store');
-    expect(String(lines[0][1])).toContain('treating it as allow');
+    expect(String(lines[0][1])).toContain('a stored confirm reads as allow');
   });
 
   it('a later save of that record stores allow', () => {
@@ -244,7 +244,7 @@ describe('using an old confirm record', () => {
 });
 
 describe('a caller still passing network_policy confirm', () => {
-  const removed = /network_policy confirm was removed\. Use allow or deny\./;
+  const removed = /network_policy is allow or deny; a stored confirm reads as allow\./;
 
   it('credential_store_set is refused with the reason, and no value is asked for', async () => {
     const client = await mcpClient();

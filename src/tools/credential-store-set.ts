@@ -4,11 +4,11 @@ import { decryptPassword } from '../utils/crypto.js';
 import { credentialSetValue, getTasksHoldingStaleSecret, hasPersistentRecord, isLiveSecret, secretBoundBy, sessionSetBlockedByExpiredPersistent, sessionValueOverPersistentRefusal, staleTaskNotice } from '../services/credential-store.js';
 import { logLine } from '../utils/log-helpers.js';
 
-/** A caller still passing the removed `confirm` policy is told so, not given a bare enum error. */
+/** A caller passing `confirm` is told the rule, not given a bare enum error. */
 export const networkPolicySchema = z.enum(['allow', 'deny'], {
   errorMap: (_issue, ctx) => ({
     message: ctx.data === 'confirm'
-      ? 'network_policy confirm was removed. Use allow or deny.'
+      ? 'network_policy is allow or deny; a stored confirm reads as allow.'
       : ctx.defaultError,
   }),
 });

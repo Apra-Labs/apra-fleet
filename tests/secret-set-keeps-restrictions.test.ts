@@ -173,7 +173,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     seed(3600);
     await expect(runSecret(['--update', NAME, '--confirm'])).rejects.toMatchObject({ code: 1 });
     expect(rec()!.network_policy).toBe('deny');
-    expect(stderr()).toContain('--confirm was removed');
+    expect(stderr()).toContain('--confirm is not an option');
   });
 
   it('--update --allow --deny exits non-zero and changes nothing', async () => {

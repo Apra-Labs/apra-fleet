@@ -183,7 +183,7 @@ async function handleLive(args: string[]): Promise<void> {
 
 /** `--confirm` went with the confirm network policy; a stale script gets the reason, not a usage line. */
 function refuseRemovedConfirm(): void {
-  console.error('x --confirm was removed: the confirm network policy no longer exists.');
+  console.error('x --confirm is not an option: network_policy is allow or deny.');
   console.error('  Choose a policy instead: apra-fleet secret --update <name> --allow, or --deny.');
   process.exit(1);
 }
@@ -623,7 +623,7 @@ async function handleSet(args: string[]): Promise<void> {
     }
   } else if (outcome.kind === 'delivered' && outcome.stored === false && explicitPersist === undefined && !serverLaunched) {
     // A hand-typed --set answered a request that said it only uses the value.
-    console.error(`  Not stored: the waiting request only uses this value. Add --persist to also keep it as secret ${name}.`);
+    console.error(`  Not kept as secret ${name}: the waiting request only uses this value. Add --persist to also keep it as secret ${name}.`);
   } else if (explicitPersist) {
     // Delivered to a request that does not store it. Only a typed --persist
     // also stores it here: a server-launched window (no flag) must not keep a

@@ -152,7 +152,7 @@ describe('runSecret: the removed --confirm', () => {
   ])('%j says it was removed and exits 1 without touching the store', async (args) => {
     await expect(runSecret(args)).rejects.toThrow(ExitError);
     expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errSpy.mock.calls.flat().join('\n')).toContain('--confirm was removed');
+    expect(errSpy.mock.calls.flat().join('\n')).toContain('--confirm is not an option');
     expect(mockCredentialUpdate).not.toHaveBeenCalled();
   });
 });
@@ -351,7 +351,7 @@ describe('runSecret --set', () => {
       expect(mockCredentialSet).not.toHaveBeenCalled();
       const msg = errSpy.mock.calls.flat().join('\n');
       expect(msg).toContain('delivered');
-      expect(msg).not.toContain('Not stored');
+      expect(msg).not.toContain('Not kept as secret');
       expect(msg).not.toContain('Unknown option');
     });
 
@@ -360,7 +360,7 @@ describe('runSecret --set', () => {
       await runSecret(['--set', 'my_secret', '--ask-persist']);
       expect(sent().persist).toBe(true);
       expect(mockCredentialSet).not.toHaveBeenCalled();
-      expect(errSpy.mock.calls.flat().join('\n')).not.toContain('Not stored');
+      expect(errSpy.mock.calls.flat().join('\n')).not.toContain('Not kept as secret');
     });
 
     it('an explicit --persist:false is not asked again', async () => {
@@ -374,7 +374,7 @@ describe('runSecret --set', () => {
       expect(mockCredentialSet).not.toHaveBeenCalled();
       const msg = errSpy.mock.calls.flat().join('\n');
       expect(msg).toContain('delivered');
-      expect(msg).not.toContain('Not stored');
+      expect(msg).not.toContain('Not kept as secret');
     });
 
     it('--ask-persist is not in the help text', async () => {
@@ -424,9 +424,9 @@ describe('runSecret --set', () => {
     // A hand-typed command says the value was not kept and how to keep it;
     // the server-opened window (closed on delivery) does not.
     const msg = errSpy.mock.calls.flat().join('\n');
-    const note = 'Not stored: the waiting request only uses this value. Add --persist to also keep it as secret my_secret.';
+    const note = 'Not kept as secret my_secret: the waiting request only uses this value. Add --persist to also keep it as secret my_secret.';
     if (flags.length === 0) expect(msg).toContain(note);
-    else expect(msg).not.toContain('Not stored');
+    else expect(msg).not.toContain('Not kept as secret');
   });
 
   it('delivered to a request that stores it: not stored again, and typed flags are said not to apply', async () => {

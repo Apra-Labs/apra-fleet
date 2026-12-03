@@ -49,7 +49,7 @@ export default {
     "src/services/stall/read-log-tail.ts": 1,
     "src/services/statusline.ts": 6,
     "src/services/task-cleanup.ts": 1,
-    "src/services/tool-registry.ts": 3,
+    "src/services/tool-registry.ts": 2,
     "src/services/update-check.ts": 2,
     "src/services/vcs/github.ts": 1,
     "src/smoke-test.ts": 6,

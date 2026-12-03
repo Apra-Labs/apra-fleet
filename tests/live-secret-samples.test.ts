@@ -31,7 +31,7 @@ if (!WIN && !hasJq) console.warn('[live-secret-samples] jq not found: the bash s
 
 const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const TOKEN = `tok-SAMPLE-${RUN}`;
-const SECRET = `sp-SAMPLE-CANARY-${RUN}`;
+const SECRET = `SAMPLE-CANARY-${RUN}`;
 const EXPIRES_ON = 4_102_444_800; // 2100-01-01T00:00:00Z
 
 /** The fenced block right after the sample's marker. */
@@ -103,22 +103,21 @@ describe.skipIf(WIN || !hasJq)('bash samples (POSIX, needs jq)', () => {
     const out = await mint(`cli_${RUN}`, { inline: inlineOf('cli-bash') });
     expect(out.token).toBe(TOKEN);
     expect(Date.parse(out.expiresAt)).toBe(EXPIRES_ON * 1000);
-    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource api://kb-app');
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource https://kb.example.test');
   });
 
   for (const [sampleName, firstArg, urlPart] of [
-    ['sp-bash', 'my-tenant', 'https://idp.example.test/my-tenant/oauth2/v2.0/token'],
     ['oauth-bash', 'https://idp.example.test/token', 'https://idp.example.test/token'],
   ] as const) {
     it(`${sampleName}: the bound secret reaches curl on stdin, never its command line`, async () => {
-      const secretName = `sp_${sampleName.replace('-', '_')}_${RUN}`;
+      const secretName = `cs_${sampleName.replace('-', '_')}_${RUN}`;
       names.push(secretName);
       credentialSet(secretName, SECRET, true, 'allow');
       const file = path.join(tmp, `${sampleName}.sh`);
       fs.writeFileSync(file, `${sample(sampleName)}\n`, { mode: 0o755 });
 
       const out = await mint(`live_${sampleName.replace('-', '_')}_${RUN}`, {
-        program: file, args: [firstArg, 'my-client', 'api://kb/.default'],
+        program: file, args: [firstArg, 'my-client', 'read'],
         env: [{ env: 'CLIENT_SECRET', value: `{{secret.${secretName}}}` }],
       });
 
@@ -162,7 +161,7 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
     const out = await mint(`cli_${RUN}`, { inline: inlineOf('cli-powershell').replace(/''/g, "'") });
     expect(out.token).toBe(TOKEN);
     expect(Date.parse(out.expiresAt)).toBe(EXPIRES_ON * 1000);
-    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource api://kb-app');
+    expect(fs.readFileSync(log('idp-cli.args'), 'utf8')).toContain('get-token --resource https://kb.example.test');
   }, 60_000);
 
   it('identity provider CLI, the registration line exactly as typed in Windows PowerShell, through the real CLI', () => {
@@ -182,14 +181,14 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
   }, 120_000);
 
   it('generic OAuth: the bound secret goes in the request body', async () => {
-    const secretName = `sp_oauth_${RUN}`;
+    const secretName = `oauth_${RUN}`;
     names.push(secretName);
     credentialSet(secretName, SECRET, true, 'allow');
     const file = path.join(tmp, 'mint-oauth.ps1');
     fs.writeFileSync(file, sample('oauth-powershell'));
 
     const out = await mint(`live_oauth_${RUN}`, {
-      program: file, args: [url, 'my-client', 'api://kb/.default'],
+      program: file, args: [url, 'my-client', 'read'],
       env: [{ env: 'CLIENT_SECRET', value: `{{secret.${secretName}}}` }],
     });
 
@@ -205,7 +204,7 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
     fs.mkdirSync(data);
     const cli = path.resolve(__dirname, '..', 'dist', 'index.js');
     const env = { ...process.env, APRA_FLEET_DATA_DIR: data };
-    const set = spawnSync(process.execPath, [cli, 'secret', '--set', 'sp_secret', '--persist', '-y'], { env, input: `${SECRET}\n`, encoding: 'utf-8' });
+    const set = spawnSync(process.execPath, [cli, 'secret', '--set', 'client_secret', '--persist', '-y'], { env, input: `${SECRET}\n`, encoding: 'utf-8' });
     expect(set.status).toBe(0);
     const file = path.join(tmp, 'mint-oauth.ps1');
     fs.writeFileSync(file, sample('oauth-powershell'));
@@ -215,7 +214,7 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
       .replace('C:\\kb\\mint-oauth.ps1', `"${file}"`)
       .replace('<token-url>', url)
       .replace('<client-id>', 'my-client')
-      .replace('<scope>', 'api://kb/.default');
+      .replace('<scope>', 'read');
 
     // Not spawnSync: the script calls the token server running in this process.
     const child = spawn(windowsSystemTool('powershell') as string, [
@@ -232,7 +231,7 @@ describe.skipIf(!WIN)('PowerShell samples (Windows)', () => {
     expect(r.stdout).toMatch(/^OK: expires /);
     expect(new URLSearchParams(bodies[bodies.length - 1]).get('client_secret')).toBe(SECRET);
     const stored = JSON.parse(fs.readFileSync(path.join(data, 'credentials.json'), 'utf-8')).credentials.KB_TOKEN;
-    expect(stored.bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'sp_secret' }]);
+    expect(stored.bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'client_secret' }]);
   }, 120_000);
 });
 
@@ -263,7 +262,7 @@ function dataDirWithBoundSecret(): string {
   const data = path.join(tmp, 'data');
   fs.mkdirSync(data, { recursive: true });
   const cli = path.resolve(__dirname, '..', 'dist', 'index.js');
-  const set = spawnSync(process.execPath, [cli, 'secret', '--set', 'sp_secret', '--persist', '-y'], {
+  const set = spawnSync(process.execPath, [cli, 'secret', '--set', 'client_secret', '--persist', '-y'], {
     env: { ...process.env, APRA_FLEET_DATA_DIR: data }, input: `${SECRET}\n`, encoding: 'utf-8',
   });
   expect(set.status).toBe(0);
@@ -303,12 +302,11 @@ describe.skipIf(WIN || !hasJq)('bash registration lines as typed, through the re
     expect(fs.readFileSync(log('curl.args'), 'utf8')).toContain('https://idp.example.test/token');
     expect(fs.readFileSync(log('curl.args'), 'utf8')).not.toContain(SECRET);
     expect(fs.readFileSync(log('curl.stdin'), 'utf8')).toBe(SECRET);
-    expect(storedLive(data).bindings).toEqual([{ env: 'FLEET_SECRET_sp_secret', secret: 'sp_secret' }]);
+    expect(storedLive(data).bindings).toEqual([{ env: 'FLEET_SECRET_client_secret', secret: 'client_secret' }]);
   }, 60_000);
 
   for (const [script, register, placeholder, values, urlPart] of [
-    ['sp-bash', 'sp-bash-register', '/opt/kb/mint-sp.sh', ['<tenant>', 'my-tenant', '<client-id>', 'my-client', '<scope>', 'api://kb/.default'], 'https://idp.example.test/my-tenant/oauth2/v2.0/token'],
-    ['oauth-bash', 'oauth-bash-register', '/opt/kb/mint-oauth.sh', ['<token-url>', 'https://idp.example.test/token', '<client-id>', 'my-client', '<scope>', 'api://kb/.default'], 'https://idp.example.test/token'],
+    ['oauth-bash', 'oauth-bash-register', '/opt/kb/mint-oauth.sh', ['<token-url>', 'https://idp.example.test/token', '<client-id>', 'my-client', '<scope>', 'read'], 'https://idp.example.test/token'],
   ] as const) {
     it(`script file ${script}: the file as printed, the line as typed`, async () => {
       const data = dataDirWithBoundSecret();
@@ -320,7 +318,7 @@ describe.skipIf(WIN || !hasJq)('bash registration lines as typed, through the re
       expect(fs.readFileSync(log('curl.args'), 'utf8')).toContain(urlPart);
       expect(fs.readFileSync(log('curl.args'), 'utf8')).not.toContain(SECRET);
       expect(fs.readFileSync(log('curl.stdin'), 'utf8')).toBe(SECRET);
-      expect(storedLive(data).bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'sp_secret' }]);
+      expect(storedLive(data).bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'client_secret' }]);
     }, 60_000);
   }
 });
@@ -354,7 +352,7 @@ describe.skipIf(!WIN)('PowerShell registration lines as typed, through the real 
     expectRegistered(await typedInShell(line, data));
     expect(lastBody.get('client_secret')).toBe(SECRET);
     expect(lastBody.get('grant_type')).toBe('client_credentials');
-    expect(storedLive(data).bindings).toEqual([{ env: 'FLEET_SECRET_sp_secret', secret: 'sp_secret' }]);
+    expect(storedLive(data).bindings).toEqual([{ env: 'FLEET_SECRET_client_secret', secret: 'client_secret' }]);
   }, 120_000);
 
   it('script file .bat: the file as printed, the line as typed', async () => {
@@ -365,31 +363,31 @@ describe.skipIf(!WIN)('PowerShell registration lines as typed, through the real 
       .replace('C:\\kb\\mint-oauth.bat', `"${file}"`)
       .replace('<token-url>', url)
       .replace('<client-id>', 'my-client')
-      .replace('<scope>', 'api://kb/.default');
+      .replace('<scope>', 'read');
     expectRegistered(await typedInShell(line, data));
     expect(lastBody.get('client_secret')).toBe(SECRET);
     expect(lastBody.get('client_id')).toBe('my-client');
-    expect(lastBody.get('scope')).toBe('api://kb/.default');
-    expect(storedLive(data).bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'sp_secret' }]);
+    expect(lastBody.get('scope')).toBe('read');
+    expect(storedLive(data).bindings).toEqual([{ env: 'CLIENT_SECRET', secret: 'client_secret' }]);
   }, 120_000);
 });
 
 describe('the samples are present and carry no value', () => {
   it('every sample exists and references secrets only by placeholder or env var', () => {
     for (const name of [
-      'cli-bash', 'cli-powershell', 'oauth-inline-bash', 'oauth-inline-powershell', 'sp-bash', 'sp-bash-register',
+      'cli-bash', 'cli-powershell', 'oauth-inline-bash', 'oauth-inline-powershell', 
       'oauth-bash', 'oauth-bash-register', 'oauth-powershell', 'oauth-powershell-register', 'oauth-bat', 'oauth-bat-register',
     ]) {
       expect(sample(name).length).toBeGreaterThan(0);
     }
-    expect(sample('sp-bash')).toContain('"$CLIENT_SECRET"');
+    expect(sample('oauth-bash')).toContain('"$CLIENT_SECRET"');
     expect(sample('oauth-powershell')).toContain('$env:CLIENT_SECRET');
     expect(sample('oauth-bat')).toContain('$env:CLIENT_SECRET');
     expect(sample('oauth-bat')).not.toContain('%CLIENT_SECRET%');
   });
 
   it('no registration sample needs a bare --, which npm\'s PowerShell shim drops', () => {
-    for (const name of ['sp-bash-register', 'oauth-bash-register', 'oauth-powershell-register', 'oauth-bat-register']) {
+    for (const name of ['oauth-bash-register', 'oauth-powershell-register', 'oauth-bat-register']) {
       expect(sample(name)).not.toContain(' -- ');
     }
   });

@@ -30,7 +30,7 @@ const STDERR_CANARY = 'stderr-E2E-CANARY-6e2a90f3';
 const CLI_ARGS = [
   'get-token',
   '--resource', 'https://kb.example.test',
-  '--tenant', 'tenant with spaces and "double quotes" and \'single\'',
+  '--account', 'account with spaces and "double quotes" and \'single\'',
 ];
 
 let tmp: string;

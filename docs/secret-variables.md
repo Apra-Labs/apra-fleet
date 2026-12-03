@@ -348,59 +348,37 @@ put in your CLI's own command, flags and field names. `expires_on` becomes
 
 <!-- live-secret-sample:cli-bash -->
 ```bash
-apra-fleet secret --live KB_TOKEN --inline 'idp-cli get-token --resource api://kb-app --query "{t:accessToken,e:expires_on}" -o json | jq -c "{token:.t, expires_at:(.e|todate)}"'
+apra-fleet secret --live KB_TOKEN --inline 'idp-cli get-token --resource https://kb.example.test --query "{t:accessToken,e:expires_on}" -o json | jq -c "{token:.t, expires_at:(.e|todate)}"'
 ```
 
 **Sample: an identity provider's login CLI, PowerShell (Windows).**
 
 <!-- live-secret-sample:cli-powershell -->
 ```powershell
-apra-fleet secret --live KB_TOKEN --inline '$t = (idp-cli get-token --resource api://kb-app --query ''{t:accessToken,e:expires_on}'' -o json | Out-String) | ConvertFrom-Json; @{ token = $t.t; expires_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$t.e).ToString(''o'') } | ConvertTo-Json -Compress'
+apra-fleet secret --live KB_TOKEN --inline '$t = (idp-cli get-token --resource https://kb.example.test --query ''{t:accessToken,e:expires_on}'' -o json | Out-String) | ConvertFrom-Json; @{ token = $t.t; expires_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$t.e).ToString(''o'') } | ConvertTo-Json -Compress'
 ```
 
 **Sample: OAuth client credentials with a bound secret, bash (Linux, macOS).** The
-`{{secret.sp_secret}}` is bare, and reaches curl on stdin.
+`{{secret.client_secret}}` is bare, and reaches curl on stdin.
 
 <!-- live-secret-sample:oauth-inline-bash -->
 ```bash
-apra-fleet secret --live KB_TOKEN --inline 'printf %s {{secret.sp_secret}} | curl -fsS https://idp.example.test/token --data-urlencode grant_type=client_credentials --data-urlencode client_id=my-client --data-urlencode client_secret@- | jq -c "{token:.access_token, expires_at:((now|floor) + .expires_in | todate)}"'
+apra-fleet secret --live KB_TOKEN --inline 'printf %s {{secret.client_secret}} | curl -fsS https://idp.example.test/token --data-urlencode grant_type=client_credentials --data-urlencode client_id=my-client --data-urlencode client_secret@- | jq -c "{token:.access_token, expires_at:((now|floor) + .expires_in | todate)}"'
 ```
 
 **Sample: OAuth client credentials with a bound secret, PowerShell (Windows).**
 
 <!-- live-secret-sample:oauth-inline-powershell -->
 ```powershell
-apra-fleet secret --live KB_TOKEN --inline '$b = @{ grant_type = ''client_credentials''; client_id = ''my-client''; client_secret = {{secret.sp_secret}} }; $r = Invoke-RestMethod -UseBasicParsing -Method Post -Uri https://idp.example.test/token -Body $b; @{ token = $r.access_token; expires_at = [DateTimeOffset]::UtcNow.AddSeconds([long]$r.expires_in).ToString(''o'') } | ConvertTo-Json -Compress'
+apra-fleet secret --live KB_TOKEN --inline '$b = @{ grant_type = ''client_credentials''; client_id = ''my-client''; client_secret = {{secret.client_secret}} }; $r = Invoke-RestMethod -UseBasicParsing -Method Post -Uri https://idp.example.test/token -Body $b; @{ token = $r.access_token; expires_at = [DateTimeOffset]::UtcNow.AddSeconds([long]$r.expires_in).ToString(''o'') } | ConvertTo-Json -Compress'
 ```
 
-Store `sp_secret` first, in both: `apra-fleet secret --set sp_secret`.
+Store `client_secret` first, in both: `apra-fleet secret --set client_secret`.
 
 ### Examples: script-file helpers
 
 **`.sh`.** On Windows it runs under Git for Windows' bash, and `jq` and `curl` must
 be on the PATH there.
-
-**Sample: a tenant-scoped token endpoint, bash.** Save it as `/opt/kb/mint-sp.sh` and
-`chmod 755` it. The client secret goes to curl on stdin (`client_secret@-`), so
-it stays off curl's own command line too.
-
-<!-- live-secret-sample:sp-bash -->
-```bash
-#!/usr/bin/env bash
-# Usage: mint-sp.sh <tenant> <client-id> <scope>. The secret arrives in CLIENT_SECRET.
-set -euo pipefail
-printf '%s' "$CLIENT_SECRET" | curl -fsS "https://idp.example.test/$1/oauth2/v2.0/token" \
-  --data-urlencode 'grant_type=client_credentials' \
-  --data-urlencode "client_id=$2" \
-  --data-urlencode "scope=$3" \
-  --data-urlencode 'client_secret@-' \
-  | jq -c '{token:.access_token, expires_at:((now|floor) + .expires_in | todate)}'
-```
-
-<!-- live-secret-sample:sp-bash-register -->
-```bash
-apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' /opt/kb/mint-sp.sh <tenant> <client-id> <scope>
-```
 
 **Sample: generic OAuth client credentials, bash.** The same script for any token
 endpoint, taking its URL as the first argument.
@@ -420,13 +398,13 @@ printf '%s' "$CLIENT_SECRET" | curl -fsS "$1" \
 
 <!-- live-secret-sample:oauth-bash-register -->
 ```bash
-apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' /opt/kb/mint-oauth.sh <token-url> <client-id> <scope>
+apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.client_secret}}' /opt/kb/mint-oauth.sh <token-url> <client-id> <scope>
 ```
 
 **`.ps1`.** On Linux and macOS it runs under `pwsh`.
 
-**Sample: generic OAuth client credentials, PowerShell** (a tenant-scoped
-endpoint passes its full token URL). The secret goes in the request body, never
+**Sample: generic OAuth client credentials, PowerShell** (the endpoint is passed
+as its full token URL). The secret goes in the request body, never
 on a command line. Save it as `C:\kb\mint-oauth.ps1`.
 
 <!-- live-secret-sample:oauth-powershell -->
@@ -439,7 +417,7 @@ $r = Invoke-RestMethod -UseBasicParsing -Method Post -Uri $TokenUrl -Body $body
 
 <!-- live-secret-sample:oauth-powershell-register -->
 ```powershell
-apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' C:\kb\mint-oauth.ps1 <token-url> <client-id> <scope>
+apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.client_secret}}' C:\kb\mint-oauth.ps1 <token-url> <client-id> <scope>
 ```
 
 Keep `--env` values in quotes: PowerShell reads unquoted braces as a script block.
@@ -459,5 +437,5 @@ exit /b %errorlevel%
 
 <!-- live-secret-sample:oauth-bat-register -->
 ```powershell
-apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.sp_secret}}' C:\kb\mint-oauth.bat <token-url> <client-id> <scope>
+apra-fleet secret --live KB_TOKEN --env 'CLIENT_SECRET={{secret.client_secret}}' C:\kb\mint-oauth.bat <token-url> <client-id> <scope>
 ```
