@@ -10,7 +10,8 @@ import { resolveRepositoryIdentity } from './repository-header.js';
 import type { MemoryProvider } from './types.js';
 import { FLEET_DIR } from '../../paths.js';
 import { logWarn } from '../../utils/log-helpers.js';
-import { getEmbedder } from './embedding/embedder.js';
+import { getEmbedder, getEmbeddingState } from './embedding/embedder.js';
+import type { EmbedderState } from './embedding/embedder.js';
 import type { EmbedderSource } from './embedding/embed-queue.js';
 
 /**
@@ -27,6 +28,20 @@ import type { EmbedderSource } from './embedding/embed-queue.js';
  */
 export function kbEmbedderSource(): EmbedderSource | null {
   return process.env.APRA_FLEET_KB_EMBED === 'off' ? null : getEmbedder;
+}
+
+/**
+ * True when this process has embedding switched off by the environment
+ * (APRA_FLEET_KB_EMBED=off). The one decision shared by provider wiring,
+ * fleet_status and kb_session_prime, so they cannot disagree.
+ */
+export function kbEmbeddingOffByEnv(): boolean {
+  return kbEmbedderSource() === null;
+}
+
+/** The embedder state to report: disabled when the environment turns embedding off, else the process embedder's. Never loads a model. */
+export function kbReportedEmbeddingState(): EmbedderState {
+  return kbEmbeddingOffByEnv() ? { state: 'disabled' } : getEmbeddingState();
 }
 
 export interface KbProviders {

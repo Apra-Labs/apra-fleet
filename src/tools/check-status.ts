@@ -24,7 +24,8 @@ import { checkVersionMismatch, type VersionMismatch } from '../services/version-
 import { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { listKbScopes, knowledgeRootDir, GLOBAL_KB_SCOPE, type KbScopeLocation } from '../services/knowledge/kb-scopes.js';
 import { resolveProjectSlug } from '../services/knowledge/project-slug.js';
-import { getEmbeddingState, type EmbedderState } from '../services/knowledge/embedding/embedder.js';
+import type { EmbedderState } from '../services/knowledge/embedding/embedder.js';
+import { kbReportedEmbeddingState, kbEmbeddingOffByEnv } from '../services/knowledge/kb-providers.js';
 import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
 import { readKbConfigFromDisk, kbToolProfileWarning, type KbConfigResult } from '../services/knowledge/kb-config.js';
 import { getKbHttpAuthState } from '../services/knowledge/kb-http-auth-state.js';
@@ -522,7 +523,7 @@ export interface KbHealth {
   /**
    * The local embedding model on this host (KB config embedding.model):
    * idle (configured, loads on first use), downloading, loading, ready (with
-   * dims), disabled ('none'), or failed with the reason. downloading, failed
+   * dims), disabled ('none' or APRA_FLEET_KB_EMBED=off), or failed with the reason. downloading, failed
    * and disabled also carry the reason and the fix command. Semantic search is
    * off unless ready; keyword and anchor search never depend on it.
    */
@@ -652,8 +653,8 @@ function safeCredentialHealth(config: KbConfigResult): KbHttpCredentialHealth | 
 /** The embedding state, never loading a model; undefined only if reading it failed unexpectedly. */
 function safeEmbeddingState(): (EmbedderState & { reason?: string; fix?: string }) | undefined {
   try {
-    const state = getEmbeddingState();
-    const notice = embeddingNotice(state);
+    const state = kbReportedEmbeddingState();
+    const notice = embeddingNotice(state, kbEmbeddingOffByEnv());
     return notice ? { ...state, reason: notice.reason, fix: notice.fix } : state;
   } catch {
     return undefined;
@@ -767,7 +768,7 @@ export function kbCredentialCompactLine(c: KbHttpCredentialHealth): string {
 
 /** Render the one compact line for the local embedding model. */
 export function kbEmbeddingCompactLine(e: EmbedderState): string {
-  const notice = embeddingNotice(e);
+  const notice = embeddingNotice(e, kbEmbeddingOffByEnv());
   if (notice) return notice.line;
   switch (e.state) {
     case 'ready':
@@ -827,7 +828,7 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
     // here; otherwise this short form stays as it is, with no KB section.
     const toolProfileWarning = kbToolProfileWarning();
     // An embedding model that is downloading, failed or off is shown here too.
-    const embeddingLine = embeddingNotice(safeEmbeddingState())?.line;
+    const embeddingLine = embeddingNotice(safeEmbeddingState(), kbEmbeddingOffByEnv())?.line;
     if (format === 'json') {
       const kbHealth = toolProfileWarning || embeddingLine ? await kbHealthSummary() : null;
       return JSON.stringify({ version: serverVersion, summary: { total: 0, online: 0, offline: 0 }, members: [], ...(kbHealth ? { kbHealth } : {}) });

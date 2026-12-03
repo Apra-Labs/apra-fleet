@@ -16,7 +16,8 @@ export interface EmbeddingNotice {
 
 const KEYWORD_NOTE = 'keyword and anchor search serve meanwhile';
 
-export function embeddingNotice(e: EmbedderState | undefined): EmbeddingNotice | null {
+/** offByEnv: the disabled state comes from APRA_FLEET_KB_EMBED=off rather than the embedding.model setting. */
+export function embeddingNotice(e: EmbedderState | undefined, offByEnv = false): EmbeddingNotice | null {
   if (!e) return null;
   switch (e.state) {
     case 'downloading': {
@@ -32,8 +33,11 @@ export function embeddingNotice(e: EmbedderState | undefined): EmbeddingNotice |
     case 'disabled': {
       // A deliberate setting, not a fault: state it and how to change it,
       // without urging anyone to undo it.
-      const reason = 'embedding.model is none';
-      const fix = 'set in the KB config; apra-fleet kb embedding <model name> (or kb_setup embedding_model) changes it';
+      const byEnv = offByEnv;
+      const reason = byEnv ? 'APRA_FLEET_KB_EMBED=off in the server environment' : 'embedding.model is none';
+      const fix = byEnv
+        ? 'unset APRA_FLEET_KB_EMBED and restart the server to turn it on'
+        : 'set in the KB config; apra-fleet kb embedding <model name> (or kb_setup embedding_model) changes it';
       return { state: 'off', reason, fix, line: `semantic search off: ${reason}, keyword and anchor search only -- ${fix}` };
     }
     default:

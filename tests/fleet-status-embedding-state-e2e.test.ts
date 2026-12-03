@@ -102,10 +102,14 @@ const configPath = path.join(FLEET_DIR, 'knowledge', 'config.json');
 let repo: string;
 let restoreGitConfig: () => void;
 let embedder: Embedder | null;
+const savedEmbedEnv = process.env.APRA_FLEET_KB_EMBED;
 
 const listSandboxes = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('fleet-embed-state-e2e-'));
 
 beforeEach(async () => {
+  // tests/setup.ts turns embedding off for the process; these cases exercise
+  // the real states, so start with it on and switch it off per case.
+  delete process.env.APRA_FLEET_KB_EMBED;
   restoreGitConfig = isolateGitConfig();
   backupAndResetRegistry();
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -122,6 +126,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  if (savedEmbedEnv === undefined) delete process.env.APRA_FLEET_KB_EMBED;
+  else process.env.APRA_FLEET_KB_EMBED = savedEmbedEnv;
   _setEmbedderForTest(null);
   // Release the held download first: close() waits for an in-flight load.
   for (const r of held) r.destroy();
@@ -216,6 +222,34 @@ async function primeOk(expectWarning: boolean): Promise<void> {
   if (expectWarning) expect(out.embedding_warning).toMatch(NOTICE_LINE);
   else expect(out.embedding_warning).toBeUndefined();
 }
+
+describe('APRA_FLEET_KB_EMBED=off', () => {
+  it('fleet_status reports disabled and kb_session_prime adds no warning, even with a model downloading', async () => {
+    mode = 'hold';
+    const e = pinEmbedder();
+    await captureOne();
+    e.warmUp();
+    await until(() => e.state.state === 'downloading' && held.length > 0, 'downloading state with bytes flowing');
+    process.env.APRA_FLEET_KB_EMBED = 'off';
+    const s = await seen();
+    expect(s.json.kbHealth.embedding.state).toBe('disabled');
+    expect(s.json.kbHealth.embedding.reason).toMatch(/APRA_FLEET_KB_EMBED=off/);
+    expect(s.json.kbHealth.embedding.fix).toMatch(/unset APRA_FLEET_KB_EMBED/);
+    expect(s.compact).not.toMatch(/downloads and loads on first use|downloading/);
+    await primeOk(false);
+  });
+
+  it('fleet_status reports disabled for an idle model that would load on first use', async () => {
+    await kbSetup({ embedding_model: 'none' }, { folder: repo }).catch(() => undefined);
+    fs.writeFileSync(configPath, JSON.stringify({}));
+    pinEmbedder();
+    process.env.APRA_FLEET_KB_EMBED = 'off';
+    const s = await seen();
+    expect(s.json.kbHealth.embedding.state).toBe('disabled');
+    expect(s.compact).not.toMatch(/first use/);
+    await primeOk(false);
+  });
+});
 
 const withMembers = [false, true];
 

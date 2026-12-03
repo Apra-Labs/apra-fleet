@@ -12,9 +12,8 @@ import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
 import { OWN_BIBLE_REL, readCommittedBibleBlob } from '../services/knowledge/bible-blob-id.js';
 import { logWarn } from '../utils/log-helpers.js';
-import { getEmbeddingState } from '../services/knowledge/embedding/embedder.js';
 import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
-import { kbConfigSelectsHttp } from '../services/knowledge/kb-providers.js';
+import { kbConfigSelectsHttp, kbReportedEmbeddingState } from '../services/knowledge/kb-providers.js';
 
 export const kbSessionPrimeSchema = z.object({
   confidence: z.array(z.enum(['CONFIRMED', 'INFERRED', 'UNVERIFIED'])).min(1).optional()
@@ -224,7 +223,7 @@ function parseContextNeighbors(result: unknown): string[] {
 function withEmbeddingWarning(json: string): string {
   try {
     if (kbConfigSelectsHttp()) return json;
-    const notice = embeddingNotice(getEmbeddingState());
+    const notice = embeddingNotice(kbReportedEmbeddingState());
     if (!notice || notice.state === 'off') return json;
     const parsed = JSON.parse(json) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return json;

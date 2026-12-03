@@ -67,10 +67,13 @@ let priorConfig: string | null;
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-embed-integ-'));
   priorConfig = fs.existsSync(KB_CONFIG_PATH) ? fs.readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
+  // tests/setup.ts switches embedding off for the process; these cases need the real states.
+  vi.stubEnv('APRA_FLEET_KB_EMBED', '');
   _setEmbedderForTest(null);
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   _setEmbedderForTest(null);
   if (priorConfig !== null) fs.writeFileSync(KB_CONFIG_PATH, priorConfig);
   else fs.rmSync(KB_CONFIG_PATH, { force: true });

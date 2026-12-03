@@ -982,9 +982,8 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   that semantic search works on a host.
 - **Sandboxes and CI.** `APRA_FLEET_KB_EMBED=off` in the environment attaches
   no embedder to the KB providers of that process (the test suite sets it).
-  Known limitation: `fleet_status` and `kb_session_prime` read the process
-  embedder state directly and do not yet honour this variable, so under it
-  they can still describe the model as loading on first use.
+  `fleet_status` reports the embedding state as disabled under it (no
+  loading or downloading) and `kb_session_prime` adds no embedding warning.
 - **Remote http KB.** The embedder is attached to the local SQLite KB only. Over
   the http provider fleet sends the same `kb_query` request as ever, so a server
   without semantic support answers keyword-only and the call never fails because

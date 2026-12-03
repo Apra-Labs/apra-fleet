@@ -177,9 +177,11 @@ describe('kbHealthSummary (multi-scope, degraded-safe)', () => {
     kbRoot.dir = root;
     kbRoot.throwOnList = false;
     mockKbStats.mockReset();
+    // tests/setup.ts switches embedding off for the process; these cases need the real states.
+    vi.stubEnv('APRA_FLEET_KB_EMBED', '');
     _setEmbedderForTest(new Embedder({ choice: { kind: 'enabled', profile: DEFAULT_PROFILE } }));
   });
-  afterEach(() => { _setEmbedderForTest(null); rmSync(root, { recursive: true, force: true }); });
+  afterEach(() => { vi.unstubAllEnvs(); _setEmbedderForTest(null); rmSync(root, { recursive: true, force: true }); });
 
   it('absent knowledge dir degrades to an empty summary with an explicit "none yet" line', async () => {
     const { kbHealthSummary, kbHealthCompactLines } = await import('../src/tools/check-status.js');
