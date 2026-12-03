@@ -494,6 +494,11 @@ export class SqliteProvider implements MemoryProvider {
     this.embedQueue.attach(source);
   }
 
+  /** True while an embedder source is attached (hybrid recall and background embedding can run). */
+  get embedderAttached(): boolean {
+    return this.embedderSource !== null;
+  }
+
   /**
    * Stop background embedding for good WITHOUT closing the database (drops
    * the queue's embedder subscriptions and recheck timer). Reads keep working;
@@ -1706,8 +1711,10 @@ export class SqliteProvider implements MemoryProvider {
    * Semantic candidates below the active model's similarity floor
    * (profiles.ts SEMANTIC_FLOORS) are dropped. When that leaves no semantic
    * list the result is the plain keyword result, so loading a model changes
-   * nothing for a query it cannot help. The embedded text is opts.query only,
-   * never fts_terms (an identifier bag from an internal caller). Every id in
+   * nothing for a query it cannot help. A request carrying fts_terms takes
+   * the keyword path (null here): fts_terms decides the keyword match there,
+   * with or without a query, so hybrid would rank a different keyword list
+   * than the one the caller asked for. Every id in
    * the keyword list's top 5 is guaranteed a place in the first min(8, limit)
    * of the final order (keywordGuardFor / guardKeywordTop).
    */
@@ -1717,6 +1724,7 @@ export class SqliteProvider implements MemoryProvider {
     params: SQLInputValue[],
     limit: number,
   ): Promise<Record<string, unknown>[] | null> {
+    if (opts.fts_terms?.length) return null;
     const off = new Set(opts.disable_lists ?? []);
     const semanticText = capEmbedText(opts.query?.trim() ?? '', QUERY_EMBED_MAX_CHARS);
     const embedder = semanticText !== '' && !off.has('semantic') ? this.queryEmbedder() : null;

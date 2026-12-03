@@ -115,6 +115,21 @@ describe('kb_query hybrid ranking', () => {
     expect(off.results.map(e => e.id)).not.toContain(target.id);
   });
 
+  it('fts_terms with a query: the keyword path decides (fts_terms honoured), no semantic list', async () => {
+    const target = await capture({ title: 'Harbor ledger settlement order', summary: 'harbor ledger settles inbound before outbound' });
+    const gear = await capture({ title: 'Gearbox lubrication', summary: 'gearbox sprockets need grease' });
+    const emb = new ConceptEmbedder();
+    p.attachEmbedder(() => emb);
+    expect(await p.waitForEmbeddings(5000)).toBe(true);
+    const spy = vi.spyOn(emb, 'embedQuery');
+    const both = await p.query({ query: 'port journal reconcile arrivals departures', fts_terms: ['Gearbox'], confidence: ALL_TIERS as never, l1_only: true });
+    const termsOnly = await p.query({ fts_terms: ['Gearbox'], confidence: ALL_TIERS as never, l1_only: true });
+    expect(both.results.map(e => e.id)).toEqual(termsOnly.results.map(e => e.id));
+    expect(both.results.map(e => e.id)).toEqual([gear.id]);
+    expect(both.results.map(e => e.id)).not.toContain(target.id);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it('semantic: vectors alone find an entry (keyword list switched off)', async () => {
     const emb = new ConceptEmbedder();
     p.attachEmbedder(() => emb);
