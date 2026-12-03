@@ -445,7 +445,20 @@ export const BEADS_SETUP_COMMANDS = Object.freeze({
     plan: 'bd bootstrap --dry-run --json',
     bootstrap: 'bd bootstrap --yes',
     remoteList: 'bd dolt remote list --json',
-    addOrigin: (url) => `bd dolt remote add origin ${url}`,
+    // `--allow-git-origin` is bd's consent guard override: without it bd
+    // refuses a dolt remote whose URL matches the git origin ('matches the git
+    // origin'), which is the standard layout (beads on refs/dolt/data of the
+    // project's own origin). It is passed ONLY when the URL added is the
+    // sprint's expected beads remote (the operator's own sync.remote, already
+    // consented to via --expect-beads), compared with normalizeRemoteUrl
+    // (strips git+); any other URL is added without it and so stays refused.
+    // `bd bootstrap --yes` (no-database path) does not go through this guard:
+    // it clones from sync.remote and is not a `dolt remote add` (checked with
+    // the real pinned bd in beads-member-setup-git-origin-real-bd.test.mjs).
+    addOrigin: (url, expectedUrl) => {
+        const allow = typeof expectedUrl === 'string' && expectedUrl !== '' && normalizeRemoteUrl(url) === normalizeRemoteUrl(expectedUrl);
+        return `bd dolt remote add origin${allow ? ' --allow-git-origin' : ''} ${url}`;
+    },
     // The pull itself is NOT a command here: every dolt pull/push goes
     // through ./dolt-sync.mjs (DoltSync.syncBefore), which also brings its
     // transient-retry ladder and the reactive VCS-auth self-heal.
@@ -685,7 +698,7 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
                 { step: 'remote-list', url, origin: origin.url });
         }
         if (!origin) {
-            const addCmd = BEADS_SETUP_COMMANDS.addOrigin(url);
+            const addCmd = BEADS_SETUP_COMMANDS.addOrigin(url, url); // url IS the expected identity's syncRemote
             const add = await run(addCmd);
             if (!add.ok) {
                 throw setupFailed(member, `could not add the dolt remote 'origin' ('${addCmd}' -> ${summarizeRaw(add.error || add.output)})`, setupFix(url), { step: 'remote-add', url });
