@@ -72,7 +72,7 @@ describe('buildKbUsageSection', () => {
     });
 
     test('ASCII only and no bead ids, even for non-ASCII reasons', () => {
-        const s = buildKbUsageSection({ used: [{ id: ID(1), count: 1 }], wrong: [{ id: ID(2), count: 1, reasons: ['café is wrong'], offered: null, verdict: null }], roles: [] });
+        const s = buildKbUsageSection({ used: [{ id: ID(1), count: 1 }], wrong: [{ id: ID(2), count: 1, reasons: ['caf' + String.fromCharCode(233) + ' is wrong'], offered: null, verdict: null }], roles: [] });
         const { body } = bodyWith(s);
         assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(body), 'body is ASCII');
         assert.doesNotMatch(s.text, /apra-fleet-[a-z0-9]{4}/);
