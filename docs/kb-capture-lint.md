@@ -15,7 +15,8 @@ a `WARN:` line with the sprint's refused-capture count per rule. The role is not
   arrows (`->`, `<-`, `=>`). Every other non-ASCII character (letters in any script) is
   kept as written.
 - A title, summary or content over its maximum is cut to the maximum and ends with
-  ` [truncated]` (logged as `truncated -- ...`), not refused.
+  ` [truncated]` (logged as `truncated -- ...`), not refused. The rules judge the whole
+  text, so nothing past the cut escapes them.
 
 ## Rules
 
@@ -26,7 +27,7 @@ a `WARN:` line with the sprint's refused-capture count per rule. The role is not
 | placeholder | a double-brace placeholder token (`{{word.KEY}}`) outside code spans and fences |
 | secret | a token-shaped credential (provider token shapes, JWT, PEM private-key header, random-looking Bearer/Basic value) |
 | first-person | narrative first-person words (me, my, we, our, us, I) in the writer's own voice |
-| line-number-only | a `path:line` reference, or "line N" of or next to a source file name, when the capture names no symbol |
+| line-number-only | a `path:line` or "line N" reference when the capture names no symbol |
 | content-repeats-summary | content that adds almost nothing beyond the summary |
 
 The numeric bounds (maximums 160/500/2000) and thresholds are exported constants in
@@ -46,8 +47,9 @@ The numeric bounds (maximums 160/500/2000) and thresholds are exported constants
 - Line-reference detection needs a source-like extension. Extensions that are also
   country TLDs (`pl`, `sh`, `md`, `py`, `rs`, ...) count only on a single-label
   `name.ext` and never on a well-known port, so `api.example.pl:8443` is a host while
-  `kb.mjs:130` is a line reference. "line 1 of the CSV" names no source file and
-  `Node.js:18` is a product version. Known false negative: a one-label TLD-like file on
+  `kb.mjs:130` is a line reference. "line N of/in <name>" is not one when the name has
+  no source extension ("line 1 of the CSV", "Line 3 of the config"), and `Node.js:18`
+  is a product version. Known false negative: a one-label TLD-like file on
   a well-known port (`a.py:22`) is not seen as a line reference.
 - The secret shapes mirror the server's bible-export secret check; keep them in step.
 - Content that only repeats the summary is detected by normalised equality, by
@@ -66,7 +68,8 @@ The numeric bounds (maximums 160/500/2000) and thresholds are exported constants
 - Hint terms: `stripLocalAbsolutePaths` (`kb-hints.mjs`) reduces Windows-drive, UNC,
   `~/` and POSIX multi-segment paths to the file basename (or drops them) before role KB
   hints are tokenized, so hints do not vary with the local user name. A directory
-  segment may contain spaces and apostrophes; a URL is not a local path.
+  segment may contain spaces and apostrophes. A web URL is kept; a `file:` URL is
+  stripped like any local path.
 - kb-reconciler direct `kb_query` lookups pass an explicit `limit` and confidence list
   (a default member read returns slim rows, and `kb_list` never returns content).
 - Withdrawn-restore reporting at publish: a restore whose bible-commit push failed is

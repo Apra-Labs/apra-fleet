@@ -41,7 +41,15 @@ describe('role KB hints are stable across machines differing only by user name',
         for (const t of ['kb', 'startup', 'parsing', 'loader', 'parser', 'quoting']) assert.ok(terms.includes(t), `${t}: ${JSON.stringify(terms)}`);
     });
 
-    test('a URL is not a local path', () => {
+    test('a file: URL or a path after a colon is still stripped', () => {
+        const terms = cleanQueryTerms([
+            'Crash at file:///C:/Users/John Smith/repo/src/kb.mjs on load',
+            'Failed with cwd:/home/jsmith/repo/a.ts and error:C:\\Users\\jsmith\\x.ts',
+        ]);
+        for (const t of terms) assert.doesNotMatch(t, /john|smith|users|home|repo|[\\/]/i, JSON.stringify(terms));
+    });
+
+    test('a web URL is not a local path', () => {
         const terms = cleanQueryTerms(['See https://example.com/org/widget-cache/blob/main/src/eviction.ts for the code']);
         assert.ok(terms.some((t) => t.includes('widget-cache/blob/main/src/eviction.ts')), JSON.stringify(terms));
     });

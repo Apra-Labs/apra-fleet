@@ -69,14 +69,15 @@ function tokenize(text) {
 // tokenize splits off a drive colon): Windows drive (C:\ or C:/), UNC / rooted
 // backslash, home-relative (~/), and POSIX multi-segment absolute paths. A
 // directory segment may hold spaces and apostrophes (C:\Users\John Smith\,
-// /Users/O'Brien/); a URL (scheme://) is not a local path.
+// /Users/O'Brien/). A web URL (https://host/...) is kept; a file: URL or a
+// path after a colon (cwd:/home/...) is stripped.
 const PATH_EXCL = ',;:()\\[\\]{}"`<>!?=+*|\\\\/';
 const PATH_CHAR = `[^\\s${PATH_EXCL}]`;
 // Words joined by spaces; a word after a space never starts a new path (~/).
 const DIR_SEG = `${PATH_CHAR}+(?:[ \\t]+(?!~)${PATH_CHAR}+)*`;
 const DIRS = `(?:${DIR_SEG}[\\\\/])*`;
 const LOCAL_ABS_PATH_RE = new RegExp(
-    '(?<![A-Za-z0-9_.\\-/\\\\:])(?:'
+    '(?<![A-Za-z0-9_.\\-/\\\\])(?:'
     + `[A-Za-z]:[\\\\/]${DIRS}${PATH_CHAR}*`
     + `|\\\\{1,2}${DIRS}${PATH_CHAR}+`
     + `|~[\\\\/]${DIRS}${PATH_CHAR}*`

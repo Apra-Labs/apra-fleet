@@ -65,6 +65,10 @@ describe('vetKbWork capture lint', () => {
             assert.ok(c[field].endsWith(KB_TRUNCATED_MARKER), `${field} ends with the marker`);
         }
     });
+    test('text past the cap is still linted (a secret beyond the cut is refused)', () => {
+        const tok = 'ghp_' + 'A1b2'.repeat(6);
+        refusedWith({ content: `${'Eviction detail number. '.repeat(90)} The rejected header carried ${tok} upstream.` }, 'secret');
+    });
     test('role schema minimums (8/20/40) are not refused for length', () => {
         accepted({ title: 'abcdefgh', summary: 'twenty chars exactly', content: 'x'.repeat(10) + ' unique extra detail not in summary text.' });
     });
@@ -107,9 +111,10 @@ describe('vetKbWork capture lint', () => {
         accepted({ summary: 'Line 3 of the config sets the eviction limit for the widget cache.' });
         accepted({ summary: 'The image pins Node.js:18 because the cache client needs that runtime.' });
     });
-    test('line N tied to a source file is still a line reference', () => {
+    test('a bare line N, or line N of a source file, is still a line reference', () => {
         refusedWith({ summary: 'The cache evicts the oldest entry; see line 130 of kb.mjs for details.' }, 'line-number-only');
         refusedWith({ summary: 'The cache evicts the oldest entry; see widget-cache.ts line 42 for details.' }, 'line-number-only');
+        refusedWith({ summary: 'The cache evicts the oldest entry; see line 42 for the details.' }, 'line-number-only');
         refusedWith({ summary: 'The cache evicts the oldest entry; see App.js:12 for the details.' }, 'line-number-only');
     });
     test('line reference is allowed when a symbol is named', () => {

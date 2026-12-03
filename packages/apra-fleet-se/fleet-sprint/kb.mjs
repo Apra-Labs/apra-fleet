@@ -180,12 +180,12 @@ const KB_SRC_EXT = '[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs
 const KB_TLD_EXT = 'cc|md|mk|ml|mm|pl|py|rs|sh|tf';
 // Product names spelled like a .js file (Node.js:18 is a version, not a line).
 const KB_JS_PRODUCTS = 'Node|Next|Nuxt|Vue|Deno|Express|Ember|Three|Chart|Alpine|Solid|Nest';
-// A line-number reference: a path:digits token, or "line N" tied to a source
-// file name ("line 130 of kb.mjs", "kb.mjs line 130"). A path:digits token
+// A line-number reference: a path:digits token, or "line N" unless it is "line
+// N of/in <a name with no source extension>" ("line 1 of the CSV"). A path:digits token
 // names a source-like extension, with a separator (src/a.ts:42, C:\src\a.cs:7)
 // or as a bare file name (kb.mjs:130, a.test.ts:12). A hostname:port
 // (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not
-// one, and "line 1 of the CSV" names no source file. Extensions that are also
+// one. Extensions that are also
 // country TLDs (.pl, .sh, .md ...) count only as name.ext, so
 // api.example.pl:443 is a host, and never on a well-known port.
 // Known false negative: a one-label file of that kind on a well-known port
@@ -194,8 +194,7 @@ const KB_LINE_REF_RE = new RegExp([
     `(?<![\\w.\\/\\\\:-])(?:[A-Za-z]:)?(?:[\\w.-]*[\\/\\\\])+[\\w.-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT}):\\d+`,
     `(?<![\\w.\\/\\\\:-])(?!(?:${KB_JS_PRODUCTS})\\.js:)[\\w-]+(?:\\.[\\w-]+)*\\.(?:${KB_SRC_EXT}):\\d+`,
     `(?<![\\w.\\/\\\\:-])[\\w-]+\\.(?:${KB_TLD_EXT}):(?!(?:22|80|443|8080|8443)\\b)\\d+`,
-    `\\blines?\\s+\\d+(?:\\s*-\\s*\\d+)?\\s+(?:of|in)\\s+(?:the\\s+)?[\\w.\\/\\\\-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT})\\b`,
-    `[\\w-]\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT}),?\\s+lines?\\s+\\d+\\b`,
+    `\\bline\\s+\\d+\\b(?!\\s+(?:of|in)\\s+(?:the\\s+)?(?![\\w.\\/\\\\-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT})\\b)[\\w-])`,
 ].join('|'), 'i');
 // Typographic punctuation a model emits on any target, folded to its ASCII
 // form before the lint and the write. Other non-ASCII text (letters in any
@@ -256,22 +255,29 @@ function kbRepeatsSummary(summary, content) {
     return newWords < KB_REPEAT_MAX_NEW_WORDS && (contentWords.size - newWords) / contentWords.size >= KB_REPEAT_MIN_OVERLAP;
 }
 
-// Fold typographic punctuation and cut over-long fields (ending them with
-// KB_TRUNCATED_MARKER). Returns { title, summary, content, truncated }:
-// `content` is folded and trimmed; `truncated` names the fields cut.
+// Fold typographic punctuation. Returns { title, summary, content } (content
+// trimmed) -- the text the lint judges, whole -- and `cut`: the same fields
+// cut to their maximums (ending with KB_TRUNCATED_MARKER), the text written,
+// with `truncated` naming the fields cut.
 function kbPrepareCapture(c) {
     const truncated = [];
-    const cut = (field, s, max) => {
+    const cutTo = (field, s, max) => {
         const out = kbTruncate(s, max);
         if (out !== s) truncated.push(field);
         return out;
     };
-    return {
-        title: cut('title', kbFoldTypographic(c.title), KB_MAX_CAPTURE_TITLE),
-        summary: cut('summary', kbFoldTypographic(c.summary), KB_MAX_CAPTURE_SUMMARY),
-        content: cut('content', kbFoldTypographic(c.content).trim(), KB_MAX_CAPTURE_CONTENT),
-        truncated,
+    const p = {
+        title: kbFoldTypographic(c.title),
+        summary: kbFoldTypographic(c.summary),
+        content: kbFoldTypographic(c.content).trim(),
     };
+    p.cut = {
+        title: cutTo('title', p.title, KB_MAX_CAPTURE_TITLE),
+        summary: cutTo('summary', p.summary, KB_MAX_CAPTURE_SUMMARY),
+        content: cutTo('content', p.content, KB_MAX_CAPTURE_CONTENT),
+    };
+    p.truncated = truncated;
+    return p;
 }
 
 // Lint one prepared capture (see kbPrepareCapture). Returns null when it
@@ -340,12 +346,12 @@ export function vetKbWork(role, result) {
             lintRefused.push(lint.rule);
             continue;
         }
-        if (p.truncated.length > 0) truncated.push(`${role}: capture "${p.title}" ${p.truncated.join(', ')} cut to the maximum length`);
+        if (p.truncated.length > 0) truncated.push(`${role}: capture "${p.cut.title}" ${p.truncated.join(', ')} cut to the maximum length`);
         captures.push({
             type: c.type,
-            title: p.title,
-            summary: p.summary,
-            content: p.content,
+            title: p.cut.title,
+            summary: p.cut.summary,
+            content: p.cut.content,
             source_files: c.source_files,
             symbols: Array.isArray(c.symbols) ? c.symbols : [],
         });
@@ -2767,7 +2773,7 @@ export function createKbWorkClient(opts = {}) {
          * repository, merged: { withdrawn: [{id, title, note}], notRecorded:
          * [{id, title, note}], noVerdict: id[], kept: n, restored: n, refused:
          * [{id, reason}], notPushed: id[] }, or null when nothing was ever
-         * offered. `notPushed` lists withdrawals still not in a pushed bible
+         * offered and no capture was refused. `notPushed` lists withdrawals still not in a pushed bible
          * commit; `notRecorded` lists demotions kb_bible_commit answered
          * without admitting (they stay CONFIRMED); `restored` counts the ids
          * kb_bible_commit reported restored, not the holds that asked for it.
