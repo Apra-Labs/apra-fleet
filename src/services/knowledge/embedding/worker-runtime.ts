@@ -183,6 +183,8 @@ export async function createWorkerRuntime(
   let lost: string | null = null;
   let closing = false;
   let loadSettle: { resolve: (dims: number) => void; reject: (e: Error) => void } | null = null;
+  // When the worker last finished a text (any request) or answered one.
+  let lastActivity = Date.now();
 
   // Keep the process alive only while work is in flight (a script awaiting an
   // embedding must not exit early); an idle worker never holds a process open.
@@ -204,6 +206,7 @@ export async function createWorkerRuntime(
   };
 
   worker.on('message', (msg: WorkerToMain) => {
+    if (msg.type === 'progress' || msg.type === 'result' || msg.type === 'error') lastActivity = Date.now();
     switch (msg.type) {
       case 'loaded':
         loadSettle?.resolve(msg.dims);
@@ -267,6 +270,7 @@ export async function createWorkerRuntime(
       });
     },
     close,
+    lastActivityAt: () => lastActivity,
     onLost(cb) {
       if (lost !== null) cb(lost);
       else lostCallbacks.push(cb);

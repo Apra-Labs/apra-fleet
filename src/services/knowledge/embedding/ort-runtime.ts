@@ -31,6 +31,12 @@ export interface EmbeddingRuntime {
    * others ignore it.
    */
   embed(texts: string[], opts?: { priority?: 'high' | 'normal' }): Promise<Float32Array[]>;
+  /**
+   * When the runtime last finished a text of any request (ms since epoch).
+   * Optional: a worker-backed runtime reports it, so a slow batch that keeps
+   * progressing is never mistaken for a hung one.
+   */
+  lastActivityAt?(): number;
   /** Release the runtime (terminates its worker). Optional: in-process and fake runtimes have nothing to free. */
   close?(): Promise<void>;
   /**

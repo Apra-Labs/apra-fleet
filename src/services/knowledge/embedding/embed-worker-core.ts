@@ -8,6 +8,7 @@
  *   main -> worker  { type: 'load', profile, dir }
  *   worker -> main  { type: 'loaded', dims } | { type: 'load-error', message }
  *   main -> worker  { type: 'embed', id, texts, priority? }
+ *   worker -> main  { type: 'progress', id } after each text of a request
  *   worker -> main  { type: 'result', id, vectors } (vector buffers transferred)
  *                 | { type: 'error', id, message }
  *
@@ -30,6 +31,7 @@ export type EmbedPriority = 'high' | 'normal';
 export type WorkerToMain =
   | { type: 'loaded'; dims: number }
   | { type: 'load-error'; message: string }
+  | { type: 'progress'; id: number }
   | { type: 'result'; id: number; vectors: Float32Array[] }
   | { type: 'error'; id: number; message: string };
 
@@ -76,6 +78,8 @@ export function serveEmbedWorker(port: MessagePort, factory: InWorkerRuntimeFact
           if (job.vectors.length < job.texts.length) {
             const [v] = await rt.embed([job.texts[job.vectors.length]]);
             job.vectors.push(v);
+            // Liveness for the main thread's no-progress watchdog.
+            post({ type: 'progress', id: job.id });
           }
           if (job.vectors.length === job.texts.length) {
             queue.shift();

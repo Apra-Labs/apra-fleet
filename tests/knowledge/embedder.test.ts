@@ -14,6 +14,8 @@ import {
 import { resolveEmbeddingModel, type EmbeddingModelChoice } from '../../src/services/knowledge/embedding/profiles.js';
 import { ModelStore } from '../../src/services/knowledge/embedding/model-store.js';
 import { writeTinyModel, tinyTableValue, TINY_DIMS, TINY_VOCAB } from '../helpers/tiny-embedding-model.js';
+import { createWorkerRuntime } from '../../src/services/knowledge/embedding/worker-runtime.js';
+import { testWorkerSpawn, busyRuntimeSource } from '../helpers/busy-embed-worker.js';
 
 let tmp: string;
 beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-embedder-')); });
@@ -207,11 +209,69 @@ describe('Embedder document batch deadline', () => {
     const started = Date.now();
     await expect(e.embedDocuments(['stuck batch'])).resolves.toBeNull();
     expect(Date.now() - started).toBeLessThan(2000);
-    expect(e.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/did not finish within/) });
+    expect(e.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/finished no text for/) });
     await new Promise((r) => setTimeout(r, 10));
     expect(close).toHaveBeenCalledTimes(1);
     expect(lines.some((l) => /retrying in/.test(l))).toBe(true);
     await e.close();
+  });
+});
+
+describe('Embedder document batch watchdog on a real embed worker', () => {
+  // The real worker protocol and main-thread runtime (testWorkerSpawn) with a
+  // CPU-bound fake model: each text takes busyMs. The watchdog is far shorter
+  // than the batch, so a total-time deadline would cut every case here.
+  function workerFactory(factoryExpr: string): EmbeddingRuntimeFactory {
+    return (profile, dir) => createWorkerRuntime(profile, dir, { spawn: () => testWorkerSpawn(factoryExpr) });
+  }
+
+  it('a slow batch that keeps finishing texts runs past the watchdog and completes', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const lines: string[] = [];
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(40)), log: (m) => lines.push(m), docBatchDeadlineMs: 150, retry: { initialMs: 3_600_000 } });
+    try {
+      const texts = Array.from({ length: 12 }, (_, i) => `slow text ${i}`);
+      const started = Date.now();
+      const out = await e.embedDocuments(texts);
+      expect(out, lines.join('\n')).not.toBeNull();
+      expect(Date.now() - started).toBeGreaterThan(150 * 2);
+      expect(out).toHaveLength(12);
+      expect(e.state.state).toBe('ready');
+    } finally {
+      await e.close();
+    }
+  });
+
+  it('a batch queued behind another progressing batch is not cut by the watchdog', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const lines: string[] = [];
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(40)), log: (m) => lines.push(m), docBatchDeadlineMs: 150, retry: { initialMs: 3_600_000 } });
+    try {
+      expect(await e.embedDocuments(['warm'])).not.toBeNull(); // loaded before the two batches race
+      const first = e.embedDocuments(Array.from({ length: 12 }, (_, i) => `first ${i}`));
+      const second = e.embedDocuments(['second a', 'second b']);
+      const [a, b] = await Promise.all([first, second]);
+      expect(a, lines.join('\n')).toHaveLength(12);
+      expect(b, lines.join('\n')).toHaveLength(2);
+      expect(e.state.state).toBe('ready');
+    } finally {
+      await e.close();
+    }
+  });
+
+  it('a worker that stops finishing texts is still terminated and marked failed', async () => {
+    const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const lines: string[] = [];
+    const stuck = `async () => ({ dims: 4, embed: () => new Promise(() => {}) })`;
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(stuck), log: (m) => lines.push(m), docBatchDeadlineMs: 150, retry: { initialMs: 3_600_000 } });
+    try {
+      const started = Date.now();
+      await expect(e.embedDocuments(['stuck text'])).resolves.toBeNull();
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(e.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/finished no text for/) });
+    } finally {
+      await e.close();
+    }
   });
 });
 

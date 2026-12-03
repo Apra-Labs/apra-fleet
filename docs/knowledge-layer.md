@@ -948,6 +948,12 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   host:port>` behind an unreachable proxy) and any local model file that failed
   its sha256 check. A failed download is retried on a backoff (60 s, doubling,
   capped at 15 minutes), never left failed for the life of the process.
+- **Slow hosts.** Background embedding has no total time limit: a batch,
+  however large or long queued, runs while the embed worker keeps finishing
+  texts (each is cut to the model's token limit). A worker that finishes no
+  text for 5 minutes is treated as hung: it is stopped, the state is `failed`,
+  and the load is retried on the same backoff; keyword and anchor search serve
+  meanwhile.
 - **Offline hosts.** On a machine that reaches neither source, fetch the model
   files elsewhere and install them with
   `apra-fleet kb model import <folder | archive.tar | archive.tar.gz>` (every

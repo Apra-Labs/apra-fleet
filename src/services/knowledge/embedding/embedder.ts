@@ -35,7 +35,8 @@
  * script URL, which a SEA does not have.
  *
  * Failure policy: any download or load failure (or a worker that dies, or a
- * document batch past EMBEDDER_DOC_BATCH_DEADLINE_MS) moves
+ * document batch during which the worker finished no text for
+ * EMBEDDER_DOC_BATCH_DEADLINE_MS) moves
  * the embedder to failed, logged once per attempt with the reason;
  * embedQuery/embedDocuments then resolve to null (never throw or reject) so
  * callers fall back to keyword and anchor search. A failed load is retried in
@@ -80,7 +81,7 @@ export interface EmbedderOptions {
   log?: EmbedderLog;
   /** Retry backoff after a failed load (defaults: EMBEDDER_RETRY_INITIAL_MS, EMBEDDER_RETRY_MAX_MS). */
   retry?: { initialMs?: number; maxMs?: number };
-  /** Deadline for one document batch (default EMBEDDER_DOC_BATCH_DEADLINE_MS). */
+  /** No-progress watchdog for a document batch (default EMBEDDER_DOC_BATCH_DEADLINE_MS). */
   docBatchDeadlineMs?: number;
 }
 
@@ -89,11 +90,13 @@ export const EMBEDDER_RETRY_INITIAL_MS = 60_000;
 /** Longest wait between load retries. */
 export const EMBEDDER_RETRY_MAX_MS = 15 * 60_000;
 /**
- * Longest one document batch may run in the embed worker. A worker still
- * running a batch after this is treated as lost: terminated, the embedder
- * marked failed (so the embed queue releases its rebuild claim) and retried
- * after the backoff. Generous, because a slow host legitimately needs seconds
- * per batch, and a batch cut off here backs off like a crash.
+ * No-progress watchdog for a document batch: a worker that finishes no text
+ * (of any request) for this long while a batch waits is treated as hung:
+ * terminated, the embedder marked failed (so the embed queue releases its
+ * rebuild claim) and retried after the backoff. Each text is truncated to the
+ * model's token limit, so one text is seconds even on a slow host; a large
+ * batch, or one queued behind other batches or queries, keeps resetting it.
+ * A runtime that reports no activity (lastActivityAt) gets it as a total.
  */
 export const EMBEDDER_DOC_BATCH_DEADLINE_MS = 5 * 60_000;
 
@@ -283,15 +286,25 @@ export class Embedder {
   }
 
   /**
-   * Wait for a document batch, at most docBatchDeadlineMs. A runtime that does
-   * not answer in time is hung: marked lost (failed, backoff) and closed,
-   * which terminates the worker. Resolves null on timeout.
+   * Wait for a document batch while the runtime makes progress: it times out
+   * only after docBatchDeadlineMs with no text finished (lastActivityAt; the
+   * whole wait for a runtime that does not report it). A runtime that stalls
+   * is hung: marked lost (failed, backoff) and closed, which terminates the
+   * worker. Resolves null on timeout.
    */
   private async withinDocDeadline(runtime: EmbeddingRuntime, run: Promise<Float32Array[]>): Promise<Float32Array[] | null> {
     let timer: NodeJS.Timeout | undefined;
+    const started = Date.now();
     const timedOut = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), this.docBatchDeadlineMs);
-      timer.unref?.();
+      const arm = (ms: number) => {
+        timer = setTimeout(() => {
+          const idle = Date.now() - Math.max(started, runtime.lastActivityAt?.() ?? started);
+          if (idle >= this.docBatchDeadlineMs) resolve(null);
+          else arm(this.docBatchDeadlineMs - idle);
+        }, ms);
+        timer.unref?.();
+      };
+      arm(this.docBatchDeadlineMs);
     });
     try {
       const out = await Promise.race([run, timedOut]);
@@ -301,7 +314,7 @@ export class Embedder {
     }
     run.catch(() => undefined); // close() below rejects it
     if (this.runtime === runtime) {
-      this.markLost(`a document batch did not finish within ${seconds(this.docBatchDeadlineMs)}; embed worker terminated`);
+      this.markLost(`the embed worker finished no text for ${seconds(this.docBatchDeadlineMs)} during a document batch; embed worker terminated`);
     }
     // Not awaited: a stuck terminate must not hold the caller (and its rebuild claim).
     void Promise.resolve().then(() => runtime.close?.()).catch(() => undefined);
