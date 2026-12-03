@@ -361,8 +361,8 @@ export async function runReviewPhase({
             beads: roundBeads.filter((b) => b && reviewerReopened.has(String(b.id))),
             policy: tierPolicy, escalations, reason: ESCALATION_REASONS.REOPEN,
             command, member: backlogMember, log,
-            // Never above the highest tier a doer serves (tier eligibility).
-            servedCeiling: (sprintState && sprintState.doerTierCeiling) || null,
+            // Only to a tier some doer serves (tier eligibility).
+            servedTiers: (sprintState && sprintState.doerServedTiers) || null,
         });
     }
     // A NEEDS-DECISION verdict: record the decision for an operator and set

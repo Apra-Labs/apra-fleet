@@ -204,11 +204,11 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
             }
             return out;
         },
-        /** The highest tier any doer serves; null when routing is inactive (no limit). */
-        doerServedCeiling() {
+        /** The tiers the doers serve (their union); null when routing is inactive (every tier). */
+        doerServedTiers() {
             if (!active) return null;
             const union = unionOf(membersOf('doer'));
-            return union.length > 0 ? union[union.length - 1] : null;
+            return union.length > 0 ? union : null;
         },
         /** Each doer with the tiers it serves, for messages. */
         doerServedSummary() {

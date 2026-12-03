@@ -1425,7 +1425,7 @@ export async function runDevelopPhase({
         const applied = await gitSync.withOpenSyncBracket(() => applyEscalations({
             beads: currentReady.filter((b) => verifyFailedIds.has(String(b.id))),
             policy: tierPolicy, escalations, reason: ESCALATION_REASONS.VERIFY_FAILURE,
-            command, member: backlogMember, log, servedCeiling: sprintState.doerTierCeiling || null,
+            command, member: backlogMember, log, servedTiers: sprintState.doerServedTiers || null,
         }));
         // The engine just wrote bead metadata in its own clone: D-push.
         if (applied.length > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });

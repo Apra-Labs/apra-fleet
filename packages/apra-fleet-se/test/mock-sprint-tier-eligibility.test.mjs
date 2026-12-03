@@ -322,7 +322,7 @@ test('mock sprint: doer A {cheap,standard}, tierFallback=fail, a reviewer-reject
         });
         assert.equal(scenario.error, null, scenario.error && scenario.error.message);
         const id = ids[S1];
-        assert.ok(scenario.logs.some((l) => l.includes(`[tier-escalation] bead ${id} not escalated`) && l.includes('no doer serves premium (the doers serve up to standard)') && l.includes('tier.escalation_at_ceiling')),
+        assert.ok(scenario.logs.some((l) => l.includes(`[tier-escalation] bead ${id} not escalated`) && l.includes('no doer serves a tier above standard up to the doer ceiling premium (the doers serve cheap, standard)') && l.includes('tier.escalation_at_ceiling')),
             JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-escalation]'))));
         assert.equal(scenario.logs.filter((l) => l.includes(`bead ${id} escalated`)).length, 0, 'not escalated');
         // The redo runs on A at standard, requesting standard (no fallback).
@@ -364,5 +364,29 @@ test('mock sprint: tierFallback=fail -- a bead re-tiered to premium during a cyc
         assert.ok(scenario.error.message.includes(`premium (${ids.second})`), scenario.error.message);
         const doerBeads = scenario.dispatched.filter((d) => d.agent === 'doer').flatMap((d) => assignedIds(d.prompt));
         assert.deepEqual(doerBeads, [ids.first], 'the premium bead was never dispatched');
+    });
+});
+
+test('mock sprint: doers {cheap} + {premium}, tierFallback=fail, a reviewer-rejected cheap bead -- the redo jumps the gap to premium, the sprint finishes', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility escalation gap', async () => {
+        let reviews = 0;
+        const { scenario, doers, ids } = await tierScenario('elig-escalation-gap', [{ title: C1, model: 'cheap' }], {
+            members: ['orch', 'A', 'B'], roleMap: { doer: ['A', 'B'] }, declared: { orch: null, A: { cheap: 'model-a-cheap' }, B: B_P },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+            reviewerFor: (beadIds) => async () => {
+                reviews += 1;
+                const id = beadIds[C1];
+                if (reviews === 1) return report({ verdict: 'CHANGES_NEEDED', notes: `Redo ${id}.`, reopenIds: [id], newTasks: [] });
+                return approve();
+            },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        const id = ids[C1];
+        assert.equal(scenario.logs.filter((l) => l.includes(`[tier-escalation] bead ${id} escalated cheap -> premium`)).length, 1,
+            JSON.stringify(scenario.logs.filter((l) => l.includes('[tier-escalation]'))));
+        // First run on A at cheap, the redo on B at premium.
+        assert.deepEqual(doers, [{ title: C1, member: 'A', model: 'cheap' }, { title: C1, member: 'B', model: 'premium' }]);
+        assert.equal(scenario.finalBeadsById.get(id).metadata.tierEscalatedTo, 'premium');
     });
 });

@@ -2053,9 +2053,9 @@ async function runSprintCycle(context) {
         }
         for (const w of routing.warnings) log(w);
         tierRouting = routing;
-        // Escalation never raises a bead above the highest tier a doer
-        // serves (tier-escalation.mjs servedCeiling).
-        sprintState.doerTierCeiling = routing.doerServedCeiling();
+        // Escalation only raises a bead to a tier some doer serves
+        // (tier-escalation.mjs servedTiers).
+        sprintState.doerServedTiers = routing.doerServedTiers();
     }
 
     // Beads identity precondition: prove which .beads every member's bd
