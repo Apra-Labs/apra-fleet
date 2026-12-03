@@ -1271,6 +1271,28 @@
       }
     },
     {
+      "id": "3dc03c1a-85be-4cf9-9331-fdffc420c4c8",
+      "type": "knowledge",
+      "title": "Hybrid kb_query returns null from hybridRows without a ready embedder",
+      "summary": "SqliteProvider.hybridRows returns null unless an embedder is attached and in state ready, so the plain keyword path runs and ranks exactly as before. Loading a model never changes a query it cannot help.",
+      "symbols": [
+        "hybridRows",
+        "guardKeywordTop",
+        "keywordGuardFor",
+        "QUERY_EMBED_DEADLINE_MS"
+      ],
+      "source_files": [
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/hybrid-rank.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T08:37:03.520Z",
+      "source_file_hashes": {
+        "src/services/knowledge/hybrid-rank.ts": "2522f334bdc0bbdb666c2a00202975f53e43f7ac",
+        "src/services/knowledge/sqlite-provider.ts": "ccb0f1577c763154f2f6e3d1857907c502441e49"
+      }
+    },
+    {
       "id": "3fe69283-7266-44c7-9f6d-d376847b4873",
       "type": "knowledge",
       "title": "A hostVerifier throw reaches connectWithTOFU as the client 'error' event, so the TOFU heal path is the single host-key re-accept point",
