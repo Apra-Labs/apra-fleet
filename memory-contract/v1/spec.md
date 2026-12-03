@@ -479,6 +479,20 @@ not a security boundary against a local process (which can open a FULL
 session). The round-trip harness runs session A as the kb_maintainer session
 and records `kb_setup` and `kb_export` in `FULL_A`.
 
+**Knowledge-bank-off dispatches.** While an `execute_prompt` call with
+`kb_off: true` runs on a member, the server that received it MUST serve no
+`kb_*` tool to a non-engine member session it opens for that member, and MUST
+refuse a `kb_*` call from such a session opened earlier with `E-KB-OFF`
+(before any KB is resolved; nothing is read or changed). Engine-origin
+sessions are unaffected. The state is held by that server only, so it covers
+the sessions that server answers (local members); a remote member's session
+connects to the member's own server, and there the dispatch is gated by the
+provider CLI's per-dispatch tool deny flag where one exists. The state ends
+with the dispatch. Test hook: the `kb_query` `refusal-kb-off` fixture, which
+the replay scenario leaves out (it needs a KB-off dispatch running for that
+one call); `tests/member-kb-off-scope.test.ts` compares it with the real
+refusal.
+
 ### 2.6 Bible provenance (target base branch) and entry-level commits
 
 The bible (`.fleet/kb-canonical.json`, format v3, section 2.8) records
@@ -913,7 +927,10 @@ server without it, with it not an array of strings (fleet then treats the
 field as absent), or not listing a filter, honours none (unknown names are
 ignored), and fleet never sends it a filter it does not list -- such a
 `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter, because a
-server that ignored an unknown parameter would answer unfiltered.
+server that ignored an unknown parameter would answer unfiltered. A read
+the engine makes is sent with `count_usage=false` (`GET /api/kb/query`) or
+`count_usage: false` (`POST /api/kb/prime` body) so the server does not count
+it as usage (section 4.6, "Usage counting").
 
 It may also carry the optional boolean `semantic`: true when the server ranks
 `kb_query` with semantic (embedding) recall as well as keywords. The field is
@@ -1829,6 +1846,41 @@ sent. Fleet re-applies the filter to every answer not produced by its own
 SQLite store, so a server that ignored it still cannot widen the result.
 Test hook: `tests/knowledge/kb-query-cited-filter.test.ts` and the `kb_query`
 `happy-files-filter` and `http-files-filter` fixtures.
+
+**Usage counting.** A read that returns entries (`kb_query`, the
+`kb_session_prime` neighbour query and its delivery `touch`, and the
+`code_context` KB enrichment) bumps the returned entries' `use_count` and
+stamps their `last_accessed` ONLY when an agent session made it. A read made
+by the sprint engine for its own bookkeeping -- candidate reads for promotion
+or demotion, bible re-checks, the knowledge block it fetches to inject into a
+prompt -- MUST NOT bump them, so `kb_stats` `retrieval.entries_retrieved`,
+`retrieval.total_uses` and `retrieval.hit_rate` (all derived from
+`use_count`) count agent reads only. The server decides by caller kind, never
+by a tool argument: every engine KB call reaches the fleet server through an
+engine-origin member session (`origin=engine` on the member MCP URL, opened by
+the engine's member channel and the `apra-fleet call` verb), and every call
+on such a session runs with usage counting off
+(`src/services/knowledge/kb-usage-counting.ts`, applied in the tool wrapper
+of `src/services/tool-registry.ts`). An agent member session and a FULL
+session are counted. Under the http provider the store is the KB server, so
+an uncounted read carries `count_usage=false` as a query parameter on `GET
+/api/kb/query` and `count_usage: false` in the `POST /api/kb/prime` body (it
+is not a prime option); a server MUST then leave `use_count` and
+`last_accessed` unchanged for that read, and MUST count a read without the
+field as before. The field is additive and needs no capabilities entry:
+every server MUST accept it on both routes (a request carrying it is never
+refused for it), and a server that does not count usage ignores it, which
+only over-counts engine reads and never changes what the read returns.
+Fleet's client tolerates a server that breaks this MUST: an uncounted read
+answered with HTTP 400 is retried once without the field (that read is then
+counted), and the client logs one WARN per server naming the refusal.
+Engine reads do not stamp `last_accessed`, so time-based decay that keys on
+it counts agent reads only: an INFERRED entry citing no source file that only
+the engine reads drops to UNVERIFIED once the window passes without a
+promotion. The reference server (`src/commands/kb-server.ts`) honours
+it. Test hook: `tests/knowledge/kb-usage-counting.test.ts` (store and tool
+wrapper) and `tests/knowledge/kb-usage-counting-http.test.ts` (the http
+path against the reference server).
 
 **THE TEST HOOK.** The selector guard and both response shapes are checked
 by the round-trip harness at the request/happy-path level

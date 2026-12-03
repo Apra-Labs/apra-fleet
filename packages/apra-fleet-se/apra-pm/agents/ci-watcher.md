@@ -24,6 +24,10 @@ Your dispatch prompt must supply ONE of the two scoping forms:
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, read the injected
