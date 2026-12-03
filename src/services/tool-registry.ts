@@ -1,3 +1,4 @@
+import { logKbCall, callerKind } from './knowledge/kb-call-log.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FULL_TOOL_SCOPE, isToolInScope, runWithSessionMember, scopeHasKbMaintainer, scopeIsEngineOrigin, scopeMemberId, type ToolScope } from './tool-scope.js';
@@ -231,9 +232,18 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         ? await rootsCache.get(extra?.sendRequest?.bind(extra))
         : undefined;
       let raw: Awaited<ReturnType<typeof handler>>;
+      const kbCallStart = Date.now();
+      const logKb = (outcome: { resultText?: string; error?: unknown }): void => {
+        if (!toolName.startsWith('kb_')) return;
+        logKbCall({
+          toolName, input, caller: callerKind(sessionMemberId, engineOrigin), memberId: sessionMemberId,
+          elapsedMs: Date.now() - kbCallStart, ...outcome,
+        });
+      };
       try {
         raw = await runWithSessionMember(sessionMemberId, () => handler(input, scopedExtra), { kbMaintainer, roots });
       } catch (err) {
+        logKb({ error: err });
         // A thrown error carrying machine-readable detail (structuredContent,
         // e.g. E-CODE-INDEX-NOT-READY's retry_after_ms and build progress)
         // becomes a one-line isError text that repeats it (toolText: a client
@@ -254,6 +264,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // A handler may report a failure without throwing (update_member: a
       // requested fleet_install that did not happen, other settings saved).
       const isError = typeof raw !== 'string' && raw.isError === true;
+      logKb(isError ? { error: result } : { resultText: result });
       const isJson = isJsonResponse(result);
       const preamble = getOnboardingPreamble(toolName, isJson);
       const suffix = isJson ? null : getOnboardingNudge(toolName, input, result);
