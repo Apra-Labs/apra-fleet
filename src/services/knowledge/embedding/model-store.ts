@@ -39,12 +39,15 @@
  * - The default download (fetchDownload) honours HTTPS_PROXY, HTTP_PROXY and
  *   NO_PROXY (and their lowercase spellings) through undici's
  *   EnvHttpProxyAgent; plain fetch() ignores them.
- * - Files come from Hugging Face (HF_ENDPOINT honoured); files already present
- *   and verified in the model folder are reused. The download loop is written
- *   over a list of sources so further mirrors can be put in front of the hub;
- *   a source that failed to deliver a file is not asked for the later files
- *   of the same attempt. Every file of a built-in profile is sha256-verified
- *   whatever its source.
+ * - Sources, in order, for a built-in profile: the model folder itself (files
+ *   already present and verified), then the apra-fleet GitHub release asset
+ *   (modelReleaseAssetName in profiles.ts), then Hugging Face (HF_ENDPOINT
+ *   honoured). Each file falls through to the next source on any failure of
+ *   the previous one (unreachable, HTTP error, stall, sha256 mismatch); a
+ *   source that failed to deliver a file is not asked for the later files of
+ *   the same attempt. When every source fails the reason names each source
+ *   tried and why it failed. Every file is sha256-verified whatever its
+ *   source. Custom hub models (no pinned hashes) come from Hugging Face only.
  * - Files already on disk are re-verified once per process.
  * - A local folder (air-gapped installs) is used as-is: no download, no hash.
  *
@@ -58,7 +61,8 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { EnvHttpProxyAgent, fetch as undiciFetch } from 'undici';
 import { FLEET_DIR } from '../../../paths.js';
-import { ONNX_FILE_FOR_DTYPE, type EmbeddingModelChoice, type EmbeddingProfile } from './profiles.js';
+import { serverVersion } from '../../../version.js';
+import { ONNX_FILE_FOR_DTYPE, modelReleaseAssetName, type EmbeddingModelChoice, type EmbeddingProfile } from './profiles.js';
 
 export type ModelState =
   | { state: 'ready'; profile: EmbeddingProfile; dir: string }
@@ -91,15 +95,73 @@ export interface ModelStoreOptions {
   hubEndpoint?: string;
   /** Fail a download when no bytes arrive for this long; default MODEL_DOWNLOAD_STALL_MS. */
   stallTimeoutMs?: number;
+  /**
+   * Base URL of the GitHub release holding the built-in model files (asset
+   * names appended after a '/'), or several tried in order; null, '' or []
+   * turns the release source off. Default: defaultModelReleaseBaseUrls().
+   */
+  releaseBaseUrl?: string | readonly string[] | null;
 }
 
 /** Default stall timeout: a download with no bytes for this long has failed. */
 export const MODEL_DOWNLOAD_STALL_MS = 60 * 1000;
 
+/** Env var overriding the model release base URL ('off', 'none' or empty turns the release source off). */
+export const MODEL_RELEASE_URL_ENV = 'APRA_FLEET_MODEL_RELEASE_URL';
+
+/** GitHub repository whose releases carry the built-in model files (same repo as member-fleet-install.ts RELEASE_REPO). */
+export const MODEL_RELEASE_REPO = 'Apra-Labs/apra-fleet';
+
+/** A build version with the _<6 hex> commit suffix scripts/build-sea.mjs appends when git is available. */
+const SUFFIXED_BUILD_VERSION = /^(v\d+\.\d+\.\d+)_[0-9a-f]{6}$/i;
+
+/**
+ * Where the release source looks for model files, in the order tried.
+ *
+ * Choice: the releases of the RUNNING build's version, not a fixed
+ * model-assets release. The release workflow attaches the pinned
+ * default-model files to every release it publishes, so an installed build
+ * finds the files its own profiles.ts pins with no separate release to create
+ * or keep in step with profile changes. The build version is not always a
+ * release tag, though:
+ *  - an npm/tsc install (no .git) reports a bare v<x.y.z>: the stable tag;
+ *  - a CI-built binary reports v<x.y.z>_<sha6> (scripts/build-sea.mjs appends
+ *    the commit whenever git is available), whether it ships in the stable
+ *    v<x.y.z> release or in the v<x.y.z>_<sha6> prerelease of that commit --
+ *    and prereleases are pruned to the newest few per branch.
+ * So a suffixed version tries two releases: the exact build tag (the
+ * prerelease, while it exists) and then the stable tag with the suffix
+ * stripped (the same rule member-fleet-install.ts uses for binaries). Asset
+ * names carry the model revision and every file is sha256-verified, so any
+ * release carrying the assets is safe to read. A local dev build's version
+ * names no published release: the requests 404 and the download falls
+ * through to Hugging Face.
+ *
+ * APRA_FLEET_MODEL_RELEASE_URL overrides it with one base URL (tests point it
+ * at a local server; 'off', 'none' or '' turns the release source off).
+ */
+export function defaultModelReleaseBaseUrls(env: NodeJS.ProcessEnv = process.env, version: string = serverVersion): string[] {
+  const override = env[MODEL_RELEASE_URL_ENV];
+  if (override !== undefined) {
+    const v = override.trim();
+    if (v === '' || v === 'off' || v === 'none') return [];
+    return [v.replace(/\/+$/, '')];
+  }
+  const tags = [version];
+  const m = SUFFIXED_BUILD_VERSION.exec(version);
+  if (m) tags.push(m[1]);
+  return tags.map((t) => `https://github.com/${MODEL_RELEASE_REPO}/releases/download/${encodeURIComponent(t)}`);
+}
+
+/** First release base URL defaultModelReleaseBaseUrls tries, or null when the release source is off. */
+export function defaultModelReleaseBaseUrl(env: NodeJS.ProcessEnv = process.env, version: string = serverVersion): string | null {
+  return defaultModelReleaseBaseUrls(env, version)[0] ?? null;
+}
+
 /** One place a model file can be downloaded from. */
 interface DownloadSource {
   label: string;
-  /** Identity for the per-attempt dead-source map. */
+  /** Identity for the per-attempt dead-source map (two release tags share a label). */
   key: string;
   url: (repo: string, revision: string, filePath: string) => string;
 }
@@ -215,6 +277,7 @@ export class ModelStore {
   private readonly download: ModelDownloadFn;
   private readonly hubEndpoint: string;
   private readonly stallMs: number;
+  private readonly releaseBaseUrls: string[];
   /** One promise per model folder: in flight, or settled ready. Failures are dropped so a later call may retry. */
   private readonly pending = new Map<string, Promise<ModelState>>();
   /** Model folders with a file download in flight right now (progress signal for the embedder state). */
@@ -225,11 +288,24 @@ export class ModelStore {
     this.download = opts.download ?? fetchDownload;
     this.hubEndpoint = (opts.hubEndpoint ?? process.env.HF_ENDPOINT ?? 'https://huggingface.co').replace(/\/+$/, '');
     this.stallMs = opts.stallTimeoutMs ?? MODEL_DOWNLOAD_STALL_MS;
+    const rel = opts.releaseBaseUrl === undefined ? defaultModelReleaseBaseUrls() : opts.releaseBaseUrl;
+    const list = rel === null ? [] : typeof rel === 'string' ? [rel] : [...rel];
+    this.releaseBaseUrls = [...new Set(list.map((u) => u.trim().replace(/\/+$/, '')).filter((u) => u !== ''))];
   }
 
   /** Download sources for a profile, in the order they are tried. */
-  private sourcesFor(): DownloadSource[] {
+  private sourcesFor(profile: EmbeddingProfile): DownloadSource[] {
     const out: DownloadSource[] = [];
+    const pinned = profile.source.kind === 'hub' && profile.source.files.every((f) => typeof f.sha256 === 'string' && f.sha256 !== '');
+    if (profile.builtin && pinned) {
+      for (const release of this.releaseBaseUrls) {
+        out.push({
+          label: 'GitHub release',
+          key: `release ${release}`,
+          url: (repo, revision, filePath) => `${release}/${modelReleaseAssetName(repo, revision, filePath)}`,
+        });
+      }
+    }
     const hub = this.hubEndpoint;
     out.push({
       label: 'Hugging Face',
@@ -307,7 +383,7 @@ export class ModelStore {
     const resumeDir = this.claimResumeDir(parent, base);
     const lockFile = path.join(parent, `${base}.partial.lock`);
 
-    const sources = this.sourcesFor();
+    const sources = this.sourcesFor(profile);
     /** Sources that already failed a file this attempt, with why: not asked again. */
     const dead = new Map<string, string>();
 
@@ -433,6 +509,67 @@ export class ModelStore {
       throw new Error(stall.signal.aborted ? stallReason : errMessage(err));
     } finally {
       clearInterval(timer);
+    }
+  }
+
+  /**
+   * Place a built-in profile's files from somewhere other than a download
+   * (apra-fleet kb model import): populate(staging) writes files into a
+   * fresh staging folder beside the model folder (hub layout); every file of
+   * the profile must then be present there and match its pinned sha256, or
+   * nothing is placed. A complete, verified set is renamed into place at
+   * modelDir(profile) -- the same atomic swap a download ends with -- so a
+   * later ensure() finds it ready without a request. Never throws for a bad
+   * input: the result names the missing or mismatched file.
+   */
+  async importModel(
+    profile: EmbeddingProfile,
+    populate: (staging: string) => Promise<void>,
+  ): Promise<{ ok: true; dir: string } | { ok: false; reason: string }> {
+    const src = profile.source;
+    if (src.kind !== 'hub' || !profile.builtin) {
+      return { ok: false, reason: `${profile.name} is not a built-in model with pinned file hashes` };
+    }
+    const dir = this.modelDir(profile);
+    const parent = path.dirname(dir);
+    const base = path.basename(dir);
+    fs.mkdirSync(parent, { recursive: true });
+    this.removeAbandonedStaging(parent, base);
+    const staging = path.join(parent, `${base}.part-${process.pid}-${randomUUID().slice(0, 8)}`);
+    fs.mkdirSync(staging, { recursive: true });
+    try {
+      await populate(staging);
+      for (const file of src.files) {
+        const at = path.join(staging, ...file.path.split('/'));
+        if (!fs.existsSync(at) || !fs.statSync(at).isFile()) {
+          return { ok: false, reason: `missing file ${file.path} (model ${src.repo}@${src.revision}); nothing was placed` };
+        }
+        if (!file.sha256) {
+          return { ok: false, reason: `no pinned sha256 for ${file.path}; nothing was placed` };
+        }
+        const actual = await sha256OfFile(at);
+        if (actual !== file.sha256) {
+          return {
+            ok: false,
+            reason: `sha256 mismatch for ${file.path} (model ${src.repo}@${src.revision}): expected ${file.sha256}, got ${actual}; nothing was placed`,
+          };
+        }
+      }
+      swapIntoPlace(staging, dir);
+      // A resume folder of an earlier download is no longer needed.
+      const lockFile = path.join(parent, `${base}.partial.lock`);
+      let holder = 0;
+      try { holder = Number(fs.readFileSync(lockFile, 'utf-8').trim()); } catch { /* no lock */ }
+      if (!pidAlive(holder)) {
+        fs.rmSync(path.join(parent, `${base}.partial`), { recursive: true, force: true });
+        fs.rmSync(lockFile, { force: true });
+      }
+      this.pending.delete(dir);
+      return { ok: true, dir };
+    } catch (err) {
+      return { ok: false, reason: `${errMessage(err)}; nothing was placed` };
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
     }
   }
 

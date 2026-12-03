@@ -27,6 +27,10 @@ vi.mock('../src/tools/code-index-heal.js', () => ({
 }));
 
 process.env.NODE_ENV = 'test';
+// The GitHub release model source (tried before the hub for built-in models)
+// is off for the suite so no test reaches github.com; tests of that source set
+// releaseBaseUrl or this variable to a local server.
+process.env.APRA_FLEET_MODEL_RELEASE_URL = 'off';
 // install's post-start /health wait: off unless a test opts in
 // (_setServiceHealthWaitOverride) -- no test may wait on a real server.
 process.env.APRA_FLEET_INSTALL_HEALTH_TIMEOUT_MS ??= '0';

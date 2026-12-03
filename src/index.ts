@@ -152,6 +152,13 @@ ${m.KB_SERVER_USAGE}`);
     import('./cli/kb-merge-driver.js')
       .then(m => process.exit(m.runKbMergeDriver(process.argv.slice(4))))
       .catch(err => { logError('cli', `kb merge-driver failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'model') {
+    // Offline model install: verify a folder or archive against the built-in
+    // profile's pinned sha256 and place it where the model store looks.
+    import('./cli/kb-model-import.js')
+      .then(m => m.runKbModel(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb model failed: ${err.message}`); process.exit(1); });
   } else if (subCmd === 'import') {
     // T2.2 (F4, D3): post-merge entry point for absorbing a merged bible into
     // the local KB. Thin wrapper over the same kbImport the MCP tool uses.
