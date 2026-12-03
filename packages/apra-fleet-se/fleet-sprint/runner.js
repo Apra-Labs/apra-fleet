@@ -1896,6 +1896,9 @@ async function runSprintCycle(context) {
         maintainers: () => context.kbMaintainers,
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
+        // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
+        // final review's demotion block, never demoted by the engine itself.
+        reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
         // routes must then include `withdraw`).
