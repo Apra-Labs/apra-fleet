@@ -140,7 +140,8 @@ export const KB_MIN_PROMOTE_REASON = 20;
 export const KB_CAPTURE_TYPES = Object.freeze(['knowledge', 'learning', 'runbook']);
 
 // Capture lint length bounds (characters): title 8-160, summary 20-500, content
-// 40-2000. Measured on real entries: at these caps 2 of 609 titles and 1 of 609
+// 40-2000. Counted in code points; toward the minimums a character of a script
+// written without spaces counts twice (see kbTextLen). Measured on real entries: at these caps 2 of 609 titles and 1 of 609
 // summaries are over. The doer, reviewer and harvester output schemas state these
 // bounds and the other rules in the kb_captures item description
 // (test/kb-capture-rubric-schema.test.mjs keeps them in step).
@@ -158,6 +159,9 @@ export const KB_MIN_CONTENT_EXTRA = 40;
 // content stay under 0.4 overlap, so the gap is wide.
 export const KB_REPEAT_MIN_OVERLAP = 0.7;
 export const KB_REPEAT_MAX_NEW_WORDS = 12;
+// The word-overlap test needs at least this many words on each side: shorter
+// text, or a script written without spaces, has too few words to compare.
+export const KB_REPEAT_MIN_WORDS = 5;
 
 // A double-brace placeholder token ({{<word>.<KEY>}}), built generically so no
 // particular placeholder prefix is spelled out here. Code spans and fenced
@@ -171,7 +175,9 @@ const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20
 // all-caps US, ME or WE is a name. A path, flag or dotted name (us-east-1, my.cnf,
 // C:\Users\me) is not a word here, nor is a unit after a number (50 us) or a
 // flag's value (--assign-to me).
-const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d\s)(?<!--[\w-]+[ =])(?:[Mm]e|[Mm]y|[Ww]e|[Oo]ur|[Uu]s)(?![\w/\\-]|\.\w)/;
+// Title case counts only where a sentence starts (start of text, after . ! ? :
+// or a line break, or after an opening bracket): mid-sentence "Me" is a name.
+const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d[)\]]?\s)(?<!--[\w-]+[ =])(?:me|my|we|our|us|(?<=(?:^|[.!?:]\s+|\n[ \t]*(?:[-*>+][ \t]+)?|[(\[]))(?:Me|My|We|Our|Us))(?![\w/\\-]|\.\w)/;
 // The pronoun I, except as a numeral after a noun that takes one (Phase I).
 const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark|Appendix|Annex|Option|Figure|Table|Article|Exhibit|Act|Book|Round|Grade|Schedule|Title)\s)I(?![\w/\\-]|\.\w)/;
 // Source-like file extensions for the line-reference rule; the second list
@@ -210,37 +216,72 @@ const KB_TYPOGRAPHIC = [
     [/\u2190/g, '<-'],
     [/\u21D2/g, '=>'],
 ];
-// Control characters (tab, LF and CR excepted), bidi controls and invisible
-// formatting characters: text that reads differently from what it stores.
-// The zero-width joiner and non-joiner stay allowed (some scripts need them).
-const KB_HIDDEN_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]/;
+// Control characters (tab, LF and CR excepted), bidi embedding, override and
+// isolate controls, and invisible operators: text that reads differently from
+// what it stores. Refused.
+const KB_HIDDEN_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2060-\u2064\u2066-\u2069]/;
+// Invisible characters natural-language text carries routinely (soft hyphen,
+// direction marks, zero-width space, Mongolian vowel separator, byte-order
+// mark, deprecated format and annotation characters): removed outside code,
+// not refused. The zero-width joiner and non-joiner are kept (some scripts
+// need them).
+const KB_STRIP_CHAR_RE = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u206A-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+// Fenced blocks (``` or ~~~) and backticked spans, in one left-to-right scan:
+// the code the lint does not judge and the fold does not touch.
+const KB_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g;
+// Scripts written without spaces between words.
+const KB_UNSPACED_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 // Suffix of a field cut to its maximum length.
 export const KB_TRUNCATED_MARKER = ' [truncated]';
 
+// Lower case, letters (any script), marks and digits only, single spaces.
 function kbNormText(s) {
-    return String(s).toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+    return String(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
 }
 
+// Length toward the minimums: code points, with a character of a script
+// written without spaces counted twice (a 7-character Chinese title is whole).
+function kbTextLen(s) {
+    let n = 0;
+    for (const ch of String(s)) n += KB_UNSPACED_RE.test(ch) ? 2 : 1;
+    return n;
+}
+
+// Fold typographic punctuation and remove KB_STRIP_CHAR_RE characters, outside
+// code only: code spans and fenced blocks are kept byte for byte.
 function kbFoldTypographic(s) {
-    let out = String(s);
-    for (const [re, to] of KB_TYPOGRAPHIC) out = out.replace(re, to);
-    return out;
+    const str = String(s);
+    const fold = (t) => {
+        let out = t.replace(KB_STRIP_CHAR_RE, '');
+        for (const [re, to] of KB_TYPOGRAPHIC) out = out.replace(re, to);
+        return out;
+    };
+    let out = '';
+    let at = 0;
+    for (const m of str.matchAll(KB_CODE_RE)) {
+        out += fold(str.slice(at, m.index)) + m[0];
+        at = m.index + m[0].length;
+    }
+    return out + fold(str.slice(at));
 }
 
+// Cut to `max` code points (never splitting a surrogate pair), marker included.
 function kbTruncate(s, max) {
-    return s.length > max ? `${s.slice(0, max - KB_TRUNCATED_MARKER.length).trimEnd()}${KB_TRUNCATED_MARKER}` : s;
+    const cps = Array.from(s);
+    return cps.length > max ? `${cps.slice(0, max - KB_TRUNCATED_MARKER.length).join('').trimEnd()}${KB_TRUNCATED_MARKER}` : s;
 }
 
 // Text with fenced blocks (``` or ~~~) and backticked spans removed.
 function kbWithoutCode(s) {
-    return String(s).replace(/```[\s\S]*?```/g, ' ').replace(/~~~[\s\S]*?~~~/g, ' ').replace(/`[^`\n]*`/g, ' ');
+    return String(s).replace(KB_CODE_RE, ' ');
 }
 
 // Text with code and quoted spans removed: a quoted error message is not the
-// writer's own voice. A single quote opens a span only when no letter precedes
+// writer's own voice. A double-quoted span may run over single line breaks,
+// never a blank line. A single quote opens a span only when no letter precedes
 // it and closes one only when no letter follows it (apostrophes are not quotes).
 function kbWithoutQuoted(s) {
-    return kbWithoutCode(s).replace(/"[^"\n]*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
+    return kbWithoutCode(s).replace(/"[^"\n]*(?:\n[^"\n]*\S[^"\n]*)*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
 }
 
 // True when content only repeats the summary: equal, the summary plus a few
@@ -248,14 +289,16 @@ function kbWithoutQuoted(s) {
 function kbRepeatsSummary(summary, content) {
     const ns = kbNormText(summary);
     const nc = kbNormText(content);
-    if (nc === ns || (nc.includes(ns) && nc.length - ns.length < KB_MIN_CONTENT_EXTRA)) return true;
+    if (nc === ns || (nc.includes(ns) && kbTextLen(nc) - kbTextLen(ns) < KB_MIN_CONTENT_EXTRA)) return true;
     const summaryWords = new Set(ns.split(' '));
     const contentWords = new Set(nc.split(' '));
+    if (summaryWords.size < KB_REPEAT_MIN_WORDS || contentWords.size < KB_REPEAT_MIN_WORDS) return false;
     const newWords = [...contentWords].filter((w) => !summaryWords.has(w)).length;
     return newWords < KB_REPEAT_MAX_NEW_WORDS && (contentWords.size - newWords) / contentWords.size >= KB_REPEAT_MIN_OVERLAP;
 }
 
-// Fold typographic punctuation. Returns { title, summary, content } (content
+// Fold typographic punctuation and strip routine invisible characters outside
+// code (kbFoldTypographic). Returns { title, summary, content } (content
 // trimmed) -- the text the lint judges, whole -- and `cut`: the same fields
 // cut to their maximums (ending with KB_TRUNCATED_MARKER), the text written,
 // with `truncated` naming the fields cut.
@@ -287,9 +330,9 @@ function lintKbCapture(p, symbols) {
     const fail = (rule, detail) => ({ rule, text: `rule ${rule}: ${detail}` });
     const all = [p.title, p.summary, p.content];
     if (all.some((s) => KB_HIDDEN_CHAR_RE.test(s))) return fail('hidden-character', 'control, bidi or invisible formatting character');
-    if (p.title.length < KB_MIN_CAPTURE_TITLE) return fail('length', `title under ${KB_MIN_CAPTURE_TITLE} chars`);
-    if (p.summary.length < KB_MIN_CAPTURE_SUMMARY) return fail('length', `summary under ${KB_MIN_CAPTURE_SUMMARY} chars`);
-    if (p.content.length > 0 && p.content.length < KB_MIN_CAPTURE_CONTENT) return fail('length', `content under ${KB_MIN_CAPTURE_CONTENT} chars`);
+    if (kbTextLen(p.title) < KB_MIN_CAPTURE_TITLE) return fail('length', `title under ${KB_MIN_CAPTURE_TITLE} chars`);
+    if (kbTextLen(p.summary) < KB_MIN_CAPTURE_SUMMARY) return fail('length', `summary under ${KB_MIN_CAPTURE_SUMMARY} chars`);
+    if (p.content.length > 0 && kbTextLen(p.content) < KB_MIN_CAPTURE_CONTENT) return fail('length', `content under ${KB_MIN_CAPTURE_CONTENT} chars`);
     if (all.some((s) => KB_PLACEHOLDER_RE.test(kbWithoutCode(s)))) return fail('placeholder', 'double-brace placeholder token');
     if (all.some((s) => KB_SECRET_RE.test(s))) return fail('secret', 'token-shaped credential');
     if (all.map(kbWithoutQuoted).some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return fail('first-person', 'narrative first-person word');

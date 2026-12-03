@@ -72,16 +72,16 @@
           },
           "title": {
             "type": "string",
-            "minLength": 8
+            "minLength": 4
           },
           "summary": {
             "type": "string",
-            "minLength": 20
+            "minLength": 10
           },
           "content": {
             "type": "string",
             "description": "Full detail of the entry. REQUIRED -- kbCaptureSchema declares content as z.string().min(1), so a capture without it is rejected at the MCP boundary and persists nothing.",
-            "minLength": 40
+            "minLength": 20
           },
           "source_files": {
             "type": "array",
