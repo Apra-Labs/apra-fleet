@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // @ts-expect-error -- plain .mjs helper
-import { assertNotRealProfile, dropBeadsWorkspaceEnv, findGitCommonDir, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
+import { assertNotRealProfile, dropBeadsWorkspaceEnv, findGitCommonDir, METRICS_OPT_OUT_ENV, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { PROTECTED_DIRS_ENV, TEST_LOG_ENV, takeWriteGuardViolations, withWriteGuardBypass } from '../scripts/test-sandbox-write-guard.mjs';
 import { FLEET_DIR, SERVER_INFO_PATH } from '../src/paths.js';
@@ -57,6 +57,24 @@ describe('test sandbox', () => {
   it('dropBeadsWorkspaceEnv removes the beads variables whatever their case and keeps the rest', () => {
     const env = { Beads_Dir: '/a', beads_db: '/b', BD_DB: '/c', BEADS_DIR_EXTRA: 'keep', Path: '/bin' };
     expect(dropBeadsWorkspaceEnv(env)).toEqual({ BEADS_DIR_EXTRA: 'keep', Path: '/bin' });
+  });
+
+  it.each([
+    ['reusing this run\'s sandbox', {}],
+    ['creating a fresh sandbox', { [SANDBOX_ROOT_ENV]: '' }],
+  ])('with-test-sandbox.mjs turns bd usage metrics off for its child when %s', (_case, overrides) => {
+    // A metrics-on bd leaves a detached `bd send-metrics` child in the test's
+    // temp project dir, which on Windows makes removing that dir fail (EBUSY).
+    const keys = Object.keys(METRICS_OPT_OUT_ENV);
+    const r = spawnSync(process.execPath, [
+      WITH_TEST_SANDBOX, 'node', '-e', `console.log(JSON.stringify(${JSON.stringify(keys)}.map((k) => process.env[k] ?? null)))`,
+    ], {
+      env: { ...process.env, BD_DISABLE_METRICS: '', DO_NOT_TRACK: '', ...overrides },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout.trim())).toEqual(keys.map((k) => METRICS_OPT_OUT_ENV[k]));
   });
 
   it.each([

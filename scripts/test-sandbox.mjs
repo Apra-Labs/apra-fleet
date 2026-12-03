@@ -13,6 +13,7 @@
 // It also removes the beads workspace variables (BEADS_DIR, BEADS_DB, BD_DB):
 // bd reads them before cwd, so a test's `bd` child would otherwise reach the
 // developer's real beads database instead of the scratch dir the test built.
+// And it turns bd usage metrics off (see METRICS_OPT_OUT_ENV).
 //
 // Entry points: scripts/run-all-tests.mjs (npm test), scripts/with-test-sandbox.mjs
 // (package test scripts), tests/global-setup.ts (bare `npx vitest`). The
@@ -44,6 +45,21 @@ export function dropBeadsWorkspaceEnv(env) {
     for (const k of Object.keys(env)) {
         if (BEADS_WORKSPACE_ENV.includes(k.toUpperCase())) delete env[k];
     }
+    return env;
+}
+
+/**
+ * Usage-metrics opt-outs set for every test process. Besides keeping test runs
+ * out of bd's telemetry, they stop bd from leaving a detached `bd send-metrics`
+ * child behind after a command: that child inherits the command's cwd (a
+ * test's temp project dir), outlives bd by a few hundred ms, and on Windows
+ * makes the test's own removal of that dir fail with EBUSY.
+ */
+export const METRICS_OPT_OUT_ENV = Object.freeze({ BD_DISABLE_METRICS: '1', DO_NOT_TRACK: '1' });
+
+/** Set METRICS_OPT_OUT_ENV in `env` in place. @returns the same `env` */
+export function disableToolMetrics(env) {
+    Object.assign(env, METRICS_OPT_OUT_ENV);
     return env;
 }
 
@@ -151,6 +167,7 @@ export function findGitCommonDir(cwd, git = runGit) {
  */
 export function ensureTestSandbox(env = process.env) {
     dropBeadsWorkspaceEnv(env);
+    disableToolMetrics(env);
     const existing = env[SANDBOX_ROOT_ENV];
     if (existing && fs.existsSync(existing)) {
         assertNotRealProfile(env);

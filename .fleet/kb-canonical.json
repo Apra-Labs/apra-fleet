@@ -3051,9 +3051,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "c968cc228953f22fd263568a416a7efc768e259e",
+        "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
         "src/services/auth-socket.ts": "6e9e4d48578bbbddda6a1c13c2da4d3cff3deb20",
-        "tests/secret-cli.test.ts": "10a6e0c24b13e23e0c0981e163e0c5294199f466"
+        "tests/secret-cli.test.ts": "09e486dea7464d21c14d02d5ab77a64fa3e76ae9"
       }
     },
     {
@@ -5057,7 +5057,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "c968cc228953f22fd263568a416a7efc768e259e",
+        "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
         "src/services/auth-socket.ts": "6e9e4d48578bbbddda6a1c13c2da4d3cff3deb20",
         "src/tools/register-member.ts": "910b8e63c38f9b6814666ea631fcc32e4499c6b3"
       }
