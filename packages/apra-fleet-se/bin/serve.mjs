@@ -827,7 +827,9 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // is what makes `fleet-se serve` "always-on" -- nothing else drives exit.
     await supervisor.shutdownRequested;
     heartbeat.stop();
-    try { beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
+    // Awaited: stops an in-flight size check (walk aborted, git tree killed
+    // and reaped) so nothing it holds in the project dir outlives the exit.
+    try { await beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
     try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }
     try { if (typeof backlogMember.stop === 'function') backlogMember.stop(); } catch (err) { console.error('[supervisor] backlogMember stop failed:', err); }
     const hung = supervisor.hungSeams;
