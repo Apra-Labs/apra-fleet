@@ -107,4 +107,22 @@ Right after the tag, bump `package.json`, `package-lock.json` and
 publish prereleases named `v<version.json>_<sha>`; without the bump they are
 labelled with the version just released.
 
+## 8. Announce the release in Discussions
+
+Post two discussions in the **Announcements** category, modelled on the
+previous release's pair:
+
+- **`Apra Fleet X.Y.Z -- what changes and how to upgrade`**: for users on
+  the previous release. Numbered upgrade steps first (every required action:
+  stopping sprints/supervisor, re-provisioning, API or config changes), then
+  one section per user-visible change.
+- **`Apra Fleet X.Y.Z is released`**: short. Links the release page and the
+  npm command, lists what is new, and links the upgrade post.
+
+Then add both links to the top of the release list in the pinned FAQ Index
+discussion (`FAQ Index -- Start Here`).
+
+The owner approves both drafts before they are posted. The release is not
+done until this step is.
+
 Done.
