@@ -4,6 +4,7 @@ import { FULL_TOOL_SCOPE, isToolInScope, runWithSessionMember, scopeHasKbMaintai
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
 import { SessionRootsCache } from './session-roots.js';
+import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -106,6 +107,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   // (src/services/session-roots.ts, src/services/knowledge/kb-self.ts). A
   // MEMBER session never reads roots -- its scope is its registered work folder.
   const rootsCache = sessionMemberId === undefined ? createRootsCache(baseServer) : undefined;
+  // Explicit client cancels, told apart from a caller disconnect (both abort
+  // extra.signal): handlers get extra.cancelSignal, see mcp-client-cancel.ts.
+  const cancelTracker = installClientCancelTracker(baseServer);
   // Load onboarding functions
   const { getFirstRunPreamble, isJsonResponse, isActiveTool, getOnboardingNudge, getWelcomeBackPreamble } = await import('./onboarding.js');
 
@@ -219,9 +223,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // FULL session. getSessionKbMaintainer() likewise reports whether the
       // member session carries the kb_maintainer grant.
       // (extra stays exactly as received for a FULL session called without one.)
+      const cancel = extra?.signal ? cancelTracker.begin(extra.requestId) : undefined;
       const scopedExtra = extra === undefined && sessionMemberId === undefined
         ? undefined
-        : { ...(extra ?? {}), sessionMemberId };
+        : { ...(extra ?? {}), sessionMemberId, ...(cancel ? { cancelSignal: cancel.cancelSignal } : {}) };
       const roots = rootsCache && (toolName.startsWith('kb_') || toolName.startsWith('code_'))
         ? await rootsCache.get(extra?.sendRequest?.bind(extra))
         : undefined;
@@ -241,6 +246,8 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
           return { content: [{ type: 'text' as const, text: typeof toolText === 'string' ? toolText : err.message }], isError: true, structuredContent: sc as Record<string, unknown> };
         }
         throw err;
+      } finally {
+        cancel?.end();
       }
       const result = typeof raw === 'string' ? raw : raw.text;
       const structuredContent = typeof raw === 'string' ? undefined : raw.structuredContent;
@@ -251,8 +258,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       const preamble = getOnboardingPreamble(toolName, isJson);
       const suffix = isJson ? null : getOnboardingNudge(toolName, input, result);
 
-      if (preamble) void sendOnboardingNotification(server, preamble);
-      if (suffix)   void sendOnboardingNotification(server, suffix);
+      // A caller that disconnected or cancelled can no longer receive notifications.
+      const callerGone = !!extra?.signal?.aborted;
+      if (preamble && !callerGone) void sendOnboardingNotification(server, preamble);
+      if (suffix && !callerGone) void sendOnboardingNotification(server, suffix);
 
       const content: Array<{ type: 'text'; text: string; annotations?: { audience?: ('user' | 'assistant')[]; priority?: number } }> = [];
       if (preamble) {

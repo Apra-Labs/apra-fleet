@@ -1172,8 +1172,13 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // (salvageBeforeReset in member-sync.mjs). Treating a failure as
             // possibly-mutating here is therefore always safe, and nothing a
             // killed attempt left behind is lost to the retry.
+            // Nor after a busy rejection whose holder is a dispatch that
+            // outlived its disconnected caller (details.detachedDispatch):
+            // nothing ran for this ladder, and that holder is still editing
+            // the member's working tree, which a reset would rewrite under it.
             const retryFollowsPossibleMutation = attempt > 1 && lastErr
-                && !isNonRetryableDispatchError(lastErr);
+                && !isNonRetryableDispatchError(lastErr)
+                && !(lastErr instanceof AgentDispatchError && lastErr.details && lastErr.details.detachedDispatch);
             const attemptOpts = {
                 ...(retry.skipPreDispatchSyncOnNoMutation ? { skipPreDispatchSync: skipPreDispatchSyncNext } : {}),
                 ...(retry.resumeOntoRemoteTipOnRetry && retryFollowsPossibleMutation
