@@ -953,7 +953,7 @@ verifies it against a pinned sha256 before loading it in a worker thread.
   texts (each is cut to the model's token limit). A worker that finishes no
   text for 5 minutes is treated as hung: it is stopped, the state is `failed`,
   and the load is retried on the same backoff; keyword and anchor search serve
-  meanwhile.
+  meanwhile. A model load that takes over 5 minutes fails the same way.
 - **Offline hosts.** On a machine that reaches neither source, fetch the model
   files elsewhere and install them with
   `apra-fleet kb model import <folder | archive.tar | archive.tar.gz>` (every

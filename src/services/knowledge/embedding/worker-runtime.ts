@@ -159,7 +159,17 @@ export interface EmbedWorkerSpawn {
 
 export interface WorkerRuntimeOptions {
   spawn?: () => Promise<EmbedWorkerSpawn>;
+  /** Longest the worker may take to load the model (default EMBED_WORKER_LOAD_TIMEOUT_MS). */
+  loadTimeoutMs?: number;
 }
+
+/**
+ * Longest a model load in the embed worker may take (normally under a
+ * second). A load still running after this fails like any load error: the
+ * worker is terminated and the embedder backs off, so a hung load never holds
+ * a vector rebuild claim.
+ */
+export const EMBED_WORKER_LOAD_TIMEOUT_MS = 5 * 60_000;
 
 async function defaultSpawn(): Promise<EmbedWorkerSpawn> {
   return { script: await resolveEmbedWorkerScript(), workerData: { wasmBinary: loadOrtWasmBinary() } };
@@ -167,7 +177,8 @@ async function defaultSpawn(): Promise<EmbedWorkerSpawn> {
 
 /**
  * Load profile's model from dir in a new worker thread. Resolves once the
- * worker has loaded it (dims known); rejects with the worker's load error.
+ * worker has loaded it (dims known); rejects with the worker's load error, or
+ * when the load takes longer than loadTimeoutMs (the worker is terminated).
  */
 export async function createWorkerRuntime(
   profile: EmbeddingProfile,
@@ -242,10 +253,16 @@ export async function createWorkerRuntime(
   };
 
   let dims: number;
+  const loadTimeoutMs = opts.loadTimeoutMs ?? EMBED_WORKER_LOAD_TIMEOUT_MS;
+  let loadTimer: NodeJS.Timeout | undefined;
   try {
     dims = await new Promise<number>((resolve, reject) => {
       loadSettle = { resolve, reject };
       updateRef();
+      loadTimer = setTimeout(() => {
+        loadSettle?.reject(new Error(`model load did not finish within ${Math.round(loadTimeoutMs / 1000)} s`));
+        loadSettle = null;
+      }, loadTimeoutMs);
       const load: MainToWorker = { type: 'load', profile, dir };
       worker.postMessage(load);
     });
@@ -253,6 +270,8 @@ export async function createWorkerRuntime(
     // A failed load leaves nothing running.
     await close().catch(() => {});
     throw err;
+  } finally {
+    if (loadTimer) clearTimeout(loadTimer);
   }
   updateRef();
 

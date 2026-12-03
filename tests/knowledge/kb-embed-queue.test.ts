@@ -10,6 +10,8 @@ import { EmbedQueue } from '../../src/services/knowledge/embedding/embed-queue.j
 import { Embedder, type EmbeddingRuntimeFactory } from '../../src/services/knowledge/embedding/embedder.js';
 import { resolveEmbeddingModel } from '../../src/services/knowledge/embedding/profiles.js';
 import { writeTinyModel } from '../helpers/tiny-embedding-model.js';
+import { createWorkerRuntime } from '../../src/services/knowledge/embedding/worker-runtime.js';
+import { testWorkerSpawn } from '../helpers/busy-embed-worker.js';
 
 // Background embed queue of SqliteProvider: captures never wait for or fail
 // on embedding, a model change is rebuilt by exactly one of several handles on
@@ -296,6 +298,44 @@ describe('embed queue', () => {
       await hung.close();
     }
   });
+
+  it('a model load that hangs in the embed worker fails at the load timeout and gives up the rebuild claim', async () => {
+    const file = path.join(tmp, `hung-load-${n++}.sqlite`);
+    const p1 = await provider(file);
+    const seed = new FakeEmbedder('acme/model-a');
+    p1.attachEmbedder(() => seed);
+    await p1.capture(entry('Hung load entry', 'the worker never finishes loading', 'HungLoad'));
+    expect(await p1.waitForEmbeddings(5000)).toBe(true);
+    p1.attachEmbedder(null);
+    const q1 = new EmbedQueue({
+      getDb: () => (p1 as unknown as { db: DatabaseSync | null }).db,
+      store: p1.vectorStore,
+      inputsFor: (id, limit) => (p1 as unknown as { entryVectorInputs(id: string, l: number): never }).entryVectorInputs(id, limit),
+      rebuildStaleMs: 300,
+      log: (_l, m) => logs.push(m),
+    });
+    const folder = writeTinyModel(path.join(tmp, `hung-load-model-${n++}`));
+    const choice = resolveEmbeddingModel({ path: folder, pooling: 'cls', normalize: true }, () => {});
+    // The REAL worker protocol and main-thread runtime; the model load never settles.
+    const factory: EmbeddingRuntimeFactory = (profile, dir) => createWorkerRuntime(profile, dir, {
+      spawn: () => testWorkerSpawn('async () => new Promise(() => {})'),
+      loadTimeoutMs: 300,
+    });
+    const hung = new Embedder({ choice, runtimeFactory: factory, log: (m) => logs.push(m), retry: { initialMs: 3_600_000 } });
+    const meta = (k: string) => ((p1 as unknown as { db: DatabaseSync }).db
+      .prepare('SELECT value FROM kb_index_meta WHERE key = ?').get(k) as { value: string } | undefined)?.value ?? null;
+    try {
+      q1.attach(() => hung);
+      await until(() => meta('vec_rebuild_owner') !== null);
+      expect(await q1.whenIdle(10_000), logs.join('\n')).toBe(true);
+      expect(q1.lastStop).toBe('unusable');
+      expect(meta('vec_rebuild_owner')).toBeNull();
+      expect(hung.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/model load did not finish within/) });
+    } finally {
+      q1.close();
+      await hung.close();
+    }
+  }, 20_000);
 
   it('a live foreign claim blocks this handle (it embeds nothing)', async () => {
     const file = path.join(tmp, `live-${n++}.sqlite`);
