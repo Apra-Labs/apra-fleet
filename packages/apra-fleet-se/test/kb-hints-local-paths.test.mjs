@@ -64,6 +64,11 @@ describe('role KB hints are stable across machines differing only by user name',
         for (const t of terms) assert.doesNotMatch(t, /^(?:mnt|data|tmp)$/i, JSON.stringify(terms));
     });
 
+    test('a slash pair a few words after a path with no home root is kept', () => {
+        const terms = cleanQueryTerms(['Mount /mnt/data then TCP/IP fails', 'Read /var/log then Widget/Loader retries']);
+        for (const t of ['TCP/IP', 'fails', 'Widget/Loader', 'retries']) assert.ok(terms.includes(t), `${t}: ${JSON.stringify(terms)}`);
+    });
+
     test('a web URL is not a local path', () => {
         const terms = cleanQueryTerms(['See https://example.com/org/widget-cache/blob/main/src/eviction.ts for the code']);
         assert.ok(terms.some((t) => t.includes('widget-cache/blob/main/src/eviction.ts')), JSON.stringify(terms));

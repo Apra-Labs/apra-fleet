@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { vetKbWork, KB_TRUNCATED_MARKER, KB_MAX_CAPTURE_TITLE, KB_MAX_CAPTURE_SUMMARY, KB_MAX_CAPTURE_CONTENT } from '../fleet-sprint/kb.mjs';
+import { vetKbWork, KB_TRUNCATED_MARKER, KB_MAX_CAPTURE_TITLE, KB_MAX_CAPTURE_SUMMARY, KB_MAX_CAPTURE_CONTENT, KB_FIRST_PERSON_RE } from '../fleet-sprint/kb.mjs';
+import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 
 // Capture quality lint in vetKbWork: a refused capture names its rule and is
 // never forwarded; a well-formed one is forwarded in the unchanged shape.
@@ -234,6 +235,63 @@ describe('first-person rule is case-sensitive (country name US)', () => {
         const t0 = Date.now();
         refusedWith({ content: `The panel is 5" wide.\n${lines.join('\n')}` }, 'first-person');
         assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    });
+    test('long whitespace runs and many title-case candidates are judged in linear time', () => {
+        const n = 50000;
+        const inputs = [
+            { content: `Eviction runs in the write path. x${' '.repeat(n)}Me` },
+            { summary: `The widget cache evicts the oldest entry.${' '.repeat(n)}x` },
+            { content: `Eviction runs in the write path. ${' \n'.repeat(n / 2)}y` },
+            { content: `Eviction runs in the write path. ${('\t\n').repeat(n / 2)}y` },
+            { content: `Eviction runs in the write path. ${('x' + ' '.repeat(50) + 'Me').repeat(n / 53)}` },
+            { content: `Eviction runs in the write path. ${('x' + ' '.repeat(200) + 'Our').repeat(n / 204)}` },
+            { content: `Eviction runs in the write path. ${('x\n' + ' '.repeat(100) + 'Usx').repeat(n / 105)}` },
+        ];
+        const budget = scaledTimeout(250);
+        for (const over of inputs) {
+            const t0 = performance.now();
+            accepted(over);
+            const ms = performance.now() - t0;
+            assert.ok(ms < budget, `took ${ms.toFixed(0)} ms (budget ${budget})`);
+        }
+        const t0 = performance.now();
+        refusedWith({ content: `Eviction runs in the write path.${' '.repeat(n)}We saw it evict.` }, 'first-person');
+        assert.ok(performance.now() - t0 < budget, `took ${(performance.now() - t0).toFixed(0)} ms`);
+    });
+    test('the linear first-person regex gives the same verdicts as the quadratic one on title-case cases', () => {
+        // The regex before the lookahead gate was added (quadratic on whitespace runs).
+        const QUADRATIC = /(?<![\w/\\.-])(?<!\d[)\]]?\s)(?<!--[\w-]+[ =])(?:me|my|we|our|us|(?<=(?:^|[.!?:]\s+|\n[ \t]*(?:[-*>+][ \t]+)?|[(\[]))(?:Me|My|We|Our|Us))(?![\w/\\-]|\.\w)/;
+        const cases = ['Our team ships', 'Done. Our fix', 'Us first.', '(Our test)', 'our cache', 'Me first.', 'The Me endpoint', 'Done. We changed it', '(We tested)', '- We ship', 'about us', 'so We', 'x.  \n  We did', 'Ours is fine', 'Mean value', 'Usage notes', 'Myself only', 'WE and US', '**We**'];
+        const contexts = ['', 'Done. ', 'Done! ', 'Why? ', 'Note: ', 'Done.\t\t', 'Line\n', 'Line\n  ', 'Line\n- ', 'Line\n* ', 'Line\n> ', 'Line\n+ ', 'Line\n  -  ', '(', '[', 'The ', 'so ', 'x.', 'a/', '--to ', '5 ', '(5) ', 'us-east-1 '];
+        for (const w of ['Me', 'My', 'We', 'Our', 'Us', 'me', 'my', 'we', 'our', 'us', 'ME', 'Mean', 'Ours', 'Usx']) {
+            for (const ctx of contexts) cases.push(`${ctx}${w} saw it`, `${ctx}${w}.`, `${ctx}${w}/x`);
+        }
+        let yes = 0;
+        for (const s of cases) {
+            const want = QUADRATIC.test(s);
+            assert.equal(KB_FIRST_PERSON_RE.test(s), want, JSON.stringify(s));
+            if (want) yes++;
+        }
+        assert.ok(yes > 50 && yes < cases.length - 50, `${yes} of ${cases.length} first-person`);
+    });
+});
+
+describe('content-repeats-summary needs enough words to compare', () => {
+    test('a summary under KB_REPEAT_MIN_WORDS words is not judged by word overlap', () => {
+        // 4 summary words, 5 content words, 4 shared (overlap 0.8): refused if compared.
+        accepted({
+            summary: 'Configuration loader retries indefinitely.',
+            content: 'Indefinitely: configuration loader retries, backoff-capped.',
+        });
+    });
+});
+
+describe('routine invisible characters inside code are kept, not stripped or refused', () => {
+    test('soft hyphen, zero-width space and RLM in a code span or fence are stored byte-identical', () => {
+        const span = ' The splitter matches `a\u00adb`, `c\u200bd` and `e\u200ff` literally.';
+        const fence = '\n```\nconst SEP = "\u00ad\u200b\u200f";\n```';
+        const c = accepted({ content: `Prose\u200b is stripped.${span}${fence}` });
+        assert.equal(c.content, `Prose is stripped.${span}${fence}`);
     });
 });
 

@@ -177,7 +177,9 @@ const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20
 // flag's value (--assign-to me).
 // Title case counts only where a sentence starts (start of text, after . ! ? :
 // or a line break, or after an opening bracket): mid-sentence "Me" is a name.
-const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d[)\]]?\s)(?<!--[\w-]+[ =])(?:me|my|we|our|us|(?<=(?:^|[.!?:]\s+|\n[ \t]*(?:[-*>+][ \t]+)?|[(\[]))(?:Me|My|We|Our|Us))(?![\w/\\-]|\.\w)/;
+// The lookahead in front of that lookbehind keeps the scan linear: without it
+// the lookbehind runs at every position and rescans each whitespace run.
+export const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d[)\]]?\s)(?<!--[\w-]+[ =])(?:me|my|we|our|us|(?=Me|My|We|Our|Us)(?<=(?:^|[.!?:]\s+|\n[ \t]*(?:[-*>+][ \t]+)?|[(\[]))(?:Me|My|We|Our|Us))(?![\w/\\-]|\.\w)/;
 // The pronoun I, except as a numeral after a noun that takes one (Phase I).
 const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark|Appendix|Annex|Option|Figure|Table|Article|Exhibit|Act|Book|Round|Grade|Schedule|Title)\s)I(?![\w/\\-]|\.\w)/;
 // Source-like file extensions for the line-reference rule; the second list
