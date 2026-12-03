@@ -28,7 +28,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Default grandchild: a node keep-alive that never exits on its own. */
 export const DEFAULT_GRANDCHILD = 'node -e "setInterval(()=>{},1000)"';
