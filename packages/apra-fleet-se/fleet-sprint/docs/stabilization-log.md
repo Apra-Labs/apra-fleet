@@ -1,9 +1,19 @@
-# Auto-Sprint Stabilization Log
+# Fleet-Sprint Stabilization Log
 
-Running log of issues found while driving the real `apra-fleet-eft` sprint
-(member: fleet-rev, branch `auto-sprint/eft-service`, base `feat/fleet-reorg`)
-per `docs/README.md`, and the fixes made for each. Newest entries at the
-bottom. Each entry: symptom -> root cause -> fix -> evidence.
+A closed historical log from the stabilization push that first drove
+fleet-sprint against a real sprint end to end. Each numbered entry records
+one defect as symptom -> root cause -> fix -> evidence, and most carry a
+**Lesson** paragraph -- that is the durable part.
+
+Read it as an archive, not as current documentation: entries name the
+branches, commits and beads of the run they were written during, and the code
+they describe has moved on since. It is kept for two reasons -- those Lesson
+paragraphs, and the fact that regression tests elsewhere in this repo cite
+these entries by number as the reason they exist (for example
+`packages/apra-fleet-client/test/transport-idle-timeout-guard.test.mjs` cites
+Issue 8). **The Issue numbering is therefore load-bearing: do not renumber or
+remove entries.** New findings belong in the relevant design doc or a bead,
+not appended here.
 
 ## Loop iteration 1 (2026-07-19)
 
@@ -11,7 +21,7 @@ bottom. Each entry: symptom -> root cause -> fix -> evidence.
 
 - **Symptom**: every CLI sprint run died ~5 minutes in with
   `FleetTransportError: Transport closed`, regardless of which dispatch
-  happened to be in flight at that moment (`sprint-logs/auto-sprint-relaunch2.log`,
+  happened to be in flight at that moment (`sprint-logs/fleet-sprint-relaunch2.log`,
   `relaunch3`, `relaunch4`).
 - **Root cause** (deterministic, confirmed by timestamps): the
   `StreamableHttpTransport` persistent SSE GET stream is normally silent
@@ -116,7 +126,7 @@ bottom. Each entry: symptom -> root cause -> fix -> evidence.
 
 - **Symptom**: `mock-sprint-ensure-branch-fetch-failure.test.mjs` failing
   with `[Sync] G-pull fetch failed ... couldn't find remote ref
-  auto-sprint/mock-branchnotexist` (110s of transient retries first).
+  fleet-sprint/mock-branchnotexist` (110s of transient retries first).
 - **Root cause**: syncMemberBefore() treated EVERY fetch failure as an
   error, but a sprint branch just created locally from base (first G-push
   hasn't happened) legitimately does not exist on the remote yet -- there
@@ -161,7 +171,7 @@ changes stashed; they belong to the in-flight eft.2.1 feature work).
 
 ### Issue 8: POST-stream idle timeout kills every >300s-silent dispatch ("terminated")
 
-- **Symptom** (run 5, `sprint-logs/auto-sprint-relaunch5.log`): long
+- **Symptom** (run 5, `sprint-logs/fleet-sprint-relaunch5.log`): long
   dispatches failed with `[Agent API Error] terminated`, then the retry hit
   `busy`, busy-waited out the orphan, re-dispatched -- and the redo ALSO
   died with `terminated`. The sprint survived (Issues 1-3 fixes all held)
@@ -268,7 +278,7 @@ C1 R1 -- where it found the next two systemic issues:
   Setup must expect them.
 - **Fix** (runner.js Ensure Sprint Branch): the checkout is now failSoft;
   on the specific "would be overwritten" failure the orphaned WIP is
-  preserved in a named stash (`git stash push -u -m "auto-sprint[branch]
+  preserved in a named stash (`git stash push -u -m "fleet-sprint[branch]
   auto-stash of orphaned WIP..."`) and the checkout retried once. Any
   other checkout failure still aborts loudly. Happy path (clean tree)
   issues no extra commands. The run-7 orphan itself (a one-line eft.8.x
@@ -693,9 +703,9 @@ deduplicated DAG -- the plan gate working as designed.
   eft.16 (dolt no-remote), eft.18 (canary self-provision), eft.19 (P0:
   dev-mode install missing undici), eft.20 (P1: state.json corruption --
   doubled-quote breaking JSON.parse in the eft.2 persistence path,
-  stalling auto-sprint after Plan), eft.21 (teardown ~-reresolution).
+  stalling fleet-sprint after Plan), eft.21 (teardown ~-reresolution).
   Every one fixed with tests; unit suite ended green (2337 passing).
-- Final Verdict: FAIL -- correctly. The headline deliverable (auto-sprint
+- Final Verdict: FAIL -- correctly. The headline deliverable (fleet-sprint
   running a sprint end-to-end via the integ smoke test's Part 2 Test
   scenario) never completed in any cycle. Root cause = Issue 26 below.
   Final Review filed a newTask gating epic-close on a green Part 2 run.
@@ -764,8 +774,8 @@ delivered product surface instead of the raw engine path:
 
     npm run build
     node dist/index.js install     (refresh ~/.apra-fleet workflow runtime)
-    node dist/index.js workflow auto-sprint --issue apra-fleet-eft \
-      --members fleet-rev --branch auto-sprint/eft-service \
+    node dist/index.js workflow fleet-sprint --issue apra-fleet-eft \
+      --members fleet-rev --branch fleet-sprint/eft-service \
       --base feat/fleet-reorg --viewer-port 18300
 
 Rationale: every relaunch now also exercises the dev-mode install asset
@@ -774,7 +784,7 @@ resolution, verbatim arg passthrough), matching how end users run
 sprints. An install/launcher regression now blocks the loop by design --
 that is surfaced signal, not friction to route around. The integ-test
 playbook's smoke test (Part 2 step 3) already launches via
-'apra-fleet workflow auto-sprint', so both lanes now run the same
+'apra-fleet workflow fleet-sprint', so both lanes now run the same
 delivered surface. Version bumped to 0.4.0 on this branch (the reorg/eft
 line ships as 0.4.0; 0.3.5 was released from main).
 
@@ -994,7 +1004,7 @@ run (manual workflow_dispatch, 29803574606) immediately caught a broken
 intermediate state no member could see. Rule: at every install boundary,
 manually dispatch CI on the sprint branch (gh workflow run --ref <branch>)
 and treat its result as a gate input. Candidate engine fix: add a push
-trigger for auto-sprint/** or have the runner dispatch CI after each
+trigger for fleet-sprint/** or have the runner dispatch CI after each
 review-approved round.
 
 ## Issue 38: never descope one half of a sequenced migration

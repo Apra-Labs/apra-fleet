@@ -8,7 +8,11 @@ import {
     validateArgs,
     validateIssueId,
     validateBranchName,
+    validateBranchPair,
 } from '../fleet-sprint/runner.js';
+import { resolveRoleMapWithWarnings, buildRunnerArgs } from '../bin/cli.mjs';
+import { defaultMockCallTool, MOCK_MEMBER_WORK_FOLDER, isVcsPayloadStagingCommand, withStagedBody } from './helpers/mock-sprint-harness.mjs';
+import { synthesizeToolVersion } from './helpers/bd-replay.mjs';
 
 // Unit + mock-level tests for apra-fleet-unw.14: the CLI->runner argument
 // contract (validateArgs/validateIssueId/validateBranchName), and proof
@@ -23,13 +27,35 @@ const RUNNER_SCRIPT_PATH = path.join(__dirname, '../fleet-sprint/runner.js');
 const VALID_ARGS = Object.freeze({
     target_issues: ['bd-1', 'bd-2'],
     members: ['local'],
-    branch: 'auto-sprint/feature-x',
+    branch: 'fleet-sprint/feature-x',
     base_branch: 'main',
 });
 
 // ---------------------------------------------------------------------------
 // validateArgs / validateIssueId / validateBranchName -- pure unit tests
 // ---------------------------------------------------------------------------
+
+/**
+ * The orchestrator-side bookkeeping `bd` commands of a dispatch log. Excluded
+ * as per-member work: `bd dolt *` and `bd config get sync.remote` (the
+ * beads-sync bracket around each dispatched agent's own call), `bd where` and
+ * `bd --version` (per-member identity/pin probes), and the beads-link reads
+ * the sync bracket takes on that same member right before/after its
+ * `bd dolt pull` and right before its `bd dolt push` (the link guard reads
+ * the clone that pulls or pushes, never the backlog member).
+ */
+function orchestratorBdDispatches(dispatchLog) {
+    const isSyncBracket = (d) => d && (d.command.startsWith('bd dolt') || d.command.startsWith('bd config get sync.remote'));
+    const bd = dispatchLog.filter((d) => d.command.startsWith('bd '));
+    return bd.filter((d, i) => {
+        if (isSyncBracket(d) || d.command.startsWith('bd where') || d.command === 'bd --version') return false;
+        if (d.command === 'bd list --all --limit 0 --json --brief') {
+            const sameMember = (j) => (bd[j] && bd[j].member_name === d.member_name ? bd[j] : null);
+            if (isSyncBracket(sameMember(i - 1)) || isSyncBracket(sameMember(i + 1))) return false;
+        }
+        return true;
+    });
+}
 
 describe('validateIssueId', () => {
     test('accepts ids matching the safe pattern', () => {
@@ -56,7 +82,7 @@ describe('validateIssueId', () => {
 
 describe('validateBranchName', () => {
     test('accepts branch names with slashes/dots/dashes/underscores', () => {
-        for (const name of ['main', 'auto-sprint/feature-x', 'release/1.2.3', 'feat_x']) {
+        for (const name of ['main', 'fleet-sprint/feature-x', 'release/1.2.3', 'feat_x']) {
             assert.strictEqual(validateBranchName(name, 'branch'), name);
         }
     });
@@ -77,7 +103,7 @@ describe('validateArgs', () => {
         const result = validateArgs(VALID_ARGS);
         assert.deepStrictEqual(result.targetIssues, ['bd-1', 'bd-2']);
         assert.deepStrictEqual(result.members, ['local']);
-        assert.strictEqual(result.branch, 'auto-sprint/feature-x');
+        assert.strictEqual(result.branch, 'fleet-sprint/feature-x');
         assert.strictEqual(result.baseBranch, 'main');
         assert.strictEqual(result.goal, 'P1/P2'); // default
         assert.strictEqual(result.maxCycles, 5); // default
@@ -107,8 +133,8 @@ describe('validateArgs', () => {
     // budget (timeout_s == max_total_s at every site; integ ceiling 2x).
     // -------------------------------------------------------------------
 
-    test('dispatch_timeout_s defaults to 3600 and accepts an explicit integer >= 60', () => {
-        assert.strictEqual(validateArgs(VALID_ARGS).dispatchTimeoutS, 3600);
+    test('dispatch_timeout_s defaults to 9000 and accepts an explicit integer >= 60', () => {
+        assert.strictEqual(validateArgs(VALID_ARGS).dispatchTimeoutS, 9000);
         assert.strictEqual(validateArgs({ ...VALID_ARGS, dispatch_timeout_s: 600 }).dispatchTimeoutS, 600);
         assert.strictEqual(validateArgs({ ...VALID_ARGS, dispatch_timeout_s: 60 }).dispatchTimeoutS, 60);
     });
@@ -143,20 +169,37 @@ describe('validateArgs', () => {
         });
     });
 
-    test('accepts the "orchestrator" pseudo-role as a roleMap key (not a member of ROLES) without throwing', () => {
+    test('accepts the "backlog" pseudo-role as a roleMap key (not a member of ROLES) without throwing', () => {
         const result = validateArgs({
             ...VALID_ARGS,
-            roleMap: { orchestrator: ['member-a'], doer: ['member-b'] },
+            roleMap: { backlog: ['member-a'], doer: ['member-b'] },
         });
-        assert.deepStrictEqual(result.roleMap, { orchestrator: ['member-a'], doer: ['member-b'] });
+        assert.deepStrictEqual(result.roleMap, { backlog: ['member-a'], doer: ['member-b'] });
     });
 
-    test('normalizes a mixed-case "Orchestrator" roleMap key to lowercase "orchestrator"', () => {
+    test('validateArgs: backlog key -> no warnings; orchestrator alias -> backlog key + one v0.5 warning; conflict -> [Arg Contract] naming both keys', () => {
+        const ok = validateArgs({ ...VALID_ARGS, roleMap: { backlog: ['m1'] } });
+        assert.deepStrictEqual(ok.roleMap, { backlog: ['m1'] });
+        assert.deepStrictEqual(ok.roleMapWarnings, []);
+        const aliased = validateArgs({ ...VALID_ARGS, roleMap: { orchestrator: ['m1'] } });
+        assert.deepStrictEqual(aliased.roleMap, { backlog: ['m1'] });
+        assert.ok(!('orchestrator' in aliased.roleMap));
+        assert.equal(aliased.roleMapWarnings.length, 1);
+        assert.match(aliased.roleMapWarnings[0], /v0.5/);
+        const equal = validateArgs({ ...VALID_ARGS, roleMap: { backlog: ['a'], orchestrator: ['a'] } });
+        assert.equal(equal.roleMapWarnings.length, 1);
+        assert.throws(
+            () => validateArgs({ ...VALID_ARGS, roleMap: { backlog: ['a'], orchestrator: ['b'] } }),
+            (e) => /\[Arg Contract\]/.test(e.message) && /"backlog"/.test(e.message) && /"orchestrator"/.test(e.message),
+        );
+    });
+
+    test('normalizes a mixed-case "Orchestrator" roleMap key to the canonical "backlog" key (deprecated alias)', () => {
         const result = validateArgs({
             ...VALID_ARGS,
             roleMap: { Orchestrator: ['member-a'] },
         });
-        assert.deepStrictEqual(result.roleMap, { orchestrator: ['member-a'] });
+        assert.deepStrictEqual(result.roleMap, { backlog: ['member-a'] });
     });
 
     test('rejects roleMap keys that collide once normalized', () => {
@@ -196,6 +239,32 @@ describe('validateArgs', () => {
         assert.throws(() => validateArgs({ ...VALID_ARGS, base_branch: undefined }), /Missing required arg: base_branch/);
     });
 
+    test('rejects branch == base_branch, including refs/heads/ and origin/ spellings of the same branch', () => {
+        for (const [branch, base] of [['main', 'main'], ['main', 'origin/main'], ['refs/heads/main', 'main'], ['origin/feat/x', 'refs/heads/feat/x']]) {
+            assert.throws(
+                () => validateArgs({ ...VALID_ARGS, branch, base_branch: base }),
+                (err) => {
+                    assert.match(err.message, /^\[Arg Contract\] Invalid branch/);
+                    assert.ok(err.message.includes(`"${branch}"`) && err.message.includes(`"${base}"`), err.message);
+                    assert.match(err.message, /must differ from base_branch/);
+                    return true;
+                },
+                `expected ${branch} vs ${base} to be rejected`,
+            );
+        }
+    });
+
+    test('validateBranchPair compares case-insensitively (an equal-ignoring-case pair is never legitimate)', () => {
+        assert.throws(() => validateBranchPair('Main', 'main'), /must differ from base_branch/);
+        assert.throws(() => validateBranchPair('ORIGIN/Feat/X', 'refs/heads/feat/x'), /must differ from base_branch/);
+    });
+
+    test('validateBranchPair accepts distinct branches (a prefix match is not equality)', () => {
+        assert.doesNotThrow(() => validateBranchPair('fleet-sprint/main', 'main'));
+        assert.doesNotThrow(() => validateBranchPair('main-2', 'main'));
+        assert.doesNotThrow(() => validateBranchPair('feat/x', 'origin/main'));
+    });
+
     test('rejects a malicious issue id inside target_issues', () => {
         assert.throws(
             () => validateArgs({ ...VALID_ARGS, target_issues: ['BD-1; rm -rf ~'] }),
@@ -224,6 +293,42 @@ describe('validateArgs', () => {
         assert.throws(() => validateArgs(null), /args must be an object/);
         assert.throws(() => validateArgs('nope'), /args must be an object/);
         assert.throws(() => validateArgs(['a']), /args must be an object/);
+    });
+
+    // -------------------------------------------------------------------
+    // expect_beads: the beads identity every member must resolve to
+    // (--expect-beads JSON / FLEET_SPRINT_EXPECT_BEADS), consumed by the
+    // beads identity precondition.
+    // -------------------------------------------------------------------
+
+    test('expect_beads omitted -> expectBeads undefined (expectation comes from the orchestrator)', () => {
+        const result = validateArgs(VALID_ARGS);
+        assert.strictEqual(result.expectBeads, undefined);
+    });
+
+    test('expect_beads as a JSON string is parsed into a normalized identity record', () => {
+        const json = JSON.stringify({ beadsDir: '/w/.beads', prefix: 'proj', syncRemote: 'https://example.com/o/r.git', repoRemote: 'https://example.com/o/r.git' });
+        const result = validateArgs({ ...VALID_ARGS, expect_beads: json });
+        assert.deepStrictEqual(result.expectBeads, {
+            beadsDir: '/w/.beads',
+            prefix: 'proj',
+            syncRemote: 'https://example.com/o/r.git',
+            repoRemote: 'https://example.com/o/r.git',
+        });
+    });
+
+    test('expect_beads as an object (programmatic caller) is accepted and normalized', () => {
+        const result = validateArgs({ ...VALID_ARGS, expect_beads: { prefix: ' proj ', extra: 'ignored' } });
+        assert.deepStrictEqual(result.expectBeads, { beadsDir: '', prefix: 'proj', syncRemote: '', repoRemote: '' });
+    });
+
+    test('expect_beads with invalid JSON is a hard arg error', () => {
+        assert.throws(() => validateArgs({ ...VALID_ARGS, expect_beads: '{not json' }), /Invalid expect_beads: not valid JSON/);
+    });
+
+    test('expect_beads that names no compared field is rejected', () => {
+        assert.throws(() => validateArgs({ ...VALID_ARGS, expect_beads: '{"beadsDir":"/x/.beads"}' }), /at least one of prefix, syncRemote, repoRemote/);
+        assert.throws(() => validateArgs({ ...VALID_ARGS, expect_beads: 42 }), /must be a JSON string or an object/);
     });
 });
 
@@ -273,33 +378,43 @@ function mockCmdResult(code, stdout, stderr = '') {
 // THROWS on anything that isn't valid JSON (see mock-sprint-harness.mjs's
 // defaultMockCallTool doc comment for the identical fix there) -- so
 // dolt_push_mutex/child_id_allocator must answer with valid, minimal JSON
-// too, not the plain '✅ mock <name>' prose generic callers elsewhere use.
-function spyCallTool(name, toolArgs) {
-    // apra-fleet-647.1.2.1: provisionVcsAuthForMember resolves the member's
-    // provider via VCSModule.resolveProvider() (a 'member_detail' call)
-    // BEFORE every provision_vcs_auth call.
-    if (name === 'member_detail') {
-        return Promise.resolve({ content: [{ text: JSON.stringify({ vcsProvider: 'github' }) }] });
-    }
-    if (name === 'provision_vcs_auth') {
-        const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-        return Promise.resolve({ content: [{ text: `✅ Mock ${toolArgs && toolArgs.provider} credentials deployed on "${toolArgs && toolArgs.member_name}"\n  expiresAt: ${expiresAt}\n` }] });
-    }
-    if (name === 'dolt_push_mutex') {
-        const action = toolArgs && toolArgs.action;
-        if (action === 'acquire') {
-            return Promise.resolve({ content: [{ text: JSON.stringify({ granted: true, token: `mock-dolt-mutex-${Date.now()}` }) }] });
+// too, not the plain '[OK] mock <name>' prose generic callers elsewhere use.
+// apra-fleet-3swo.7.19: `executeCommand` (the spy's OWN executeCommand,
+// already in the `({ content, structuredContent }) => Promise` shape
+// defaultMockCallTool()'s vcs_credential_exec branch expects -- no adapter
+// needed, unlike the finalizeAbort-level test files that pass a `{ ok,
+// output, error }`-shaped legacy `command`) lets the fallback below delegate
+// to the SAME shared simulator (reusing its placeholder substitution and
+// redaction) instead of re-implementing it here.
+function spyCallTool(executeCommand) {
+    const base = defaultMockCallTool({ executeCommand });
+    return function (name, toolArgs) {
+        // apra-fleet-647.1.2.1: provisionVcsAuthForMember resolves the member's
+        // provider via VCSModule.resolveProvider() (a 'member_detail' call)
+        // BEFORE every provision_vcs_auth call.
+        if (name === 'member_detail') {
+            return Promise.resolve({ content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: MOCK_MEMBER_WORK_FOLDER }) }] });
         }
-        return Promise.resolve({ content: [{ text: JSON.stringify({ released: true }) }] });
-    }
-    if (name === 'child_id_allocator') {
-        const action = toolArgs && toolArgs.action;
-        if (action === 'allocate') {
-            return Promise.resolve({ content: [{ text: JSON.stringify({ childId: null, token: null }) }] });
+        if (name === 'provision_vcs_auth') {
+            const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+            return Promise.resolve({ content: [{ text: `[OK] Mock ${toolArgs && toolArgs.provider} credentials deployed on "${toolArgs && toolArgs.member_name}"\n  expiresAt: ${expiresAt}\n` }] });
         }
-        return Promise.resolve({ content: [{ text: JSON.stringify({ confirmed: true, released: true }) }] });
-    }
-    return Promise.resolve({ content: [{ text: `✅ mock ${name}` }] });
+        if (name === 'dolt_push_mutex') {
+            const action = toolArgs && toolArgs.action;
+            if (action === 'acquire') {
+                return Promise.resolve({ content: [{ text: JSON.stringify({ granted: true, token: `mock-dolt-mutex-${Date.now()}` }) }] });
+            }
+            return Promise.resolve({ content: [{ text: JSON.stringify({ released: true }) }] });
+        }
+        if (name === 'child_id_allocator') {
+            const action = toolArgs && toolArgs.action;
+            if (action === 'allocate') {
+                return Promise.resolve({ content: [{ text: JSON.stringify({ childId: null, token: null }) }] });
+            }
+            return Promise.resolve({ content: [{ text: JSON.stringify({ confirmed: true, released: true }) }] });
+        }
+        return Promise.resolve(base(name, toolArgs));
+    };
 }
 
 // apra-fleet-eft.6.7: `allBeadsJson`/`readyJson` let a caller substitute the
@@ -333,7 +448,7 @@ function buildSpyFleetApi(overrides = {}) {
             commandLog.push(opts.command);
             dispatchLog.push({ command: opts.command, member_name: opts.member_name });
 
-            // auto-sprint-3: bdListScoped now issues a project-wide
+            // stabilization fix 3: bdListScoped now issues a project-wide
             // `bd list --all --limit 0 --json` first and computes scope via
             // an in-memory parent/child BFS from targetIssues -- it never
             // includes a target issue itself, only its descendants (same
@@ -341,8 +456,25 @@ function buildSpyFleetApi(overrides = {}) {
             // canned bead must be a CHILD of 'bd-1' (the target used by
             // every test in this suite), not 'bd-1' itself, or it falls
             // outside scope and every downstream call sees nothing.
-            if (/^bd list --all --limit 0 --json$/.test(opts.command)) {
-                return mockCmdResult(0, allBeadsJson);
+            // The beads identity precondition's `bd where --json` probe
+            // (fleet-sprint/beads-identity-check.mjs) runs on every member
+            // before the first bd read; answer a consistent database so the
+            // check passes (sync.remote and origin fall through to the
+            // existing default answers below).
+            if (/^bd where --json$/.test(opts.command)) {
+                return mockCmdResult(0, JSON.stringify({ database_path: '/spy/.beads/dolt', path: '/spy/.beads', prefix: 'bd', schema_version: 1 }));
+            }
+            // The sprint-start bd/dolt version pin probes: answer with the
+            // engine's own pins so the check passes.
+            const toolVersion = synthesizeToolVersion(opts.command);
+            if (toolVersion) return mockCmdResult(0, toolVersion.stdout);
+            const byIdRead = /^bd list --all --limit 0 --json --id "([^"]+)"$/.exec(opts.command);
+            if (byIdRead || /^bd list --all --limit 0 --json --brief$/.test(opts.command)) {
+                // The target itself must be visible in the snapshot (the engine
+                // refuses TARGET_NOT_VISIBLE otherwise); scope still excludes it.
+                // The snapshot's by-id text read is answered from the same rows.
+                const rows = [...JSON.parse(allBeadsJson), { id: 'bd-1', status: 'open', title: 'Target' }];
+                return mockCmdResult(0, JSON.stringify(byIdRead ? rows.filter((b) => byIdRead[1].split(',').includes(b.id)) : rows));
             }
             if (/^bd list .*--ready/.test(opts.command)) {
                 // The first TWO ready-list calls return one bead so the
@@ -401,6 +533,10 @@ function buildSpyFleetApi(overrides = {}) {
             if (/^curl -sS -X POST\b/.test(opts.command) && /\/pulls\b/.test(opts.command)) {
                 const body = JSON.stringify({ number: 101, html_url: 'https://github.com/mock-org/mock-repo/pull/101' });
                 return mockCmdResult(0, `${body}\n201`, '');
+            }
+            // Review diff base: the engine needs a commit SHA back.
+            if (/^git merge-base origin\/\S+ \S+\s*$/.test(opts.command)) {
+                return mockCmdResult(0, 'c0ffee0000000000000000000000000000c0ffee', '');
             }
             return mockCmdResult(0, '');
         },
@@ -467,7 +603,7 @@ describe('runner.js mock-level execution', () => {
         const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
             target_issue: 'bd-1',
             members: ['local'],
-            branch: 'auto-sprint/reach-test',
+            branch: 'fleet-sprint/reach-test',
             base_branch: 'develop',
             goal: 'P1',
             max_cycles: 1,
@@ -476,18 +612,18 @@ describe('runner.js mock-level execution', () => {
             // degrades to skipping PR creation entirely (apra-fleet-tfx.8.1)
             // -- this test exercises the PR-raise path itself, so it needs a
             // working callTool.
-            callTool: spyCallTool,
+            callTool: spyCallTool(spy.executeCommand),
         }, true);
 
         assert.strictEqual(result.status, 'success');
-        assert.strictEqual(result.branch, 'auto-sprint/reach-test');
+        assert.strictEqual(result.branch, 'fleet-sprint/reach-test');
         assert.strictEqual(result.baseBranch, 'develop');
         assert.strictEqual(result.goal, 'P1');
         assert.strictEqual(result.maxCycles, 1);
 
         const argsState = publishedStates.find((e) => e.namespace === 'sprint-args');
         assert.ok(argsState, 'expected a publishState("sprint-args", ...) call');
-        assert.strictEqual(argsState.data.branch, 'auto-sprint/reach-test');
+        assert.strictEqual(argsState.data.branch, 'fleet-sprint/reach-test');
         assert.strictEqual(argsState.data.baseBranch, 'develop');
         assert.strictEqual(argsState.data.goal, 'P1');
         assert.strictEqual(argsState.data.maxCycles, 1);
@@ -496,7 +632,7 @@ describe('runner.js mock-level execution', () => {
         // apra-fleet-zzu: fetch + checkout are two sequential command()
         // calls (not one `a && b` shell string, which PowerShell 5.1
         // rejects) -- assert across the two now-separate entries.
-        // auto-sprint-9: a THIRD command was added -- a failSoft fetch of
+        // stabilization fix 9: a THIRD command was added -- a failSoft fetch of
         // origin/<branch> itself, so real pushed sprint work is adopted
         // instead of always being force-reset to base. This spy's git/gh
         // interceptor succeeds for any command by default, so the fetch
@@ -508,9 +644,26 @@ describe('runner.js mock-level execution', () => {
         // + 'bd dolt pull'). Pin that ordering contract (only bd commands may
         // precede the first git command) and anchor the git triplet at the
         // first git index instead of hardcoding index 0.
-        const firstGitIdx = spy.commandLog.findIndex((c) => /^git /.test(c));
+        // The beads identity precondition's three per-member probes (`bd
+        // where --json`, `bd config get sync.remote --json`, `git remote
+        // get-url origin`) precede even that gate; skip them first.
+        // Exactly three: this is a single-member sprint. The bd/dolt version
+        // pin probes (`bd --version`, the fleet-owned dolt probe, then
+        // `dolt version`) run before them.
+        const IDENTITY_PROBES = ['bd --version', '"$HOME/.apra-fleet/bin/dolt" version', 'dolt version', 'bd where --json', 'bd config get sync.remote --json', 'git remote get-url origin'];
+        const identityEnd = IDENTITY_PROBES.length;
+        assert.deepStrictEqual(spy.commandLog.slice(0, identityEnd), IDENTITY_PROBES, 'the beads identity probes must open the command log');
+        // The backlog member's VCS-credential preflight (ensureVcsAuthFresh,
+        // run before its first beads D-pull) resolves the repo with one more
+        // `git remote get-url origin`; it is not a branch-ensure git command.
+        const PREFLIGHT_PROBE = 'git remote get-url origin';
+        const firstGitIdx = spy.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE);
         assert.ok(firstGitIdx >= 0, 'expected at least one git command in the log');
-        for (const pre of spy.commandLog.slice(0, firstGitIdx)) {
+        // The gate lists the work folder for a beads recovery backup an
+        // interrupted flattened-remote recovery left behind.
+        const LEFTOVER_PROBE = "ls -1A -- '.'";
+        for (const pre of spy.commandLog.slice(identityEnd, firstGitIdx)) {
+            if (pre === PREFLIGHT_PROBE || pre === LEFTOVER_PROBE) continue;
             assert.match(
                 pre,
                 /^bd /,
@@ -518,7 +671,7 @@ describe('runner.js mock-level execution', () => {
             );
         }
         assert.match(spy.commandLog[firstGitIdx], /^git fetch origin develop/);
-        assert.match(spy.commandLog[firstGitIdx + 1], /^git fetch origin auto-sprint\/reach-test\b/);
+        assert.match(spy.commandLog[firstGitIdx + 1], /^git fetch origin fleet-sprint\/reach-test\b/);
         // apra-fleet-co4: the branch-fetch succeeded (this spy's git/gh
         // fallback succeeds for any command by default, including the
         // rev-parse local-branch probe), so Ensure Sprint Branch now also
@@ -529,10 +682,10 @@ describe('runner.js mock-level execution', () => {
         // Both merge-base checks succeed here too (mocked), so the tip
         // status resolves to 'behind-or-equal' and the normal checkout -B
         // path is unchanged.
-        assert.ok(spy.commandLog[firstGitIdx + 2].includes('git rev-parse --verify --quiet refs/heads/auto-sprint/reach-test'));
+        assert.ok(spy.commandLog[firstGitIdx + 2].includes('git rev-parse --verify --quiet refs/heads/fleet-sprint/reach-test'));
         assert.ok(spy.commandLog[firstGitIdx + 3].includes('git merge-base --is-ancestor'));
         assert.ok(spy.commandLog[firstGitIdx + 4].includes('git merge-base --is-ancestor'));
-        assert.ok(spy.commandLog[firstGitIdx + 5].includes('git checkout -B auto-sprint/reach-test origin/auto-sprint/reach-test'));
+        assert.ok(spy.commandLog[firstGitIdx + 5].includes('git checkout -B fleet-sprint/reach-test origin/fleet-sprint/reach-test'));
         // apra-fleet-eft.64.1: the Publish PR step now resolves+classifies
         // `git remote get-url origin` (isHostedGithubRemote()) between the
         // push and PR creation -- this spy answers it with a hosted GitHub
@@ -540,23 +693,40 @@ describe('runner.js mock-level execution', () => {
         // hosted-remote PR-raise path is exercised unchanged, just with one
         // extra command in between.
         // apra-fleet-tfx.8/tfx.8.4: the reverted gh-based `gh pr create` path
-        // is gone. raiseVcsPrForMember() now (1) re-derives 'owner/repo' via
-        // its OWN `git remote get-url origin` call (a SECOND classification-
-        // shaped probe), (2) reads back the just-provisioned push+pr
-        // credential's token from the git-credential-helper script, then (3)
-        // dispatches VCSModule's `curl ... /pulls` create-pull-request
-        // command -- so the last 5 commandLog entries are: push, the
-        // classification probe, the repo-derivation probe, the credential-
-        // token read, and the curl POST itself.
-        const last5 = spy.commandLog.slice(-5);
-        assert.match(last5[0], /^git push -u origin auto-sprint\/reach-test/);
-        assert.match(last5[1], /^git remote get-url origin\b/);
-        assert.match(last5[2], /^git remote get-url origin\b/);
-        assert.match(last5[3], /^\$HOME\/\.fleet-git-credential-/);
-        assert.match(last5[4], /^curl -sS -X POST\b/);
-        assert.ok(last5[4].includes('/pulls'));
-        assert.ok(last5[4].includes('"base":"develop"'));
-        assert.ok(last5[4].includes('"head":"auto-sprint/reach-test"'));
+        // is gone. raiseVcsPrForMember() dispatches VCSModule's
+        // `curl ... /pulls` create-pull-request command -- so the last 3
+        // commandLog entries are: push, the classification probe, and the
+        // curl POST itself.
+        // apra-fleet-3swo.7.6: that tail used to be 4 entries, with a
+        // `$HOME/.fleet-git-credential-*` token read between the probe and the
+        // curl. The create-PR dispatch now goes through the
+        // vcs_credential_exec handoff, which reads and substitutes the
+        // credential server-side, so the orchestrator dispatches no
+        // credential-read command and the tail is one entry shorter. The
+        // retired positional assertion is replaced below by the strictly
+        // stronger "no credential read anywhere in the log".
+        // raiseVcsPrForMember's `remoteUrlOverride` param (fed with the
+        // origin URL the Publish PR step already resolved) makes
+        // provisionVcsAuthForMember skip its own internal
+        // `git remote get-url origin` re-derivation -- eliminating what
+        // used to be a second, redundant classification-shaped probe here.
+        // The G-push landed check's read-only reads (member-sync.mjs
+        // checkGitPushLanded) follow the push; skip them -- they verify the
+        // push, they are not part of the publish sequence pinned here.
+        const isLandedCheckRead = (c) => typeof c === 'string' && (c === 'git rev-parse HEAD' || /^git (ls-remote|fetch|rev-list --count) /.test(c));
+        // The request-body staging bookkeeping (git-exclude + delete of the
+        // staged body) wraps the PR call; it is not part of the pinned tail.
+        const last3 = spy.commandLog.filter((c) => !isLandedCheckRead(c) && !isVcsPayloadStagingCommand(c)).slice(-3);
+        assert.match(last3[0], /^git push -u origin fleet-sprint\/reach-test/);
+        assert.match(last3[1], /^git remote get-url origin\b/);
+        assert.match(last3[2], /^curl -sS -X POST\b/);
+        assert.ok(last3[2].includes('/pulls'));
+        assert.ok(withStagedBody(last3[2]).includes('"base":"develop"'));
+        assert.ok(withStagedBody(last3[2]).includes('"head":"fleet-sprint/reach-test"'));
+        assert.ok(
+            !spy.commandLog.some((c) => typeof c === 'string' && /^\$HOME\/\.fleet-git-credential-/.test(c)),
+            'the orchestrator must dispatch no credential-helper read of its own -- vcs_credential_exec performs it server-side',
+        );
     });
 
     test('a malicious issue id is rejected with a validation error and results in ZERO fleet dispatches', async () => {
@@ -568,7 +738,7 @@ describe('runner.js mock-level execution', () => {
             () => engine.executeFile(RUNNER_SCRIPT_PATH, {
                 target_issues: ['BD-1; rm -rf ~'],
                 members: ['local'],
-                branch: 'auto-sprint/malicious-test',
+                branch: 'fleet-sprint/malicious-test',
                 base_branch: 'main',
             }, true),
             /Invalid issue id/
@@ -622,7 +792,7 @@ describe('runner.js mock-level execution', () => {
             () => engine.executeFile(RUNNER_SCRIPT_PATH, {
                 target_issue: 'bd-1',
                 members: ['local'],
-                branch: 'auto-sprint/unknown-arg-test',
+                branch: 'fleet-sprint/unknown-arg-test',
                 base_branch: 'main',
                 totally_bogus: true,
             }, true),
@@ -647,14 +817,14 @@ describe('runner.js mock-level execution', () => {
         const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
             target_issue: 'bd-1',
             members: ['local', 'member-x'],
-            branch: 'auto-sprint/rolemap-casing-test',
+            branch: 'fleet-sprint/rolemap-casing-test',
             base_branch: 'main',
             max_cycles: 1,
             // Mixed casing/whitespace: must resolve identically to the
             // canonical lowercase 'orchestrator' key and route every
             // orchestrator-side BOOKKEEPING `bd` command (bd list/show/
             // update -- the orchestrator's own reads/writes, dispatched via
-            // `orchestratorMember`) to 'member-x'. (git fetch/checkout
+            // `backlogMember`) to 'member-x'. (git fetch/checkout
             // commands go to the UNION of orchestrator/doer/reviewer pools --
             // see runner.js's branchEnsureMembers/N4 -- so this asserts on
             // the `bd `-prefixed commands specifically.)
@@ -666,7 +836,7 @@ describe('runner.js mock-level execution', () => {
             // -- they correctly sync THAT agent's own member (here 'local',
             // since 'planner' etc. have no roleMap entry of their own and
             // fall back to the first physical member), never
-            // `orchestratorMember`. Verified live: every non-dolt `bd `
+            // `backlogMember`. Verified live: every non-dolt `bd `
             // command in this scenario dispatches to 'member-x' as expected;
             // only `bd dolt pull`/`bd dolt push` legitimately go to 'local'.
             roleMap: { '  Orchestrator  ': ['member-x'] },
@@ -678,12 +848,62 @@ describe('runner.js mock-level execution', () => {
         // bracket (the Issue 31 pre-gate reads the BRACKET member's own
         // sync.remote before deciding whether to push), so it is excluded
         // alongside `bd dolt *` for the same reason.
-        const bdDispatches = spy.dispatchLog.filter((d) => d.command.startsWith('bd ')
-            && !d.command.startsWith('bd dolt') && !d.command.startsWith('bd config get sync.remote'));
+        // `bd where` is the beads identity precondition's per-member probe
+        // (it deliberately runs on EVERY physical member, not just the
+        // orchestrator), excluded for the same reason -- as is `bd --version`,
+        // the sprint-start version pin probe, which also runs on every member.
+        const bdDispatches = orchestratorBdDispatches(spy.dispatchLog);
         assert.ok(bdDispatches.length > 0, 'expected at least one `bd` command() dispatch');
         for (const { command, member_name } of bdDispatches) {
             assert.strictEqual(member_name, 'member-x', `expected command "${command}" to dispatch to 'member-x', got '${member_name}'`);
         }
+    });
+
+    // Deprecation warning for the roleMap.orchestrator alias reaches the RUN LOG.
+    // The CLI (and therefore the supervisor, whose spawner launches bin/cli.mjs)
+    // rewrites the key before the runner sees it, so the runner learns about
+    // the alias through args.roleMapWarnings -- exercised here end to end
+    // through resolveRoleMapWithWarnings -> buildRunnerArgs -> runner log.
+    async function runAndCaptureRoleMapLog(runnerArgs) {
+        const spy = buildSpyFleetApi();
+        const workflow = new FleetWorkflow(spy);
+        const logs = [];
+        workflow.on('log', (e) => logs.push(e.msg));
+        const engine = new WorkflowEngine(workflow);
+        const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
+            target_issue: 'bd-1', members: ['local', 'member-y'], branch: 'fleet-sprint/rolemap-alias-log',
+            base_branch: 'main', max_cycles: 1, ...runnerArgs,
+        }, true);
+        return { result, allLogs: logs, logs: logs.filter((l) => String(l).startsWith('[role-map] WARNING: ')) };
+    }
+
+    test('runner logs "backlog: MEMBER (auto-selected: REASON)" when roleMap.backlog is absent, and not when explicit', async () => {
+        const auto = await runAndCaptureRoleMapLog({ members: ['local', 'member-y'] });
+        const lines = auto.allLogs.filter((l) => /^backlog: /.test(String(l)));
+        assert.equal(lines.length, 1, JSON.stringify(auto.allLogs.slice(0, 10)));
+        assert.match(lines[0], /^backlog: local \(auto-selected: .+\)$/);
+        const explicit = await runAndCaptureRoleMapLog({ members: ['local', 'member-y'], roleMap: { backlog: ['member-y'] } });
+        assert.equal(explicit.allLogs.filter((l) => /^backlog: /.test(String(l))).length, 0);
+    });
+
+    test('CLI path: --role-map {orchestrator} -> resolveRoleMapWithWarnings -> buildRunnerArgs -> runner logs the deprecation warning', async () => {
+        const { roleMap, warnings } = await resolveRoleMapWithWarnings('{"orchestrator":["member-y"]}');
+        const cliArgs = buildRunnerArgs({
+            targetIssues: ['bd-1'], members: ['local', 'member-y'], branch: 'b', baseBranch: 'main',
+            goal: 'P1', maxCycles: 1, requirementsFile: undefined, roleMap, roleMapWarnings: warnings,
+        });
+        assert.deepStrictEqual(cliArgs.roleMap, { backlog: ['member-y'] });
+        const { result, logs } = await runAndCaptureRoleMapLog({ roleMap: cliArgs.roleMap, roleMapWarnings: cliArgs.roleMapWarnings });
+        assert.strictEqual(result.status, 'success');
+        assert.strictEqual(logs.length, 1, JSON.stringify(logs));
+        assert.match(logs[0], /v0.5/);
+    });
+
+    test('backlog key alone logs no deprecation warning; direct alias use (bypassing the CLI) logs one', async () => {
+        const none = await runAndCaptureRoleMapLog({ roleMap: { backlog: ['member-y'] } });
+        assert.strictEqual(none.logs.length, 0);
+        const direct = await runAndCaptureRoleMapLog({ roleMap: { orchestrator: ['member-y'] } });
+        assert.strictEqual(direct.logs.length, 1);
     });
 
     test('roleMap: { orchestrator: [...] } (lowercase) is honored for orchestrator-side bd dispatch, with no ROLES/schema validation involved', async () => {
@@ -694,10 +914,10 @@ describe('runner.js mock-level execution', () => {
         const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
             target_issue: 'bd-1',
             members: ['local', 'member-y'],
-            branch: 'auto-sprint/rolemap-orchestrator-test',
+            branch: 'fleet-sprint/rolemap-orchestrator-test',
             base_branch: 'main',
             max_cycles: 1,
-            roleMap: { orchestrator: ['member-y'] },
+            roleMap: { backlog: ['member-y'] },
         }, true);
 
         assert.strictEqual(result.status, 'success');
@@ -706,11 +926,11 @@ describe('runner.js mock-level execution', () => {
         // in the mixed-case roleMap test above: those are per-member
         // beads-sync brackets around each dispatched agent's own call, not
         // orchestrator bookkeeping, and correctly use that agent's own
-        // member rather than `orchestratorMember`.
+        // member rather than `backlogMember`.
         // `bd config get sync.remote` excluded like `bd dolt *` -- part of
         // the per-member D-push bracket (Issue 31 pre-gate), see above.
-        const bdDispatches = spy.dispatchLog.filter((d) => d.command.startsWith('bd ')
-            && !d.command.startsWith('bd dolt') && !d.command.startsWith('bd config get sync.remote'));
+        // `bd where` (per-member beads identity probe) excluded, see above.
+        const bdDispatches = orchestratorBdDispatches(spy.dispatchLog);
         assert.ok(bdDispatches.length > 0, 'expected at least one `bd` command() dispatch');
         for (const { command, member_name } of bdDispatches) {
             assert.strictEqual(member_name, 'member-y', `expected command "${command}" to dispatch to 'member-y', got '${member_name}'`);
@@ -738,7 +958,7 @@ describe('runner.js mock-level execution', () => {
         const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
             target_issue: 'bd-1',
             members: ['local'],
-            branch: 'auto-sprint/dispatch-timeout-test',
+            branch: 'fleet-sprint/dispatch-timeout-test',
             base_branch: 'main',
             max_cycles: 1,
             dispatch_timeout_s: 600,
@@ -757,7 +977,7 @@ describe('runner.js mock-level execution', () => {
 
     // -------------------------------------------------------------------
     // apra-fleet-eft.6.7 / apra-fleet-eft.89.2: bdListScoped()'s BFS
-    // (auto-sprint-3) must recurse through every level of the sprint's
+    // (stabilization fix 3) must recurse through every level of the sprint's
     // target tree, not just one -- a leaf TASK two levels below the
     // sprint's epic (epic -> feature -> task) belongs under Sprint. (The
     // dashboard no longer has a separate project-wide backlog set at all
@@ -789,7 +1009,7 @@ describe('runner.js mock-level execution', () => {
         const result = await engine.executeFile(RUNNER_SCRIPT_PATH, {
             target_issue: 'bd-1',
             members: ['local'],
-            branch: 'auto-sprint/dashboard-grandchild-test',
+            branch: 'fleet-sprint/dashboard-grandchild-test',
             base_branch: 'main',
             max_cycles: 1,
         }, true);

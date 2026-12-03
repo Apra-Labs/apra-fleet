@@ -63,10 +63,10 @@ export class McpClient {
      *
      * NOTE: this is a *client-side* timeout/abort only. It stops the client
      * from waiting forever and frees local resources, but it cannot cancel
-     * the remote job -- the fleet-server process keeps running the request
-     * it already accepted. True remote cancellation (and idempotency keys
-     * to make retries safe) require fleet-server changes, which are out of
-     * scope here (external repo, apra-fleet.exe).
+     * the remote job while the session stays open. When the transport
+     * releases the session (close(), or a reconnect replacing it), it first
+     * sends notifications/cancelled for every request still unanswered, so
+     * the server stops them (see StreamableHttpTransport.inFlight).
      */
     async request(method, params, opts = {}) {
         const id = this.nextId++;
@@ -142,5 +142,14 @@ export class McpClient {
 
     async callTool(name, args, opts = {}) {
         return this.request("tools/call", { name: name, arguments: args }, opts);
+    }
+
+    /**
+     * MCP tools/list for this session. A MEMBER session (?member=<uuid>) gets
+     * the member allowlist; a full session gets every registered tool.
+     * @returns {Promise<{ tools: Array<{ name: string }> }>}
+     */
+    async listTools(opts = {}) {
+        return this.request("tools/list", {}, opts);
     }
 }

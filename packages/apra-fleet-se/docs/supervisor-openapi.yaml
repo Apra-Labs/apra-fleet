@@ -11,6 +11,29 @@ info:
     the companion doc packages/apra-fleet-se/docs/supervisor-api.md for the
     operational semantics (relaunch gate, member-overlap guard, ledger vs
     history, "terminal" meaning) that OpenAPI cannot capture precisely.
+
+    Every non-GET route requires `Content-Type: application/json` (else 415)
+    and a same-origin request -- no Origin header, or an Origin equal to the
+    supervisor's own -- unless it carries the token configured via
+    FLEET_SUPERVISOR_TOKEN (`Authorization: Bearer <token>` or
+    `X-Fleet-Token: <token>`); a cross-site Origin/Sec-Fetch-Site without a
+    valid token, or an invalid token, is 403. Every request (GET included)
+    whose Host header names something other than a loopback name, an IP
+    literal, the bind host or a --allowed-host / FLEET_SUPERVISOR_ALLOWED_HOSTS
+    entry is 403 (DNS-rebinding defence). See supervisor-api.md,
+    "Mutating requests".
+
+    Authentication (supervisor-auth.md; supervisor-api.md "Authentication"):
+    in the default `none` mode every caller is the local operator. In
+    `trusted-front` mode (--auth trusted-front) a request carrying an
+    X-Fleet-Identity assertion (ES256 compact JWS signed by the front) that
+    does not verify, or an unsigned request from a non-loopback address, is
+    401 {"error":"unauthenticated"}; unsigned loopback callers are the local
+    operator. A verified caller below a route's minimum role gets 403
+    {"error":"forbidden","requiredRole":"<role>"}; a local-only route (the
+    dolt-push-mutex and child-id-allocator callbacks) or an unlisted route is
+    403 {"error":"forbidden"}. These 401/403 answers apply to every route
+    below and are not repeated per operation.
   version: "1.0.0"
 servers:
   - url: http://127.0.0.1:8787
@@ -41,7 +64,17 @@ paths:
       description: >
         Confirms the supervisor process is up and reports which collaborator
         seams are still inert stubs (a seam whose name ends in ":stub" was
-        never wired with a real implementation).
+        never wired with a real implementation), plus the beads identity
+        (which .beads tracker) this supervisor resolved at startup.
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: >
+            Re-run the beads identity probes (bd where / sync.remote / git
+            origin) before answering. A failed re-probe keeps the last good
+            `beads` and adds `beadsRefreshError`; the response is still 200.
       responses:
         "200":
           description: OK
@@ -49,7 +82,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, uptimeSeconds, pid, seams]
+                required: [status, uptimeSeconds, pid, seams, beads]
                 properties:
                   status: { type: string, enum: [ok] }
                   uptimeSeconds: { type: integer }
@@ -58,6 +91,66 @@ paths:
                     type: object
                     description: seam name -> collaborator name ("<name>:stub" if unwired, else "wired" or the collaborator's own name)
                     additionalProperties: { type: string }
+                  beads:
+                    description: >
+                      The .beads tracker this supervisor process runs against
+                      (resolved once at startup from its cwd or --beads-dir).
+                      null when no identity was wired (bare createSupervisor())
+                      or when the identity is UNKNOWN -- no .beads reachable
+                      from cwd, or its probe failed; beadsWarning then says
+                      why and what to do. ?refresh=1 can recover it.
+                    nullable: true
+                    type: object
+                    required: [dir, prefix, syncRemote, repoRemote]
+                    properties:
+                      dir: { type: string, description: "the .beads directory as `bd where` resolved it (a path on the supervisor's host; display only)" }
+                      prefix: { type: string, description: "bead id prefix of that tracker" }
+                      syncRemote: { type: string, description: "`bd config get sync.remote`; empty when unset" }
+                      repoRemote: { type: string, description: "`git remote get-url origin` of the project; empty when unavailable" }
+                  beadsWarning:
+                    type: string
+                    description: >
+                      present only while beads is null because the identity is
+                      unknown (no .beads found walking up from the supervisor's
+                      cwd, or the identity probe failed). States what was found
+                      and the fix (restart from inside the project or pass
+                      --beads-dir, then GET /api/health?refresh=1).
+                  beadsRefreshError:
+                    type: string
+                    description: present only when ?refresh=1 was requested and the re-probe failed (beads then holds the last good identity, or stays null with an updated beadsWarning)
+                  beadsSize:
+                    type: object
+                    nullable: true
+                    description: >
+                      present only when the supervisor wired its beads size
+                      monitor (bin/serve.mjs); null until the first check
+                      finishes. The cached last check -- health never
+                      measures. See supervisor-api.md "GET /api/health:
+                      beadsSize".
+                    properties:
+                      level: { type: string, enum: [ok, warning, critical, error] }
+                      checkedAt: { type: [string, "null"] }
+                      localBytes: { type: [integer, "null"], description: on-disk size of the local Dolt store (embeddeddolt/ or dolt/) }
+                      localDir: { type: [string, "null"] }
+                      beadsTotalBytes: { type: [integer, "null"], description: "whole .beads folder incl. backup/ and tmp/; informational, never thresholded" }
+                      remoteBytes: { type: [integer, "null"], description: "refs/dolt/data tree on the git-backed sync.remote; measured only when the local store is over the warning threshold" }
+                      remoteUrl: { type: [string, "null"] }
+                      remoteMeasuredAt: { type: [string, "null"], description: "when remoteBytes was measured (cached up to FLEET_BEADS_SIZE_REMOTE_INTERVAL_MS, default 24h)" }
+                      warnBytes: { type: [integer, "null"] }
+                      criticalBytes: { type: [integer, "null"] }
+                      playbookPath: { type: [string, "null"], description: the installed beads maintenance playbook }
+                      errors: { type: array, items: { type: string } }
+                      message: { type: [string, "null"], description: "the warning text (sizes, threshold, playbook path); null when level is ok" }
+                  backlogMember:
+                    type: object
+                    description: >
+                      present only when the supervisor wired its backlog-member
+                      handle (bin/serve.mjs). degraded means launches answer
+                      503 until a background retry makes it ready.
+                    properties:
+                      status: { type: string, enum: [ready, degraded] }
+                      name: { type: [string, "null"] }
+                      reason: { type: [string, "null"] }
 
   /api/shutdown:
     post:
@@ -78,6 +171,41 @@ paths:
                 type: object
                 properties:
                   status: { type: string, enum: [shutting-down] }
+
+  /api/whoami:
+    get:
+      tags: [lifecycle]
+      summary: The caller's identity and roles as the supervisor sees them
+      description: >
+        In `none` mode, and for unsigned loopback callers in `trusted-front`
+        mode, the local operator (sub "local", roles [admin]). For a caller
+        with a verified X-Fleet-Identity assertion, its own identity and the
+        known roles from the assertion (possibly empty); any verified
+        identity may call this route. See supervisor-auth.md.
+      responses:
+        "200":
+          description: The caller's identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sub, name, email, roles, mode]
+                properties:
+                  sub: { type: string }
+                  name: { type: [string, "null"] }
+                  email: { type: [string, "null"] }
+                  roles:
+                    type: array
+                    items: { type: string, enum: [viewer, operator, admin] }
+                  mode: { type: string, enum: [none, trusted-front] }
+        "401":
+          description: trusted-front mode only -- the assertion did not verify, or an unsigned non-loopback caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, enum: [unauthenticated] }
 
   # ---------------------------------------------------------------------
   # Sprint / member / backlog operator endpoints (api.mjs)
@@ -165,6 +293,21 @@ paths:
           name: q
           schema: { type: string }
           description: case-insensitive substring match against "<id> <title>"
+        - in: query
+          name: sort
+          schema: { type: string, enum: [created_at] }
+          description: >
+            optional ordering key applied after the filters above; only
+            `created_at` is supported. Omitting it leaves task order exactly
+            as the type/status/priority/model/q narrowing produced it -- no
+            reordering is imposed.
+        - in: query
+          name: dir
+          schema: { type: string, enum: [asc, desc] }
+          description: >
+            direction for `sort`; defaults to `desc` when `sort=created_at`
+            is given. Rows with a missing/unparseable `created_at` always
+            sort last regardless of direction and never cause an error.
       responses:
         "200":
           description: OK
@@ -218,14 +361,23 @@ paths:
                 properties:
                   sprints:
                     type: array
+                    description: >
+                      Each row carries every SprintSummary field (pulled from
+                      the child's GET /state?summary=1, or its persisted
+                      terminal state; null when the child cannot be reached)
+                      plus the reservation fields below.
                     items:
                       type: object
+                      allOf:
+                        - $ref: "#/components/schemas/SprintSummary"
                       required: [sprintId, members, issueRoots, childPid, port]
                       properties:
                         sprintId: { type: string }
                         members: { type: array, items: { type: string } }
                         issueRoots: { type: array, items: { type: string } }
                         childPid: { type: [integer, "null"] }
+                        tierPolicy: { type: [string, "null"], description: "launch tier policy preset (null for a legacy reservation)" }
+                        tierOverrides: { type: [object, "null"], description: "launch tier overrides, or null" }
                         port: { type: [integer, "null"] }
                   scopeFreshness: { $ref: "#/components/schemas/ScopeFreshness" }
     post:
@@ -248,8 +400,20 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
+              description: >
+                Unknown top-level keys are rejected with 400 naming the field
+                (before any spawn or ledger claim); a sprint/CLI argument the
+                API does not take (e.g. azdevops_pat_secret_name) gets a
+                message saying the launch API does not accept it.
               required: [issue, branch, base, members]
               properties:
+                target_issue: { type: string, description: "alias of issue" }
+                base_branch: { type: string, description: "alias of base" }
+                kbDemotionLoop: { type: string, enum: ["on", "off"] }
+                decisionNotify:
+                  description: decision-notify config (object or JSON string); see supervisor-api.md
+                  oneOf: [ { type: object }, { type: string } ]
                 issue:
                   type: string
                   description: >
@@ -278,10 +442,14 @@ paths:
                 goal:
                   type: string
                   nullable: true
-                  description: forwarded verbatim into the child's --goal argv when present; echoed back in the response as null if omitted
+                  description: >
+                    Priority band filter, one of P1, P1/P2 or P1/P2/P3 (not free
+                    text). Anything else -> 400 (field goal) before any spawn.
+                    Forwarded into the child's --goal argv when present; echoed
+                    back in the response as null if omitted.
                 maxCycles:
                   type: integer
-                  description: forwarded into the child's --max-cycles argv
+                  description: positive integer (else 400, field maxCycles); forwarded into the child's --max-cycles argv
                 allowMissingMembers:
                   type: boolean
                   description: forwarded into the child's --allow-missing-members flag
@@ -289,14 +457,80 @@ paths:
                   type: string
                   description: forwarded into the child's --requirements-file argv
                 roleMap:
-                  description: JSON object OR a JSON string / "@path" resolved via the shared resolveRoleMap() (same resolver bin/cli.mjs uses)
+                  description: >
+                    JSON object (or a JSON string of one) mapping role -> member[].
+                    The "@path" file form is rejected over HTTP (400, field roleMap);
+                    send the map inline. The backlog role key is "backlog";
+                    "orchestrator" is accepted as a deprecated alias and adds an
+                    entry to the 201 response's warnings[]. Giving both keys with
+                    different values -> 400 (field roleMap). Backlog hard pin:
+                    when the supervisor runs with its own backlog member, an
+                    absent backlog role (no "backlog" and no "orchestrator"
+                    key) is injected as [<supervisor backlog member>] into
+                    the map the child receives; naming that member is
+                    accepted; naming any other member -> 400 (field roleMap).
                   type: object
                   additionalProperties:
                     type: array
                     items: { type: string }
+                tierPolicy:
+                  type: string
+                  enum: [balanced, economy, quality]
+                  default: balanced
+                  description: >
+                    Model tier policy preset. Omitted means balanced. Anything
+                    else -> 400 (field tierPolicy) before any spawn. Always
+                    forwarded to the child as --tier-policy, recorded on the
+                    ledger reservation and shown by GET /api/sprints.
+                tierOverrides:
+                  description: >
+                    Policy overrides, a JSON object or a JSON string of one.
+                    A fixed-role key (planner, re-planner, plan-reviewer,
+                    reviewer-round, final-review, deployer, integ-test-runner,
+                    regression-test-runner, harvester, streakAssignment) pins
+                    that role's tier; doerDefault is the tier of a doer
+                    dispatch whose beads declare none; doerCeiling caps
+                    escalation; premiumCapPct (integer 0..100, or null for no
+                    cap) replaces the preset's cap. Unknown keys or bad values
+                    -> 400 (field tierOverrides) before any spawn. Forwarded as
+                    --tier-overrides. See docs/fleet-sprint-tier-policy.md.
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    planner: { type: string, enum: [cheap, standard, premium] }
+                    're-planner': { type: string, enum: [cheap, standard, premium] }
+                    'plan-reviewer': { type: string, enum: [cheap, standard, premium] }
+                    'reviewer-round': { type: string, enum: [cheap, standard, premium] }
+                    'final-review': { type: string, enum: [cheap, standard, premium] }
+                    deployer: { type: string, enum: [cheap, standard, premium] }
+                    'integ-test-runner': { type: string, enum: [cheap, standard, premium] }
+                    'regression-test-runner': { type: string, enum: [cheap, standard, premium] }
+                    harvester: { type: string, enum: [cheap, standard, premium] }
+                    streakAssignment: { type: string, enum: [cheap, standard, premium] }
+                    doerDefault: { type: string, enum: [cheap, standard, premium] }
+                    doerCeiling: { type: string, enum: [cheap, standard, premium] }
+                    premiumCapPct:
+                      type: integer
+                      nullable: true
+                      minimum: 0
+                      maximum: 100
                 budget:
                   type: number
-                  description: USD ceiling forwarded into the child's --budget argv
+                  description: non-negative finite USD ceiling (else 400, field budget); forwarded into the child's --budget argv
+                phases:
+                  type: object
+                  additionalProperties: false
+                  description: >
+                    Per-launch phase settings. regression "skip" forwards
+                    --skip-regression: the once-per-sprint regression pass is
+                    skipped and the log, sprint analysis and PR body say
+                    "skipped by launch option". Unknown keys or values -> 400
+                    (field phases). Integration tests are not affected.
+                  properties:
+                    regression:
+                      type: string
+                      enum: [run, skip]
+                      default: run
                 overrideRelaunchGate:
                   type: boolean
                   description: >
@@ -324,8 +558,37 @@ paths:
                   members:
                     type: array
                     items: { type: string }
-                    description: the full member UNION (members + every roleMap value, including the orchestrator role), not just the request's `members` field
+                    description: the full member UNION (members + every roleMap value, including the backlog role), not just the request's `members` field
                   goal: { type: string, nullable: true }
+                  warnings:
+                    type: array
+                    items: { type: string }
+                    description: >
+                      Non-fatal launch warnings, e.g. the roleMap used the
+                      deprecated "orchestrator" key instead of "backlog", or
+                      the beads database is over its size threshold
+                      (beadsSizeWarning). Empty when there is nothing to warn
+                      about.
+                  beadsSizeWarning:
+                    type: string
+                    description: >
+                      present only when the supervisor's last beads size
+                      check was over threshold or failed; the same text is
+                      in warnings[] and at the top of the run log. Never
+                      blocks the launch.
+                  staleReservationsReleased:
+                    type: array
+                    description: >
+                      Present only when the launch released fleet-server
+                      reservations whose holder this supervisor's history
+                      records as ended (stale-holder rule in
+                      supervisor-api.md).
+                    items:
+                      type: object
+                      properties:
+                        member: { type: string }
+                        holder: { type: string }
+                        event: { type: string }
                   buildVersionWarning:
                     type: string
                     nullable: true
@@ -336,7 +599,26 @@ paths:
                       on-disk build right now. Advisory only -- never blocks
                       the launch.
         "400":
-          description: request-shape validation failed
+          description: >
+            request-shape validation failed, including an unknown top-level
+            field (field = the key; azdevops_pat_secret_name says the launch
+            API does not accept it) and (field roleMap) a
+            roleMap that gives both "backlog" and the deprecated
+            "orchestrator" key with different values, the "@path" file
+            form, or a backlog role (or its alias) naming a member other
+            than this supervisor's own backlog member (the error names it).
+            Also 400 (field goal / maxCycles / budget) for an invalid goal
+            (not one of P1, P1/P2, P1/P2/P3), a non-positive-integer
+            maxCycles, or a negative / non-finite budget -- the same
+            validators the sprint arg contract uses, before any spawn.
+            Also 400 (field issue) when a requested issue id is absent from
+            the scope guard's backlog snapshot: the message names each
+            missing id and, when a known id differs only by a prefix, a
+            "did you mean" suggestion. No child is spawned and no member is
+            reserved.
+            A body that is not valid JSON is also 400 (field body, parse
+            message with position, no stack); an oversized body is 413
+            (field body).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FieldError" }
@@ -346,17 +628,45 @@ paths:
             incarnation of this issue root ended with a deterministic,
             unaddressed terminal reason and overrideRelaunchGate was not
             true) or the eft.5.2 member-overlap guard (field "members": the
-            member union intersects another active reservation).
+            member union intersects another active reservation). A holder
+            with no ledger entry here (fleet-server-only) is named with its
+            recovery: POST /api/reservations/<holder>/force-release, or the
+            per-member member_reservation force_release form. Such a holder
+            is released before the guard (and never causes a 409) only when
+            this supervisor's history records it as ended (a force-released
+            event counts only with killed: true, never serverOnly) -- see
+            supervisor-api.md "Stale server-side reservations".
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FieldError" }
+        "503":
+          description: >
+            Backlog hard pin cannot be enforced, nothing spawned: the
+            supervisor's backlog member is degraded (error "this
+            supervisor's backlog member is not ready: <reason>"), or the
+            fleet member list cannot be read at launch time (error contains
+            "cannot verify backlog member").
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/sprints/{id}:
     get:
       tags: [sprints]
-      summary: Live child state if the sprint is running, else its historical record
+      summary: Stable sprint summary (live, terminal, or from history)
+      description: >
+        Every response carries the SprintSummary fields at the top level
+        (see supervisor-api.md "GET /api/sprints/:id: the summary shape"). No
+        lean ref marker and no _strings table appear in the response. A live
+        sprint also carries the child's state tree as `state`, resolved (ref
+        markers expanded); ?full=1 is accepted and returns the same.
       parameters:
         - $ref: "#/components/parameters/SprintId"
+        - in: query
+          name: full
+          required: false
+          schema: { type: string, enum: ["1", "true"] }
+          description: accepted for compatibility; the live state tree is always returned resolved
       responses:
         "200":
           description: OK
@@ -365,14 +675,45 @@ paths:
               schema:
                 oneOf:
                   - type: object
-                    required: [sprintId, live, state]
+                    description: live sprint
+                    allOf:
+                      - $ref: "#/components/schemas/SprintSummary"
+                    required: [sprintId, live, state, pendingDecisions]
                     properties:
                       sprintId: { type: string }
                       live: { type: boolean, enum: [true] }
+                      pendingDecisions: { type: array, items: { type: object } }
+                      decisionState: { type: string }
+                      runState: { type: string }
                       state:
                         type: object
-                        description: proxied verbatim from the child's own GET /state
+                        description: the child's GET /state with every ref marker resolved and no _strings table
                   - type: object
+                    description: ended sprint whose reservation is still held
+                    allOf:
+                      - $ref: "#/components/schemas/SprintSummary"
+                    required: [sprintId, live, terminal, state]
+                    properties:
+                      live: { type: boolean, enum: [false] }
+                      terminal: { type: boolean, enum: [true] }
+                      state: { type: object, description: the persisted terminal run state }
+                      resultStatus: { type: string }
+                      warnings: { type: array, items: { type: string } }
+                      analysis:
+                        type: object
+                        nullable: true
+                        description: the sprint-analysis text from the persisted terminal run state ({text, generatedAt}); null for runs that predate it
+                        properties:
+                          text: { type: string }
+                          generatedAt: { type: string, nullable: true }
+                      result:
+                        type: object
+                        nullable: true
+                        description: the run's result from the terminal state (status, verdict, notes, warnings)
+                  - type: object
+                    description: sprint known only from history (status is the latest history event name)
+                    allOf:
+                      - $ref: "#/components/schemas/SprintSummary"
                     required: [sprintId, live, history, latest]
                     properties:
                       sprintId: { type: string }
@@ -381,6 +722,34 @@ paths:
                         type: array
                         items: { $ref: "#/components/schemas/HistoryEvent" }
                       latest: { $ref: "#/components/schemas/HistoryEvent" }
+                      resultStatus:
+                        type: string
+                        description: present for a finished sprint; success or success-with-warnings (branch pushed, PR skipped for a VCS auth failure). Treat both as success.
+                      warnings:
+                        type: array
+                        items: { type: string }
+                        description: present when non-empty; the reasons behind success-with-warnings
+                      analysis:
+                        type: object
+                        nullable: true
+                        description: "present when the persisted terminal run state still exists after the ledger release: the sprint-analysis text ({text, generatedAt}); null for runs that predate it"
+                        properties:
+                          text: { type: string }
+                          generatedAt: { type: string, nullable: true }
+                      result:
+                        type: object
+                        nullable: true
+                        description: the run's result from the terminal state (status, verdict, notes, warnings)
+        "502":
+          description: the live sprint's child could not be reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "504":
+          description: the live sprint's child did not answer in time (e.g. a suspended process)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: no sprint with this id is live or in history
           content:
@@ -420,6 +789,45 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /api/sprints/{id}/decisions/{decisionId}:
+    post:
+      tags: [sprints]
+      summary: Answer a pending decision (proxied to the child)
+      description: >
+        Returns once the child has recorded the answer. A 504 (child did not
+        answer in time) or 502 (child unreachable) does not mean the answer was
+        lost: it may already be recorded; check GET /api/sprints/{id}
+        pendingDecisions before retrying.
+      parameters:
+        - $ref: "#/components/parameters/SprintId"
+        - { name: decisionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer: { type: string }
+      responses:
+        "200":
+          description: answer recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sprintId: { type: string }
+                  decisionId: { type: string }
+                  status: { type: string }
+                  released: { type: array, items: { type: string } }
+        "400": { description: bad body or answer, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: unknown sprint or no such pending decision, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: no reachable child, or unexpected child failure, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: child unreachable (connection refused/reset); the answer may already be recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "504": { description: child did not answer in time; the answer may already be recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
   # ---------------------------------------------------------------------
   # Reservation force-release (reconcile.mjs)
   # ---------------------------------------------------------------------
@@ -431,8 +839,15 @@ paths:
         Releases BOTH ledger axes (members + issueRoots) atomically, best-
         effort kills the reservation's still-live child (SIGKILL, in the
         production wiring; a kill failure never blocks the release), and
-        records a FORCE_RELEASED history event. Only touches this
-        supervisor's own local ledger -- see supervisor-api.md.
+        records a FORCE_RELEASED history event. When the ledger has NO
+        entry for sprintId but fleet-server members carry reservedBy ==
+        sprintId (for example an older version's branch-name holder, or a
+        dead sprint launched directly from the CLI), those member
+        reservations are released instead (conditional on that holder), a
+        FORCE_RELEASED history event is recorded, and audit carries
+        serverOnly true and releasedMembers. 404 only when neither the
+        ledger nor any member holds the id -- see supervisor-api.md
+        "Stale server-side reservations".
       parameters:
         - in: path
           name: sprintId
@@ -467,14 +882,27 @@ paths:
                       recorded), and branch/base/goal (each null for
                       legacy entries) -- captured before release so a
                       dashboard Restart control can re-POST /api/sprints
-                      without a separate lookup.
+                      without a separate lookup. For a fleet-server-only
+                      holder: serverOnly (true), releasedMembers (the
+                      members released) and, when the fleet server refused
+                      any release, failedMembers [{member, error}].
+                    properties:
+                      serverOnly: { type: boolean }
+                      releasedMembers: { type: array, items: { type: string } }
+                      failedMembers:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            member: { type: string }
+                            error: { type: string }
         "400":
           description: missing sprintId in path
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404":
-          description: no live reservation for this sprint id
+          description: neither the ledger nor any fleet-server member holds this id
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -487,11 +915,14 @@ paths:
       tags: [dolt-mutex]
       summary: Acquire the global dolt-push mutex (long-polling)
       description: >
-        Serializes every cross-sprint `bd dolt push`. FIFO queue; the HTTP
-        response is DEFERRED until this sprintId is actually granted the
-        mutex -- this is a long-poll, not an immediate accept/reject. A
-        client disconnect before grant cancels the queued wait. There is no
-        409 here: contention is resolved by waiting, not by rejecting.
+        Serializes every cross-sprint `bd dolt push`. FIFO queue; the 200
+        headers go out at once, a space is written every 30s while queued,
+        and the JSON body completes only when this sprintId is actually
+        granted the mutex -- this is a long-poll, not an immediate
+        accept/reject. Clients must therefore read the whole body before
+        trusting the outcome. A client disconnect before grant cancels the
+        queued wait. There is no 409 here: contention is resolved by waiting,
+        not by rejecting.
       parameters:
         - in: path
           name: sprintId
@@ -506,24 +937,24 @@ paths:
                 pid: { type: integer, nullable: true }
       responses:
         "200":
-          description: mutex granted
+          description: >
+            Wait ended. The body is the grant, or { error } if the wait failed
+            (e.g. an invalid pid), after any heartbeat whitespace. A supervisor
+            shutdown drops the connection instead.
           content:
             application/json:
               schema:
-                type: object
-                required: [status, token, sprintId, expiresAt]
-                properties:
-                  status: { type: string, enum: [acquired] }
-                  token:
-                    type: string
-                    description: "opaque grant token, format `<sprintId>#<seq>#<base36 timestamp>`; required for release/renew"
-                  sprintId: { type: string }
-                  expiresAt: { type: integer, description: epoch ms; lease default 60000ms, extend via renew }
-        "503":
-          description: acquire failed (e.g. mutex shutting down)
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
+                oneOf:
+                  - type: object
+                    required: [status, token, sprintId, expiresAt]
+                    properties:
+                      status: { type: string, enum: [acquired] }
+                      token:
+                        type: string
+                        description: "opaque grant token, format `<sprintId>#<seq>#<base36 timestamp>`; required for release/renew"
+                      sprintId: { type: string }
+                      expiresAt: { type: integer, description: epoch ms; lease default 60000ms, extend via renew }
+                  - $ref: "#/components/schemas/Error"
 
   /api/dolt-push-mutex/{sprintId}/release:
     post:
@@ -973,6 +1404,31 @@ components:
       required: true
       schema: { type: string }
   schemas:
+    SprintSummary:
+      type: object
+      description: >
+        The stable top-level sprint summary (src/supervisor/sprint-summary.mjs).
+        Every field is always present; null when unknown.
+      required: [sprintId, live, status, phase, phaseKind, cycle, maxCycles, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
+      properties:
+        sprintId: { type: string }
+        live: { type: boolean, description: "true while a running child answered for this sprint" }
+        status: { type: [string, "null"], description: "the run status (running, completed, failed, ...); for a sprint known only from history, the latest history event name" }
+        phase: { type: [string, "null"], description: "current (or last) phase title, e.g. Develop C1 R2" }
+        phaseKind: { type: [string, "null"], description: "the phase title's name part in kebab case, e.g. develop, final-review, ensure-sprint-branch" }
+        cycle: { type: [integer, "null"], description: "the C<n> number in the phase title" }
+        maxCycles: { type: [integer, "null"], description: "the launch's maxCycles; null when the launch did not set it (engine default applies)" }
+        round: { type: [integer, "null"], description: "the R<n> number in the phase title" }
+        startedAt: { type: [string, "null"], format: date-time, description: "ISO-8601 run start" }
+        elapsedMs: { type: [number, "null"], description: "live milliseconds since start while running; the final duration once ended" }
+        durationMs: { type: [number, "null"], description: "equal to elapsedMs" }
+        cost: { type: [number, "null"], description: "total cost so far (USD)" }
+        tokens: { type: [number, "null"], description: "total tokens so far" }
+        pause:
+          type: [object, "null"]
+          description: "the run's pause state {status, reason, since, phase, group, resumeAt}"
+        prSourceBranch: { type: [string, "null"], description: "the sprint branch (ledger branch)" }
+        prTargetBranch: { type: [string, "null"], description: "the PR target (ledger base)" }
     Error:
       type: object
       required: [error]
@@ -1043,3 +1499,5 @@ components:
         logPath: { type: string, nullable: true, description: meaningful only for event=child-exited }
         terminalReason: { type: string, nullable: true, description: meaningful only for event=finished; the engine's own terminalReason verbatim }
         verdict: { type: string, nullable: true, description: meaningful only for event=finished }
+        killed: { type: boolean, description: "event=force-released only, present when the entry had a child pid: whether the kill landed. Only killed: true lets a later launch treat the holder as dead" }
+        serverOnly: { type: boolean, description: "event=force-released only: the holder was known only to the fleet server and nothing was killed" }

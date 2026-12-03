@@ -12,18 +12,15 @@
 //                             AND feedback.md contained an APPROVED/CHANGES NEEDED verdict.
 //                             skills/pm/*.md forbids the reviewer/plan-reviewer from ever
 //                             writing feedback.md (structured output only), so every
-//                             skill-driven suite (s1/s7/s8/s9) excludes this gate. s10 runs
-//                             .claude/workflows/auto-sprint.js instead, which still writes
-//                             and strips feedback.md as a file-based message bus, but it
-//                             excludes the gate too (see suites.json history) -- so no
-//                             suite currently exercises it. Left in place for a future
-//                             suite that wants to assert on auto-sprint.js's feedback.md
-//                             mechanism specifically.
+//                             skill-driven suite (s1/s7/s8/s9) excludes this gate, so no
+//                             suite currently exercises it.
 //   5. planner-created-tasks  a "plan:" commit exists in the branch history
 //   6. beads-closed           P1 issues were closed (from any durable source)
 //   7. beads-sprint-closed    P1 closures evidenced in committed branch .beads/*.jsonl
-//   8. harvester-ran          a harvest artifact (docs/, CHANGELOG, .analysis.md) is in
-//                             the net diff
+//   8. harvester-ran          a harvest artifact (docs/ or README.md) is in the
+//                             net diff, and no sprint analysis file
+//                             (docs/sprint-analysis-*.md, sprint-logs/*.analysis.md)
+//                             was committed -- it is local-only
 //
 // evaluateGates() is pure (takes gathered facts, returns verdicts) so it is unit
 // testable; validateSprint() gathers those facts from a git clone + the PR object.
@@ -84,46 +81,20 @@ export function evaluateGates(d) {
       ? `${sprintClosed.length} P1 issue(s) closed in committed branch jsonl: ${sprintClosed.join(', ')}`
       : `only ${sprintClosed.length}/${expected} P1 closures found in committed .beads/*.jsonl (sprint must commit beads state via bd export)`);
 
+  // The sprint analysis file is written locally and never committed, so it is not
+  // harvest evidence; finding it in the net diff is itself a failure.
+  const isAnalysisFile = (f) => /(^|\/)docs\/sprint-analysis-[^/]*\.md$/i.test(f) || /(^|\/)sprint-logs\/[^/]*\.analysis\.md$/i.test(f);
+  const committedAnalysis = (d.finalFiles || []).filter(isAnalysisFile);
   const hasHarvestArtifact = (d.finalFiles || []).some(f =>
-    /^docs\//i.test(f) || /changelog/i.test(baseName(f)) || /\.analysis\.md$/i.test(f));
-  add('harvester-ran', hasHarvestArtifact,
-    hasHarvestArtifact
-      ? 'harvest artifact found in net diff (docs/, CHANGELOG, or .analysis.md)'
-      : 'no harvest artifact in net diff -- harvester may not have run');
-
-  // Suites that drive the /auto-sprint workflow (s10) additionally assert the
-  // auto-sprint-args helper skill is BOTH installed AND actually exercised, so the
-  // skill is proven useful end-to-end, not merely shipped.
-  if (d.expectArgsSkill) {
-    add('args-skill-installed', !!d.argsSkillInstalled,
-      d.argsSkillInstalled
-        ? 'auto-sprint-args skill present in the provider config dir'
-        : 'auto-sprint-args skill NOT installed -- installer did not place it');
-    add('args-skill-used', !!d.argsSkillUsed,
-      d.argsSkillUsed
-        ? 'orchestrator invoked the auto-sprint-args skill before launching /auto-sprint'
-        : 'no auto-sprint-args skill invocation found in the run transcript');
-  }
+    !isAnalysisFile(f) && (/^docs\//i.test(f) || /^readme\.md$/i.test(f)));
+  add('harvester-ran', hasHarvestArtifact && committedAnalysis.length === 0,
+    committedAnalysis.length
+      ? `sprint analysis file committed (must stay local): ${committedAnalysis.join(', ')}`
+      : hasHarvestArtifact
+        ? 'harvest artifact found in net diff (docs/ or README.md)'
+        : 'no harvest artifact in net diff (docs/ or README.md) -- harvester may not have run');
 
   return { gates, pass: gates.every((g) => g.pass) };
-}
-
-// Was the auto-sprint-args skill invoked (not merely mentioned) in the run log?
-// Matches the stream-json tool-use shape ("skill"/"name": "auto-sprint-args"), which
-// the prose scenario prompt does not produce, so a prompt echo is not a false positive.
-function argsSkillUsedIn(logPath) {
-  if (!logPath) return false;
-  let log = '';
-  try { log = readFileSync(logPath, 'utf-8'); } catch { return false; }
-  return /"(?:skill|name)"\s*:\s*"auto-sprint-args"/.test(log);
-}
-
-// Is the auto-sprint-args skill installed in the provider's config dir? Claude installs
-// it under ~/.claude/skills/auto-sprint-args/. Checked before teardown uninstalls it.
-function argsSkillInstalledFor(provider) {
-  const base = provider === 'claude' ? join(os.homedir(), '.claude') : null;
-  if (!base) return false;
-  return existsSync(join(base, 'skills', 'auto-sprint-args', 'SKILL.md'));
 }
 
 // ---- fact gathering -----------------------------------------------------------
@@ -175,8 +146,20 @@ function readBeadsDisk(repo) {
 // jsonl-native or dolt-backed (the dolt backend leaves issues.jsonl stale, so this is
 // the only on-disk source of truth). Returns false if bd is absent or the query fails.
 // NOTE: `bd show --json` returns a single-element ARRAY, not an object.
+// bd resolves BEADS_DIR / BEADS_DB / BD_DB before cwd. Drop them so this
+// query reads `repo` (the scratch e2e clone), not a workspace the host
+// exports globally.
+function bdChildEnv() {
+  const e = { ...process.env };
+  // Case-insensitive: a copy of the Windows env keeps the stored spelling.
+  for (const k of Object.keys(e)) {
+    if (['BEADS_DIR', 'BEADS_DB', 'BD_DB'].includes(k.toUpperCase())) delete e[k];
+  }
+  return e;
+}
+
 function bdSaysClosed(repo, id) {
-  const r = spawnSync('bd', ['show', id, '--json'], { cwd: repo, encoding: 'utf-8' });
+  const r = spawnSync('bd', ['show', id, '--json'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
   if (r.status !== 0 || !r.stdout) return false;
   try {
     const parsed = JSON.parse(r.stdout);
@@ -189,10 +172,7 @@ function bdSaysClosed(repo, id) {
 // Gather facts from the pushed branch and evaluate. `repo` is the local clone whose
 // origin is the toy; the branch is fetched fresh so this works even though the work
 // was done in a worktree sharing the same .git.
-export function validateSprint({ repo, branch, pr, minCommits = 10, expectedIssues = 3, excludeGates = [], expectArgsSkill = false, logPath = null, provider = 'claude' }) {
-  const argsSkillFacts = expectArgsSkill
-    ? { expectArgsSkill: true, argsSkillInstalled: argsSkillInstalledFor(provider), argsSkillUsed: argsSkillUsedIn(logPath) }
-    : {};
+export function validateSprint({ repo, branch, pr, minCommits = 10, expectedIssues = 3, excludeGates = [] }) {
 
   git(repo, ['fetch', '-q', 'origin', 'main']);
   git(repo, ['fetch', '-q', 'origin', branch]);
@@ -200,7 +180,7 @@ export function validateSprint({ repo, branch, pr, minCommits = 10, expectedIssu
   const base = (git(repo, ['rev-parse', 'origin/main']).stdout || '').trim();
 
   if (!head || !base) {
-    return evaluateGates({ pr, commitCount: 0, realCommitCount: 0, finalFiles: [], touchedBasenames: [], feedbackVerdicts: [], closedP1: [], beadsSprintClosed: [], plannerRan: false, minCommits, expectedIssues, excludeGates, ...argsSkillFacts });
+    return evaluateGates({ pr, commitCount: 0, realCommitCount: 0, finalFiles: [], touchedBasenames: [], feedbackVerdicts: [], closedP1: [], beadsSprintClosed: [], plannerRan: false, minCommits, expectedIssues, excludeGates });
   }
   const range = `${base}..${head}`;
 
@@ -266,5 +246,5 @@ export function validateSprint({ repo, branch, pr, minCommits = 10, expectedIssu
   // C3/C4: closure evidenced in committed branch jsonl (headB), not just disk/live db
   const beadsSprintClosed = candidates.filter(id => isClosed(headB.get(id)));
 
-  return evaluateGates({ pr, commitCount, realCommitCount, finalFiles, touchedBasenames, touchedPaths, feedbackVerdicts, closedP1, beadsSprintClosed, plannerRan, minCommits, expectedIssues, excludeGates, ...argsSkillFacts });
+  return evaluateGates({ pr, commitCount, realCommitCount, finalFiles, touchedBasenames, touchedPaths, feedbackVerdicts, closedP1, beadsSprintClosed, plannerRan, minCommits, expectedIssues, excludeGates });
 }

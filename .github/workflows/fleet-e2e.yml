@@ -10,6 +10,11 @@ on:
         type: choice
         options: [s1, s1.1, s1.2, s1.3, s2, s3, s4, s5, s6, s8.1, s8.2, s8.3, s9, s9.1, s9.2, s9.3]
 
+# GITHUB_TOKEN is only used by actions/checkout; toy-repo writes use the
+# E2E_* PAT secrets, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   e2e:
     name: 'Fleet E2E - ${{ inputs.suite }}'
@@ -259,9 +264,9 @@ jobs:
                 FAIL=1
               fi
             done
-            auto_sprint="$HOME/.claude/workflows/auto-sprint.js"
-            if [ ! -s "$auto_sprint" ]; then
-              echo "::error::Missing or empty auto-sprint workflow: $auto_sprint"
+            cost_js="$HOME/.claude/skills/pm/cost.js"
+            if [ ! -s "$cost_js" ]; then
+              echo "::error::Missing or empty pm cost module: $cost_js"
               FAIL=1
             fi
             for agent in ci-watcher deployer doer harvester integ-test-runner planner plan-reviewer reviewer; do

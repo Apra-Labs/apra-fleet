@@ -18,7 +18,7 @@ import { buildDoerPrompt } from '../fleet-sprint/runner.js';
 describe('buildDoerPrompt: surface-dont-bypass permission-block directive', () => {
     const BASE_ARGS = {
         beadIds: ['apra-fleet-eft.65.3'],
-        branch: 'auto-sprint/eft-service',
+        branch: 'fleet-sprint/eft-service',
         feedback: null,
     };
 

@@ -18,19 +18,26 @@
 // =============================================================================
 
 import { parseArgs } from 'node:util';
-import { pathToFileURL } from 'node:url';
-import { createSupervisor, DEFAULT_SERVICE_PORT, readJsonBody, sendJson } from '../src/supervisor/server.mjs';
-import { createLedger } from '../src/supervisor/ledger.mjs';
+import path from 'node:path';
+import fs from 'node:fs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createSupervisor, DEFAULT_SERVICE_PORT, DEFAULT_SERVICE_HOST, SUPERVISOR_ALLOWED_HOSTS_ENV, readJsonBody, sendJson } from '../src/supervisor/server.mjs';
+import { createLedger, defaultDataDir as defaultSupervisorDataDir } from '../src/supervisor/ledger.mjs';
+import { detachSupervisor as realDetachSupervisor, resolveLaunchMode } from '../src/supervisor/detach.mjs';
+import { createHeartbeat, resolveHeartbeatIntervalMs } from '../src/supervisor/heartbeat.mjs';
 import { createHistory, HISTORY_EVENTS } from '../src/supervisor/history.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
 import { createReconciler, registerReservationRoutes, killPid } from '../src/supervisor/reconcile.mjs';
 import { createReadopter } from '../src/supervisor/readopt.mjs';
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
+import { createChildPortResolver } from '../src/supervisor/child-port.mjs';
 import { createHistoryView, registerHistoryViewRoutes } from '../src/supervisor/history-view.mjs';
 import { createLogView, registerLogViewRoutes } from '../src/supervisor/log-view.mjs';
+import { installExitLogging } from '../src/supervisor/exit-log.mjs';
 import { installSelfLogTee, createSelfLogView, registerSelfLogRoutes } from '../src/supervisor/self-log.mjs';
-import { createIdAllocator, registerIdAllocatorRoutes } from '../src/supervisor/id-allocator.mjs';
+import { createIdAllocator, registerIdAllocatorRoutes, defaultDataDir as defaultAllocatorDataDir } from '../src/supervisor/id-allocator.mjs';
 import { createDoltMutex, registerDoltMutexRoutes } from '../src/supervisor/dolt-mutex.mjs';
+import { AuthConfigError, resolveAuthConfig, validateAuthConfig } from '../src/supervisor/auth.mjs';
 // eft.4.8.1: the operator-facing surface -- PID-liveness watchdog (eft.4.3),
 // dashboard/backlog/launch-form (eft.6.*), and the six sprint/member/backlog
 // operator endpoints (eft.4.4). These were fully implemented and unit-tested
@@ -44,21 +51,138 @@ import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.
 // constructing the real dashboard below (instead of the inert stub) is what
 // actually wires the Launch Sprint form onto the page.
 import { createDashboard, registerDashboardRoutes } from '../src/supervisor/dashboard.mjs';
+import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs';
 import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, ApiError } from '../src/supervisor/api.mjs';
-import { createScopeGuard, formatScopeConflict } from '../src/supervisor/scope-overlap.mjs';
-import { listFleetMembers } from '../src/supervisor/fleet-members.mjs';
+import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
+import { listFleetMembers, executeFleetCommand, registerFleetMember, updateFleetMember, releaseFleetMemberReservation } from '../src/supervisor/fleet-members.mjs';
+import { ensureBacklogMember, BacklogMemberRefusedError } from '../src/supervisor/backlog-member.mjs';
+import { BeadsViewUnavailableError, createBeadsView, createBeadsViewCommand, createLaunchRowsFetcher, createSnapshotRowsReader } from '../src/supervisor/beads-view.mjs';
+import { createDoltOrphanSweep, normalizeMsysPathForPlatform } from '../src/supervisor/dolt-orphan-sweep.mjs';
 import { resolveFleetServerConnection } from './cli.mjs';
+import {
+    discoverBeadsDir, resolveBeadsDirArg, probeBeadsIdentity, createBeadsIdentityState,
+    formatNoBeadsWarning, formatProbeFailedWarning,
+} from '../src/supervisor/beads-identity.mjs';
+import { formatBeadsIdentity, serializeExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
+import { createBeadsSizeMonitor } from '../src/supervisor/beads-size.mjs';
 
 const SERVE_USAGE = `
-Usage: fleet-se serve [options]
+Usage: node "${fileURLToPath(import.meta.url)}" [options]
 
 Starts the always-on fleet-sprint supervisor. Runs until POST /api/shutdown or a
-termination signal (Ctrl-C / SIGTERM).
+termination signal.
+
+Launch mode: started from an interactive console (stdin or stdout is a
+terminal) and given neither --detach nor --foreground, it DETACHES by default,
+exactly as with --detach, so the supervisor survives that console closing.
+With no terminal on either stream (systemd, launchd, a scheduled task, a
+service wrapper, CI, a parent process holding pipes) it runs in the foreground,
+as service managers expect.
 
 Options:
-      --port <port>   HTTP service port for the supervisor API. Default: ${DEFAULT_SERVICE_PORT}.
-  -h, --help          Show this help message.
+      --port <port>         HTTP service port for the supervisor API. Default: ${DEFAULT_SERVICE_PORT}.
+      --host <addr>         Interface the supervisor API binds. Default: ${DEFAULT_SERVICE_HOST}
+                            (loopback only). Pass 0.0.0.0 to expose it off-box;
+                            the API has no authentication, so that is an explicit
+                            opt-in.
+      --allowed-host <name> Extra Host header name the supervisor answers to
+                            (repeatable, or comma-separated). Loopback names, IP
+                            literals and --host are always accepted; any other
+                            name is refused (DNS-rebinding defence), so add the
+                            DNS name operators use for an off-box bind. Also
+                            read from FLEET_SUPERVISOR_ALLOWED_HOSTS.
+      --auth <mode>         Caller authentication: none (default; every caller is
+                            the local operator, as before) or trusted-front
+                            (remote users arrive through an authenticating front
+                            that signs each request; see docs/supervisor-auth.md).
+                            trusted-front requires a loopback --host. Also read
+                            from FLEET_SUPERVISOR_AUTH.
+      --front-jwks <path>   The front's public JWKS file (EC P-256 keys). Required
+                            for trusted-front; re-read when it changes. Also read
+                            from FLEET_SUPERVISOR_FRONT_JWKS.
+      --front-issuer <iss>  Expected iss of the front's assertions. Required for
+                            trusted-front. Also read from
+                            FLEET_SUPERVISOR_FRONT_ISSUER.
+      --front-audience <aud> Expected aud. Default: fleet-supervisor. Also read
+                            from FLEET_SUPERVISOR_FRONT_AUDIENCE.
+      --beads-dir <path>    Project folder (or its .beads dir) whose beads tracker
+                            this supervisor runs against. Default: discovered by
+                            walking up from the current directory, exactly like
+                            bd does. None found: the supervisor still starts,
+                            logs a WARNING and reports beads as unknown until
+                            GET /api/health?refresh=1 finds one. A path that
+                            does not exist is an error.
+      --detach              Respawn the supervisor as a detached background process
+                            (survives this terminal closing), wait until its
+                            /api/health answers with the child's pid, print the
+                            pid/port and exit 0. On timeout, a port already taken
+                            by another process, or an early child exit it kills
+                            the child it started, prints the reason and the log
+                            path (<dataDir>/logs/supervisor-launch.log) and exits
+                            non-zero. The wait defaults to the fleet-server
+                            autostart timeout (45s, APRA_FLEET_AUTOSTART_TIMEOUT_MS)
+                            plus 30s; override it with FLEET_SE_DETACH_TIMEOUT_MS
+                            (ms). All other options are passed through.
+                            This is the default on an interactive console.
+      --foreground          Run in the foreground of this process even on an
+                            interactive console (e.g. for debugging); it then
+                            stops when that console closes (Ctrl-C / SIGTERM /
+                            hangup). Cannot be combined with --detach.
+  -h, --help                Show this help message.
+
+Environment:
+  FLEET_SE_DATA_DIR                 Service data dir (ledger/history/logs and
+                                    child-id-allocator.json).
+  FLEET_SE_DETACH_TIMEOUT_MS        --detach wait (ms) for the child's /api/health.
+                                    Default: fleet autostart timeout + 30s.
+  FLEET_SE_HEARTBEAT_INTERVAL_MS    Interval (ms) between supervisor.json liveness
+                                    writes in the data dir. Default: 15000.
+  FLEET_SE_SWEEP_OWNER_DATA_DIR     Scope the dolt-orphan-sweep to ephemeral
+                                    dolt sql-servers whose --data-dir is under
+                                    this path, so an isolated supervisor
+                                    instance never kills another instance's
+                                    server. Unset = machine-wide (default).
 `.trim();
+
+/**
+ * The production dashboard + backlog wiring: both read the cached beads view's
+ * snapshot (never spawn bd) and kick a non-blocking background refresh when the
+ * cache is stale. The dashboard keeps every row (--all); the backlog keeps
+ * today's default `bd list` set (closed beads excluded). Exported so the wiring
+ * itself is testable (test/supervisor-dashboard-beads-cache.test.mjs): dropping
+ * either `listAllBeads` injection here silently falls back to the seam's default
+ * bd fetcher (dashboard.mjs / backlog.mjs), one bd list per render or SSE tick.
+ *
+ * @param {{ ledger: object, watchdog: object, beadsIdentity?: object, beadsView: object, resolvePort?: Function }} deps
+ */
+export function createBeadsBackedViews({ ledger, watchdog, beadsIdentity, beadsView, resolvePort, ...extra }) {
+    const dashboardRows = createSnapshotRowsReader(beadsView);
+    const backlogRows = createSnapshotRowsReader(beadsView, { openOnly: true, emptyWhenNoRows: true });
+    const backlog = createBacklog({ ledger, watchdog, listAllBeads: backlogRows });
+    const dashboard = createDashboard({
+        ledger, watchdog, backlog, beadsIdentity,
+        listAllBeads: dashboardRows,
+        beadsView,
+        resolvePort,
+        ...extra,
+    });
+    return { backlog, dashboard };
+}
+
+/**
+ * The production launch overlap guard: createScopeGuard() whose one bulk fetch
+ * per checkLaunch() is the cached view's forced fresh check (tip check +
+ * re-list, busy-skip retried inside one wall-clock bound), made in that very
+ * call -- the guard NEVER decides on cached rows. Exported so the wiring itself
+ * is testable; reverting it to createScopeGuard({ ledger }) (the default
+ * `bd list` fetcher) makes the poisoned-cache assertions in
+ * test/supervisor-launch-fresh-beads.test.mjs fail.
+ *
+ * @param {{ ledger: object, beadsView: { freshForLaunch: Function }, launchFetchOpts?: object }} deps
+ */
+export function createLaunchScopeGuard({ ledger, beadsView, launchFetchOpts }) {
+    return createScopeGuard({ ledger, listAllBeads: createLaunchRowsFetcher(beadsView, launchFetchOpts) });
+}
 
 /**
  * apra-fleet-k06.1: compose BOTH launch-time overlap guards api.mjs's own
@@ -86,9 +210,29 @@ Options:
  * @returns {(ctx: { members: string[], issueRoots: string[] }) => Promise<void>}
  */
 export function composeBeforeLaunch({ memberOverlapGuard, scopeGuard }) {
-    return async ({ members, issueRoots }) => {
-        await memberOverlapGuard({ members, issueRoots });
-        const scopeResult = await scopeGuard.checkLaunch(issueRoots);
+    return async ({ members, issueRoots, membersList }) => {
+        // membersList: launch()'s one member-list read (with any stale
+        // reservation it just released cleared), so the guard judges the same
+        // view instead of re-reading the fleet server.
+        await memberOverlapGuard({ members, issueRoots, membersList });
+        let scopeResult;
+        try {
+            scopeResult = await scopeGuard.checkLaunch(issueRoots);
+        } catch (err) {
+            // The forced fresh beads check failed (timeout, pull/list error,
+            // busy that outlasted its retries, degraded backlog member): the
+            // overlap guard cannot decide, so the launch is refused with 503
+            // naming the reason -- never a 409 (no conflict) or a 500.
+            if (err instanceof BeadsViewUnavailableError) {
+                throw new ApiError(503, `cannot verify issue-scope overlap: ${err.reason}`, 'issue');
+            }
+            throw err;
+        }
+        // A root absent from the guard's own backlog snapshot is a loud 400,
+        // never a silent "expands to itself" launch (zero extra bd calls).
+        if (Array.isArray(scopeResult.missingRoots) && scopeResult.missingRoots.length > 0) {
+            throw new ApiError(400, formatMissingRoots(scopeResult.missingRoots, scopeResult.suggestions), 'issue');
+        }
         if (!scopeResult.ok) {
             throw new ApiError(409, formatScopeConflict(scopeResult.conflicts), 'issue');
         }
@@ -96,11 +240,21 @@ export function composeBeforeLaunch({ memberOverlapGuard, scopeGuard }) {
 }
 
 export function parseServeArgs(argv) {
+    let parsed;
     try {
-        return parseArgs({
+        parsed = parseArgs({
             args: argv,
             options: {
                 port: { type: 'string' },
+                host: { type: 'string' },
+                'allowed-host': { type: 'string', multiple: true },
+                'beads-dir': { type: 'string' },
+                auth: { type: 'string' },
+                'front-jwks': { type: 'string' },
+                'front-issuer': { type: 'string' },
+                'front-audience': { type: 'string' },
+                detach: { type: 'boolean' },
+                foreground: { type: 'boolean' },
                 help: { type: 'boolean', short: 'h' },
             },
             strict: true,
@@ -109,14 +263,67 @@ export function parseServeArgs(argv) {
     } catch (err) {
         throw new Error(`Invalid command-line arguments: ${err.message}\n\n${SERVE_USAGE}`);
     }
+    if (parsed.values.detach && parsed.values.foreground) {
+        throw new Error(`Invalid command-line arguments: --detach and --foreground cannot be used together\n\n${SERVE_USAGE}`);
+    }
+    return parsed;
 }
 
-export async function serveMain(argv = process.argv.slice(2)) {
+/**
+ * The production ensureBacklogMember wiring: every fleet call uses the same
+ * short-lived-connection helpers as listFleetMembers (the supervisor holds no
+ * standing fleet transport). serveMain's `deps.ensureBacklogMember` replaces
+ * this whole function, so tests never need a live fleet server.
+ * @param {{ beadsDir: string|null }} opts
+ */
+export function defaultEnsureBacklogMember({ beadsDir }) {
+    const resolveConnection = resolveFleetServerConnection;
+    return ensureBacklogMember({
+        beadsDir,
+        listMembers: () => listFleetMembers({ resolveConnection }),
+        registerMember: (options) => registerFleetMember({ options, resolveConnection }),
+        updateMember: (options) => updateFleetMember({ options, resolveConnection }),
+    });
+}
+
+/**
+ * @param {string[]} [argv]
+ * @param {{ ensureBacklogMember?: (opts: { beadsDir: string|null }) => Promise<{ get: Function, stop?: Function }>, createBeadsView?: (deps: object) => { refreshIfStale: Function, stop: Function } }} [deps]
+ */
+export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     const { values } = parseServeArgs(argv);
 
     if (values.help) {
         console.log(SERVE_USAGE);
         return { exitCode: 0 };
+    }
+
+    // Launch mode (detach.mjs resolveLaunchMode): --detach, or no flag on an
+    // interactive console, makes this process only the launcher; the real
+    // supervisor is the detached child (same entry point, run --foreground).
+    // The streams/platform are injectable; an in-process caller that injects
+    // none (a test driving serveMain) is never treated as a console launch.
+    const launchStreams = deps.stdio ?? (isMainModule() ? { stdin: process.stdin, stdout: process.stdout } : {});
+    const launch = resolveLaunchMode({
+        detach: values.detach, foreground: values.foreground,
+        stdin: launchStreams.stdin, stdout: launchStreams.stdout,
+        platform: deps.platform ?? process.platform,
+    });
+    if (launch.mode === 'detach') {
+        const detachPort = values.port !== undefined ? Number(values.port) : DEFAULT_SERVICE_PORT;
+        if (!Number.isInteger(detachPort) || detachPort < 1 || detachPort > 65535) {
+            console.error(`Error: --port must be a valid TCP port number, got "${values.port}".`);
+            return { exitCode: 1 };
+        }
+        if (launch.reason === 'interactive-console') {
+            console.log(`[fleet-se serve] interactive console detected (${launch.platform}): starting the supervisor detached so it survives this console closing; pass --foreground to keep it attached.`);
+        }
+        const detachSupervisor = deps.detachSupervisor ?? realDetachSupervisor;
+        const { exitCode } = await detachSupervisor({
+            argv, scriptPath: fileURLToPath(import.meta.url), dataDir: defaultSupervisorDataDir(),
+            port: detachPort, host: values.host,
+        });
+        return { exitCode };
     }
 
     // Installed before anything else logs: every console.log/warn/error from
@@ -129,8 +336,31 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // registered further down, once `supervisor` exists.
     const selfLog = installSelfLogTee();
     process.once('exit', () => selfLog.stop());
+    // Final synchronous exit line (cause + exit code) on every observable exit
+    // path, appended synchronously (bypassing the async tee stream).
+    let supervisor = null;
+    const onSignal = (sig) => {
+        console.log(`[supervisor] received ${sig}`);
+        if (supervisor) { supervisor.stop(`signal:${sig}`).catch((err) => console.error(err)); return; }
+        // In-process (non-main) caller still starting up: our listener stops
+        // Node's default terminate, so exit right away. (The main entry point
+        // is handled inside installExitLogging via canStop.)
+        if (!ownsProcessHandlers) process.exit(sig === 'SIGINT' ? 130 : 143);
+    };
+    const ownsProcessHandlers = Boolean(deps.installExitLog ?? isMainModule());
+    // Only the real entry point owns process-level handlers; an in-process
+    // caller (a test driving serveMain) keeps the plain SIGINT/SIGTERM wiring
+    // so it does not gain fatal-error handlers or leak exit listeners.
+    const exitLog = ownsProcessHandlers
+        ? installExitLogging({ logPath: selfLog.logPath, canStop: () => supervisor !== null, causeProvider: () => (supervisor ? supervisor.exitCause : null), onSignal })
+        : { exitFn: (code) => process.exit(code) };
+    if (!ownsProcessHandlers) {
+        process.once('SIGINT', () => onSignal('SIGINT'));
+        process.once('SIGTERM', () => onSignal('SIGTERM'));
+    }
 
     let port = DEFAULT_SERVICE_PORT;
+    const host = values.host !== undefined && values.host !== '' ? values.host : DEFAULT_SERVICE_HOST;
     if (values.port !== undefined) {
         port = Number(values.port);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -139,11 +369,138 @@ export async function serveMain(argv = process.argv.slice(2)) {
         }
     }
 
+    // Caller authentication (docs/supervisor-auth.md): flags over env.
+    // Checked here, before any seam is built or the port bound, so a
+    // trusted-front supervisor off loopback or missing its JWKS path / issuer
+    // refuses to start with the setting named. createSupervisor().start()
+    // re-checks the same rule.
+    const authConfig = resolveAuthConfig({
+        auth: values.auth, frontJwks: values['front-jwks'], frontIssuer: values['front-issuer'], frontAudience: values['front-audience'],
+    });
+    try {
+        validateAuthConfig(authConfig, host);
+    } catch (err) {
+        if (!(err instanceof AuthConfigError)) throw err;
+        console.error(`Error: refusing to start: ${err.message}`);
+        selfLog.stop();
+        return { exitCode: 1 };
+    }
+
+    // Which .beads this supervisor runs against -- resolved ONCE, up front,
+    // BEFORE any seam is built or the port is bound, so a supervisor started
+    // from the wrong folder says so loudly instead of silently serving an
+    // empty backlog or dispatching sprints at an unrelated tracker. Every bd
+    // the supervisor itself runs (backlog/scope-overlap) resolves by walking
+    // up from process.cwd(), so `--beads-dir` is honored by chdir'ing there
+    // (nothing sets BEADS_DIR, nothing is persisted); the sprint children
+    // below then get repoRoot as their cwd and the resolved identity as
+    // --expect-beads.
+    //
+    // Severity: a `--beads-dir` that does not exist is an operator typo and
+    // still a startup ERROR. No .beads reachable from cwd, or a failing
+    // identity probe, is an environment condition: a WARNING (with the fix),
+    // the identity stays "unknown" (health `beads: null` + `beadsWarning`,
+    // amber dashboard header, no --expect-beads handed to sprints -- the
+    // engine then verifies members against the orchestrator's own beads),
+    // and GET /api/health?refresh=1 can recover it without a restart.
+    if (values['beads-dir'] !== undefined) {
+        let target;
+        try {
+            target = resolveBeadsDirArg(values['beads-dir']);
+            process.chdir(target);
+        } catch (err) {
+            console.error(`Error: ${err && err.message ? err.message : err}`);
+            return { exitCode: 1 };
+        }
+    }
+    const discovered = discoverBeadsDir({ cwd: process.cwd() });
+    const repoRoot = discovered ? discovered.repoRoot : process.cwd();
+    let beadsIdentityRecord = null;
+    let beadsWarning = null;
+    if (!discovered) {
+        beadsWarning = formatNoBeadsWarning(process.cwd());
+    } else {
+        try {
+            beadsIdentityRecord = await probeBeadsIdentity({ cwd: repoRoot });
+        } catch (err) {
+            beadsWarning = formatProbeFailedWarning(repoRoot, err);
+        }
+    }
+    const beadsIdentity = createBeadsIdentityState({ cwd: repoRoot, initial: beadsIdentityRecord, warning: beadsWarning });
+    if (beadsIdentityRecord) {
+        console.log(`[supervisor] ${formatBeadsIdentity(beadsIdentityRecord, { label: 'supervisor' })}`);
+    } else {
+        console.warn(`[supervisor] WARNING: ${beadsWarning}`);
+    }
+
+    // Beads database size (src/supervisor/beads-size.mjs): measured at
+    // startup (after the port is bound, not awaited) and every few hours
+    // (FLEET_BEADS_SIZE_INTERVAL_MS, default 4h). Over the threshold -> one
+    // WARNING line per check, `beadsSize` on GET /api/health, a dashboard
+    // banner, and the message in every launch's warnings + run log. Warn
+    // only: nothing here (or anywhere) runs the maintenance playbook.
+    const beadsSize = (deps.createBeadsSizeMonitor ?? createBeadsSizeMonitor)({
+        getBeadsDir: () => {
+            const id = beadsIdentity.get();
+            return (id && id.beadsDir) || (discovered ? discovered.beadsDir : null);
+        },
+        getSyncRemote: () => {
+            const id = beadsIdentity.get();
+            return id ? id.syncRemote : undefined;
+        },
+    });
+
+    // The supervisor's OWN backlog member (src/supervisor/backlog-member.mjs):
+    // an LLM-less, unreservable local member whose work folder is repoRoot.
+    // Ensured BEFORE any seam is built or the port is bound, so a
+    // refuse-to-start condition (a name clash, an unconvertible member) exits
+    // 1 without serving anything. An LLM member at repoRoot is not one: the
+    // LLM-less backlog member is registered next to it. Fleet unreachable is NOT a
+    // refusal: the supervisor starts degraded (launches answer 503 with the
+    // reason) and the handle retries in the background until ready. No
+    // .beads discovered -> degraded with a reason naming --beads-dir.
+    const ensureBacklog = deps.ensureBacklogMember ?? defaultEnsureBacklogMember;
+    let backlogMember;
+    try {
+        backlogMember = await ensureBacklog({ beadsDir: discovered ? repoRoot : null });
+    } catch (err) {
+        if (err instanceof BacklogMemberRefusedError) {
+            console.error(`Error: refusing to start: ${err.message}`);
+            selfLog.stop();
+            return { exitCode: 1 };
+        }
+        throw err;
+    }
+    {
+        const st = backlogMember.get();
+        if (st.status === 'ready') console.log(`[supervisor] backlog member: '${st.member.name}' (ready)`);
+        else console.warn(`[supervisor] WARNING: backlog member degraded -- ${st.reason}`);
+    }
+
     // The durable reservation ledger (eft.5.1) and its terminal-event history
     // (eft.5.4) are the restart-surviving source of truth. Wire them as real
     // collaborators so a restarted supervisor reconciles against on-disk state.
     const ledger = createLedger();
     const history = createHistory();
+
+    // The supervisor's cached beads view (src/supervisor/beads-view.mjs):
+    // raw `bd list --all` rows for repoRoot, refreshed through the backlog
+    // member's tip-checked D-pull. Constructed here, but its first refresh is
+    // only kicked AFTER supervisor.start() below has loaded the ledger from
+    // disk -- a scope-freshness write before that load would persist an
+    // empty ledger over the real one. A degraded/null backlog member is not
+    // fatal: the view records lastError with the reason instead of throwing.
+    const buildBeadsView = deps.createBeadsView ?? createBeadsView;
+    const beadsView = buildBeadsView({
+        backlogMember,
+        ledger,
+        repoRoot,
+        command: createBeadsViewCommand({ executeFleetCommand, resolveConnection: resolveFleetServerConnection }),
+    });
+    // Dashboard and backlog read the view's cached rows (never spawn bd) and
+    // kick a non-blocking background refresh when the cache is stale. The
+    // dashboard keeps every row (--all); the backlog keeps today's default
+    // `bd list` set (closed beads excluded).
     // apra-fleet-f34.1: pass this supervisor's OWN listening address so every
     // spawned sprint child's cli.mjs receives --service-url and threads it
     // into runner.js's HTTP-backed dolt-mutex/id-allocator clients (see
@@ -179,7 +536,20 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // see createSprintController's launch()), but history's own copy stays
     // discoverable even after the reservation is eventually released.
     const spawner = createSpawner({
-        serviceUrl: `http://localhost:${port}`,
+        serviceUrl: `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`,
+        // Sprint children run from the project root (the folder holding the
+        // discovered .beads, not whatever subfolder the operator started in)
+        // and carry the resolved identity so the engine can verify every
+        // member's own `bd where` against it (see beads-identity.mjs). Read
+        // at each spawn (not captured at startup) so an identity recovered
+        // by GET /api/health?refresh=1 reaches later sprints; while it is
+        // unknown, --expect-beads is omitted and the engine falls back to
+        // the backlog member's own identity.
+        cwd: repoRoot,
+        expectBeads: () => {
+            const id = beadsIdentity.get();
+            return id ? serializeExpectedIdentity(id) : undefined;
+        },
         onChildExit: async ({ runId, exitCode, signal, at, logPath }) => {
             if (!runId) return;
             try {
@@ -198,7 +568,14 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // HERE -- createReconciler()'s own default is a safe no-op (see
     // reconcile.mjs's module doc) so nothing outside this production entry
     // point can accidentally send a real signal to an arbitrary pid.
-    const reconciler = createReconciler({ ledger, history, killPid });
+    // The fleet-server collaborators let force-release clear a holder id that
+    // has no ledger entry but still holds members on the fleet server.
+    const releaseMemberReservation = ({ member, holder }) => releaseFleetMemberReservation({ member, holder, resolveConnection: resolveFleetServerConnection });
+    const reconciler = createReconciler({
+        ledger, history, killPid,
+        listMembers: () => listFleetMembers({ resolveConnection: resolveFleetServerConnection }),
+        releaseMemberReservation,
+    });
     // eft.4.5: re-adopts still-live children by PID at startup (see below),
     // registering their recovered --viewer-port with the spawner seam so
     // they are tracked/watchdog-monitored/HTTP-proxyable exactly like a
@@ -209,7 +586,7 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // (load persisted high-water marks + the abandoned-reservation sweep) is
     // driven by the seam machinery; its HTTP routes let detached sprint children
     // mint collision-free child ids under a shared parent (constraint C.4).
-    const idAllocator = createIdAllocator();
+    const idAllocator = createIdAllocator({ dataDir: defaultAllocatorDataDir() });
 
     // eft.9.2: the supervisor-owned global dolt push mutex -- a LOAD-BEARING v1
     // requirement (PoC constraints C.2/C.3). Every cross-sprint `bd dolt push`
@@ -244,15 +621,79 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // Backlog section (below) AND as GET /api/backlog's real listing (see the
     // sprint controller wiring below), so there is exactly one "what does the
     // tracker minus claimed scope look like right now" implementation.
-    const backlog = createBacklog({ ledger, watchdog });
 
     // eft.6.1/6.3: the single-page operator dashboard -- Sprint Stack, then
     // Backlog, then the Launch Sprint form (launch-form.mjs attaches itself
     // via dashboard.mjs's renderIndexPageHtml default; see the import comment
     // above for why no separate launch-form seam is constructed here).
-    const dashboard = createDashboard({ ledger, watchdog, backlog });
+    // Sprint rows pull each child's own GET /state?summary=1; the port comes
+    // from the shared ledger childPid -> spawner live-port resolver.
+    const { backlog, dashboard } = createBeadsBackedViews({
+        ledger, watchdog, beadsIdentity, beadsView, beadsSize,
+        resolvePort: createChildPortResolver({ ledger, spawner }),
+    });
 
-    const supervisor = createSupervisor({ port, ledger, spawner, watchdog, dashboard, idAllocator, doltMutex });
+    // docs/dolt-sync-redesign.md Part 3.3: kill any orphaned ephemeral
+    // `dolt sql-server` a mid-settle orchestrator death left behind on a
+    // member (settle's own finally covers every other path). Both
+    // collaborators use the same short-lived-MCP-connection pattern as
+    // listFleetMembers -- the supervisor never holds a standing fleet
+    // transport.
+    // apra-fleet-5co8.33: `FLEET_SE_SWEEP_OWNER_DATA_DIR` is the deps-level
+    // scope seam for that sweep. Unset (production default) the probe/kill
+    // command stays machine-wide -- it must be, because the ephemeral server's
+    // `--data-dir` belongs to the MEMBER (dolt-settle.mjs reads it from
+    // `bd dolt status` there), so a remote member's data dir has no relation to
+    // this supervisor's own FLEET_SE_DATA_DIR and deriving a prefix from the
+    // latter would silently make the sweep a no-op everywhere. Set (an isolated
+    // instance -- e.g. regression-test-playbook.md's sandbox supervisor, whose
+    // HOME and members all live under one root) it constrains candidates to
+    // processes whose `--data-dir` is under that root, so this instance can
+    // never kill another live supervisor's ephemeral server.
+    const sweepOwnerDataDir = process.env.FLEET_SE_SWEEP_OWNER_DATA_DIR
+        ? path.resolve(normalizeMsysPathForPlatform(process.env.FLEET_SE_SWEEP_OWNER_DATA_DIR))
+        : null;
+    if (sweepOwnerDataDir) {
+        console.log(`[dolt-orphan-sweep] owner-scoped to data dirs under '${sweepOwnerDataDir}' (FLEET_SE_SWEEP_OWNER_DATA_DIR).`);
+        // apra-fleet-5co8.36: a confident scope claim above is worse than
+        // useless if the resolved prefix does not actually exist -- that is
+        // exactly what an un-normalized MSYS path used to produce. Warn
+        // loudly rather than let the sweep silently match nothing.
+        if (!fs.existsSync(sweepOwnerDataDir)) {
+            console.warn(`[dolt-orphan-sweep] WARNING: FLEET_SE_SWEEP_OWNER_DATA_DIR resolved to '${sweepOwnerDataDir}', which does not exist on disk -- the owner-scoped sweep will match no process and silently degrade to matching nothing.`);
+        }
+    }
+    const doltOrphanSweep = createDoltOrphanSweep({
+        listMembers: () => listFleetMembers({ resolveConnection: resolveFleetServerConnection }),
+        execCommand: ({ member, command }) => executeFleetCommand({ member, command, resolveConnection: resolveFleetServerConnection }),
+        ownerDataDirPrefix: sweepOwnerDataDir,
+    });
+
+    // Shutdown bounds (see server.mjs stop()): each seam's stop() is bounded and
+    // the process is force-exited FORCE_EXIT ms after shutdown starts, naming any
+    // hung seam. Test-only hook FLEET_SE_TEST_HANG_SEAM=<seam name> makes that
+    // seam's stop() never settle so the bound can be exercised end to end.
+    const envMs = (name, dflt) => {
+        const n = Number(process.env[name]);
+        return Number.isFinite(n) && n > 0 ? n : dflt;
+    };
+    const hangSeam = process.env.FLEET_SE_TEST_HANG_SEAM;
+    const hangable = { dashboard, watchdog, doltOrphanSweep };
+    if (hangSeam && hangable[hangSeam]) {
+        hangable[hangSeam] = { ...hangable[hangSeam], name: hangSeam, stop: () => new Promise(() => {}) };
+        console.warn(`[supervisor] TEST HOOK: seam '${hangSeam}' stop() will never settle`);
+    }
+    supervisor = createSupervisor({
+        port, host,
+        // CLI names add to (not replace) the env var's list.
+        allowedHosts: [...(values['allowed-host'] ?? []), ...String(process.env[SUPERVISOR_ALLOWED_HOSTS_ENV] ?? '').split(/[\s,]+/).filter(Boolean)],
+        auth: authConfig,
+        ledger, spawner, watchdog: hangable.watchdog, dashboard: hangable.dashboard, idAllocator, doltMutex,
+        doltOrphanSweep: hangable.doltOrphanSweep, beadsIdentity, backlogMember, beadsSize,
+        seamStopTimeoutMs: envMs('FLEET_SE_SHUTDOWN_SEAM_TIMEOUT_MS', 3000),
+        forcedExitMs: envMs('FLEET_SE_SHUTDOWN_FORCE_EXIT_MS', 10_000),
+        exit: exitLog.exitFn,
+    });
     registerIdAllocatorRoutes(supervisor, idAllocator, { readJsonBody, sendJson });
     registerDoltMutexRoutes(supervisor, doltMutex, { readJsonBody, sendJson });
 
@@ -289,7 +730,7 @@ export async function serveMain(argv = process.argv.slice(2)) {
     // error shape) -- extracted as its own export so the composition is
     // directly unit-testable without booting this whole process.
     const memberOverlapGuard = defaultMemberOverlapGuard(ledger, listMembersForLaunch);
-    const scopeGuard = createScopeGuard({ ledger });
+    const scopeGuard = createLaunchScopeGuard({ ledger, beadsView });
     const beforeLaunch = composeBeforeLaunch({ memberOverlapGuard, scopeGuard });
 
     const sprintController = createSprintController({
@@ -299,6 +740,11 @@ export async function serveMain(argv = process.argv.slice(2)) {
         listMembers: listMembersForLaunch,
         getBacklog: async () => ({ tree: await backlog.buildTree() }),
         beforeLaunch,
+        beadsIdentity,
+        beadsSize,
+        backlogMember,
+        checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
+        releaseMemberReservation,
     });
     registerSprintRoutes(supervisor, sprintController);
 
@@ -339,16 +785,24 @@ export async function serveMain(argv = process.argv.slice(2)) {
     const selfLogView = createSelfLogView({ logPath: selfLog.logPath });
     registerSelfLogRoutes(supervisor, selfLogView);
 
-    // Explicit signals are the out-of-band way to stop cleanly, complementing
-    // the in-band POST /api/shutdown route.
-    const onSignal = (sig) => {
-        console.log(`[supervisor] received ${sig}`);
-        supervisor.stop(`signal:${sig}`).catch((err) => console.error(err));
-    };
-    process.once('SIGINT', () => onSignal('SIGINT'));
-    process.once('SIGTERM', () => onSignal('SIGTERM'));
+    // Explicit signals (SIGINT/SIGTERM/SIGHUP/SIGBREAK) are the out-of-band way
+    // to stop cleanly, complementing the in-band POST /api/shutdown route; they
+    // are handled by installExitLogging() above, which also logs the final line.
 
     await supervisor.start();
+
+    // Liveness record <dataDir>/supervisor.json (src/supervisor/heartbeat.mjs):
+    // started once the port is bound, final record (stoppedAt) written last,
+    // after shutdownRequested below.
+    const heartbeat = createHeartbeat({
+        dataDir: defaultSupervisorDataDir(),
+        port: supervisor.port,
+        beadsDir: discovered ? discovered.beadsDir : null,
+        version: readServeVersion(),
+        intervalMs: resolveHeartbeatIntervalMs(),
+        log: (m) => console.error(m),
+    });
+    heartbeat.start();
 
     // Restart reconciliation (eft.5.4) + re-adoption (eft.4.5): the ledger
     // seam has now loaded from disk. Start the history log, then PID-probe
@@ -361,10 +815,32 @@ export async function serveMain(argv = process.argv.slice(2)) {
     await history.start();
     await readopter.readopt();
 
+    // One non-blocking startup refresh of the cached beads view (never
+    // awaited, never rejects -- failures land in the view's lastError).
+    beadsView.refreshIfStale();
+
+    // First beads size check: in the background (the remote measurement can
+    // take minutes on a large database), never blocking startup or a request.
+    beadsSize.start();
+
     // Keep the process alive until an explicit shutdown resolves. Awaiting this
     // is what makes `fleet-se serve` "always-on" -- nothing else drives exit.
     await supervisor.shutdownRequested;
+    heartbeat.stop();
+    try { beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
+    try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }
+    try { if (typeof backlogMember.stop === 'function') backlogMember.stop(); } catch (err) { console.error('[supervisor] backlogMember stop failed:', err); }
+    const hung = supervisor.hungSeams;
+    console.log(`[supervisor] exiting (code 0)${hung.length ? `; seams that did not stop in time: ${hung.join(', ')}` : ''}`);
     return { exitCode: 0 };
+}
+
+function readServeVersion() {
+    try {
+        return JSON.parse(fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version ?? null;
+    } catch {
+        return null;
+    }
 }
 
 function isMainModule() {

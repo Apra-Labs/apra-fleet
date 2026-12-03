@@ -1,6 +1,6 @@
-<!-- llm-context: Deep-dive on the PM skill -- Fleet's reference software-development workflow (doer-reviewer sprints driven by /pm commands). Migrated out of README.md on 2026-07-24 to keep the README landing page short; content unchanged. -->
-<!-- keywords: PM skill, /pm, doer, reviewer, beads, sprint, cost accounting, cost.js, auto-sprint -->
-<!-- see-also: ../README.md (quickstart), ../skills/pm/SKILL.md (full command reference), beads.md (issue tracker), features/auto-sprint-install.md (cost accounting) -->
+<!-- llm-context: Deep-dive on the PM skill -- Fleet's reference software-development workflow (doer-reviewer sprints driven by /pm commands). -->
+<!-- keywords: PM skill, /pm, doer, reviewer, beads, sprint, cost accounting, cost.js -->
+<!-- see-also: ../README.md (quickstart), ../packages/apra-fleet-se/apra-pm/skills/pm/SKILL.md (full command reference), beads.md (issue tracker) -->
 
 # The PM skill
 
@@ -30,16 +30,12 @@ what is in flight.
 | `/pm cleanup <project>` | Finish the sprint, close tasks, and raise a PR. |
 | `/pm backlog` | Query and manage deferred items via Beads. |
 | `/pm tasks` | Show the current sprint task tree. |
-| `/auto-sprint` | Run a fully automated sprint loop with cost accounting. |
 
 See [skills/pm/SKILL.md](../packages/apra-fleet-se/apra-pm/skills/pm/SKILL.md) for the full command reference.
 
-**Cost accounting.** When PM is installed, the installer also writes `cost.js`
-to the PM skill directory for every provider. `cost.js` exports the seven pure
-cost-computation functions (`computeSprintQuote`, `computeSprintAnalysis`,
-`buildSprintSummary`, etc.) extracted from the `auto-sprint.js` workflow. For
-Claude, the full `auto-sprint.js` is also copied to `~/.claude/workflows/` and
-`Skill(auto-sprint)` / `Workflow(auto-sprint)` are added to the allow-list
-automatically. See [features/auto-sprint-install.md](features/auto-sprint-install.md).
+**Cost accounting.** The PM skill ships `cost.js`, a plain-JS module with the
+pure cost-computation functions (`computeSprintQuote`, `computeSprintAnalysis`,
+`buildSprintSummary`, etc.); the installer copies it with the rest of the skill
+for every provider. See `skills/pm/cost.md`.
 
 Want to build your own skill on top of Fleet? See [writing-skills.md](writing-skills.md).

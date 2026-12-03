@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { parse as parseToml } from 'smol-toml';
 import { runInstall } from '../src/cli/install.js';
+import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-pm-assets.js';
 import { normalizeCommandSurfaceOutput, readCommandSurfaceFixture } from './helpers/regression-command-surface.js';
 
 vi.mock('node:os', () => ({
@@ -15,6 +16,17 @@ vi.mock('node:os', () => ({
 }));
 vi.mock('node:fs');
 vi.mock('node:child_process');
+
+/** The apra-fleet entry written to ~/.claude.json by the last install (atomically, via an owner-only temp file), with the file mode it was written with. */
+function claudeHttpRegistration(): { entry: any; mode: unknown } {
+  const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c => /[\\/]mock[\\/]home[\\/]\.\.claude\.json\.\d+\.[0-9a-f]+\.tmp$|[\\/]mock[\\/]home[\\/]\.claude\.json$/.test(c[0].toString()));
+  expect(writes.length).toBeGreaterThan(0);
+  const last = writes[writes.length - 1];
+  return { entry: JSON.parse(String(last[1])).mcpServers['apra-fleet'], mode: (last[2] as any)?.mode };
+}
+
+/** The ~/.claude.json path the mocked fs holds. */
+const claudeJsonPath = () => path.join('/mock/home', '.claude.json');
 
 describe('runInstall multi-provider', () => {
   const mockHome = '/mock/home';
@@ -45,8 +57,44 @@ describe('runInstall multi-provider', () => {
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
 
     vi.mocked(fs.readdirSync).mockReturnValue([] as any);
+  });
+
+  it('install/upgrade prunes the leaked apra-fleet test project keys from ~/.claude.json, and only those', async () => {
+    const mockOs = os as unknown as { tmpdir?: () => string };
+    mockOs.tmpdir = vi.fn(() => '/mock/tmp');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const kept = {
+        '/mock/tmp/unrelated-project': { hasTrustDialogAccepted: true },
+        '/srv/work/apra-fleet-bootstrap-gate-repo': { allowedTools: ['Bash'] },
+      };
+      vi.mocked(fs.writeFileSync)(claudeJsonPath(), JSON.stringify({
+        numStartups: 5,
+        projects: {
+          ...kept,
+          '/mock/tmp/apra-fleet-regmember-compose-Ab12Cd': { hasTrustDialogAccepted: true },
+          '/mock/tmp/apra-fleet-bootstrap-gate-Ef34Gh': { hasTrustDialogAccepted: true },
+        },
+      }));
+      vi.mocked(fs.writeFileSync).mockClear();
+
+      await runInstall([]);
+
+      const after = JSON.parse(String(vi.mocked(fs.readFileSync)(claudeJsonPath())));
+      expect(after.projects).toEqual(kept);
+      expect(after.numStartups).toBe(5);
+      expect(log.mock.calls.map(c => String(c[0])).some(m => /removed 2 leaked apra-fleet test project entries/.test(m))).toBe(true);
+    } finally {
+      log.mockRestore();
+      delete mockOs.tmpdir;
+    }
   });
 
   it('installs for Claude by default', async () => {
@@ -59,14 +107,56 @@ describe('runInstall multi-provider', () => {
       expect.any(String)
     );
 
-    // Check if Claude MCP command is run
-    expect(vi.mocked(execSync)).toHaveBeenCalledWith(
-      expect.stringContaining('claude mcp add'),
-      expect.any(Object)
-    );
+    // The http registration is written to ~/.claude.json directly (the secret
+    // header must never ride in argv), owner-only
+    const reg = claudeHttpRegistration();
+    expect(reg.entry).toMatchObject({ type: 'http', url: 'http://localhost:7523/mcp' });
+    expect(reg.mode).toBe(0o600);
+    expect(vi.mocked(execSync).mock.calls.some(c => c[0].toString().includes('claude mcp add'))).toBe(false);
   });
 
-  it('degrades gracefully (warns, does not throw, does not run claude mcp add) when the claude CLI is not on PATH', async () => {
+  it('tells the user to restart open LLM CLI sessions when it created the secret / rewrote a registration, and not on an unchanged re-run', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const restartNote = () => logSpy.mock.calls.map(c => c.join(' ')).join('\n').includes('Restart every open LLM CLI session');
+    try {
+      await runInstall([]); // fresh: secret created, registration written
+      expect(restartNote()).toBe(true);
+      logSpy.mockClear();
+      await runInstall([]); // same secret, same registration bytes
+      expect(restartNote()).toBe(false);
+      // Claude Code re-saved the file: other keys, different key order and formatting, no trailing newline -> no note
+      const claudeJson = claudeJsonPath();
+      const saved = JSON.parse(String(vi.mocked(fs.readFileSync)(claudeJson)));
+      const entry = saved.mcpServers['apra-fleet'];
+      vi.mocked(fs.writeFileSync)(claudeJson, JSON.stringify({ numStartups: 9, mcpServers: { 'apra-fleet': { headers: entry.headers, url: entry.url, type: entry.type } } }));
+      logSpy.mockClear();
+      await runInstall([]);
+      expect(restartNote()).toBe(false);
+      // a header-less local-scope entry (hand-run `claude mcp add` without --scope) is rewritten -> note again
+      const cfg = JSON.parse(String(vi.mocked(fs.readFileSync)(claudeJson)));
+      cfg.projects = { '/mock/repo': { mcpServers: { 'apra-fleet': { type: 'http', url: 'http://localhost:7523/mcp' } } } };
+      vi.mocked(fs.writeFileSync)(claudeJson, JSON.stringify(cfg));
+      logSpy.mockClear();
+      await runInstall([]);
+      expect(restartNote()).toBe(true);
+      const after = JSON.parse(String(vi.mocked(fs.readFileSync)(claudeJson)));
+      expect(after.projects['/mock/repo'].mcpServers['apra-fleet'].headers['X-Apra-Fleet-Member-Secret']).toMatch(/^[0-9a-f]{64}$/);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('a stdio install that only created the secret prints no restart note (stdio is not gated)', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runInstall(['--transport', 'stdio']);
+      expect(logSpy.mock.calls.map(c => c.join(' ')).join('\n')).not.toContain('Restart every open LLM CLI session');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('degrades gracefully (warns, does not throw, does not run claude mcp add) when the claude CLI is not on PATH (stdio registration)', async () => {
     vi.mocked(execSync).mockImplementation((cmd: any) => {
       const cmdStr = cmd.toString();
       if (cmdStr.includes('where claude') || cmdStr === 'command -v claude') {
@@ -76,7 +166,7 @@ describe('runInstall multi-provider', () => {
     });
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await expect(runInstall([])).resolves.not.toThrow();
+    await expect(runInstall(['--transport', 'stdio'])).resolves.not.toThrow();
 
     // Never attempted to actually register or remove the MCP server
     const claudeMcpCalls = vi.mocked(execSync).mock.calls.filter(c => c[0].toString().includes('claude mcp'));
@@ -98,26 +188,6 @@ describe('runInstall multi-provider', () => {
     // custom mockImplementation set here would otherwise leak into every
     // later test in this file.
     vi.mocked(execSync).mockImplementation(() => Buffer.from(''));
-  });
-
-  it('installs for Gemini when --llm gemini is passed', async () => {
-    await runInstall(['--llm', 'gemini']);
-    
-    // Check if Gemini paths are used
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    expect(vi.mocked(fs.writeFileSync)).toHaveBeenCalledWith(
-      expect.stringContaining(geminiSettings),
-      expect.any(String)
-    );
-
-    // Should NOT run claude mcp add
-    const claudeCmd = vi.mocked(execSync).mock.calls.find(c => c[0].toString().includes('claude mcp add'));
-    expect(claudeCmd).toBeUndefined();
-
-    // Should have written to Gemini settings with trust: true
-    const geminiWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString().includes(geminiSettings)).at(-1);
-    expect(geminiWrite).toBeDefined();
-    expect(geminiWrite![1].toString()).toContain('"trust": true');
   });
 
   it('installs for Codex when --llm codex is passed', async () => {
@@ -152,38 +222,6 @@ describe('runInstall multi-provider', () => {
     expect(copilotWrite![1].toString()).toContain('apra-fleet');
   });
 
-  it('installs skills to Gemini directory when --skill --llm gemini is passed', async () => {
-    // Mock readdirSync for copyDirSync in dev mode
-    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('skills') && ps.includes('pm')) {
-        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
-      }
-      return [];
-    });
-
-    await runInstall(['--skill', '--llm', 'gemini']);
-    
-    // Check if Gemini skill directory is created
-    const geminiSkillsDir = path.join(mockHome, '.gemini', 'skills', 'pm');
-    expect(vi.mocked(fs.mkdirSync)).toHaveBeenCalledWith(
-      expect.stringContaining(geminiSkillsDir),
-      expect.any(Object)
-    );
-
-    // Check if skill file is copied to Gemini directory
-    expect(vi.mocked(fs.copyFileSync)).toHaveBeenCalledWith(
-      expect.stringContaining('SKILL.md'),
-      expect.stringContaining(geminiSkillsDir)
-    );
-
-    // Check if Gemini settings include the correct skill path in permissions
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const geminiWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString().includes(geminiSettings)).at(-1);
-    expect(geminiWrite).toBeDefined();
-    expect(geminiWrite![1].toString()).toContain('skills/pm');
-  });
-
   it('errors on unsupported provider', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
 
@@ -202,16 +240,6 @@ describe('runInstall multi-provider', () => {
     exitSpy.mockRestore();
   });
 
-  it('accepts --llm=gemini (equals form) and writes to ~/.gemini/', async () => {
-    await runInstall(['--llm=gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    expect(vi.mocked(fs.writeFileSync)).toHaveBeenCalledWith(
-      expect.stringContaining(geminiSettings),
-      expect.any(String)
-    );
-  });
-
   it('accepts --llm=codex (equals form) and writes to ~/.codex/config.toml', async () => {
     await runInstall(['--llm=codex']);
 
@@ -225,7 +253,6 @@ describe('runInstall multi-provider', () => {
   it('creates configDir for each provider via mkdirSync', async () => {
     for (const [llm, dir] of [
       ['claude', path.join(mockHome, '.claude')],
-      ['gemini', path.join(mockHome, '.gemini')],
       ['codex', path.join(mockHome, '.codex')],
       ['copilot', path.join(mockHome, '.copilot')],
     ] as [string, string][]) {
@@ -262,7 +289,7 @@ describe('runInstall multi-provider', () => {
   });
 
   it('Claude MCP registration uses --scope user flag', async () => {
-    await runInstall([]);
+    await runInstall(['--transport', 'stdio']);
 
     const calls = vi.mocked(execSync).mock.calls.map(c => c[0].toString());
     const addCall = calls.find(c => c.includes('claude mcp add'));
@@ -270,22 +297,7 @@ describe('runInstall multi-provider', () => {
     expect(addCall).toContain('--scope user');
   });
 
-  it('Gemini MCP registration embeds mcpServers.apra-fleet with trust:true', async () => {
-    await runInstall(['--llm', 'gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    expect(writes.length).toBeGreaterThan(0);
-    const lastWrite = writes.at(-1)![1].toString();
-    const parsed = JSON.parse(lastWrite);
-    const serverKey = Object.keys(parsed.mcpServers).find(k => k === 'apra-fleet');
-        expect(serverKey).toBeDefined();
-        expect(parsed.mcpServers[serverKey!].trust).toBe(true);
-      });
-
-      it('Codex MCP registration writes [mcp_servers.apra-fleet] TOML section', async () => {
+  it('Codex MCP registration writes [mcp_servers.apra-fleet] TOML section', async () => {
         await runInstall(['--llm', 'codex']);
 
         const codexConfig = path.join(mockHome, '.codex', 'config.toml');
@@ -323,7 +335,7 @@ describe('runInstall multi-provider', () => {
 
   it('permissions include provider-specific skill path', async () => {
     for (const [llm, skillsDir] of [
-      ['gemini', path.join(mockHome, '.gemini', 'skills', 'pm')],
+      ['copilot', path.join(mockHome, '.copilot', 'skills', 'pm')],
       ['codex', path.join(mockHome, '.codex', 'skills', 'pm')],
     ] as [string, string][]) {
       vi.clearAllMocks();
@@ -384,20 +396,6 @@ describe('runInstall multi-provider', () => {
     // "sonnet" auto-resolves to the current generation (confirmed via `claude --settings`
     // and `claude --help`) instead of a pinned dated ID that goes stale on each release.
     expect(parsed.defaultModel).toBe('sonnet');
-  });
-
-  it('writes defaultModel for Gemini (gemini-3.5-flash) to settings.json', async () => {
-    await runInstall(['--llm', 'gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    expect(writes.length).toBeGreaterThan(0);
-    const defaultModelWrite = writes.find(c => c[1].toString().includes('"defaultModel"'));
-    expect(defaultModelWrite).toBeDefined();
-    const parsed = JSON.parse(defaultModelWrite![1].toString());
-    expect(parsed.defaultModel).toBe('gemini-3.5-flash');
   });
 
   it('writes defaultModel for Codex (gpt-5.4) to config.toml', async () => {
@@ -706,86 +704,6 @@ describe('runInstall multi-provider', () => {
     logSpy.mockRestore();
   });
 
-  // ── Gemini hook name translation ──────────────────────────────────────────
-
-  it('translates PostToolUse -> AfterTool in Gemini settings.json', async () => {
-    const hooksConfig = {
-      hooks: {
-        PostToolUse: [{ matcher: 'mcp__apra-fleet__register_member', hooks: [{ type: 'command', command: 'bash hook.sh' }] }],
-      },
-    };
-    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.0' });
-      if (ps.includes('hooks-config.json')) return JSON.stringify(hooksConfig);
-      return '';
-    });
-
-    await runInstall(['--llm', 'gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    const hooksWrite = writes.find(c => c[1].toString().includes('AfterTool'));
-    expect(hooksWrite).toBeDefined();
-    const parsed = JSON.parse(hooksWrite![1].toString());
-    expect(parsed.hooks.AfterTool).toBeDefined();
-    expect(parsed.hooks.PostToolUse).toBeUndefined();
-  });
-
-  it('deletes stale PostToolUse key when reinstalling for Gemini', async () => {
-    const fileState = new Map<string, string>();
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-
-    // Pre-seed settings.json with a stale PostToolUse entry
-    fileState.set(
-      geminiSettings,
-      JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'mcp__apra-fleet__register_member', hooks: [] }] } })
-    );
-
-    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (ps.includes('version.json')) return true;
-      if (ps.includes('hooks-config.json')) return true;
-      if (fileState.has(ps)) return true;
-      return false;
-    });
-    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-      const ps = p.toString();
-      if (fileState.has(ps)) return fileState.get(ps)!;
-      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.0' });
-      if (ps.includes('hooks-config.json')) return JSON.stringify({
-        hooks: { PostToolUse: [{ matcher: 'mcp__apra-fleet__register_member', hooks: [{ type: 'command', command: 'bash hook.sh' }] }] },
-      });
-      return '';
-    });
-    vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
-      fileState.set(p.toString(), content.toString());
-    });
-
-    await runInstall(['--llm', 'gemini']);
-
-    const finalContent = fileState.get(geminiSettings);
-    expect(finalContent).toBeDefined();
-    const parsed = JSON.parse(finalContent!);
-    expect(parsed.hooks.PostToolUse).toBeUndefined();
-    expect(parsed.hooks.AfterTool).toBeDefined();
-  });
-
-  it('mergePermissions adds catch-all skills directory permission for Gemini', async () => {
-    await runInstall(['--llm', 'gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    expect(writes.length).toBeGreaterThan(0);
-    const lastContent = writes.at(-1)![1].toString();
-    // Catch-all: ~/.gemini/skills/** (covers user-defined and bundled skills beyond pm/ and fleet/)
-    expect(lastContent).toContain('/mock/home/.gemini/skills/**');
-  });
-
   it('-h prints usage and exits 0 with no side effects', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -823,7 +741,7 @@ describe('runInstall multi-provider', () => {
 
   // ── Agent install tests ──────────────────────────────────────────────
 
-  for (const llm of ['claude', 'gemini', 'agy'] as const) {
+  for (const llm of ['claude', 'agy'] as const) {
     it(`installs 4 agent files for ${llm}`, async () => {
       vi.mocked(fs.readdirSync).mockImplementation((p: any, opts?: any) => {
         const ps = p.toString();
@@ -931,7 +849,7 @@ describe('runInstall multi-provider', () => {
     'integ-test-runner.md',
   ];
 
-  for (const llm of ['claude', 'gemini', 'agy'] as const) {
+  for (const llm of ['claude', 'agy'] as const) {
     it(`all 8 agents (including deployer/harvester/ci-watcher/integ-test-runner) land for ${llm}`, async () => {
       vi.mocked(fs.readdirSync).mockImplementation((p: any, opts?: any) => {
         const ps = p.toString();
@@ -1011,36 +929,24 @@ describe('runInstall multi-provider', () => {
     }
   });
 
-  // ── Phase D1: cost.js, auto-sprint workflow, claude-only perms ──────────
+  // -- Phase D1: retired PM assets, claude-only perms --
+  // cost.js now ships inside skills/pm (copied with the skill). Older
+  // releases also installed a claude-only workflow, a helper skill and three
+  // allow entries for them; an upgraded user re-runs install, which must
+  // delete all of it.
 
-  // Mock auto-sprint.js content with required PURE_FUNCTIONS markers.
-  // Does NOT contain agent() or phase() calls (pure JS only).
-  const MOCK_AUTO_SPRINT_JS = [
-    '// preamble',
-    '',
-    '// PURE_FUNCTIONS_BEGIN -- extracted by test/sprint-cost.test.mjs via vm; keep this block self-contained',
-    'const DEFAULT_CALIBRATION = { tokensPerDollar: 1000 };',
-    'function computeSprintQuote(tokens) { return tokens * 0.001; }',
-    'function computeSprintAnalysis(data) { return data; }',
-    'function accumulateBucketTokens(bucket, tokens) { return bucket + tokens; }',
-    'function computeUpdatedCalibration(cal, data) { return cal; }',
-    'function buildSprintSummary(data) { return data; }',
-    'function buildExecutionSummary(data) { return data; }',
-    'function reviewerModelFor(model) { return model; }',
-    '// PURE_FUNCTIONS_END',
-    '',
-    '// workflow orchestration code (no agent() or phase() calls here)',
-  ].join('\n');
-
-  // Helper: set up fileState + mocks that expose auto-sprint.js for cost extraction.
-  function setupWorkflowMocks() {
+  // Helper: a config dir that already holds the retired assets and allow entries.
+  function setupRetiredMocks(configDir: string, settingsFile: string) {
     const fileState = new Map<string, string>();
+    const retired = retiredPmAssetPaths(configDir);
+    const present = new Set([retired.workflow, retired.skillDir]);
+    fileState.set(settingsFile, JSON.stringify({ permissions: { allow: ['Bash(npm:*)', ...RETIRED_PM_PERMISSIONS] } }));
 
     vi.mocked(fs.existsSync).mockImplementation((p: any) => {
       const ps = p.toString();
       if (ps.includes('version.json')) return true;
       if (ps.includes('hooks-config.json')) return true;
-      if (ps.includes('auto-sprint.js')) return true;
+      if (present.has(ps)) return true;
       if (fileState.has(ps)) return true;
       return false;
     });
@@ -1050,150 +956,61 @@ describe('runInstall multi-provider', () => {
       if (fileState.has(ps)) return fileState.get(ps)!;
       if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
       if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-      if (ps.includes('auto-sprint.js')) return MOCK_AUTO_SPRINT_JS;
       return '';
     });
 
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
 
-    return fileState;
+    return { fileState, retired };
   }
 
-  it('cost.js is written to skillsDir for all providers when PM is installed', async () => {
-    const providerSkillsDirs: Array<[string, string]> = [
-      ['claude',   path.join(mockHome, '.claude', 'skills', 'pm', 'cost.js')],
-      ['gemini',   path.join(mockHome, '.gemini', 'skills', 'pm', 'cost.js')],
-      ['agy',      path.join(mockHome, '.gemini', 'antigravity-cli', 'skills', 'pm', 'cost.js')],
-      ['opencode', path.join(mockHome, '.config', 'opencode', 'skills', 'pm', 'cost.js')],
-    ];
+  const removedPaths = () => vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
 
-    for (const [llm, expectedCostJsPath] of providerSkillsDirs) {
-      vi.clearAllMocks();
-      vi.mocked(os.homedir).mockReturnValue(mockHome);
-
-      const fileState = setupWorkflowMocks();
-
-      await runInstall(['--llm', llm]);
-
-      expect(fileState.has(expectedCostJsPath), `cost.js missing for ${llm}`).toBe(true);
-    }
-  });
-
-  it('cost.js contains computeSprintQuote and has no agent()/phase() calls', async () => {
-    const fileState = setupWorkflowMocks();
+  it('claude install deletes the retired workflow, helper skill and allow entries, keeping Bash(*) and user entries', async () => {
+    const configDir = path.join(mockHome, '.claude');
+    const settingsFile = path.join(configDir, 'settings.json');
+    const { fileState, retired } = setupRetiredMocks(configDir, settingsFile);
 
     await runInstall([]);
 
-    const costJsPath = path.join(mockHome, '.claude', 'skills', 'pm', 'cost.js');
-    const content = fileState.get(costJsPath);
-    expect(content).toBeDefined();
-    expect(content).toContain('computeSprintQuote');
-    expect(content).toContain('buildExecutionSummary');
-    expect(content).not.toMatch(/\bagent\s*\(/);
-    expect(content).not.toMatch(/\bphase\s*\(/);
-  });
-
-  it('auto-sprint.js is copied to ~/.claude/workflows/ after claude+PM install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall([]);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(true);
-    expect(fileState.get(workflowDest)).toContain('PURE_FUNCTIONS_BEGIN');
-  });
-
-  it('auto-sprint.js is NOT written to ~/.claude/workflows/ for opencode install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'opencode']);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
-  });
-
-  it('auto-sprint.js is NOT written to ~/.claude/workflows/ for gemini install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'gemini']);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
-  });
-
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are in claude settings.json allow list', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall([]);
-
-    const claudeSettings = path.join(mockHome, '.claude', 'settings.json');
-    const content = fileState.get(claudeSettings);
-    expect(content).toBeDefined();
-    const parsed = JSON.parse(content!);
-    const allow: string[] = parsed?.permissions?.allow ?? [];
+    expect(removedPaths()).toContain(retired.workflow);
+    expect(removedPaths()).toContain(retired.skillDir);
+    const allow: string[] = JSON.parse(fileState.get(settingsFile)!).permissions.allow;
     expect(allow).toContain('Bash(*)');
-    expect(allow).toContain('Skill(auto-sprint)');
-    expect(allow).toContain('Workflow(auto-sprint)');
+    expect(allow).toContain('Bash(npm:*)');
+    for (const p of RETIRED_PM_PERMISSIONS) expect(allow).not.toContain(p);
   });
 
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are absent from opencode settings', async () => {
-    const fileState = setupWorkflowMocks();
+  it('claude install with --skill fleet still deletes the retired assets', async () => {
+    const configDir = path.join(mockHome, '.claude');
+    const { retired } = setupRetiredMocks(configDir, path.join(configDir, 'settings.json'));
 
-    await runInstall(['--llm', 'opencode']);
+    await runInstall(['--skill', 'fleet']);
 
-    const opencodeSettings = path.join(mockHome, '.config', 'opencode', 'opencode.json');
-    const content = fileState.get(opencodeSettings);
-    // opencode.json has no top-level permissions key at all
-    if (content) {
-      const parsed = JSON.parse(content);
-      expect(parsed).not.toHaveProperty('permissions');
-      const allow: string[] = parsed?.permissions?.allow ?? [];
-      expect(allow).not.toContain('Skill(auto-sprint)');
-      expect(allow).not.toContain('Workflow(auto-sprint)');
-    }
-    // No claude workflows written either
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
+    expect(removedPaths()).toContain(retired.workflow);
+    expect(removedPaths()).toContain(retired.skillDir);
   });
 
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are absent from gemini settings', async () => {
-    const fileState = setupWorkflowMocks();
+  it.each([
+    ['agy', path.join('/mock/home', '.gemini', 'antigravity-cli')],
+    ['opencode', path.join('/mock/home', '.config', 'opencode')],
+  ])('%s install does not touch the retired claude paths', async (llm, configDir) => {
+    const claudeDir = path.join(mockHome, '.claude');
+    setupRetiredMocks(claudeDir, path.join(claudeDir, 'settings.json'));
 
-    await runInstall(['--llm', 'gemini']);
+    await runInstall(['--llm', llm]);
 
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const content = fileState.get(geminiSettings);
-    if (content) {
-      const parsed = JSON.parse(content);
-      const allow: string[] = parsed?.permissions?.allow ?? [];
-      expect(allow).not.toContain('Skill(auto-sprint)');
-      expect(allow).not.toContain('Workflow(auto-sprint)');
-    }
-  });
-
-  it('auto-sprint.js is NOT written to ~/.claude/workflows/ for agy install', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'agy']);
-
-    const workflowDest = path.join(mockHome, '.claude', 'workflows', 'auto-sprint.js');
-    expect(fileState.has(workflowDest)).toBe(false);
-  });
-
-  it('Skill(auto-sprint) and Workflow(auto-sprint) are absent from agy settings', async () => {
-    const fileState = setupWorkflowMocks();
-
-    await runInstall(['--llm', 'agy']);
-
-    const agySettings = path.join(mockHome, '.gemini', 'antigravity-cli', 'settings.json');
-    const content = fileState.get(agySettings);
-    if (content) {
-      const parsed = JSON.parse(content);
-      const allow: string[] = parsed?.permissions?.allow ?? [];
-      expect(allow).not.toContain('Skill(auto-sprint)');
-      expect(allow).not.toContain('Workflow(auto-sprint)');
+    const claudeRetired = retiredPmAssetPaths(claudeDir);
+    const providerRetired = retiredPmAssetPaths(configDir);
+    for (const p of [claudeRetired.workflow, claudeRetired.skillDir, providerRetired.workflow, providerRetired.skillDir]) {
+      expect(removedPaths()).not.toContain(p);
     }
   });
 
@@ -1238,6 +1055,11 @@ describe('runInstall multi-provider', () => {
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
 
     await runInstall(['--llm', 'opencode']);
 
@@ -1259,6 +1081,11 @@ describe('runInstall multi-provider', () => {
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
 
     await runInstall(['--llm', 'opencode', '--transport', 'stdio']);
 
@@ -1278,6 +1105,11 @@ describe('runInstall multi-provider', () => {
     const fileState = new Map<string, string>();
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
+    });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
     });
 
     await runInstall(['--llm', 'opencode']);
@@ -1312,6 +1144,11 @@ describe('runInstall multi-provider', () => {
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
     vi.mocked(fs.readdirSync).mockReturnValue([] as any);
 
     await runInstall([]);
@@ -1333,7 +1170,7 @@ describe('runInstall multi-provider', () => {
       const ps = p.toString();
       if (ps.includes('version.json')) return true;
       if (ps.includes('hooks-config.json')) return true;
-      if (ps.includes('Git\\bin\\bash.exe')) return true;
+      if (ps.includes('Git\\bin\\bash.exe') || ps.includes('Git/bin/bash.exe')) return true;
       if (fileState.has(ps)) return true;
       return false;
     });
@@ -1347,6 +1184,11 @@ describe('runInstall multi-provider', () => {
     vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
       fileState.set(p.toString(), content.toString());
     });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
     vi.mocked(fs.readdirSync).mockReturnValue([] as any);
 
     await runInstall(['--llm', 'agy']);
@@ -1358,8 +1200,52 @@ describe('runInstall multi-provider', () => {
 
     expect(parsed).toHaveProperty('statusLine');
     if (process.platform === 'win32') {
-      expect(parsed.statusLine.command).toContain('Git\\bin\\bash.exe');
+      expect(parsed.statusLine.command).toContain('set PATH=');
       expect(parsed.statusLine.command).toContain('fleet-statusline.sh');
+      expect(parsed.statusLine.command).not.toContain('"');
+    }
+  });
+
+  it('agy install configures statusLine fallback when Git Bash is not found on Windows', async () => {
+    const fileState = new Map<string, string>();
+
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return true;
+      if (ps.includes('hooks-config.json')) return true;
+      if (fileState.has(ps)) return true;
+      return false;
+    });
+    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (fileState.has(ps)) return fileState.get(ps)!;
+      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
+      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'test', hooks: [] }] } });
+      return '';
+    });
+    vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
+      fileState.set(p.toString(), content.toString());
+    });
+    // atomic writes (temp file + rename) land at the target
+    vi.mocked(fs.renameSync).mockImplementation((from: any, to: any) => {
+      const c = fileState.get(from.toString());
+      if (c !== undefined) { fileState.delete(from.toString()); fileState.set(to.toString(), c); }
+    });
+    vi.mocked(fs.readdirSync).mockReturnValue([] as any);
+
+    await runInstall(['--llm', 'agy']);
+
+    const agyConfig = path.join(mockHome, '.gemini', 'antigravity-cli', 'settings.json');
+    const finalContent = fileState.get(agyConfig);
+    expect(finalContent).toBeDefined();
+    const parsed = JSON.parse(finalContent!);
+
+    expect(parsed).toHaveProperty('statusLine');
+    if (process.platform === 'win32') {
+      expect(parsed.statusLine.command).toMatch(/^bash '[^']+'$/);
+      expect(parsed.statusLine.command).toContain('fleet-statusline.sh');
+      expect(parsed.statusLine.command).not.toContain('"');
+      expect(parsed.statusLine.command).not.toContain('set PATH=');
     }
   });
 
@@ -1368,11 +1254,54 @@ describe('runInstall multi-provider', () => {
   it('--transport http (default) uses URL-based Claude MCP registration', async () => {
     await runInstall([]);
 
+    const reg = claudeHttpRegistration();
+    expect(reg.entry.type).toBe('http');
+    expect(reg.entry.url).toBe('http://localhost:7523/mcp');
+    // the access secret is delivered in the file, never in a command line
+    expect(reg.entry.headers['X-Apra-Fleet-Member-Secret']).toMatch(/^[0-9a-f]{64}$/);
     const calls = vi.mocked(execSync).mock.calls.map(c => c[0].toString());
-    const addCall = calls.find(c => c.includes('claude mcp add'));
-    expect(addCall).toBeDefined();
-    expect(addCall).toContain('--transport http');
-    expect(addCall).toContain('http://localhost:7523/mcp');
+    expect(calls.some(c => c.includes('claude mcp add') || c.includes(reg.entry.headers['X-Apra-Fleet-Member-Secret']))).toBe(false);
+  });
+
+  /** Run an http claude install with install-config recording claude+codex and codex's config.toml holding `codexToml`; returns the codex config writes. */
+  async function installWithRecordedCodex(codexToml: string) {
+    const prevExists = vi.mocked(fs.existsSync).getMockImplementation()!;
+    const prevRead = vi.mocked(fs.readFileSync).getMockImplementation()!;
+    const norm = (p: any) => p.toString().replace(/\\/g, '/');
+    const isCfg = (p: any) => norm(p).endsWith('/data/install-config.json');
+    const isCodex = (p: any) => norm(p).endsWith('/.codex/config.toml');
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => isCfg(p) || isCodex(p) ? true : prevExists(p));
+    vi.mocked(fs.readFileSync).mockImplementation(((p: any, ...rest: any[]) => isCfg(p)
+      ? JSON.stringify({ providers: { claude: { skill: 'all', installedAt: 'x' }, codex: { skill: 'all', installedAt: 'x' } } })
+      : isCodex(p) ? codexToml
+      : (prevRead as any)(p, ...rest)) as any);
+    try {
+      await runInstall(['--llm', 'claude']);
+      return vi.mocked(fs.writeFileSync).mock.calls.filter(c => isCodex(c[0]));
+    } finally {
+      vi.mocked(fs.existsSync).mockImplementation(prevExists);
+      vi.mocked(fs.readFileSync).mockImplementation(prevRead);
+    }
+  }
+
+  it('upgrade path: an http install also rewrites the other registered providers\' header-less entries with the access secret', async () => {
+    // a legacy http registration from before the access secret existed
+    const codexWrites = await installWithRecordedCodex('[mcp_servers.apra-fleet]\nurl = "http://localhost:7523/mcp"\n');
+    expect(codexWrites.length).toBeGreaterThan(0);
+    const toml = parseToml(String(codexWrites[codexWrites.length - 1][1])) as any;
+    expect(toml.mcp_servers['apra-fleet'].url).toBe('http://localhost:7523/mcp');
+    expect(toml.mcp_servers['apra-fleet'].http_headers['X-Apra-Fleet-Member-Secret']).toMatch(/^[0-9a-f]{64}$/);
+    expect((codexWrites[codexWrites.length - 1][2] as any)?.mode).toBe(0o600);
+  });
+
+  it('upgrade path preserves transport: a stdio-registered second provider is not rewritten as http', async () => {
+    const codexWrites = await installWithRecordedCodex('[mcp_servers.apra-fleet]\ncommand = "/opt/apra-fleet"\nargs = ["run", "--transport", "stdio"]\n');
+    expect(codexWrites).toEqual([]);
+  });
+
+  it('upgrade path does not add an apra-fleet registration to a recorded provider that has none', async () => {
+    const codexWrites = await installWithRecordedCodex('model = "x"\n');
+    expect(codexWrites).toEqual([]);
   });
 
   it('--transport stdio uses command+args Claude MCP registration', async () => {
@@ -1383,34 +1312,6 @@ describe('runInstall multi-provider', () => {
     expect(addCall).toBeDefined();
     expect(addCall).not.toContain('--transport http');
     expect(addCall).not.toContain('http://localhost:7523/mcp');
-  });
-
-  it('--transport http writes httpUrl for Gemini', async () => {
-    await runInstall(['--llm', 'gemini']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    expect(writes.length).toBeGreaterThan(0);
-    const lastWrite = writes.at(-1)![1].toString();
-    const parsed = JSON.parse(lastWrite);
-    expect(parsed.mcpServers['apra-fleet'].httpUrl).toBe('http://localhost:7523/mcp');
-    expect(parsed.mcpServers['apra-fleet'].trust).toBe(true);
-  });
-
-  it('--transport stdio writes command+args for Gemini', async () => {
-    await runInstall(['--llm', 'gemini', '--transport', 'stdio']);
-
-    const geminiSettings = path.join(mockHome, '.gemini', 'settings.json');
-    const writes = vi.mocked(fs.writeFileSync).mock.calls.filter(c =>
-      c[0].toString().includes(geminiSettings)
-    );
-    expect(writes.length).toBeGreaterThan(0);
-    const lastWrite = writes.at(-1)![1].toString();
-    const parsed = JSON.parse(lastWrite);
-    expect(parsed.mcpServers['apra-fleet'].command).toBeDefined();
-    expect(parsed.mcpServers['apra-fleet'].httpUrl).toBeUndefined();
   });
 
   it('--transport http writes url+type for Copilot', async () => {

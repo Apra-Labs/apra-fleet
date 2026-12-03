@@ -18,6 +18,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import net from 'node:net';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { windowsExecutable } from '../os/windows-executable.js';
 
 export const DOLT_VERSION = 'v2.2.0';
 const DOLT_RELEASE_BASE = `https://github.com/dolthub/dolt/releases/download/${DOLT_VERSION}`;
@@ -42,7 +43,7 @@ export class UnsupportedDoltPlatformError extends Error {
 /**
  * Resolves the dolthub/dolt v2.2.0 release asset for the given platform/arch.
  * Throws UnsupportedDoltPlatformError rather than silently no-op'ing on an
- * unsupported combo (e.g. win32/arm64, linux/arm64 -- not published upstream
+ * unsupported combo (e.g. win32/arm64 -- not published upstream
  * for this pinned version).
  */
 export function resolveDoltAsset(platform: string, arch: string): DoltAsset {
@@ -56,6 +57,9 @@ export function resolveDoltAsset(platform: string, arch: string): DoltAsset {
     archiveType = 'zip';
   } else if (platform === 'linux' && arch === 'x64') {
     assetName = 'dolt-linux-amd64.tar.gz';
+    archiveType = 'tar.gz';
+  } else if (platform === 'linux' && arch === 'arm64') {
+    assetName = 'dolt-linux-arm64.tar.gz';
     archiveType = 'tar.gz';
   } else if (platform === 'darwin' && arch === 'x64') {
     assetName = 'dolt-darwin-amd64.tar.gz';
@@ -255,8 +259,8 @@ export interface DoltVerifyDeps {
     getEphemeralPort: () => Promise<number>;
     waitForConnect: (port: number, timeoutMs: number) => Promise<boolean>;
   };
-  /** Terminates the spawned dolt sql-server child. Platform-specific (mirrors stop.ts). */
-  killChild: (child: ChildProcess) => void;
+  /** Terminates the spawned dolt sql-server child in bounded time (see killChild). */
+  killChild: (child: ChildProcess) => void | Promise<void>;
 }
 
 function isPortFree(port: number): Promise<boolean> {
@@ -308,21 +312,54 @@ function waitForConnect(port: number, timeoutMs: number): Promise<boolean> {
   });
 }
 
-/** Platform-specific child termination, mirroring the convention in cli/stop.ts. */
-function killChild(child: ChildProcess): void {
-  if (child.pid === undefined || child.killed) return;
-  if (process.platform === 'win32') {
-    try {
-      execFileSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore' });
-    } catch {
-      // best-effort
+/** Seams for killChild so tests drive both OS branches on any runner. */
+export interface KillChildOpts {
+  platform?: NodeJS.Platform;
+  execFileSync?: typeof execFileSync;
+  /** Bounded wait (ms) for the child to exit after each kill attempt. Default 3000. */
+  waitMs?: number;
+  warn?: (msg: string) => void;
+}
+
+function childAlive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
+  if (!childAlive(child)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const onExit = () => { clearTimeout(timer); resolve(true); };
+    const timer = setTimeout(() => { child.removeListener('exit', onExit); resolve(!childAlive(child)); }, ms);
+    child.once('exit', onExit);
+  });
+}
+
+/**
+ * Terminate the dolt verify child in bounded time on every OS. child.kill()
+ * first (TerminateProcess on Windows, SIGKILL on POSIX): it needs no WMI, so it
+ * works for a standard user on a network (SSH) logon, where taskkill /T is
+ * denied. taskkill /F /T is only the Windows fallback. The child is always unref'd so a survivor can never
+ * keep the installer from exiting; a survivor is reported, not silently left.
+ */
+export async function killChild(child: ChildProcess, opts: KillChildOpts = {}): Promise<void> {
+  const platform = opts.platform ?? process.platform;
+  const waitMs = opts.waitMs ?? 3000;
+  try {
+    if (child.pid === undefined || !childAlive(child)) return;
+    try { child.kill(platform === 'win32' ? undefined : 'SIGKILL'); } catch { /* fallback below */ }
+    if (await waitForExit(child, waitMs)) return;
+    // POSIX already sent SIGKILL (the child is not a process-group leader, so
+    // there is no tree to kill); Windows falls back to taskkill /T.
+    if (platform === 'win32') {
+      try {
+        (opts.execFileSync ?? execFileSync)(windowsExecutable('taskkill'), ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 10_000 });
+      } catch { /* denied: reported below */ }
+      if (await waitForExit(child, waitMs)) return;
     }
-  } else {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // best-effort
-    }
+    const how = platform === 'win32' ? `Stop-Process -Id ${child.pid} -Force` : `kill -9 ${child.pid}`;
+    (opts.warn ?? ((m: string) => console.warn(m)))(`    [!] the dolt verify server (pid ${child.pid}) did not exit; stop it by hand: ${how}`);
+  } finally {
+    try { child.unref(); } catch { /* best-effort */ }
   }
 }
 
@@ -334,7 +371,7 @@ const realVerifyDeps: DoltVerifyDeps = {
     rmSync: (dir, opts) => fs.rmSync(dir, opts),
   },
   net: { isPortFree, getEphemeralPort, waitForConnect },
-  killChild,
+  killChild: (child) => killChild(child),
 };
 
 /**
@@ -386,6 +423,7 @@ export async function verifyDolt(
 
     child = deps.spawn(doltPath, ['sql-server', '--port', String(port), '--data-dir', scratchDir], {
       stdio: 'ignore',
+      windowsHide: true,
     });
 
     let spawnError: Error | undefined;
@@ -410,7 +448,7 @@ export async function verifyDolt(
     return { version, serverOk: false, reason: (err as Error).message };
   } finally {
     if (child) {
-      deps.killChild(child);
+      await deps.killChild(child);
     }
     if (scratchDir) {
       try {
@@ -419,5 +457,44 @@ export async function verifyDolt(
         // best-effort cleanup
       }
     }
+  }
+}
+
+/** Upper bound for each PATH dolt probe call (locate, then `version`). */
+const PATH_DOLT_PROBE_TIMEOUT_MS = 15_000;
+
+export interface PathDoltProbe {
+  location: string;
+  version: string;
+}
+
+/**
+ * Finds the first dolt that resolves on PATH other than `fleetDoltPath` (the
+ * fleet-owned BIN_DIR copy) and reads its version. Read-only: the PATH copy
+ * is never modified. Returns null when no other dolt is on PATH or it cannot
+ * report a version. Best-effort, never throws.
+ */
+export function probePathDolt(
+  fleetDoltPath: string,
+  exec: (file: string, args: string[]) => string = (file, args) =>
+    execFileSync(file, args, {
+      stdio: 'pipe',
+      encoding: 'utf-8',
+      shell: false,
+      windowsHide: true,
+      timeout: PATH_DOLT_PROBE_TIMEOUT_MS,
+    }) as string,
+): PathDoltProbe | null {
+  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  try {
+    const listed = exec(process.platform === 'win32' ? 'where' : 'which', process.platform === 'win32' ? ['dolt'] : ['-a', 'dolt']);
+    const candidates = listed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const other = candidates.find((c) => norm(c) !== norm(fleetDoltPath));
+    if (!other) return null;
+    const out = exec(other, ['version']);
+    const m = out.match(/(\d+\.\d+\.\d+\S*)/);
+    return m ? { location: other, version: m[1] } : null;
+  } catch {
+    return null;
   }
 }

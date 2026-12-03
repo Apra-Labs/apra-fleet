@@ -14,7 +14,7 @@ setup -> requirements -> design ->
     Develop (doer-review loop: bd ready -> claim -> close, to a clean APPROVED)
     Test    (deploy + integration tests, if deploy.md + playbook present)
     goal check -> exit | next cycle
-Harvest (CI watch -> final review -> docs/CHANGELOG -> complete -> PR)
+Harvest (CI watch -> final review -> docs -> complete -> PR)
 ```
 
 State lives in **beads** (all task state -- the plan, what is open/in-progress/closed,
@@ -71,9 +71,12 @@ than it saves.
    If `MISSING`: warn the user that cost quoting is unavailable and skip all cost
    steps for this sprint; everything else runs normally. If present: load or bootstrap
    `sprint-logs/calibration.json` (see `cost.md` Setup check).
-3. Create the beads sprint root and record its id:
+3. **Check the beads database size** (see `beads.md` Database size check). A
+   warning is shown to the user verbatim and the sprint continues; never run the
+   maintenance playbook yourself.
+4. Create the beads sprint root and record its id:
    `bd create "sprint: <name>" -p 1` -> `<sprint-id>` (see `beads.md`).
-4. Create the track worktree(s) off the base branch (one per track):
+5. Create the track worktree(s) off the base branch (one per track):
    `git -C <repo> worktree add -b <branch> <repo>-wt/<track> <base-ref>`.
 
 ## Phase 1 -- Requirements
@@ -182,7 +185,7 @@ calling the sprint done.**
 MANDATORY CHECKLIST -- verify each before exiting:
   [ ] 1. CI watch dispatched
   [ ] 2. Final reviewer dispatched + APPROVED
-  [ ] 3. Harvester dispatched (docs/ or CHANGELOG in branch diff)
+  [ ] 3. Harvester dispatched (docs/ in branch diff)
   [ ] 4. Cost analysis committed (or skipped if no Node.js)
   [ ] 5. Sprint root + delivered issues closed
   [ ] 6. bd export committed to branch (.beads/*.jsonl updated)
@@ -200,18 +203,19 @@ MANDATORY CHECKLIST -- verify each before exiting:
    and flag the user. `APPROVED` -> continue.
 3. **Documentation harvest** -- dispatch `harvester` to extract long-term knowledge
    from requirements.md, design.md, and the beads task tree (`bd list --tree
-   <sprint-id>`, `bd show <id>`) into `docs/` and update `CHANGELOG`.
+   <sprint-id>`, `bd show <id>`) into `docs/` and update README.
    Structure inside `docs/` is content-driven (e.g. `docs/architecture.md`,
    `docs/features/<name>.md`). Extract: architecture decisions, feature design, key
    trade-offs, API contracts. Do NOT extract: task lists, code-line references, debug
-   notes, implementation steps. The harvester commits the `docs/` and `CHANGELOG`
-   output to the branch.
+   notes, implementation steps. The harvester commits the `docs/` output to the
+   branch.
 4. **Cost analysis and calibration update** (if Node.js available) -- run
    `computeSprintAnalysis`, `buildSprintSummary`, and `computeUpdatedCalibration`
    from `<skillDir>/cost.js` (the extracted module installed alongside this skill on
    every provider -- see `cost.md`) to produce `sprint-logs/<branch>-<startedAt>.analysis.md` and
    update `sprint-logs/calibration.json` with actual token data from this sprint.
-   Commit both. See `cost.md` Harvest.
+   Commit `calibration.json` only; the `.analysis.md` stays local and git-excluded,
+   never committed. See `cost.md` Harvest.
 5. **Close the sprint root and the delivered issues** -- `bd close <sprint-id>`; also close
    any source beads issues this sprint implemented -- the ready backlog items the
    requirement was drawn from -- with `bd close <issue-id> ...`. Closing the sprint root

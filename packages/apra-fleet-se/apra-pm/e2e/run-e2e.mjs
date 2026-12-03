@@ -15,15 +15,15 @@
 // cache) is captured per run and reported in the summary for cost-regression tracking.
 //
 // Usage:
-//   node e2e/run-e2e.mjs [--suite s1,s10] [--provider claude|gemini|agy|opencode] [--timeout 1800] [--keep-pr] [--keep-install]
+//   node e2e/run-e2e.mjs [--suite s1,s9] [--provider claude|agy|opencode] [--timeout 1800] [--keep-pr] [--keep-install]
 //
-// Selection: default is all suites. --suite accepts comma-separated IDs (e.g. s1,s10)
+// Selection: default is all suites. --suite accepts comma-separated IDs (e.g. s1,s9)
 // and may be repeated. --provider filters by provider. The skill must be installed
 // first (node install.mjs --llm <provider>).
 //
 // Teardown: after each suite this runner uninstalls pm for that suite's provider
-// (node install.mjs --uninstall --llm <provider>) -- the skill, its agents, the
-// auto-sprint workflow file, and the permissions install() added are all removed,
+// (node install.mjs --uninstall --llm <provider>) -- the skill, its agents and
+// the permissions install() added are all removed,
 // so repeated e2e runs (and anything else on a shared/self-hosted runner) never
 // accumulate stale pm state. Pass --keep-install to skip this, e.g. when debugging
 // a failure locally and you want the installed skill left in place afterward.
@@ -62,7 +62,6 @@ function scenarioFor(suite) {
 // us account tokens. Override with PMLITE_E2E_CMD_<P>.
 const CLI = {
   claude: ['claude', '-p', '{PROMPT}', '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', '--max-turns', '100'],
-  gemini: ['gemini', '-p', '{PROMPT}', '--model', 'auto', '--skip-trust', '--output-format', 'stream-json'],
   // agy print mode defaults to a 5m wait; a full sprint is ~30m, so raise it. agy
   // emits no stream-json: its transcript is read from disk after exit (see runAgy).
   agy: ['agy', '--print-timeout=40m', '-p', '{PROMPT}', '--dangerously-skip-permissions'],
@@ -94,6 +93,18 @@ function parseArgs() {
 const OWNER_REPO = (cfg.toy.match(/github\.com[/:]([^/]+\/[^/.]+)/) || [])[1] || null;
 
 function ghEnv(token) { return token ? { ...process.env, GH_TOKEN: token } : process.env; }
+
+// bd resolves BEADS_DIR / BEADS_DB / BD_DB before cwd. Drop them so each bd
+// spawn into the throwaway e2e clone is scoped to its own `cwd`, never to a
+// workspace the host exports globally.
+function bdChildEnv() {
+  const e = { ...process.env };
+  // Case-insensitive: a copy of the Windows env keeps the stored spelling.
+  for (const k of Object.keys(e)) {
+    if (['BEADS_DIR', 'BEADS_DB', 'BD_DB'].includes(k.toUpperCase())) delete e[k];
+  }
+  return e;
+}
 
 // LLM processes must not inherit write-access tokens on public runners -- the
 // token is already embedded in the git remote URL before the sprint starts.
@@ -144,8 +155,8 @@ function teardownPr(branch, token) {
   spawnSync('gh', ['api', '-X', 'DELETE', `repos/${OWNER_REPO}/git/refs/heads/${branch}`], { encoding: 'utf-8', env });
 }
 
-// Uninstall pm for this suite's provider after the run -- skill, agents,
-// auto-sprint workflow, and the permissions install() merged in. Runs
+// Uninstall pm for this suite's provider after the run -- skill, agents and
+// the permissions install() merged in. Runs
 // install.mjs itself (rather than importing it) so this stays correct even
 // if the installer's internals change. Best effort: a failure here should not
 // fail the suite, since the run's own pass/fail was already decided by the
@@ -184,11 +195,11 @@ function healDoltSeed(token) {
     git(['-C', repo, 'remote', 'remove', 'origin']);
     try { fs.rmSync(path.join(repo, '.beads', 'embeddeddolt'), { recursive: true, force: true }); } catch {}
     try { fs.rmSync(path.join(repo, '.beads', '.local_version'), { force: true }); } catch {}
-    spawnSync('bd', ['init', '-p', 'gh-toy', '--non-interactive'], { cwd: repo, encoding: 'utf-8' });
-    spawnSync('bd', ['import', '.beads/issues.jsonl'], { cwd: repo, encoding: 'utf-8' });
+    spawnSync('bd', ['init', '-p', 'gh-toy', '--non-interactive'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
+    spawnSync('bd', ['import', '.beads/issues.jsonl'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
     // Guard: refuse to push unless the rebuilt seed is all-open and non-empty. This stops a
     // corrupt rebuild (e.g. a polluted JSONL) from being force-pushed over the good remote.
-    const listed = spawnSync('bd', ['list', '--status', 'all', '--json'], { cwd: repo, encoding: 'utf-8' });
+    const listed = spawnSync('bd', ['list', '--status', 'all', '--json'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
     let issues = [];
     try { const j = JSON.parse(listed.stdout); issues = j.issues || j; } catch { issues = []; }
     const openCount = issues.filter((i) => i.status !== 'closed').length;
@@ -198,8 +209,8 @@ function healDoltSeed(token) {
     }
     // Force-push the golden seed, overwriting refs/dolt/data. bd dolt (git-backed) shells to
     // git, so the token embeds in the remote URL just like the suite's git origin push.
-    spawnSync('bd', ['dolt', 'remote', 'add', 'origin', `git+https://x-access-token:${token}@github.com/${OWNER_REPO}`], { cwd: repo, encoding: 'utf-8' });
-    const push = spawnSync('bd', ['dolt', 'push', '--force', '--remote', 'origin'], { cwd: repo, encoding: 'utf-8' });
+    spawnSync('bd', ['dolt', 'remote', 'add', 'origin', `git+https://x-access-token:${token}@github.com/${OWNER_REPO}`], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
+    const push = spawnSync('bd', ['dolt', 'push', '--force', '--remote', 'origin'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
     if (push.status === 0) console.log(`[heal-seed] golden seed restored (${issues.length} open issues)`);
     else console.log(`[heal-seed] push failed (exit ${push.status}): ${((push.stderr || push.stdout) || '').trim().slice(0, 200)}`);
   } catch (e) {
@@ -307,7 +318,7 @@ function runSuite(suite, timeoutS, keepPr, keepInstall) {
   // beads needs issue_prefix set before the model can run bd commands.
   // The toy repo commits .beads/issues.jsonl but not git config, so initialize
   // here with the toy's prefix so `bd ready` and `bd list` work out of the box.
-  spawnSync('bd', ['init', '-p', 'gh-toy', '--non-interactive'], { cwd: repo, encoding: 'utf-8' });
+  spawnSync('bd', ['init', '-p', 'gh-toy', '--non-interactive'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
 
   // bd init ADOPTS the shared Dolt seed from the toy's refs/dolt/data (the "issues shared
   // between team members without a database" model) -- that's the intended read path. But bd
@@ -319,7 +330,7 @@ function runSuite(suite, timeoutS, keepPr, keepInstall) {
   // closure gates read); the toy's main config keeps sync.remote so future clones still adopt.
   // Defense in depth: this prevents drift DURING the run; healDoltSeed() at teardown then
   // force-restores the shared seed to golden, so any drift that slips through heals next run.
-  spawnSync('bd', ['dolt', 'remote', 'remove', 'origin'], { cwd: repo, encoding: 'utf-8' });
+  spawnSync('bd', ['dolt', 'remote', 'remove', 'origin'], { cwd: repo, encoding: 'utf-8', env: bdChildEnv() });
 
   // The sprint pushes and raises a PR, so keep origin. If a token is provided, wire
   // it into the push URL (gh reads GH_TOKEN from the environment on its own).
@@ -354,7 +365,7 @@ function runSuite(suite, timeoutS, keepPr, keepInstall) {
   // teardown, while the branch still exists on origin. The gates -- not any
   // self-reported checkpoint -- are the sole arbiter of success.
   res.pr = capturePr(branch, token);
-  const v = validateSprint({ repo, branch, pr: res.pr, minCommits: suite.minCommits, expectedIssues: suite.expectedIssues, excludeGates: suite.excludeGates, expectArgsSkill: suite.expectArgsSkill, logPath, provider: suite.provider });
+  const v = validateSprint({ repo, branch, pr: res.pr, minCommits: suite.minCommits, expectedIssues: suite.expectedIssues, excludeGates: suite.excludeGates });
   res.gates = v.gates;
 
   if (v.pass) {

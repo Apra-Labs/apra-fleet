@@ -2,18 +2,24 @@ import os from 'node:os';
 import { z } from 'zod';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
-import { getAgentOS, touchAgent } from '../utils/agent-helpers.js';
+import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
-import { buildAuthEnvPrefix } from '../utils/auth-env.js';
-import { writeStatusline } from '../services/statusline.js';
+import { stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
+import { markBusy } from '../services/member-busy.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
-import { generateTaskWrapper } from '../services/cloud/task-wrapper.js';
-import { escapeShellArg, escapePowerShellArg } from '../utils/shell-escape.js';
+import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
+import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
+import { wrapPowerShellEncoded } from '../os/windows.js';
 import { credentialResolve, registerTaskCredentials } from '../services/credential-store.js';
 import { collectOobConfirm } from '../services/auth-socket.js';
-import { LogScope, maskSecrets, truncateForLog, logLine } from '../utils/log-helpers.js';
-import { attachMcpDisconnectHandler } from '../services/dispatch-helpers.js';
+import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
+import { tryKillPid } from '../utils/pid-helpers.js';
+import { watchCaller } from '../services/mcp-client-cancel.js';
+import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
+import { preflightCheck } from '../services/preflight-check.js';
+import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
+import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 import type { Agent } from '../types.js';
 
 export function resolveTilde(p: string): string {
@@ -23,10 +29,14 @@ export function resolveTilde(p: string): string {
   return p;
 }
 
+/** Largest max_total_s whose millisecond value still fits Node's 32-bit timer (2^31-1 ms). */
+export const MAX_TOTAL_S_LIMIT = 2147483;
+
 export const executeCommandSchema = z.object({
   ...memberIdentifier,
   command: z.string().describe('The shell command to execute'),
-  timeout_s: z.number().default(120).describe('Timeout in seconds (default: 120s / 2 minutes)'),
+  timeout_s: z.number().default(120).describe('Inactivity timeout in seconds (default: 120s / 2 minutes). The timer resets on every stdout/stderr chunk, so it is NOT a total time limit: on local and SSH members a command that keeps printing runs past it. Exception: on a relay member without max_total_s, the call fails with reason timeout once timeout_s has elapsed in total, even while output flows (the command itself is not killed by that). Use max_total_s for a hard wall-clock ceiling.'),
+  max_total_s: z.number().positive().max(MAX_TOTAL_S_LIMIT).optional().describe(`Hard wall-clock ceiling in seconds (max ${MAX_TOTAL_S_LIMIT}) -- the command is killed after this total elapsed time regardless of output activity, and the call returns an error with reason max_total_time. If omitted, there is no total time limit on local and SSH members (only the timeout_s inactivity timeout applies; relay members: see timeout_s). Not supported with long_running.`),
   run_from: z.string().optional().describe("Override directory to run from. Defaults to member's registered work folder — rarely needed."),
   long_running: z.boolean().optional().default(false).describe('Run as background task; returns task_id for use with monitor_task'),
   max_retries: z.number().int().min(0).max(10).optional().default(3).describe('Max crash retries (long_running only)'),
@@ -37,6 +47,28 @@ export type ExecuteCommandInput = z.infer<typeof executeCommandSchema>;
 
 // Best-effort heuristic — not a security boundary
 const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+
+// git subcommands that reach the network: push, pull, fetch, clone, ls-remote,
+// remote update. Global options may precede the subcommand (git -C dir push,
+// git -c k=v fetch, git --git-dir=x fetch). The executable may be spelled
+// git.exe / git.cmd, quoted ("git", 'git', "C:\...\git.exe") or run through
+// the PowerShell call operator (& git.exe push). Local subcommands (status,
+// log, commit, diff, add...) never match.
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|\S+)`;
+const GIT_NETWORK_RE = new RegExp(
+  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path)\s+${GIT_ARG}|--[\w-]+(?:=${GIT_ARG})?|-[\w]))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update)(?![\w-])`,
+  'i',
+);
+
+/**
+ * True when a resolved command string invokes a network tool or a git network
+ * subcommand. Used for network_policy=deny only; confirm keeps the narrower
+ * NETWORK_TOOL_RE check on `command` alone, so users on the default confirm
+ * policy get no new prompts (or unattended blocks) after upgrading.
+ */
+function usesNetworkTool(cmd: string | undefined): boolean {
+  return !!cmd && (NETWORK_TOOL_RE.test(cmd) || GIT_NETWORK_RE.test(cmd));
+}
 
 // Matches raw sec:// credential handles that must never reach shell or LLM
 const SEC_RE = /sec:\/\/[a-zA-Z0-9_]+/;
@@ -58,32 +90,31 @@ interface ResolvedCredential {
 }
 
 /**
- * Scan a command string for {{secure.NAME}} tokens, resolve each from the
- * credential store, and return the substituted command plus metadata for
+ * Scan a command string for {{secret.NAME}} tokens (the legacy {{secure.NAME}}
+ * spelling is also accepted, with a deprecation warning), resolve each from
+ * the credential store, and return the substituted command plus metadata for
  * output redaction and egress checks.
  *
  * Returns an error string if any token cannot be resolved or is blocked.
  */
-async function resolveSecureTokens(
+async function resolveSecretTokens(
   command: string,
   agentOs: 'windows' | 'macos' | 'linux',
   callingMember: string,
-): Promise<{ resolved: string; credentials: ResolvedCredential[] } | { error: string }> {
+  agentShell: ReturnType<typeof getAgentShell>,
+): Promise<{ resolved: string; credentials: ResolvedCredential[]; legacyWarning?: string } | { error: string }> {
   // Refuse if raw sec:// handles appear (these should not be passed to commands)
   if (/sec:\/\/[a-zA-Z0-9_]+/.test(command)) {
-    return { error: 'Credentials cannot be passed to LLM sessions — use {{secure.NAME}} tokens instead of sec:// handles.' };
+    return { error: 'Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.' };
   }
 
-  const TOKEN_RE = /\{\{secure\.([a-zA-Z0-9_-]{1,64})\}\}/g;
+  const tokens = findSecretTokens(command);
   const credentials: ResolvedCredential[] = [];
   let resolved = command;
-  let match: RegExpExecArray | null;
 
   // Collect all unique token names first
-  const tokenNames = new Set<string>();
-  while ((match = TOKEN_RE.exec(command)) !== null) {
-    tokenNames.add(match[1]);
-  }
+  const tokenNames = new Set(tokens.map((t) => t.name));
+  const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
 
   for (const name of tokenNames) {
     const entry = credentialResolve(name, callingMember);
@@ -95,18 +126,25 @@ async function resolveSecureTokens(
     credentials.push({ name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy });
   }
 
-  // Substitute tokens with shell-escaped values.
-  // Windows members run under PowerShell (confirmed by WindowsCommands.cleanExec),
-  // so use single-quote escaping — internal single quotes are doubled ('').
-  // This is safer than cmd.exe double-quote + ^ escaping which is unreliable in PS.
+  // Substitute tokens with shell-escaped values, chosen by the member's actual
+  // shell rather than its OS alone. A Windows member with no shell recorded
+  // (or pwsh7/powershell5) still runs under PowerShell, so single-quote
+  // escaping applies (internal single quotes doubled ''), which is safer than
+  // cmd.exe double-quote + ^ escaping that PowerShell handles unreliably. But
+  // after the shell probe, a Windows member with Git for Windows records
+  // shell=gitbash and cleanExec routes the command through bash.exe — a
+  // PowerShell-quoted credential handed to bash arrives corrupt, so that case
+  // must use POSIX escaping instead (apra-fleet-7dir.5.1).
   for (const cred of credentials) {
-    const escaped = agentOs === 'windows'
-      ? escapePowerShellArg(cred.plaintext)
-      : escapeShellArg(cred.plaintext);
-    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, escaped);
+    const escaped = isPosixShell(agentOs, agentShell)
+      ? escapeShellArg(cred.plaintext)
+      : escapePowerShellArg(cred.plaintext);
+    resolved = resolved.replaceAll(`{{secret.${cred.name}}}`, escaped);
+    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, escaped); // legacy spelling
   }
 
-  return { resolved, credentials };
+  const legacyWarning = legacyNames.length > 0 ? legacyTokenWarning(legacyNames) : undefined;
+  return { resolved, credentials, legacyWarning };
 }
 
 /**
@@ -126,12 +164,67 @@ export interface ExecuteCommandStructured {
   exitCode: number;
   stdout: string;
   stderr: string;
+  isError?: boolean;
+  reason?: string;
+  /** The member's stored credential env vars could not be delivered safely, so the command ran without them. */
+  storedEnvNotDelivered?: 'secret_delivery_unavailable';
   [key: string]: unknown;
 }
 
 export interface ExecuteCommandResult {
   text: string;
   structuredContent?: ExecuteCommandStructured;
+}
+
+/**
+ * Machine-readable reasons an execute_command call failed before it could
+ * report a real exit code. 'timeout' is the inactivity timeout, 'max_total_time'
+ * the hard total-time cap, 'transport_error' any other rejection from the
+ * strategy (connection refused/reset, ssh channel failure, ...).
+ */
+export type ExecuteCommandFailureReason = 'timeout' | 'max_total_time' | 'transport_error' | 'launch_failed';
+
+/**
+ * Printed by a long_running launch script only after the task wrapper has
+ * started on the member (its task.pid exists, or its status.json already
+ * reports a finished task). A launch without it is a failed launch.
+ */
+export const TASK_READY_MARKER = 'FLEET_TASK_READY';
+
+/**
+ * How long a long_running launch script waits for the wrapper to start. The
+ * wait prints nothing, so it stays well inside the inactivity timeout
+ * (timeout_s) that the launch command itself runs under; capped at 30s.
+ */
+export function launchReadyPollMs(timeoutS: number): number {
+  return Math.round(Math.min(30_000, Math.max(1_000, timeoutS * 1000 * 0.75)));
+}
+
+/** True when a long_running launch exited 0 and confirmed the task started. */
+export function launchSucceeded(result: { code: number; stdout: string }): boolean {
+  return result.code === 0 && new RegExp(`^${TASK_READY_MARKER}\\r?$`, 'm').test(result.stdout ?? '');
+}
+
+/** Classify a rejection from strategy.execCommand into a failure reason. */
+export function classifyExecFailure(err: unknown): ExecuteCommandFailureReason {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  if (/exceeded max total time/i.test(message)) return 'max_total_time';
+  if (/\btimed out\b/i.test(message)) return 'timeout';
+  return 'transport_error';
+}
+
+/**
+ * Build the failure result for a command that never produced an exit code.
+ * The text keeps the human-readable "Failed to ..." wording; the structured
+ * channel carries isError + reason so a programmatic caller (e.g.
+ * FleetWorkflow.command()) cannot mistake it for success. exitCode is -1, never
+ * a fake 0.
+ */
+function execFailureResult(text: string, reason: ExecuteCommandFailureReason | 'cloud_start_failed', detail: string): ExecuteCommandResult {
+  return {
+    text,
+    structuredContent: { isError: true, reason, exitCode: -1, stdout: '', stderr: detail },
+  };
 }
 
 export async function executeCommand(input: ExecuteCommandInput, extra?: any): Promise<string | ExecuteCommandResult> {
@@ -141,43 +234,84 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   try {
     agent = await ensureCloudReady(agentOrError as Agent); // auto-start if stopped
   } catch (err: any) {
-    return `Failed to execute command on "${(agentOrError as Agent).friendlyName}": ${err.message}`;
+    return execFailureResult(`Failed to execute command on "${(agentOrError as Agent).friendlyName}": ${err.message}`, 'cloud_start_failed', err.message);
+  }
+
+  // Pre-dispatch connectivity check (apra-fleet preflight-check): verify the
+  // member is reachable before attempting the command. Skips LLM auth check
+  // since execute_command runs shell commands, not LLM prompts.
+  if (agent.agentType !== 'local') {
+    const preflight = await preflightCheck(agent, { skipAuth: true });
+    if (!preflight.ok) {
+      // Reuse the same preflight.code-to-reason mapping execute-prompt.ts uses,
+      // so errors.mjs's classifiers (isNonRetryableDispatchError,
+      // isAuthDispatchError, INFRA_DISPATCH_REASONS) recognize execute_command
+      // preflight failures the same way they recognize execute_prompt ones,
+      // instead of falling through unclassified as the generic 'preflight_failed'.
+      const preflightReason = preflight.code === 'offline' ? 'preflight_offline'
+        : preflight.code === 'auth_expired' ? 'preflight_auth_expired'
+        : preflight.code === 'auth_missing' ? 'preflight_auth_missing'
+        : 'preflight_offline';
+      return {
+        text: `[FAIL] Pre-dispatch check failed for "${agent.friendlyName}": ${preflight.reason}`,
+        structuredContent: {
+          isError: true,
+          reason: preflightReason,
+          exitCode: -1,
+          stdout: '',
+          stderr: preflight.reason ?? 'preflight check failed',
+        },
+      };
+    }
   }
 
   const strategy = getStrategy(agent);
     const scope = new LogScope('execute_command', truncateForLog(maskSecrets(input.command), getLogPreviewChars()), agent);
     const onPidCaptured = (pid: number) => scope.info(`pid=${pid}`);
 
-  const cmds = getOsCommands(getAgentOS(agent));
+  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   const agentOs = getAgentOS(agent);
-    // apra-fleet-d64.1: MCP transport drops must NOT kill the remote process.
-    // The remote command is independent of the MCP session and should continue
-    // running. The abort handler only logs the disconnection -- tryKillPid is
-    // NOT called here. Same pattern as execute-prompt.ts.
-    const detachMcpHandler = attachMcpDisconnectHandler(extra?.signal, scope);
+  const agentShell = getAgentShell(agent);
+    // An explicit client cancel stops the command; a caller that went away
+    // (session closed or evicted) does not -- the command runs on, bounded
+    // by timeout_s / max_total_s, and its outcome is kept for member_detail.
+    let detachedEnd: Pick<DetachedDispatch, 'outcome' | 'exitCode' | 'reason'> | undefined;
+    const caller = watchCaller(extra, {
+      onCancel: (reason) => {
+        scope.warn(`cancelled (${reason}) -- stopping the command`);
+        tryKillPid(agent, strategy, cmds).catch(() => {});
+      },
+      onDisconnect: () => {
+        scope.warn('MCP client disconnected -- the command continues on the member');
+        markDetached(agent.id, 'execute_command', scope.getInv());
+      },
+    });
   try {
 
 
   // -- Block sec:// handles in run_from and restart_command --
   if (input.run_from && SEC_RE.test(input.run_from)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secure.NAME}} tokens instead of sec:// handles.';
+    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
   }
   if (input.restart_command && SEC_RE.test(input.restart_command)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secure.NAME}} tokens instead of sec:// handles.';
+    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
   }
 
-  // -- Resolve {{secure.NAME}} tokens --
-  const tokenResult = await resolveSecureTokens(input.command, agentOs, agent.friendlyName);
+  // -- Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens --
+  const tokenResult = await resolveSecretTokens(input.command, agentOs, agent.friendlyName, agentShell);
   if ('error' in tokenResult) return `❌ ${tokenResult.error}`;
 
   const { resolved: resolvedCommand, credentials } = tokenResult;
+  const legacyWarnings: string[] = [];
+  if (tokenResult.legacyWarning) legacyWarnings.push(tokenResult.legacyWarning);
 
   // Also resolve tokens in restart_command (H1)
   let resolvedRestartCommand: string | undefined;
   if (input.restart_command) {
-    const restartTokenResult = await resolveSecureTokens(input.restart_command, agentOs, agent.friendlyName);
+    const restartTokenResult = await resolveSecretTokens(input.restart_command, agentOs, agent.friendlyName, agentShell);
     if ('error' in restartTokenResult) return `❌ ${restartTokenResult.error}`;
     resolvedRestartCommand = restartTokenResult.resolved;
+    if (restartTokenResult.legacyWarning) legacyWarnings.push(restartTokenResult.legacyWarning);
     // Merge any additional credentials from restart_command (de-dup by name)
     for (const cred of restartTokenResult.credentials) {
       if (!credentials.find(c => c.name === cred.name)) {
@@ -186,13 +320,22 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     }
   }
 
+  if (legacyWarnings.length > 0) {
+    logWarn('execute_command', legacyWarnings.join('; '), agent);
+  }
+
   // -- Network egress check for credentials with confirm/deny policy --
-  if (credentials.length > 0 && NETWORK_TOOL_RE.test(resolvedCommand)) {
+  // deny: command and restart_command (same credentials) are checked for network
+  // tools AND git network subcommands. confirm: only `command` against
+  // NETWORK_TOOL_RE, unchanged, so default-policy users see no new prompts.
+  const denyMatch = usesNetworkTool(resolvedCommand) || usesNetworkTool(resolvedRestartCommand);
+  const confirmMatch = NETWORK_TOOL_RE.test(resolvedCommand);
+  if (credentials.length > 0 && denyMatch) {
     for (const cred of credentials) {
       if (cred.network_policy === 'deny') {
-        return `❌ Blocked: credential "${cred.name}" has network_policy=deny and the command contains a network tool.`;
+        return `❌ Blocked: credential "${cred.name}" has network_policy=deny and the command or restart_command contains a network tool.`;
       }
-      if (cred.network_policy === 'confirm') {
+      if (cred.network_policy === 'confirm' && confirmMatch) {
         const { confirmed, terminalUnavailable } = await collectOobConfirm(cred.name, { command: input.command, memberName: agent.friendlyName });
         if (!confirmed) {
           const reason = terminalUnavailable
@@ -210,62 +353,200 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   // -- Long-running background task path --
   if (input.long_running) {
+    if (input.max_total_s !== undefined) {
+      return '[FAIL] max_total_s cannot be combined with long_running=true: a long_running task is a detached background task with no total time limit. Remove max_total_s, or run the command in the foreground (long_running=false).';
+    }
     const agentOsVal = getAgentOS(agent);
-    const longRunningOsWarning = agentOsVal !== 'linux'
+
+    const longRunningOsWarning = (agentOsVal !== 'linux' && agentOsVal !== 'windows')
       ? `Note: Long-running tasks use a bash wrapper script designed for Linux. The member's OS is ${agentOsVal}, which may not support this feature.\n`
       : '';
 
     const taskId = 'task-' + Date.now().toString(36);
     registerTaskCredentials(taskId, credentials);
-    const wrapperScript = generateTaskWrapper({
-      taskId,
-      command: resolvedCommand,
-      restartCommand: resolvedRestartCommand,
-      maxRetries: input.max_retries ?? 3,
-      activityIntervalSec: 300,
-    });
-    const scriptB64 = Buffer.from(wrapperScript).toString('base64');
 
-    // Create task dir, decode + write wrapper script, chmod, launch with nohup
-    const launchCmd = cmds.wrapInWorkFolder(
-      folder,
-      `mkdir -p ~/.fleet-tasks/${taskId} && ` +
-      `printf '%s' '${scriptB64}' | base64 -d > ~/.fleet-tasks/${taskId}/run.sh && ` +
-      `chmod +x ~/.fleet-tasks/${taskId}/run.sh && ` +
-      `nohup bash ~/.fleet-tasks/${taskId}/run.sh > /dev/null 2>&1 & echo $!`,
-    );
+    // The member's git credential helpers (src/services/vcs-git-env.ts),
+    // inside the wrapper so the detached task inherits them: the Windows
+    // wrapper is always PowerShell (run.ps1), the POSIX one always bash.
+    const gitEnv = vcsGitEnvPrefix(agent, agentOsVal === 'windows' ? getOsCommands('windows', 'powershell5') : cmds);
 
-    writeStatusline(new Map([[agent.id, 'busy']]));
+    const readyPollMs = launchReadyPollMs(input.timeout_s ?? 120);
+    let launchCmd: string;
+    if (agentOsVal === 'windows') {
+      // Detached spawn via WMI (Invoke-CimMethod Win32_Process.Create): the
+      // process is created under the WMI provider host's own session
+      // (session 0), independent of the SSH session's job object -- a plain
+      // background launch dies with the SSH channel on Windows (verified
+      // live), so `nohup ... &`'s POSIX equivalent does not exist here.
+      //
+      // Intentionally PowerShell regardless of the member's registered shell
+      // (gitbash included): wrapPowerShellEncoded base64-encodes the whole
+      // script and returns a literal `powershell -EncodedCommand <blob>`
+      // invocation string, so it is shell-agnostic AS A STRING -- whatever
+      // outer shell runs it (bash.exe or powershell.exe) just execs the
+      // powershell.exe binary with an opaque argument, with nothing left for
+      // that outer shell to re-tokenize or corrupt. Win32_Process.Create has
+      // no bash equivalent, so this site stays PowerShell by design; do not
+      // branch it on isPosixShell (apra-fleet-7dir.5.1).
+      const wrapperScript = generateTaskWrapperWindows({
+        taskId,
+        command: gitEnv + resolvedCommand,
+        restartCommand: resolvedRestartCommand !== undefined ? gitEnv + resolvedRestartCommand : undefined,
+        maxRetries: input.max_retries ?? 3,
+        activityIntervalSec: 300,
+      });
+      const scriptB64 = Buffer.from(wrapperScript, 'utf-8').toString('base64');
+      const taskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
+      const runPs1 = `${taskDir}\\run.ps1`;
+      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}"`;
+      launchCmd = wrapPowerShellEncoded([
+        `New-Item -Path "${taskDir}" -ItemType Directory -Force | Out-Null`,
+        `[IO.File]::WriteAllBytes("${runPs1}", [Convert]::FromBase64String('${scriptB64}'))`,
+        `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "${escapeWindowsArg(psCommandLine)}"; CurrentDirectory = "${escapeWindowsArg(folder)}" }`,
+        `if ($result.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($result.ReturnValue)"; exit 1 }`,
+        // Deliberately NOT the FLEET_PID: marker -- that label is matched by
+        // ssh.ts's onPidCaptured regex, which arms killRemoteTree() to
+        // taskkill this PID on inactivity/max-total/abort. $result.ProcessId
+        // here is the detached run.ps1 task process itself (WMI-spawned to
+        // survive SSH channel teardown), NOT the short-lived launcher/SSH
+        // command process -- the process killRemoteTree exists to reap. If
+        // this launch channel stalls after this line but before it closes,
+        // matching FLEET_PID would kill the very task detachment protects.
+        // The task's real PID is durably recorded in task.pid inside its own
+        // task dir (written by the wrapper script itself; see
+        // generateTaskWrapperWindows in task-wrapper.ts) and read from there
+        // by monitor_task -- nothing reads this value off this channel, so
+        // it exists solely as human-readable launch confirmation.
+        `Write-Output "TASK_PID:$($result.ProcessId)"`,
+        // Readiness: return only once the wrapper has started -- its task.pid
+        // exists, or (a task fast enough to have already finished, which
+        // deletes task.pid) its status.json no longer says running. Bounded;
+        // on timeout the launched process is stopped and the launch fails.
+        `$deadline = (Get-Date).AddMilliseconds(${readyPollMs})`,
+        `$ready = $false`,
+        `while ((Get-Date) -lt $deadline) { if (Test-Path "${taskDir}\\task.pid") { $ready = $true; break }; if ((Test-Path "${taskDir}\\status.json") -and ((Get-Content "${taskDir}\\status.json" -Raw) -notmatch '"status":"running"')) { $ready = $true; break }; Start-Sleep -Milliseconds 200 }`,
+        `if (-not $ready) { Stop-Process -Id $result.ProcessId -Force -ErrorAction SilentlyContinue; Write-Error "task wrapper did not start within ${readyPollMs}ms (no task.pid in ${taskDir})"; exit 1 }`,
+        `Write-Output "${TASK_READY_MARKER}"`,
+      ].join('; '));
+    } else {
+      const wrapperScript = generateTaskWrapper({
+        taskId,
+        command: gitEnv + resolvedCommand,
+        restartCommand: resolvedRestartCommand !== undefined ? gitEnv + resolvedRestartCommand : undefined,
+        maxRetries: input.max_retries ?? 3,
+        activityIntervalSec: 300,
+      });
+      const scriptB64 = Buffer.from(wrapperScript).toString('base64');
+
+      // Create task dir, decode + write wrapper script, chmod -- in the
+      // FOREGROUND, so a failure there fails the launch (a trailing `&` on the
+      // whole && chain used to background it and swallow the error). Only the
+      // nohup launch itself is backgrounded; then a bounded poll waits for the
+      // wrapper's task.pid (or a finished status.json -- the wrapper deletes
+      // task.pid on completion) before printing the readiness marker.
+      const d = `~/.fleet-tasks/${taskId}`;
+      const pollIterations = Math.max(1, Math.ceil(readyPollMs / 200));
+      launchCmd = cmds.wrapInWorkFolder(
+        folder,
+        // umask 077: run.sh embeds the resolved command (credentials included).
+        `umask 077 && mkdir -p ${d} && ` +
+        `printf '%s' '${scriptB64}' | base64 -d > ${d}/run.sh && ` +
+        `chmod +x ${d}/run.sh || { echo "could not write the task wrapper to ${d}" >&2; exit 1; }; ` +
+        `nohup bash ${d}/run.sh > /dev/null 2>&1 & ` +
+        `FLEET_TASK_LAUNCH_PID=$!; echo "TASK_PID:$FLEET_TASK_LAUNCH_PID"; ` +
+        `i=0; while [ "$i" -lt ${pollIterations} ]; do ` +
+        `if [ -f ${d}/task.pid ] || { [ -f ${d}/status.json ] && ! grep -q '"status":"running"' ${d}/status.json; }; then echo ${TASK_READY_MARKER}; exit 0; fi; ` +
+        `sleep 0.2; i=$((i+1)); done; ` +
+        `kill "$FLEET_TASK_LAUNCH_PID" 2>/dev/null; echo "task wrapper did not start within ${readyPollMs}ms (no task.pid in ${d})" >&2; exit 1`,
+      );
+    }
+
+    // Busy only while launching: the detached task's own progress is
+    // monitor_task's to report, not the statusline's.
+    const releaseBusy = markBusy(agent.id);
     try {
-      const launchResult = await strategy.execCommand(launchCmd, input.timeout_s * 1000, undefined, onPidCaptured);
+      const timeoutMs = (input.timeout_s ?? 120) * 1000;
+      const launchResult = await strategy.execCommand(launchCmd, timeoutMs, undefined, onPidCaptured);
       touchAgent(agent.id);
-      writeStatusline();
-      // Redact credential values from any output returned by the launch command (H2)
-      const launchOutput = credentials.length > 0
-        ? redactOutput(launchResult.stdout + launchResult.stderr, credentials)
-        : '';
-      void launchOutput; // output not surfaced to caller; redaction is a safety measure
-      return `${longRunningOsWarning}Task launched: task_id=${taskId}\nUse monitor_task to track progress.`;
+      releaseBusy();
+      // A launch counts only when the script exited 0 AND printed the
+      // readiness marker (printed after task.pid appeared). Anything else --
+      // a nonzero exit, a Win32_Process.Create failure, a wrapper that never
+      // started -- is a typed launch failure, never a task_id success text.
+      if (!launchSucceeded(launchResult)) {
+        const raw = (launchResult.stderr || '').trim() || (launchResult.stdout || '').trim()
+          || `launch command exited with code ${launchResult.code} without confirming the task started`;
+        // Redact credential values from any surfaced launch output (H2).
+        const detail = capForLog(credentials.length > 0 ? redactOutput(raw, credentials) : raw);
+        scope.fail(`launch exit=${launchResult.code}`);
+        return execFailureResult(
+          `Failed to launch task on "${agent.friendlyName}" (exit ${launchResult.code}): the task did not start.\n${detail}`,
+          'launch_failed',
+          detail,
+        );
+      }
+      const legacySuffix = legacyWarnings.length > 0 ? `\n${legacyWarnings.join('\n')}` : '';
+      return `${longRunningOsWarning}Task launched: task_id=${taskId}\nUse monitor_task to track progress.${legacySuffix}`;
     } catch (err: any) {
-      writeStatusline(new Map([[agent.id, 'offline']]));
-      return `Failed to launch task on "${agent.friendlyName}": ${err.message}`;
+      const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
+      releaseBusy(isOffline ? 'offline' : 'idle');
+      return execFailureResult(`Failed to launch task on "${agent.friendlyName}": ${err.message}`, classifyExecFailure(err), err.message);
+    } finally {
+      releaseBusy();
     }
   }
 
   // -- Regular (synchronous) command path --
-  const authPrefix = buildAuthEnvPrefix(agent, getAgentOS(agent));
   // wrapPidCapture lets a timed-out ssh.ts/strategy.ts execCommand recover a
   // PID to tree-kill (apra-fleet-kwx precedent) -- without it, a command with
   // no PID protocol of its own (unlike a provider launch) leaves the remote
   // process running forever past the timeout, since ssh has no local child
   // handle to fall back on the way LocalStrategy does.
-  const wrapped = authPrefix + cmds.wrapPidCapture(cmds.wrapInWorkFolder(folder, resolvedCommand));
+  //
+  // POSIX members: the user command is passed to the wrapper as DATA
+  // (`eval '<single-quoted command>'`), never spliced in as raw syntax.
+  // Splicing it into `{ cd ... && CMD; } & ...` broke any command whose
+  // last token cannot be followed by `; }` on the same line -- a heredoc
+  // at the end (its terminator line became `EOF; } & ...`), a trailing
+  // `&`, `;`, `|`, `&&`, `#` comment, or an empty command -- and made `cd`
+  // cover only the first `&`-separated list. eval is a builtin, so it adds
+  // no process layer: FLEET_PID is still the parent of the user's
+  // processes. PowerShell members are unchanged.
+  const payload = isPosixShell(agentOs, agentShell)
+    ? 'eval ' + escapeShellArg(resolvedCommand)
+    : resolvedCommand;
+  const wrapped = cmds.wrapPidCapture(cmds.wrapInWorkFolder(folder, payload));
 
-  // Mark agent as busy in statusline
-  writeStatusline(new Map([[agent.id, 'busy']]));
+  // Mark agent as busy in statusline; released on every exit path below.
+  const releaseBusy = markBusy(agent.id);
 
+  // Stored auth env vars travel in an owner-only file the command loads and
+  // deletes -- never as inline values on the member's command line.
+  let stagedEnvPath: string | null = null;
+  let stagedEnvConsumed = false;
+  let storedEnvNotDelivered = false;
   try {
-    const result = await strategy.execCommand(wrapped, input.timeout_s * 1000, undefined, onPidCaptured);
+    // The stored env vars are AMBIENT for execute_command (the command did not
+    // ask for them, unlike {{secret.NAME}}), so a member that cannot receive
+    // them safely (relay, SFTP disabled) still runs the command -- without
+    // them, never inline -- and the result says so with the remedy.
+    let staged: StagedAuthEnv = { prefix: '', path: null };
+    try {
+      staged = await stageAuthEnv(agent);
+    } catch (err) {
+      if (!(err instanceof SecretDeliveryError)) throw err;
+      storedEnvNotDelivered = true;
+      legacyWarnings.push(`[WARN] Ran WITHOUT the member's stored credential env vars: ${err.message}`);
+      logWarn('execute_command', 'stored env vars not delivered (secret_delivery_unavailable)', agent);
+    }
+    stagedEnvPath = staged.path;
+    const timeoutMs = (input.timeout_s ?? 120) * 1000;
+    // The member's git credential helpers are registered for this one command
+    // through its environment (src/services/vcs-git-env.ts).
+    const maxTotalMs = input.max_total_s !== undefined ? input.max_total_s * 1000 : undefined;
+    const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
+    stagedEnvConsumed = result.code === 0;
+    detachedEnd = { outcome: result.code === 0 ? 'ok' : 'failed', exitCode: result.code };
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent
 
     const parts: string[] = [];
@@ -281,7 +562,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const redactedStdout = credentials.length > 0 ? redactOutput(result.stdout ?? '', credentials) : (result.stdout ?? '');
     const redactedStderr = credentials.length > 0 ? redactOutput(result.stderr ?? '', credentials) : (result.stderr ?? '');
 
-    writeStatusline();
+    releaseBusy();
 
     // Log command output under a dedicated tag so `watch` can surface it (the
     // fleet log is watch's source; short-command stdout is otherwise not
@@ -299,14 +580,29 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // an ADDITIVE machine-readable channel alongside it, not a replacement.
     // Programmatic callers (e.g. FleetWorkflow.command()) should prefer
     // structuredContent.stdout over scraping/stripping the text prefix.
+    const legacySuffix = legacyWarnings.length > 0 ? `\n${legacyWarnings.join('\n')}` : '';
     return {
-      text: result.code === 0 ? `Exit code: 0\n${output}` : `Exit code: ${result.code}\n${output}`,
-      structuredContent: { exitCode: result.code, stdout: redactedStdout, stderr: redactedStderr },
+      text: (result.code === 0 ? `Exit code: 0\n${output}` : `Exit code: ${result.code}\n${output}`) + legacySuffix,
+      structuredContent: { exitCode: result.code, stdout: redactedStdout, stderr: redactedStderr, ...(storedEnvNotDelivered ? { storedEnvNotDelivered: 'secret_delivery_unavailable' as const } : {}) },
     };
   } catch (err: any) {
-    writeStatusline(new Map([[agent.id, 'offline']]));
+    const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
+    releaseBusy(isOffline ? 'offline' : 'idle');
+    detachedEnd = { outcome: 'failed', reason: classifyExecFailure(err) };
     scope.abort(err.message);
-    return `Failed to execute command on "${agent.friendlyName}": ${err.message}`;
+    return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${err.message}`, classifyExecFailure(err), err.message);
+  } finally {
+    releaseBusy();
+    // The prefix deletes the file once loaded; a failed/aborted run may not
+    // have reached it.
+    if (stagedEnvPath && !stagedEnvConsumed) await removeMemberSecretFile(agent, stagedEnvPath);
   }
-} finally { detachMcpHandler(); }
+} finally {
+  caller.detach();
+  if (caller.detached()) {
+    const end = detachedEnd;
+    finishDetached(agent.id, 'execute_command', scope.getInv(), end ?? {});
+    logLine('execute_command', `caller had disconnected; command ended: ${end?.outcome ?? 'no result'}${end?.exitCode !== undefined ? ` exit=${end.exitCode}` : ''}${end?.reason ? ` reason=${end.reason}` : ''}`, agent, scope.getInv());
+  }
+}
 }

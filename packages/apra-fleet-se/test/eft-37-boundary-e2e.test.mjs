@@ -41,8 +41,8 @@ import { createHistoryView } from '../src/supervisor/history-view.mjs';
 //      keys, and the served viewer HTML has zero beads/sprint strings
 //      (there are no dashboard extensions registered at all in this case, so
 //      the whole page is "outside extension script tags").
-//   2. POSITIVE: an auto-sprint-shaped run (returns { verdict, prUrl }) still
-//      renders the verdict badge + PR link -- now via the auto-sprint
+//   2. POSITIVE: an fleet-sprint-shaped run (returns { verdict, prUrl }) still
+//      renders the verdict badge + PR link -- now via the fleet-sprint
 //      extension's renderResultExtrasHtml(), reading the SAME state.result
 //      core stores opaquely -- and the History view resolves a run's
 //      terminal state from BOTH the legacy old_sprints/ directory and the
@@ -92,7 +92,7 @@ function httpGetFull(port, urlPath) {
 
 function httpPost(port, urlPath) {
     return new Promise((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'POST' }, (res) => {
+        const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
             let data = '';
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
@@ -247,14 +247,12 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
             // Same allowance boundary-no-domain-leakage.test.mjs already
             // establishes for the static template: HTML/CSS/JS COMMENTS are
             // explanatory prose, not rendered content or executable
-            // identifiers, and "auto-sprint" (the product name) is fine in
-            // prose -- only a bare "sprint"/"beads" mention in actual page
+            // identifiers -- only a "sprint"/"beads" mention in actual page
             // content is domain leakage.
             const withoutComments = body
                 .replace(/<!--[\s\S]*?-->/g, ' ')
                 .replace(/\/\*[\s\S]*?\*\//g, ' ');
-            const withoutAutoSprint = withoutComments.replace(/auto-sprint/gi, '');
-            assert.ok(!/sprint/i.test(withoutAutoSprint), 'served HTML must not mention bare "sprint" anywhere when no extensions are registered');
+            assert.ok(!/sprint/i.test(withoutComments), 'served HTML must not mention bare "sprint" anywhere when no extensions are registered');
             assert.ok(!/beads/i.test(withoutComments), 'served HTML must not mention "beads" anywhere when no extensions are registered');
             // The Save control genuinely IS present (this is the live view,
             // not History) -- proving "Save path included" isn't vacuously
@@ -276,11 +274,11 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
     });
 
     // -------------------------------------------------------------------------
-    // Acceptance 2 + 3 -- POSITIVE: an auto-sprint-shaped run, wired up with
+    // Acceptance 2 + 3 -- POSITIVE: an fleet-sprint-shaped run, wired up with
     // the REAL beadsExtension (packages/apra-fleet-se/fleet-sprint/
     // viewer-extensions.mjs), exactly as bin/cli.mjs wires a real sprint.
     // -------------------------------------------------------------------------
-    describe('(2)+(3) POSITIVE: auto-sprint run renders via extension, resolves both history layouts, generic bead-detail route', () => {
+    describe('(2)+(3) POSITIVE: fleet-sprint run renders via extension, resolves both history layouts, generic bead-detail route', () => {
         let sprintWorkflow;
         let sprintEngine;
         let sprintServer;
@@ -288,19 +286,19 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
         let sprintRunId;
 
         before(async () => {
-            sprintRunId = 'run-auto-sprint-positive';
+            sprintRunId = 'run-fleet-sprint-positive';
             const env = { ...process.env, APRA_FLEET_DATA_DIR: dataDir };
 
             sprintWorkflow = new FleetWorkflow(createMockFleetApi());
             sprintEngine = new WorkflowEngine(sprintWorkflow);
             sprintServer = createDashboardViewer(sprintWorkflow, {
                 port: 0,
-                name: 'auto-sprint',
+                name: 'fleet-sprint',
                 env,
                 runId: sprintRunId,
                 debounceMs: 200,
                 dashboardExtensions: [beadsExtension],
-                // M1: auto-sprint keeps its own sprint-logs/ convention via
+                // M1: fleet-sprint keeps its own sprint-logs/ convention via
                 // explicit override -- core's default stays workflow-logs/.
                 stateSnapshotDir: 'sprint-logs',
                 stateSnapshotPrefix: 'sprint_'
@@ -314,8 +312,8 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
             }
             sprintPort = sprintServer.address().port;
 
-            const runPromise = sprintEngine.executeFile(fixture('auto-sprint-positive.mjs'), {});
-            // Publish beads state mid-run, exactly as the real auto-sprint
+            const runPromise = sprintEngine.executeFile(fixture('fleet-sprint-positive.mjs'), {});
+            // Publish beads state mid-run, exactly as the real fleet-sprint
             // runner does (fleet-sprint/runner.js), so criterion 3's detail
             // route has real published data to resolve against.
             sprintWorkflow.publishState('beads', {
@@ -338,7 +336,7 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
             assert.deepStrictEqual(parsed.result, { verdict: 'MERGED', prUrl: 'https://github.com/example/repo/pull/42' });
         });
 
-        test('(2) the auto-sprint extension\'s renderResultExtrasHtml renders the SAME state.result as a verdict badge + PR link', async () => {
+        test('(2) the fleet-sprint extension\'s renderResultExtrasHtml renders the SAME state.result as a verdict badge + PR link', async () => {
             const { body } = await httpGetFull(sprintPort, '/state');
             const { result } = JSON.parse(body);
             const html = renderResultExtrasHtml(result);
@@ -389,7 +387,7 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
             await fsp.writeFile(
                 path.join(legacyDir, `${legacyId}.json`),
                 JSON.stringify({
-                    workflowName: 'legacy auto-sprint',
+                    workflowName: 'legacy fleet-sprint',
                     status: 'success',
                     verdict: 'PASS',
                     prUrl: 'https://github.com/example/repo/pull/1',
@@ -405,7 +403,7 @@ describe('apra-fleet-eft.37.6: core-vs-se boundary e2e', () => {
             const html = await view.renderForSprint(legacyId);
             assert.ok(html, 'expected the legacy pre-rename run to resolve from old_sprints/ too');
             assert.ok(html.includes('data-view="history"'));
-            assert.ok(html.includes('legacy auto-sprint'));
+            assert.ok(html.includes('legacy fleet-sprint'));
 
             // Confirm the backfill: the se-owned reader shim turns the
             // legacy top-level verdict/prUrl into state.result before

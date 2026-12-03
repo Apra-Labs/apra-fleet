@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 import { acquireSprintLock, SprintLockHeldError } from '../fleet-sprint/sprint-lock.mjs';
+import { synthesizeToolVersion } from './helpers/bd-replay.mjs';
 
 // apra-fleet-eft.75.2: proves the REAL wiring in runner.js's main() -- not
 // just the standalone pidfile module (see sprint-lock.test.mjs) -- actually
@@ -52,8 +53,22 @@ function buildGatedFleetApi({ onFirstCommand } = {}) {
                 fired = true;
                 if (onFirstCommand) await onFirstCommand();
             }
-            if (/^bd list --all --limit 0 --json$/.test(opts.command)) {
-                return mockCmdResult(0, ONE_BEAD_JSON);
+            // The beads identity precondition's `bd where --json` probe
+            // (mirrored from runner-arg-contract.test.mjs's spy): answer a
+            // consistent database so the check passes.
+            if (/^bd where --json$/.test(opts.command)) {
+                return mockCmdResult(0, JSON.stringify({ database_path: '/spy/.beads/dolt', path: '/spy/.beads', prefix: 'bd', schema_version: 1 }));
+            }
+            // The sprint-start bd/dolt version pin probes: answer with the
+            // engine's own pins so the check passes.
+            const toolVersion = synthesizeToolVersion(opts.command);
+            if (toolVersion) return mockCmdResult(0, toolVersion.stdout);
+            const byIdRead = /^bd list --all --limit 0 --json --id "([^"]+)"$/.exec(opts.command);
+            if (byIdRead || /^bd list --all --limit 0 --json --brief$/.test(opts.command)) {
+                // Target must be visible (TARGET_NOT_VISIBLE is unconditional);
+                // the snapshot's by-id text read is answered from the same rows.
+                const rows = [...JSON.parse(ONE_BEAD_JSON), { id: 'bd-1', status: 'open', title: 'Target' }];
+                return mockCmdResult(0, JSON.stringify(byIdRead ? rows.filter((b) => byIdRead[1].split(',').includes(b.id)) : rows));
             }
             if (/^bd list .*--ready/.test(opts.command)) {
                 // apra-fleet-eft.6.7 (mirrored from runner-arg-contract.test.mjs's
@@ -71,6 +86,10 @@ function buildGatedFleetApi({ onFirstCommand } = {}) {
             }
             if (/^git remote get-url origin\b/.test(opts.command)) {
                 return mockCmdResult(0, 'https://github.com/mock-org/mock-repo.git');
+            }
+            // Review diff base: the engine needs a commit SHA back.
+            if (/^git merge-base origin\/\S+ \S+\s*$/.test(opts.command)) {
+                return mockCmdResult(0, 'c0ffee0000000000000000000000000000c0ffee');
             }
             return mockCmdResult(0, '');
         },
@@ -121,7 +140,7 @@ async function runGatedSprint({ branch, members, lockDir, onFirstCommand }) {
 describe('runner.js main(): sprint-lock wiring (apra-fleet-eft.75.2)', () => {
     test('a duplicate engine start for the SAME branch+members while the first is still running fails fast with SprintLockHeldError, and the lock is released once the first run settles', async () => {
         const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-sprint-lock-wiring-'));
-        const branch = 'auto-sprint/lock-wiring-dup';
+        const branch = 'fleet-sprint/lock-wiring-dup';
         const members = ['local'];
 
         let releaseGate;
@@ -147,7 +166,7 @@ describe('runner.js main(): sprint-lock wiring (apra-fleet-eft.75.2)', () => {
         // must fail fast with the distinct named error, never silently
         // proceed.
         assert.throws(
-            () => acquireSprintLock({ branch, members, lockDir }),
+            () => acquireSprintLock({ branch, members, lockDir, readCommandLine: () => `node fleet-sprint/bin/cli.mjs --branch ${branch}` }),
             (err) => err instanceof SprintLockHeldError && err.code === 'SPRINT_LOCK_HELD',
         );
 

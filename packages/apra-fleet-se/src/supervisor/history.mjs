@@ -1,5 +1,5 @@
 // =============================================================================
-// Auto-sprint supervisor -- sprint terminal-event history (apra-fleet-eft.5.4)
+// fleet-sprint supervisor -- sprint terminal-event history (apra-fleet-eft.5.4)
 // =============================================================================
 //
 // A small, append-only, persisted log of TERMINAL sprint events that the live
@@ -92,6 +92,8 @@ const TERMINAL_DETAIL_EVENTS = Object.freeze([HISTORY_EVENTS.FINISHED, HISTORY_E
  * simply does not gate a relaunch (a false negative here only skips a
  * warning -- it never blocks a legitimate relaunch).
  */
+// BLOCKED_ON_OPERATOR is deliberately NOT listed: an operator answering the
+// decision is exactly what unblocks a relaunch.
 export const DETERMINISTIC_TERMINAL_REASONS = Object.freeze(new Set(['BEADS_SYNC_CONFLICT']));
 
 /**
@@ -147,6 +149,22 @@ function cloneEvent(e) {
         // same optional/null-default convention as the fields above.
         terminalReason: e.terminalReason === undefined ? null : e.terminalReason,
         verdict: e.verdict === undefined ? null : e.verdict,
+        // Only meaningful for a FINISHED event: the run's own result status
+        // (e.g. 'success-with-warnings' when the PR was skipped for a VCS auth
+        // failure) and its warnings, so they survive the reservation release.
+        resultStatus: e.resultStatus === undefined ? null : e.resultStatus,
+        warnings: Array.isArray(e.warnings) ? [...e.warnings] : [],
+        // docs/supervisor-auth.md audit: who launched / stopped the sprint,
+        // `{ sub, name }`. Present only when recorded, so every existing
+        // event (and reader) is unchanged.
+        ...(e.launchedBy ? { launchedBy: { sub: e.launchedBy.sub, name: e.launchedBy.name ?? null } } : {}),
+        ...(e.stoppedBy ? { stoppedBy: { sub: e.stoppedBy.sub, name: e.stoppedBy.name ?? null } } : {}),
+        // FORCE_RELEASED only: whether the child kill landed (`killed`) and
+        // whether the holder was known only to the fleet server (`serverOnly`,
+        // nothing killed). Present only when recorded; the launch-time
+        // stale-holder rule reads them (api.mjs isProvablyDeadHolder).
+        ...(typeof e.killed === 'boolean' ? { killed: e.killed } : {}),
+        ...(e.serverOnly === true ? { serverOnly: true } : {}),
     };
 }
 
@@ -233,7 +251,7 @@ export function createHistory(deps = {}) {
         /**
          * Append one terminal event and persist atomically. The in-memory log is
          * committed only after the disk write succeeds.
-         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null }} entry
+         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null, resultStatus?: string|null, warnings?: string[], launchedBy?: { sub: string, name: string|null }, stoppedBy?: { sub: string, name: string|null }, killed?: boolean, serverOnly?: boolean }} entry
          * @returns {Promise<object>} a clone of the stored event
          */
         async record(entry) {
@@ -256,6 +274,12 @@ export function createHistory(deps = {}) {
                 logPath: entry.logPath,
                 terminalReason: entry.terminalReason,
                 verdict: entry.verdict,
+                resultStatus: entry.resultStatus,
+                warnings: entry.warnings,
+                launchedBy: entry.launchedBy,
+                stoppedBy: entry.stoppedBy,
+                killed: entry.killed,
+                serverOnly: entry.serverOnly,
             });
             const run = txChain.then(async () => {
                 const next = [...events, stored];

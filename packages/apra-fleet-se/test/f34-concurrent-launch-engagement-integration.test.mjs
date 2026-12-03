@@ -13,6 +13,7 @@ import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 
 import { setupMinimal, buildMockFleetApi, runCmd, teardown, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
 import { bdMode } from './helpers/bd-replay.mjs';
+import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { buildSprintArgv } from '../src/supervisor/spawner.mjs';
 import { createDoltMutex } from '../src/supervisor/dolt-mutex.mjs';
@@ -260,20 +261,30 @@ async function bootRealSupervisor() {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'f34-3-serve-data-'));
     const seDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'f34-3-serve-se-'));
     const port = await getFreePort();
-    const proc = spawn(process.execPath, [SERVE_BIN, '--port', String(port)], {
-        cwd: SE_PKG_ROOT,
-        stdio: ['ignore', 'ignore', 'ignore'],
-        env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir },
-    });
-    await waitFor(async () => {
-        try {
-            const res = await httpGet(port, '/api/health');
-            return res.status === 200;
-        } catch {
-            return false;
-        }
-    }, { label: 'real supervisor /api/health to answer' });
-    return { proc, port, dataDir, seDataDir };
+    // Hermetic tracker via --beads-dir, never this repo's own .beads.
+    const beadsFixture = await createBeadsFixture();
+    let proc;
+    try {
+        proc = spawn(process.execPath, [SERVE_BIN, '--port', String(port), '--beads-dir', beadsFixture.dir], {
+            cwd: SE_PKG_ROOT,
+            stdio: ['ignore', 'ignore', 'ignore'],
+            env: envWithoutBeadsDir({ APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir }),
+            windowsHide: true,
+        });
+        await waitFor(async () => {
+            try {
+                const res = await httpGet(port, '/api/health');
+                return res.status === 200;
+            } catch {
+                return false;
+            }
+        }, { label: 'real supervisor /api/health to answer' });
+    } catch (err) {
+        if (proc && proc.pid) forceKill(proc.pid);
+        await beadsFixture.cleanup();
+        throw err;
+    }
+    return { proc, port, dataDir, seDataDir, beadsFixture };
 }
 
 /**
@@ -300,7 +311,7 @@ async function wireRealDoltRemote(tempDir) {
     return remoteDir;
 }
 
-async function stopRealSupervisor({ proc, port }) {
+async function stopRealSupervisor({ proc, port, beadsFixture }) {
     if (!proc) return;
     try {
         await httpGet(port, '/api/health');
@@ -312,6 +323,7 @@ async function stopRealSupervisor({ proc, port }) {
         });
     } catch { /* already gone */ }
     if (proc.pid) forceKill(proc.pid);
+    if (beadsFixture) await beadsFixture.cleanup();
 }
 
 describe('apra-fleet-f34.3: real concurrent launches engage the HTTP mutex/id-allocator (no silent no-op fallback)', () => {
@@ -328,8 +340,8 @@ describe('apra-fleet-f34.3: real concurrent launches engage the HTTP mutex/id-al
                 // revert of f34.1's `buildSprintArgv()` wiring makes this
                 // `undefined`, which is what the "no DEGRADED" assertion below
                 // is falsified by.
-                const branchA = `auto-sprint/f34-3-http-a-${process.pid}`;
-                const branchB = `auto-sprint/f34-3-http-b-${process.pid}`;
+                const branchA = `fleet-sprint/f34-3-http-a-${process.pid}`;
+                const branchB = `fleet-sprint/f34-3-http-b-${process.pid}`;
                 const argvA = buildSprintArgv({ issue: 'x', members: 'local', branch: branchA, base: 'main', viewerPort: 9, serviceUrl: proxyUrl });
                 const argvB = buildSprintArgv({ issue: 'x', members: 'local', branch: branchB, base: 'main', viewerPort: 9, serviceUrl: proxyUrl });
                 const serviceUrlA = parseServiceUrlFromArgv(argvA);
@@ -483,8 +495,8 @@ describe('apra-fleet-f34.3: real concurrent launches engage the HTTP mutex/id-al
 
             let tempDir;
             try {
-                const branchA = `auto-sprint/f34-3-mcp-a-${process.pid}`;
-                const branchB = `auto-sprint/f34-3-mcp-b-${process.pid}`;
+                const branchA = `fleet-sprint/f34-3-mcp-a-${process.pid}`;
+                const branchB = `fleet-sprint/f34-3-mcp-b-${process.pid}`;
 
                 const setup = await setupMinimal('f34-3-mcp', [
                     { title: 'Task: f34.3 mcp concurrent A1' },

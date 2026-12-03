@@ -23,7 +23,8 @@
  * PRECEDENCE (apra-fleet-spp / apra-fleet-417.3.1): no-remote, empty-remote
  * and remote-unreachable are checked first (each is a distinct benign/fatal
  * non-error condition that must win over a looser downstream pattern), THEN
- * auth, THEN diverged, THEN transient -- auth is deliberately checked BEFORE
+ * auth, THEN unrelated-history (no common ancestor; its text also says
+ * "diverged"), THEN diverged, THEN transient -- auth is deliberately checked BEFORE
  * diverged here (the OPPOSITE of GenericGitVCS/GitHubVCS's default
  * DIVERGED-before-AUTH order): a live incident (2026-08-02, fleet-mac) had a
  * `could not read Username for` credential failure misclassified as data
@@ -50,10 +51,43 @@ const EMPTY_REMOTE = [
     /no branches found in remote/i,
 ];
 
-/** Verbatim DOLT_REMOTE_UNREACHABLE_PATTERNS. */
+/** Verbatim DOLT_REMOTE_UNREACHABLE_PATTERNS.
+ *
+ *  The first two patterns are guarded with a leading `(?!.*fork\/exec)`
+ *  lookahead (checked against the WHOLE remaining string, hence `[\s\S]*`
+ *  rather than `.*`, so it also spans the multi-line raw output these
+ *  errors come as): Dolt wraps a git subprocess-spawn failure (the OS
+ *  refusing to even start git.exe, e.g. a transient Windows CreateProcess
+ *  resource error) in this SAME generic "could not be accessed"/"failed to
+ *  get remote db" wrapper text it uses for a genuinely dead/misconfigured
+ *  remote. Confirmed live: a `fork/exec ... git.exe: Not enough memory
+ *  resources` failure was misclassified as REMOTE_UNREACHABLE (permanent,
+ *  "retrying cannot succeed") purely from that wrapper phrasing, even
+ *  though the remote was correctly configured and reachable -- an
+ *  unmodified retry of the identical command succeeded outright, repeatedly.
+ *  A `fork/exec` line is Dolt's/Go's structural marker for "the OS refused
+ *  to start the child process", as opposed to git actually running and
+ *  reporting a real remote problem -- so its presence anywhere in the
+ *  output means this ISN'T evidence of a dead remote, and the classifier
+ *  must fall through to the TRANSIENT check below instead. A genuinely
+ *  dead/misconfigured remote (no fork/exec line present) is unaffected and
+ *  still classifies here exactly as before.
+ *
+ *  The same wrapper text also carries git's credential-prompt refusal
+ *  ("could not read Username for" / "terminal prompts disabled") when bd runs
+ *  git non-interactively and the credential helper would have prompted. Git
+ *  reached the remote and asked for a credential, so the remote is not dead:
+ *  such output must fall through to the AUTH check below, not be filed as a
+ *  permanent "unreachable/misconfigured remote".
+ *
+ *  Likewise git's low-speed abort of a STALLED transfer ("Operation too
+ *  slow. Less than N bytes/sec transferred the last M seconds", curl error
+ *  28, set off by the stall env every bd sync carries) arrives in the same
+ *  wrapper (confirmed live): the remote was reached and the transfer started,
+ *  so it falls through to TRANSIENT and is retried. */
 const REMOTE_UNREACHABLE = [
-    /could not be accessed/i,
-    /failed to get remote db/i,
+    /^(?![\s\S]*fork\/exec)(?![\s\S]*(?:could not read (?:Username|Password) for|terminal prompts disabled))(?![\s\S]*(?:operation too slow|curl (?:error )?28\b))[\s\S]*could not be accessed/i,
+    /^(?![\s\S]*fork\/exec)(?![\s\S]*(?:could not read (?:Username|Password) for|terminal prompts disabled))(?![\s\S]*(?:operation too slow|curl (?:error )?28\b))[\s\S]*failed to get remote db/i,
     /stat [^:]+: no such file or directory/i,
 ];
 
@@ -71,6 +105,16 @@ const AUTH_EXPIRED = [
     /terminal prompts disabled/i,
     /support for password authentication was removed/i,
     /Bad credentials/i,
+];
+
+/** The clone and the remote share no commit ancestor. Text captured live from
+ *  the pinned bd (test/fixtures/dolt-unrelated-history/unrelated-history.txt):
+ *  "merge origin/main: Error 1105: no common ancestor ... no common merge base".
+ *  That text also says "have diverged", which DIVERGED matches, so this kind is
+ *  checked BEFORE diverged. Only the captured wording is matched. */
+const UNRELATED_HISTORY = [
+    /no common ancestor/i,
+    /no common merge base/i,
 ];
 
 /** Verbatim DOLT_DIVERGED_PATTERNS. */
@@ -91,12 +135,23 @@ const DIVERGED = [
     /working set (is )?not clean/i,
 ];
 
-/** Verbatim DOLT_TRANSIENT_PATTERNS. */
+/** Verbatim DOLT_TRANSIENT_PATTERNS.
+ *
+ *  fork/exec: the OS refused to start git.exe itself (e.g. a transient
+ *  Windows CreateProcess resource error) -- see the REMOTE_UNREACHABLE
+ *  guard above, which this pattern is the other half of. Deliberately
+ *  broad (any fork/exec line, not just the "Not enough memory resources"
+ *  wording observed live) since any process-spawn-refusal is the same
+ *  class of transient, retry-worthy failure regardless of the OS's exact
+ *  phrasing for why it refused. */
 const TRANSIENT = [
+    /fork\/exec /i,
     /could not resolve host/i,
     /unable to (access|connect)/i,
     /connection (timed out|reset|refused)/i,
     /operation timed out/i,
+    /operation too slow/i,
+    /curl (?:error )?28\b/i,
     /\btimed out\b/i,
     /\btimeout\b/i,
     /temporary failure/i,
@@ -117,6 +172,7 @@ const PRECEDENCE = Object.freeze([
     K.REMOTE_UNREACHABLE,
     K.AUTH_EXPIRED,
     K.AUTH_DENIED,
+    K.UNRELATED_HISTORY,
     K.DIVERGED,
     K.TRANSIENT,
 ]);
@@ -130,6 +186,7 @@ export const DoltVCS = Object.freeze({
         [K.EMPTY_REMOTE]: EMPTY_REMOTE,
         [K.REMOTE_UNREACHABLE]: REMOTE_UNREACHABLE,
         [K.AUTH_EXPIRED]: AUTH_EXPIRED,
+        [K.UNRELATED_HISTORY]: UNRELATED_HISTORY,
         [K.DIVERGED]: DIVERGED,
         [K.TRANSIENT]: TRANSIENT,
     }),

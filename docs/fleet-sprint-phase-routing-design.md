@@ -1,8 +1,11 @@
-# fleet-sprint Per-Issue Phase Routing -- Design Proposal
+# fleet-sprint Per-Issue Phase Routing -- Design
 
-Status: DRAFT for review. The first review round's open questions have all
-been resolved by the repo owner and are incorporated below as decisions
-(recorded in section 7). No code has been written against this document.
+Status: Accepted design, partially implemented. Open questions from review
+have been resolved and are incorporated below as decisions (recorded in
+section 7). The `verify` route has landed in the sprint engine
+(`classifyVerifySet()` in `packages/apra-fleet-se/fleet-sprint/runner.js`,
+which cites this document); the general per-issue routing step described
+here is not yet built.
 
 Scope: `packages/apra-fleet-se/fleet-sprint/runner.js` (the sprint engine),
 its vendored agent contracts (`packages/apra-fleet-se/apra-pm/agents/*.md`
@@ -91,6 +94,62 @@ case 2, and even then all 15 are dragged through Plan/Develop/Review
 lockstep as one undifferentiated batch, exposing each of them to the case-1
 failure mode.
 
+### Case study 5: a verification leaf can be structurally unreachable
+
+`classifyVerifySet()`'s eligibility rules 3 and 4 (a bead qualifies only if it
+*has* children, and only once *every* child is closed) are individually
+correct, but together they can make a specific acceptance criterion
+impossible to route to verification no matter how the work is decomposed:
+
+- A dedicated leaf bead created to carry "run the end-to-end proof and record
+  the evidence" is childless by construction (it is the leaf) -- rule 3
+  excludes it, so it can only ever be routed to the doer in Develop, even
+  though its whole content is deployed-product verification, not a code
+  change. Closing it via the normal Develop/Review pipeline (or closing it
+  administratively as "not doer work" and leaving it open) either produces a
+  bogus closure or leaves the epic permanently short one child closure.
+- Its parent epic cannot substitute: rule 4 requires ALL children closed, so
+  the epic stays verify-ineligible for as long as that leaf (or any other
+  open child, including an unrelated low-priority hygiene task) is open --
+  which is guaranteed, since the leaf can never itself close through verify.
+
+The result is a live deadlock class distinct from the case-1 deadlock: not a
+sprint-level rejection, but a specific acceptance criterion that no
+decomposition of beads-and-rules can make reachable by IntegTest as the rules
+stand today. Recognizing it requires reading `classifyVerifySet` alongside
+the beads graph it is being asked to classify, not either in isolation.
+Fixing it needs one of: (a) an explicit escape hatch that lets a marked
+verification leaf route to IntegTest despite being childless (an
+`issue_type` or label the classifier honours in addition to the
+all-children-closed parent rule), or (b) restructuring so the proof always
+rides the parent's own verify route instead of living on a leaf -- i.e. never
+create a childless bead whose entire purpose is deployed-product
+verification.
+
+Option (a) is now implemented: a childless bead labelled `needs-live-evidence`
+is a verify target when it has no unmet prerequisite, and the doer-facing ready
+list never offers it. Rule 4 (all children closed) is unchanged for parents.
+
+Rule 4 is kept on purpose even when the only open children are below the goal
+priority or unrelated hygiene work. The integration-test runner files gap bugs
+under a verify target with no priority floor (`buildIntegVerifyClause` in
+`phases/integ-test.mjs`), so exempting below-goal children would let a parent
+with an open gap bug be verified again and break the path that routes a gap bug
+back to development. Such a held parent is a decomposed parent, so it never
+counts in open-at-goal and never blocks the exit gate; left unreported, the run
+would end with it silently open and unverified. The hold is therefore made
+observable instead of relaxed:
+
+- `classifyVerifySet()` records an `ineligible` entry (`kind: 'open-children'`,
+  `heldBy`) for every in-scope open parent with at least one closed child and at
+  least one open child, naming each open child and its priority.
+- `belowGoalVerifyHolds()` picks out the parents held ONLY by open children below
+  the goal priority or out of scope. The cycle-top Route log names each of them
+  with its holding child ids.
+- At sprint end, Final Review appends the same list to the verdict notes and
+  logs it, so the final report says which parents were left open and unverified
+  and which children held them.
+
 ### The rejected fix, and why
 
 A `--verify-only` sprint flag was proposed and rejected. A flag is a binary
@@ -107,8 +166,9 @@ introduces no new special-casing at all -- see section 5.
 
 ## 2. Current Architecture (as actually implemented)
 
-All references are to `packages/apra-fleet-se/fleet-sprint/runner.js`
-(~8,800 lines) at branch `chore/integration-binary-fixes-and-auth-selfheal`.
+All references are to `packages/apra-fleet-se/fleet-sprint/runner.js` (the
+sprint engine). Line numbers below are approximate and drift as that file
+changes; use the named functions to locate the code.
 
 ### 2.1 Scope resolution
 

@@ -33,6 +33,16 @@ interface FileTransferResultPayload {
 
 const DEFAULT_EXEC_TTL_MS = 30000;
 
+/**
+ * Extra time the origin waits past maxTotalMs. The fulfilling member's own
+ * max-total timer kills the command and sends back the error envelope; without
+ * a margin the origin's wait expires at the same instant and that result is lost.
+ */
+export const RELAY_MAX_TOTAL_GRACE_MS = 15000;
+
+/** Node's setTimeout limit (2^31-1 ms); a larger delay fires almost at once. */
+const MAX_TIMER_MS = 2147483647;
+
 interface ExecuteCommandResultPayload {
   status: 'ok' | 'member_not_found' | 'invalid_request' | 'error';
   stdout?: string;
@@ -65,16 +75,29 @@ export class RelayStrategy implements AgentStrategy {
     const targetMemberId = this.requireRelayMemberId();
     const { deps, registry } = this.requireRelayContext();
 
-    const timeout = maxTotalMs ?? timeoutMs;
-    const result = await submitAndAwaitResult(
-      deps,
-      registry,
-      'execute_command.request',
-      targetMemberId,
-      { memberId: targetMemberId, command, timeoutMs, maxTotalMs },
-      DEFAULT_EXEC_TTL_MS,
-      timeout,
-    ) as ExecuteCommandResultPayload;
+    // The origin's wait is a TOTAL deadline. Without maxTotalMs it is timeoutMs,
+    // so a command that keeps printing still fails here after timeoutMs (the
+    // member-side timer is inactivity-only and keeps the command running).
+    const timeout = maxTotalMs !== undefined ? Math.min(maxTotalMs + RELAY_MAX_TOTAL_GRACE_MS, MAX_TIMER_MS) : timeoutMs;
+    let result: ExecuteCommandResultPayload;
+    try {
+      result = await submitAndAwaitResult(
+        deps,
+        registry,
+        'execute_command.request',
+        targetMemberId,
+        { memberId: targetMemberId, command, timeoutMs, maxTotalMs },
+        DEFAULT_EXEC_TTL_MS,
+        timeout,
+      ) as ExecuteCommandResultPayload;
+    } catch (err) {
+      // No result even after the grace margin: report it as the max-total
+      // ceiling it is, so classifyExecFailure maps it to max_total_time.
+      if (maxTotalMs !== undefined && (err as { code?: string }).code === 'relay_timeout') {
+        throw new Error(`Command exceeded max total time of ${maxTotalMs}ms (no result from the relay member within ${RELAY_MAX_TOTAL_GRACE_MS}ms after the deadline)`);
+      }
+      throw err;
+    }
 
     if (result.status === 'ok') {
       return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', code: result.code ?? 0 };
@@ -124,6 +147,16 @@ export class RelayStrategy implements AgentStrategy {
   async deleteFiles(): Promise<void> {
     throw new Error('File deletion over relay is not yet supported (apra-fleet-jfn follow-on).');
   }
+
+  // No relay channel delivers a file to a known absolute path without a
+  // command line, so a stored credential cannot reach a relay member safely.
+  // Fail loudly rather than fall back to an inline (argv-visible) value;
+  // member-secret-env.ts wraps this in a SecretDeliveryError with the remedy.
+  async writeSecretFile(): Promise<string> {
+    throw new Error('the relay transport has no file channel to a known path');
+  }
+
+  async removeSecretFile(): Promise<void> { /* nothing was written */ }
 
   async testConnection(): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
     const start = Date.now();

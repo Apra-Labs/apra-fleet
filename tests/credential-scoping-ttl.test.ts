@@ -11,7 +11,6 @@ import {
   credentialList,
   credentialDelete,
   credentialResolve,
-  purgeExpiredCredentials,
 } from '../src/services/credential-store.js';
 import type { SSHExecResult } from '../src/types.js';
 
@@ -140,8 +139,9 @@ describe('credentialResolve: TTL enforcement', () => {
       expect(result.expired).toContain(name);
       expect(result.expired).toContain('expired');
     }
-    // Entry should be purged — second resolve returns null
-    expect(credentialResolve(name)).toBeNull();
+    // Entry is kept (not purged): a second resolve is still expired
+    expect('expired' in credentialResolve(name)!).toBe(true);
+    credentialDelete(name);
   });
 
   it('returns null for a credential that never existed', () => {
@@ -205,22 +205,17 @@ describe('credentialList: allowedMembers and expiresAt metadata', () => {
 });
 
 // ---------------------------------------------------------------------------
-// purgeExpiredCredentials: startup sweep
+// Expired session-tier credentials are kept, not deleted on use
 // ---------------------------------------------------------------------------
 
-describe('purgeExpiredCredentials', () => {
-  it('is callable without error even when no credentials exist', () => {
-    expect(() => purgeExpiredCredentials()).not.toThrow();
-  });
-
-  it('removes expired session-tier credentials after purge', () => {
-    const name = `purge_sess_${Date.now()}`;
+describe('expired session-tier credentials', () => {
+  it('stay expired (and listed) across resolves instead of being deleted', () => {
+    const name = `keep_sess_${Date.now()}`;
     credentialSet(name, 'secret', false, 'allow', '*', -1); // expired immediately
-    // Before purge, credentialResolve returns expired (and purges inline)
-    const pre = credentialResolve(name);
-    expect(pre && 'expired' in pre).toBe(true);
-    // Now it's gone
-    expect(credentialResolve(name)).toBeNull();
+    expect('expired' in credentialResolve(name)!).toBe(true);
+    expect('expired' in credentialResolve(name)!).toBe(true);
+    expect(credentialList().some(e => e.name === name)).toBe(true);
+    credentialDelete(name);
   });
 });
 
@@ -269,7 +264,7 @@ describe('execute_command: credential scoping rejection', () => {
 
     const result = resultText(await executeCommand({
       member_id: member.id,
-      command: `echo {{secure.${name}}}`,
+      command: `echo {{secret.${name}}}`,
       timeout_s: 5,
     }));
 
@@ -290,7 +285,7 @@ describe('execute_command: credential scoping rejection', () => {
 
     const result = resultText(await executeCommand({
       member_id: member.id,
-      command: `echo {{secure.${name}}}`,
+      command: `echo {{secret.${name}}}`,
       timeout_s: 5,
     }));
 

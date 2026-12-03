@@ -1,7 +1,5 @@
 // apra-fleet-unw.21: install.mjs must install agents/schemas/ alongside
-// agents/*.md, so the machine-readable role contracts (and the
-// .claude/workflows/auto-sprint.js loadRoleSchema() lookup, which resolves
-// them relative to the installed workflow file's location) are present on
+// agents/*.md, so the machine-readable role contracts are present on
 // every provider's config dir. There is no exported install() to call
 // directly (only uninstall() is exported, mirroring test/install-
 // permissions.test.mjs's approach for the parts of install.mjs that aren't
@@ -33,8 +31,8 @@ test('install.mjs copies agents/schemas/ into <configDir>/agents/schemas (source
   );
   assert.match(
     src,
-    /copyDir\(schemasSrc,\s*schemasDest\)/,
-    'install.mjs must copy schemasSrc into schemasDest'
+    /copyDirResolved\(schemasSrc,\s*schemasDest,\s*args\.llm\)/,
+    'install.mjs must copy schemasSrc into schemasDest through the marker-resolving copy (apra-fleet-oomh.4)'
   );
 });
 

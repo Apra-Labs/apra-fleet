@@ -1,5 +1,5 @@
 // =============================================================================
-// Auto-sprint supervisor -- process-free History view (apra-fleet-eft.6.5)
+// fleet-sprint supervisor -- process-free History view (apra-fleet-eft.6.5)
 // =============================================================================
 //
 // Renders a finished sprint's persisted terminal state
@@ -38,6 +38,7 @@ import path from 'node:path';
 import { HTML_TEMPLATE } from '@apralabs/apra-fleet-workflow/viewer';
 import { getOldRunsDir, getTerminalRunStatePath } from '@apralabs/apra-fleet-workflow/viewer/run-state-paths';
 import { getFleetDataDir } from '@apralabs/apra-fleet-client/server-resolution';
+import { prefixHistoryPageHtml } from './proxy.mjs';
 
 /**
  * BOUNDARY-COMPAT (apra-fleet-eft.37.1/37.2): the legacy pre-rename terminal
@@ -115,7 +116,7 @@ export function resolveOldSprintPath(sprintId, env) {
  * shape. Core now stores the workflow script's own return value WHOLESALE
  * and opaquely as `state.result` (docs/workflow-core-boundary-
  * refactoring.md M2), which is what both the generic Result strip and this
- * package's own verdict-badge/PR-link extension (auto-sprint/
+ * package's own verdict-badge/PR-link extension (fleet-sprint/
  * viewer-extensions.mjs's `renderResultExtrasHtml`) read. Backfilling
  * `state.result` here -- the se-owned reader shim -- is what lets a
  * pre-rename file's verdict/PR still render in the History view without
@@ -247,7 +248,8 @@ export function createHistoryView(deps = {}) {
             sendPlain(res, 404, `No history for '${sprintId}'.`);
             return;
         }
-        const body = Buffer.from(html, 'utf-8');
+        // Forwarded path prefix (verified front requests only; '' otherwise).
+        const body = Buffer.from(prefixHistoryPageHtml(html, ctx?.auth?.base ?? ''), 'utf-8');
         res.writeHead(200, {
             'content-type': 'text/html; charset=utf-8',
             'content-length': body.length,

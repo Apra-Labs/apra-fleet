@@ -2,7 +2,7 @@
 /**
  * gen-sea-config.mjs — Generate SEA config with asset manifest
  *
- * Scans hooks/, scripts/, skills/pm/ and builds:
+ * Scans hooks/, scripts/, packages/apra-fleet-se/apra-pm/skills/pm/ and builds:
  * 1. dist/sea-manifest.json — asset index for install.ts
  * 2. dist/sea-config.json   — Node.js SEA configuration
  */
@@ -96,11 +96,6 @@ const fleetSkills = collectFiles(join(root, 'skills', 'fleet'), 'skills/fleet');
 // nothing left for dist-pm.mjs to resolve here.)
 const agentsDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents');
 const agents = collectFiles(agentsDir, 'packages/apra-fleet-se/apra-pm/agents', 'packages/apra-fleet-se/apra-pm/agents');
-const autoSprintArgsSkill = collectFiles(
-  join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'skills', 'auto-sprint-args'),
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args',
-  'packages/apra-fleet-se/apra-pm/.claude/skills/auto-sprint-args'
-);
 // fleet-sprint-cli helper skill -- ships inside the fleet-sprint package and is
 // installed for EVERY LLM provider (not provider-specific).
 const fleetSprintCliSkill = collectFiles(
@@ -108,6 +103,41 @@ const fleetSprintCliSkill = collectFiles(
   'packages/apra-fleet-se/fleet-sprint/skills/fleet-sprint-cli',
   'packages/apra-fleet-se/fleet-sprint/skills/fleet-sprint-cli'
 );
+// fleet-supervisor helper skill -- how to drive fleet-sprints via the
+// supervisor HTTP API (start/check/kill), as opposed to fleet-sprint-cli
+// above (the direct CLI invocation). Ships alongside it, same rationale.
+const fleetSupervisorSkill = collectFiles(
+  join(root, 'packages', 'apra-fleet-se', 'fleet-sprint', 'skills', 'fleet-supervisor'),
+  'packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor',
+  'packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor'
+);
+
+// fleet-status Claude Code mod (plugins/claude-code/fleet-status): runtime
+// files only, keyed '<plugin>/<path in plugin>'. claudeModRuntimeFile mirrors
+// isClaudeModRuntimeFile in src/cli/claude-mod.ts EXACTLY (dev-mode
+// buildDevManifest uses that one) -- keep the two in lockstep.
+const CLAUDE_MOD_EXCLUDED_DIRS = new Set(['tests', 'test', 'node_modules']);
+function claudeModRuntimeFile(relPath) {
+  const p = relPath.replace(/\\/g, '/');
+  if (p === 'tsconfig.json') return false;
+  if (p.startsWith('.claude-plugin/types/')) return false;
+  const parts = p.split('/');
+  if (parts.slice(0, -1).some((d) => CLAUDE_MOD_EXCLUDED_DIRS.has(d))) return false;
+  if (parts[parts.length - 1] === '.gitignore') return false;
+  return true;
+}
+const claudePlugins = {};
+for (const [rel, diskPath] of Object.entries(collectFiles(
+  join(root, 'plugins', 'claude-code', 'fleet-status'),
+  'plugins/claude-code/fleet-status',
+  'plugins/claude-code/fleet-status'
+))) {
+  if (claudeModRuntimeFile(rel)) claudePlugins[`fleet-status/${rel}`] = diskPath;
+}
+if (!claudePlugins['fleet-status/.claude-plugin/plugin.json']) {
+  console.error('Error: plugins/claude-code/fleet-status/.claude-plugin/plugin.json is missing (fleet-status Claude Code mod).');
+  process.exit(1);
+}
 
 if (Object.keys(skills).length === 0) {
   console.error('Error: apra-pm directory is missing (skills/pm is empty).');
@@ -116,17 +146,6 @@ if (Object.keys(skills).length === 0) {
 if (Object.keys(agents).length === 0) {
   console.error('Error: apra-pm directory is missing (agents is empty).');
   process.exit(1);
-}
-
-// Workflows: apra-pm source preferred, dist/ fallback (from dist-pm.mjs copy)
-const workflowsVendorDir = join(root, 'packages', 'apra-fleet-se', 'apra-pm', '.claude', 'workflows');
-const workflowsDistDir = join(root, 'dist', 'workflows');
-const workflowsSrcDir = existsSync(workflowsVendorDir) ? workflowsVendorDir : workflowsDistDir;
-const workflows = {};
-if (existsSync(workflowsSrcDir)) {
-  for (const [name, assetPath] of Object.entries(collectFiles(workflowsSrcDir, workflowsSrcDir.replace(/\\/g, '/'), workflowsSrcDir.replace(/\\/g, '/')))) {
-    if (name.endsWith('.js')) workflows[name] = assetPath;
-  }
 }
 
 // Workflow runtime: the two @apralabs packages (workflow engine + client) plus
@@ -187,8 +206,19 @@ const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
 // test/docs/scripts) plus the hello-world example authored in-repo.
+// docs/ is excluded from the package tree, except the one doc the runtime
+// points operators at (the beads size warning names its installed path).
+// Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
+const FLEET_SPRINT_SHIPPED_DOCS = ['docs/beads-maintenance-playbook.md'];
+for (const rel of FLEET_SPRINT_SHIPPED_DOCS) {
+  if (!existsSync(join(root, 'packages', 'apra-fleet-se', rel))) {
+    console.error(`Error: packages/apra-fleet-se/${rel} is missing.`);
+    process.exit(1);
+  }
+}
 const builtinWorkflows = {
   ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
+  ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
 };
 
@@ -201,12 +231,12 @@ const manifest = {
   skills,
   fleetSkills,
   agents,
-  workflows,
   workflowRuntime,
   agentSchemas,
   builtinWorkflows,
-  autoSprintArgsSkill,
   fleetSprintCliSkill,
+  fleetSupervisorSkill,
+  claudePlugins,
 };
 
 writeFileSync(join(distDir, 'sea-manifest.json'), JSON.stringify(manifest, null, 2));
@@ -216,12 +246,12 @@ console.log(`  Scripts:      ${Object.keys(scripts).length} files`);
 console.log(`  Skills (pm):  ${Object.keys(skills).length} files`);
 console.log(`  Skills (fleet): ${Object.keys(fleetSkills).length} files`);
 console.log(`  Agents:       ${Object.keys(agents).length} files`);
-console.log(`  Workflows:    ${Object.keys(workflows).length} files`);
 console.log(`  Workflow runtime:   ${Object.keys(workflowRuntime).length} files`);
 console.log(`  Agent schemas:      ${Object.keys(agentSchemas).length} files`);
 console.log(`  Built-in workflows: ${Object.keys(builtinWorkflows).length} files`);
-console.log(`  Skill (auto-sprint-args): ${Object.keys(autoSprintArgsSkill).length} files`);
 console.log(`  Skill (fleet-sprint-cli): ${Object.keys(fleetSprintCliSkill).length} files`);
+console.log(`  Skill (fleet-supervisor): ${Object.keys(fleetSupervisorSkill).length} files`);
+console.log(`  Claude plugins (fleet-status mod): ${Object.keys(claudePlugins).length} files`);
 
 // Build SEA config with assets
 const assets = {};
@@ -254,11 +284,6 @@ for (const [, relPath] of Object.entries(agents)) {
   assets[relPath] = join(root, relPath);
 }
 
-// Add auto-sprint.js workflow as a named asset for SEA extraction
-for (const [name, relPath] of Object.entries(workflows)) {
-  assets[name] = existsSync(relPath) ? relPath : join(root, relPath);
-}
-
 // Add workflow-runtime, agent-schema, and built-in-workflow files
 for (const [, relPath] of Object.entries(workflowRuntime)) {
   assets[relPath] = join(root, relPath);
@@ -269,12 +294,16 @@ for (const [, relPath] of Object.entries(agentSchemas)) {
 for (const [, relPath] of Object.entries(builtinWorkflows)) {
   assets[relPath] = join(root, relPath);
 }
-// Add auto-sprint-args skill files
-for (const [, relPath] of Object.entries(autoSprintArgsSkill)) {
-  assets[relPath] = join(root, relPath);
-}
 // Add fleet-sprint-cli skill files
 for (const [, relPath] of Object.entries(fleetSprintCliSkill)) {
+  assets[relPath] = join(root, relPath);
+}
+// Add fleet-supervisor skill files
+for (const [, relPath] of Object.entries(fleetSupervisorSkill)) {
+  assets[relPath] = join(root, relPath);
+}
+// Add fleet-status Claude Code mod files
+for (const [, relPath] of Object.entries(claudePlugins)) {
   assets[relPath] = join(root, relPath);
 }
 

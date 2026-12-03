@@ -6,6 +6,16 @@ describe('classifyPromptError', () => {
     expect(classifyPromptError('Not logged in')).toBe('auth');
   });
 
+  it('classifies the expired-OAuth CLI result (carrying api_error) as auth, not server', () => {
+    const result = '{"is_error":true,"terminal_reason":"api_error","result":"Failed to authenticate: OAuth session expired and could not be refreshed"}';
+    expect(classifyPromptError(result)).toBe('auth');
+    expect(isRetryable(classifyPromptError(result))).toBe(false);
+  });
+
+  it('still classifies a 429 + api_error payload as overloaded', () => {
+    expect(classifyPromptError('{"is_error":true,"terminal_reason":"api_error","result":"API Error: 429 rate limit"}')).toBe('overloaded');
+  });
+
   // apra-fleet-eft.40.3
   it('classifies the workspace-not-trusted stderr signature', () => {
     expect(classifyPromptError('Ignoring 17 permissions.allow entries -- this workspace has not been trusted')).toBe('workspace_not_trusted');
@@ -45,11 +55,20 @@ describe('isRetryable', () => {
 });
 
 describe('authErrorAdvice', () => {
-  it('includes member name, /login, and provision_llm_auth', () => {
-    const advice = authErrorAdvice('my-member');
+  it('remote: includes member name, /login, and provision_llm_auth', () => {
+    for (const advice of [authErrorAdvice('my-member'), authErrorAdvice('my-member', 'remote')]) {
+      expect(advice).toContain('my-member');
+      expect(advice).toContain('/login');
+      expect(advice).toContain('provision_llm_auth');
+    }
+  });
+
+  it('local: names an interactive login on this host and never mentions provision_llm_auth', () => {
+    const advice = authErrorAdvice('my-member', 'local');
     expect(advice).toContain('my-member');
-    expect(advice).toContain('/login');
-    expect(advice).toContain('provision_llm_auth');
+    expect(advice).toContain('interactively');
+    expect(advice).toContain('on this host');
+    expect(advice).not.toContain('provision_llm_auth');
   });
 });
 

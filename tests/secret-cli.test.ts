@@ -15,6 +15,8 @@ const {
   mockCredentialList,
   mockCredentialDelete,
   mockCredentialSet,
+  mockCredentialSetKeepingRestrictions,
+  mockFindCredentialInTier,
   mockCredentialUpdate,
 } = vi.hoisted(() => ({
   mockNetConnect: vi.fn(),
@@ -23,6 +25,8 @@ const {
   mockCredentialList: vi.fn(),
   mockCredentialDelete: vi.fn(),
   mockCredentialSet: vi.fn(),
+  mockCredentialSetKeepingRestrictions: vi.fn(),
+  mockFindCredentialInTier: vi.fn(),
   mockCredentialUpdate: vi.fn(),
 }));
 
@@ -36,6 +40,7 @@ vi.mock('node:readline', () => ({
 
 vi.mock('../src/utils/collect-secret.js', () => ({
   collectSecret: mockCollectSecret,
+  NON_TTY_SET_MESSAGE: 'x secret --set needs a terminal to read the value. Add -y to pipe stdin.',
 }));
 
 vi.mock('../src/services/auth-socket.js', () => ({
@@ -46,6 +51,8 @@ vi.mock('../src/services/credential-store.js', () => ({
   credentialList: mockCredentialList,
   credentialDelete: mockCredentialDelete,
   credentialSet: mockCredentialSet,
+  credentialSetKeepingRestrictions: mockCredentialSetKeepingRestrictions,
+  findCredentialInTier: mockFindCredentialInTier,
   credentialUpdate: mockCredentialUpdate,
 }));
 
@@ -85,8 +92,15 @@ let exitSpy: ReturnType<typeof vi.spyOn>;
 let logSpy: ReturnType<typeof vi.spyOn>;
 let errSpy: ReturnType<typeof vi.spyOn>;
 
+const origIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+function setStdinTTY(v: boolean | undefined) {
+  Object.defineProperty(process.stdin, 'isTTY', { value: v, configurable: true, writable: true });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // --set without -y needs a terminal; default to a TTY like an interactive run.
+  setStdinTTY(true);
 
   exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: number) => {
     throw new ExitError(code ?? 0);
@@ -97,6 +111,11 @@ beforeEach(() => {
   mockCredentialList.mockReturnValue([]);
   mockCredentialDelete.mockReturnValue(true);
   mockCredentialSet.mockReturnValue({ name: 'x', scope: 'session', network_policy: 'deny', created_at: '', allowedMembers: '*' });
+  mockFindCredentialInTier.mockReturnValue(undefined);
+  mockCredentialSetKeepingRestrictions.mockReturnValue({
+    meta: { name: 'x', scope: 'persistent', network_policy: 'allow', created_at: '', allowedMembers: '*' },
+    kept: false,
+  });
   mockCredentialUpdate.mockReturnValue({ members: '*', network_policy: 'allow' });
   mockCollectSecret.mockResolvedValue('my-secret-value');
 
@@ -109,6 +128,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (origIsTTY) Object.defineProperty(process.stdin, 'isTTY', origIsTTY);
+  else delete (process.stdin as any).isTTY;
   exitSpy.mockRestore();
   logSpy.mockRestore();
   errSpy.mockRestore();
@@ -218,6 +239,19 @@ describe('runSecret --list', () => {
     const output = logSpy.mock.calls.map(c => c[0]).join('\n');
     expect(output).toContain('—');
   });
+
+  it('marks only past expiries with [expired]', async () => {
+    mockCredentialList.mockReturnValue([
+      { name: 'old_tok', scope: 'persistent', network_policy: 'confirm', created_at: '', allowedMembers: '*', expiresAt: new Date(Date.now() - 3600_000).toISOString() },
+      { name: 'new_tok', scope: 'persistent', network_policy: 'confirm', created_at: '', allowedMembers: '*', expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+      { name: 'none_tok', scope: 'session', network_policy: 'confirm', created_at: '', allowedMembers: '*' },
+    ]);
+    await runSecret(['--list']);
+    const lines = logSpy.mock.calls.map(c => String(c[0]));
+    expect(lines.find(l => l.includes('old_tok'))).toContain('[expired]');
+    expect(lines.find(l => l.includes('new_tok'))).not.toContain('[expired]');
+    expect(lines.find(l => l.includes('none_tok'))).not.toContain('[expired]');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -263,7 +297,7 @@ describe('runSecret --set', () => {
   it('stores credential when no server but --persist is given', async () => {
     mockNetConnect.mockImplementation(() => makeErrorSocket());
     await runSecret(['--set', 'my_secret', '--persist']);
-    expect(mockCredentialSet).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, 'allow');
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
@@ -279,6 +313,132 @@ describe('runSecret --set', () => {
     expect(msg).toContain('delivered');
   });
 
+  it('prints the server refusal and exits 1 when a live server answers ok:false (refused)', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: "Secret 'my_secret' was NOT stored: expired persistent record" });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain("[FAIL] Secret 'my_secret' was NOT stored: expired persistent record");
+    expect(msg).not.toContain('delivered');
+    expect(msg).not.toContain('No waiting request');
+  });
+
+  describe('server-launched refusal pauses before exit', () => {
+    const REFUSAL = "Secret 'my_secret' was NOT stored: expired persistent record";
+    let pressEnter: (() => void) | undefined;
+    let questionMock: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      pressEnter = undefined;
+      setStdinTTY(true); // an attended window
+      mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+        const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: REFUSAL });
+        if (connectCb) process.nextTick(connectCb);
+        return socket;
+      });
+      // 'Persist this secret?' is answered at once; 'Press Enter to close'
+      // stays unanswered until the test presses Enter.
+      questionMock = vi.fn((prompt: string, cb: (ans: string) => void) => {
+        if (prompt.includes('Press Enter to close')) pressEnter = () => cb('');
+        else cb('n');
+      });
+      mockReadlineCreateInterface.mockReturnValue({ question: questionMock, close: vi.fn(), on: vi.fn() });
+    });
+
+    for (const flag of ['--ask-persist', '--launched-by-server']) {
+      it(`with ${flag}: prints [FAIL] <error>, then waits for Enter before exiting 1`, async () => {
+        const run = runSecret(['--set', 'my_secret', flag]);
+        const settled = run.then(() => 'resolved', (e) => e);
+        for (let i = 0; i < 100 && !pressEnter; i++) await new Promise((r) => setTimeout(r, 5));
+
+        expect(pressEnter).toBeTypeOf('function');
+        const msg = errSpy.mock.calls.flat().join('\n');
+        expect(msg).toContain(`[FAIL] ${REFUSAL}`);
+        expect(msg).not.toContain('delivered');
+        await new Promise((r) => setTimeout(r, 20));
+        expect(exitSpy).not.toHaveBeenCalled(); // still waiting for Enter
+
+        pressEnter!();
+        const outcome = await settled;
+        expect(outcome).toBeInstanceOf(ExitError);
+        expect(exitSpy).toHaveBeenCalledWith(1);
+      });
+    }
+
+    for (const flag of ['--ask-persist', '--launched-by-server']) {
+      it(`with ${flag} and stdin not a TTY: no pause, exits 1`, async () => {
+        // -y reads the value from stdin, which is piped (not a TTY).
+        const stdinMock = new EventEmitter() as any;
+        stdinMock.setEncoding = vi.fn();
+        stdinMock.resume = vi.fn();
+        stdinMock.pause = vi.fn();
+        stdinMock.isTTY = false;
+        vi.stubGlobal('process', { ...process, stdin: stdinMock });
+        try {
+          const run = runSecret(['--set', 'my_secret', '-y', flag]);
+          const settled = run.then(() => 'resolved', (e) => e);
+          process.nextTick(() => { stdinMock.emit('data', 'piped-value'); stdinMock.emit('end'); });
+          expect(await settled).toBeInstanceOf(ExitError);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        expect(questionMock.mock.calls.some((c) => String(c[0]).includes('Press Enter to close'))).toBe(false);
+        expect(errSpy.mock.calls.flat().join(' ')).toContain(`[FAIL] ${REFUSAL}`);
+      });
+    }
+
+    it('a manual secret --set answered ok:false exits 1 without the pause', async () => {
+      await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(questionMock.mock.calls.some((c) => String(c[0]).includes('Press Enter to close'))).toBe(false);
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain(`[FAIL] ${REFUSAL}`);
+    });
+  });
+
+  it('a refused delivery with --persist is not stored locally either', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'refused', error: 'refused by the waiting request' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret', '--persist'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(mockCredentialSetKeepingRestrictions).not.toHaveBeenCalled();
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('[FAIL] refused by the waiting request');
+    expect(msg).not.toContain('delivered');
+  });
+
+  it('a live server with no waiting request still lets --persist store locally', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'no_pending', error: 'No pending auth for my_secret' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await runSecret(['--set', 'my_secret', '--persist']);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
+  });
+
+  it('a live server with no waiting request and no --persist prints the server error and exits 1', async () => {
+    mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+      const socket = makeSuccessSocket({ ok: false, reason: 'no_pending', error: 'No pending auth for my_secret' });
+      if (connectCb) process.nextTick(connectCb);
+      return socket;
+    });
+    await expect(runSecret(['--set', 'my_secret'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const msg = errSpy.mock.calls.flat().join('\n');
+    expect(msg).toContain('[FAIL] No pending auth for my_secret');
+    expect(msg).not.toContain('delivered');
+  });
+
   it('regression: persists the real value (not empty string) when OOB delivery AND --persist both succeed', async () => {
     // Reproduces the bug where secretValue was wiped for the socket send
     // before the later credentialSet() call read it back, silently
@@ -290,7 +450,7 @@ describe('runSecret --set', () => {
     });
     await runSecret(['--set', 'my_secret', '--persist']);
     expect(exitSpy).not.toHaveBeenCalled();
-    expect(mockCredentialSet).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, 'allow');
+    expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('my_secret', 'my-secret-value', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
   });
 
   describe('runSecret --set with -y (stdin)', () => {
@@ -320,7 +480,7 @@ describe('runSecret --set', () => {
 
       await runPromise;
 
-      expect(mockCredentialSet).toHaveBeenCalledWith('stdin_secret', 'secret-from-stdin', true, 'allow');
+      expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('stdin_secret', 'secret-from-stdin', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
       expect(mockCollectSecret).not.toHaveBeenCalled();
     });
 
@@ -354,7 +514,7 @@ describe('runSecret --set', () => {
 
       await runPromise;
 
-      expect(mockCredentialSet).toHaveBeenCalledWith('chunk_secret', 'part1-part2', true, 'allow');
+      expect(mockCredentialSetKeepingRestrictions).toHaveBeenCalledWith('chunk_secret', 'part1-part2', true, {}, { network_policy: 'allow', allowedMembers: '*' }, null);
     });
   });
 });
@@ -477,5 +637,40 @@ describe('runSecret --update', () => {
     expect(exitSpy).toHaveBeenCalledWith(1);
     const msg = errSpy.mock.calls.flat().join('\n');
     expect(msg).toContain('Invalid TTL');
+  });
+
+  it.each(['0abc', '1.5', '10s', '-1', ''])('rejects --ttl %j with exit 1 and no update', async (bad) => {
+    await expect(runSecret(['--update', 'my_token', '--ttl', bad])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errSpy.mock.calls.flat().join(' ')).toContain('Invalid TTL');
+    expect(mockCredentialUpdate).not.toHaveBeenCalled();
+  });
+
+  it('--ttl 0 clears the expiry', async () => {
+    await runSecret(['--update', 'my_token', '--ttl', '0']);
+    expect(mockCredentialUpdate).toHaveBeenCalledWith('my_token', expect.objectContaining({ expiresAt: null }));
+  });
+
+  it('--ttl 60 sets the expiry', async () => {
+    await runSecret(['--update', 'my_token', '--ttl', '60']);
+    const patch = mockCredentialUpdate.mock.calls[0][1];
+    expect(patch.expiresAt).toBeGreaterThan(Date.now() + 50 * 1000);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Non-TTY guard (test E)
+// ---------------------------------------------------------------------------
+
+describe('runSecret --set without a terminal and without -y', () => {
+  it('exits 1 mentioning -y and never prompts or stores', async () => {
+    setStdinTTY(false);
+    await expect(runSecret(['--set', 'tok', '--persist'])).rejects.toThrow(ExitError);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const out = errSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(out).toContain('-y');
+    expect(mockCollectSecret).not.toHaveBeenCalled();
+    expect(mockCredentialSetKeepingRestrictions).not.toHaveBeenCalled();
+    expect(mockNetConnect).not.toHaveBeenCalled();
   });
 });

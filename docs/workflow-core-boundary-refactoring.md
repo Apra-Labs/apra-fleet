@@ -1,14 +1,15 @@
 # Refactoring: restore the core-vs-se boundary in the workflow package
 
-Status: DESIGN APPROVED FOR EXECUTION (user-directed 2026-07-20). To be
-executed as part of the current build effort, not parked as debt. Tracked
-by a bug bead under the eft epic; this document is the single design
-source the planner should decompose from.
+Status: IMPLEMENTED. The boundary this document specifies is in force and
+test-asserted -- `packages/apra-fleet-workflow/test/boundary-no-domain-leakage.test.mjs`
+and `packages/apra-fleet-se/test/eft-37-boundary-e2e.test.mjs` cite its
+acceptance criteria and milestones directly. Retained as the design record
+for that boundary.
 
 ## Why (the product argument)
 
 packages/apra-fleet-workflow is the GENERIC workflow engine + viewer: the
-thing other teams use to build non-sprint workflows. auto-sprint
+thing other teams use to build non-sprint workflows. fleet-sprint
 (packages/apra-fleet-se) is ONE workflow built on it. The original design
 honored this: the beads tree is a dashboard EXTENSION, not core UI. But
 sprint vocabulary has since leaked into core -- state keys, module names,
@@ -58,7 +59,7 @@ verdict/prUrl in its result).
   back to legacy `old_sprints/` (read-only); the supervisor history list
   merges both. No file moves at upgrade time.
 - Core crash-net snapshot dir becomes configurable:
-  `opts.stateSnapshotDir` (default `workflow-logs/`); auto-sprint passes
+  `opts.stateSnapshotDir` (default `workflow-logs/`); fleet-sprint passes
   `sprint-logs` explicitly so its user-facing convention is unchanged.
   Snapshot filename `run_<HHMMSS>.json` in core; se override may keep
   `sprint_<HHMMSS>.json` via `opts.stateSnapshotPrefix` (default `run_`).
@@ -71,8 +72,8 @@ verdict/prUrl in its result).
   - The generic page renders `state.result`'s scalar (string/number/
     boolean/null) top-level fields as a plain key/value "Result" strip --
     every workflow gets result display for free, no registration needed.
-  - Anything richer (the auto-sprint verdict badge coloring, the PR
-    link-ification) moves into the auto-sprint dashboard extension's own
+  - Anything richer (the fleet-sprint verdict badge coloring, the PR
+    link-ification) moves into the fleet-sprint dashboard extension's own
     js, reading `state.result.verdict`/`state.result.prUrl` -- se code
     referencing se keys, as it should be.
 - Persisted-state compat: history-view/supervisor ledger currently read
@@ -119,7 +120,7 @@ verdict/prUrl in its result).
    anywhere in its /state payload or persisted running/<runId>.json, and
    its viewer renders (including Save) with zero beads/sprint strings in
    the served HTML outside extension script tags.
-2. auto-sprint still shows verdict badge + PR link (now via extension) and
+2. fleet-sprint still shows verdict badge + PR link (now via extension) and
    its history view resolves both old_sprints/ and old_runs/ files.
 3. On-demand bead description still works via the generic extension
    detail route; the "more..." activity control (eft.27 feedback) uses
@@ -139,13 +140,13 @@ verdict/prUrl in its result).
   route alias
 - [impl] boundary enforcement test (+ comment rewording sweep)
 - [test] acceptance criteria 1-3 as an e2e (hello-world negative +
-  auto-sprint positive)
+  fleet-sprint positive)
 
 ## Non-goals
 
 - No change to the workflow ENGINE's execution semantics, the runner, or
   any se-internal naming (sprint-logs/ as a repo convention, supervisor
   ledger fields) beyond the listed reader shims.
-- No renaming of user-facing auto-sprint surfaces (CLI flags, dashboard
-  wording) -- auto-sprint remains proudly sprint-shaped; only CORE goes
+- No renaming of user-facing fleet-sprint surfaces (CLI flags, dashboard
+  wording) -- fleet-sprint remains proudly sprint-shaped; only CORE goes
   domain-neutral.

@@ -33,6 +33,8 @@
  * working-tree state, never inferred from a failing command's exit
  * code/message alone.
  */
+import { createModelReporter } from './model-log.mjs';
+
 const UNMERGED_STATUS_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 /**
@@ -168,11 +170,37 @@ export async function dispatchConflictResolutionAgent({ agent, member, branch, u
     }
     log(`[Sync] Tier 2: dispatching a conflict-resolution runbook to member '${member}' for unmerged path(s) [${unmergedPaths.join(', ')}] -- the one documented ladder step above scripted ours/theirs.`);
     const prompt = buildConflictResolutionRunbookPrompt({ member, branch, unmergedPaths, remote });
+    const modelReporter = createModelReporter();
+    const logModel = (err) => log(`[Sync] Tier 2 conflict resolution on member '${member}' -- requested tier ${model ?? 'none'}, ${modelReporter.describe(err)}`);
     return agent(prompt, {
         member_name: member,
+        onModelId: modelReporter.onModelId,
         label: `Tier 2 conflict resolution [${unmergedPaths.join(', ')}]`,
         model,
+        // EXPLICITLY a fresh session. The runbook above is entirely
+        // self-contained (it names the member, the branch and every
+        // conflicted path), and the member's stored last session is whatever
+        // role dispatch happened to run there -- resuming it would drop a git
+        // conflict-resolution instruction into an unrelated conversation.
+        // Never rely on an omitted `resume`: execute_prompt defaults it to
+        // true, i.e. best-effort reattachment to exactly that stale session.
+        resume: false,
+        // STRICT on a refused tool call (fail_on_permission_denial, as every
+        // role dispatch passes). The runbook is a series of git commands: a
+        // Claude reply that completes after the member CLI refused one of them
+        // would otherwise be a warning, and a runbook that silently skipped a
+        // refused git command must not be read as a resolved conflict. A
+        // permission_denied outcome surfaces as a thrown dispatch error, which
+        // the caller (member-sync.mjs) already catches, logs and does NOT
+        // retry; it then re-verifies the real git state (porcelain + re-push)
+        // and, if still unresolved, restores a clean tree and fails with the
+        // typed GitDivergedError -- a clear ladder failure, never an uncaught
+        // error and never a claim taken on the agent's word.
+        fail_on_permission_denial: true,
         timeout_s: 1800,
         max_total_s: 1800,
-    });
+    }).then(
+        (v) => { logModel(); return v; },
+        (e) => { logModel(e); throw e; },
+    );
 }

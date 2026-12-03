@@ -33,7 +33,7 @@ export class WorkflowEngine {
      * The module must export an entry point function as one of `main`,
      * `run`, or `default` (checked in that order) -- this is the
      * standardized pattern all workflow scripts in this repo (examples/*,
-     * auto-sprint's runner.js, test fixtures) follow. The entry point is
+     * fleet-sprint's runner.js, test fixtures) follow. The entry point is
      * invoked with a single `context` argument (the object returned by
      * `workflowApi.createContext()`), exposing `agent`, `command`,
      * `parallel`, `sequential`, `pipeline`, `transform`, `log`, `phase`,

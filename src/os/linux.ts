@@ -1,9 +1,55 @@
 import { execSync } from 'node:child_process';
-import type { OsCommands, ProviderAdapter, PromptOptions } from './os-commands.js';
-import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId } from './os-commands.js';
+import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
+import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeShellArg } from '../utils/shell-escape.js';
+import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
 
-const CLI_PATH = 'export PATH="$HOME/.local/bin:$PATH" && unset ANTIGRAVITY_SOURCE_METADATA GEMINI_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && ';
+// The two filters below type no backslash: a doubled backslash in a command
+// is halved by some transports before the member shell sees it (a native
+// Windows process starting Git Bash parses its command line MSVC/cygwin
+// style), so awk makes the backslash itself with sprintf("%c", 92).
+
+/** awk filter that single-quote-escapes one line for sh and for GIT_CONFIG_PARAMETERS: ' -> '\'' */
+export const SQ_ESCAPE_AWK = `awk 'BEGIN { q = sprintf("%c", 39); r = q sprintf("%c", 92) q q } `
+  + `{ n = split($0, a, q); s = a[1]; for (i = 2; i <= n; i++) s = s r a[i]; printf "%s", s }'`;
+
+/**
+ * awk filter turning one line into an anchored ERE matching exactly it: each
+ * ERE special character goes into its own bracket expression. Prints nothing
+ * for a value holding '^' (no bracket form), so the caller removes nothing.
+ */
+const EXACT_ERE_AWK = `awk '{ sp = "[].*+?(){}|$" sprintf("%c", 92); r = ""; `
+  + `for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (c == "^") exit; r = r (index(sp, c) ? "[" c "]" : c) } `
+  + `printf "^%s$", r }'`;
+
+/**
+ * POSIX: remove from the global key `keyArg` (already shell-quoted) ONLY the
+ * value equal to `valueExpr` (a double-quoted shell word) -- fleet's legacy
+ * helper path -- then the empty reset entry when no non-empty value is left.
+ * Any other value stays. Prints the FLEET_LEGACY_HELPER line, exits 0.
+ */
+export function posixLegacyHelperUnset(keyArg: string, valueExpr: string): string {
+  return String.raw`_fleet_k=${keyArg}; _fleet_v=${valueExpr}; `
+    + String.raw`_fleet_all=$(git config --global --get-all "$_fleet_k" 2>/dev/null); `
+    + String.raw`_fleet_n=$(printf '%s\n' "$_fleet_all" | grep -cxF -- "$_fleet_v"); `
+    + String.raw`if [ "$_fleet_n" -gt 0 ]; then `
+    + `_fleet_re=$(printf '%s' "$_fleet_v" | ${EXACT_ERE_AWK}); `
+    + String.raw`if [ -n "$_fleet_re" ] && git config --global --unset-all "$_fleet_k" "$_fleet_re" 2>/dev/null; then `
+    + String.raw`_fleet_kept=$(git config --global --get-all "$_fleet_k" 2>/dev/null | grep -c .); _fleet_r=0; `
+    + String.raw`if [ "$_fleet_kept" -eq 0 ]; then git config --global --unset-all "$_fleet_k" '^$' 2>/dev/null && _fleet_r=1; fi; `
+    + String.raw`echo "FLEET_LEGACY_HELPER removed=$_fleet_n kept=$_fleet_kept reset_removed=$_fleet_r"; `
+    + String.raw`else echo "FLEET_LEGACY_HELPER failed=1"; fi; `
+    + String.raw`else echo "FLEET_LEGACY_HELPER removed=0 kept=$(printf '%s\n' "$_fleet_all" | grep -c .) reset_removed=0"; fi; true`;
+}
+
+// The member's own fleet bin dir (<home>/.apra-fleet/bin: the member-install
+// apra-fleet, dolt, and bd when the installer could not place it on the system
+// PATH) is APPENDED, never prepended, so a tool the user already has on PATH
+// stays authoritative. $HOME is expanded by the member's own POSIX shell: these
+// builders have no probed home to resolve in JS, same as the .local/bin entry.
+export const FLEET_BIN_PATH_POSIX = '$HOME/.apra-fleet/bin';
+const CLI_PATH = `export PATH="$HOME/.local/bin:$PATH:${FLEET_BIN_PATH_POSIX}" && unset ANTIGRAVITY_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && `;
 
 /**
  * Wrap a bash command string with PID capture.
@@ -90,18 +136,28 @@ export class LinuxCommands implements OsCommands {
   // --- Process check ---
 
   fleetProcessCheck(folder: string, sessionId?: string, processName?: string): string {
+    if (processName === '') return 'echo "idle"';
     const pname = processName ?? 'claude';
-    // Use bracket trick to avoid pgrep matching its own grep process
-    const bracketName = `[${pname[0]}]${pname.slice(1)}`;
-    const folderPattern = escapeGrepPattern(folder);
-    const fleetMatch = sessionId
-      ? `grep -E "(${folderPattern}|${escapeGrepPattern(sanitizeSessionId(sessionId))})"`
-      : `grep "${folderPattern}"`;
+    // Use bracket trick plus boundaries to avoid pgrep matching its own grep process
+    // or folder names that contain the process name as a substring (e.g. fleet-agy).
+    // Note: use POSIX [[:space:]] instead of \s because BSD/macOS pgrep -f does not support \s.
+    const bracketName = `(^|/|[[:space:]])[${pname[0]}]${pname.slice(1)}([[:space:]]|$)`;
+    // A candidate counts as fleet-launched only when its argv carries the
+    // dispatch marker (the prompt file every execute_prompt instruction names)
+    // AND it belongs to this member: the session id, or the work folder as the
+    // dispatch wrapper quotes it (`cd "<folder>" && ...`). The closing quote
+    // anchors the folder, so /x/repo never matches /x/repo-wt; the marker
+    // keeps an operator's own CLI in the same folder (or a provider helper
+    // carrying the workspace path) out of fleet-busy.
+    const owners = [`\\"${escapeGrepPattern(folder)}\\"`];
+    if (sessionId) owners.push(escapeGrepPattern(sanitizeSessionId(sessionId)));
+    const marker = escapeGrepPattern(FLEET_TASK_PROMPT_FILE);
 
     return `AGENT_PIDS=$(pgrep -f "${bracketName}" 2>/dev/null); `
       + `if [ -z "$AGENT_PIDS" ]; then echo "idle"; `
-      + `else CMDLINES=$(ps -o args= -p $AGENT_PIDS 2>/dev/null); `
-      + `if echo "$CMDLINES" | ${fleetMatch} > /dev/null 2>&1; then echo "fleet-busy"; `
+      + `else FLEET_PID=$(ps -o pid=,args= -p "$(echo $AGENT_PIDS | tr ' ' ',')" 2>/dev/null `
+      + `| grep "${marker}" | grep -E "(${owners.join('|')})" | awk 'NR==1{print $1}'); `
+      + `if [ -n "$FLEET_PID" ]; then echo "fleet-busy $FLEET_PID"; `
       + `else echo "other-busy"; fi; fi`;
   }
 
@@ -124,9 +180,22 @@ export class LinuxCommands implements OsCommands {
   }
 
   buildAgentPromptCommand(provider: ProviderAdapter, opts: PromptOptions): string {
-    const { folder } = opts;
+    const { folder, fork } = opts;
     const escapedFolder = escapeDoubleQuoted(folder);
-    const providerCmd = provider.buildPromptCommand(opts);
+    // apra-fleet-lmtg.2: fork mode seeds a NEW session from an existing one's
+    // transcript and must not also carry an ordinary resume/session-id flag
+    // (mutually exclusive intents). provider.buildPromptCommand()'s own
+    // sessionId/resuming branch predates fork descriptors, so when a fork
+    // descriptor is present and the provider supports it, build the base
+    // command with sessionId/resuming suppressed and splice in the
+    // provider's own fork invocation instead. Absent a fork descriptor (or a
+    // non-fork-capable provider), behavior is unchanged.
+    const forkFlag = (fork && provider.supportsFork?.())
+      ? provider.forkFlag?.(fork.sourceSessionId, fork.newSessionId)
+      : undefined;
+    const providerCmd = forkFlag
+      ? `${provider.buildPromptCommand({ ...opts, sessionId: undefined, resuming: undefined })} ${forkFlag}`
+      : provider.buildPromptCommand(opts);
     // Provider command starts with `cd "folder" && <cli> ...`
     // Inject PATH prepend after the cd so the binary is findable
     const cdPrefix = `cd "${escapedFolder}" && `;
@@ -156,7 +225,18 @@ export class LinuxCommands implements OsCommands {
       const pipefailGuard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
       innerCmd = `${pipefailGuard}${innerCmd} | tee "${durableOutputPath(opts.inv)}"`;
     }
-    return pidWrapUnix(innerCmd);
+    return this.pidWrap(innerCmd);
+  }
+
+  /**
+   * The FLEET_PID wrapper both emit paths use (wrapPidCapture and
+   * buildAgentPromptCommand). A hook so a subclass whose shell reports a
+   * different pid namespace than its kill path needs (WindowsGitBashCommands:
+   * MSYS `$!` vs a Windows pid for taskkill) can swap the emitted pid.
+   * linux/macOS output is exactly pidWrapUnix's, unchanged.
+   */
+  protected pidWrap(command: string): string {
+    return pidWrapUnix(command);
   }
 
   // --- Filesystem ---
@@ -201,8 +281,20 @@ export class LinuxCommands implements OsCommands {
     return `mkdir -p "$(dirname "${shellPath(p)}")" && printf '%s' "${escaped}" > "${shellPath(p)}" && chmod 600 "${shellPath(p)}"`;
   }
 
+  credentialFileInstall(stagedPath: string, destPath: string): string {
+    const p = shellPath(expandHome(destPath));
+    const s = escapeShellArg(stagedPath);
+    return `mkdir -p "$(dirname "${p}")" && mv -f ${s} "${p}" && chmod 600 "${p}"`;
+  }
+
   credentialFileRemove(destPath: string): string {
     return `rm -f "${shellPath(expandHome(destPath))}"`;
+  }
+
+  credentialFileMoveAside(destPath: string, suffix: string): string {
+    if (!/^[A-Za-z0-9._-]+$/.test(suffix)) throw new Error('Invalid backup suffix: ' + suffix);
+    const p = shellPath(expandHome(destPath));
+    return `if [ -f "${p}" ]; then mv -f "${p}" "${p}${suffix}" && echo moved; fi`;
   }
 
   apiKeyCheck(envVarName?: string): string {
@@ -211,57 +303,143 @@ export class LinuxCommands implements OsCommands {
     return `bash -l -c 'echo "\${${varName}:0:10}"'`;
   }
 
-  setEnv(name: string, value: string): string[] {
-    if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
-    const escaped = escapeDoubleQuoted(value);
-    return [
-      `echo 'export ${name}="${escaped}"' >> ~/.bashrc`,
-      `echo 'export ${name}="${escaped}"' >> ~/.profile`,
-      `export ${name}="${escaped}"`,
-    ];
+  /** Shell profiles that receive a persisted env var (unsetEnv cleans the same set). */
+  protected envProfileFiles(): string[] {
+    return ['~/.bashrc', '~/.profile'];
   }
 
-  unsetEnv(name: string): string[] {
+  // The profile line is `export NAME="..." # apra-fleet-managed`: the trailing
+  // marker comment tells a fleet-written line apart from one the owner wrote
+  // by hand, so the default unsetEnv removes only the fleet's own line.
+  persistEnvFileContent(name: string, value: string): string {
     if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
+    return `export ${name}="${escapeDoubleQuoted(value)}" # ${FLEET_ENV_MARKER}\n`;
+  }
+
+  /** In-place sed: GNU sed (linux, Git Bash) takes no backup-suffix argument. */
+  protected sedInPlace(): string {
+    return 'sed -i';
+  }
+
+  // Persisting replaces, and keeps the value out of every shell profile
+  // (often 0644 under a 0755 home). The staged content is copied into
+  // FLEET_ENV_DIR/NAME, created exclusively (set -C) under umask 077, so it is
+  // 0600 from the first byte; only then does each profile drop every existing
+  // `export NAME=` line (marked or hand-written -- provisioning is an explicit
+  // delivery of that var, and this is also the migration of a key an older
+  // release wrote into the profile) and any earlier source line, and get one
+  // path-only source line. Nothing changes when the staged file is missing or
+  // the install fails. A profile whose last line has no newline gets one
+  // first, so the source line never fuses onto (and later deletes) it.
+  persistEnvFromFile(name: string, filePath: string): string {
+    if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
+    const q = escapeShellArg(filePath);
+    const dir = `"${FLEET_ENV_DIR}"`;
+    const tmp = `"${FLEET_ENV_DIR}/.${name}.tmp"`;
+    const dest = `"${FLEET_ENV_DIR}/${name}"`;
+    const install = `( umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && rm -f ${tmp} && ( set -C; cat ${q} > ${tmp} ) && chmod 600 ${tmp} && mv -f ${tmp} ${dest} )`;
+    const sedArgs = `-e '${unsetEnvSedExpr(name, { all: true })}' -e '${envSourceLineSedExpr(name)}'`;
+    const line = `'${envSourceLine(name)}'`;
+    const profiles = this.envProfileFiles()
+      .map(f => `{ ${this.sedInPlace()} ${sedArgs} ${f} 2>/dev/null || true; [ -s ${f} ] && [ -n "$(tail -c1 ${f})" ] && echo >> ${f}; printf '%s\\n' ${line} >> ${f}; }`)
+      .join(' && ');
+    return `test -f ${q} && ${install} && ${profiles}; _fleet_rc=$?; rm -f ${q}; exit $_fleet_rc`;
+  }
+
+  unsetEnv(name: string, opts?: UnsetEnvOptions): string[] {
+    if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) throw new Error('Invalid env var name: ' + name);
+    const sedArgs = `-e '${unsetEnvSedExpr(name, opts)}' -e '${envSourceLineSedExpr(name)}'`;
     return [
-      `sed -i '/export ${name}=/d' ~/.bashrc 2>/dev/null || true`,
-      `sed -i '/export ${name}=/d' ~/.profile 2>/dev/null || true`,
+      ...this.envProfileFiles().map(f => `${this.sedInPlace()} ${sedArgs} ${f} 2>/dev/null || true`),
+      `rm -f "${FLEET_ENV_DIR}/${name}"`,
       `unset ${name}`,
     ];
   }
 
-  envPrefix(name: string, value: string): string {
-    return `${name}="${escapeDoubleQuoted(value)}"`;
-  }
-
   // --- Git credential helper ---
 
-  gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, scopeUrl?: string): string {
+  gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, _scopeUrl?: string, memberId?: string): string {
     const escapedHost = escapeDoubleQuoted(host);
     const escapedUser = escapeDoubleQuoted(username);
     const escapedToken = escapeDoubleQuoted(token);
     // $HOME (not `~`) -- `~` is only tilde-expanded by the shell in an UNQUOTED
     // leading position; every use below is inside double quotes (needed for
-    // the other interpolated values), which suppresses that expansion. That
-    // silently stored the literal string "~/.fleet-git-credential-..." as the
-    // git config value -- git does not expand `~` itself when reading config,
-    // so it tried to exec a helper literally named
-    // `git-credential-~/.fleet-git-credential-...` ("not a git command").
-    // $HOME expands correctly even inside double quotes, so this actually
-    // resolves to an absolute path both when creating the file and when
-    // storing the git config value.
-    const credFile = label ? `$HOME/.fleet-git-credential-${escapeDoubleQuoted(label)}` : '$HOME/.fleet-git-credential';
-    // scope_url is passed through escapeDoubleQuoted and embedded inside a double-quoted git config arg — safe against injection.
-    const credUrl = scopeUrl ? escapeDoubleQuoted(scopeUrl) : `https://${escapedHost}`;
-    return `printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${credFile}" && chmod 600 "${credFile}" && chmod +x "${credFile}" && git config --global --replace-all "credential.${credUrl}.helper" "" && git config --global --add "credential.${credUrl}.helper" "${credFile}"`;
+    // the other interpolated values), which suppresses that expansion.
+    // The file is per member AND label and is registered nowhere in git
+    // config: git finds it through gitCredentialEnvPrefix() at dispatch time.
+    const credFile = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
+    return `printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${credFile}" && chmod 600 "${credFile}" && chmod +x "${credFile}"`;
   }
 
-  gitCredentialHelperRemove(host: string, label?: string, scopeUrl?: string): string {
-    const escapedHost = escapeDoubleQuoted(host);
-    const credFile = label ? `$HOME/.fleet-git-credential-${escapeDoubleQuoted(label)}` : '$HOME/.fleet-git-credential';
-    // scope_url is passed through escapeDoubleQuoted and embedded inside a double-quoted git config arg — safe against injection.
-    const credUrl = scopeUrl ? escapeDoubleQuoted(scopeUrl) : `https://${escapedHost}`;
-    return `rm -f "${credFile}" && git config --global --unset-all "credential.${credUrl}.helper" 2>/dev/null || true`;
+  gitCredentialHelperRemoveLegacyFile(): string {
+    // File only -- deliberately no `git config --unset-all`. $HOME (not `~`)
+    // for the same reason gitCredentialHelperWrite uses it: `~` is not
+    // tilde-expanded inside double quotes.
+    return `rm -f "$HOME/.fleet-git-credential"`;
+  }
+
+  gitCredentialHelperRead(label?: string, memberId?: string): { command: string; path: string } {
+    // Same $HOME-not-`~` reasoning as gitCredentialHelperWrite above: the path
+    // is resolved by the member's own shell from $HOME, never by a caller
+    // supplying an expansion of its own.
+    const credFile = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
+    // The helper is an executable script that prints
+    // "protocol=/host=/username=/password=" when run with no arguments.
+    return { command: `"${credFile}"`, path: credFile };
+  }
+
+  gitCredentialHelperRemove(_host: string, label?: string, _scopeUrl?: string, memberId?: string): string {
+    return `rm -f "$HOME/${gitCredentialHelperStem(label, memberId)}"`;
+  }
+
+  gitCredentialHelperRemoveLegacyGlobal(host: string, label?: string, scopeUrl?: string): string {
+    const stem = gitCredentialHelperStem(label);
+    const key = escapeShellArg(`credential.${scopeUrl ?? `https://${host}`}.helper`);
+    // The legacy release stored the expanded "$HOME/<stem>" as the value.
+    return `rm -f "$HOME/${stem}"; ` + posixLegacyHelperUnset(key, `"$HOME/${stem}"`);
+  }
+
+  /**
+   * Shell command (no quotes of its own, run inside $(...)) printing the member
+   * home for helper paths. git.exe needs the Windows form on Git Bash.
+   */
+  protected gitHelperHomeCommand(): string {
+    return `printf '%s' "$HOME"`;
+  }
+
+  /** Extension of the helper file ('.bat' where git.exe runs it natively). */
+  protected gitHelperSuffix(): string {
+    return '';
+  }
+
+  gitCredentialEnvPrefix(helpers: GitCredentialHelperRegistration[], memberId: string, resetScopes?: string[]): string {
+    const groups = groupGitCredentialHelpers(helpers, memberId);
+    const resets = gitResetParamWords(resetScopes);
+    if (groups.length === 0) {
+      return resets.length === 0 ? '' : `export GIT_CONFIG_PARAMETERS="${resets.join(' ')}"; `;
+    }
+    // _fleet_gh is the member home, single-quote-escaped twice (see
+    // gitHelperParamWord). The words sit in the member shell's double quotes
+    // so ${_fleet_gh} expands; inside them '\'' is literal text.
+    const words: string[] = [...resets];
+    for (const g of groups) {
+      words.push(`'credential.${g.scopeUrl}.helper='`);
+      for (const stem of g.stems) {
+        words.push(gitHelperParamWord(g.scopeUrl, '${_fleet_gh}', `${stem}${this.gitHelperSuffix()}`));
+      }
+    }
+    return `_fleet_gh=$(${this.gitHelperHomeCommand()} | ${SQ_ESCAPE_AWK} | ${SQ_ESCAPE_AWK}); export GIT_CONFIG_PARAMETERS="${words.join(' ')}"; `;
+  }
+
+  ghAuthLogin(token: string, hostname = 'github.com'): string {
+    const escapedToken = escapeDoubleQuoted(token);
+    const escapedHostname = escapeDoubleQuoted(hostname);
+    // gh CLI has its own credential store (~/.config/gh/hosts.yml), entirely
+    // separate from the git credential helper written above -- gh never reads
+    // that file. `gh auth login --with-token` is gh's own non-interactive
+    // enrollment path. Best-effort: if `gh` isn't installed, no-op rather than
+    // fail the whole VCS auth deployment over an optional CLI.
+    return `if command -v gh >/dev/null 2>&1; then echo "${escapedToken}" | gh auth login --hostname "${escapedHostname}" --with-token; else echo "gh CLI not installed -- skipped gh auth login" >&2; fi`;
   }
 
   // --- SSH key deployment ---
@@ -277,26 +455,74 @@ export class LinuxCommands implements OsCommands {
     ];
   }
 
+  /**
+   * POSIX filter for one authorized_keys file held in shell variable `$_fleet_ak`:
+   * grep -vF (literal match, portable to BSD grep -- no `sed -i`) into a temp
+   * file in the same directory. grep exits 1 when every line was removed,
+   * which is still success; 2 is a real error and leaves the file untouched.
+   * `install` is how the filtered copy replaces the original.
+   */
+  protected filterAuthorizedKeysPosix(keyMatch: string, install: string): string {
+    const key = escapeShellArg(keyMatch);
+    return `if [ -f "$_fleet_ak" ]; then `
+      + `_fleet_tmp="$_fleet_ak.fleet-tmp.$$"; `
+      + `grep -vF -- ${key} "$_fleet_ak" > "$_fleet_tmp"; _fleet_rc=$?; `
+      + `if [ "$_fleet_rc" -gt 1 ]; then rm -f "$_fleet_tmp"; exit "$_fleet_rc"; fi; `
+      + `${install} || { rm -f "$_fleet_tmp"; exit 1; }; `
+      + `fi`;
+  }
+
+  removeSSHPublicKey(keyMatch: string, memberHome: string): string {
+    assertAuthorizedKeyMatch(keyMatch);
+    const home = memberHome.replace(/\/+$/, '');
+    const akFile = escapeShellArg(`${home}/.ssh/authorized_keys`);
+    return `_fleet_ak=${akFile}; `
+      + this.filterAuthorizedKeysPosix(keyMatch, 'chmod 600 "$_fleet_tmp" && mv -f "$_fleet_tmp" "$_fleet_ak"');
+  }
+
   // --- Local exec ---
 
+  // apra-fleet-byp: name bash explicitly. Without a shell here, LocalStrategy
+  // falls back to Node's `shell: true`, which is /bin/sh -- dash on Debian and
+  // Ubuntu. buildAgentPromptCommand emits `set -o pipefail` (see the comment at
+  // its `opts.inv` branch), which dash rejects outright:
+  //   /bin/sh: 1: set: Illegal option -o pipefail
+  // That aborts the command before the CLI ever runs, so every local dispatch
+  // on those distros failed with reason='nonzero_exit'.
   cleanExec(command: string): { command: string; env?: Record<string, string>; shell?: string } {
-    return { command, env: this.getCleanEnv() };
+    return { command, env: this.getCleanEnv(), shell: '/bin/bash' };
   }
 
   // --- Shell ---
 
   wrapInWorkFolder(folder: string, command: string): string {
-    return `cd "${escapeDoubleQuoted(folder)}" && ${command}`;
+    return `cd "${escapeDoubleQuoted(folder)}" && export PATH="$PATH:${FLEET_BIN_PATH_POSIX}" && ${command}`;
   }
 
   wrapPidCapture(command: string): string {
-    return pidWrapUnix(command);
+    return this.pidWrap(command);
   }
 
   // --- Git ---
 
   gitCurrentBranch(folder: string): string {
     return `git -C "${escapeDoubleQuoted(folder)}" branch --show-current 2>/dev/null || true`;
+  }
+
+  gitRemoteOrigin(folder: string): string {
+    const f = escapeDoubleQuoted(folder);
+    return `git -C "${f}" remote get-url origin 2>/dev/null || git -C "${f}" config --get remote.origin.url 2>/dev/null || true`;
+  }
+
+  gitLsRemoteNonInteractive(url: string): string {
+    return `GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git ls-remote ${escapeShellArg(url)} HEAD && echo ${GIT_LS_REMOTE_OK_MARKER}`;
+  }
+
+  httpGetStatusWithBearer(url: string, token: string): string {
+    // printf is a shell builtin (sh/dash/bash/zsh), so the token is not on
+    // curl's argv; curl reads the header from stdin (-H @-). It is still on
+    // the outer `bash -c` argv that runs this string (see os-commands.ts).
+    return `printf 'Authorization: Bearer %s\\n' ${escapeShellArg(token)} | curl -sS -o /dev/null -w '%{http_code}' -H @- ${escapeShellArg(url)}`;
   }
 
   // --- Process management ---

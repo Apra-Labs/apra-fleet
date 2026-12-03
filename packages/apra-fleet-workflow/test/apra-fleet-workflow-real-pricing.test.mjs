@@ -44,7 +44,7 @@ describe('apra-fleet-dv5.6: real per-member pricing preferred over tier-band fal
         await wf.agent('hello', { member_name: KNOWN_MEMBER, model: 'premium' });
 
         // Real rate: 1000/1e6 * 100 + 500/1e6 * 200 = 0.1 + 0.1 = 0.2
-        // (pricing.mjs's 'premium' fallback row would give 0.015 + 0.0375 = 0.0525 -- must NOT match that.)
+        // (pricing.mjs's 'premium' fallback row, Opus 5.5 list price, would give 0.004 + 0.01 = 0.014 -- must NOT match that.)
         assert.strictEqual(endMeta.cost, 0.2);
         assert.strictEqual(wf.budget.pricingSummary().real, 1);
         assert.strictEqual(wf.budget.pricingSummary().fallback, 0);
@@ -63,8 +63,8 @@ describe('apra-fleet-dv5.6: real per-member pricing preferred over tier-band fal
 
         await wf.agent('hello', { member_name: KNOWN_MEMBER, model: 'premium' });
 
-        // pricing.mjs 'premium' fallback row: 1000/1e6*15 + 500/1e6*75 = 0.015 + 0.0375 = 0.0525
-        assert.strictEqual(endMeta.cost, 0.0525);
+        // pricing.mjs 'premium' fallback row (Opus 5.5 list price): 1000/1e6*4 + 500/1e6*20 = 0.004 + 0.01 = 0.014
+        assert.strictEqual(endMeta.cost, 0.014);
         assert.strictEqual(wf.budget.pricingSummary().real, 0);
         assert.strictEqual(wf.budget.pricingSummary().fallback, 1);
     });
@@ -80,7 +80,7 @@ describe('apra-fleet-dv5.6: real per-member pricing preferred over tier-band fal
         const result = await wf.agent('hello', { member_name: KNOWN_MEMBER, model: 'premium' });
 
         assert.strictEqual(result, 'Mock response to: hello');
-        assert.strictEqual(endMeta.cost, 0.0525);
+        assert.strictEqual(endMeta.cost, 0.014);
         assert.strictEqual(wf.budget.pricingSummary().fallback, 1);
     });
 
@@ -138,5 +138,41 @@ describe('apra-fleet-dv5.6: real per-member pricing preferred over tier-band fal
         const summary = wf.budget.pricingSummary();
         assert.strictEqual(summary.real, 1);
         assert.strictEqual(summary.fallback, 1);
+    });
+});
+
+describe('pricing at the tier execute_prompt actually ran (resolved_tier)', () => {
+    const PRICING = {
+        cheap: null,
+        standard: { model: 'std-model', promptPrice: 10, completionPrice: 20 },
+        premium: { model: 'prem-model', promptPrice: 100, completionPrice: 200 },
+    };
+
+    test('premium requested, member fell back to standard: the dispatch is priced at standard and onResolvedTier sees it', async () => {
+        const wf = new FleetWorkflow(createMockFleetApi({
+            executePromptImpl: async () => ({
+                content: [{ text: 'ok' }],
+                usage: USAGE,
+                structuredContent: { resolved_tier: 'standard', resolved_model: 'std-model' },
+            }),
+            getMemberModelPricingImpl: async () => jsonToolResult({ member_id: KNOWN_MEMBER, pricing: PRICING }),
+        }));
+        let endMeta;
+        wf.on('activity:end', (meta) => { if (meta.type === 'agent') endMeta = meta; });
+        const seen = [];
+        await wf.agent('hello', { member_name: KNOWN_MEMBER, model: 'premium', onResolvedTier: (r) => seen.push(r) });
+        // Standard rate: 1000/1e6 * 10 + 500/1e6 * 20 = 0.01 + 0.01 = 0.02 (premium would be 0.2).
+        assert.strictEqual(endMeta.cost, 0.02);
+        assert.deepStrictEqual(seen, [{ resolved_tier: 'standard', resolved_model: 'std-model' }]);
+    });
+
+    test('a result with no resolved_tier is priced at the requested tier', async () => {
+        const wf = new FleetWorkflow(createMockFleetApi({
+            getMemberModelPricingImpl: async () => jsonToolResult({ member_id: KNOWN_MEMBER, pricing: PRICING }),
+        }));
+        let endMeta;
+        wf.on('activity:end', (meta) => { if (meta.type === 'agent') endMeta = meta; });
+        await wf.agent('hello', { member_name: KNOWN_MEMBER, model: 'premium' });
+        assert.strictEqual(endMeta.cost, 0.2);
     });
 });

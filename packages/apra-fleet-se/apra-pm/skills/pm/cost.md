@@ -1,19 +1,16 @@
 # Cost Quoting and Calibration
 
-pm produces sprint cost quotes and post-sprint analyses using the same pure
-JavaScript functions as the auto-sprint workflow. No arithmetic is done in prose --
+pm produces sprint cost quotes and post-sprint analyses using pure JavaScript
+functions. No arithmetic is done in prose --
 all numbers come from deterministic JS. Node.js (v18+) is required; the orchestrator
 checks for it at setup and warns the user if it is absent (cost features are skipped,
 everything else runs normally).
 
 ## Source of the functions
 
-`install.mjs` extracts the pure functions from `auto-sprint.js` at install time
-and writes them as a self-contained CommonJS module to `cost.js` in the same
-directory as this file (`<configDir>/skills/pm/cost.js`). It is refreshed
-automatically on every install run -- no `--force` needed. On Claude Code, the
-full `auto-sprint.js` is additionally copied to `~/.claude/workflows/auto-sprint.js`
-so the `/auto-sprint` workflow works natively.
+The functions live in `cost.js`, a self-contained CommonJS module that ships in
+the same directory as this file (`<configDir>/skills/pm/cost.js`). The installer
+copies it with the rest of the skill, so every install run refreshes it.
 
 The orchestrator loads the functions with a plain `require()` using `__SKILL_DIR__`
 (the absolute path to the skill directory, available in the orchestrator context):
@@ -33,7 +30,6 @@ Replace `__SKILL_DIR__` with the absolute path for your provider:
 | Provider | `__SKILL_DIR__` |
 |----------|----------------|
 | Claude   | `~/.claude/skills/pm` |
-| Gemini   | `~/.gemini/skills/pm` |
 | AGY      | `~/.gemini/antigravity-cli/skills/pm` |
 | OpenCode | `~/.config/opencode/skills/pm` |
 
@@ -43,18 +39,15 @@ and parse as JSON.
 ## Calibration file
 
 `sprint-logs/calibration.json` is the single source of truth for pricing, bucket
-sizes, cycle assumptions, and historical averages. It is shared between auto-sprint
-and pm -- they update the same file so historical data accumulates regardless of
-which harness ran the sprint.
+sizes, cycle assumptions, and historical averages. Every pm sprint updates the same
+file, so historical data accumulates regardless of which harness ran the sprint.
 
 Keys in `model_prices_per_1m_output_tokens` and `role_models` are **tier names**
-(`cheap`, `standard`, `premium`), not provider-specific model IDs. The mapping from
-tier name to actual model ID lives exclusively in `TIER_TO_MODEL` inside
-`auto-sprint.js` -- the single place to update when models change. This makes
+(`cheap`, `standard`, `premium`), not provider-specific model IDs. This makes
 `calibration.json` provider-agnostic and reusable across Claude, AGY, OpenCode, etc.
 
 - **On first run** (file absent): the setup step bootstraps it from `DEFAULT_CALIBRATION`
-  inside `cost.js` (same object the workflow uses). Write it with:
+  inside `cost.js`. Write it with:
   ```bash
   node -e "
   const { DEFAULT_CALIBRATION } = require('__SKILL_DIR__/cost.js');
@@ -112,14 +105,15 @@ At sprint close, after the harvester runs:
 2. **Build summary**: run `buildSprintSummary(analysis, quote, calibration, opts)`
    where `opts = { branch, goal, goalMet, cycleCount, tasksCompleted, tasksOpen,
    startedAt }`. Write the returned `summaryText` to
-   `sprint-logs/<branch>-<startedAt>.analysis.md` and commit it.
+   `sprint-logs/<branch>-<startedAt>.analysis.md`. Do NOT `git add` or commit it: it is a
+   local record. Before writing it, make sure the line `sprint-logs/*.analysis.md` is in
+   the repo's local git exclude file (the path `git rev-parse --git-path info/exclude`
+   prints; add the line only if it is not already there) so no later `git add -A` or
+   `git add sprint-logs/` stages it.
 3. **Update calibration**: run `computeUpdatedCalibration(calibration, analysis,
    startedAt, taskAssignments, logEntries)` and write the result back to
    `sprint-logs/calibration.json`. Commit it. This blends the actual token counts
    into the historical averages so future quotes improve.
-4. **Update fleet token memory**: Parse the `tuple_averages` from the updated
-   calibration object into a flat array: `const tokenEstimates = { averages: Object.values(updatedCalibration.historical?.tuple_averages || {}) }`. Then write it to the beads persistent memory:
-   `bd remember '<json_string>' --key token-estimates-json`
 
 ## Sprint log
 
@@ -132,8 +126,7 @@ so `computeSprintAnalysis` can compare estimates to actuals. Each record:
   "outTokens": 1234, "costUsd": 0.0185 }
 ```
 
-The orchestrator appends after each dispatch using a cheap-tier agent (same
-`appendNewEntries` pattern as auto-sprint). The `label` format `<role>-c<N>-i<M>`
+The orchestrator appends after each dispatch using a cheap-tier agent. The `label` format `<role>-c<N>-i<M>`
 is required -- `computeSprintAnalysis` strips the suffix to recover the role name.
 
 If the harness/CLI does not expose per-subagent token counts, record
