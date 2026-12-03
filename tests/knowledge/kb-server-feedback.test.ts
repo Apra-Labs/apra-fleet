@@ -15,6 +15,7 @@ import { kbFeedback } from '../../src/tools/kb-feedback.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { FLEET_DIR as ISOLATED_FLEET_DIR } from '../../src/paths.js';
 import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
 // (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
@@ -23,12 +24,12 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-server-feedback'));
-afterAll(() => releaseFileDataDir(fileDataDir));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
 // ISOLATION GUARD: fails if this suite reads the run-shared data dir again --
 // the hoisted claim removed, moved below the imports (FLEET_DIR is then fixed
 // to the shared dir), or the dir not unique to this file.
-describe('isolation guard', () => {
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
     expect(fileDataDirViolations({
       label: 'kb-server-feedback', claimed: fileDataDir, fleetDir: ISOLATED_FLEET_DIR,
@@ -138,7 +139,7 @@ beforeAll(() => {
   execFileSync('git', ['init', '-q'], { cwd: folder });
   execFileSync('git', ['remote', 'add', 'origin', 'https://example.test/kb-server-feedback.git'], { cwd: folder });
   savedConfig = fs.existsSync(KB_CONFIG_PATH) ? fs.readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   await stop();
@@ -146,20 +147,20 @@ afterAll(async () => {
   if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   resetKbProviders();
   await listen();
   writeHttpConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(async () => {
   await stop();
   resetKbProviders();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb-server POST /api/kb/feedback', () => {
+describe('kb-server POST /api/kb/feedback', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_feedback over an http config marks the entry stale and flagged, confidence unchanged', async () => {
     const id = await captureEntry('Online feedback entry');
     const out = JSON.parse(await kbFeedback({ id, reason: 'Wrong in practice.', role: 'reviewer' }, { folder }));

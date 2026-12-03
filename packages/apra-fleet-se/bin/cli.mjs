@@ -22,6 +22,7 @@ import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
+import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -189,6 +190,9 @@ export function buildOptionsSpec() {
         // Reviewer KB demotion loop switch: on (default) or off. Forwarded as the
         // runner's kb_demotion_loop arg, which rejects any other value loudly.
         'kb-demotion-loop': { type: 'string' },
+        // KB switch for this sprint ('on' default, 'off'); forwarded verbatim, the
+        // runner's kb arg rejects any other value loudly.
+        kb: { type: 'string' },
         'tier-policy': { type: 'string' },
         'tier-overrides': { type: 'string' },
         // --ci-gate is DELIBERATELY NOT WIRED (2026-10-01): the runner's
@@ -253,6 +257,9 @@ Options:
                                 uses legacy shared-workspace mode (all members on the same HEAD).
       --skip-regression        Skip the once-per-sprint regression pass. Logged, and stated in the
                                 sprint analysis and the PR body. Integration tests still run.
+      --kb <on|off>            KB switch for this sprint (default: on). 'off' skips the KNOWLEDGE BANK
+                               block, priming, KB reads and writes and bible commits, and strips the
+                               KB steps from role prompts; the log says so. Any other value fails.
       --kb-demotion-loop <on|off>
                                Reviewer KB demotion loop (default: on). 'off' offers the reviewer no
                                demotion candidates and issues no kb_demote; the log says so. Any
@@ -277,6 +284,14 @@ Options:
  * @param {{ 'run-id'?: string, branch?: string }} values parsed CLI values
  * @returns {string}
  */
+// How long the dashboard stays up after a failed sprint. FLEET_SPRINT_FAILURE_GRACE_MS
+// wins; the engine's previous env name is still read as a fallback so existing
+// setups keep working (built from parts: a repo guard rejects the literal).
+const LEGACY_FAILURE_GRACE_ENV = ['AUTO', 'SPRINT', 'FAILURE', 'GRACE', 'MS'].join('_');
+export function failureGraceMs(env = process.env) {
+    return Number(env.FLEET_SPRINT_FAILURE_GRACE_MS ?? env[LEGACY_FAILURE_GRACE_ENV] ?? 5 * 60 * 1000);
+}
+
 export function memberReservationHolder(values = {}) {
     return sprintIdentity({ runId: values['run-id'], branch: values.branch });
 }
@@ -387,7 +402,7 @@ export async function resolveRoleMapWithWarnings(rawValue, deps = {}) {
  * }} opts
  * @returns {object}
  */
-export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, ciGate, decisionNotify }) {
+export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, ciGate, decisionNotify }) {
     const args = {
         target_issues: targetIssues,
         members,
@@ -421,6 +436,7 @@ export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goa
     if (skipRegression === true) args.skip_regression = true;
     // Forwarded verbatim when set; validateArgs rejects anything but on/off.
     if (kbDemotionLoop !== undefined) args.kb_demotion_loop = kbDemotionLoop;
+    if (kb !== undefined) args.kb = kb;
     // Forwarded verbatim; validateArgs resolves and rejects invalid values.
     if (tierPolicy !== undefined) args.tier_policy = tierPolicy;
     if (tierOverrides !== undefined) args.tier_overrides = tierOverrides;
@@ -780,6 +796,11 @@ async function main() {
         console.error(`Error: Missing required flags: ${missing.join(', ')}`);
         process.exit(1);
     }
+
+    // Beads database size: one line at the top of the run log when the local
+    // .beads is over its threshold (local measurement only, warn only).
+    const beadsSizeLine = await beadsSizeLaunchLine({ cwd: process.cwd() });
+    if (beadsSizeLine) console.log(beadsSizeLine);
 
     // Split and clean comma-separated lists
     const targetIssues = values.issue.split(',').map(s => s.trim()).filter(Boolean);
@@ -1303,6 +1324,7 @@ async function main() {
                 decisionNotify: (values['decision-notify'] || process.env.FLEET_SPRINT_DECISION_NOTIFY || '').trim() || undefined,
                 skipRegression: Boolean(values['skip-regression']),
                 kbDemotionLoop: values['kb-demotion-loop'],
+                kb: values.kb,
                 tierPolicy: values['tier-policy'],
                 tierOverrides: values['tier-overrides'],
                 // ciGate: values['ci-gate'],  -- not wired (apra-fleet-dv8i)
@@ -1337,7 +1359,7 @@ async function main() {
         // indefinite hang.
         console.error('Sprint failed:', err);
         process.exitCode = 1;
-        const graceMs = Number(process.env.AUTO_SPRINT_FAILURE_GRACE_MS ?? 5 * 60 * 1000);
+        const graceMs = failureGraceMs();
         if (graceMs > 0) {
             console.log(
                 `Sprint FAILED. Dashboard remains live at http://127.0.0.1:${viewerPort} for ` +

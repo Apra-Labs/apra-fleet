@@ -56,6 +56,7 @@ allowed.
 | `--skip-regression` | | no | boolean flag | off | Skips the once-per-sprint regression pass. Logged, and stated in the sprint analysis and the PR body ("skipped by launch option"). Integration tests still run. The supervisor sets it from `phases: { regression: "skip" }`. |
 | `--tier-policy <preset>` | | no | `balanced`, `economy` or `quality` | `balanced` | Model tier policy preset. Invalid values fail the launch. The supervisor sets it from `tierPolicy` in the launch body. |
 | `--tier-overrides <json>` | | no | JSON object: fixed-role keys (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`), `doerDefault` and `doerCeiling` take `cheap`/`standard`/`premium`; `premiumCapPct` takes an integer 0..100 or null | none | Overrides applied on top of the preset (see docs/fleet-sprint-tier-policy.md). The supervisor sets it from `tierOverrides`. The premium cap allows ceil(premiumCapPct x counted task beads / 100) premium task beads; over it, the engine runs up to two scoped re-plans per sprint, then raises an operator decision before Develop (`fleet-sprint/tier-cap.mjs`). |
+| `--kb <value>` | | no | `on` or `off` | `on` | The KB switch for this sprint. `off` skips the KNOWLEDGE BANK block, priming, KB reads and writes and bible commits, and strips the KB fields from the role output schemas sent in prompts; one launch log line says so. Any other value fails the launch. The supervisor sets it from `kb` in the launch body. |
 | `--kb-demotion-loop <value>` | | no | `on` or `off` | `on` | The reviewer KB demotion loop switch. `off` offers the final reviewer no demotion candidates and records no withdrawal; logged. Any other value fails the launch. The supervisor sets it from `kbDemotionLoop` in the launch body. |
 | `--sync` | | no | boolean flag | off | Selects `synced` topology mode (orchestrator-bracketed git + Dolt sync brackets) instead of the default shared-workspace/`legacy` mode. See `docs/architecture.md` "Multi-member topology". |
 | `--service-url <url>` | | no | string | -- | Base HTTP URL of the supervisor that launched this sprint. Forwarded as `serviceUrl`, which switches the dolt-push mutex and the child-id allocator over to their HTTP clients. Set by the supervisor's spawner; not normally passed by hand. |
@@ -83,7 +84,7 @@ argument audit" section specifically for the productize-or-prune decision on
 
 ### Environment variables
 
-- `AUTO_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
+- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
   long the CLI keeps the dashboard alive after a failed sprint so the run can
   still be inspected. `0` skips the wait entirely.
 - `APRA_FLEET_TRANSPORT`, `APRA_FLEET_SERVER_CMD`, `APRA_FLEET_SERVER_BIN`,

@@ -623,6 +623,29 @@
       "updated_at": "2026-09-25T22:26:27.578Z"
     },
     {
+      "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
+      "type": "knowledge",
+      "title": "credential_store_set network_policy/members have no zod default; omission means keep on re-set",
+      "summary": "credentialStoreSetSchema declares network_policy and members as optional with no zod default, so omitting them is observable. Tests or wrappers that expected the parsed input to contain confirm and * must instead check the stored record.",
+      "symbols": [
+        "credentialStoreSetSchema",
+        "credentialStoreSet",
+        "credentialSetKeepingRestrictions"
+      ],
+      "source_files": [
+        "src/tools/credential-store-set.ts",
+        "src/services/credential-store.ts",
+        "tests/credential-store-set-keeps-restrictions.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T05:52:54.736Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2",
+        "tests/credential-store-set-keeps-restrictions.test.ts": "9f096accaa4dd290e9062af487de2ba10748f48f"
+      }
+    },
+    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
@@ -886,6 +909,61 @@
       }
     },
     {
+      "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
+      "type": "knowledge",
+      "title": "Operator auth --api-key stores the key in ~/.apra-fleet/env/NAME like members",
+      "summary": "On linux/darwin, setApiKeyInProfiles in src/cli/auth.ts writes the key owner-only to $HOME/.apra-fleet/env/NAME via writeOwnerOnlyFileAtomicStrict before touching any profile. migrateProfileContent then rewrites each profile to hold exactly one envSourceLine(NAME). It matches the same export lines as the member-side sed (unsetEnvSedExpr all:true) but replaces a line starting with the export by a no-op `:` line and deletes any other match, while the member sed deletes every match.",
+      "symbols": [
+        "setApiKeyInProfiles",
+        "migrateProfileContent",
+        "operatorProfileNames",
+        "operatorEnvFilePath",
+        "envSourceLine",
+        "unsetEnvSedExpr",
+        "envSourceLineSedExpr"
+      ],
+      "source_files": [
+        "src/cli/auth.ts",
+        "src/os/os-commands.ts",
+        "src/os/linux.ts",
+        "src/os/macos.ts",
+        "tests/auth-api-key-env-file.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T21:49:50.093Z",
+      "source_file_hashes": {
+        "src/cli/auth.ts": "af92cbd1e941cf0428fbcae663c922d8846e912f",
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
+        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
+        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
+        "tests/auth-api-key-env-file.test.ts": "cf793054f05279d8718b8b96b0ba10cbb1c72650"
+      }
+    },
+    {
+      "id": "28e7b3bf-5049-4db9-86b7-919b3956ab52",
+      "type": "learning",
+      "title": "runner.js agent() wrapper's agentRaw call text is regex-pinned by the dispatch pin tests",
+      "summary": "planning-role-dispatch-pins and execution-role-dispatch-pins assert, by regex over runner.js source, that the wrapper calls agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts }). Adding another key inside that object literal fails both pins and the phase3 nested-suite gate; add new per-dispatch opts to opts earlier in the wrapper instead.",
+      "symbols": [
+        "agentRaw",
+        "sprintMutexId"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:31.612Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs": "bfe6e7ab9fd2abf16f364b7f640e5a12863e93d2",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
@@ -912,6 +990,30 @@
         "src/tools/kb-export.ts": "c6a6f23af469cc8969864b46bdb8f8ac637de6b7",
         "src/tools/kb-import.ts": "ea4858060b85621ef8d18eb7fb31c34d678a73a7",
         "tests/knowledge/kb-bible-commit-worktree-drift.test.ts": "f12fe59c582f5253ae6df30d78a584007951cc0f"
+      }
+    },
+    {
+      "id": "299d016e-d256-4bd1-ab74-dfaeeda04405",
+      "type": "learning",
+      "title": "Editing a registered tool description also needs the INVENTORY.md Appendix A block",
+      "summary": "tests/memory-contract-roster-guard.test.ts compares each INVENTORY.md Appendix A text block to the live registerAllTools() description. A description change needs tool-registry.ts, the generate-contract.mjs DESCRIPTIONS table, contract:generate, and the Appendix A block (plus the table row) updated together.",
+      "symbols": [
+        "DESCRIPTIONS",
+        "registerAllTools"
+      ],
+      "source_files": [
+        "memory-contract/v1/INVENTORY.md",
+        "tests/memory-contract-roster-guard.test.ts",
+        "memory-contract/v1/generate-contract.mjs",
+        "src/services/tool-registry.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:17.001Z",
+      "source_file_hashes": {
+        "memory-contract/v1/INVENTORY.md": "c52a5f67f7cb17c6344e815459c96f5d2f797bc3",
+        "memory-contract/v1/generate-contract.mjs": "596da6dd861553aa29a512ba699899424732485c",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/memory-contract-roster-guard.test.ts": "4b30b1181945497d4ba3a4123208f4b73de1fae4"
       }
     },
     {
@@ -1099,25 +1201,6 @@
       "updated_at": "2026-09-25T22:26:43.002Z"
     },
     {
-      "id": "304fb583-7651-44f4-a038-61bf9927db8b",
-      "type": "learning",
-      "title": "Changing doer-output.json requires regenerating auto-sprint.js schemas and the happy-path golden",
-      "summary": "Editing agents/schemas/doer-output.json breaks the apra-pm auto-sprint schema drift test and the mock-sprint-happy-path golden transcript, which embeds the schema in the doer prompt.",
-      "symbols": [],
-      "source_files": [
-        "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs",
-        "packages/apra-fleet-se/test/golden-transcript.test.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-10-22T05:09:50.606Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/apra-pm/agents/schemas/doer-output.json": "58fffe7c86aa875100bc8b66769c43a462cc3111",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-schemas-drift.test.mjs": "eaca88fa5ff10f41b4acd11099776d9e78415b0e",
-        "packages/apra-fleet-se/test/golden-transcript.test.mjs": "9ec222f8856aa6a5935b49d144ae6caf2fd05ee9"
-      }
-    },
-    {
       "id": "31c92717-bded-496b-8a7b-a5f511e028f3",
       "type": "learning",
       "title": "New fleet-sprint modules must be registered in guarded-modules.mjs",
@@ -1243,6 +1326,67 @@
       }
     },
     {
+      "id": "3b17f34a-6437-4ceb-9cdf-ae858abf2fd3",
+      "type": "learning",
+      "title": "Full npm test can exceed the per-suite wall-clock limit on a loaded Windows host; raise APRA_TEST_TIMEOUT_MS",
+      "summary": "On a loaded Windows dev host, the root vitest suite (25 min limit) and apra-fleet-se (20 min) were killed by scripts/run-all-tests.mjs. Raise APRA_TEST_TIMEOUT_MS for that run; APRA_TEST_SUITES_JSON exists only so the runner's own timeout test can drive it, not for scoping runs.",
+      "symbols": [],
+      "source_files": [
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T20:57:11.670Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "bfa7ff7a8eba998363f061237c9934491ce0e637"
+      }
+    },
+    {
+      "id": "3c90444a-5f20-488e-a540-b9fcec4d661a",
+      "type": "knowledge",
+      "title": "KB embed queue is inert until attachEmbedder is called; kick() is a no-op without a source",
+      "summary": "SqliteProvider creates the vector tables and triggers on every init, so entries are always queued in kb_embed_pending. EmbedQueue.kick() returns immediately when no embedder source is attached, so nothing is embedded until a caller runs attachEmbedder.",
+      "symbols": [
+        "EmbedQueue",
+        "attachEmbedder",
+        "ensureModel",
+        "VectorStore"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/embed-queue.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/embedding/vector-store.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:29:27.966Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/embed-queue.ts": "b60ed13b010723dd64dd010399f2a02c9bb8e793",
+        "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f"
+      }
+    },
+    {
+      "id": "3dc03c1a-85be-4cf9-9331-fdffc420c4c8",
+      "type": "knowledge",
+      "title": "Hybrid kb_query returns null from hybridRows without a ready embedder",
+      "summary": "SqliteProvider.hybridRows returns null unless an embedder is attached and in state ready, so the plain keyword path runs and ranks by keywords, anchors and trust priors alone. Loading a model never changes a query it cannot help.",
+      "symbols": [
+        "hybridRows",
+        "guardKeywordTop",
+        "keywordGuardFor",
+        "QUERY_EMBED_DEADLINE_MS"
+      ],
+      "source_files": [
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/hybrid-rank.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T08:37:03.520Z",
+      "source_file_hashes": {
+        "src/services/knowledge/hybrid-rank.ts": "2522f334bdc0bbdb666c2a00202975f53e43f7ac",
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f"
+      }
+    },
+    {
       "id": "3fe69283-7266-44c7-9f6d-d376847b4873",
       "type": "knowledge",
       "title": "A hostVerifier throw reaches connectWithTOFU as the client 'error' event, so the TOFU heal path is the single host-key re-accept point",
@@ -1260,6 +1404,34 @@
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-10-06T10:58:58.488Z"
+    },
+    {
+      "id": "4057bbd5-24cd-4d1b-add6-d1f5a1fc4ac4",
+      "type": "knowledge",
+      "title": "KB vector rebuild is claimed via kb_index_meta owner+heartbeat; expired claims are taken over",
+      "summary": "EmbedQueue.ensureModel claims a model or vector-index-version rebuild inside BEGIN IMMEDIATE by writing vec_rebuild_owner and vec_rebuild_heartbeat to kb_index_meta. While another owner's heartbeat is younger than REBUILD_STALE_MS (30s), other handles are blocked. A live handle takes over an older claim and finishes draining kb_embed_pending.",
+      "symbols": [
+        "EmbedQueue",
+        "ensureModel",
+        "expiredForeignClaim",
+        "finishDrain",
+        "EMBEDDABLE_COLUMNS",
+        "VectorStore"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/embed-queue.ts",
+        "src/services/knowledge/embedding/vector-store.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "tests/knowledge/kb-embed-queue.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:07:30.265Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/embed-queue.ts": "b60ed13b010723dd64dd010399f2a02c9bb8e793",
+        "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
+        "src/services/knowledge/sqlite-provider.ts": "4c18a306037d7320899d5fe0ab5c7e371fe7ef4f",
+        "tests/knowledge/kb-embed-queue.test.ts": "5adf901fbe4bafdedfee032c7e9075b37ad89a55"
+      }
     },
     {
       "id": "416532bd-32a5-4056-8cb5-03f2219c2870",
@@ -2033,6 +2205,27 @@
       }
     },
     {
+      "id": "60e41f7b-2852-425f-ad7b-daefbbef15ba",
+      "type": "knowledge",
+      "title": "APRA_FLEET_KB_EMBED=off is read at provider build; live e2e must delete it for the child server",
+      "summary": "kbEmbedderSource() reads APRA_FLEET_KB_EMBED when a SqliteProvider is built. tests/setup.ts sets it to off for vitest, so a spawned built server in an e2e test inherits off unless the test deletes it from the child env.",
+      "symbols": [
+        "kbEmbedderSource"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-providers.ts",
+        "tests/setup.ts",
+        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T09:18:14.043Z",
+      "source_file_hashes": {
+        "src/services/knowledge/kb-providers.ts": "cf74e6e23ae7857cc7ba694d89ea192ed8836274",
+        "tests/knowledge/kb-embedding-switch-live-server-e2e.test.ts": "cbbedaece96daefc9d71dcbe76edb32c4584594b",
+        "tests/setup.ts": "48de243e056fb1644455f264fb735f74f4b0259c"
+      }
+    },
+    {
       "id": "64bedb7a-8a2d-46ba-9586-6254a88f6dcd",
       "type": "knowledge",
       "title": "dispatchReview has exactly two consumers, Review and Re-Review, not three",
@@ -2246,6 +2439,29 @@
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-09-25T22:26:31.774Z"
+    },
+    {
+      "id": "6ba4c4e3-846c-468b-8262-1defac3d0d90",
+      "type": "knowledge",
+      "title": "embedding.model config readers never quote the KB config file",
+      "summary": "readEmbeddingModelSetting and readEmbeddingModelSettingChecked in kb-config.ts give fixed reasons for an unreadable file, never the JSON.parse message, because that message can repeat the encrypted token. A bad embedding key falls back to the default model and never affects reading the provider or tool profile.",
+      "symbols": [
+        "readEmbeddingModelSetting",
+        "readEmbeddingModelSettingChecked",
+        "resolveEmbeddingModel"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-config.ts",
+        "src/services/knowledge/embedding/profiles.ts",
+        "tests/knowledge/embedding-profiles.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:59:11.077Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/profiles.ts": "3807650103aa377e0efe848aa2934c1466e741f9",
+        "src/services/knowledge/kb-config.ts": "0fccd7dc0a75bcb74908e7711a45b95e882fa12b",
+        "tests/knowledge/embedding-profiles.test.ts": "156068d4bc5ec30c23c50e7a2297e4a90f970e87"
+      }
     },
     {
       "id": "70f0e881-49d9-40eb-85ab-ff9c8868f49b",
@@ -2658,6 +2874,26 @@
       "updated_at": "2026-09-25T22:26:32.922Z"
     },
     {
+      "id": "7ff6e3d3-bfb7-4b86-b464-c1d728d381b7",
+      "type": "learning",
+      "title": "Cross-tier refusal: session set refused when persistent tier holds an expired record",
+      "summary": "Refines credentialSetKeepingRestrictions single re-set rule: a session-tier set is refused, nothing written, when the persistent tier holds an expired record for the name; register_member's OOB store applies the same check.",
+      "symbols": [
+        "sessionSetBlockedByExpiredPersistent",
+        "credentialSetKeepingRestrictions"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/register-member.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T17:23:44.204Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+      }
+    },
+    {
       "id": "81df596b-4490-4862-8cef-3ad5ee7c0785",
       "type": "knowledge",
       "title": "fleet_status kb credential health is per host, read from kb-http-auth-state by URL",
@@ -2960,6 +3196,37 @@
       }
     },
     {
+      "id": "8ec6bb9a-4a95-44e9-9cac-269d9a33a7a5",
+      "type": "knowledge",
+      "title": "KB-off sprint: execute_prompt kb_off gates kb_* by server marker (local members) and CLI deny (claude)",
+      "summary": "execute_prompt kb_off:true holds an in-memory per-member KB-off marker (src/services/kb-off-members.ts) on the server that received the call, for exactly the call duration: non-engine member sessions that server opens meanwhile register no kb_* tool and their kb_* calls get E-KB-OFF. That covers local members only; a remote member session uses its own server. The dispatch is also given --disallowedTools for every kb_* tool where the provider has deniedToolsFlag (claude); other providers on remote members are not gated and the engine WARNs from the session_stats delta.",
+      "symbols": [
+        "beginMemberKbOff",
+        "memberKbOffState",
+        "kbOffDeniedToolNames",
+        "scopeGatedServer",
+        "executePrompt"
+      ],
+      "source_files": [
+        "src/services/kb-off-members.ts",
+        "src/services/tool-registry.ts",
+        "src/tools/execute-prompt.ts",
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "tests/member-kb-off-scope.test.ts",
+        "src/providers/claude.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:13.373Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
+        "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "src/tools/execute-prompt.ts": "122c0db250fc968b7080243fcd03c1f7c84d5d45",
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
+      }
+    },
+    {
       "id": "8fdf21fa-e64c-43d2-a22a-edfd21bd6791",
       "type": "knowledge",
       "title": "Three distinct git-credential-helper file shapes exist across member OS/shell combinations",
@@ -3004,6 +3271,30 @@
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "e5edd33422f2e78aea2c502ca12c705be5587c18",
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "a01b0f62989bdf097a758b2c307178983b7902c2",
         "packages/apra-fleet-se/fleet-sprint/runner.js": "8f006a00b167c90dc5610845023295eaf3ec940c"
+      }
+    },
+    {
+      "id": "90c3f6a7-b4a1-4806-b121-52d004ac73ff",
+      "type": "knowledge",
+      "title": "Server-spawned secret --set carries --launched-by-server and pauses on refusal",
+      "summary": "getAuthCommand appends SERVER_LAUNCHED_FLAG (--launched-by-server) to every server-spawned 'secret --set'. The CLI waits for 'Press Enter to close' before exit 1 only on a refused outcome, and only when this flag or --ask-persist is present and stdin is a TTY (no TTY: no pause, still exit 1); no_pending and no_server outcomes never pause.",
+      "symbols": [
+        "getAuthCommand",
+        "SERVER_LAUNCHED_FLAG",
+        "handleSet",
+        "waitForEnterToClose"
+      ],
+      "source_files": [
+        "src/services/auth-socket.ts",
+        "src/cli/secret.ts",
+        "tests/secret-cli.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-02T00:08:03.348Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "e74698036d13854b62c860ee3bea096f2cb9a105",
+        "src/services/auth-socket.ts": "210846a771ffbfd7b910e11287ec897ab16d0b43",
+        "tests/secret-cli.test.ts": "2d2a17381a4d62e67e407c0d2cf1e65bb2fa9cd9"
       }
     },
     {
@@ -3334,6 +3625,27 @@
       }
     },
     {
+      "id": "9d4c1147-e571-449b-9aa6-5ca32cceb995",
+      "type": "knowledge",
+      "title": "auto-start.mjs releases the client lock on Windows SIGHUP/SIGBREAK, exits only as sole listener",
+      "summary": "On win32, while autoStartFleetServer holds client-autostart.lock, it listens for SIGHUP and SIGBREAK and releases the lock synchronously. It calls proc.exit(128+n) only when no other listener remains for that signal, so a host like the supervisor keeps control of its own stop. deps.platform also selects the binary name in resolveFleetStartCommand.",
+      "symbols": [
+        "autoStartFleetServer",
+        "holdConsoleCloseRelease",
+        "AUTOSTART_CONSOLE_CLOSE_SIGNALS"
+      ],
+      "source_files": [
+        "packages/apra-fleet-client/src/client/auto-start.mjs",
+        "packages/apra-fleet-client/test/auto-start-console-close.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-11-30T21:33:28.738Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-client/src/client/auto-start.mjs": "e47491504eac8e4ff2fde01aebd2ed9b9f7ef632",
+        "packages/apra-fleet-client/test/auto-start-console-close.test.mjs": "88b954f89bf85bf4250c3726475e6da05074949e"
+      }
+    },
+    {
       "id": "9db85b59-1883-43cf-8357-717914e3c8b9",
       "type": "knowledge",
       "title": "The needs_decision pause keeps member reservations; only a pause that released re-reserves on resume",
@@ -3613,6 +3925,29 @@
       }
     },
     {
+      "id": "aa234488-105b-4702-ad0c-3b566d316029",
+      "type": "knowledge",
+      "title": "ModelStore download: resume, proxy and sha256 rules and the folder layout",
+      "summary": "ModelStore puts files in <modelsDir>/<owner>/<name>@<rev>/ only after every pinned sha256 passes, via an atomic rename. Bytes survive a failure in <name>@<rev>.partial, locked to one process by <name>@<rev>.partial.lock. Resumes use HTTP Range; a 200 or 416 answer restarts the file. fetchDownload builds an undici EnvHttpProxyAgent per call.",
+      "symbols": [
+        "ModelStore",
+        "fetchDownload",
+        "MODEL_DOWNLOAD_STALL_MS"
+      ],
+      "source_files": [
+        "src/services/knowledge/embedding/model-store.ts",
+        "tests/knowledge/kb-model-download-network.test.ts",
+        "tests/knowledge/kb-model-store-download.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:59:14.571Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/model-store.ts": "9efcca1ea91c8b199ccb598145807f7b3c7e3e95",
+        "tests/knowledge/kb-model-download-network.test.ts": "202e9451106a59874cbcc33ab181260c1152b0e1",
+        "tests/knowledge/kb-model-store-download.test.ts": "d9fd88b9a09501c60d34a274c4ae9f6ceca08e77"
+      }
+    },
+    {
       "id": "aab21b69-5485-43fd-b9f3-9bf4fa0f62bb",
       "type": "knowledge",
       "title": "kb_promote stamps the basis at HEAD but keeps the old hash for dirty or untracked files",
@@ -3684,6 +4019,36 @@
       }
     },
     {
+      "id": "afbce3bc-6f3c-43e5-851d-80f681a9bda2",
+      "type": "knowledge",
+      "title": "KB usage counting: engine-origin session reads bump no use_count/last_accessed",
+      "summary": "tool-registry wrapTool runs every engine-origin call inside runWithoutUsageCounting (kb-usage-counting.ts). SqliteProvider.query/touch skip the bump there, so kb_stats hit_rate counts agent-session reads only; over http the provider sends count_usage=false on GET /api/kb/query and in the POST /api/kb/prime body.",
+      "symbols": [
+        "runWithoutUsageCounting",
+        "runWithUsageCounting",
+        "usageCounted",
+        "wrapTool"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-usage-counting.ts",
+        "src/services/tool-registry.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/commands/kb-server.ts",
+        "tests/knowledge/kb-usage-counting.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:09.760Z",
+      "source_file_hashes": {
+        "src/commands/kb-server.ts": "0369dc6d10ceeb0e9ebf9ce3755d5c2650c268ef",
+        "src/services/knowledge/http-provider.ts": "3ce25f55f6e26e8c6d05b217f734d7816fa38c6c",
+        "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
+        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/knowledge/kb-usage-counting.test.ts": "381c1e12f1e3354c8121597450104181726379b4"
+      }
+    },
+    {
       "id": "b03effcd-0488-452b-9b49-ab21049c0ece",
       "type": "knowledge",
       "title": "runDoltStep classifies on raw dolt output but surfaces surfaceDoltFailureText(raw)",
@@ -3727,32 +4092,6 @@
       }
     },
     {
-      "id": "b306ff5c-dfd4-42a4-8834-2ed573d0fae6",
-      "type": "knowledge",
-      "title": "check-kb-bible-drift: owned entries judged against the merge-base, one-line restamp, git-decided uncommitted, run in CI",
-      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version, so a base that moved after the last merge never makes the branch own entries it did not touch. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. ci.yml runs it on pull requests.",
-      "symbols": [
-        "findOwnedDrift",
-        "mergeBaseOf",
-        "restampEntries",
-        "formatDrift"
-      ],
-      "source_files": [
-        "scripts/check-kb-bible-drift.mjs",
-        "tests/check-kb-bible-drift.test.ts",
-        "docs/kb-bible-correctness.md",
-        ".github/workflows/ci.yml"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-26T03:02:15.851Z",
-      "source_file_hashes": {
-        ".github/workflows/ci.yml": "8a0230d43278672242beb16b2f791637f074ee24",
-        "docs/kb-bible-correctness.md": "0104d331dbce99b14153f5602dd5878d04f20a7c",
-        "scripts/check-kb-bible-drift.mjs": "0b0423ce7773e3a76f42345a83390ef2b95d694b",
-        "tests/check-kb-bible-drift.test.ts": "356a20cd29b4e6e29d22310bcf12d2971cfd0c7d"
-      }
-    },
-    {
       "id": "b417d1be-a8d5-4662-9b71-97c5f851dbc0",
       "type": "knowledge",
       "title": "kb_import keeps bible ids on every AUDN path; duplicates resolve via bible_id_aliases",
@@ -3774,26 +4113,6 @@
         "src/services/knowledge/bible-import.ts": "0f7245962772ebd3558ad3ae3183983284ed1ac7",
         "src/services/knowledge/sqlite-provider.ts": "e32e86971370ada69962300de4fb73e406f86bae",
         "tests/knowledge/kb-import-audn-ids-tombstone.test.ts": "94191b53d8488b9a66536be8825c57643d15e8ef"
-      }
-    },
-    {
-      "id": "b6f81e56-5051-4387-8fb4-96b2a897b36a",
-      "type": "learning",
-      "title": "auto-sprint.js is a script body: compile it as an AsyncFunction, not node --check",
-      "summary": "The shipped auto-sprint.js uses top-level await and top-level return, and its only export is export const meta on line 1. node --check rejects it even when the code is valid. apra-pm/test/auto-sprint-whole-file-parse.test.mjs compiles the whole file as an async function body.",
-      "symbols": [
-        "logWorktreeRefusals",
-        "compileWorkflowBody"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-whole-file-parse.test.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-11-25T10:54:32.220Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/apra-pm/.claude/workflows/auto-sprint.js": "25beed97d8956ef3638e47828fc2a6e47d264730",
-        "packages/apra-fleet-se/apra-pm/test/auto-sprint-whole-file-parse.test.mjs": "1eed66ad08264ab9224b03f89c8b44f47650dcac"
       }
     },
     {
@@ -3918,6 +4237,30 @@
       }
     },
     {
+      "id": "bbc08510-41ce-4c90-bfa8-c41b0435d53d",
+      "type": "knowledge",
+      "title": "credentialSetKeepingRestrictions is the single re-set rule for secret --set and credential_store_set",
+      "summary": "Both entry points store via credentialSetKeepingRestrictions in credential-store.ts: omitted network_policy/members/expiry keep the same-tier record's values, an already-passed expiry is dropped and returned as droppedExpiredAt, and a new name gets the caller's defaults (CLI allow/*, MCP confirm/*).",
+      "symbols": [
+        "credentialSetKeepingRestrictions",
+        "findCredentialInTier",
+        "credentialStoreSet",
+        "storeSecret"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/credential-store-set.ts",
+        "src/cli/secret.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T04:02:37.972Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "d183616be7797ca57155c3fa689a5f0dac8e1cd1",
+        "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
+        "src/tools/credential-store-set.ts": "171d53f262a4e1b38af356dbc4c56dae520186a2"
+      }
+    },
+    {
       "id": "bbf7c355-39f9-48a9-9ff8-74e7821b61f8",
       "type": "knowledge",
       "title": "Verify holds by below-goal open children are reported, not relaxed",
@@ -3992,6 +4335,34 @@
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "af50c1624ea6e08e2b3597fa3235487376343097",
         "src/os/windows.ts": "4e30fc426292eec7f636c70a854ae9a2f00be248"
+      }
+    },
+    {
+      "id": "bd1b0bbc-abee-45ba-ad0f-e2b11a12f8b0",
+      "type": "knowledge",
+      "title": "check-kb-bible-drift: owned entries vs merge-base and trunk, one-line restamp, --all report, run in CI",
+      "summary": "scripts/check-kb-bible-drift.mjs compares the bible committed at HEAD with the one at merge-base(HEAD, --base). An entry is branch-owned if that base bible lacks it or has a different version and it is not trunk-inherited: --trunk (default origin/main) is read at merge-base(HEAD, trunk), and an entry identical to the trunk version is inherited only when every cited file has the same blob at HEAD as there. Owned entries whose cited files' HEAD blob ids differ from source_file_hashes make it exit 1 and print the exact --restamp command; --restamp re-stamps only owned entries, refuses only when git diff HEAD shows a real change to the bible (CRLF checkouts are fine) and writes LF exporter format. --all checks every entry and reports 'N drifted of M hashed, K never hashed'; ci.yml runs the owned check (--trunk origin/main) on pull requests and --all --warn-only --summary on pushes to main.",
+      "symbols": [
+        "findOwnedDrift",
+        "ownedEntries",
+        "mergeBaseOf",
+        "restampEntries",
+        "formatDrift",
+        "allDriftCounts"
+      ],
+      "source_files": [
+        "scripts/check-kb-bible-drift.mjs",
+        "tests/check-kb-bible-drift.test.ts",
+        "docs/kb-bible-correctness.md",
+        ".github/workflows/ci.yml"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T06:25:48.818Z",
+      "source_file_hashes": {
+        ".github/workflows/ci.yml": "83da4237e63af161af2ebee1e87ff82ab8c8d01c",
+        "docs/kb-bible-correctness.md": "a979d7f844afe01e36c1ca60a07f6afbfbea5b42",
+        "scripts/check-kb-bible-drift.mjs": "dc9b5a662d15a13d77a6e76adcd90152e4928b97",
+        "tests/check-kb-bible-drift.test.ts": "928aa6bccefafd0087d83b02f76ac8356df57adc"
       }
     },
     {
@@ -5033,6 +5404,31 @@
       }
     },
     {
+      "id": "eac37735-d547-41b4-979f-f7c7623a3fea",
+      "type": "knowledge",
+      "title": "A terminal closed after an OOB refusal returns the refusal via lastRefusal",
+      "summary": "submitPassword records a validator refusal on the pending entry (lastRefusal). When the spawned terminal ends without a delivery, collectOobInput returns that refusal with refused:true instead of the generic cancelled message (also when the wait times out after a refusal); register_member appends 'Member was NOT registered.'.",
+      "symbols": [
+        "collectOobInput",
+        "submitPassword",
+        "OobCollectResult",
+        "SERVER_LAUNCHED_FLAG",
+        "waitForEnterToClose"
+      ],
+      "source_files": [
+        "src/services/auth-socket.ts",
+        "src/cli/secret.ts",
+        "src/tools/register-member.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T23:14:49.868Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "e74698036d13854b62c860ee3bea096f2cb9a105",
+        "src/services/auth-socket.ts": "210846a771ffbfd7b910e11287ec897ab16d0b43",
+        "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+      }
+    },
+    {
       "id": "eb76e49e-0a86-41ea-822d-16bb77d9e3b8",
       "type": "knowledge",
       "title": "needs-external-evidence count sees a gap bug only via integ bugsFiled",
@@ -5356,6 +5752,29 @@
       "updated_at": "2026-10-06T10:58:52.734Z"
     },
     {
+      "id": "f5b6ec39-e744-4fc4-943d-73ade93201dd",
+      "type": "knowledge",
+      "title": "KB-off gate exempts engine-origin member sessions by design",
+      "summary": "During a kb_off execute_prompt, only non-engine member sessions of that member lose kb_* tools and get E-KB-OFF. Engine-origin sessions (origin=engine) still list and call kb_* so another sprint's engine bookkeeping on the member is not refused.",
+      "symbols": [
+        "scopeGatedServer",
+        "memberKbOffState",
+        "beginMemberKbOff"
+      ],
+      "source_files": [
+        "src/services/tool-registry.ts",
+        "src/services/kb-off-members.ts",
+        "tests/member-kb-off-scope.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:28.545Z",
+      "source_file_hashes": {
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
+      }
+    },
+    {
       "id": "f5c5d252-51e0-4107-a55f-c4eba27ea15d",
       "type": "knowledge",
       "title": "gitnexus readiness fences a live analyze before meta completeness",
@@ -5494,6 +5913,21 @@
       }
     },
     {
+      "id": "fa3d50b2-4b26-4dcf-89fc-706628b6c314",
+      "type": "knowledge",
+      "title": "ModelStore stale-lock takeover is not atomic; sha256 is the real guard",
+      "summary": "claimResumeDir in model-store.ts takes over a dead holder's .partial.lock by rmSync then writeFileSync wx. Two processes racing on the same stale lock can both end up owning the .partial folder. The sha256 check is what keeps bad bytes from being installed.",
+      "symbols": [],
+      "source_files": [
+        "src/services/knowledge/embedding/model-store.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T07:07:33.877Z",
+      "source_file_hashes": {
+        "src/services/knowledge/embedding/model-store.ts": "9efcca1ea91c8b199ccb598145807f7b3c7e3e95"
+      }
+    },
+    {
       "id": "fa5f0db1-aadd-48b6-9e2b-8b2332a1ad13",
       "type": "knowledge",
       "title": "Windows running-exe lock probe: exclusive read-write open fails exactly when unlink would",
@@ -5604,6 +6038,25 @@
       ]
     },
     {
+      "id": "304fb583-7651-44f4-a038-61bf9927db8b",
+      "at": "2026-12-02T20:44:27.364Z",
+      "reason": "withdrawn",
+      "note": "The workflow this entry described was retired and its files were removed from the repository.",
+      "evidence_files": [
+        "tests/retired-name-guard.test.ts",
+        "docs/mock-sprint-family-consolidation.md"
+      ]
+    },
+    {
+      "id": "5b374615-551c-4a6d-b5c8-e1da84bee48b",
+      "at": "2026-12-01T07:15:09.608Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: the reviewer refused its re-verification: At HEAD 228a7c78, tests/member-fleet-supervisor-stop.test.ts passes timeout: PS_TIMEOUT_MS (60000) and killSignal SIGKILL to every spawnSync (psAvailable and runStop), and turns a timeout into a thrown error. The entry's claim that the file runs the PowerShell with spawnSync and no timeout no longer holds.",
+      "evidence_files": [
+        "tests/member-fleet-supervisor-stop.test.ts"
+      ]
+    },
+    {
       "id": "a05ff689-9610-4624-ac2f-301d91e83846",
       "at": "2026-11-26T08:44:07.820Z",
       "reason": "withdrawn",
@@ -5617,6 +6070,25 @@
       "id": "a098caf8-263f-4b72-b5a7-55fc3d290a07",
       "at": "2026-11-18T03:14:58.284Z",
       "reason": "demoted"
+    },
+    {
+      "id": "b6f81e56-5051-4387-8fb4-96b2a897b36a",
+      "at": "2026-12-02T20:44:27.364Z",
+      "reason": "withdrawn",
+      "note": "The workflow this entry described was retired and its files were removed from the repository.",
+      "evidence_files": [
+        "tests/retired-name-guard.test.ts",
+        "docs/install.md"
+      ]
+    },
+    {
+      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
+      "at": "2026-12-03T13:52:42.560Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: no reviewer re-verified it by the final review, the sprint's last review (retries exhausted)",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js"
+      ]
     }
   ]
 }

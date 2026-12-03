@@ -15,6 +15,7 @@ import { kbList } from '../../src/tools/kb-list.js';
 import { kbContext } from '../../src/tools/kb-context.js';
 import { kbStats } from '../../src/tools/kb-stats.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER-session reads (kb_query, kb_session_prime, kb_list, kb_context,
 // kb_stats) answer from the member's checkout bible view; FULL sessions and
@@ -77,23 +78,23 @@ beforeAll(async () => {
   // Seed the per-repo DB (the one a FULL session in this folder reads).
   const providers = await getKbProviders(repo);
   await importBibleEntries(requireSqliteProject(providers.project, 'test'), REPO);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 function fullSessionInRepo(): void {
   vi.spyOn(process, 'cwd').mockReturnValue(repo);
 }
 
-describe('MEMBER session reads come from the checkout bible view', () => {
+describe('MEMBER session reads come from the checkout bible view', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query', async () => {
     const out = JSON.parse(await asMember(() => kbQuery({ query: 'gizmo pipeline' })));
     expect(ids(out.l1_results).sort()).toEqual(['bible-1', 'bible-2', 'bible-ctx']);
@@ -140,7 +141,7 @@ describe('MEMBER session reads come from the checkout bible view', () => {
   });
 });
 
-describe('FULL session reads keep the per-repo DB', () => {
+describe('FULL session reads keep the per-repo DB', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query', async () => {
     fullSessionInRepo();
     const out = JSON.parse(await asFull(() => kbQuery({ query: 'gizmo pipeline' })));

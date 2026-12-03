@@ -19,6 +19,7 @@ import { kbSetup } from '../../src/tools/kb-setup.js';
 import { kbQuery, MEMBER_DEFAULT_LIMIT, MEMBER_SLIM_ROW_KEYS } from '../../src/tools/kb-query.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_query anchored retrieval end to end, through the real tool surface
 // (kbQuery with kb-self routing, member sessions, kb_setup, the real KB
@@ -86,7 +87,7 @@ beforeAll(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-query-anchored-e2e-'));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -94,12 +95,12 @@ afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------
 // (a) and (b): a MEMBER session over a SQLite project KB (checkout bible view).
 
-describe('member session over a SQLite project KB', () => {
+describe('member session over a SQLite project KB', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let memberId: string;
   const asMember = <T>(fn: () => Promise<T>): Promise<T> => runWithSessionMember(memberId, fn);
 
@@ -136,7 +137,7 @@ describe('member session over a SQLite project KB', () => {
       tags: [`member:${memberId}`], content_hash: '', content_hash_type: 'sha256', stale: false, flagged_for_review: false,
       author: 'test', source: 'doer', confidence: 'INFERRED', scope: 'project',
     } as KBEntryInput, { importMode: true, preferredId: 'own-inferred', verbatim: true });
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('(a) files filter: only entries citing the file or a file under the directory; the generic keyword match is excluded', async () => {
     const unfiltered = JSON.parse(await asMember(() => kbQuery({ query: 'gizmo pipeline overview', limit: 20 })));
@@ -178,7 +179,7 @@ describe('member session over a SQLite project KB', () => {
 // ---------------------------------------------------------------------------
 // (d) a 0.4.5-schema KB database opens after the upgrade with no manual step.
 
-describe('a KB built with the 0.4.5 schema', () => {
+describe('a KB built with the 0.4.5 schema', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let repo: string;
 
   beforeAll(() => {
@@ -201,7 +202,7 @@ describe('a KB built with the 0.4.5 schema', () => {
     insert.run('v045-theme', 'Handshake colours in the theme', 'The handshake banner uses the theme palette.',
       'theme body', JSON.stringify(['src/theme.ts']), now);
     db.close();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('(d) answers kb_query, plain and filtered, through the tool surface', async () => {
     const plain = JSON.parse(await kbQuery({ query: 'handshake' }, { folder: repo }));
@@ -215,7 +216,7 @@ describe('a KB built with the 0.4.5 schema', () => {
 // (c) HTTP provider against the sample kb-server (last: it switches the KB
 // config to http, removed again in afterAll).
 
-describe('member session over the http provider (sample kb-server)', () => {
+describe('member session over the http provider (sample kb-server)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let memberId: string;
   let repo: string;
   let server: http.Server;
@@ -278,7 +279,7 @@ describe('member session over the http provider (sample kb-server)', () => {
     const agent = makeTestLocalAgent({ friendlyName: `kb-anchored-http-${RUN}`, workFolder: repo });
     addAgent(agent);
     memberId = agent.id;
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterAll(async () => {
     fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -287,7 +288,7 @@ describe('member session over the http provider (sample kb-server)', () => {
     await new Promise<void>(resolve => proxy.close(() => resolve()));
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('(c) the filter is forwarded and honoured when listed; refused with E-KB-HTTP-UNSUPPORTED when not', async () => {
     const setup = JSON.parse(await kbSetup({ provider: 'http', remote: serverUrl, token }, { folder: repo }));

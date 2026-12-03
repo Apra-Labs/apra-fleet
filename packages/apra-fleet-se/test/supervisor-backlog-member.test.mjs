@@ -273,7 +273,9 @@ describe('ensureBacklogMember: refusals', () => {
             console.log = origLog;
             process.chdir(prevCwd);
             if (prevDataDir === undefined) delete process.env.FLEET_SE_DATA_DIR; else process.env.FLEET_SE_DATA_DIR = prevDataDir;
-            fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+            // Async rm: unlike rmSync it retries an EBUSY on the dir itself
+            // (Windows: a short-lived child of a probe may still have it as cwd).
+            await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         }
     });
 

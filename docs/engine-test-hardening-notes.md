@@ -66,3 +66,10 @@ should fail fast.
   too slow on a loaded Windows host. The fake child's sleep is kept longer than
   the worst-case heartbeat wait plus kill deadline by more than 60s, so a kill
   that does nothing still fails the test instead of passing by timeout.
+- Every git-spawning `tests/knowledge` suite (each top-level `describe` and each
+  hook) carries an explicit `GIT_HEAVY_TIMEOUT_MS` (30s), because the default
+  test timeout is too short for git on a loaded Windows host. A lint test
+  (`tests/knowledge-git-timeout-lint.test.ts`) enforces it. Its limits: it
+  checks only column-0 `describe(` blocks and hooks in the file itself, so a
+  file that runs git solely through a helper other than `commitWorkTree` is not
+  detected.

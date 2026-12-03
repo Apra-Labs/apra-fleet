@@ -8,6 +8,7 @@ import * as readline from 'node:readline/promises';
 import { runUninstall, deferredDeleteScript, unixNsToFileTime, type DeferredDeleteTarget } from '../src/cli/uninstall.js';
 import * as config from '../src/cli/config.js';
 import * as install from '../src/cli/install.js';
+import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-pm-assets.js';
 import { serverVersion } from '../src/version.js';
 import {
   normalizeCommandSurfaceOutput,
@@ -143,7 +144,8 @@ describe('uninstall', () => {
     const expected = fillFixturePlaceholders(readCommandSurfaceFixture('uninstall-dry-run.txt'), {
       VERSION: serverVersion,
       PM_SKILLS_DIR: claudePaths.skillsDir,
-      ARGS_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'auto-sprint-args'),
+      RETIRED_WORKFLOW: retiredPmAssetPaths(claudePaths.configDir).workflow,
+      RETIRED_SKILL_DIR: retiredPmAssetPaths(claudePaths.configDir).skillDir,
       CLI_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-sprint-cli'),
       SUPERVISOR_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-supervisor'),
       AGENTS_DIR: claudePaths.agentsDir!,
@@ -233,7 +235,7 @@ describe('uninstall', () => {
   it('cleans up settings keys', async () => {
     const mockSettings = {
       mcpServers: { 'apra-fleet': {} },
-      permissions: { allow: ['mcp__apra-fleet__*', 'other'] },
+      permissions: { allow: ['mcp__apra-fleet__*', ...RETIRED_PM_PERMISSIONS, 'other'] },
       hooks: { PostToolUse: [{ matcher: 'apra-fleet' }, { matcher: 'other' }] },
       statusLine: { command: 'fleet-statusline.sh' }
     };
@@ -393,17 +395,19 @@ describe('uninstall', () => {
     });
   });
 
-  it('removes the auto-sprint-args skill for claude PM uninstall (GAP B)', async () => {
+  it('removes the retired PM workflow and helper skill for claude PM uninstall', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { claude: { skill: 'all' } }
     }));
 
     await runUninstall(['--skill', 'pm', '--yes']);
 
-    expect(fs.rmSync).toHaveBeenCalledWith(expect.stringMatching(/[\\/]auto-sprint-args$/), expect.any(Object));
+    const retired = retiredPmAssetPaths(config.getProviderInstallConfig('claude').configDir);
+    expect(fs.rmSync).toHaveBeenCalledWith(retired.workflow, expect.any(Object));
+    expect(fs.rmSync).toHaveBeenCalledWith(retired.skillDir, expect.any(Object));
   });
 
-  it('does not remove auto-sprint-args skill for non-claude providers', async () => {
+  it('does not remove the retired PM paths for non-claude providers', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { agy: { skill: 'all' } }
     }));
@@ -411,7 +415,9 @@ describe('uninstall', () => {
     await runUninstall(['--skill', 'pm', '--yes']);
 
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
-    expect(rmCalls.some(p => p.includes('auto-sprint-args'))).toBe(false);
+    const retired = retiredPmAssetPaths(config.getProviderInstallConfig('agy').configDir);
+    expect(rmCalls).not.toContain(retired.workflow);
+    expect(rmCalls).not.toContain(retired.skillDir);
   });
 
   it('removes PM agent files (agentsDir) for claude PM uninstall', async () => {

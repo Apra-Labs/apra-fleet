@@ -32,6 +32,7 @@ import {
 } from './config.js';
 import { getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
 import { BUILTIN_WORKFLOW_NAMES } from './workflow-assets.js';
+import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { claudePluginsDir, isApraFleetStatusLine, uninstallClaudeMod } from './claude-mod.js';
 
 /**
@@ -98,7 +99,7 @@ function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean
     const skillsDirPosix = paths.skillsDir.replace(/\\/g, '/');
     const fleetSkillsDirPosix = paths.fleetSkillsDir.replace(/\\/g, '/');
     
-    const filtered = (settings.permissions.allow as string[]).filter(p => {
+    const filtered = withoutRetiredPmPermissions(settings.permissions.allow as string[]).filter(p => {
       // Remove specific MCP permission
       if (p === 'mcp__apra-fleet__*') return false;
       // Remove skills directory permissions
@@ -818,15 +819,10 @@ Options:
         if (!dryRun) fs.rmSync(paths.skillsDir, { recursive: true, force: true });
         anythingRemoved = true;
       }
-      // auto-sprint-args helper skill is claude-only, installed outside skillsDir
-      // (into <configDir>/skills/auto-sprint-args) -- see install.ts.
-      if (llm === 'claude') {
-        const argsSkillDir = path.join(paths.configDir, 'skills', 'auto-sprint-args');
-        if (fs.existsSync(argsSkillDir)) {
-          console.log(`  - Removing auto-sprint-args skill: ${argsSkillDir}`);
-          if (!dryRun) fs.rmSync(argsSkillDir, { recursive: true, force: true });
-          anythingRemoved = true;
-        }
+      // Retired assets an older release installed next to the PM skill
+      // (claude-only) -- see retired-pm-assets.ts.
+      if (llm === 'claude' && removeRetiredPmAssets(paths.configDir, dryRun).length > 0) {
+        anythingRemoved = true;
       }
       // PM agent files (role .md files, schemas/, _shared/) -- install.ts writes
       // the whole set into paths.agentsDir wholesale, so uninstall mirrors that.

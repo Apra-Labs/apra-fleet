@@ -13,20 +13,14 @@ this doc and the skill itself otherwise stand on their own.
 
 ## What pm is
 
-The package ships two surfaces that share the same agent definitions in `agents/`:
+The package ships one surface, driving the agent definitions in `agents/`:
 
 - **pm skill** -- one orchestrator session dispatches `planner`, `plan-reviewer`,
   `doer`, and `reviewer` (plus optionally `deployer` and `harvester`) via natural
   language from any provider. State lives in git files (`PLAN.md`, `progress.json`,
   `feedback.md`) and beads. Designed for provider-agnostic, interactive use.
 
-- **auto-sprint workflow** -- a deterministic JavaScript loop that drives the sprint
-  agents in fixed order until a beads-based quality goal is met. State lives
-  entirely in beads (no PLAN.md or progress.json); all routing logic is in the
-  workflow script. Claude Code only.
-
-This document describes the design intent behind the pm skill. For auto-sprint,
-see `docs/sprint-workflow.md`.
+This document describes the design intent behind the pm skill.
 
 ## State model -- git and beads
 
@@ -74,7 +68,7 @@ end.
 The planner assigns each task the exact model to run it on -- a weaker, faster model
 for mechanical work, the strongest for high-ambiguity design -- chosen from the
 models available in the current environment. In the pm skill the assignment is
-written into `PLAN.md`; in auto-sprint it is stored in beads task metadata. The
+written into `PLAN.md`. The
 orchestrator dispatches each doer with that model verbatim. The planner,
 plan-reviewer, and reviewer always run on the strongest model available, since
 planning and review are the quality gates. The reviewer escalates to at least the

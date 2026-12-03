@@ -11,6 +11,7 @@ import { runWithSessionMember } from '../../src/services/tool-scope.js';
 import { addAgent } from '../../src/services/registry.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_demote: the CONFIRMED -> INFERRED trust-withdrawal path.
 //
@@ -129,19 +130,19 @@ beforeEach(async () => {
 
   provider = new SqliteProvider(':memory:', repo);
   await provider.init();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   fs.rmSync(tmp, { recursive: true, force: true });
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------
 // Refusal matrix. One case each, every one asserting the row is unchanged.
 // ---------------------------------------------------------------------------
 
-describe('kb_demote refuses before any write', () => {
+describe('kb_demote refuses before any write', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('an unknown id', async () => {
     await expect(provider.demote('no-such-id', REASON, EVIDENCE)).rejects.toThrow('Entry not found: no-such-id');
   });
@@ -295,7 +296,7 @@ describe('kb_demote refuses before any write', () => {
 // Success path and semantics.
 // ---------------------------------------------------------------------------
 
-describe('kb_demote success path', () => {
+describe('kb_demote success path', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('lowers CONFIRMED to INFERRED, stamps demoted_at, and leaves promoted_at and source untouched', async () => {
     const id = await confirmedEntry();
     const before = row(id);
@@ -369,7 +370,7 @@ describe('kb_demote success path', () => {
 // The disk-hash regression guard.
 // ---------------------------------------------------------------------------
 
-describe('kb_demote snapshots the basis from DISK, not from the capture-time column', () => {
+describe('kb_demote snapshots the basis from DISK, not from the capture-time column', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('records the sha256 of the EDITED file, and never the capture-time source_file_hashes value', async () => {
     const basisFile = path.join(repo, 'src', 'real.ts');
     const originalSha = sha256Of(basisFile);
@@ -411,7 +412,7 @@ describe('kb_demote snapshots the basis from DISK, not from the capture-time col
 // Own-scope (ownerTag) matrix.
 // ---------------------------------------------------------------------------
 
-describe('kb_demote own-scope', () => {
+describe('kb_demote own-scope', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a FULL session (no ownerTag) can demote any row, including another member\'s', async () => {
     const id = await confirmedEntry({ tags: ['member:aaaaaaaa'] });
 
@@ -439,7 +440,7 @@ describe('kb_demote own-scope', () => {
 // The kb_demote TOOL, through its real handler.
 // ---------------------------------------------------------------------------
 
-describe('the kb_demote request schema', () => {
+describe('the kb_demote request schema', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it.each([
     ['absent', {}],
     ['empty', { evidence_files: [] }],
@@ -452,7 +453,7 @@ describe('the kb_demote request schema', () => {
   });
 });
 
-describe('the kb_demote tool handler', () => {
+describe('the kb_demote tool handler', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   // Two REAL registered local members, both anchored at the scratch repo. The
   // member path resolves its KB through the registry, so an unregistered uuid
   // never reaches the own-scope rule at all (it fails earlier with
@@ -474,11 +475,11 @@ describe('the kb_demote tool handler', () => {
       global: provider,
       projectSlug: 'test',
     } as never);
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterEach(() => {
     restoreRegistry();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('returns {id, previous_confidence, new_confidence} as a JSON string', async () => {
     const id = await confirmedEntry();
@@ -525,7 +526,7 @@ describe('the kb_demote tool handler', () => {
 // HttpKbProvider.
 // ---------------------------------------------------------------------------
 
-describe('HttpKbProvider.demote', () => {
+describe('HttpKbProvider.demote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('with the KB server unreachable: a typed E-KB-HTTP-UNREACHABLE, and NOTHING is written to a local store', async () => {
     const fallback = new SqliteProvider(':memory:', repo);
     await fallback.init();
@@ -568,7 +569,7 @@ describe('HttpKbProvider.demote', () => {
 // asserts init() backfills them as a harmless, caught ALTER TABLE ADD COLUMN,
 // with the pre-existing row still readable AND still demotable afterwards.
 
-describe('the demoted_at / demoted_basis_hashes migration is guarded and backfills', () => {
+describe('the demoted_at / demoted_basis_hashes migration is guarded and backfills', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('re-adds both columns on re-init after they are dropped, and a pre-existing row stays readable and demotable', async () => {
     const dbPath = path.join(tmp, 'migration.sqlite');
 

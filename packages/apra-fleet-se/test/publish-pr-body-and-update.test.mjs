@@ -281,9 +281,9 @@ describe('the multi-line body reaches the provider byte-for-byte (create + updat
                 assert.ok(payload[p.bodyField].includes('\n- task A: unit tests green (12/12)\n- task B'));
             });
             test(`${p.provider} update-pull-request (${t.label})`, () => {
-                const built = buildUpdatePrCommand({ provider: p.provider, ...p.coords, pull_request_id: 7, title: 'Auto-sprint [PASS]: feat/widgets', body, token: 'tok', os: t.os, shell: t.shell });
+                const built = buildUpdatePrCommand({ provider: p.provider, ...p.coords, pull_request_id: 7, title: 'fleet-sprint [PASS]: feat/widgets', body, token: 'tok', os: t.os, shell: t.shell });
                 const payload = t.decode(built);
-                assert.deepEqual(payload, { title: 'Auto-sprint [PASS]: feat/widgets', [p.bodyField]: body });
+                assert.deepEqual(payload, { title: 'fleet-sprint [PASS]: feat/widgets', [p.bodyField]: body });
             });
         }
     }
@@ -666,7 +666,7 @@ describe('Publish PR: a relaunch rewrites the existing PR for the new verdict', 
     });
 
     test('a pre-format PR (no history marker) is rewritten cleanly with fresh history', async () => {
-        const gh = fakeGitHub({ existing: { title: 'Auto-sprint [ABORTED]: feat/x', body: 'Automated sprint ABORTED.\n\nError code: X' } });
+        const gh = fakeGitHub({ existing: { title: 'fleet-sprint [ABORTED]: feat/x', body: 'Automated sprint ABORTED.\n\nError code: X' } });
         await publish({ gh, verdict: 'PASS', notes: 'ok', runId: 'run-9', member: 'pub-legacy' });
         assert.equal(gh.pr.title, 'fleet-sprint [PASS]: feat/x');
         assert.deepEqual(parseRunHistory(gh.pr.body).map((e) => e.run), ['run-9']);
@@ -674,17 +674,17 @@ describe('Publish PR: a relaunch rewrites the existing PR for the new verdict', 
     });
 
     test('an update that fails twice with auth errors self-heals once then degrades loudly (WARNING), never throws', async () => {
-        const gh = fakeGitHub({ existing: { title: 'Auto-sprint [FAIL]: feat/x', body: '' }, failUpdateOnce: 2 });
+        const gh = fakeGitHub({ existing: { title: 'fleet-sprint [FAIL]: feat/x', body: '' }, failUpdateOnce: 2 });
         const { result, logs } = await publish({ gh, verdict: 'PASS', notes: 'ok', runId: 'run-3', member: 'pub-auth' });
         assert.deepEqual(result, { pushed: true });
         assert.deepEqual(gh.calls, ['POST', 'GET', 'PATCH', 'PATCH']);
-        assert.equal(gh.pr.title, 'Auto-sprint [FAIL]: feat/x', 'the PR is left as it was');
+        assert.equal(gh.pr.title, 'fleet-sprint [FAIL]: feat/x', 'the PR is left as it was');
         assert.ok(logs.some((m) => m.includes('auth-classified failure') && m.includes('update-pull-request')), JSON.stringify(logs));
         assert.ok(logs.some((m) => m.includes('WARNING') && m.includes('could NOT be updated') && m.includes('HTTP 401')), JSON.stringify(logs));
     });
 
     test('a single auth failure on the update self-heals and the retry lands', async () => {
-        const gh = fakeGitHub({ existing: { title: 'Auto-sprint [FAIL]: feat/x', body: '' }, failUpdateOnce: 1 });
+        const gh = fakeGitHub({ existing: { title: 'fleet-sprint [FAIL]: feat/x', body: '' }, failUpdateOnce: 1 });
         await publish({ gh, verdict: 'PASS', notes: 'ok', runId: 'run-4', member: 'pub-auth-heal' });
         assert.deepEqual(gh.calls, ['POST', 'GET', 'PATCH', 'PATCH']);
         assert.equal(gh.pr.title, 'fleet-sprint [PASS]: feat/x');
@@ -728,7 +728,7 @@ describe('finalizeAbort: an abort on a branch with an existing PR rewrites it as
     });
 
     test('an update failure logs a WARNING, leaves the PR as it was and never throws', async () => {
-        const gh = fakeGitHub({ existing: { title: 'Auto-sprint [PASS]: feat/x', body: 'old' } });
+        const gh = fakeGitHub({ existing: { title: 'fleet-sprint [PASS]: feat/x', body: 'old' } });
         const origExec = gh.exec;
         gh.exec = (cmd) => (/-X PATCH/.test(cmd)
             ? { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${JSON.stringify({ message: 'Server Error' })}\n500`, stderr: '' } }
@@ -736,7 +736,7 @@ describe('finalizeAbort: an abort on a branch with an existing PR rewrites it as
         const { result, logs } = await abortRun({ gh, member: 'abort-warn' });
         assert.equal(result.reason, 'already-exists');
         assert.equal(result.pushed, true);
-        assert.equal(gh.pr.title, 'Auto-sprint [PASS]: feat/x');
+        assert.equal(gh.pr.title, 'fleet-sprint [PASS]: feat/x');
         assert.ok(logs.some((m) => m.includes('WARNING') && m.includes('could NOT update the existing PR') && m.includes('HTTP 500')), JSON.stringify(logs));
     });
 });

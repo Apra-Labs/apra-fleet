@@ -20,6 +20,7 @@ import { kbInvalidate } from '../../src/tools/kb-invalidate.js';
 import { kbFreshnessSweep } from '../../src/tools/kb-freshness-sweep.js';
 import { kbFeedback } from '../../src/tools/kb-feedback.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // MEMBER-session writes and own-scope operations, all on the machine's per-repo
 // DB: captures are tagged member:<caller uuid>; an explicit INFERRED/UNVERIFIED
@@ -90,19 +91,19 @@ beforeAll(async () => {
   bKnowledge = await capture(asB, 'Gizmo bravo fact', { symbols: ['bravoOnly'] });
   aCtx = await capture(asA, 'Gizmo alpha context', { type: 'context-cache' });
   bCtx = await capture(asB, 'Gizmo bravo context', { type: 'context-cache', symbols: ['bravoCtx'] });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(() => {
   resetMemberBibleViews();
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_capture in a MEMBER session', () => {
+describe('kb_capture in a MEMBER session', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('stores the entry in the per-repo DB tagged member:<caller uuid>, after the caller tags', () => {
     expect(row(aKnowledge)).toBeDefined();
     expect(JSON.parse(row(aKnowledge)!.tags as unknown as string)).toEqual(['caller-tag', `member:${memberA}`]);
@@ -123,7 +124,7 @@ describe('kb_capture in a MEMBER session', () => {
   });
 });
 
-describe('explicit INFERRED/UNVERIFIED reads return only the caller\'s own entries', () => {
+describe('explicit INFERRED/UNVERIFIED reads return only the caller\'s own entries', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query', async () => {
     const a = JSON.parse(await asA(() => kbQuery({ query: 'gizmo', confidence: [...UNCONFIRMED], expand_related: true })));
     expect(ids(a.l1_results).sort()).toEqual([aCtx, aKnowledge].sort());
@@ -180,7 +181,7 @@ describe('explicit INFERRED/UNVERIFIED reads return only the caller\'s own entri
 // there, and demotionCandidates-style reads always come back empty. This
 // fails against pre-fix routing: own_scope did not exist, so the only way to
 // ask for "my own CONFIRMED rows" was the unsatisfiable bible-view tag filter.
-describe('own_scope: true reads the caller\'s own CONFIRMED rows from the per-repo DB', () => {
+describe('own_scope: true reads the caller\'s own CONFIRMED rows from the per-repo DB', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const biblePath = (): string => path.join(repo, '.fleet', 'kb-canonical.json');
   const bibleOnlyId = `bible-only-${RUN}`;
   let aConfirmed: string;
@@ -224,12 +225,12 @@ describe('own_scope: true reads the caller\'s own CONFIRMED rows from the per-re
       }],
     }));
     resetMemberBibleViews();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   afterAll(() => {
     fs.rmSync(biblePath(), { force: true });
     resetMemberBibleViews();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('the default CONFIRMED read is served by a LIVE bible view whose row is untagged, so an own-tagged read there is unsatisfiable', async () => {
     // The view really does answer, and it answers with the row stripped of
@@ -312,7 +313,7 @@ describe('own_scope: true reads the caller\'s own CONFIRMED rows from the per-re
   });
 });
 
-describe('kb_promote in a MEMBER session acts only on own entries', () => {
+describe('kb_promote in a MEMBER session acts only on own entries', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('promoting another member\'s entry is the same typed not-found as an unknown id, and changes nothing', async () => {
     const before = row(aKnowledge);
     const unknown = await asB(() => kbPromote({ id: 'no-such-entry', reason: REASON })).catch(e => e as Error);
@@ -330,7 +331,7 @@ describe('kb_promote in a MEMBER session acts only on own entries', () => {
   });
 });
 
-describe('kb_invalidate {files} in a MEMBER session acts only on own entries', () => {
+describe('kb_invalidate {files} in a MEMBER session acts only on own entries', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('invalidates the caller\'s context-cache entry for the file and leaves the other member\'s untouched', async () => {
     const bBefore = row(bCtx);
     const out = JSON.parse(await asA(() => kbInvalidate({ files: ['src/gizmo.ts'] })));
@@ -340,7 +341,7 @@ describe('kb_invalidate {files} in a MEMBER session acts only on own entries', (
   });
 });
 
-describe('kb_feedback in a MEMBER session', () => {
+describe('kb_feedback in a MEMBER session', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('is a typed no-op: E-MEMBER-VIEW-READ-ONLY, the DB unchanged', async () => {
     const countBefore = rowCount();
     const targetBefore = row(aKnowledge);
@@ -370,7 +371,7 @@ describe('kb_feedback in a MEMBER session', () => {
 // also admits SUPERSEDED rows, which demote() does refuse, so dropping those
 // is the caller's job; the contract text says so rather than leaving it
 // implicit.
-describe('own_scope: the eligibility set kb_demote accepts is expressible', () => {
+describe('own_scope: the eligibility set kb_demote accepts is expressible', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let staleId: string;
   let flaggedId: string;
   let supersededId: string;
@@ -452,7 +453,7 @@ describe('own_scope: the eligibility set kb_demote accepts is expressible', () =
     const discarded = await db.discard([supersededId]);
     expect(discarded.discarded).toEqual([supersededId]);
     expect(row(supersededId)!.superseded_at).not.toBeNull();
-  });
+  }, GIT_HEAVY_TIMEOUT_MS);
 
   it('the DEFAULT own_scope read still drops stale, disputed and superseded rows (own_scope moves no default)', async () => {
     const out = JSON.parse(await asA(() => kbQuery({ query: 'sprocket', limit: 50, own_scope: true })));

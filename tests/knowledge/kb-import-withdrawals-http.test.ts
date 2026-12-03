@@ -11,6 +11,7 @@ import { FLEET_DIR } from '../../src/paths.js';
 import { addAgent } from '../../src/services/registry.js';
 import { runWithSessionMember } from '../../src/services/tool-scope.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // kb_import under an http project KB: no entry is imported, but the merged
 // base bible's "withdrawn" tombstones are replayed in ONE POST /api/kb/withdraw
@@ -107,7 +108,7 @@ beforeAll(async () => {
     port = (server.address() as { port: number }).port;
     resolve();
   }));
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   answers = new Map([
@@ -118,12 +119,12 @@ beforeEach(async () => {
   const result = JSON.parse(await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token: TOKEN }, { folder: repo }));
   expect(result.success).toBe(true);
   seen = [];
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
@@ -133,9 +134,9 @@ afterAll(async () => {
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb_import replays merged withdrawals to the KB server (http)', () => {
+describe('kb_import replays merged withdrawals to the KB server (http)', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('base ref: exactly one POST /api/kb/withdraw carrying the withdrawn tombstone only; outcomes reported', async () => {
     const report = await importAt('refs/remotes/origin/main');
     expect(sent()).toEqual(['POST /api/kb/withdraw']);

@@ -205,6 +205,12 @@ export interface QueryOptions {
   l1_only?: boolean;
   limit?: number;
   ids?: string[];
+  // INTERNAL ONLY (tests and eval): ranked lists to leave out of the fusion.
+  // Not on kbQuerySchema or the HTTP route.
+  disable_lists?: Array<'keyword' | 'semantic'>;
+  // INTERNAL ONLY (tests and eval): override the active model's semantic
+  // similarity floor. Not on kbQuerySchema or the HTTP route.
+  semantic_floor?: number;
 }
 
 export interface KBResult {

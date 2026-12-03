@@ -602,6 +602,11 @@ export function defaultBuildVersion() {
  *     Unpushed-beads launch preflight (see beads-pushed-check.mjs): pending
  *     true -> 409 with the push remedy; null -> launch proceeds with a
  *     warning; absent -> no check.
+ *   beadsSize?: { getWarning: () => string|null },
+ *     src/supervisor/beads-size.mjs's createBeadsSizeMonitor() handle. When
+ *     its cached last check is over threshold (or failed), launch() adds the
+ *     message to `warnings` (and `beadsSizeWarning`) and writes it at the top
+ *     of the run log. Never blocks a launch; absent -> no size warning.
  *   beadsIdentity?: { get: () => object|null },
  *     src/supervisor/beads-identity.mjs's createBeadsIdentityState() handle.
  *     When present, launch() records toBeadsSummary(get()) as the ledger
@@ -623,7 +628,7 @@ export function defaultBuildVersion() {
 const LAUNCH_FIELDS = new Set([
     'issue', 'target_issue', 'branch', 'base', 'base_branch', 'members', 'goal',
     'maxCycles', 'allowMissingMembers', 'requirementsFile', 'roleMap', 'budget',
-    'phases', 'kbDemotionLoop', 'tierPolicy', 'tierOverrides', 'decisionNotify',
+    'phases', 'kbDemotionLoop', 'kb', 'tierPolicy', 'tierOverrides', 'decisionNotify',
     'overrideRelaunchGate',
 ]);
 // Known sprint/CLI arguments the launch API deliberately does not accept.
@@ -649,6 +654,9 @@ export function createSprintController(deps = {}) {
     // Launch preflight: () => Promise<{ pending: boolean|null, why?: string }>.
     // Absent (tests, older wiring) -> no unpushed-beads check.
     const checkBeadsPushed = typeof deps.checkBeadsPushed === 'function' ? deps.checkBeadsPushed : null;
+    // Beads database size (beads-size.mjs monitor): the CACHED last check's
+    // message, never a new measurement on the launch path. Warn only.
+    const beadsSizeHandle = deps.beadsSize && typeof deps.beadsSize.getWarning === 'function' ? deps.beadsSize : null;
     const backlogMemberHandle = deps.backlogMember && typeof deps.backlogMember.get === 'function' ? deps.backlogMember : null;
     // ({ member, holder }) => Promise<{ ok: boolean, error?: string }>: releases
     // one member's fleet-server reservation, conditional on `holder`. Absent ->
@@ -793,6 +801,16 @@ export function createSprintController(deps = {}) {
             }
             kbDemotionLoop = body.kbDemotionLoop;
         }
+        // kb (optional): the KB switch for this sprint, "on" (the engine
+        // default) or "off" -- the same values as the CLI's --kb. Anything else
+        // is a 400 before any spawn; omitted means no flag (engine default).
+        let kb;
+        if (body.kb !== undefined) {
+            if (body.kb !== 'on' && body.kb !== 'off') {
+                throw new ApiError(400, `kb must be "on" or "off", got ${JSON.stringify(body.kb)}`, 'kb');
+            }
+            kb = body.kb;
+        }
         // tierPolicy (optional preset, default balanced) and tierOverrides
         // (object or JSON string): validated with the engine's own
         // resolveTierPolicy so a bad value is a 400 naming the field before
@@ -806,7 +824,7 @@ export function createSprintController(deps = {}) {
         try { resolveTierPolicy(body.tierPolicy, tierOverrides); }
         catch (err) { throw new ApiError(400, err.message, 'tierOverrides'); }
         const tierPolicy = body.tierPolicy ?? DEFAULT_TIER_POLICY;
-        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, decisionNotify };
+        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify };
     }
 
     // -- GET /api/members : list_members + live-reservation overlay -----------
@@ -847,7 +865,7 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
-        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, decisionNotify } = validateLaunchRequest(body);
+        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify } = validateLaunchRequest(body);
         // An '@file' roleMap is a CLI-only convenience: over HTTP it would make
         // the supervisor read an arbitrary server-side path named by the request
         // body, and the alias warning could not be computed from it. Reject it.
@@ -1024,6 +1042,15 @@ export function createSprintController(deps = {}) {
             }
         }
 
+        let beadsSizeWarning = null;
+        if (beadsSizeHandle) {
+            try {
+                beadsSizeWarning = beadsSizeHandle.getWarning() || null;
+            } catch (err) {
+                beadsSizeWarning = `beads database size check failed: ${(err && err.message) || err}`;
+            }
+        }
+
         // Stale server-side reservations: a requested member whose fleet-server
         // holder is not a ledger sprint is released ONLY when the stale-holder
         // rule (isProvablyDeadHolder) proves that holder dead; otherwise the
@@ -1059,8 +1086,10 @@ export function createSprintController(deps = {}) {
             roleMap: childRoleMap,
             budget: body.budget,
             runId: sprintId,
+            ...(beadsSizeWarning ? { logPreamble: [`WARNING: ${beadsSizeWarning}`] } : {}),
             skipRegression,
             kbDemotionLoop,
+            kb,
             tierPolicy,
             tierOverrides: tierOverrides === undefined ? undefined : JSON.stringify(tierOverrides),
             decisionNotify,
@@ -1136,7 +1165,8 @@ export function createSprintController(deps = {}) {
             tierOverrides: tierOverrides ?? null,
             buildVersionWarning,
             ...(beadsPushWarning ? { beadsPushWarning } : {}),
-            warnings: beadsPushWarning ? [...aliasWarnings, beadsPushWarning] : aliasWarnings,
+            ...(beadsSizeWarning ? { beadsSizeWarning } : {}),
+            warnings: [...aliasWarnings, ...(beadsPushWarning ? [beadsPushWarning] : []), ...(beadsSizeWarning ? [beadsSizeWarning] : [])],
             ...(staleReleased.length > 0 ? { staleReservationsReleased: staleReleased } : {}),
         };
     }

@@ -45,6 +45,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { resolveProjectSlug } from '../../src/services/knowledge/project-slug.js';
 import { getKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -146,16 +147,16 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   for (const c of clients.splice(0)) { try { await c.close(); } catch { /* ignore */ } }
   try { await handle?.close(); } catch { /* ignore */ }
   restoreRegistry();
   fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('kb (self): two MEMBER sessions on one server each operate on their own member folder', () => {
+describe('kb (self): two MEMBER sessions on one server each operate on their own member folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_query and kb_list resolve each member\'s own KB with no scope argument; a capture by A is invisible to B', async () => {
     const alpha = await connect(members.alpha);
     const beta = await connect(members.beta);
@@ -188,7 +189,7 @@ describe('kb (self): two MEMBER sessions on one server each operate on their own
   });
 });
 
-describe('kb (self): typed E-SELF errors carry a one-line remediation', () => {
+describe('kb (self): typed E-SELF errors carry a one-line remediation', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('E-SELF-NO-WORKFOLDER when the member work folder does not exist', async () => {
     const out = await call(await connect(members.missing), 'kb_query', { query: 'anything' });
     expect(out.isError).toBe(true);
@@ -218,7 +219,7 @@ describe('kb (self): typed E-SELF errors carry a one-line remediation', () => {
   });
 });
 
-describe('kb (self): a FULL session resolves the server working folder', () => {
+describe('kb (self): a FULL session resolves the server working folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('kb_capture over a FULL session lands in the KB of the server cwd repo, not in any member KB', async () => {
     const serverRepo = gitRepo('server', true);
     vi.spyOn(process, 'cwd').mockReturnValue(serverRepo);
@@ -253,7 +254,7 @@ describe('kb (self): a FULL session resolves the server working folder', () => {
   });
 });
 
-describe('kb (self): the removed scope keys are refused, never silently stripped', () => {
+describe('kb (self): the removed scope keys are refused, never silently stripped', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('every kb_* tool listed over HTTP carries repo, repo_path, repo_remote_url only as REMOVED markers', async () => {
     const tools = (await (await connect()).listTools()).tools.filter(t => t.name.startsWith('kb_'));
     expect(tools.length).toBe(19);
@@ -286,7 +287,7 @@ describe('kb (self): the removed scope keys are refused, never silently stripped
   });
 });
 
-describe('kb (self): a REMOTE member session resolves the KB from its single known origin remote', () => {
+describe('kb (self): a REMOTE member session resolves the KB from its single known origin remote', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a remote member with one git_repos entry reads the KB for that URL\'s slug', async () => {
     // Seed the KB for the remote's slug from a local checkout of the same
     // origin (the KB file is keyed by the slug, not the folder). The entry is

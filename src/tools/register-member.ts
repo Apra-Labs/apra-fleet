@@ -10,7 +10,7 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -233,9 +233,20 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         continue;
       }
       // Credential not found — auto-create via OOB
-      const oob = await collectOobApiKey(name, 'register_member', { askPersist: true });
+      // The validator refuses a delivery whose tier choice cannot be stored, so the
+      // operator sees the refusal at delivery time instead of 'delivered'.
+      const oob = await collectOobApiKey(name, 'register_member', {
+        askPersist: true,
+        validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
+      });
+      // A refusal fallback (the terminal ended after the validator refused the
+      // delivered value) carries the refusal text; say the member was not added.
+      if (oob.refused && oob.fallback) return `${oob.fallback} Member was NOT registered.`;
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
+      // Kept after delivery: the persistent record can expire after the validator ran.
+      const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
+      if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
       credentialSet(name, plaintext, !!oob.persist, 'deny');
       resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);

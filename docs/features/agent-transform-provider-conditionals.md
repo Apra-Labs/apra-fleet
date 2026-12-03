@@ -1,6 +1,6 @@
 <!-- llm-context: This document describes the provider-conditional body-block mechanism in the agent transform pipeline -- how role-prompt PROSE (not just frontmatter tools:) is made provider-aware, and why two independent implementations of it exist and must be kept in sync. -->
 <!-- keywords: agent-transform, conditional markers, if-tool, else-tool, end-tool, resolveConditionalBody, transformAgentForAgy, transformAgentForOpenCode, transformAgentForClaude, agyToolMap, OPENCODE_NATIVE_TOOLS, split-brain -->
-<!-- see-also: ../generic-engine-boundary.md, ../agy-provider.md, ./auto-sprint-install.md -->
+<!-- see-also: ../generic-engine-boundary.md, ../agy-provider.md -->
 
 # Provider-Conditional Body Blocks in Role Prompts
 

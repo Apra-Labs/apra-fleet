@@ -25,6 +25,8 @@
 // DISPATCH_TOOL_CALLS_STATE_NAMESPACE.
 // =============================================================================
 
+import { kbOffDispatchWarning } from './kb-off.mjs';
+
 /** The value recorded for a count the engine could not establish. */
 export const UNKNOWN_COUNT = 'unknown';
 
@@ -154,6 +156,8 @@ export function createDispatchAccounting(deps = {}) {
         log = () => {},
         readTimeoutMs = SNAPSHOT_READ_TIMEOUT_MS,
         now = () => new Date().toISOString(),
+        // KB-off sprint: every record is checked for kb_* calls (kbOffDispatchWarning).
+        kbOff = false,
     } = deps;
     const store = Array.isArray(deps.store) ? deps.store : [];
     let seq = 0;
@@ -309,6 +313,10 @@ export function createDispatchAccounting(deps = {}) {
                     reason: delta.reason,
                     tier,
                 });
+                if (kbOff) {
+                    const warning = kbOffDispatchWarning(store[store.length - 1]);
+                    if (warning) log(warning);
+                }
                 publish();
             }
         },

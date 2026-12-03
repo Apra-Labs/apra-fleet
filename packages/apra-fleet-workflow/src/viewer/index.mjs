@@ -216,7 +216,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
            state.result's top-level SCALAR fields -- populated (or hidden,
            when empty) by renderState() below. Core never knows what keys
            live inside 'result'; any richer, workflow-specific rendering
-           (e.g. auto-sprint's verdict badge/PR link) is layered on by a
+           (e.g. a verdict badge/PR link) is layered on by a
            dashboard extension's own js, not here. -->
       <div class="stats-banner" id="result-strip" style="display: none;"></div>
       <!-- (apra-fleet-p2to.2.1) 'paused since <ts>' badge + reason card --
@@ -687,7 +687,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
                             // completed activity may carry -- never on
                             // act.type, act.label, act.member, or any
                             // role/phase name (the HARD CONSTRAINT from
-                            // apra-fleet-eft.69: no auto-sprint-specific
+                            // apra-fleet-eft.69: no workflow-specific
                             // special-casing in viewer code):
                             //   1. hasField('error') true -> render the error
                             //      block (plus Output: underneath, if any).
@@ -901,7 +901,7 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
         // registration needed. Core does not know or care what these keys
         // mean; it only knows how to display a scalar. \`workflow:result\`
         // is also dispatched (below) so a dashboard extension can layer
-        // richer, workflow-specific rendering (e.g. auto-sprint's verdict
+        // richer, workflow-specific rendering (e.g. a verdict
         // badge/PR link) on top of the same \`state.result\` object.
         const resultStrip = document.getElementById('result-strip');
         if (resultStrip) {
@@ -1065,7 +1065,7 @@ export function createDashboardViewer(workflow, opts = {}) {
     // HHMMSS-style clock key (see run-state-paths.mjs) -- this is what
     // running/<id>.json / old_runs/<id>.json are keyed by, so two runs started
     // in the same second on different days never collide. Callers that already
-    // know a meaningful id (e.g. the auto-sprint runner's own runId) can pass
+    // know a meaningful id (e.g. a workflow runner's own runId) can pass
     // opts.runId; otherwise one is generated here.
     const env = opts.env || process.env;
     // BOUNDARY-COMPAT: opts.sprintId is the pre-rename alias for opts.runId.
@@ -1111,7 +1111,7 @@ export function createDashboardViewer(workflow, opts = {}) {
         // apra-fleet-eft.37.3: `result` is the workflow script's own return
         // value, stored WHOLESALE and OPAQUELY -- core never inspects or
         // mints individual keys inside it (that used to be `verdict`/`prUrl`,
-        // auto-sprint domain concepts that have no business in the generic
+        // workflow-domain concepts that have no business in the generic
         // engine). Null until the run ends; see the 'end' handler below and
         // the generic Result-strip renderer in HTML_TEMPLATE's client script.
         result: null,
@@ -1248,7 +1248,7 @@ export function createDashboardViewer(workflow, opts = {}) {
     // core stays domain-neutral -- opts.stateSnapshotDir (default
     // `workflow-logs`, resolved under process.cwd() when relative) and
     // opts.stateSnapshotPrefix (default `run_`, giving `run_<HHMMSS>.json`).
-    // auto-sprint passes `sprint-logs`/`sprint_` explicitly so its user-facing
+    // fleet-sprint passes `sprint-logs`/`sprint_` explicitly so its user-facing
     // convention is unchanged.
     const stateSnapshotDir = opts.stateSnapshotDir || 'workflow-logs';
     const stateSnapshotPrefix = opts.stateSnapshotPrefix || 'run_';

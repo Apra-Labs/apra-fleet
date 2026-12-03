@@ -10,6 +10,7 @@ import { kbExport } from '../../src/tools/kb-export.js';
 import * as kbProvidersModule from '../../src/services/knowledge/kb-providers.js';
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { commitWorkTree } from '../helpers/commit-work-tree.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // The DEMOTION TOMBSTONE lifecycle of the committed project bible, end to end
 // against a REAL temp git repository (bare origin + clone), a REAL
@@ -145,15 +146,15 @@ beforeEach(async () => {
   vi.spyOn(kbProvidersModule, 'getKbProviders').mockResolvedValue({
     project: provider, global: provider, projectSlug: 'test',
   } as any);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   provider.close();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('bible demotion tombstones', () => {
+describe('bible demotion tombstones', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('scenario 1: a CONFIRMED id is admitted and appears in entries with NO tombstone', async () => {
     const id = await confirmedCiting('Alpha', 'src/alpha.ts');
 

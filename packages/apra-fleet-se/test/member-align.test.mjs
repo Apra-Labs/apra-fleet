@@ -48,7 +48,7 @@ import { checkMemberTopology, classifyGitFailure } from '../fleet-sprint/git-top
 import { createGitRepoFixture, probeGitRepoFixtureSupport } from './helpers/git-repo-fixture.mjs';
 
 const BASE = 'main';
-const SPRINT = 'auto-sprint/align-test';
+const SPRINT = 'fleet-sprint/align-test';
 
 // ---------------------------------------------------------------------------
 // Real-git helpers

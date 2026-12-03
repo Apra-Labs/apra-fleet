@@ -2,6 +2,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { cancelCallsForShutdown } from './mcp-client-cancel.js';
 import { fleetEvents, FleetEventMap } from './event-bus.js';
 import { getOrCreateKey, type JwtClaims } from './jwt.js';
 import { getTokenIssuer, localWorkspaceId } from './token-issuer.js';
@@ -788,6 +789,10 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
       // LOW-1: Unsubscribe all fleet event listeners
       for (const cleanup of eventCleanups) cleanup();
       // LOW-2: Close all active session McpServers before shutting down
+      // In-flight calls are cancelled, not detached -- including ones whose
+      // session a client DELETE or idle eviction already detached: nothing in
+      // this process can bound them once it exits.
+      cancelCallsForShutdown();
       for (const [, session] of sessions) {
         (session.server as any).server?.close().catch(() => {});
       }

@@ -235,7 +235,7 @@ const HARNESS_TIMEOUT_MS = Math.round(
 test('mock sprint: interactive Planner dispatch against a stalled/dead member session (no progress, pre-plan) aborts with a terminal error within its per-dispatch watchdog budget -- logged AND persisted -- releases the member reservation, and never hangs', { timeout: HARNESS_TIMEOUT_MS }, async () => {
     await withScenarioMarkers('plannerstalledsession', async () => {
         const members = ['local'];
-        const branch = 'auto-sprint/mock-plannerstalledsession';
+        const branch = 'fleet-sprint/mock-plannerstalledsession';
         const sprintId = branch;
 
         // Mirrors bin/cli.mjs's reservation bracket (apra-fleet-eft.26.1):
