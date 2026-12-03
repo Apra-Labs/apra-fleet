@@ -110,6 +110,18 @@ describe('execute_command with a live secret', () => {
     expect(out).not.toContain(TOKEN_CANARY);
   });
 
+  it('a static deny secret in the same network command refuses it before the live script runs', async () => {
+    const script = mintJs('withstatic');
+    const live = register('withstatic', script);
+    const stat = `static_deny_${RUN}`;
+    names.push(stat);
+    credentialSet(stat, VALUE_CANARY, true, 'deny');
+    const out = await run(`curl https://example.test -u {{secret.${stat}}} -H {{secret.${live}}}`);
+    expect(out).toContain(`credential "${stat}" has network_policy=deny`);
+    expect(script.runs()).toBe(0);
+    expect(out).not.toContain(VALUE_CANARY);
+  });
+
   it('a failing script gives a typed error naming the secret and reason, and runs no command', async () => {
     const marker = path.join(tmp, 'command-ran');
     const n = register('fails', mintJs('fails', `process.stderr.write(${JSON.stringify(TOKEN_CANARY)}); process.exit(5);`));

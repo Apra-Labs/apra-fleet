@@ -10,7 +10,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
-import { lookupLiveSecret, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
+import { lookupLiveSecret, lookupServerSecretMeta, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
 import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
@@ -317,14 +317,19 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
   }
 
-  // -- Live secrets: policy before the mint, so a refused one never runs its script --
-  // Placeholders are stripped first: a secret's name is not a network tool.
+  // -- Deny policy before any mint, so a refused command never runs a live secret's script --
+  // Static and live alike. Placeholders are stripped first: a secret's name is not a network tool.
   if (usesNetworkTool(redactSecretTokens(input.command)) || usesNetworkTool(input.restart_command && redactSecretTokens(input.restart_command))) {
     const referenced = findSecretTokens(`${input.command}\n${input.restart_command ?? ''}`).map((t) => t.name);
     for (const name of new Set(referenced)) {
       const live = lookupLiveSecret(name);
       // A member it is not shared with gets that refusal from the resolve below.
-      if (live && liveSecretAllowsMember(live, agent.friendlyName) && live.network_policy === 'deny') {
+      if (live) {
+        if (liveSecretAllowsMember(live, agent.friendlyName) && live.network_policy === 'deny') return egressDenied(name);
+        continue;
+      }
+      const stat = lookupServerSecretMeta(name);
+      if (stat.status === 'ok' && stat.meta.network_policy === 'deny' && (stat.meta.allowedMembers === '*' || stat.meta.allowedMembers.includes(agent.friendlyName))) {
         return egressDenied(name);
       }
     }
