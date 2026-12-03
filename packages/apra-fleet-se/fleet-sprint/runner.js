@@ -60,7 +60,7 @@ import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMember
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
 import { KB_USAGE_ROLES, recordKbUsage, buildKbUsageReport } from './kb-usage.mjs';
-import { createKbOffInjection, withoutKbSchemaFields, KB_OFF_LOG_LINE } from './kb-off.mjs';
+import { createKbOffInjection, withoutKbSchemaFields, withKbOffNotice, KB_OFF_LOG_LINE } from './kb-off.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -1315,8 +1315,10 @@ async function runSprintCycle(context) {
         const { tier_context: tierContext, ...optsRest } = opts;
         // KB-off sprint: every dispatch carries execute_prompt kb_off: true
         // (an explicit kb_off in a call site's opts wins).
+        // Its prompts also open with the KB-off notice the role agent
+        // definitions gate their knowledge-bank steps on.
         opts = validated.kb === 'off' ? { kb_off: true, ...optsRest } : optsRest;
-        let finalPrompt = prompt;
+        let finalPrompt = withKbOffNotice(validated.kb === 'off', prompt);
         if (opts.agentType && KB_BLOCK_ROLES.has(opts.agentType)
             && !KB_SELF_INJECTING_ROLES.has(opts.agentType) && opts.member_name) {
             // Only planner and plan-reviewer reach here (KB_BLOCK_ROLES minus
@@ -1334,7 +1336,7 @@ async function runSprintCycle(context) {
                     captureChannel,
                 })
                 : kbKnowledgeBlock(kbPriming.knowledgeOf(opts.member_name), { captureChannel });
-            if (block) finalPrompt = prompt + '\n\n' + block;
+            if (block) finalPrompt = finalPrompt + '\n\n' + block;
         }
         return withKbDispatchLifecycle(opts.member_name, async () => {
             try {

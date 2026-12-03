@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { runCmd as bdRunCmd } from './bd-replay.mjs';
 import { FleetWorkflow, AgentDispatchError, FleetTransportError } from '@apralabs/apra-fleet-workflow';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
+import { withKbOffNotice } from '../../fleet-sprint/kb-off.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1677,7 +1678,9 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             const isFinalReview = opts.agent === 'reviewer' && (
                 isResumedDispatch(opts.resume)
                     ? lastFreshReviewerWasFinalReview
-                    : opts.prompt.startsWith('Final review for sprint scope issue id(s):')
+                    // A KB-off sprint opens every prompt with the KB-off notice.
+                    : [opts.prompt, opts.prompt.replace(withKbOffNotice(true, ''), '')]
+                        .some((p) => p.startsWith('Final review for sprint scope issue id(s):'))
             );
             if (opts.agent === 'reviewer' && !isResumedDispatch(opts.resume)) {
                 lastFreshReviewerWasFinalReview = isFinalReview;

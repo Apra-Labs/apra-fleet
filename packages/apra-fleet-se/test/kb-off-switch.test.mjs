@@ -9,7 +9,7 @@ import { buildSprintArgv, createSpawner } from '../src/supervisor/spawner.mjs';
 import { createSprintController, ApiError } from '../src/supervisor/api.mjs';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
 import { createHistory, HISTORY_FILENAME } from '../src/supervisor/history.mjs';
-import { stripKbFields, withoutKbSchemaFields, createKbOffInjection, KB_OFF_LOG_LINE } from '../fleet-sprint/kb-off.mjs';
+import { stripKbFields, withoutKbSchemaFields, createKbOffInjection, withKbOffNotice, KB_OFF_DISPATCH_NOTICE, KB_OFF_LOG_LINE } from '../fleet-sprint/kb-off.mjs';
 import { runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { createFakeFleet, buildCallTool, buildOnCommand, REPO_URL, CITED } from './helpers/kb-final-review-mock-fleet.mjs';
@@ -18,7 +18,7 @@ import { createFakeFleet, buildCallTool, buildOnCommand, REPO_URL, CITED } from 
 // sprint args, CLI, spawner and supervisor, then a mock sprint with it off
 // (zero kb_* calls in the recorded call log, no KNOWLEDGE BANK block or KB step
 // text in any dispatched prompt, every dispatch sent with execute_prompt
-// kb_off: true, the launch log line) paired with the same sprint with it on.
+// kb_off: true and opening with the KB-off notice, the launch log line) paired with the same sprint with it on.
 
 describe('kb switch: sprint arg validation', () => {
     const base = { target_issue: 'x-1', members: ['m1'], branch: 'sprint/a', base_branch: 'main' };
@@ -119,6 +119,12 @@ describe('kb-off helpers', () => {
         assert.deepEqual(await inj.blockFor({ role: 'doer', member: 'm' }), []);
         assert.ok(/^[\x20-\x7e]+$/.test(KB_OFF_LOG_LINE));
     });
+    test('withKbOffNotice opens a KB-off prompt with the notice and leaves a KB-on prompt alone', () => {
+        assert.equal(withKbOffNotice(false, 'P'), 'P');
+        assert.equal(withKbOffNotice(true, 'P'), `${KB_OFF_DISPATCH_NOTICE}\n\nP`);
+        assert.ok(/^[\x20-\x7e]+$/.test(KB_OFF_DISPATCH_NOTICE));
+        assert.doesNotMatch(KB_OFF_DISPATCH_NOTICE, /kb_[a-z]|KNOWLEDGE BANK/);
+    });
 });
 
 const BIBLE_FILE = '.fleet/kb-canonical.json';
@@ -180,6 +186,8 @@ describe('mock sprint: kb off', () => {
             assert.deepEqual(fleet.events.filter((e) => e.type === 'kb' && /^kb_/.test(e.tool)).map((e) => e.tool + ':' + e.member), [], 'engine-side kb_* calls');
             assert.deepEqual(fleet.orchestratorKbCalls, []);
             for (const p of prompts) {
+                // The role agent definitions gate their KB steps on this opening.
+                assert.ok(p.startsWith(`${KB_OFF_DISPATCH_NOTICE}\n\n`), 'a KB-off prompt does not open with the KB-off notice: ' + p.slice(0, 80));
                 assert.doesNotMatch(p, /KNOWLEDGE BANK/);
                 assert.doesNotMatch(p, /kb_[a-z]/, 'a prompt carries KB step text: ' + (p.match(/.{60}kb_[a-z]+.{40}/s) || [''])[0]);
             }
@@ -198,6 +206,7 @@ describe('mock sprint: kb off', () => {
             assert.ok(fleet.events.some((e) => e.type === 'kb' && /^kb_/.test(e.tool)), 'sanity: the KB-on sprint made kb_* calls');
             assert.ok(prompts.some((p) => /KNOWLEDGE BANK/.test(p)));
             assert.ok(prompts.some((p) => /kb_captures/.test(p)));
+            assert.ok(!prompts.some((p) => p.includes(KB_OFF_DISPATCH_NOTICE)), 'a KB-on prompt carries the KB-off notice');
             assert.ok(!r.logs.some((l) => l.includes('The knowledge bank is OFF')));
             assert.ok(r.dispatched.length >= 3 && r.dispatched.every((d) => !('kbOff' in d)), 'a KB-on dispatch carries no kb_off');
         });

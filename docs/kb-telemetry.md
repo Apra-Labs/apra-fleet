@@ -14,7 +14,8 @@ The role prompts ask for them in generic wording. `kb-usage.mjs` vets each value
 (`vetKbUsage`): a malformed value is dropped with a WARN, never failing the
 dispatch. The engine logs one line per dispatch
 (`[kb-usage] role= beads= queries= used=[] wrong=[]`), keeps per-entry counts on
-`sprintState.kbUsage`, and publishes them under the `kb-usage` namespace.
+`sprintState.kbUsage`, and publishes them to the run viewer under the
+`kb-usage` namespace. The counts cover one run: a relaunch starts at zero.
 `queries` is the current dispatch's KB query count, read from the dispatch
 accounting record, which is stored before the post-result KB step runs.
 
@@ -64,7 +65,9 @@ When off:
 - `withoutKbSchemaFields` strips `kb_*` fields and `toolUse.kb` from role schemas;
 - member-init skips its KB probes;
 - one launch log line records the setting;
-- every `execute_prompt` dispatch carries `kb_off`.
+- every `execute_prompt` dispatch carries `kb_off`, and its prompt opens with
+  `KB_OFF_DISPATCH_NOTICE` (`kb-off.mjs`). Each role agent definition gates its
+  `kb_*` steps and output fields on that notice; the `code_*` steps still apply.
 
 `execute_prompt` `kb_off` holds a per-member marker for exactly the call's
 duration and releases it in a `finally` (detached callers, `max_total` kills and
@@ -74,13 +77,9 @@ sessions opened for that member list no `kb_*` tools and an older session's
 
 ### Caveats
 
-- The marker is per member, not per session: any other non-engine session on
-  that member (for example an operator's interactive session) loses `kb_*`
-  tools while a KB-off dispatch runs. This is acceptable under member
-  reservation.
-- The engine strips only the injected KB block and schema fields. Role agent
-  definitions installed on members still mention KB tools in their Step 0, so a
-  KB-off baseline still has some KB prose in the system prompt, and agents
-  report the tools as unavailable.
-- Per-entry `kb-usage` counts are published but never read back; resume relies
-  on journal replay re-running the post-result step.
+- The marker is per member, not per session: while a KB-off dispatch runs, every
+  other non-engine session on that member (for example an operator's
+  interactive session) also loses `kb_*` tools. Member reservation keeps sprint
+  dispatches from overlapping.
+- The role agent definitions keep their KB prose; a KB-off dispatch skips it
+  through the notice above, so the baseline still pays its prompt tokens.

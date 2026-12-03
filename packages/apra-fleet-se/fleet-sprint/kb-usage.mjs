@@ -21,10 +21,9 @@
 // to the dispatch (dispatch-accounting.mjs session_stats delta). It is 0 when
 // the engine could not establish a count, and is never omitted from the line.
 //
-// Persistence: the tracker lives on the sprint state, and every change is
-// published (publishState namespace KB_USAGE_STATE_NAMESPACE) so the run's
-// persisted state carries it; a journal resume replays the recorded dispatch
-// results through the same code path and rebuilds the same counts.
+// Scope: the tracker lives on the sprint state of one run, and every change is
+// published to the run viewer (publishState namespace KB_USAGE_STATE_NAMESPACE).
+// Nothing reads it back, so a relaunched sprint starts its counts at zero.
 // =============================================================================
 
 /** publishState namespace for the per-entry usage counts. */

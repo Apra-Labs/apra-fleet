@@ -7,13 +7,32 @@
 // KNOWLEDGE BANK block (createKbOffInjection), and strips the KB steps from the
 // role prompts it sends (withoutKbSchemaFields: the role output schemas appended
 // to a dispatched prompt lose their kb_* fields, so no role is asked to report
-// captures, promotions, demotions or usage). Pure helpers, no I/O.
+// captures, promotions, demotions or usage), and opens every dispatch prompt
+// with KB_OFF_DISPATCH_NOTICE, which the role agent definitions gate their KB
+// steps on. Pure helpers, no I/O.
 // =============================================================================
 
 /** The one launch log line stating the KB is off. */
 export const KB_OFF_LOG_LINE =
     '[kb] The knowledge bank is OFF for this sprint (kb=off): no KNOWLEDGE BANK block, priming, KB reads or writes, '
     + 'or bible commits, and the role prompts carry no KB steps.';
+
+/**
+ * The notice that opens every dispatch prompt of a KB-off sprint. Role agent
+ * definitions are installed on the member and keep their knowledge-bank steps,
+ * so each one gates those steps on this notice. No tool names here: a KB-off
+ * prompt carries no KB tool text.
+ */
+export const KB_OFF_DISPATCH_NOTICE =
+    'The knowledge bank is off for this dispatch: skip every knowledge-bank step in your role instructions, '
+    + 'call no knowledge-bank tool, and leave every knowledge-bank output field out.';
+
+/** `prompt` opened with KB_OFF_DISPATCH_NOTICE when the KB is off; unchanged otherwise. */
+export function withKbOffNotice(kbOff, prompt) {
+    return kbOff ? `${KB_OFF_DISPATCH_NOTICE}
+
+${prompt}` : prompt;
+}
 
 /**
  * A kbInjection stand-in whose blocks are always empty, so every call site that
