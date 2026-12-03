@@ -175,16 +175,30 @@ export function followBeadsRedirect(beadsDir, fsImpl = fs) {
     }
 }
 
+/** The error a probe step throws once its AbortSignal fires. */
+export function probeAbortedError() {
+    const err = new Error('beads size check stopped');
+    err.name = 'AbortError';
+    return err;
+}
+
 /**
  * Sum of regular-file sizes under `dir` (lstat, symlinks not followed). A
  * file that vanishes or is locked mid-walk is skipped and counted in
- * `skipped`; an unreadable root throws.
+ * `skipped`; an unreadable root throws. An aborted `signal` stops the walk
+ * before the next readdir/lstat (AbortError); no handle stays open between
+ * steps, so once this settles nothing under `dir` is held.
+ * @param {string} dir
+ * @param {object} [fsImpl]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ bytes: number, files: number, skipped: number }>}
  */
-export async function measureDirBytes(dir, fsImpl = fs) {
+export async function measureDirBytes(dir, fsImpl = fs, signal) {
     const fsp = fsImpl.promises;
     let bytes = 0, files = 0, skipped = 0;
+    const check = () => { if (signal && signal.aborted) throw probeAbortedError(); };
     const walk = async (d, isRoot) => {
+        check();
         let entries;
         try {
             entries = await fsp.readdir(d, { withFileTypes: true });
@@ -197,6 +211,7 @@ export async function measureDirBytes(dir, fsImpl = fs) {
             const p = path.join(d, e.name);
             if (e.isSymbolicLink()) continue;
             if (e.isDirectory()) { await walk(p, false); continue; }
+            check();
             try {
                 const st = await fsp.lstat(p);
                 if (st.isFile()) { bytes += st.size; files++; }
@@ -299,15 +314,19 @@ export const PROBE_SSH_BATCH_CONFIG = Object.freeze(['-c', 'core.sshCommand=ssh 
  * GIT_TERMINAL_PROMPT=0 instead of forcing BatchMode.
  * @returns {Promise<boolean>}
  */
-export async function userSshCommandSet({ env = process.env, projectDir, runGit = runGitBounded } = {}) {
+export async function userSshCommandSet({ env = process.env, projectDir, runGit = runGitBounded, signal } = {}) {
     if ((env.GIT_SSH_COMMAND && String(env.GIT_SSH_COMMAND).trim()) || (env.GIT_SSH && String(env.GIT_SSH).trim())) return true;
     const args = projectDir ? ['-C', projectDir, 'config', '--get', 'core.sshCommand'] : ['config', '--global', '--get', 'core.sshCommand'];
-    const r = await runGit(args, { cwd: projectDir || os.tmpdir(), timeoutMs: 10_000, env, config: [] });
+    const r = await runGit(args, { cwd: projectDir || os.tmpdir(), timeoutMs: 10_000, env, config: [], signal });
     return r.code === 0 && String(r.stdout || '').trim() !== '';
 }
 
-export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env, killWaitMs = 5000, config = PROBE_GIT_CONFIG } = {}) {
+export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = process.env, killWaitMs = 5000, config = PROBE_GIT_CONFIG, signal } = {}) {
     return new Promise((resolve) => {
+        if (signal && signal.aborted) {
+            resolve({ code: null, stdout: '', stderr: 'beads size check stopped', timedOut: false, aborted: true });
+            return;
+        }
         let child;
         try {
             child = spawn('git', [...config, ...args], {
@@ -321,22 +340,28 @@ export function runGitBounded(args, { cwd, timeoutMs, spawn = nodeSpawn, env = p
             resolve({ code: null, stdout: '', stderr: err && err.message ? err.message : String(err), timedOut: false });
             return;
         }
-        let stdout = '', stderr = '', timedOut = false, done = false;
+        let stdout = '', stderr = '', timedOut = false, aborted = false, killed = false, done = false;
+        const onAbort = () => { aborted = true; kill(); };
         const finish = (code) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
-            resolve({ code, stdout, stderr, timedOut });
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve({ code, stdout, stderr, timedOut, ...(aborted ? { aborted: true } : {}) });
         };
-        // On the deadline: kill the tree, then wait (bounded) for git to exit
-        // so the caller does not delete the temp repo under a live process.
-        const timer = setTimeout(() => {
-            timedOut = true;
+        // On the deadline or an abort: kill the tree, then wait (bounded) for
+        // git to exit, so neither the temp repo removal nor the supervisor's
+        // exit happens under a live git process.
+        function kill() {
+            if (killed || done) return;
+            killed = true;
             killTree(child);
             const giveUp = setTimeout(() => finish(null), killWaitMs);
             if (typeof giveUp.unref === 'function') giveUp.unref();
-        }, Math.max(1, timeoutMs));
+        }
+        const timer = setTimeout(() => { timedOut = true; kill(); }, Math.max(1, timeoutMs));
         if (typeof timer.unref === 'function') timer.unref();
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
         child.stdout?.on('data', (d) => { stdout += d; });
         child.stderr?.on('data', (d) => { stderr += d; });
         child.on('error', (err) => { stderr += err && err.message ? err.message : String(err); finish(null); });
@@ -378,14 +403,17 @@ export function sweepStaleTempDirs({ tmpRoot = os.tmpdir(), fsImpl = fs, now = D
     }
 }
 
-export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now, projectDir, env = process.env, sshCommandSet = userSshCommandSet } = {}) {
+export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, runGit = runGitBounded, tmpRoot = os.tmpdir(), fsImpl = fs, now = Date.now, projectDir, env = process.env, sshCommandSet = userSshCommandSet, signal } = {}) {
+    const stopped = { error: 'beads size check stopped', aborted: true };
+    if (signal && signal.aborted) return { ...stopped };
     sweepStaleTempDirs({ tmpRoot, fsImpl, now });
     // Respect a user's own ssh setup; otherwise make ssh non-interactive too.
     let ownSsh = false;
-    try { ownSsh = await sshCommandSet({ env, projectDir }); } catch { ownSsh = false; }
+    try { ownSsh = await sshCommandSet({ env, projectDir, signal }); } catch { ownSsh = false; }
+    if (signal && signal.aborted) return { ...stopped };
     const config = ownSsh ? [...PROBE_GIT_CONFIG] : [...PROBE_SSH_BATCH_CONFIG, ...PROBE_GIT_CONFIG];
     const baseRunGit = runGit;
-    runGit = (a, o) => baseRunGit(a, { ...o, config, env });
+    runGit = (a, o) => baseRunGit(a, { ...o, config, env, signal });
     let dir;
     try {
         dir = fsImpl.mkdtempSync(path.join(tmpRoot, TEMP_PREFIX));
@@ -396,6 +424,7 @@ export async function measureRemoteDoltData({ url, timeoutMs = DEFAULT_REMOTE_TI
     const deadline = now() + timeoutMs;
     const remaining = () => Math.max(1, deadline - now());
     const fail = (step, r) => {
+        if (r.aborted) return { error: `measuring ${DOLT_DATA_REF} on ${shown} was stopped (${step})`, aborted: true };
         if (r.timedOut) return { error: `measuring ${DOLT_DATA_REF} on ${shown} timed out after ${Math.round(timeoutMs / 1000)}s total (${step})` };
         const detail = (r.stderr || '').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' / ') || `exit ${r.code}`;
         return { error: `measuring ${DOLT_DATA_REF} on ${shown} failed at '${step}': ${redactUrl(detail)}` };
@@ -528,6 +557,7 @@ export function formatBeadsSizeMessage(r) {
  *   skipRemote?: boolean,           // local only (a sprint CLI launch): no remote fetch, no remote note
  *   playbook?: { path: string, exists: boolean },
  *   now?: () => number,
+ *   signal?: AbortSignal,           // stops the walk and kills any git child; the result then has aborted: true
  * }} opts
  */
 export async function probeBeadsSize(opts = {}) {
@@ -558,7 +588,7 @@ export async function probeBeadsSize(opts = {}) {
             errors.push(`no Dolt store (embeddeddolt/ or dolt/) found under ${beadsDir}`);
         } else {
             try {
-                const m = await measureDirBytes(store, fsImpl);
+                const m = await measureDirBytes(store, fsImpl, opts.signal);
                 result.local = { dir: store, bytes: m.bytes };
                 if (m.skipped) errors.push(`${m.skipped} entr${m.skipped === 1 ? 'y' : 'ies'} under ${store} could not be read and were not counted`);
             } catch (err) {
@@ -566,12 +596,13 @@ export async function probeBeadsSize(opts = {}) {
             }
         }
         try {
-            result.beadsTotalBytes = (await measureDirBytes(beadsDir, fsImpl)).bytes;
+            result.beadsTotalBytes = (await measureDirBytes(beadsDir, fsImpl, opts.signal)).bytes;
         } catch { /* informational only; the store measurement above is what counts */ }
     }
 
     let level = result.local ? levelFor(result.local.bytes, cfg) : 'error';
-    if (result.local && level !== 'ok' && !opts.skipRemote && cfg.remoteIntervalMs > 0) {
+    const aborted = () => !!(opts.signal && opts.signal.aborted);
+    if (result.local && level !== 'ok' && !opts.skipRemote && cfg.remoteIntervalMs > 0 && !aborted()) {
         // Only now pay for the remote measurement (bounded, off the hot path),
         // and at most once per remote interval: a fresh cached result (from
         // this process or another on the same host) is reused with its age.
@@ -586,12 +617,13 @@ export async function probeBeadsSize(opts = {}) {
             let entry = cache ? cache.read(key) : null;
             if (!entry || !(entry.measuredAt <= t && t - entry.measuredAt < cfg.remoteIntervalMs)) {
                 const measure = opts.measureRemote ?? measureRemoteDoltData;
-                const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs, projectDir: path.dirname(beadsDir) });
+                const rm = await measure({ url: target.url, timeoutMs: cfg.remoteTimeoutMs, projectDir: path.dirname(beadsDir), signal: opts.signal });
                 entry = rm && typeof rm.bytes === 'number'
                     ? { bytes: rm.bytes, measuredAt: t }
                     : { error: redactUrl((rm && rm.error) || 'unknown error'), measuredAt: t };
                 if (rm && rm.cleanupError) errors.push(rm.cleanupError);
-                const writeError = cache ? cache.write(key, entry) : null;
+                // A stopped measurement says nothing about the remote: never cache it.
+                const writeError = cache && !(rm && rm.aborted) ? cache.write(key, entry) : null;
                 if (writeError) errors.push(writeError);
             }
             const ageMs = Math.max(0, t - entry.measuredAt);
@@ -605,6 +637,7 @@ export async function probeBeadsSize(opts = {}) {
         }
     }
     result.level = level;
+    if (aborted()) result.aborted = true;
     // No local .beads at all is a supported mode (the beads live on the
     // members); health still says level 'error' with the reason, but there is
     // no message, so no log line, banner, launch warning or run-log line.
@@ -646,7 +679,10 @@ export async function beadsSizeLaunchLine(opts = {}) {
  * The supervisor's cached size state: one check at start(), then one every
  * `intervalMs` (unref'd timer). Readers (health, dashboard, launch) only ever
  * read the cache -- they never trigger a measurement. Each check that is not
- * 'ok' logs exactly one WARNING line.
+ * 'ok' logs exactly one WARNING line. stop() clears the timer, aborts an
+ * in-flight check (the walk stops, a git child is killed) and resolves only
+ * once that check has settled, so nothing it spawned or opened outlives the
+ * supervisor.
  * @param {{
  *   getBeadsDir: () => string|null,
  *   getSyncRemote?: () => string|undefined,
@@ -666,8 +702,11 @@ export function createBeadsSizeMonitor(deps = {}) {
     let current = null;
     let inFlight = null;
     let timer = null;
+    let stopped = false;
+    const controller = new AbortController();
 
     async function checkNow() {
+        if (stopped) return current;
         if (inFlight) return inFlight;
         inFlight = (async () => {
             let r;
@@ -675,11 +714,15 @@ export function createBeadsSizeMonitor(deps = {}) {
                 r = await probe({
                     beadsDir: deps.getBeadsDir ? deps.getBeadsDir() : null,
                     ...(deps.getSyncRemote ? { syncRemote: deps.getSyncRemote() } : {}),
+                    signal: controller.signal,
                 });
             } catch (err) {
+                // A stopped check is not a result: keep the last one.
+                if (controller.signal.aborted) return current;
                 // probeBeadsSize never throws; an injected probe might.
                 r = { level: 'error', checkedAt: new Date().toISOString(), errors: [String(err && err.message ? err.message : err)], message: `beads database size check failed: ${err && err.message ? err.message : err}` };
             }
+            if (controller.signal.aborted || (r && r.aborted)) return current;
             current = r;
             if (r && r.message) log(`[supervisor] WARNING: ${r.message}`);
             return r;
@@ -705,8 +748,13 @@ export function createBeadsSizeMonitor(deps = {}) {
             }
             return first;
         },
-        stop() {
+        /** @returns {Promise<void>} settles once any in-flight check has stopped */
+        async stop() {
+            stopped = true;
             if (timer) { clearIntervalImpl(timer); timer = null; }
+            controller.abort();
+            const pending = inFlight;
+            if (pending) { try { await pending; } catch { /* checkNow never rejects */ } }
         },
     };
 }

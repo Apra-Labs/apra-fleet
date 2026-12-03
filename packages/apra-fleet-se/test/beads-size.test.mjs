@@ -639,3 +639,101 @@ describe('review nits: user ssh setup respected; greedy redaction', () => {
         assert.equal(redactUrl('https://h/r.git'), 'https://h/r.git');
     });
 });
+
+describe('stop() during an in-flight check: the check is stopped and awaited', () => {
+    test('stop() resolves only after a slow probe settles; the probe sees the abort and its result is discarded', async () => {
+        const lines = [];
+        let release;
+        let seenSignal;
+        let settled = false;
+        const m = createBeadsSizeMonitor({
+            getBeadsDir: () => '/p/.beads',
+            probe: (o) => {
+                seenSignal = o.signal;
+                // Settles only some time after the abort, like a walk finishing its current step.
+                return new Promise((resolve) => {
+                    release = () => setTimeout(() => { settled = true; resolve({ level: 'warning', message: 'late result' }); }, 50);
+                    o.signal.addEventListener('abort', () => release(), { once: true });
+                });
+            },
+            log: (l) => lines.push(l),
+            intervalMs: 0,
+        });
+        m.start();
+        assert.ok(seenSignal, 'the probe got an AbortSignal');
+        assert.equal(seenSignal.aborted, false);
+        await m.stop();
+        assert.equal(seenSignal.aborted, true);
+        assert.equal(settled, true, 'stop() did not resolve before the in-flight probe settled');
+        assert.equal(m.get(), null, 'a stopped check is not cached');
+        assert.deepEqual(lines, [], 'a stopped check logs nothing');
+        assert.equal(await m.checkNow(), null, 'no new check after stop()');
+    });
+
+    test('an aborted walk stops before the next readdir/lstat', async () => {
+        const p = mkProject({ storeBytes: 10, extra: { 'embeddeddolt/a/b/c': 'x', 'embeddeddolt/d/e': 'y' } });
+        try {
+            const ac = new AbortController();
+            let callsAfterAbort = 0;
+            const slowFs = {
+                ...fs,
+                promises: {
+                    readdir: async (...a) => { if (ac.signal.aborted) callsAfterAbort++; const r = await fs.promises.readdir(...a); ac.abort(); return r; },
+                    lstat: async (...a) => { if (ac.signal.aborted) callsAfterAbort++; return fs.promises.lstat(...a); },
+                },
+            };
+            const r = await probeBeadsSize({ beadsDir: p.beads, env: NO_ENV, fs: slowFs, remoteCache: null, signal: ac.signal });
+            assert.equal(r.aborted, true);
+            assert.equal(r.local, null);
+            assert.equal(callsAfterAbort, 0);
+        } finally { p.cleanup(); }
+    });
+
+    test('stop() during the remote measurement kills the git child and waits for it; the project dir is then removable', async () => {
+        // Local store over a 1 MB threshold -> remote measurement; its "git" is
+        // a real long-running process whose cwd is the project dir (on Windows
+        // that dir cannot be removed while the process lives).
+        const p = mkProject({ storeBytes: 2 * MB, extra: { 'config.yaml': 'sync.remote: "git+https://example.invalid/r.git"\n' } });
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'beads-size-stop-tmp-'));
+        let child;
+        let started;
+        const startedP = new Promise((r) => { started = r; });
+        try {
+            const m = createBeadsSizeMonitor({
+                getBeadsDir: () => p.beads,
+                intervalMs: 0,
+                log: () => {},
+                probe: (o) => probeBeadsSize({
+                    ...o,
+                    env: { [ENV_WARN_MB]: '1' },
+                    remoteCache: null,
+                    measureRemote: (args) => measureRemoteDoltData({
+                        ...args,
+                        tmpRoot,
+                        sshCommandSet: async () => true,
+                        runGit: (a, opts) => runGitBounded(a, {
+                            ...opts,
+                            spawn: (_cmd, _args, so) => {
+                                child = nodeSpawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...so, cwd: p.root });
+                                started();
+                                return child;
+                            },
+                        }),
+                    }),
+                }),
+            });
+            m.start();
+            await startedP;
+            await m.stop();
+            assert.ok(child.exitCode !== null || child.signalCode !== null, 'the git child had exited when stop() resolved');
+            assert.equal(m.get(), null);
+            fs.rmSync(p.root, { recursive: true, force: true });
+            assert.equal(fs.existsSync(p.root), false);
+            assert.deepEqual(fs.readdirSync(tmpRoot), [], 'the temp repo was removed');
+        } finally {
+            if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            p.cleanup();
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
+});
