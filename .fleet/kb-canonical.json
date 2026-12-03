@@ -1488,6 +1488,33 @@
       }
     },
     {
+      "id": "468be5be-d939-4935-8eca-9fedcc606b36",
+      "type": "knowledge",
+      "title": "Launch/member-setup D-pull runs the flatten recovery before settle on MERGE_CONFLICT",
+      "summary": "doltPullBefore's diverged branch runs recoverFlattenedClone(requireFlattenEvidence) before attemptSettle only when opts.flattenConflictRecovery is set, which only preflightBeadsHealthGate and setupMemberBeads do. Mid-sprint D-pulls never re-bootstrap. With no prune evidence the clone is rolled back and settle runs as before.",
+      "symbols": [
+        "doltPullBefore",
+        "preflightBeadsHealthGate",
+        "setupMemberBeads",
+        "runDoltStep",
+        "toDoltVerdict"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T21:54:37.700Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "fad2b1172110a3c57caa5b3556e5ab9e719a5bc6",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "b6242c0701d29f5bdb98ec5b76c9944f515f7175",
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs": "eed36718f660ccc2d7b20d74cea97d19bb840fc0",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "d949b554b8c8ad747c2f1539742d5cca95fadadd"
+      }
+    },
+    {
       "id": "4694fdaf-0c7f-4ad3-90b2-85615da53a92",
       "type": "knowledge",
       "title": "The harness vcs_credential_exec simulator records into commandLog but never into the workflow activityLog",
