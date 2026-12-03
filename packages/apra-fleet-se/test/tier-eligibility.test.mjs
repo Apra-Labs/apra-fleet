@@ -116,12 +116,39 @@ test('assignDoerWorklists eligibility: streaks pack only onto doers serving thei
     });
     const byDoer = { 0: [], 1: [] };
     res.worklists.forEach((wl, i) => byDoer[res.doerOf[i]].push(...wl.flat().map((b) => b.id)));
-    assert.deepEqual(byDoer[0].sort(), ['c1', 'c2', 's1']);
+    // Doer 0 takes one tier group this round (one worklist per doer); the
+    // other group it serves waits for the next round, never doer 1.
+    assert.deepEqual(byDoer[0].sort(), ['c1', 'c2']);
     assert.deepEqual(byDoer[1], ['p1']);
-    assert.deepEqual(res.overflow, []);
+    assert.deepEqual(res.overflow.map((st) => st[0].id), ['s1']);
     // Without eligibility the same 4 streaks round-robin over both doers.
     const plain = assignDoerWorklists(streaks, 2, { tierHomogeneous: true });
     assert.deepEqual(plain.doerOf, plain.worklists.map((_, i) => i % 2));
+});
+
+test('assignDoerWorklists eligibility: a doer never holds two worklists in one round, for mixed-tier inputs', () => {
+    const cases = [
+        { served: [['cheap', 'standard'], ['premium']], tiers: ['cheap', 'standard', 'premium'] },
+        { served: [null, ['premium']], tiers: ['cheap', 'standard'] },
+        { served: [['cheap', 'standard'], ['cheap', 'standard'], ['premium']], tiers: ['cheap', 'cheap', 'standard', 'standard', 'premium', 'cheap'] },
+        { served: [['cheap'], ['standard', 'premium']], tiers: ['premium', 'standard', 'cheap', 'premium', 'standard'] },
+        { served: [null, null], tiers: ['cheap', 'standard', 'premium', 'cheap'] },
+    ];
+    for (const { served, tiers } of cases) {
+        const streaks = tiers.map((t, i) => [bead(`b${i}`, t)]);
+        for (const tierHomogeneous of [true, false]) {
+            const res = assignDoerWorklists(streaks, served.length, { tierHomogeneous, eligibility: { doerServed: served, streakTier: tierOf } });
+            assert.equal(new Set(res.doerOf).size, res.doerOf.length, `duplicate doer in doerOf ${JSON.stringify(res.doerOf)} for ${JSON.stringify({ served, tiers })}`);
+            const placed = res.worklists.flat(2).map((b) => b.id);
+            const waiting = res.overflow.flat().map((b) => b.id);
+            assert.deepEqual([...placed, ...waiting].sort(), streaks.map((st) => st[0].id).sort(), 'every streak is placed or waits');
+            res.worklists.forEach((wl, i) => {
+                const doerServes = served[res.doerOf[i]];
+                for (const b of wl.flat()) assert.ok(!doerServes || doerServes.includes(b.metadata.model), `${b.id} on a doer not serving it`);
+            });
+            assert.ok(res.worklists.length > 0, 'some work runs every round');
+        }
+    }
 });
 
 test('assignDoerWorklists eligibility: a streak whose blocks-dependency sits in another tier group overflows to the next round', () => {

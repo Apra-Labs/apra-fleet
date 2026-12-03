@@ -54,6 +54,8 @@ async function tierScenario(tag, beads, { members, roleMap, declared, tierOverri
         tierOverrides,
         ...(declared ? { callToolFactory: tiersCallTool(declared) } : {}),
         ...(callToolFactory ? { callToolFactory } : {}),
+        // One in-flight dispatch per member, as on a real fleet server.
+        memberBusyLock: true,
         beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
             for (const [i, b] of beads.entries()) {
                 const id = tasks.find((t) => t.title === b.title).id;
@@ -64,6 +66,13 @@ async function tierScenario(tag, beads, { members, roleMap, declared, tierOverri
         doerHandler: closeAll,
         reviewerHandler: approve,
     });
+    // No member ever ran two dispatches at once, and no doer held two
+    // worklists in one Develop round.
+    assert.deepEqual(scenario.memberOverlaps, [], 'overlapping dispatches on one member');
+    for (const line of scenario.logs.filter((l) => l.startsWith('[tier-routing] doer worklists by served tier:'))) {
+        const doersInRound = [...line.matchAll(/doer '([^']+)' \(serves/g)].map((m) => m[1]);
+        assert.equal(new Set(doersInRound).size, doersInRound.length, `a doer holds two worklists in one round: ${line}`);
+    }
     const titleOf = new Map(Object.entries(ids).map(([t, id]) => [id, t]));
     const doers = scenario.dispatched
         .filter((d) => d.agent === 'doer')

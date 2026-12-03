@@ -2328,6 +2328,10 @@ export async function runDevelopLoopScenario(tag, {
     // `mockFleetApi.executeCommand` once it exists. Takes priority over a
     // plain `callTool` when both are supplied.
     callToolFactory,
+    // Optional: model the real fleet server's one-execute_prompt-per-member
+    // lock. An overlapping dispatch on a busy member is recorded in
+    // `memberOverlaps` (returned) and fails loudly, as the real server would.
+    memberBusyLock = false,
     // Optional `args.decision_notify` (decision-notify.mjs): where the operator
     // is told about a pending decision.
     decisionNotify,
@@ -2404,6 +2408,7 @@ export async function runDevelopLoopScenario(tag, {
     const memberGitState = new Map();
     const logs = [];
     const states = [];
+    const memberOverlaps = [];
     const forgottenMemories = [];
     const memoriesSink = {};
     // apra-fleet-eft.60.3: opt this hermetic run into the runner's zero-wait
@@ -2463,6 +2468,26 @@ export async function runDevelopLoopScenario(tag, {
             ...(beadsMemories !== undefined ? { beadsMemories, forgottenMemories, memoriesSink } : {}),
             ...(onCommand !== undefined ? { onCommand } : {}),
         });
+        if (memberBusyLock) {
+            const inner = mockFleetApi.executePrompt;
+            const busy = new Set();
+            mockFleetApi.executePrompt = async (opts) => {
+                const member = opts && opts.member_name;
+                if (busy.has(member)) {
+                    const msg = `[mock fleet] execute_prompt is already running on member '${member}' (overlapping dispatch)`;
+                    memberOverlaps.push(msg);
+                    throw new Error(msg);
+                }
+                busy.add(member);
+                try {
+                    // A real dispatch takes time: give any overlap a window.
+                    await new Promise((r) => setTimeout(r, 10));
+                    return await inner(opts);
+                } finally {
+                    busy.delete(member);
+                }
+            };
+        }
         // apra-fleet-20i.1.2: see runOnce() above -- same tag-as-logPrefix
         // threading, real single-sprint CLI path unaffected.
         const workflow = new FleetWorkflow(mockFleetApi, { targetRepo: tempDir }, `[${tag}] `);
@@ -2556,7 +2581,7 @@ export async function runDevelopLoopScenario(tag, {
         // as intended by callers that deliberately induce one (e.g. a doer
         // throw or a typed sprint-abort) to verify error handling.
         passed = (error === null);
-        return { dispatched, commandLog, commandLogDetailed, memberGitState, logs, states, error, result, tasks, epicBeadId: epicBead.id, finalBeadsById, branch, tempDir, dbPrefix, forgottenMemories,
+        return { dispatched, commandLog, commandLogDetailed, memberGitState, logs, states, error, result, tasks, epicBeadId: epicBead.id, finalBeadsById, branch, tempDir, dbPrefix, forgottenMemories, memberOverlaps,
             remainingMemories: memoriesSink.live ? Object.fromEntries(memoriesSink.live) : undefined };
     } finally {
         // apra-fleet-20i.1.2: see runOnce() above.

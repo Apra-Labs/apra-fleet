@@ -537,8 +537,13 @@ export function hasContextHeadroomForResume(usage, opts = {}) {
  * `doerOf[i]` names the doer index worklist i runs on. A streak whose
  * in-round `blocks` dependency sits in another tier group overflows to the
  * next round (the groups run on different doers, so order across them is not
- * guaranteed). Without opts.eligibility the doer of worklist i is
- * i % doerCount, exactly as before.
+ * guaranteed). A doer holds at most ONE worklist per round, across tier
+ * groups (worklists run in parallel): groups claim free eligible doers most
+ * urgent first (lowest priority number, then fewest eligible doers); a group
+ * with no free eligible doer left waits whole for the next round, so tiers
+ * stay homogeneous and in-round dependency order holds (a cross-group
+ * dependent already overflowed above). Without opts.eligibility the doer of
+ * worklist i is i % doerCount, exactly as before.
  *
  * @param {Array<Array<object>>} streaks - arrays of ORIGINAL bead objects
  * @param {number} doerCount
@@ -595,23 +600,41 @@ function assignByEligibility(streaks, doerCount, opts) {
         if (!groups.has(tierOfStreak[i])) groups.set(tierOfStreak[i], []);
         groups.get(tierOfStreak[i]).push(s);
     });
-    const worklists = [];
-    const doerOf = [];
-    const overflow = streaks.filter((_, i) => overflowed.has(i));
-    let packed = false;
-    for (const [tier, members] of groups) {
-        let eligible = [];
+    const eligibleFor = (tier) => {
+        const eligible = [];
         for (let d = 0; d < doerCount; d++) {
             const served = doerServed[d];
             if (!Array.isArray(served) || served.includes(tier)) eligible.push(d);
         }
         // The effective tier is computed over the doers' served union, so
         // some doer always serves it; all doers is only a defensive default.
-        if (eligible.length === 0) eligible = Array.from({ length: doerCount }, (_, d) => d);
-        const sub = packDoerWorklists(members, eligible.length, { ...packOpts, streakTier: () => tier });
+        return eligible.length > 0 ? eligible : Array.from({ length: doerCount }, (_, d) => d);
+    };
+    const groupMinPriority = (members) => Math.min(...members.map((m) => streakMinPriority(m)));
+    const ordered = [...groups.entries()]
+        .map(([tier, members], order) => ({ tier, members, order, eligible: eligibleFor(tier), priority: groupMinPriority(members) }))
+        .sort((a, b) => a.priority - b.priority || a.eligible.length - b.eligible.length || a.order - b.order);
+    const worklists = [];
+    const doerOf = [];
+    const overflow = streaks.filter((_, i) => overflowed.has(i));
+    const taken = new Set();
+    let packed = false;
+    for (const { tier, members, eligible } of ordered) {
+        const free = eligible.filter((d) => !taken.has(d));
+        if (free.length === 0) {
+            // Every doer serving this tier already holds a worklist this round.
+            overflow.push(...members);
+            continue;
+        }
+        const sub = packDoerWorklists(members, free.length, { ...packOpts, streakTier: () => tier });
         sub.worklists.forEach((wl, i) => {
+            if (i >= free.length) {
+                overflow.push(...wl);
+                return;
+            }
             worklists.push(wl);
-            doerOf.push(eligible[i % eligible.length]);
+            doerOf.push(free[i]);
+            taken.add(free[i]);
         });
         overflow.push(...sub.overflow);
         packed = packed || sub.packed;

@@ -112,7 +112,9 @@ tier. Eligibility is decided once at launch from these declarations, never from
 load: an eligible member that is busy is waited for.
 
 - Doers: each streak runs at its tier (the rules above); it is packed only onto
-  doers that serve that tier, even when another doer is idle.
+  doers that serve that tier, even when another doer is idle. A doer holds one
+  worklist (one tier) per Develop round; a tier whose doers are all taken that
+  round waits for the next one.
 - Every other role (planner, plan-reviewer, reviewer, deployer, test runners,
   harvester, streak assignment) dispatches to its member at a tier that member
   serves.
