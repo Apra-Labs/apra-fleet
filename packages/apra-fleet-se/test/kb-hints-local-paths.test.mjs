@@ -49,6 +49,21 @@ describe('role KB hints are stable across machines differing only by user name',
         for (const t of terms) assert.doesNotMatch(t, /john|smith|users|home|repo|[\\/]/i, JSON.stringify(terms));
     });
 
+    test('a POSIX file: URL leaks no user name', () => {
+        const terms = cleanQueryTerms(['Open file:///home/johnsmith/repo/widget.ts now', 'Open file://C:/Users/johnsmith/repo/loader.ts now']);
+        for (const t of terms) assert.doesNotMatch(t, /johnsmith|users|home|repo|[\\/]/i, JSON.stringify(terms));
+        assert.ok(terms.includes('widget') && terms.includes('loader'), JSON.stringify(terms));
+    });
+
+    test('prose after a path with no home root is not swallowed (spaces join segments only under a drive, ~, /Users/ or /home/)', () => {
+        const terms = cleanQueryTerms([
+            'Mount /mnt/data so the Widget Loader handles TCP/IP traffic',
+            'Copy C:\\tmp\\x then fix Parser Cache and Index Builder\\ handling',
+        ]);
+        for (const t of ['Widget', 'Loader', 'handles', 'TCP/IP', 'traffic', 'Parser', 'Cache', 'Index', 'Builder\\', 'handling']) assert.ok(terms.includes(t), `${t}: ${JSON.stringify(terms)}`);
+        for (const t of terms) assert.doesNotMatch(t, /^(?:mnt|data|tmp)$/i, JSON.stringify(terms));
+    });
+
     test('a web URL is not a local path', () => {
         const terms = cleanQueryTerms(['See https://example.com/org/widget-cache/blob/main/src/eviction.ts for the code']);
         assert.ok(terms.some((t) => t.includes('widget-cache/blob/main/src/eviction.ts')), JSON.stringify(terms));

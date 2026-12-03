@@ -68,23 +68,31 @@ function tokenize(text) {
 // they must never become query terms. Matched on the raw text (before
 // tokenize splits off a drive colon): Windows drive (C:\ or C:/), UNC / rooted
 // backslash, home-relative (~/), and POSIX multi-segment absolute paths. A
-// directory segment may hold spaces and apostrophes (C:\Users\John Smith\,
-// /Users/O'Brien/). A web URL (https://host/...) is kept; a file: URL or a
-// path after a colon (cwd:/home/...) is stripped.
+// directory segment may hold apostrophes (/Users/O'Brien/), and spaces only
+// under a drive root, ~, /Users/ or /home/ (C:\Users\John Smith\), at most
+// SPACED_SEG_WORDS words: prose with a later slash (TCP/IP) is not a path.
+// A web URL (https://host/...) is kept; a file: URL or a path after a colon
+// (cwd:/home/...) is stripped.
 const PATH_EXCL = ',;:()\\[\\]{}"`<>!?=+*|\\\\/';
 const PATH_CHAR = `[^\\s${PATH_EXCL}]`;
+const SPACED_SEG_WORDS = 4;
 // Words joined by spaces; a word after a space never starts a new path (~/).
-const DIR_SEG = `${PATH_CHAR}+(?:[ \\t]+(?!~)${PATH_CHAR}+)*`;
-const DIRS = `(?:${DIR_SEG}[\\\\/])*`;
+const SPACED_SEG = `${PATH_CHAR}+(?:[ \\t]+(?!~)${PATH_CHAR}+){0,${SPACED_SEG_WORDS - 1}}`;
+const SPACED_DIRS = `(?:${SPACED_SEG}[\\\\/])*`;
+const DIRS = `(?:${PATH_CHAR}+[\\\\/])*`;
 const LOCAL_ABS_PATH_RE = new RegExp(
     '(?<![A-Za-z0-9_.\\-/\\\\])(?:'
-    + `[A-Za-z]:[\\\\/]${DIRS}${PATH_CHAR}*`
+    + `[A-Za-z]:[\\\\/]${SPACED_DIRS}${PATH_CHAR}*`
     + `|\\\\{1,2}${DIRS}${PATH_CHAR}+`
-    + `|~[\\\\/]${DIRS}${PATH_CHAR}*`
-    + `|/(?:${DIR_SEG}/)+${PATH_CHAR}+`
+    + `|~[\\\\/]${SPACED_DIRS}${PATH_CHAR}*`
+    + `|/(?:Users|home)/(?:${SPACED_SEG}/)+${PATH_CHAR}+`
+    + `|/(?:${PATH_CHAR}+/)+${PATH_CHAR}+`
     + ')',
     'g',
 );
+// A file: URL scheme, removed first so the path after it is matched as a
+// local path (file:///home/... has no other start the lookbehind allows).
+const FILE_URL_SCHEME_RE = /\bfile:\/\/(?:\/(?=[A-Za-z]:))?/gi;
 
 /**
  * Replace each local absolute path with its file basename without extension,
@@ -92,7 +100,7 @@ const LOCAL_ABS_PATH_RE = new RegExp(
  * a user name). Never keeps a directory segment.
  */
 function stripLocalAbsolutePaths(text) {
-    return text.replace(LOCAL_ABS_PATH_RE, (m) => {
+    return text.replace(FILE_URL_SCHEME_RE, ' ').replace(LOCAL_ABS_PATH_RE, (m) => {
         const cleaned = m.replace(/[.\-']+$/, '');
         const segs = cleaned.split(/[\\/]/);
         const last = segs[segs.length - 1];
