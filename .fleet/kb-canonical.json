@@ -1382,7 +1382,7 @@
         "src/services/knowledge/embedding/embed-queue.ts": "9f92d6bf99e117fb76a2aac96481c638bf9bae8a",
         "src/services/knowledge/embedding/vector-store.ts": "2c170c168caee5bd084ee4dbe21458d172efc9f7",
         "src/services/knowledge/sqlite-provider.ts": "a26f65ba2138812e4bb885e776babd21dc2dc133",
-        "tests/knowledge/kb-embed-queue.test.ts": "895c7e004f5d70f8fd98e21fc661fa7d5045bab5"
+        "tests/knowledge/kb-embed-queue.test.ts": "4f9e59339cebdb1cf197e7ad45fd1baf91a5a340"
       }
     },
     {
