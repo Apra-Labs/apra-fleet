@@ -429,7 +429,7 @@
  * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
  * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
  * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up).
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Code-intelligence provider for this member (default: fleet-wide config)
  * @property {string} [category] - Optional group label
  * @property {string[]} [tags] - Optional list of free-form labels
@@ -465,7 +465,7 @@
  * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
  * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
  * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Change custom premium model
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up).
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Change the code-intelligence provider for this member
  * @property {string} [category] - Group label
  * @property {string[]} [tags] - Free-form labels

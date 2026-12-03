@@ -24,3 +24,17 @@ export function nearestServedTier(
   for (let i = idx + 1; i < MODEL_TIERS.length; i++) if (served(MODEL_TIERS[i])) return MODEL_TIERS[i];
   return null;
 }
+
+/**
+ * The result line naming the tiers a PARTIAL model_tiers map serves (some
+ * tier missing); '' for a full map or none. A partial map limits which tier
+ * dispatches route to the member, so register/update say so explicitly.
+ */
+export function servedTiersNote(
+  modelTiers: { cheap?: string; standard?: string; premium?: string } | undefined | null,
+): string {
+  if (!modelTiers) return '';
+  const served = MODEL_TIERS.filter((t) => Boolean(modelTiers[t]));
+  if (served.length === 0 || served.length === MODEL_TIERS.length) return '';
+  return `  Serves:  ${served.join(', ')} (only these tiers; other tier requests resolve to the nearest served tier, and fleet-sprint routes those tiers to other members)\n`;
+}

@@ -301,6 +301,8 @@ describe('register_member model_tiers normalization', () => {
     expect(created).toBeDefined();
     expect(created!.modelTiers).toEqual({ cheap: 'ollama/small:7b', standard: 'ollama/medium:14b' });
     expect(created!.modelTiers!.premium).toBeUndefined();
+    // The result says which tiers the partial map serves.
+    expect(result).toContain('Serves:  cheap, standard (only these tiers');
   });
 
   it('stores full model_tiers map on member record', async () => {
@@ -318,6 +320,7 @@ describe('register_member model_tiers normalization', () => {
 
     expect(result).toContain('registered successfully');
     expect(result).toContain('Model Tiers');
+    expect(result).not.toContain('Serves:');
     const agents = getAllAgents();
     const created = agents.find(a => a.friendlyName === 'mt-full-test');
     expect(created).toBeDefined();
@@ -364,10 +367,11 @@ describe('update_member model_tiers normalization', () => {
     });
     const created = getAllAgents().find(a => a.friendlyName === 'upd-mt-single')!;
 
-    await updateMember({ member_id: created.id, model_tiers: { standard: 'ollama/qwen3-coder:30b' } });
+    const result = await updateMember({ member_id: created.id, model_tiers: { standard: 'ollama/qwen3-coder:30b' } });
 
     const updated = getAgent(created.id)!;
     expect(updated.modelTiers).toEqual({ standard: 'ollama/qwen3-coder:30b' });
+    expect(result).toContain('Serves:  standard (only these tiers');
   });
 
   it('rejects empty model_tiers', async () => {

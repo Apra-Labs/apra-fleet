@@ -21,6 +21,7 @@ import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetIns
 import { composePermissions, removeComposedMemberConfig, missingClaudeAllowRules } from './compose-permissions.js';
 import { memberMcpAllowRules } from '../services/member-config-io.js';
 import { isFullyQualifiedPath, workFolderNotAbsoluteError } from '../utils/work-folder-validation.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const updateMemberSchema = z.object({
   ...memberIdentifier,
@@ -496,6 +497,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   if (updated.modelTiers) {
     const mt = updated.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (fleetMcpLine) result += `  fleetMcp: ${fleetMcpLine}\n`;
 

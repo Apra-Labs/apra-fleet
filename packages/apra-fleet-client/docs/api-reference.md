@@ -539,7 +539,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `model_cheap` | `string?` | Custom cheap model choice from configured curated list. |
 | `model_standard` | `string?` | Custom standard model choice from configured curated list. |
 | `model_premium` | `string?` | Custom premium model choice from configured curated list. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Omit or pass `false` for interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Optional group label (max 64 chars). Used to group members in fleet status output. |
 | `tags` | `string[]?` | Optional list of free-form labels (max 10 tags, each max 64 chars). Used for filtering and grouping. |
@@ -581,7 +581,7 @@ error naming the key (the member is not updated) -- they are no longer silently 
 | `model_cheap` | `string?` | Change custom cheap model. |
 | `model_standard` | `string?` | Change custom standard model. |
 | `model_premium` | `string?` | Change custom premium model. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Pass `false` to reset to interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Group label for this member. Pass empty string to clear. |
 | `tags` | `string[]?` | Free-form labels for this member (max 10 tags, each max 64 chars). Empty array clears all tags; non-empty array replaces existing tags. |

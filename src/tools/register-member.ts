@@ -32,6 +32,7 @@ import { getMemberHomeDir } from '../services/member-home.js';
 import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetInstallWarning } from '../services/member-fleet-install.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { detectVcsProviderFromRemoteUrl } from '../utils/vcs-provider-detect.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const registerMemberSchema = z.object({
   friendly_name: z.string()
@@ -756,6 +757,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   if (tempAgent.modelTiers) {
     const mt = tempAgent.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (claudeVersion) {
     result += `  CLI:     ${claudeVersion}\n`;
