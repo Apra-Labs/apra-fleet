@@ -159,6 +159,20 @@ ${m.KB_SERVER_USAGE}`);
       .then(m => m.runKbModel(process.argv.slice(4)))
       .then(code => process.exit(code))
       .catch(err => { logError('cli', `kb model failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'embedding') {
+    // Show/set the KB embedding model (none turns semantic search off). The
+    // developer KB tool profile hides kb_setup, so the CLI is always a way to
+    // change it; a running server re-reads the changed config on its next search.
+    import('./cli/kb-embedding.js')
+      .then(m => m.runKbEmbedding(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb embedding failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'embed-check') {
+    // Diagnostic: embed one text through the KB embed worker (SEA-safe check).
+    import('./cli/kb-embed-check.js')
+      .then(m => m.runKbEmbedCheck(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb embed-check failed: ${err.message}`); process.exit(1); });
   } else if (subCmd === 'import') {
     // T2.2 (F4, D3): post-merge entry point for absorbing a merged bible into
     // the local KB. Thin wrapper over the same kbImport the MCP tool uses.
@@ -553,6 +567,11 @@ async function startHttpServer() {
     try { await cleanupAuthSocket(); } catch {}
     try { closeAllConnections(); } catch {}
     try { stallDetector.stop(); } catch {}
+    // KB embed worker: terminated (bounded wait), never a hang on stop.
+    try {
+      const { shutdownEmbedder } = await import('./services/knowledge/embedding/embedder.js');
+      await shutdownEmbedder();
+    } catch {}
     process.exit(0);
   }
 

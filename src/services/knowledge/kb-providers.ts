@@ -10,6 +10,24 @@ import { resolveRepositoryIdentity } from './repository-header.js';
 import type { MemoryProvider } from './types.js';
 import { FLEET_DIR } from '../../paths.js';
 import { logWarn } from '../../utils/log-helpers.js';
+import { getEmbedder } from './embedding/embedder.js';
+import type { EmbedderSource } from './embedding/embed-queue.js';
+
+/**
+ * Where this host's local (sqlite) KB providers get their embedder for
+ * hybrid recall and background embedding of captures: the process embedder
+ * (embedding.model in the KB config picks the model, or 'none'; the default
+ * built-in model is used when unset), unless the environment sets
+ * APRA_FLEET_KB_EMBED=off, which turns embedding off for the process (keyword
+ * and anchor search are unaffected). The switch exists for sandboxes and
+ * air-gapped CI that must never attempt a model download; the test suite sets
+ * it (tests/setup.ts) and attaches fakes where it needs vectors. Never
+ * attached to HttpKbProvider: a remote KB server ranks on its own. Read when
+ * a provider is built.
+ */
+export function kbEmbedderSource(): EmbedderSource | null {
+  return process.env.APRA_FLEET_KB_EMBED === 'off' ? null : getEmbedder;
+}
 
 export interface KbProviders {
   // Widened from SqliteProvider so a config-selected HttpKbProvider can be
@@ -41,6 +59,9 @@ function getGlobalProvider(): Promise<SqliteProvider> {
       const globalDir = path.join(FLEET_DIR, 'knowledge', 'global');
       fs.mkdirSync(globalDir, { recursive: true });
       const provider = new SqliteProvider(path.join(globalDir, 'kb.sqlite'));
+      // Lazy: nothing loads until the first queued entry is embedded or a
+      // query needs a vector, off the request path.
+      provider.attachEmbedder(kbEmbedderSource());
       await provider.init();
       return provider;
     })();
@@ -65,6 +86,7 @@ async function createBaseProvidersForSlug(slug: string, repoPath: string): Promi
   const projectDir = path.join(FLEET_DIR, 'knowledge', slug);
   fs.mkdirSync(projectDir, { recursive: true });
   const projectSqlite = new SqliteProvider(path.join(projectDir, 'kb.sqlite'), repoPath);
+  projectSqlite.attachEmbedder(kbEmbedderSource());
   await projectSqlite.init();
   const global = await getGlobalProvider();
   return { projectSqlite, global };
