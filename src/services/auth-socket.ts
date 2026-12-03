@@ -587,7 +587,16 @@ export async function collectOobConfirm(
  */
 export function resolveDevIndexJs(moduleUrl: string, windows: boolean = process.platform === 'win32'): string {
   const api = windows ? path.win32 : path.posix;
-  const file = fileURLToPath(moduleUrl, { windows });
+  let file: string;
+  try {
+    file = fileURLToPath(moduleUrl, { windows });
+  } catch {
+    // The URL shape does not match the requested OS semantics (e.g. a POSIX
+    // module URL while process.platform is overridden). Never crash: use the
+    // URL's own path with POSIX path semantics.
+    const p = decodeURIComponent(new URL(moduleUrl).pathname);
+    return path.posix.resolve(path.posix.dirname(p), '..', 'index.js');
+  }
   return api.resolve(api.dirname(file), '..', 'index.js');
 }
 

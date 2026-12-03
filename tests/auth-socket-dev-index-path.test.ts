@@ -18,4 +18,8 @@ describe('resolveDevIndexJs', () => {
     expect(p).toMatch(/index\.js$/);
     expect((p.match(/[A-Za-z]:/g) ?? []).length).toBeLessThanOrEqual(1);
   });
+
+  it('does not throw when a POSIX URL meets Windows semantics (falls back to the URL path)', () => {
+    expect(resolveDevIndexJs('file:///opt/app/dist/services/auth-socket.js', true)).toBe('/opt/app/dist/index.js');
+  });
 });
