@@ -201,6 +201,47 @@ describe('detectRunningFleetSe scoped to the install target', () => {
     expect(r2.sprints).toEqual([{ pid: 111, lockFile: path.join(LOCK_DIR, 'a.lock'), unverified: true }]);
   });
 
+  it('an in-process sprint from a bare PATH command (no install path) is refused as unverified, not skipped', async () => {
+    const r = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: 'apra-fleet workflow fleet-sprint --branch b' },
+    }), TARGET);
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+  });
+
+  it('an npm-global in-process sprint (node_modules entry point shared by every HOME) is refused as unverified', async () => {
+    const r = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700],
+      cmd: { 700: 'node /usr/lib/node_modules/apra-fleet/dist/index.js workflow fleet-sprint --branch b' },
+    }), TARGET);
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    const w = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700],
+      cmd: { 700: '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\apra-fleet\\dist\\index.js" workflow fleet-sprint' },
+    }), TARGET);
+    expect(w.sprints.map(s => s.unattributed)).toEqual([true]);
+  });
+
+  it('a supervisor whose command line names no install path is refused as unverified', async () => {
+    const r = await detectRunningFleetSe(world({ 500: 'node serve.mjs', 700: A_SPRINT }), TARGET);
+    expect(r.supervisor).toEqual({ pid: 500, port: 8787, unverified: true });
+  });
+
+  it('a quoted Windows path to another install is attributed to it; a quoted path under the target is refused', async () => {
+    const t = { roots: ['C:\\Users\\b\\.apra-fleet\\workflows', 'C:\\Users\\b\\.apra-fleet\\bin'] };
+    const other = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\.apra-fleet\\workflows\\fleet-sprint\\bin\\cli.mjs" --branch b';
+    const mine = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\b\\.apra-fleet\\workflows\\fleet-sprint\\bin\\cli.mjs" --branch b';
+    const probe = (c: string) => fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } });
+    expect((await detectRunningFleetSe(probe(other), t)).sprints).toEqual([]);
+    expect((await detectRunningFleetSe(probe(mine), t)).sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock') }]);
+  });
+
+  it('the refusal text explains an unattributed sprint and offers the override', () => {
+    const text = fleetSeRefusalText({ supervisor: null, sprints: [{ pid: 700, lockFile: '/locks/x.lock', unverified: true, unattributed: true }] },
+      { platform: 'linux', rerunLines: ['apra-fleet install'], ignoreLines: ['apra-fleet install --ignore-running-sprints'] });
+    expect(text).toContain('pid 700 is a fleet-sprint run whose command line names no install path');
+    expect(text).not.toContain('could not be read');
+  });
+
   it('the default install target is the user workflow dir and binary prefix', () => {
     expect(installFleetSeTarget().roots).toEqual([
       path.join('/mock/home', '.apra-fleet', 'workflows'), path.join('/mock/home', '.apra-fleet', 'bin'),

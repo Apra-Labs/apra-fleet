@@ -28,6 +28,12 @@
  *     "Access denied" for a key-auth SSH user on Windows) the live pid is
  *     treated as a running sprint, marked unverified (fail closed): the
  *     refusal names the pid and the lock file to delete if it is stale.
+ *   - scoping (install target given): a supervisor or sprint is skipped only
+ *     when its command line names an absolute path to another install's fleet
+ *     script (commandLineOwner 'other'). One running under the target is
+ *     refused; one naming no install path at all (an in-process
+ *     `apra-fleet workflow fleet-sprint` run from PATH, or an npm-global
+ *     node_modules entry point shared by every HOME) is refused as unverified.
  *   - supervisor: GET /api/health on the default port 8787 and on the port the
  *     supervisor last logged in <FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/logs/
  *     supervisor.log; a 200 with status ok + seams + a live pid is the
@@ -68,19 +74,71 @@ function normalizeForMatch(p: string): string {
   return process.platform === 'win32' ? n.toLowerCase() : n;
 }
 
+function rootPrefix(root: string): string {
+  let r = normalizeForMatch(root);
+  if (!r.endsWith('/')) r += '/';
+  return r;
+}
+
 /** True when `cmd` mentions a path at or under one of the target roots (normalized). */
 export function commandLineRunsUnderTarget(cmd: string, target: FleetSeTarget): boolean {
   const hay = normalizeForMatch(cmd);
   return target.roots.some(root => {
-    let r = normalizeForMatch(root);
-    if (!r.endsWith('/')) r += '/';
+    const r = rootPrefix(root);
     return r !== '/' && hay.includes(r);
   });
+}
+
+/** Command-line tokens: a double-quoted string or a run of non-blanks. */
+function commandLineTokens(cmd: string): string[] {
+  return [...cmd.matchAll(/"([^"]*)"|(\S+)/g)].map(m => m[1] ?? m[2]);
+}
+
+/**
+ * True when `cmd` names an absolute path to a fleet script (a path with an
+ * apra-fleet / fleet-sprint / fleet-se component) outside every target root:
+ * positive evidence that the process runs another install's code.
+ *
+ * A path inside node_modules is never such evidence: an npm-global
+ * `node <prefix>/node_modules/apra-fleet/dist/index.js workflow fleet-sprint`
+ * is shared by every user and HOME, and its in-process sprint loads the
+ * workflow from its own HOME's install, which the command line does not name.
+ * A bare `apra-fleet workflow fleet-sprint` (POSIX SEA from PATH) names no
+ * absolute path at all. Neither form proves the process belongs elsewhere.
+ */
+export function commandLineRunsOutsideTarget(cmd: string, target: FleetSeTarget): boolean {
+  const roots = target.roots.map(rootPrefix).filter(r => r !== '/');
+  return commandLineTokens(cmd).some(tok => {
+    const p = normalizeForMatch(tok);
+    const absolute = p.startsWith('/') || /^[a-z]:\//i.test(p);
+    if (!absolute) return false;
+    const segments = p.split('/');
+    if (segments.some(s => s.toLowerCase() === 'node_modules')) return false;
+    if (!segments.some(s => /apra-fleet|fleet-sprint|fleet-se/i.test(s))) return false;
+    return !roots.some(r => p.startsWith(r));
+  });
+}
+
+/**
+ * Who runs a live process, for a scoped guard: 'target' (its command line runs
+ * code under the target install), 'other' (it names another install's fleet
+ * script and none of the target's), or 'unknown' (neither: it cannot be
+ * attributed, so the caller fails closed).
+ */
+export function commandLineOwner(cmd: string, target: FleetSeTarget): 'target' | 'other' | 'unknown' {
+  if (commandLineRunsUnderTarget(cmd, target)) return 'target';
+  return commandLineRunsOutsideTarget(cmd, target) ? 'other' : 'unknown';
 }
 export interface RunningSprint {
   pid: number; sprintId?: string; lockFile?: string;
   /** Live lock pid whose command line could not be read: refused, not proven a sprint. */
   unverified?: boolean;
+  /**
+   * With unverified: the command line was read and looks like a fleet-sprint
+   * run, but it names no install path, so it cannot be ruled out as a sprint
+   * of the target install (refused, fail closed).
+   */
+  unattributed?: boolean;
 }
 export interface RunningFleetSe {
   supervisor: RunningSupervisor | null;
@@ -179,10 +237,14 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
       sprints.set(pid, { pid, lockFile, unverified: true });
       continue;
     }
+    // A stale lock whose pid was reused by an unrelated process.
+    if (!isFleetSprintCommandLine(cmd)) continue;
+    const owner = target ? commandLineOwner(cmd, target) : 'target';
     // Another install's sprint does not block this install.
-    if (target && !commandLineRunsUnderTarget(cmd, target)) continue;
-    // Otherwise a stale lock whose pid was reused by an unrelated process.
-    if (isFleetSprintCommandLine(cmd)) sprints.set(pid, { pid, lockFile });
+    if (owner === 'other') continue;
+    // A sprint that names no install path (an in-process `apra-fleet workflow
+    // fleet-sprint` run) may be the target's own: fail closed.
+    sprints.set(pid, owner === 'unknown' ? { pid, lockFile, unverified: true, unattributed: true } : { pid, lockFile });
   }
 
   let supervisor: RunningSupervisor | null = null;
@@ -198,7 +260,11 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
     if (target) {
       const supCmd = probes.commandLine(health.pid);
       if (supCmd === null) unverifiedSup = true; // fail closed
-      else if (!commandLineRunsUnderTarget(supCmd, target)) continue; // another install's supervisor
+      else {
+        const owner = commandLineOwner(supCmd, target);
+        if (owner === 'other') continue; // another install's supervisor
+        if (owner === 'unknown') unverifiedSup = true; // names no install path: fail closed
+      }
     }
     supervisor = unverifiedSup ? { pid: health.pid, port, unverified: true } : { pid: health.pid, port };
     const list = await probes.getJson(`http://127.0.0.1:${port}/api/sprints`) as
@@ -207,7 +273,7 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
       if (typeof s.childPid !== 'number' || !probes.isPidAlive(s.childPid)) continue;
       const sprintId = typeof s.sprintId === 'string' ? s.sprintId : undefined;
       // The supervisor naming this pid as its child verifies it as a sprint.
-      const { unverified: _unverified, ...prev } = sprints.get(s.childPid) ?? { pid: s.childPid };
+      const { unverified: _unverified, unattributed: _unattributed, ...prev } = sprints.get(s.childPid) ?? { pid: s.childPid };
       sprints.set(s.childPid, { ...prev, pid: s.childPid, sprintId });
     }
     break;
@@ -244,7 +310,11 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   for (const s of found.sprints) {
     const what = s.sprintId ? `sprint ${s.sprintId}` : s.unverified ? 'possible fleet-sprint run' : 'fleet-sprint run';
     running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (lock file ${s.lockFile})` : ''}`);
-    if (s.unverified && !s.sprintId) {
+    if (s.unverified && s.unattributed && !s.sprintId) {
+      running.push(`      pid ${s.pid} is a fleet-sprint run whose command line names no install path, so it cannot`);
+      running.push('      be ruled out as a sprint of this install. Stop it, or, if it belongs to another install,');
+      running.push('      install anyway with the override below.');
+    } else if (s.unverified && !s.sprintId) {
       running.push(`      pid ${s.pid} is alive but its command line could not be read, so it cannot be ruled out`);
       running.push('      as a sprint. Stop that process, or, if it is not a fleet-sprint (a stale lock whose pid');
       running.push(`      was reused), delete the lock file ${s.lockFile ?? '(none recorded)'} and re-run.`);
