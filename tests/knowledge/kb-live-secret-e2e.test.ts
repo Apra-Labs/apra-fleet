@@ -27,6 +27,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { getActiveLogFile } from '../../src/utils/log-helpers.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
 import { isolateGitConfig } from './isolate-git-config.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 import { makeTempDir } from './token-command-helpers.js';
 import {
   writeCountingHelper,
@@ -118,7 +119,7 @@ beforeAll(async () => {
     stderrChunks.push(String(chunk));
     return (passthrough as (...a: unknown[]) => boolean)(chunk, ...rest);
   }) as typeof process.stderr.write;
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 beforeEach(async () => {
   helperDir = makeTempDir('kb-helper-e2e-run-');
@@ -130,14 +131,14 @@ beforeEach(async () => {
   stub.requests.length = 0;
   stub.accept = (token) => token.startsWith('ey') && token.includes(PREFIX);
   await setupKb(NAME);
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterEach(() => {
   resetKbProviders();
   credentialDelete(NAME);
   credentialDelete(STATIC_NAME);
   fs.rmSync(helperDir, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
 afterAll(async () => {
   process.stderr.write = originalStderrWrite;
@@ -148,9 +149,9 @@ afterAll(async () => {
   else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   fs.rmSync(scratch, { recursive: true, force: true });
   restoreGitConfig();
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('KB tools with a credential-helper-backed named credential', () => {
+describe('KB tools with a credential-helper-backed named credential', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('several sequential KB tool calls run the helper exactly once', async () => {
     await query();
     await capture('Sequential gear');
@@ -231,7 +232,7 @@ describe('KB tools with a credential-helper-backed named credential', () => {
   });
 });
 
-describe('canary', () => {
+describe('canary', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('no token appears in tool results, errors, stderr, the fleet log, fleet_status, the KB config or process.env', () => {
     expect(toolTexts.length).toBeGreaterThan(0);
     expect(errorTexts.length).toBeGreaterThan(0);
