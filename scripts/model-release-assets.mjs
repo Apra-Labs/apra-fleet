@@ -16,7 +16,10 @@
 //   node --experimental-strip-types scripts/model-release-assets.mjs --dry-run [--model <name>]
 //       print "<asset name> <sha256> <path>" per file; no network, nothing written
 //   node --experimental-strip-types scripts/model-release-assets.mjs --out <dir> [--model <name>]
-//       download from HF_ENDPOINT (default https://huggingface.co), verify, write <dir>/<asset name>
+//       download from HF_ENDPOINT (default https://huggingface.co), verify, write <dir>/<asset name>,
+//       then the model's licence as <dir>/kbmodel-<owner>.<name>-<rev12>-LICENSE (a header naming
+//       the model, revision and source, followed by the licence text from scripts/model-licenses/),
+//       so the re-hosted files always ship with their licence
 //
 // Exit codes: 0 ok, 1 download or sha256 failure, 2 usage error.
 
@@ -49,6 +52,34 @@ export function assetPlan(profiles, modelName, hubEndpoint = 'https://huggingfac
     ...a,
     url: `${hub}/${repo}/resolve/${encodeURIComponent(revision)}/${a.path}`,
   }));
+}
+
+/** Licence (SPDX id) of each built-in model; the text is scripts/model-licenses/<id>.txt. */
+export const MODEL_LICENSES = Object.freeze({
+  'snowflake-arctic-embed-xs': 'Apache-2.0',
+  'snowflake-arctic-embed-s': 'Apache-2.0',
+});
+
+/**
+ * The licence release asset of one built-in model: { name, text }, or null
+ * when no licence text is recorded for it (the caller then refuses to write
+ * its files: re-hosted model files never ship without their licence).
+ */
+export function licenseAsset(profiles, modelName) {
+  const name = modelName ?? profiles.DEFAULT_EMBEDDING_PROFILE;
+  const spdx = Object.prototype.hasOwnProperty.call(MODEL_LICENSES, name) ? MODEL_LICENSES[name] : null;
+  if (!spdx) return null;
+  const { repo, revision } = profiles.BUILTIN_EMBEDDING_PROFILES[name].source;
+  const body = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'model-licenses', `${spdx}.txt`), 'utf-8');
+  const prefix = profiles.modelReleaseAssetName(repo, revision, '');
+  const header = [
+    `The release assets named ${prefix}* are the files of the embedding model`,
+    `${repo} at revision ${revision} (https://huggingface.co/${repo}),`,
+    `redistributed unmodified under the ${spdx} licence, reproduced below.`,
+    '',
+    '',
+  ].join('\n');
+  return { name: profiles.modelReleaseAssetName(repo, revision, 'LICENSE'), text: header + body };
 }
 
 function sha256(buf) {
@@ -87,6 +118,17 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
     for (const a of plan) log(`${a.name} ${a.sha256} ${a.path}`);
     return 0;
   }
+  let license;
+  try {
+    license = licenseAsset(await loadProfiles(), args.model);
+  } catch (err) {
+    error(`model-release-assets: ${err.message}`);
+    return 2;
+  }
+  if (!license) {
+    error(`model-release-assets: no licence text recorded for model "${args.model ?? 'default'}" (add it to MODEL_LICENSES); nothing written`);
+    return 2;
+  }
   fs.mkdirSync(args.out, { recursive: true });
   for (const a of plan) {
     let body;
@@ -106,6 +148,9 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
     fs.writeFileSync(path.join(args.out, a.name), body);
     log(`${a.name} ${a.sha256} ${a.path}`);
   }
+  // Written last, so a failed fetch above leaves no licence without its model.
+  fs.writeFileSync(path.join(args.out, license.name), license.text);
+  log(`${license.name} licence`);
   return 0;
 }
 

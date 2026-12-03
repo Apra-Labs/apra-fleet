@@ -13,6 +13,7 @@ import path from 'node:path';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import {
   BUILTIN_EMBEDDING_PROFILES,
@@ -77,6 +78,28 @@ describe('model release asset script', () => {
   });
 });
 
+describe('model licence asset', () => {
+  it('the default model ships its licence as a kbmodel-* asset naming the model and revision', async () => {
+    const profiles = await import('../../src/services/knowledge/embedding/profiles.js');
+    const { licenseAsset, MODEL_LICENSES } = await import(pathToFileURL(SCRIPT).href);
+    const src = BUILTIN_EMBEDDING_PROFILES[DEFAULT_EMBEDDING_PROFILE].source;
+    if (src.kind !== 'hub') throw new Error('default profile is not a hub profile');
+    expect(MODEL_LICENSES[DEFAULT_EMBEDDING_PROFILE]).toBe('Apache-2.0');
+    const lic = licenseAsset(profiles);
+    expect(lic.name).toBe(profiles.modelReleaseAssetName(src.repo, src.revision, 'LICENSE'));
+    expect(lic.name.startsWith('kbmodel-')).toBe(true);
+    expect(lic.text).toContain(`${src.repo} at revision ${src.revision}`);
+    expect(lic.text).toContain('Apache License');
+    expect(lic.text).toContain('Version 2.0, January 2004');
+  });
+
+  it('a model with no recorded licence gets none (the script then writes nothing)', async () => {
+    const profiles = await import('../../src/services/knowledge/embedding/profiles.js');
+    const { licenseAsset } = await import(pathToFileURL(SCRIPT).href);
+    expect(licenseAsset(profiles, 'bge-small-en-v1.5')).toBeNull();
+  });
+});
+
 describe('ci.yml wiring', () => {
   const text = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf-8');
 
@@ -127,8 +150,9 @@ describe('ci.yml model fetch is non-fatal', () => {
         // A stale file from an earlier partial fetch must not be attached either.
         fs.mkdirSync(path.join(tmp, out), { recursive: true });
         fs.writeFileSync(path.join(tmp, out, 'kbmodel-stale'), 'x');
-        const script = step!.run!.replaceAll('scripts/model-release-assets.mjs', JSON.stringify(SCRIPT));
-        const res = spawnSync(BASH,['-e', '-c', script], {
+        // The script path goes in as an argument ("$1"), never into the shell text.
+        const script = step!.run!.replaceAll('scripts/model-release-assets.mjs', '"$1"');
+        const res = spawnSync(BASH, ['-e', '-c', script, 'bash', SCRIPT], {
           cwd: tmp,
           encoding: 'utf-8',
           env: { ...process.env, HF_ENDPOINT: `http://127.0.0.1:${await closedPort()}` },
