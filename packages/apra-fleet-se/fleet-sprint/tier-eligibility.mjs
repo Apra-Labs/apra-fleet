@@ -14,7 +14,11 @@
 //   down -- the nearest lower served tier (cost kept, quality may drop);
 //   with up/down, when the preferred direction has no served tier, the other
 //   direction is used;
-//   fail -- the launch is refused, naming the role(s) and tier(s).
+//   fail -- the sprint is refused, naming the role(s) and tier(s).
+//
+// Only tiers in play are checked. Fixed roles' tiers are known at launch
+// (buildTierRouting). Doer tiers are known only once the plan is final:
+// checkDoerTiers() runs on the open task beads before each cycle's Develop.
 // =============================================================================
 
 import { WorkflowError } from '@apralabs/apra-fleet-workflow';
@@ -76,8 +80,8 @@ export function parseMemberModelTiers(result) {
 
 /**
  * The role entries the launch check covers: every fixed role's policy key,
- * the member role it dispatches to, and the tiers it can request under
- * `policy`. Doers can request any tier (the planner and escalation decide).
+ * the member role it dispatches to, and the tiers it requests under `policy`.
+ * Doers are not here: their tiers come from the plan (checkDoerTiers).
  */
 export function roleTierRequests(policy) {
     const fixed = (key, memberRole, extra = []) => {
@@ -85,7 +89,6 @@ export function roleTierRequests(policy) {
         return { role: key, memberRole, tiers: TIERS.filter((t) => tiers.has(t)) };
     };
     return [
-        { role: 'doer', memberRole: 'doer', tiers: [...TIERS] },
         fixed('planner', 'planner'),
         fixed('re-planner', 'planner'),
         // Streak assignment borrows the planner member.
@@ -100,7 +103,7 @@ export function roleTierRequests(policy) {
     ];
 }
 
-/** Thrown at launch under tierFallback=fail when a role's tier is served by none of its members. */
+/** Thrown under tierFallback=fail when a tier in play is served by none of its role's members. */
 export class TierEligibilityError extends WorkflowError {
     constructor(message, { unserved = [] } = {}) {
         super(message, { code: 'TIER_ELIGIBILITY', details: { unserved } });
@@ -119,11 +122,12 @@ export class TierEligibilityError extends WorkflowError {
  * @returns {{
  *   active: boolean,                    false when no assigned member declares tiers
  *   fallback: 'up'|'down'|'fail',
- *   warnings: string[],                 launch WARN lines, one per role+tier fallback
- *   unserved: Array<{ role: string, tier: string }>,  tierFallback=fail refusals
+ *   warnings: string[],                 launch WARN lines, one per fixed role+tier fallback
+ *   unserved: Array<{ role: string, tier: string }>,  tierFallback=fail refusals (fixed roles)
  *   served: (member: string) => string[],
  *   effectiveTier: (member: string, requested: string|undefined) => string|undefined,
  *   roleEffectiveTier: (memberRole: string, requested: string) => string|null,
+ *   checkDoerTiers: (beads: Array<{ id: string, tier: string }>) => { warnings: string[], unserved: Array<{ role: 'doer', tier: string, beads: string[] }> },
  * }}
  */
 export function buildTierRouting({ policy, membersForRole, memberTiers }) {
@@ -140,7 +144,9 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
     };
     const warnings = [];
     const unserved = [];
-    let active = false;
+    // Routing is active when any assigned member (doers included) serves
+    // fewer than every tier.
+    let active = membersOf('doer').some((m) => servedOf(m).length < TIERS.length);
     for (const entry of roleTierRequests(policy)) {
         const members = membersOf(entry.memberRole);
         if (members.length === 0) continue;
@@ -153,10 +159,7 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
                 unserved.push({ role: entry.role, tier });
                 continue;
             }
-            const who = entry.role === 'doer' ? 'doer' : `${entry.role} member`;
-            const what = entry.role === 'doer' ? 'streaks' : 'dispatches';
-            warnings.push(`[tier-routing] WARN: tier '${tier}' is not served by any ${who} (${members.join(', ')}); ` +
-                `${tier} ${what} will run at '${eff}' (tierFallback=${fallback}).`);
+            warnings.push(fallbackWarning(`${entry.role} member`, 'dispatches', tier, members, eff, fallback));
         }
     }
     return {
@@ -179,7 +182,45 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
             const union = unionOf(membersOf(memberRole));
             return fallbackTier(requested, union, fallback);
         },
+        // After the plan is final: the tiers the open task beads run at,
+        // checked against the doers. A WARN per tier in use that falls back;
+        // under fail, each unserved tier with the beads that need it.
+        checkDoerTiers(beads) {
+            const doers = membersOf('doer');
+            if (!active || doers.length === 0) return { warnings: [], unserved: [] };
+            const union = unionOf(doers);
+            const byTier = new Map();
+            for (const { id, tier } of beads || []) {
+                if (!TIERS.includes(tier) || union.includes(tier)) continue;
+                if (!byTier.has(tier)) byTier.set(tier, []);
+                byTier.get(tier).push(id);
+            }
+            const out = { warnings: [], unserved: [] };
+            for (const tier of TIERS.filter((t) => byTier.has(t))) {
+                const eff = fallbackTier(tier, union, fallback);
+                if (eff === null) out.unserved.push({ role: 'doer', tier, beads: byTier.get(tier) });
+                else out.warnings.push(fallbackWarning('doer', 'streaks', tier, doers, eff, fallback));
+            }
+            return out;
+        },
+        /** Each doer with the tiers it serves, for messages. */
+        doerServedSummary() {
+            return membersOf('doer').map((m) => `${m}: ${servedOf(m).join(', ')}`).join('; ');
+        },
     };
+}
+
+function fallbackWarning(who, what, tier, members, eff, fallback) {
+    return `[tier-routing] WARN: tier '${tier}' is not served by any ${who} (${members.join(', ')}); ` +
+        `${tier} ${what} will run at '${eff}' (tierFallback=${fallback}).`;
+}
+
+/** The Develop refusal message for tierFallback=fail when planned task beads need a tier no doer serves. */
+export function formatDoerTierRefusal(unserved, doerServedSummary) {
+    const list = unserved.map(({ tier, beads }) => `${tier} (${beads.join(', ')})`).join('; ');
+    return `[tier-routing] Develop refused (tierFallback=fail): no doer serves the tier of these planned task beads -- ${list}. ` +
+        `Doers serve: ${doerServedSummary}. Add the tier to a doer's model_tiers, assign a doer that serves it, or relaunch with ` +
+        'tierOverrides {"tierFallback": "up"} (or "down").';
 }
 
 /** The launch refusal message for tierFallback=fail. */

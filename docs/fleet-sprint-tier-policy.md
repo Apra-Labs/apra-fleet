@@ -119,11 +119,15 @@ load: an eligible member that is busy is waited for.
 - When no member of a role serves a tier, `tierFallback` decides: `up` runs it
   at the nearest higher served tier (cost rises); `down` at the nearest lower
   one (quality may drop); either uses the other direction when its own has no
-  served tier. `fail` refuses the launch, naming each role and tier. The doer
-  role is checked for all three tiers; a fixed role for the tiers the policy
-  can give it.
+  served tier. `fail` refuses, naming each role and tier.
+- Only tiers in play are checked. Fixed roles: the tiers the policy gives
+  them, at launch. Doers: the tiers of the open task beads, once the plan is
+  final (after plan review, before each cycle's first Develop dispatch); under
+  `fail` the sprint stops there, naming each bead tier and the doers' served
+  tiers. A doer pool serving `{cheap, standard}` with no premium bead runs
+  normally.
 
-Warnings, for every fallback:
+Warnings, for every fallback in play:
 
 ```
 [tier-routing] WARN: tier 'premium' is not served by any doer (dev1); premium streaks will run at 'standard' (tierFallback=up).
@@ -137,8 +141,8 @@ the effective tier.
 Example: doer `local1` with `model_tiers {cheap, standard}` and doer `big1`
 with `{premium}`. Cheap and standard streaks only run on `local1`, premium only
 on `big1`. With only `local1`, premium streaks run on it at standard (`up` finds
-no higher tier) with the warnings above; `tierFallback: "fail"` refuses the
-launch instead.
+no higher tier) with the warnings above; `tierFallback: "fail"` stops the
+sprint after planning instead, if the plan has a premium bead.
 
 ## One account, one 5-hour window
 

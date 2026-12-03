@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    servedTiers, fallbackTier, parseMemberModelTiers, buildTierRouting, formatUnservedRefusal,
+    servedTiers, fallbackTier, parseMemberModelTiers, buildTierRouting, formatUnservedRefusal, formatDoerTierRefusal,
 } from '../fleet-sprint/tier-eligibility.mjs';
 import { resolveTierPolicy } from '../fleet-sprint/tier-policy.mjs';
 import { assignDoerWorklists } from '../fleet-sprint/worklists.mjs';
@@ -66,25 +66,31 @@ test('buildTierRouting: doers A {cheap,standard} + B {premium} together serve ev
     assert.equal(r.effectiveTier('A', 'cheap'), 'cheap');
 });
 
-test('buildTierRouting: only A {cheap,standard} -- premium runs at standard under up (no higher tier) with one launch WARN', () => {
+test('checkDoerTiers: only A {cheap,standard} -- no launch WARN; a premium bead in the plan runs at standard under up with one WARN', () => {
     const r = routing({ A: A_CS, O: null }, { doer: ['A'], default: ['O'] }, { tierFallback: 'up' });
-    assert.deepEqual(r.warnings, ["[tier-routing] WARN: tier 'premium' is not served by any doer (A); premium streaks will run at 'standard' (tierFallback=up)."]);
+    assert.equal(r.active, true, 'a doer serving fewer tiers activates routing');
+    assert.deepEqual(r.warnings, [], 'doer tiers are not checked at launch');
+    assert.deepEqual(r.checkDoerTiers([{ id: 'b1', tier: 'cheap' }, { id: 'b2', tier: 'standard' }]), { warnings: [], unserved: [] }, 'no tier nobody requests');
+    const c = r.checkDoerTiers([{ id: 'b1', tier: 'cheap' }, { id: 'b2', tier: 'premium' }]);
+    assert.deepEqual(c.warnings, ["[tier-routing] WARN: tier 'premium' is not served by any doer (A); premium streaks will run at 'standard' (tierFallback=up)."]);
     assert.equal(r.roleEffectiveTier('doer', 'premium'), 'standard');
     assert.equal(r.effectiveTier('A', 'premium'), 'standard');
 });
 
-test('buildTierRouting: only B {premium} -- cheap/standard run at premium under up; fail refuses naming the role and both tiers', () => {
+test('checkDoerTiers: only B {premium} -- WARNs only for planned tiers under up; fail names each tier, its beads and the doer tiers', () => {
     const up = routing({ B: B_P, O: null }, { doer: ['B'], default: ['O'] });
     assert.equal(up.fallback, 'up', 'up is the default');
-    assert.deepEqual(up.warnings, [
+    assert.deepEqual(up.checkDoerTiers([{ id: 'b1', tier: 'cheap' }]).warnings, [
         "[tier-routing] WARN: tier 'cheap' is not served by any doer (B); cheap streaks will run at 'premium' (tierFallback=up).",
-        "[tier-routing] WARN: tier 'standard' is not served by any doer (B); standard streaks will run at 'premium' (tierFallback=up).",
     ]);
     const fail = routing({ B: B_P, O: null }, { doer: ['B'], default: ['O'] }, { tierFallback: 'fail' });
-    assert.deepEqual(fail.unserved, [{ role: 'doer', tier: 'cheap' }, { role: 'doer', tier: 'standard' }]);
-    const msg = formatUnservedRefusal(fail.unserved);
+    assert.deepEqual(fail.unserved, [], 'the launch check covers fixed roles only');
+    const c = fail.checkDoerTiers([{ id: 'b1', tier: 'cheap' }, { id: 'b2', tier: 'premium' }, { id: 'b3', tier: 'cheap' }]);
+    assert.deepEqual(c.unserved, [{ role: 'doer', tier: 'cheap', beads: ['b1', 'b3'] }]);
+    const msg = formatDoerTierRefusal(c.unserved, fail.doerServedSummary());
     assert.match(msg, /tierFallback=fail/);
-    assert.match(msg, /doer: cheap, standard/);
+    assert.match(msg, /cheap \(b1, b3\)/);
+    assert.match(msg, /Doers serve: B: premium/);
 });
 
 test('buildTierRouting: a non-doer role gets the same rule -- planner member {standard} under balanced (planner premium, streak assignment cheap)', () => {

@@ -154,18 +154,52 @@ test('mock sprint: only doer B {premium}, tierFallback=up -- cheap and standard 
     });
 });
 
-test('mock sprint: only doer B {premium}, tierFallback=fail -- the launch is refused naming the role and tiers, no doer runs', async () => {
+test('mock sprint: only doer B {premium}, tierFallback=fail, a cheap bead -- the sprint stops after planning, before any doer runs', async () => {
     resetSyncMemo();
     await withScenarioMarkers('tier eligibility only B fail', async () => {
-        const { scenario } = await tierScenario('elig-only-b-fail', [{ title: C1, model: 'cheap' }], {
+        const { scenario, ids } = await tierScenario('elig-only-b-fail', [{ title: C1, model: 'cheap' }], {
             members: ['orch', 'B'], roleMap: { doer: ['B'] }, declared: { orch: null, B: B_P },
             tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
         });
         assert.ok(scenario.error, 'the run is refused');
         assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
-        assert.match(scenario.error.message, /tierFallback=fail/);
-        assert.match(scenario.error.message, /doer: cheap, standard/);
-        assert.deepEqual(scenario.dispatched.filter((d) => d.agent), [], 'nothing was dispatched');
+        assert.match(scenario.error.message, /Develop refused \(tierFallback=fail\)/);
+        assert.ok(scenario.error.message.includes(`cheap (${ids[C1]})`), scenario.error.message);
+        assert.match(scenario.error.message, /Doers serve: B: premium/);
+        assert.doesNotMatch(scenario.error.message, /standard/, 'a tier no bead requests is not named');
+        assert.deepEqual(scenario.dispatched.filter((d) => d.agent === 'doer'), [], 'no doer was dispatched');
+    });
+});
+
+test('mock sprint: doer A {cheap,standard}, tierFallback=fail, no premium bead -- runs normally, no tier WARN', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility fail no premium', async () => {
+        const { scenario, doers } = await tierScenario('elig-fail-no-premium', [{ title: C1, model: 'cheap' }, { title: S1, model: 'standard' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, declared: { orch: null, A: A_CS },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.deepEqual(doers, [
+            { title: C1, member: 'A', model: 'cheap' },
+            { title: S1, member: 'A', model: 'standard' },
+        ]);
+        assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing] WARN')).length, 0, 'no WARN for a tier nobody requests');
+    });
+});
+
+test('mock sprint: doer A {cheap,standard}, tierFallback=fail, a premium bead -- the sprint stops before Develop naming the bead tier', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier eligibility fail premium', async () => {
+        const { scenario, ids } = await tierScenario('elig-fail-premium', [{ title: C1, model: 'cheap' }, { title: P1, model: 'premium' }], {
+            members: ['orch', 'A'], roleMap: { doer: ['A'] }, declared: { orch: null, A: A_CS },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.ok(scenario.error, 'the run stops');
+        assert.equal(scenario.error.code, 'TIER_ELIGIBILITY');
+        assert.ok(scenario.error.message.includes(`premium (${ids[P1]})`), scenario.error.message);
+        assert.match(scenario.error.message, /Doers serve: A: cheap, standard/);
+        assert.ok(scenario.dispatched.some((d) => d.agent === 'planner'), 'planning ran');
+        assert.deepEqual(scenario.dispatched.filter((d) => d.agent === 'doer'), [], 'no doer was dispatched');
     });
 });
 

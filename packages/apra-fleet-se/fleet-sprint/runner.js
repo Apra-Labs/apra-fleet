@@ -339,8 +339,8 @@ import {
 } from './verify-block.mjs';
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
-import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, TierEligibilityError } from './tier-eligibility.mjs';
-import { holdTierEscalations } from './tier-escalation.mjs';
+import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, formatDoerTierRefusal, TierEligibilityError } from './tier-eligibility.mjs';
+import { holdTierEscalations, effectiveBeadTier } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
 import { runPremiumCapGate, holdPremiumCapBaseline } from './tier-cap.mjs';
@@ -1302,6 +1302,8 @@ async function runSprintCycle(context) {
     // it) and when no assigned member declares model_tiers, every request
     // passes through unchanged.
     let tierRouting = null;
+    // Doer-tier WARNs already logged (checked once per cycle after planning).
+    const loggedDoerTierWarnings = new Set();
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -4078,6 +4080,35 @@ async function runSprintCycle(context) {
                     'its premium bead(s) stay set aside and Develop runs the rest of the plan.');
             },
         });
+
+        // =======================
+        // 1c. Doer tier eligibility (tier-eligibility.mjs)
+        // =======================
+        // The plan is final: check the tiers its open task beads run at
+        // against the doers' declared tiers. Under up/down a WARN per tier in
+        // use that falls back; under fail the sprint stops here, before any
+        // Develop dispatch, naming each tier, its beads and the doers' tiers.
+        if (tierRouting && tierRouting.active) {
+            const [scopeAll, parentIds, liveLeafIds] = await Promise.all([
+                bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
+            ]);
+            const targets = new Set(targetIssues);
+            const planned = scopeAll
+                .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
+                .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task')
+                .map((b) => ({ id: b.id, tier: effectiveBeadTier(b, sprintState.tierEscalations) || tierPolicy.doerDefault || 'standard' }));
+            const doerCheck = tierRouting.checkDoerTiers(planned);
+            if (doerCheck.unserved.length > 0) {
+                const message = formatDoerTierRefusal(doerCheck.unserved, tierRouting.doerServedSummary());
+                log(message);
+                throw new TierEligibilityError(message, { unserved: doerCheck.unserved });
+            }
+            for (const w of doerCheck.warnings) {
+                if (loggedDoerTierWarnings.has(w)) continue;
+                loggedDoerTierWarnings.add(w);
+                log(w);
+            }
+        }
 
         // =======================
         // 2. Execution Prep
