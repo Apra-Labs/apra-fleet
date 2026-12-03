@@ -37,11 +37,14 @@ prerequisites below.
 ## This is a disruptive procedure -- read before running
 
 `bd flatten` (and `bd compact`) rewrite Dolt history: they discard the
-existing commit chain and replace it with a fresh one that has **no shared
-ancestor** with any existing clone. This is not an ordinary merge conflict --
-it is an unrelated-history situation. The only way any *other* clone
-recovers is to set its local `.beads/` aside and re-bootstrap fresh from the
-rewritten remote. There is no way to "merge forward".
+existing commit chain and replace it with a single snapshot commit. A clone
+left behind by that rewrite cannot merge forward. Its next `bd dolt pull`
+fails either as unrelated history or as a merge conflict, depending on
+whether the remote was pruned first (see "How the engine recognises the
+failure"). The only way any *other* clone recovers is to set its local
+`.beads/` aside and re-bootstrap fresh from the rewritten remote. Do not
+settle or merge that clone by hand: merging against the flattened root
+republishes the rows the prune deleted.
 
 The next sprint launch does that automatically for every clone it touches
 (see "Recovering every other clone" below), but it REFUSES a clone that holds
@@ -149,7 +152,45 @@ Run from any single clone with dolt push access to the shared remote
    ```
    (`bd doctor` is not supported in embedded mode.)
    Confirm issue counts look sane (open/closed totals match expectations
-   from the pre-prune dry-run). Then measure the remote's data size (below).
+   from the pre-prune dry-run). Record the full `bd status` output: step 7
+   compares against it. Then measure the remote's data size (below).
+
+7. **Re-bootstrap the source clone (its local store stays large otherwise):**
+   a flatten reclaims the remote's storage, but the source clone's own
+   `.beads/` store can stay large after its GC (a field run kept 2.5 GB of
+   `.beads`, embedded Dolt 1.1 GB, with the size warning still critical). A
+   fresh bootstrap from the reset remote gave the same counts at about 12 MB.
+   Run this only once step 6's counts are verified, with the supervisor
+   stopped (prerequisite 4):
+
+   a. Set the local store aside. Rename, never delete. POSIX shell:
+      ```bash
+      mv .beads .beads.bak-$(date +%s)
+      ```
+      Windows/PowerShell:
+      ```powershell
+      Rename-Item .beads ".beads.bak-$(Get-Date -UFormat %s)"
+      ```
+   b. Bootstrap from the reset remote:
+      ```bash
+      bd bootstrap --yes
+      ```
+      (same command on PowerShell). Copy `config.yaml` and
+      `config.local.yaml` from the set-aside folder into the new `.beads/`
+      if they existed: they hold this clone's settings (for example the
+      `beads-size` thresholds), and bootstrap does not carry them over. If
+      `.beads/issues.jsonl` is tracked, run
+      `git checkout -- .beads/issues.jsonl` as in the manual steps above.
+   c. Compare counts: run `bd status` and check that it matches the output
+      recorded in step 6. A mismatch means the fresh clone is missing data;
+      stop there. The set-aside copy is still the only full copy.
+   d. Re-check the size with the `beads-size.mjs --cwd <repo>` CLI (path in
+      "When you will be told to run it") or `beadsSize` on
+      `GET /api/health`. Expect level `ok`. If it
+      still reads warning or critical, stop and report it. Do not run
+      another prune or flatten to chase it.
+   e. Delete the `.beads.bak-*` copy only after steps c and d both pass. Then
+      restart the supervisor from the same folder.
 
 ## Pushes that never finish
 
@@ -167,7 +208,14 @@ git fetch origin refs/dolt/data
 git ls-tree -r -l FETCH_HEAD | awk '{s+=$4} END {print s}'
 ```
 
-## How the engine recognises the unrelated-history failure
+## How the engine recognises the failure
+
+A clone that is behind a flattened remote fails `bd dolt pull` with one of two
+texts. Which one depends on whether the remote was pruned before it was
+flattened. Both are recognised, and both are recovered by the same automatic
+path at launch and member setup (see "Recovering every other clone").
+
+### Unrelated history (no common ancestor)
 
 A clone whose Dolt history shares no ancestor with the remote fails
 `bd dolt pull` with (verbatim, pinned bd 1.3.0 / dolt 2.0.1; full capture in
@@ -182,14 +230,42 @@ Local and remote Dolt histories have diverged. ... no common merge base.
 The sync classifier reports this as its own kind, `unrelated-history`
 (checked before `diverged`, because the text also says "diverged"), and D-pull
 and D-push throw `DoltUnrelatedHistoryError` carrying the raw output without
-running settle (settle needs a common ancestor). Recovery is automatic at the
-next sprint launch, or the manual re-bootstrap below.
+running settle (settle needs a common ancestor). This is the text a clone
+gets when its database was created by its own `bd init` (independent
+history).
 
-Observed on the pinned bd: `bd flatten --force` followed by
-`bd dolt remote reset-data origin --yes` did NOT by itself produce this error
-for a bootstrapped clone -- flatten keeps the original root commit, so a
-following `bd dolt pull` merged cleanly. The error does appear for a clone
-whose database was created by its own `bd init` (independent history).
+### Merge conflict after prune + flatten
+
+A bootstrapped clone that was behind the remote when the playbook ran
+`bd prune` and then `bd flatten --force` does NOT see "no common ancestor".
+Flatten keeps the root commit, so the merge base becomes that root, and every
+row the remote changed since the clone's last pull conflicts. The clone fails
+`bd dolt pull` with (verbatim, pinned bd 1.3.0 / dolt 2.2.0; full capture in
+`test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt`, re-recorded by
+`record-prune-flatten.mjs`):
+
+```
+Error: merge origin/main: merge conflicts in child_counters, issues require operator resolution; merge aborted and working set restored
+```
+
+The sync classifier reports this as `merge-conflict`, a refinement of
+`diverged` (the verdict stays `diverged`; the rule is in
+`fleet-sprint/vcs-providers/dolt.mjs`). The text alone does not prove a
+flattened remote, because an ordinary concurrent edit produces the same
+sentence. So the engine decides from the data. At sprint launch and member
+setup it re-bootstraps the clone and looks for closed beads the clone already
+held that the fresh clone no longer has. Those pruned beads are the evidence:
+with them and no local-only work, the clone is recovered; with them and local
+work, the launch is refused; without them, the original clone is put back and
+the conflict is handled as an ordinary one (settle, then `DoltDivergedError`).
+A mid-sprint D-pull never runs this check and treats `merge-conflict` as
+`diverged`.
+
+A clone that was in sync with the remote before the prune and flatten merges
+cleanly and needs no recovery.
+
+Recovery is automatic at the next sprint launch, or the manual re-bootstrap
+below.
 
 ## Recovering every other clone
 
@@ -197,9 +273,10 @@ whose database was created by its own `bd init` (independent history).
 
 A sprint launch recovers the clones it pulls: the backlog/orchestrator clone
 (the launch's beads-health gate) and any member clone the beads preflight
-sets up. When the pull fails with the unrelated-history error, the engine
-(`fleet-sprint/beads-flatten-recovery.mjs`, also behind `DoltSync.repair()`
-for operators and tools):
+sets up. When the pull fails with the unrelated-history error, or with the
+merge-conflict error after a prune and flatten (see "Merge conflict after
+prune + flatten"), the engine (`fleet-sprint/beads-flatten-recovery.mjs`,
+also behind `DoltSync.repair()` for operators and tools):
 
 1. exports the clone (`bd export --all -o .beads/flatten-recovery-local.jsonl`)
    and reads it back, before anything destructive;
@@ -218,6 +295,12 @@ for operators and tools):
    `.beads` is renamed back (left as it was, plus the two export files) and
    the launch fails with `BEADS_FLATTEN_RECOVERY_REFUSED`, naming the ids,
    the export path and the fix. Nothing is replayed automatically.
+
+For the merge-conflict case, step 3 also has to find pruned beads (closed
+beads the clone held that the fresh clone lacks). If it finds none, the
+engine puts the original clone back, changes nothing, and the launch carries
+on with the conflict as an ordinary one (settle, then `DoltDivergedError`).
+A refusal is the same in both cases: the clone holds work the remote does not.
 
 Any step failing after the rename puts the original `.beads` back before the
 launch fails (`BEADS_FLATTEN_RECOVERY_FAILED`, naming the step). A launch that
@@ -274,6 +357,8 @@ backups.
   that was not pushed before the flatten -- check the prerequisites were
   really met. Clones no launch touches still need the manual steps.
 - On the pinned bd, `bd flatten --force` plus
-  `bd dolt remote reset-data origin --yes` kept the root commit, so
-  bootstrapped clones pulled cleanly afterwards; the automatic recovery
-  matters when a remote is rebuilt from an independent history.
+  `bd dolt remote reset-data origin --yes` kept the root commit. A clone that
+  was in sync before the flatten pulls cleanly afterwards. A clone that was
+  behind it gets a merge conflict after a prune, and an unrelated-history
+  error when its database came from its own `bd init`. The automatic recovery
+  at launch and member setup handles both.
