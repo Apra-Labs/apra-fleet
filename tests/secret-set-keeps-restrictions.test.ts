@@ -169,15 +169,16 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(rec()!.expiresAt).toBeUndefined();
   });
 
-  it('--update --confirm sets the confirm policy', async () => {
+  it('--update --confirm is refused (the confirm policy was removed) and changes nothing', async () => {
     seed(3600);
-    await runSecret(['--update', NAME, '--confirm']);
-    expect(rec()!.network_policy).toBe('confirm');
+    await expect(runSecret(['--update', NAME, '--confirm'])).rejects.toMatchObject({ code: 1 });
+    expect(rec()!.network_policy).toBe('deny');
+    expect(stderr()).toContain('--confirm is not an option');
   });
 
-  it('--update --allow --confirm exits non-zero and changes nothing', async () => {
+  it('--update --allow --deny exits non-zero and changes nothing', async () => {
     const exp = seed(3600);
-    await expect(runSecret(['--update', NAME, '--allow', '--confirm'])).rejects.toMatchObject({ code: 1 });
+    await expect(runSecret(['--update', NAME, '--allow', '--deny'])).rejects.toMatchObject({ code: 1 });
     const r = rec()!;
     expect(r.network_policy).toBe('deny');
     expect(r.expiresAt).toBe(exp);

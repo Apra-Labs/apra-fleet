@@ -183,7 +183,7 @@ What fleet does about it:
 - `compose_permissions` never grants a process-killing command (`kill`,
   `pkill`, `killall`, `taskkill`, `tskill`, `Stop-Process`, `wmic process`
   delete/terminate). It refuses such a `grant` and strips any from the
-  composed allow list. The dev profile no longer allows `Bash(kill:*)` or
+  composed allow list. The dev profile does not allow `Bash(kill:*)` or
   `Bash(pkill:*)`.
 - Every composed config carries deny rules for those commands: claude
   `permissions.deny`, agy `permissionGrants.deny` and copilot `tools.deny`.
@@ -229,8 +229,9 @@ before the LLM ever sees the output. See
 
 **Rotate a credential without re-provisioning**
 
-Run `credential_store_delete name=<NAME>` then `credential_store_set
-name=<NAME>`. The new value is picked up immediately on the next
+Run `credential_store_set name=<NAME>` again. Only the value changes (see
+[Storing and re-setting a secret](secret-variables.md#storing-and-re-setting-a-secret)).
+The new value is picked up immediately on the next
 `execute_command` that references `{{secret.NAME}}`.
 
 ## Git
@@ -243,11 +244,11 @@ main AI coding session instead -- it has your full git credentials. See
 
 **Git has no credential outside a fleet dispatch after re-provisioning**
 
-The fleet git credential helper is no longer registered in global git config; it
+The fleet git credential helper is not registered in global git config; it
 reaches git only through the environment of fleet dispatches (`execute_command`,
 `execute_prompt`, `vcs_credential_exec`). Git run by hand or by another tool on
 the member host, and any legacy global helper once the label is re-provisioned,
-no longer gets it. Run the command through a dispatch instead. If every git
+does not get it. Run the command through a dispatch instead. If every git
 command to one member fails with `bogus format in GIT_CONFIG_PARAMETERS`, the
 member home path contains an apostrophe, which the prefix cannot quote. See
 [docs/design-git-auth.md](design-git-auth.md).
@@ -277,7 +278,7 @@ bd -> dolt -> git) copies the whole block -- and (b) desktop-heap
 exhaustion in a non-interactive session (service / scheduled-task context),
 which grows with the number of live console processes.
 
-Evidence (measured 2026-10-06):
+Evidence:
 
 - NOT reproduced on Windows: no Windows member was reachable from the
   session that did this work, so the failure itself was not re-triggered and
@@ -320,7 +321,7 @@ Fix in the product:
   packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs) names the Windows
   process-creation limit in the surfaced error and strips the misleading
   credential hint lines. The failure is still classified as a transient spawn
-  outage and retried as before.
+  outage and retried.
 - Go concurrency is bounded for bd/dolt started by fleet on Windows members.
   dolt (a Go program) starts one git process per remote chunk at once, and
   enough concurrent `CreateProcess` calls fail with this error even with a

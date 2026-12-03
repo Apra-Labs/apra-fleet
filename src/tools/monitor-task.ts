@@ -45,6 +45,7 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
       'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
       'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
+      `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1" -Force -ErrorAction SilentlyContinue`,
       'echo stopped',
     ].join('; ');
     return {
@@ -58,7 +59,8 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       `p=$(cat ${pidFile} 2>/dev/null); if [ -n "$p" ]; then ` +
       `kids=$(pgrep -P "$p" 2>/dev/null); kill -9 "$p" 2>/dev/null; ` +
       `_fleet_kill_tree() { for c in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }; ` +
-      `for k in $kids; do _fleet_kill_tree "$k"; done; echo stopped; ` +
+      `for k in $kids; do _fleet_kill_tree "$k"; done; ` +
+      `rm -f ~/.fleet-tasks/${taskId}/main.cmd ~/.fleet-tasks/${taskId}/restart.cmd ~/.fleet-tasks/${taskId}/run.sh; echo stopped; ` +
       `else echo 'no task.pid: the task is not running'; fi`,
     description: `kill of the PID in ${pidFile} (the task wrapper, which ends its retry loop), then of that wrapper's child process trees`,
   };
@@ -72,14 +74,17 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
 export function secretChangeWarning(taskId: string, changes: TaskSecretChange[], isWindows: boolean): string {
   const list = changes.map(c => `${c.name} (${c.change})`).join(', ');
   const step = stopTaskStep(taskId, isWindows);
-  const reset = changes.some(c => c.change !== 'rotated')
+  const reset = changes.some(c => c.change !== 'rotated' && !c.live)
     ? ' A deleted or expired secret must be set again with credential_store_set before relaunching, or the relaunch cannot resolve its placeholder.'
+    : '';
+  const live = changes.some(c => c.live)
+    ? ' A live secret needs nothing set: the relaunch mints a fresh token.'
     : '';
   return `WARNING: secret(s) ${list} changed after task ${taskId} launched. ` +
     'A long_running task resolves each {{secret.NAME}} once at launch, so this task still uses the OLD value and cannot pick up the new one ' +
     '(expect authentication failures). Restart it: ' +
     `1) stop it on the member with execute_command running: ${step.command} -- that is a ${step.description}; ` +
-    '2) relaunch the command with execute_command long_running=true.' + reset;
+    '2) relaunch the command with execute_command long_running=true.' + reset + live;
 }
 
 export async function monitorTask(input: MonitorTaskInput): Promise<string> {

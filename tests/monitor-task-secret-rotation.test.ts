@@ -63,7 +63,7 @@ function uniqueTaskId(): string {
 }
 
 // The tools' existing status glyphs, spelled as escapes (ASCII-only repo rule).
-const CHECK = String.fromCodePoint(0x2713);
+const CHECK = '[OK]';
 const DONE = String.fromCodePoint(0x2705);
 
 const OLD = 'dummy-old-value-7f3a';

@@ -9,6 +9,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, '.github', 'hooks');
 const dst = join(root, '.git', 'hooks');
 
+// npm 10.9 runs `prepare` from `npm pack`/`npm publish`, even with
+// --ignore-scripts. Packing must never rewrite the packer's .git/hooks.
+const npmCommand = process.env.npm_command;
+if (npmCommand === 'pack' || npmCommand === 'publish') {
+  console.log(`install-hooks: npm ${npmCommand}, skipping`);
+  process.exit(0);
+}
+
 if (!existsSync(dst)) {
   console.log('install-hooks: no .git/hooks directory found, skipping');
   process.exit(0);

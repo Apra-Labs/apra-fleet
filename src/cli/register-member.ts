@@ -216,11 +216,12 @@ export async function runRegisterMember(args: string[]): Promise<void> {
   // registerMember returns a human-readable string. The success path always
   // contains "registered successfully"; every failure path returns a message
   // stating the member was NOT registered. Mirror that into an exit code.
-  const ok = /registered successfully/i.test(result);
+  const text = typeof result === 'string' ? result : result.text;
+  const ok = typeof result === 'string' && /registered successfully/i.test(text);
   if (ok) {
-    console.log(result);
+    console.log(text);
   } else {
-    console.error(result);
+    console.error(text);
     process.exitCode = 1;
   }
 }
