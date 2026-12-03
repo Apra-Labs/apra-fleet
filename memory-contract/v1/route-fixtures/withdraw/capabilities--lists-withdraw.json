@@ -27,7 +27,7 @@
         "files",
         "symbols"
       ],
-      "semantic": true
+      "semantic": false
     }
   }
 }

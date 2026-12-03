@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { FLEET_DIR } from '../paths.js';
-import { createKbProviders } from '../services/knowledge/kb-providers.js';
+import { createKbProviders, kbEmbedderSource } from '../services/knowledge/kb-providers.js';
 import { KB_CONFIG_PATH } from '../services/knowledge/kb-config.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { validateFilePaths, isAbsoluteOrTraversing } from '../services/knowledge/path-validation.js';
@@ -38,10 +38,20 @@ export const KB_PROJECT_HEADER = 'x-kb-project';
 
 /**
  * What GET /api/kb/capabilities answers: every contract route (the server
- * always serves a local SQLite KB). The same object kb_capabilities returns
- * for a SQLite project KB (KB_LOCAL_CAPABILITIES), so the two cannot drift.
+ * always serves a local SQLite KB). Built from the object kb_capabilities
+ * returns for a SQLite project KB (KB_LOCAL_CAPABILITIES), so the routes and
+ * filters cannot drift; `semantic` is true only while the served provider has
+ * an embedder attached (false when embedding is off for this process, e.g.
+ * APRA_FLEET_KB_EMBED=off), so the server never advertises a ranking it
+ * cannot do.
  */
 export const KB_SERVER_CAPABILITIES = KB_LOCAL_CAPABILITIES;
+
+export function kbServerCapabilities(
+  provider: { embedderAttached: boolean },
+): Omit<typeof KB_LOCAL_CAPABILITIES, 'semantic'> & { semantic: boolean } {
+  return provider.embedderAttached ? KB_LOCAL_CAPABILITIES : { ...KB_LOCAL_CAPABILITIES, semantic: false };
+}
 
 /** A demote refusal's taxonomy code at the start of SqliteProvider.demote's message (answered 422). */
 const DEMOTE_REFUSAL_CODE = /^(E-DEMOTE-[A-Z-]+):/;
@@ -234,6 +244,8 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // createKbProviders() defaults to, so capture behaves identically with
     // and without --db.
     const overrideProvider = new SqliteProvider(dbPath, process.cwd());
+    // The same embedder wiring as the config-selected provider.
+    overrideProvider.attachEmbedder(kbEmbedderSource());
     await overrideProvider.init();
     (providers as any).project = overrideProvider;
     ownedProvider = overrideProvider;
@@ -290,7 +302,7 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // Lists every contract route, and keeps one KB per project
     // with no per-branch truth (X-Repository-Branch is not used).
     if (pathname === '/api/kb/capabilities' && method === 'GET') {
-      return jsonResponse(res, 200, KB_SERVER_CAPABILITIES);
+      return jsonResponse(res, 200, kbServerCapabilities(provider));
     }
 
     try {

@@ -139,7 +139,9 @@ describe('kb_capabilities against the sample kb-server and a SQLite KB', () => {
       expect(caps.semantic).toBe(true);
       // Single source: the same value the sample kb-server answers.
       expect(caps).toEqual(JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)));
-      expect(caps).toEqual(await directGet());
+      // The sample server here has no embedder attached (this process runs
+      // with APRA_FLEET_KB_EMBED=off), so it alone answers semantic: false.
+      expect(caps).toEqual({ ...(await directGet()), semantic: true });
     } finally {
       provider.close();
       fs.rmSync(dir, { recursive: true, force: true });

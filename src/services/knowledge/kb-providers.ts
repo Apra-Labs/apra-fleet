@@ -13,21 +13,26 @@ import { logWarn } from '../../utils/log-helpers.js';
 import { getEmbedder, getEmbeddingState } from './embedding/embedder.js';
 import type { EmbedderState } from './embedding/embedder.js';
 import type { EmbedderSource } from './embedding/embed-queue.js';
+import { kbProcessRole } from './kb-process-role.js';
 
 /**
  * Where this host's local (sqlite) KB providers get their embedder for
  * hybrid recall and background embedding of captures: the process embedder
  * (embedding.model in the KB config picks the model, or 'none'; the default
- * built-in model is used when unset), unless the environment sets
- * APRA_FLEET_KB_EMBED=off, which turns embedding off for the process (keyword
- * and anchor search are unaffected). The switch exists for sandboxes and
- * air-gapped CI that must never attempt a model download; the test suite sets
- * it (tests/setup.ts) and attaches fakes where it needs vectors. Never
- * attached to HttpKbProvider: a remote KB server ranks on its own. Read when
- * a provider is built.
+ * built-in model is used when unset), but only in a process whose entry point
+ * declared the 'server' role (kb-process-role.ts). A short-lived CLI process
+ * (the post-merge `kb import` hook, other `kb` verbs) gets null: keyword-only,
+ * no model load, no download, no embed worker and no vector rebuild claim.
+ * The environment can still turn embedding off for a server with
+ * APRA_FLEET_KB_EMBED=off (keyword and anchor search are unaffected): the
+ * switch exists for sandboxes and air-gapped CI that must never attempt a
+ * model download; the test suite sets it (tests/setup.ts) and attaches fakes
+ * where it needs vectors. Never attached to HttpKbProvider: a remote KB server
+ * ranks on its own. Read when a provider is built.
  */
 export function kbEmbedderSource(): EmbedderSource | null {
-  return process.env.APRA_FLEET_KB_EMBED === 'off' ? null : getEmbedder;
+  if (kbEmbeddingOffByEnv() || kbProcessRole() !== 'server') return null;
+  return getEmbedder;
 }
 
 /**
@@ -36,7 +41,7 @@ export function kbEmbedderSource(): EmbedderSource | null {
  * fleet_status and kb_session_prime, so they cannot disagree.
  */
 export function kbEmbeddingOffByEnv(): boolean {
-  return kbEmbedderSource() === null;
+  return process.env.APRA_FLEET_KB_EMBED === 'off';
 }
 
 /** The embedder state to report: disabled when the environment turns embedding off, else the process embedder's. Never loads a model. */
