@@ -83,7 +83,7 @@ async function parseTokenArgs(
   }
   const validProviders = Object.keys(PROVIDER_AUTH_ENV);
   if (!validProviders.includes(provider)) {
-    console.error(`Error: Unknown provider "${provider}". Valid: ${validProviders.join(', ')}`);
+    console.error(`Error: Unknown provider. Supported: ${validProviders.join(", ")}`);
     process.exit(1);
   }
 

@@ -932,7 +932,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T21:49:50.093Z",
       "source_file_hashes": {
-        "src/cli/auth.ts": "c96cee6416f692fcf4b1dcb26086e5253a094b18",
+        "src/cli/auth.ts": "af92cbd1e941cf0428fbcae663c922d8846e912f",
         "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19",
