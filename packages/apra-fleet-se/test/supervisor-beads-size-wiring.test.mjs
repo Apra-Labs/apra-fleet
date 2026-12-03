@@ -163,5 +163,5 @@ test('serve.mjs wires the monitor into health, dashboard, launch, start and shut
     assert.match(src, /backlogMember, beadsSize,\n/);
     assert.match(src, /beadsIdentity,\n\s+beadsSize,\n\s+backlogMember,\n\s+checkBeadsPushed:/);
     assert.match(src, /beadsSize\.start\(\);/);
-    assert.match(src, /beadsSize\.stop\(\);/);
+    assert.match(src, /await beadsSize\.stop\(\);/);
 });
