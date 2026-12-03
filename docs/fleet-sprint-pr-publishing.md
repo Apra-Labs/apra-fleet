@@ -77,3 +77,33 @@ a success. The logged excerpt is redacted.
 `pr-not-opened.mjs` adds `verdict` and `prNotOpened` fields to the dashboard
 and to `GET /api/sprints` list rows (additive; no contract package defines
 these rows), so a sprint that finished without a PR is visible in listings.
+
+## Per-bead reopen reasons
+
+A reviewer verdict's `reopenIds` entries are either a bare id string or an
+`{id, reason}` object (both fields required in the object form). The engine
+normalizes every verdict once, in `dispatchReview`
+(`normalizeReviewerVerdict`), so the per-round Review and the Re-Review see the
+same shape. A bare id takes the verdict notes as its reason; a malformed object
+is logged as skipped and never reopened.
+
+- Both phases reopen through `buildReasonedReopenCommand`:
+  `bd update <id> --status=open --append-notes "[label] Reopened -- <reason>"`.
+  The reason passes through `sanitizePrText` (an allowlist with no double
+  quote, `$`, backtick or backslash), so the argument is safe in POSIX shells
+  and PowerShell, and is capped at 1000 characters.
+- `recordReopenApplied` logs a WARN line per applied reopen and appends to
+  `sprintState.reopenLog`.
+- `buildReopenedSection` renders that log into the PR body, for both the normal
+  publish and the `[ABORTED]` body (via `context.reopenLog`).
+- Role prompts stay generic: the reason text lives in the verdict, not in any
+  target-specific prompt content.
+
+## Broken stdout pipe in the fatal-diagnostics guard
+
+When stdout is a dead pipe, every console write raises EPIPE. The guard used
+to answer each EPIPE with another console write, which looped at 100% CPU.
+`isBrokenOutputPipeError` now makes the guard log that error once as a WARN,
+drop every later one, and not publish it as a terminal failure. Any handler
+that reports errors through the console must treat EPIPE on the reporting
+channel itself as non-reportable.
