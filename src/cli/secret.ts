@@ -204,7 +204,8 @@ async function handleList(): Promise<void> {
     const membersStr = Array.isArray(cred.allowedMembers) ? cred.allowedMembers.join(',') : cred.allowedMembers;
     let expiresStr = cred.expiresAt ? new Date(cred.expiresAt).toLocaleString() : '—';
     if (cred.expiresAt && Date.now() > new Date(cred.expiresAt).getTime()) expiresStr += ' [expired]';
-    rows.push([cred.name, cred.kind ?? cred.scope, cred.network_policy, membersStr, expiresStr]);
+    const policyStr = cred.storedPolicy ? `${cred.network_policy} (stored as ${cred.storedPolicy})` : cred.network_policy;
+    rows.push([cred.name, cred.kind ?? cred.scope, policyStr, membersStr, expiresStr]);
   }
 
   // Calculate column widths

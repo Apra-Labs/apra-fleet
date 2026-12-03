@@ -63,6 +63,8 @@ export interface CredentialMeta {
   expiresAt?: string;
   /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
   kind?: 'live';
+  /** The file still holds network policy confirm, which reads as allow until the record is next saved. */
+  storedPolicy?: 'confirm';
 }
 
 interface SessionEntry extends CredentialMeta {
@@ -140,6 +142,8 @@ function loadCredentialFile(): CredentialFile {
 }
 
 const loggedConfirmRecords = new Set<string>();
+/** Records loaded with policy confirm, read as allow. Not a field, so a save never writes it. */
+const confirmReadAsAllow = new WeakSet<object>();
 
 /**
  * The `confirm` network policy no longer exists. A record that still holds it
@@ -150,6 +154,7 @@ function readRemovedConfirmAsAllow(file: CredentialFile): CredentialFile {
   for (const [name, rec] of Object.entries(file.credentials ?? {})) {
     if ((rec?.network_policy as string) !== 'confirm') continue;
     rec.network_policy = 'allow';
+    confirmReadAsAllow.add(rec);
     if (!loggedConfirmRecords.has(name)) {
       loggedConfirmRecords.add(name);
       logLine('credential_store', `secret '${name}' has the removed network policy confirm; treating it as allow. Use apra-fleet secret --update ${name} --deny to block network commands.`);
@@ -669,6 +674,7 @@ export function credentialList(): CredentialMeta[] {
       allowedMembers: record.allowedMembers ?? '*',
       expiresAt: record.expiresAt,
     };
+    if (confirmReadAsAllow.has(record)) meta.storedPolicy = 'confirm';
     if (existing !== -1) {
       results[existing] = meta;
     } else {

@@ -39,6 +39,8 @@ import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
 import { resolveSecret } from '../src/providers/email/index.js';
 import { credentialStoreSet, credentialStoreSetSchema } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate, credentialStoreUpdateSchema } from '../src/tools/credential-store-update.js';
+import { credentialStoreList } from '../src/tools/credential-store-list.js';
+import { runSecret } from '../src/cli/secret.js';
 import { executeCommand } from '../src/tools/execute-command.js';
 import { addAgent } from '../src/services/registry.js';
 import { encryptPassword } from '../src/utils/crypto.js';
@@ -119,6 +121,36 @@ describe('a stored record with network_policy confirm', () => {
     expect(credentialList().map((c) => c.network_policy)).toEqual(['allow', 'allow']);
 
     expect(fs.readFileSync(credPath).equals(before)).toBe(true);
+  });
+
+  it('the listings show it is stored as confirm until a save rewrites it, and a save never writes the marker', async () => {
+    const s = `st_${RUN}_m`;
+    const l = `li_${RUN}_m`;
+    const plain = `pl_${RUN}_m`;
+    writeOldRecords({ [s]: oldStatic(s), [l]: oldLive(l, 'unused.js'), [plain]: { ...oldStatic(plain), network_policy: 'allow' } });
+
+    const byName = Object.fromEntries(credentialList().map((c) => [c.name, c]));
+    expect(byName[s]).toMatchObject({ network_policy: 'allow', storedPolicy: 'confirm' });
+    expect(byName[l]).toMatchObject({ network_policy: 'allow', storedPolicy: 'confirm' });
+    expect(byName[plain].storedPolicy).toBeUndefined();
+
+    const listed = JSON.parse(await credentialStoreList()) as Array<Record<string, unknown>>;
+    expect(listed.find((e) => e.name === s)).toMatchObject({ network_policy: 'allow', stored_policy: 'confirm' });
+    expect(listed.find((e) => e.name === plain)).not.toHaveProperty('stored_policy');
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runSecret(['--list']);
+      const row = logSpy.mock.calls.map((c) => String(c[0])).find((r) => r.startsWith(s));
+      expect(row).toContain('allow (stored as confirm)');
+    } finally {
+      logSpy.mockRestore();
+    }
+
+    credentialUpdate(s, { members: 'a' });
+    const saved = fs.readFileSync(credPath, 'utf-8');
+    expect(saved).not.toContain('storedPolicy');
+    expect(credentialList().find((c) => c.name === s)?.storedPolicy).toBeUndefined();
   });
 
   it('logs one line naming the secret, however many times it is read', () => {

@@ -2053,7 +2053,8 @@ export class ApraFleet {
     /**
      * List stored credentials (names and metadata only -- no values).
      * The result payload is a JSON array of { name, scope, ... } entries;
-     * extract it with parseToolJson().
+     * extract it with parseToolJson(). An entry whose file record still holds
+     * network policy confirm (read as allow) also carries stored_policy: 'confirm'.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});
