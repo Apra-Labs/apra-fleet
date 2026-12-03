@@ -1342,6 +1342,138 @@ describe('MCP disconnect cleanup (T10)', () => {
       c => c[0] instanceof Map && c[0].get(memberId) === 'idle'
     )).toBe(true);
   });
+
+  // apra-fleet-d64.1: MCP transport drops must NOT abort the in-flight SSH
+  // dispatch -- a caller disconnect is in neither half of dispatchSignal
+  // (explicit cancelSignal + stall controller), so aborting extra.signal
+  // while cancelSignal stays live (a transport drop) must NOT reach
+  // strategy.execCommand. The remote command keeps running until it settles
+  // on its own; the dispatch resolves normally once it does.
+  it('MCP client disconnect (aborting extra.signal) does not abort execCommand -- the remote command keeps running until it settles on its own', async () => {
+    const controller = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'mcp-disconnect-no-abort' });
+    memberId = member.id;
+    addAgent(member);
+
+    let dispatchSignalSeen: AbortSignal | undefined;
+    let resolveMain!: (v: SSHExecResult) => void;
+
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce((_cmd: string, _t?: number, _m?: number, _p?: (pid: number) => void, signal?: AbortSignal) => {
+        dispatchSignalSeen = signal;
+        return new Promise<SSHExecResult>((resolve) => { resolveMain = resolve; });
+      })
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });  // deletePromptFile
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 5 },
+      { signal: controller.signal, cancelSignal: new AbortController().signal },
+    );
+
+    // Flush microtasks so executePrompt reaches the main execCommand and attaches the abort listener
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Simulate an MCP transport drop.
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // dispatchSignal (what execCommand actually receives) must NOT have been
+    // aborted by the MCP client disconnect, and the dispatch must still be
+    // in flight -- it does not settle just because the client went away.
+    expect(dispatchSignalSeen?.aborted).toBe(false);
+    expect(inFlightAgents.has(memberId)).toBe(true);
+
+    // The remote command eventually finishes on its own.
+    resolveMain({ stdout: JSON.stringify({ result: 'done-after-disconnect', session_id: 's1' }), stderr: '', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    const result = await promise;
+
+    expect(resultText(result)).toContain('done-after-disconnect');
+    expect(inFlightAgents.has(memberId)).toBe(false);
+    expect(getStallDetector().stallCheckList.has(memberId)).toBe(false);
+  });
+
+  // apra-fleet-d64.1: cleanup-despite-a-failed-kill on the stall path --
+  // the stall detector's onStall callback fires tryKillPid best-effort and
+  // swallows its rejection. This test
+  // drives onStall directly, mirroring the "confirmed stall" describe block
+  // below, to prove the finally block still cleans up when that kill fails.
+  it('finally runs and cleans up even when the stall-triggered tryKillPid rejects', async () => {
+    const member = makeTestAgent({ friendlyName: 'abort-kill-fail' });
+    memberId = member.id;
+    addAgent(member);
+    // No PID stored yet -- the pre-check tryKillPid at the top of executePrompt is a no-op.
+
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce((_cmd: string, _t?: number, _m?: number, onPidCaptured?: (pid: number) => void, signal?: AbortSignal) => {
+        // Simulate the remote pid being captured mid-flight (as the real
+        // strategy does via setStoredPid + onPidCaptured), then hang until
+        // the stall detector aborts it.
+        setStoredPid(memberId, 9999);
+        onPidCaptured?.(9999);
+        return new Promise<SSHExecResult>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('Command aborted by client')), { once: true });
+        });
+      })
+      .mockRejectedValueOnce(new Error('kill failed: no such process'))  // tryKillPid from onStall -- rejects (swallowed)
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });  // deletePromptFile
+
+    const promise = executePrompt({ member_id: memberId, prompt: 'hi', resume: false, timeout_s: 5, max_total_s: 3600 });
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const entry = getStallDetector().getEntry(memberId);
+    expect(entry).toBeDefined();
+
+    // Simulate the poll loop confirming a stall, bypassing the real threshold.
+    entry?.onStall?.();
+    await vi.advanceTimersByTimeAsync(0);
+    await promise;
+
+    expect(getStoredPid(memberId)).toBeUndefined();
+    expect(inFlightAgents.has(memberId)).toBe(false);
+    expect(getStallDetector().stallCheckList.has(memberId)).toBe(false);
+  });
+
+  // apra-fleet-d64.1: an MCP disconnect is a graceful, logged event (see
+  // watchCaller's onDisconnect in execute-prompt.ts) rather than a kill -- it must never mark
+  // the agent offline, and once the remote command finishes on its own the
+  // dispatch settles idle exactly as a normal completion would.
+  it('does not mark agent offline when the MCP client disconnects -- the session settles idle once the remote command finishes', async () => {
+    const controller = new AbortController();
+    const member = makeTestAgent({ friendlyName: 'abort-not-offline' });
+    memberId = member.id;
+    addAgent(member);
+
+    let resolveMain!: (v: SSHExecResult) => void;
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockImplementationOnce(() => new Promise<SSHExecResult>((resolve) => { resolveMain = resolve; }))
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });  // deletePromptFile
+
+    const promise = executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 5 },
+      { signal: controller.signal, cancelSignal: new AbortController().signal },
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();  // simulate an MCP transport drop
+    await vi.advanceTimersByTimeAsync(0);
+
+    resolveMain({ stdout: JSON.stringify({ result: 'ok-after-disconnect', session_id: 's2' }), stderr: '', code: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    await promise;
+
+    const offlineCalls = vi.mocked(writeStatusline).mock.calls.filter(
+      c => c[0] instanceof Map && c[0].get(memberId) === 'offline'
+    );
+    expect(offlineCalls).toHaveLength(0);
+    expect(vi.mocked(writeStatusline).mock.calls.some(
+      c => c[0] instanceof Map && c[0].get(memberId) === 'idle'
+    )).toBe(true);
+  });
 });
 
 describe('confirmed stall aborts the in-flight dispatch (apra-fleet-3c9.2)', () => {
@@ -1561,6 +1693,37 @@ describe('dispatch-exception retry (apra-fleet-02s.1)', () => {
     // 3 calls: writePromptFile + the one failed main call (no retry attempt) +
     // deletePromptFile in the finally block.
     expect(mockExecCommand).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries even when the MCP client has already disconnected (signal aborted) -- d64.1 follow-up', async () => {
+    // apra-fleet-d64.1 follow-up: dispatchSignal does not carry a caller
+    // disconnect (extra.signal aborted while cancelSignal stays live), so an
+    // MCP disconnect is independent of the dispatch error. Retry should
+    // proceed for unrelated SSH/stream errors regardless of whether the MCP
+    // client also disconnected.
+    const controller = new AbortController();
+    controller.abort();
+    const member = makeTestAgent({ friendlyName: 'dispatch-retry-despite-abort' });
+    memberId = member.id;
+    addAgent(member);
+
+    mockExecCommand
+      .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
+      .mockRejectedValueOnce(new Error('SSH stream closed'))        // main execCommand throws
+      // tryKillPid is a no-op here (no pid was captured before the throw)
+      .mockResolvedValueOnce({ stdout: '{"type":"result","result":"recovered","session_id":"s1"}', stderr: '', code: 0 })  // retry execCommand succeeds
+      .mockResolvedValue({ stdout: '', stderr: '', code: 0 });     // deletePromptFile (finally block)
+
+    const result = await executePrompt(
+      { member_id: memberId, prompt: 'hi', resume: false, timeout_s: 5 },
+      { signal: controller.signal, cancelSignal: new AbortController().signal },
+    );
+
+    // Retry succeeded -- the result should NOT be an error
+    expect(resultText(result)).toContain('recovered');
+    // Verify a retry attempt was made (more than 3 calls: writePromptFile +
+    // main dispatch + tryKillPid + retry dispatch + deletePromptFile).
+    expect(mockExecCommand.mock.calls.length).toBeGreaterThan(3);
   });
 });
 

@@ -165,6 +165,43 @@ describe('executeCommand', () => {
     expect(structuredContent).toEqual({ exitCode: 0, stdout: 'output', stderr: 'warning' });
   });
 
+  it('does not kill remote process on MCP client disconnect (abort signal)', async () => {
+    // apra-fleet-d64.1: MCP transport drops must NOT kill the remote process.
+    // Verify that firing the abort signal does not trigger additional
+    // execCommand calls (which tryKillPid would do).
+    const member = makeTestAgent({ friendlyName: 'abort-member' });
+    addAgent(member);
+
+    let resolveExec!: (v: SSHExecResult) => void;
+    const execPromise = new Promise<SSHExecResult>((resolve) => { resolveExec = resolve; });
+    mockExecCommand.mockReturnValueOnce(execPromise);
+
+    // The SDK aborts extra.signal on a transport close; an explicit cancel
+    // would also abort the session server's per-request cancelSignal. Passing
+    // a cancelSignal that never aborts models a pure transport drop.
+    const abortController = new AbortController();
+    const cancelController = new AbortController();
+    const resultPromise = executeCommand(
+      { member_id: member.id, command: 'long-running-cmd', timeout_s: 60 },
+      { signal: abortController.signal, cancelSignal: cancelController.signal },
+    );
+
+    // Fire the abort signal mid-flight (simulates MCP transport drop)
+    abortController.abort();
+
+    // Resolve the command normally -- the abort should NOT have killed it
+    resolveExec({ stdout: 'done', stderr: '', code: 0 });
+
+    const result = await resultPromise;
+    const { text } = result as Exclude<typeof result, string>;
+    expect(text).toContain('Exit code: 0');
+    expect(text).toContain('done');
+
+    // execCommand should have been called exactly once (the command itself),
+    // NOT a second time for a kill command
+    expect(mockExecCommand).toHaveBeenCalledTimes(1);
+  });
+
   it('returns structuredContent with isError on preflight failure', async () => {
     const member = makeTestAgent({ friendlyName: 'offline-member' });
     addAgent(member);
