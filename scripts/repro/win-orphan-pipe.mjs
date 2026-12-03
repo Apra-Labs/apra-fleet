@@ -230,7 +230,7 @@ async function main() {
     console.error(`[win-orphan-pipe] ${strategyDist} not found -- run "npm run build" first.`);
     process.exit(2);
   }
-  const { getStrategy } = await import(`file://${strategyDist.replace(/\\/g, '/')}`);
+  const { getStrategy } = await import(pathToFileURL(strategyDist).href);
 
   const agent = {
     id: `repro-${Date.now()}`,
