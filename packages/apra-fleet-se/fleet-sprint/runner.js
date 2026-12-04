@@ -104,9 +104,10 @@ import {
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget } from './sprint-args.mjs';
-import { verifyBeadsIdentity, createBeadsIdentityProber, BEADS_READING_ROLES } from './beads-identity-check.mjs';
+import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
+import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
@@ -159,7 +160,7 @@ import { runPlanPhase } from './phases/plan.mjs';
 // already incremented; see each module's header for where its boundary is
 // drawn and why the loop control around it stayed here.
 import { runReplanPhase } from './phases/replan.mjs';
-import { runDevelopPhase } from './phases/develop.mjs';
+import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 // apra-fleet-3swo.6.5: the next two phase() boundaries -- the per-round Review
 // and the per-cycle Deploy. Review still runs inside the Develop/Review round
 // loop (so it too takes `devRounds` already incremented) and hands back the
@@ -341,6 +342,7 @@ import {
 } from './verify-block.mjs';
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
+import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, formatDoerTierRefusal, TierEligibilityError } from './tier-eligibility.mjs';
 import { holdTierEscalations } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
@@ -1336,6 +1338,15 @@ async function runSprintCycle(context) {
     // Assigned once kbPriming exists (below); until then (no dispatch can run
     // before it) a pass-through.
     let dispatchAccounting = { around: (_info, fn) => fn() };
+    // Launch-time tier routing (tier-eligibility.mjs), built once the role ->
+    // member mapping is resolved below. Until then (no dispatch runs before
+    // it) and when no assigned member declares model_tiers, every request
+    // passes through unchanged.
+    let tierRouting = null;
+    // Doer-tier WARNs already logged (checked once per cycle after planning).
+    const loggedDoerTierWarnings = new Set();
+    // Unserved-dispatch WARNs already logged (tierFallback=fail only).
+    const loggedUnservedDispatchWarnings = new Set();
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -1382,12 +1393,34 @@ async function runSprintCycle(context) {
                 // resolved_model for the per-dispatch tier log line.
                 let resolvedTierInfo = null;
                 opts.onResolvedTier = (r) => { resolvedTierInfo = r; };
+                // Tier eligibility: the dispatch asks the member for the tier
+                // it serves under tierFallback; the [tier] line shows both.
+                // A dispatch naming no tier runs at the member default,
+                // standard, so that is the tier checked.
+                const requestedTier = opts.model;
+                let effectiveTier = requestedTier;
+                if (tierRouting && tierRouting.active && opts.member_name) {
+                    const checkedTier = requestedTier === undefined ? 'standard' : requestedTier;
+                    const eff = tierRouting.effectiveTier(opts.member_name, checkedTier);
+                    if (requestedTier === undefined ? eff !== 'standard' : eff !== requestedTier) {
+                        effectiveTier = eff;
+                        opts = { ...opts, model: eff };
+                    }
+                    // Under fail: loud (once per role+member+tier) when a
+                    // dispatch the routing checks did not cover runs unserved.
+                    const unservedWarn = tierRouting.unservedDispatchWarning(opts.member_name, checkedTier, opts.agentType);
+                    if (unservedWarn && !loggedUnservedDispatchWarnings.has(unservedWarn)) {
+                        loggedUnservedDispatchWarnings.add(unservedWarn);
+                        log(unservedWarn);
+                    }
+                }
                 return await dispatchAccounting.around(
                     {
                         memberName: opts.member_name,
                         role: opts.agentType,
                         label: opts.label,
-                        requestedTier: opts.model,
+                        requestedTier,
+                        effectiveTier,
                         tierContext,
                         resolved: () => resolvedTierInfo,
                     },
@@ -2032,77 +2065,11 @@ async function runSprintCycle(context) {
         started: (memberName) => (typeof kbWork.dispatchStarted === 'function' ? kbWork.dispatchStarted(memberName) : undefined),
         ended: (memberName) => (typeof kbWork.dispatchEnded === 'function' ? kbWork.dispatchEnded(memberName) : undefined),
     };
-    // A member named in ANY roleMap value is a "specialist" for whatever
-    // role(s) named it -- e.g. a member pinned to roleMap.reviewer has been
-    // deliberately reserved for review. Without this, a role the caller left
-    // UNMAPPED falls back to raw array position (physicalMembers[0], or "all
-    // members" for doer/reviewer), which can silently hand that specialist's
-    // dedicated machine an unrelated role (or vice versa) purely because of
-    // where it happens to sit in `members` -- not because anyone intended it.
-    // Members named in NO roleMap value ("generalists") are therefore the
-    // correct default pool for any unmapped role: they are, by construction,
-    // the members nobody has already committed to something specific.
-    // If every member is a specialist (no generalists exist), there is no
-    // safer pool to prefer, so this degrades to the original physicalMembers
-    // fallback -- unchanged behavior in that case, and also unchanged
-    // whenever roleMap is absent entirely (every member is a generalist).
-    const roleMapSpecialists = new Set();
-    if (validated.roleMap) {
-        for (const [role, list] of Object.entries(validated.roleMap)) {
-            // kb_maintainer is not a dispatched role: naming a member as its
-            // repository's KB maintainer must not take it out of the
-            // generalist pool for unmapped roles.
-            if (role === ROLE_KB_MAINTAINER) continue;
-            if (Array.isArray(list)) for (const m of list) roleMapSpecialists.add(m);
-        }
-    }
-    // apra-fleet: roleMap.backlog members are excluded from BOTH the
-    // generalist pool and its degenerate physicalMembers fallback -- not just
-    // from the generalist filter -- because the orchestrator role may be a
-    // shared/unreservable, git-less member (docs/design-orchestrator-
-    // worktree-model-v2.md). Without this, the "every member is a specialist"
-    // degradation re-selects the orchestrator for OTHER unmapped roles
-    // (harvester/planner/deployer/etc.), silently undoing the branchEnsureMembers
-    // removal and every probeFileExists/publishGitMember fix elsewhere in this
-    // file: those call getMemberForRole()/getMembersForRole() for roles that
-    // still expect a real git checkout.
-    const backlogRoleMapMembers = new Set(
-        (validated.roleMap && Array.isArray(validated.roleMap[ROLE_BACKLOG]))
-            ? validated.roleMap[ROLE_BACKLOG]
-            : []
-    );
-    const unmappedRoleFallbackPool = (() => {
-        const eligible = physicalMembers.filter((m) => !backlogRoleMapMembers.has(m));
-        const generalists = eligible.filter((m) => !roleMapSpecialists.has(m));
-        if (generalists.length > 0) return generalists;
-        if (eligible.length > 0) return eligible;
-        // Every physical member IS the mapped orchestrator (e.g. a single-member
-        // launch that role-maps the same member as both a dispatch role and
-        // orchestrator): there is no other member to fall back to, so this
-        // degrades to the original physicalMembers behavior rather than
-        // resolving to an empty pool.
-        return physicalMembers;
-    })();
-
-    const getMemberForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role] && validated.roleMap[role].length > 0) {
-            return validated.roleMap[role][0];
-        }
-        return unmappedRoleFallbackPool[0];
-    };
-
-    const getMembersForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role]) {
-            return validated.roleMap[role];
-        }
-        // Role keys MUST be the canonical lowercase contracts.ROLES strings
-        // (ROLE_DOER/ROLE_REVIEWER), which is exactly what every call site
-        // passes -- a capitalized literal here would silently never match.
-        if (role === ROLE_DOER || role === ROLE_REVIEWER) {
-            return unmappedRoleFallbackPool; // generalists act as Doers/Reviewers by default
-        }
-        return [unmappedRoleFallbackPool[0]];
-    };
+    // Role -> member resolution (role-members.mjs), shared with the
+    // supervisor's launch preflight so both agree on who serves a role.
+    const {
+        backlogRoleMapMembers, getMemberForRole, getMembersForRole,
+    } = createRoleMemberResolver({ members: physicalMembers, roleMap: validated.roleMap });
 
     // Uses the canonical ROLE_BACKLOG constant, not a literal -- see its
     // doc comment for why 'orchestrator' is an application-level pseudo-role
@@ -2119,6 +2086,51 @@ async function runSprintCycle(context) {
     // Deprecated-alias warnings (deprecated orchestrator key -> backlog),
     // collected by validateArgs() and/or forwarded by bin/cli.mjs.
     for (const w of (validated.roleMapWarnings || [])) log(`[role-map] WARNING: ${w}`);
+
+    // Tier eligibility, decided once here from each member's DECLARED
+    // model_tiers (never from load): which tiers each role's members serve
+    // and where an unserved tier runs under tierFallback. A WARN per role+tier
+    // fallback; tierFallback=fail refuses the launch before any dispatch.
+    // `context.memberModelTiers` (a Map) is the test seam; otherwise one
+    // list_members read through the fleet connection.
+    {
+        let memberTiers = context.memberModelTiers instanceof Map ? context.memberModelTiers : null;
+        if (!memberTiers && args && typeof args.callTool === 'function') {
+            let parsed;
+            try {
+                parsed = parseMemberModelTiers(await args.callTool('list_members', { format: 'json' }));
+            } catch (err) {
+                parsed = { ok: false, error: err && err.message ? err.message : String(err) };
+            }
+            if (parsed.ok) memberTiers = parsed.tiers;
+            else if (tierPolicy.tierFallback === 'fail') {
+                // fail promises no tier runs unserved; unread tiers cannot keep it.
+                const message = `[tier-routing] launch refused (tierFallback=fail): could not read member tiers (${parsed.error}). ` +
+                    'Fix the fleet connection, or relaunch with tierOverrides {"tierFallback": "up"} (or "down") to run without tier routing.';
+                log(message);
+                throw new TierEligibilityError(message);
+            } else {
+                // Loud, and kept for the sprint summary.
+                sprintState.tierRoutingDisabled = parsed.error;
+                log(`[tier-routing] WARN: tier routing disabled: could not read member tiers (${parsed.error}); every member is treated as serving every tier this run.`);
+            }
+        }
+        const routing = buildTierRouting({
+            policy: tierPolicy,
+            membersForRole: (role) => (role === ROLE_DOER ? getMembersForRole(ROLE_DOER) : [getMemberForRole(role)]),
+            memberTiers,
+        });
+        if (routing.unserved.length > 0) {
+            const message = formatUnservedRefusal(routing.unserved);
+            log(message);
+            throw new TierEligibilityError(message, { unserved: routing.unserved });
+        }
+        for (const w of routing.warnings) log(w);
+        tierRouting = routing;
+        // Escalation only raises a bead to a tier some doer serves
+        // (tier-escalation.mjs servedTiers).
+        sprintState.doerServedTiers = routing.doerServedTiers();
+    }
 
     // Beads identity precondition: prove which .beads every member's bd
     // resolves to BEFORE the first mutating bd command (the earliest bd
@@ -3002,6 +3014,12 @@ async function runSprintCycle(context) {
     // launch is refused when the clone holds unpushed work
     // (beads-flatten-recovery.mjs). Commands built per member OS/shell.
     await gitSync.syncBeadsBefore(backlogMember, { readinessGate: true, flattenRecovery: memberSeCommands, settle: buildSettleCallback(backlogMember, { command, log, shell: preflightSettleShell }) });
+
+    // One-time is_blocked repair on every beads-reading clone, now that all of
+    // them are set up and pulled: a bd 1.3 schema migration can mark unblocked
+    // beads blocked, hiding them from `bd ready`. Marker-recorded per clone,
+    // a failure only warns (see ensureBlockedRecomputed).
+    await (context.ensureBlockedRecomputed ?? ensureBlockedRecomputed)({ command, members: beadsSetupMembers, memberShell: memberSeCommands, log });
 
     // =======================
     // 0. Git Setup: ensure the sprint branch exists off base_branch
@@ -4100,6 +4118,44 @@ async function runSprintCycle(context) {
         });
 
         // =======================
+        // 1c. Doer tier eligibility (tier-eligibility.mjs)
+        // =======================
+        // Run before EVERY Develop round (the plan, reviewer newTasks and
+        // re-plans can change the open beads): check the tiers the open task
+        // beads run at against the doers' declared tiers. Under up/down a
+        // WARN once per tier in use that falls back; under fail the sprint
+        // stops there, before that round's doer dispatch, naming each tier,
+        // its beads and the doers' tiers.
+        const checkPlannedDoerTiers = async () => {
+            if (!tierRouting || !tierRouting.active) return;
+            const [scopeAll, parentIds, liveLeafIds] = await Promise.all([
+                bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
+            ]);
+            const targets = new Set(targetIssues);
+            // The tier each bead runs at, by Develop's own lane/segment rule
+            // (a [test] bead rides its lane's tier).
+            const planned = plannedDoerTiers({
+                beads: scopeAll
+                    .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
+                    .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task'),
+                tierPolicy,
+                escalations: sprintState.tierEscalations,
+                normalizeTierToken,
+            });
+            const doerCheck = tierRouting.checkDoerTiers(planned);
+            if (doerCheck.unserved.length > 0) {
+                const message = formatDoerTierRefusal(doerCheck.unserved, tierRouting.doerServedSummary());
+                log(message);
+                throw new TierEligibilityError(message, { unserved: doerCheck.unserved });
+            }
+            for (const w of doerCheck.warnings) {
+                if (loggedDoerTierWarnings.has(w)) continue;
+                loggedDoerTierWarnings.add(w);
+                log(w);
+            }
+        };
+
+        // =======================
         // 2. Execution Prep
         // =======================
         // `bd list --ready --json` does not guarantee a stable ordering: it
@@ -4365,6 +4421,7 @@ async function runSprintCycle(context) {
             // below reads: this round's per-streak attribution and the stable
             // (title, id) sort key that keeps Review's evidence command and
             // reviewer prompt free of doer-completion-order drift.
+            await checkPlannedDoerTiers();
             const { streakOutcomes, readyTitleById } = await runDevelopPhase({
                 phase, log, command, parallel, dispatchCtx,
                 cycle, validated, args, backlogMember,
@@ -4378,6 +4435,7 @@ async function runSprintCycle(context) {
                 normalizeTierToken,
                 kbQueryTerms,
                 tierPolicy,
+                tierRouting,
             });
             for (const o of streakOutcomes) {
                 for (const id of (o.beadIds || [])) workedOnBeadIds.add(id);
@@ -5215,6 +5273,7 @@ async function runSprintCycle(context) {
         integTestRunnerSpend, integTestRunnerDispatchCount,
         finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, regressionResult, regressionSkippedBy,
         dispatchToolCalls: sprintState.dispatchToolCalls,
+        tierRoutingDisabled: sprintState.tierRoutingDisabled || null,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbWork,

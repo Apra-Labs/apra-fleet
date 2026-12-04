@@ -49,6 +49,7 @@ import { resolveRoleMap } from '../../bin/cli.mjs';
 import { resolveBacklogRoleAlias, ROLE_BACKLOG, ROLE_BACKLOG_ALIAS } from '../../fleet-sprint/backlog-role.mjs';
 import { normalizeRole } from '../../fleet-sprint/contracts.mjs';
 import { resolveTierPolicy, parseTierOverrides, DEFAULT_TIER_POLICY } from '../../fleet-sprint/tier-policy.mjs';
+import { launchTierRefusals } from '../../fleet-sprint/tier-eligibility.mjs';
 import { isDeterministicTerminalReason, HISTORY_EVENTS } from './history.mjs';
 import { defaultHasTerminalState } from './watchdog.mjs';
 import { terminalInfoFromState, terminalInfoFromHistory } from './pr-not-opened.mjs';
@@ -1017,6 +1018,34 @@ export function createSprintController(deps = {}) {
                     `[Arg Contract] ${keyName} must be this supervisor's backlog member '${pinnedBacklogName}' (or omitted, ` +
                     `which assigns it automatically); got [${requested.join(', ')}].`,
                     'roleMap',
+                );
+            }
+        }
+
+        // tierFallback=fail: refuse a launch this supervisor can already see is
+        // impossible -- a fixed role whose member does not declare the tier
+        // the policy pins it to. 400 on tierOverrides, like a bad override
+        // value. Same role -> member rule as the engine. Doer tiers need the
+        // plan, so the engine checks them after planning. An unread member
+        // list is not checked here: the engine refuses that launch itself.
+        if (membersListRaw !== undefined && !fleetMembersUnavailableReason(membersListRaw)) {
+            const tierRoleMap = pinnedBacklogName && !(roleMap && Array.isArray(roleMap[ROLE_BACKLOG]) && roleMap[ROLE_BACKLOG].length > 0)
+                ? { ...(roleMap && typeof roleMap === 'object' ? roleMap : {}), [ROLE_BACKLOG]: [pinnedBacklogName] }
+                : roleMap;
+            const { unserved, served } = launchTierRefusals({
+                policy: resolveTierPolicy(tierPolicy, tierOverrides),
+                members,
+                roleMap: tierRoleMap,
+                membersList: membersListRaw,
+            });
+            if (unserved.length > 0) {
+                const parts = unserved.map(({ role, tier, members: on }) =>
+                    `role '${role}' runs at tier '${tier}', which ${on.map((m) => `member '${m}' (serves ${served(m).join(', ')})`).join(', ')} does not serve`);
+                throw new ApiError(
+                    400,
+                    `[Arg Contract] tierOverrides.tierFallback is "fail" and ${parts.join('; ')}. ` +
+                    'Add the tier to that member\'s model_tiers, assign a member that serves it to the role, or use tierFallback "up" or "down".',
+                    'tierOverrides',
                 );
             }
         }

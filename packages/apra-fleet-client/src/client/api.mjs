@@ -164,9 +164,10 @@
  *   overloaded, ...) or a non-strict Claude failure whose turn carried refusals: the typed
  *   reason wins.
  * @property {'cheap'|'standard'|'premium'|null} [resolved_tier] - The tier that actually ran:
- *   the requested tier keyword ('standard' when `model` was omitted), or the fallback tier when
- *   the member's model_tiers lacks the requested one (a premium request on a member without a
- *   premium model reports 'standard'). null when the caller passed a literal model id. Present
+ *   the requested tier keyword ('standard' when `model` was omitted), or, when the member's
+ *   model_tiers lacks the requested one, the nearest tier it serves -- rounding down first, then
+ *   up (a premium request on a {cheap, standard} member reports 'standard'; a cheap request on a
+ *   {premium} member reports 'premium'). null when the caller passed a literal model id. Present
  *   on every result that got as far as model resolution (success and later failures).
  * @property {string} [resolved_model] - The concrete model string actually passed to the
  *   provider (the model of resolved_tier), or the fallback that ran (see modelFallback).
@@ -447,7 +448,7 @@
  * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
  * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
  * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. A single model fills all tiers.
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Code-intelligence provider for this member (default: fleet-wide config)
  * @property {string} [category] - Optional group label
  * @property {string[]} [tags] - Optional list of free-form labels
@@ -483,7 +484,7 @@
  * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
  * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
  * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Change custom premium model
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. A single model fills all tiers.
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Change the code-intelligence provider for this member
  * @property {string} [category] - Group label
  * @property {string[]} [tags] - Free-form labels
@@ -556,6 +557,8 @@
  * @property {Object} connectivity - Connectivity check result (status, latencyMs, auth, keyPath, or error)
  * @property {boolean} [offline] - Set when the member could not be reached
  * @property {string} llmProvider - LLM provider for this member (default: "claude")
+ * @property {{cheap?: string, standard?: string, premium?: string}|null} [modelTiers] - The member's model_tiers as
+ *   declared: the keys present are the tiers it serves (fleet-sprint routes by them). null = no map, every tier.
  * @property {string|null} [agyProjectId] - agy members only: id of the member's own agy project
  *   (~/.gemini/config/projects/<id>.json), passed as `--project <id>` on every dispatch; null until
  *   provisioned (compose_permissions/execute_prompt provision it on first use)
@@ -1474,7 +1477,9 @@ export class ApraFleet {
     /**
      * List all fleet members and their current status. Each member's llm_auth is "N/A" (local and
      * relay members), "offline", or the credential label member_detail reports as llm_cli.auth
-     * ("none", or "+"-joined "api-key" / "oauth-token" / "oauth-login").
+     * ("none", or "+"-joined "api-key" / "oauth-token" / "oauth-login"). With format "json" each
+     * member also carries modelTiers: its model_tiers as declared (the tiers it serves), or null
+     * (every tier).
      * @param {ListMembersOptions} [options]
      */
     async listMembers(options = {}) {

@@ -17,6 +17,7 @@
 import type { Agent, LlmProvider } from '../types.js';
 import type { ProviderAdapter } from '../providers/provider.js';
 import { getModelOverride } from './user-config.js';
+import { nearestServedTier, type ModelTier } from './model-tier-resolution.js';
 
 export interface ModelPrice {
   model: string;
@@ -126,8 +127,8 @@ const PROVIDER_MODEL_PRICING: Partial<Record<LlmProvider, Record<string, { promp
  *   1. `agent.modelTiers` (the whole-object override, e.g. from a planner
  *      or admin setting all three tiers at once) -- if set, wins for ALL
  *      three tiers and nothing below is consulted, mirroring
- *      resolveModelForTier()'s own cheap/standard/premium-then-first-
- *      defined fallback when a specific tier is absent from the object.
+ *      resolveTierForMember()'s nearest-tier rule (round down first, then
+ *      up) when a specific tier is absent from the object.
  *   2. `agent.model<Tier>` (the single-tier per-member override set via
  *      `update_member --model-cheap/standard/premium`, docs/install.md
  *      "Customizing model tier mapping").
@@ -138,12 +139,14 @@ const PROVIDER_MODEL_PRICING: Partial<Record<LlmProvider, Record<string, { promp
 function resolveMemberTierModels(agent: Agent, provider: ProviderAdapter): Record<'cheap' | 'standard' | 'premium', string> {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
-    const fallback = memberTiers.standard ?? memberTiers.cheap ?? Object.values(memberTiers).filter(Boolean)[0] as string;
-    return {
-      cheap: memberTiers.cheap ?? fallback,
-      standard: memberTiers.standard ?? fallback,
-      premium: memberTiers.premium ?? fallback,
+    // Same nearest-tier rule execute_prompt dispatches with (round down
+    // first, then up), so the price matches the model that runs.
+    const first = Object.values(memberTiers).filter(Boolean)[0] as string;
+    const pick = (t: ModelTier): string => {
+      const n = nearestServedTier(memberTiers, t);
+      return n ? memberTiers[n] as string : first;
     };
+    return { cheap: pick('cheap'), standard: pick('standard'), premium: pick('premium') };
   }
 
   const providerName = agent.llmProvider ?? 'claude';

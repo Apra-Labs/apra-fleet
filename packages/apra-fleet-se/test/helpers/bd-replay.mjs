@@ -177,6 +177,18 @@ export function synthesizeToolVersion(cmd) {
 const isBdMemoriesListCommand = (cmd) => /^\s*bd\s+memories\s+--json\s*$/.test(cmd);
 const isBdForgetCommand = (cmd) => /^\s*bd\s+forget\s+\S+\s*$/.test(cmd);
 
+// The one-time is_blocked repair (ensureBlockedRecomputed in
+// fleet-sprint/beads-identity-check.mjs) runs `bd recompute-blocked --json`
+// once per member clone at launch. A scratch `bd init` clone has nothing to
+// repair, so the mocked (replay/record) modes answer it with bd's own
+// "nothing corrected" JSON instead of requiring (or drifting) a recording.
+const isBdRecomputeBlockedCommand = (cmd) => /^\s*bd\s+recompute-blocked(\s+--json)?\s*$/.test(cmd);
+
+export function synthesizeBdRecomputeBlocked(cmd) {
+    if (!isBdRecomputeBlockedCommand(cmd)) return null;
+    return { err: null, stdout: '{\n  "rows_corrected": 0,\n  "schema_version": 1\n}\n', stderr: '' };
+}
+
 export function synthesizeBdMemoryCommand(cmd) {
     if (isBdMemoriesListCommand(cmd)) return { err: null, stdout: '{}\n', stderr: '' };
     if (isBdForgetCommand(cmd)) return { err: null, stdout: '', stderr: '' };
@@ -831,6 +843,9 @@ export function runCmd(wire, cwd) {
     // The memory sweep (see synthesizeBdMemoryCommand above).
     const memoryAnswer = synthesizeBdMemoryCommand(cmd);
     if (memoryAnswer) return Promise.resolve(memoryAnswer);
+    // The one-time is_blocked repair (see synthesizeBdRecomputeBlocked above).
+    const recomputeAnswer = synthesizeBdRecomputeBlocked(cmd);
+    if (recomputeAnswer) return Promise.resolve(recomputeAnswer);
     if (mode === 'record') return recordBd(cmd, cwd);
     if (isStableConfigProbe(cmd)) return Promise.resolve({ err: null, stdout: SYNC_REMOTE_UNSET_STDOUT, stderr: '' });
     return replayBd(cmd, cwd);

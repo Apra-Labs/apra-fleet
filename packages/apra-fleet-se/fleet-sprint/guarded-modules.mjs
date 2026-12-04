@@ -468,6 +468,12 @@ export const GUARDED_MODULES = [
     // Tier policy presets and resolution (pure): no command() or agent()
     // site, no I/O; runner.js reads the resolved tiers.
     'tier-policy.mjs',
+    // Tier eligibility and tierFallback (pure): no command() or agent() site;
+    // runner.js does the one list_members read and passes the result in.
+    'tier-eligibility.mjs',
+    // Role -> member resolution (pure), shared by runner.js and the
+    // supervisor launch preflight: no command() or agent() site.
+    'role-members.mjs',
     // The premium-cap gate: counting is pure, every bd read, dispatch and
     // decision write is an injected runner.js seam -- no command() or agent()
     // site of its own.

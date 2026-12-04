@@ -53,6 +53,7 @@ import { isMaxTurnsResponse } from '../providers/provider.js';
 import { listProviderModels, forgetProviderModels, pickFallbackModel, describeAvailableModels } from '../services/provider-models.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
+import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
 
 
@@ -154,8 +155,8 @@ export interface ExecutePromptStructured {
   dispatched?: false;
   /** The tier that actually ran (cheap|standard|premium): the member's model_tiers
    *  key that supplied resolved_model. Equals the requested tier keyword ('standard'
-   *  when model omitted) unless the member lacks that tier and fell back to another,
-   *  in which case it names the fallback tier. null when the caller passed a literal
+   *  when model omitted) unless the member lacks that tier, in which case it names
+   *  the nearest tier the member serves (round down first, then up). null when the caller passed a literal
    *  model id. Present on every result that got as far as model resolution. */
   resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
   /** Concrete model string actually passed to the provider -- after a model
@@ -439,23 +440,21 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
   }
 }
 
-type ModelTier = 'cheap' | 'standard' | 'premium';
-const MODEL_TIERS: readonly ModelTier[] = ['cheap', 'standard', 'premium'];
-
 /**
  * The model a tier request resolves to on a member, and the tier that model
- * actually belongs to. A member whose model_tiers lacks the requested tier
- * falls back to standard, then cheap, then its first configured model; `tier`
- * then names the fallback (null when that first model sits under a key that
- * is not a tier name), so a caller can see the request was not honoured.
+ * actually belongs to. The tiers a member serves are the keys of its
+ * model_tiers; a request for a tier it does not serve resolves to the NEAREST
+ * served tier, rounding down first, then up (nearestServedTier) -- never a
+ * refusal, so direct calls outside sprints keep working. `tier` names the
+ * tier that runs, so a caller can see the request was not honoured.
  */
 export function resolveTierForMember(agent: Agent, tier: string, provider: ProviderAdapter): { tier: ModelTier | null; model: string } {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
     const t = tier as keyof typeof memberTiers;
     if (memberTiers[t]) return { tier: tier as ModelTier, model: memberTiers[t] as string };
-    if (memberTiers.standard) return { tier: 'standard', model: memberTiers.standard };
-    if (memberTiers.cheap) return { tier: 'cheap', model: memberTiers.cheap };
+    const nearest = (MODEL_TIERS as readonly string[]).includes(tier) ? nearestServedTier(memberTiers, tier as ModelTier) : null;
+    if (nearest) return { tier: nearest, model: memberTiers[nearest] as string };
     const first = Object.entries(memberTiers).find(([, v]) => Boolean(v));
     const key = first ? first[0] : null;
     return {

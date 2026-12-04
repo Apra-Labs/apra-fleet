@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { BEADS_PACKAGE, BEADS_VERSION } from '../src/cli/beads-pin.js';
+import { BEADS_PACKAGE, BEADS_VERSION, bdConflictedPullAffected } from '../src/cli/beads-pin.js';
 
 // bd is pinned to one version everywhere. This reads the real files: every
 // tracked file naming an @beads/bd@X.Y.Z specifier or a BEADS_REQ value must
@@ -49,5 +49,34 @@ describe('bd version pin', () => {
 
   it('BEADS_PACKAGE is built from BEADS_VERSION', () => {
     expect(BEADS_PACKAGE).toBe(`@beads/bd@${BEADS_VERSION}`);
+  });
+
+  // The JSON checklist is not covered by the text scan above, so the B05 keyline
+  // (which asserts the installed bd version on a fresh install) can drift alone.
+  it('fresh-install checklist B05 keyline matches the pinned bd version line', () => {
+    const checklist = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests/integration/fresh-install/checklist.json'), 'utf-8'));
+    const found: Array<{ id: string; title?: string; expect: { keyline: string } }> = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) node.forEach(walk);
+      else if (node && typeof node === 'object') {
+        const o = node as Record<string, any>;
+        if (o.id === 'B05' && o.expect) found.push(o as any);
+        Object.values(o).forEach(walk);
+      }
+    };
+    walk(checklist);
+    expect(found.length, 'checklist.json no longer has a B05 item').toBeGreaterThan(0);
+    for (const item of found) {
+      const re = new RegExp(item.expect.keyline);
+      expect(re.test(`bd version ${BEADS_VERSION}`), `B05 keyline /${item.expect.keyline}/ must match "bd version ${BEADS_VERSION}"`).toBe(true);
+      expect(re.test('bd version 0.0.0'), 'B05 keyline must not match an arbitrary version').toBe(false);
+      expect(item.title ?? '', 'B05 title names the pin').toContain(BEADS_VERSION);
+    }
+  });
+
+  it('the pinned bd is inside the conflicted-pull affected range; 1.4.0 is not', () => {
+    expect(bdConflictedPullAffected(BEADS_VERSION)).toBe(true);
+    expect(bdConflictedPullAffected('1.3.4')).toBe(true);
+    expect(bdConflictedPullAffected('1.4.0')).toBe(false);
   });
 });

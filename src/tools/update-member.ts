@@ -23,6 +23,7 @@ import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetIns
 import { composePermissions, removeComposedMemberConfig, missingClaudeAllowRules } from './compose-permissions.js';
 import { memberMcpAllowRules } from '../services/member-config-io.js';
 import { isFullyQualifiedPath, workFolderNotAbsoluteError } from '../utils/work-folder-validation.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const updateMemberSchema = z.object({
   ...memberIdentifier,
@@ -64,7 +65,7 @@ export const updateMemberSchema = z.object({
     cheap: z.string().optional(),
     standard: z.string().optional(),
     premium: z.string().optional(),
-  }).optional().describe('Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. At least one model required.'),
+  }).optional().describe('Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). At least one model required.'),
   unattended: z.preprocess(
     (v) => v === false ? 'false' : v,
     z.enum(['false', 'auto', 'dangerous'])
@@ -196,16 +197,9 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     if (values.length === 0) {
       return '[-] model_tiers was provided but contains no models. Supply at least one model. Member was NOT updated.';
     }
-    let normalizedModelTiers: { cheap?: string; standard?: string; premium?: string };
-    if (values.length === 1) {
-      normalizedModelTiers = { cheap: values[0], standard: values[0], premium: values[0] };
-    } else {
-      normalizedModelTiers = { ...input.model_tiers };
-      const fallback = input.model_tiers.standard ?? input.model_tiers.cheap ?? values[0];
-      if (!normalizedModelTiers.cheap) normalizedModelTiers.cheap = fallback;
-      if (!normalizedModelTiers.standard) normalizedModelTiers.standard = fallback;
-      if (!normalizedModelTiers.premium) normalizedModelTiers.premium = normalizedModelTiers.standard;
-    }
+    // Stored as declared: the keys present are the tiers this member serves
+    // (fleet-sprint routes by them). Never fill missing tiers here.
+    const normalizedModelTiers: { cheap?: string; standard?: string; premium?: string } = { ...input.model_tiers };
     updates.modelTiers = normalizedModelTiers;
 
     // --- Validate opencode model_tiers against available models ---
@@ -518,6 +512,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   if (updated.modelTiers) {
     const mt = updated.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (fleetMcpLine) result += `  fleetMcp: ${fleetMcpLine}\n`;
 

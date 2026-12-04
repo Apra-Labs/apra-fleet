@@ -83,6 +83,8 @@ export function effectiveBeadTier(bead, escalations) {
     const held = escalations && bead ? escalations.get(String(bead.id)) : undefined;
     if (held && held.to) return held.to;
     if (isEscalated(bead)) {
+        const recorded = tierToken(bead.metadata.tierEscalatedTo);
+        if (recorded) return recorded;
         const up = escalatedTier(bead.metadata.tierEscalatedFrom);
         if (up) return up;
     }
@@ -112,11 +114,16 @@ export function isVerifyFailureOutcome(outcome) {
 
 /**
  * Decides which of `beads` escalate for `reason` under `policy`.
- * @param {{ beads: object[], policy: object|null, escalations: Map, reason: string }} o
+ * `servedTiers` (optional): the tiers the doers serve (tier eligibility; null
+ * = every tier). A bead escalates to the next tier above its own that some
+ * doer serves, never above doerCeiling -- across a gap when needed ({cheap} +
+ * {premium} doers: cheap -> premium) -- so a redo never asks for a tier no
+ * doer serves. None: skipped (tier.escalation_at_ceiling).
+ * @param {{ beads: object[], policy: object|null, escalations: Map, reason: string, servedTiers?: string[]|null }} o
  * @returns {{ escalate: Array<{id: string, from: string, to: string, reason: string}>,
  *   skipped: Array<{id: string, why: string}> }}
  */
-export function planEscalations({ beads, policy, escalations, reason }) {
+export function planEscalations({ beads, policy, escalations, reason, servedTiers = null }) {
     const escalate = [];
     const skipped = [];
     if (reproducesPrePolicyTiers(policy) || !policy.escalation) return { escalate, skipped };
@@ -142,20 +149,31 @@ export function planEscalations({ beads, policy, escalations, reason }) {
             skipped.push({ id, why: `already at the doer ceiling ${ceiling} -- not raised to ${NEXT_TIER[from]} (tier.escalation_at_ceiling)` });
             continue;
         }
-        escalate.push({ id, from, to: NEXT_TIER[from], reason });
+        const served = Array.isArray(servedTiers) ? servedTiers.map(tierToken).filter(Boolean) : null;
+        const to = Object.keys(TIER_RANK).find((t) => TIER_RANK[t] > TIER_RANK[from]
+            && TIER_RANK[t] <= TIER_RANK[ceiling] && (!served || served.includes(t)));
+        if (!to) {
+            skipped.push({ id, why: `no doer serves a tier above ${from} up to the doer ceiling ${ceiling} ` +
+                `(the doers serve ${served.join(', ')}) -- not raised (tier.escalation_at_ceiling)` });
+            continue;
+        }
+        escalate.push({ id, from, to, reason });
     }
     return { escalate, skipped };
 }
 
 /** The bd write that records an escalation on its bead. */
 export function escalationCommand(e) {
-    return `bd update ${e.id} --set-metadata tierEscalatedFrom=${e.from}`;
+    // A jump across a served-tier gap also records the tier it ran at, so a
+    // later run reads the same tier (effectiveBeadTier).
+    const to = e.to && e.to !== NEXT_TIER[e.from] ? ` --set-metadata tierEscalatedTo=${e.to}` : '';
+    return `bd update ${e.id} --set-metadata tierEscalatedFrom=${e.from}${to}`;
 }
 
 /** The log line for one escalation: the planner's tier and the escalated one. */
 export function formatEscalationLog(e) {
     return `[tier-escalation] bead ${e.id} escalated ${e.from} -> ${e.to} (${e.reason}); the planner's tier ` +
-        `${e.from} stays on the bead, recorded as tierEscalatedFrom=${e.from}. Its redo runs at ${e.to}.`;
+        `${e.from} stays on the bead, recorded as tierEscalatedFrom=${e.from}${e.to !== NEXT_TIER[e.from] ? ` (tierEscalatedTo=${e.to}: the next tier a doer serves)` : ""}. Its redo runs at ${e.to}.`;
 }
 
 /**
@@ -164,8 +182,8 @@ export function formatEscalationLog(e) {
  * `escalations`, and logs every escalation and every skip. Returns the
  * escalations applied.
  */
-export async function applyEscalations({ beads, policy, escalations, reason, command, member, log }) {
-    const { escalate, skipped } = planEscalations({ beads, policy, escalations, reason });
+export async function applyEscalations({ beads, policy, escalations, reason, command, member, log, servedTiers = null }) {
+    const { escalate, skipped } = planEscalations({ beads, policy, escalations, reason, servedTiers });
     for (const s of skipped) {
         if (s.why !== 'no declared tier') log(`[tier-escalation] bead ${s.id} not escalated on ${reason}: ${s.why}.`);
     }
