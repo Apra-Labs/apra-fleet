@@ -19,7 +19,7 @@
 | `provision_llm_auth` | `api_key` | Provider API key |
 | `provision_vcs_auth` | `token`, `api_token` | GitHub PAT / Azure DevOps PAT, Bitbucket API token |
 | `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly |
-| `execute_command` | `command`, `restart_command` | Resolved server-side, then redacted from the output |
+| `execute_command` | `command`, `restart_command` | Resolved server-side, then replaced by `[REDACTED]` in the output (the secret name is never shown) |
 
 `execute_prompt` deliberately does NOT resolve these tokens: a prompt
 containing `{{secret.NAME}}` is rejected outright, since secrets must never

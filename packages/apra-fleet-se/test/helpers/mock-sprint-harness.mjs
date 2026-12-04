@@ -442,12 +442,12 @@ function mockEscapeShellArg(s) {
     return `'${mockEscapeShellArgInner(s)}'`;
 }
 
-const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED:vcs_token]';
-// Distinct marker for the username half, mirroring
-// src/tools/vcs-credential-exec.ts's USERNAME_REDACTION -- a reader of a
-// redacted stream needs to know WHICH half of the basic-auth pair was
-// scrubbed out of it.
-const VCS_USERNAME_EXEC_REDACTION = '[REDACTED:vcs_username]';
+const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED]';
+// Same plain marker for the username half, mirroring
+// src/tools/vcs-credential-exec.ts USERNAME_REDACTION: the marker must
+// not reveal which value or type was
+// scrubbed out.
+const VCS_USERNAME_EXEC_REDACTION = '[REDACTED]';
 
 /** Replace every occurrence of `secret` in `output`, and report how many. */
 function redactVcsCredentialToken(output, secret) {
@@ -456,7 +456,7 @@ function redactVcsCredentialToken(output, secret) {
     return { text: parts.join(VCS_CREDENTIAL_EXEC_REDACTION), count: parts.length - 1 };
 }
 
-/** Same shape as redactVcsCredentialToken, under the username's own marker. */
+/** Same shape as redactVcsCredentialToken, under the same plain marker. */
 function redactVcsCredentialUsername(output, secret) {
     if (!secret) return { text: output, count: 0 };
     const parts = output.split(secret);

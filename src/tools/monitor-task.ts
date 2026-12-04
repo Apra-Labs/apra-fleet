@@ -200,8 +200,9 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
     : '';
 
   const taskCreds = getTaskCredentials(input.task_id);
-  const logTail = taskCreds.reduce(
-    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, `[REDACTED:${c.name}]`) : out,
+  // Longest value first: masking a shorter secret that prefixes a longer one would leak the rest.
+  const logTail = [...taskCreds].sort((a, b) => b.plaintext.length - a.plaintext.length).reduce(
+    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, "[REDACTED]") : out,
     rawLogTail,
   );
 

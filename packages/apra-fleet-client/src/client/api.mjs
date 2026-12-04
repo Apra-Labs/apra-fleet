@@ -681,7 +681,7 @@
  * @property {string} stdout - Command stdout, with every occurrence of the credential redacted.
  * @property {string} stderr - Command stderr, with every occurrence of the credential redacted.
  * @property {number} tokenRedactions - How many times credential material had to be redacted out
- *   of stdout+stderr -- the token, plus the helper git username when the command substituted one.
+ *   of stdout+stderr -- the token, plus the helper git username when the command substituted one. Each is replaced by the plain marker [REDACTED]; no secret name or type label appears.
  *   Normally 0; nonzero means the command echoed its own credential back.
  * @property {string|null} credentialLabel - Credential label used, or null for the unlabelled helper.
  * @property {string|null} memberId - Registry id of the resolved member, or null.

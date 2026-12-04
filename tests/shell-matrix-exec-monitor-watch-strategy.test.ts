@@ -86,7 +86,8 @@ describe('execute-command.ts: credential-token substitution shell matrix', () =>
 
     // Redaction still masks the plaintext in output on every shell row.
     expect(result).not.toContain(plaintext);
-    expect(result).toContain(`[REDACTED:${name}]`);
+    expect(result).toContain("[REDACTED]");
+    expect(result).not.toContain(name);
 
     const calledCmd = mockExecCommand1.mock.calls[0][0] as string;
     expect(calledCmd).not.toContain(`{{secret.${name}}}`);
