@@ -360,7 +360,7 @@ describe('runUpdate (T6)', () => {
       expect.anything()
     );
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('agy was installed with different'));
-    expect(console.warn).toHaveBeenCalledWith('  apra-fleet install --force --llm agy --skill fleet --workflows none');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/^ {2}\S.* install --force --llm agy --skill fleet --workflows none$/));
   });
 
   it('install-config.json with workflowsMode field absent (older format) -- defaults to --workflows all', async () => {

@@ -164,12 +164,6 @@ export async function runUpdate(): Promise<void> {
     const args = memberHost
       ? memberInstallArgs(targetLlm as LlmProvider)
       : ['install', '--force', ...group.llms.flatMap(l => ['--llm', l]), '--skill', group.skill, '--workflows', group.workflowsMode];
-    if (!memberHost) {
-      for (const g of otherGroups) {
-        console.warn(`WARNING: ${g.llms.join(', ')} ${g.llms.length > 1 ? 'were' : 'was'} installed with different --skill/--workflows modes and is not refreshed by this update. Once it finishes, run:`);
-        console.warn(`  apra-fleet install --force ${g.llms.map(l => `--llm ${l}`).join(' ')} --skill ${g.skill} --workflows ${g.workflowsMode}`);
-      }
-    }
     if (memberHost) console.log('This host is a fleet member host: updating it with install --member --force.');
     // The detached installer refuses while fleet-sprint work is running, but
     // nobody would see it: refuse here, in the console, first.
@@ -188,6 +182,16 @@ export async function runUpdate(): Promise<void> {
         }));
         process.exitCode = 1;
         return;
+      }
+    }
+    if (!memberHost) {
+      for (const g of otherGroups) {
+        const plural = g.llms.length > 1;
+        console.warn(`WARNING: ${g.llms.join(', ')} ${plural ? 'were' : 'was'} installed with different --skill/--workflows modes and ${plural ? 'are' : 'is'} not refreshed by this update. Once it finishes, run:`);
+        const refresh = ['install', '--force', ...g.llms.flatMap(l => ['--llm', l]), '--skill', g.skill, '--workflows', g.workflowsMode];
+        for (const line of selfInvocationLines({ platform: process.platform, execPath: process.execPath, sea: true, args: refresh })) {
+          console.warn(`  ${line}`);
+        }
       }
     }
     const installer = spawn(tmpPath, args, { detached: true, stdio: 'ignore', windowsHide: true });
