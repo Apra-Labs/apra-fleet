@@ -632,6 +632,23 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
   });
 
+  it('keeps modelFallback and the warning when max_total_s kills the fallback retry', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+    const inner = mockExecCommand.getMockImplementation()!;
+    mockExecCommand.mockImplementation(async (cmd: string, ...rest: any[]) => {
+      if (/--model "gemini-4-neon-high"/.test(cmd)) throw new Error('Command exceeded max total time of 20000ms');
+      return (inner as any)(cmd, ...rest);
+    });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, max_total_s: 20, model: 'standard' }) as any;
+
+    expect(res.structuredContent.reason).toBe('max_total_time');
+    expect(res.structuredContent.modelFallback).toMatchObject({ requestedModel: 'stale-model', fallbackModel: 'gemini-4-neon-high' });
+    expect(res.structuredContent.resolved_model).toBe('gemini-4-neon-high');
+    expect(res.text).toContain('[WARN]');
+  });
+
   it("reuses a member's model listing across dispatches", async () => {
     const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
     fakeMember({ accepts: ['gemini-4-neon-high'] });

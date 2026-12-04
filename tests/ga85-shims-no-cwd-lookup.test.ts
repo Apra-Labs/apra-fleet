@@ -207,10 +207,10 @@ describe('agy: member-side resolveCmd', () => {
 
   it('the new-project script spawns resolveCmd("agy") (stand-in node is left alone)', () => {
     const real = buildAgyNewProjectScript({ workFolder: WORK, model: 'm' });
-    expect(real).toContain('cp.spawnSync(resolveCmd("agy"), args');
+    expect(real).toContain('cp.spawnSync(resolveCmd("agy"), argv');
     expect(real).toContain("env.NoDefaultCurrentDirectoryInExePath = '1'");
     const standIn = buildAgyNewProjectScript({ workFolder: WORK, model: 'm', agyCommand: { file: AGY_NODE_SELF, args: [] } });
-    expect(standIn).toContain('cp.spawnSync(process.execPath, args');
+    expect(standIn).toContain('cp.spawnSync(process.execPath, argv');
   });
 });
 

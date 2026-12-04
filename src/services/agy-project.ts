@@ -150,7 +150,6 @@ export function buildAgyNewProjectScript(opts: NewProjectScriptOptions): string 
     '-p', AGY_NEW_PROJECT_PROMPT,
   ];
   const spawnFile = file === AGY_NODE_SELF ? 'process.execPath' : `resolveCmd(${JSON.stringify(file)})`;
-  const spawnOpts = `{ cwd: ${JSON.stringify(opts.workFolder)}, env: env, encoding: 'utf8', timeout: ${NEW_PROJECT_SPAWN_TIMEOUT_MS}, windowsHide: true }`;
   // When agy refuses the model ("invalid model selection") it has already
   // created and logged a project file. The script then removes that file,
   // reads `agy models` (best model first), and retries ONCE on the first
@@ -176,7 +175,7 @@ if (process.platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
 ${MEMBER_RESOLVE_CMD_JS}
 function spawnAgy(argv) {
   try {
-    return cp.spawnSync(${spawnFile}, argv, ${spawnOpts});
+    return cp.spawnSync(${spawnFile}, argv, { cwd: ${JSON.stringify(opts.workFolder)}, env: env, encoding: 'utf8', timeout: ${NEW_PROJECT_SPAWN_TIMEOUT_MS}, windowsHide: true });
   } catch (e) {
     return { status: null, error: e, stdout: '', stderr: '' };
   }

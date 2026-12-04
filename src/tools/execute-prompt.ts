@@ -2185,17 +2185,12 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       promptOpts.model = fallback;
       resolvedModel = fallback;
       parseCtx.model = fallback;
-      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), budget.timeoutMs, budget.maxTotalMs);
-      parsed = parseDispatch(result);
-      if (parsed.usage) _epUsage = parsed.usage;
-      const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
-      if (retryRejection) {
-        forgetProviderModels(agent, provider);
-        return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
-      }
-      // The fallback ran: every result from here on (success, or a later
-      // typed failure) names it as the model that ran and carries the warning
-      // (stamped by executePrompt from `resolution`).
+      // Stamped BEFORE the retry runs: a typed failure that ends it (the
+      // max_total_s ceiling killing the retry) still names the fallback as the
+      // model that ran and carries the warning. Undone if the fallback is
+      // refused too, since then it never ran.
+      const refusedResolvedModel = resolution.resolved_model;
+      const refusedTapModel = tap.model;
       resolution.resolved_model = fallback;
       tap.model = fallback;
       resolution.model_fallback = {
@@ -2203,6 +2198,20 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         fallbackModel: fallback,
         message: `Model "${rejectedModel}" is not accepted by the ${provider.name} CLI on "${agent.friendlyName}"; this dispatch ran on "${fallback}" (the first model the CLI lists) instead. Update ${fixHint}.`,
       };
+      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), budget.timeoutMs, budget.maxTotalMs);
+      parsed = parseDispatch(result);
+      if (parsed.usage) _epUsage = parsed.usage;
+      const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
+      if (retryRejection) {
+        resolution.resolved_model = refusedResolvedModel;
+        tap.model = refusedTapModel;
+        delete resolution.model_fallback;
+        forgetProviderModels(agent, provider);
+        return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
+      }
+      // The fallback ran: every result from here on (success, or a later
+      // typed failure) names it as the model that ran and carries the warning
+      // (stamped by executePrompt from `resolution`).
       logWarn('execute_prompt', resolution.model_fallback.message, agent);
       const usageLimitResult = checkUsageLimit(result, parsed);
       if (usageLimitResult) return usageLimitResult;
