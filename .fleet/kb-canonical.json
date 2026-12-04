@@ -665,7 +665,7 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json": "74f630810bd5ceb8682e7eb9e0e3c50cee5ff0f3",
         "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "c633bcfae759f975e2a65df5e6d533aa25bce9bb"
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "c74da3eeb96ca511f224773e8b9253c8298b9c8a"
       }
     },
     {
@@ -1563,7 +1563,7 @@
       "updated_at": "2026-12-03T05:06:38.714Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
-        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "1e72120b39d05fc35e72b1f2afc9f99b5617ca8f",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "0caced3619b65578a5e3d0cf744bd98aba286342",
         "packages/apra-fleet-se/test/mock-sprint-reviewer-fresh-rounds.test.mjs": "fe823a2f3d867fdeb01ec69086bc5893a7d03007",
         "packages/apra-fleet-se/test/reopen-reason-engine.test.mjs": "df507566aca53de7b727c19047aef3c918eab3c0"
       }
@@ -1626,7 +1626,7 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
         "packages/apra-fleet-se/fleet-sprint/newtask-text.mjs": "01c449d1120459151ae898df67d4b1bb1e842aef",
-        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs": "17cb3c8ec28b673fc86f3c08166566721f47cb70"
+        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs": "dc700abd10cf5d729f935beff92d3321ed278794"
       }
     },
     {
