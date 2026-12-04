@@ -23,6 +23,12 @@ vi.mock('../src/services/singleton.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/services/singleton.js')>()),
   isPortInUse: vi.fn().mockResolvedValue(false),
 }));
+const { modStep } = vi.hoisted(() => ({ modStep: { enabled: false } }));
+vi.mock('../src/cli/claude-mod.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/cli/claude-mod.js')>()),
+  claudeModStepEnabled: () => modStep.enabled,
+  installClaudeMod: () => ({ status: 'installed', dir: '/mock/home/.apra-fleet/claude-plugins/fleet-status' }),
+}));
 vi.mock('node:os', () => ({ default: { homedir: vi.fn(() => '/mock/home'), platform: vi.fn(() => 'linux'), userInfo: vi.fn(() => ({ username: 'installer-user' })) } }));
 vi.mock('node:fs');
 vi.mock('node:child_process');
@@ -96,6 +102,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.mocked(execFileSync).mockImplementation(((cmd: string) => (String(cmd).endsWith('bd') ? 'bd version 1.3.0 (test)\n' : '')) as any);
   process.exitCode = undefined;
+  modStep.enabled = false;
 });
 
 afterEach(() => {
@@ -139,6 +146,13 @@ describe('install with several --llm providers', () => {
     // Shared steps run once.
     expect(mockSvcMgr.register).toHaveBeenCalledTimes(1);
     expect(o.match(/Installing binary/g)).toHaveLength(1);
+  });
+
+  it('the claude fleet-status mod result does not leak into the next provider: agy still gets its statusLine', async () => {
+    modStep.enabled = true;
+    await runInstall(['--transport', 'http', '--llm', 'claude', '--llm', 'agy', '--skill', 'none']);
+    expect(json(AGY_SETTINGS).statusLine).toBeDefined();
+    expect(out()).toContain('Claude mod:  fleet-status installed');
   });
 
   it('--llm=claude,agy (comma list) configures both', async () => {

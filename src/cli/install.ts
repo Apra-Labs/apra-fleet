@@ -1885,18 +1885,22 @@ ${manualStopHint(pidsAfterStop)}
       // only apra-fleet's own entry); otherwise today's statusLine stays.
       // Runs before configureStatusline and between the settings writes: the
       // claude CLI edits the same settings.json, and every helper re-reads it.
+      // Scoped to this provider: the mod result must not steer another
+      // provider's statusLine in the same run.
+      let modResult: ClaudeModResult | null = null;
       if (llm === 'claude' && claudeModStepEnabled()) {
         let modFiles: Array<{ relPath: string; content: Buffer }> = [];
         try { modFiles = claudeModFiles(manifest); } catch { /* unreadable asset -> reported as not packaged */ }
-        claudeModResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
+        modResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
+        claudeModResult = modResult;
       }
-      if (claudeModResult?.status === 'installed') {
+      if (modResult?.status === 'installed') {
         if (removeApraFleetStatusLine(paths)) {
           console.log('    Removed the apra-fleet statusLine entry (the fleet-status mod replaces it).');
         }
       } else {
-        if (claudeModResult?.status === 'skipped') {
-          console.log(`    fleet-status mod not installed: ${claudeModResult.reason} -- keeping the statusLine script.`);
+        if (modResult?.status === 'skipped') {
+          console.log(`    fleet-status mod not installed: ${modResult.reason} -- keeping the statusLine script.`);
         }
         const statuslineScript = path.join(SCRIPTS_DIR, 'fleet-statusline.sh');
         if (configureStatusline(paths, statuslineScript, llm) === 'kept-foreign') {
