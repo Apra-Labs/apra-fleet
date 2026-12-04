@@ -53,6 +53,8 @@
  * @param {{ verdict: string, reopenIds?: string[], replanIds?: string[], newTasks?: object[] }} verdict
  * @returns {boolean}
  */
+import { parseBdJson } from './beads-scope.mjs';
+
 export function isReviewerContractViolation(verdict) {
     return verdict.verdict === 'CHANGES_NEEDED'
         && (!verdict.reopenIds || verdict.reopenIds.length === 0)
@@ -423,6 +425,55 @@ export async function applyGuardedReopens(o) {
     }
 
     return reopenedIds;
+}
+
+/** Title of the fix task filed under a reopened container (see fileReopenFixTasks). */
+export const REOPEN_FIX_TITLE_PREFIX = 'Address reviewer feedback on reopened';
+
+/**
+ * A reopen is a bare status flip. When the reopened bead is a CONTAINER whose
+ * children are ALL closed, nothing in the graph says work remains: the next
+ * Route would classify it verify-only and skip Plan/Develop. So for each
+ * reopened id that has children and no open child, file ONE child fix task
+ * carrying the reviewer's reason; the open child then holds the parent out of
+ * verify through the ordinary open-children rule. A leaf (no children) and a
+ * container that already has an open child are left untouched. Best-effort per
+ * id: a failing lookup or create is logged and never aborts the verdict.
+ *
+ * @param {object} o
+ * @param {string[]} o.reopenedIds - ids actually reopened (survived the guard)
+ * @param {(id: string) => string} o.reasonFor - the reviewer's reason for that bead
+ * @param {string} o.site - label for log text
+ * @param {string} o.goal - goal label, for the filed task's priority text
+ * @param {(cmd: string, opts: object) => Promise<any>} o.command
+ * @param {string} o.member
+ * @param {(msg: string) => void} o.log
+ * @param {(args: {parentId: string, title: string, description: string, priority: string}) => Promise<any>} o.createChild
+ * @returns {Promise<string[]>} ids a fix task was filed under
+ */
+export async function fileReopenFixTasks(o) {
+    const { reopenedIds, reasonFor, site, goal, command, member, log, createChild } = o;
+    const priority = buildRedBranchFixTask({ goal, notes: '', site }).priority;
+    const filed = [];
+    for (const id of reopenedIds || []) {
+        try {
+            const label = `bd list --parent ${id} --json --all`;
+            const raw = await command(label, { member_name: member, silent: true });
+            const kids = parseBdJson(raw, label);
+            if (!Array.isArray(kids) || kids.length === 0) continue;
+            if (kids.some((k) => k && k.status !== 'closed')) continue;
+            const reason = String(reasonFor(id) || '').replace(/[^\t\n\r\x20-\x7E]/g, '?').trim() || 'The reviewer reopened this bead without a recorded reason.';
+            const description =
+                `${site} reopened ${id} although every one of its child tasks is closed. ` +
+                `Reviewer reason: ${reason}\n\nDo the rework this reason asks for; closing this task alone does not close ${id}.`;
+            await createChild({ parentId: id, title: `${REOPEN_FIX_TITLE_PREFIX} ${id}`, description, priority });
+            filed.push(id);
+            log(`${site}: ${id} was reopened with every child closed -- filed a fix task under it carrying the reviewer's reason, so the next Route sends it to Plan/Develop.`);
+        } catch (err) {
+            log(`[fleet-sprint] ${site}: filing a reopen fix task under ${id} FAILED (non-fatal): ${err.message}`);
+        }
+    }
+    return filed;
 }
 
 /**

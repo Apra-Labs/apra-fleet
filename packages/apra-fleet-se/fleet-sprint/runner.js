@@ -3448,6 +3448,11 @@ async function runSprintCycle(context) {
     const reopenCounts = new Map();
     function recordReopen(id) {
         reopenCounts.set(id, (reopenCounts.get(id) ?? 0) + 1);
+        // A reopened bead's earlier review covered a close that no longer
+        // stands: drop it from the review-scope ledger so a LATER close the
+        // sprint never reviewed in a round (e.g. a failed streak whose close
+        // landed late) is caught up exactly once more.
+        if (sprintState && sprintState.reviewedScopeIds instanceof Set) sprintState.reviewedScopeIds.delete(String(id));
     }
     function thrashingBeadIds() {
         return [...reopenCounts.entries()]
@@ -3811,6 +3816,8 @@ async function runSprintCycle(context) {
     // (./beads-transitions.mjs belowGoalOnlyReopenIds): that verdict counts
     // as APPROVED for the exit decision. Reset per cycle with the verdict.
     let reviewBelowGoalOnlyIds = null;
+    // Ids this cycle's Re-Review reopened (reset per cycle).
+    let reReviewReopenedIds = [];
     // Run-scoped: below-goal reopen ids such a verdict skipped at the exit,
     // named as carry-over in the verdict notes and the run result.
     const belowGoalCarryOverIds = new Set();
@@ -3845,6 +3852,7 @@ async function runSprintCycle(context) {
         lastReviewVerdict = null;
         reviewedThisCycle = false;
         reviewBelowGoalOnlyIds = null;
+        reReviewReopenedIds = [];
 
         // After the first cycle, re-ensure (non-destructively) that every
         // member is still on the sprint branch before this cycle's doers run.
@@ -4885,7 +4893,7 @@ async function runSprintCycle(context) {
             // Cycle Evaluation, not to this phase. rejectedNewTasks is pushed
             // to in place exactly as the closure did; the three genuinely
             // reassigned values come back.
-            ({ lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds } = await runReReviewPhase({
+            ({ lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds, reopenedIds: reReviewReopenedIds } = await runReReviewPhase({
                 phase, log, command,
                 cycle, validated, targetIssues, backlogMember,
                 gitSync, sprintState,
@@ -4962,7 +4970,8 @@ async function runSprintCycle(context) {
         // another cycle while the budget allows; otherwise exit to the finish
         // phases, where Final Review forces a FAIL that names the failure. A
         // sprint with no deploy.md never sets lastDeployFailure.
-        const rootsAllClosed = targetIssues.length > 0 && targetIssues.every((id) => closedIdsNow.has(id));
+        // closedIdsNow predates this cycle's Re-Review: a root it reopened is open now.
+        const rootsAllClosed = targetIssues.length > 0 && targetIssues.every((id) => closedIdsNow.has(id) && !reReviewReopenedIds.includes(id));
         // A CHANGES_NEEDED whose only reopenIds were skipped as below goal
         // (nothing in-goal left behind) is APPROVED for this decision: the
         // next cycle could only repeat it until a stall.

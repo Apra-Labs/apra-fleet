@@ -70,7 +70,7 @@
 // red instead of landing on an unguarded site.
 // =============================================================================
 
-import { applyGuardedReopens, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { applyGuardedReopens, fileReopenFixTasks, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
@@ -204,6 +204,23 @@ export async function runReReviewPhase({
         onReopened: ({ id }) => recordReopen(id),
         onSkippedBelowGoal: ({ id }) => skippedBelowGoalIds.push(id),
     }));
+    // A reopened CONTAINER whose children are all closed would be routed
+    // verify-only next cycle: file one child fix task carrying the reviewer's
+    // reason (a leaf, or a container with an open child, is untouched).
+    await fileReopenFixTasks({
+        reopenedIds: [...reopenedIds],
+        reasonFor: () => reReviewVerdict.notes,
+        site: `Re-Review C${cycle}`, goal: validated.goal,
+        command, member: backlogMember, log,
+        createChild: async ({ parentId, title, description, priority }) => {
+            const floor = await computeChildFloor({ command, member: backlogMember, parentId, log });
+            return createChildBeadWithAllocatedId({
+                command, allocator: childIdAllocator, member: backlogMember,
+                title, description, priority, parentId, sprintId: sprintMutexId, floor, log,
+                label: `Create reopen fix task under ${parentId}`,
+            });
+        },
+    });
     // A NEEDS-DECISION verdict: same handling as the per-round Review phase
     // (../decisions.mjs); a closed bead was reopened just above through the
     // same guarded reopen call (reviewerReopenEntries).
@@ -313,5 +330,5 @@ export async function runReReviewPhase({
     // creates, same as the Develop/Review transition site above.
     await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
 
-    return { lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds };
+    return { lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds, reopenedIds: [...reopenedIds] };
 }
