@@ -91,6 +91,8 @@ export async function listMembers(input?: ListMembersInput): Promise<string> {
         tags: a.tags ?? null,
         reservedBy: a.reservedBy ?? null,
         unreservable: a.unreservable ?? false,
+        // As declared: the keys present are the tiers the member serves; null = every tier.
+        modelTiers: a.modelTiers ?? null,
       })),
     });
   }
