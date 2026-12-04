@@ -127,6 +127,7 @@ export class TierEligibilityError extends WorkflowError {
  *   unserved: Array<{ role: string, tier: string, members: string[] }>,  tierFallback=fail refusals (fixed roles)
  *   served: (member: string) => string[],
  *   effectiveTier: (member: string, requested: string|undefined) => string|undefined,
+ *   unservedDispatchWarning: (member: string, requested: string, role?: string) => string|null,
  *   roleEffectiveTier: (memberRole: string, requested: string) => string|null,
  *   checkDoerTiers: (beads: Array<{ id: string, tier: string }>) => { warnings: string[], unserved: Array<{ role: 'doer', tier: string, beads: string[] }> },
  * }}
@@ -178,6 +179,18 @@ export function buildTierRouting({ policy, membersForRole, memberTiers }) {
             if (!active || typeof requested !== 'string' || !TIERS.includes(requested)) return requested;
             const eff = fallbackTier(requested, servedOf(member), fallback);
             return eff === null ? requested : eff;
+        },
+        // Under fail, a dispatch whose tier its member does not serve (one
+        // the launch and plan checks do not cover, e.g. the untiered sync
+        // conflict-resolution dispatch, checked as standard) is not
+        // rewritten, and the member runs its nearest served tier. Returns
+        // the WARN line for it, or null when nothing runs unserved.
+        unservedDispatchWarning(member, requested, role) {
+            if (!active || fallback !== 'fail' || !TIERS.includes(requested)) return null;
+            const served = servedOf(member);
+            if (served.includes(requested)) return null;
+            return `[tier-routing] WARN: ${role || 'dispatch'} on member '${member}' asks for tier '${requested}', which it does not serve ` +
+                `(serves ${served.join(', ')}); tierFallback=fail does not cover this dispatch, so the member runs its nearest served tier.`;
         },
         roleEffectiveTier(memberRole, requested) {
             const union = unionOf(membersOf(memberRole));

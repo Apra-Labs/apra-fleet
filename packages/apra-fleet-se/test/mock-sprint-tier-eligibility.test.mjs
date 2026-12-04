@@ -104,6 +104,24 @@ test('mock sprint: no member declares tiers -> no tier routing, doers round-robi
     });
 });
 
+test('mock sprint: every member stores a full 3-key map with one model in every key -> no tier routing, same worklists as no declared tiers', async () => {
+    resetSyncMemo();
+    const SAME = { cheap: 'model-x', standard: 'model-x', premium: 'model-x' };
+    await withScenarioMarkers('tier eligibility full same-model maps', async () => {
+        const { scenario, doers } = await tierScenario('elig-full-same', MIXED, {
+            members: ['orch', 'A', 'B'], roleMap: { doer: ['A', 'B'] }, declared: { orch: SAME, A: SAME, B: SAME },
+            tierOverrides: { ...NO_CAP, tierFallback: 'fail' },
+        });
+        assert.equal(scenario.error, null, scenario.error && scenario.error.message);
+        assert.equal(scenario.logs.filter((l) => l.includes('[tier-routing]')).length, 0, 'no tier-routing line');
+        assert.equal(scenario.logs.filter((l) => l.includes('effective_tier=')).length, 0, 'no effective_tier field');
+        // The same dispatches as the no-declared-tiers case: every streak at
+        // its own tier, round-robin over both doers.
+        assert.deepEqual(doers.map((d) => d.model), ['cheap', 'cheap', 'premium', 'standard']);
+        assert.deepEqual([...new Set(doers.map((d) => d.member))].sort(), ['A', 'B']);
+    });
+});
+
 test('mock sprint: doer A {cheap,standard} + doer B {premium} -- cheap/standard streaks only on A, premium only on B, even with B idle', async () => {
     resetSyncMemo();
     await withScenarioMarkers('tier eligibility A/B routing', async () => {

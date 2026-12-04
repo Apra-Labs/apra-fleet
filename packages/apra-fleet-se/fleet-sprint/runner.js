@@ -1345,6 +1345,8 @@ async function runSprintCycle(context) {
     let tierRouting = null;
     // Doer-tier WARNs already logged (checked once per cycle after planning).
     const loggedDoerTierWarnings = new Set();
+    // Unserved-dispatch WARNs already logged (tierFallback=fail only).
+    const loggedUnservedDispatchWarnings = new Set();
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -1398,10 +1400,18 @@ async function runSprintCycle(context) {
                 const requestedTier = opts.model;
                 let effectiveTier = requestedTier;
                 if (tierRouting && tierRouting.active && opts.member_name) {
-                    const eff = tierRouting.effectiveTier(opts.member_name, requestedTier === undefined ? 'standard' : requestedTier);
+                    const checkedTier = requestedTier === undefined ? 'standard' : requestedTier;
+                    const eff = tierRouting.effectiveTier(opts.member_name, checkedTier);
                     if (requestedTier === undefined ? eff !== 'standard' : eff !== requestedTier) {
                         effectiveTier = eff;
                         opts = { ...opts, model: eff };
+                    }
+                    // Under fail: loud (once per role+member+tier) when a
+                    // dispatch the routing checks did not cover runs unserved.
+                    const unservedWarn = tierRouting.unservedDispatchWarning(opts.member_name, checkedTier, opts.agentType);
+                    if (unservedWarn && !loggedUnservedDispatchWarnings.has(unservedWarn)) {
+                        loggedUnservedDispatchWarnings.add(unservedWarn);
+                        log(unservedWarn);
                     }
                 }
                 return await dispatchAccounting.around(

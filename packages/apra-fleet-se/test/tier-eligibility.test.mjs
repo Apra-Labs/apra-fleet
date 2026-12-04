@@ -59,6 +59,37 @@ test('buildTierRouting: no member declares tiers -> inactive, no warnings, every
     for (const t of ['cheap', 'standard', 'premium']) assert.equal(r.effectiveTier('A', t), t);
 });
 
+test('buildTierRouting: full 3-key maps (one model in every key, the shape upgraded members store) -> inactive, nothing rewritten, no doer check', () => {
+    const SAME = { cheap: 'model-x', standard: 'model-x', premium: 'model-x' };
+    const MIXED = { cheap: 'model-c', standard: 'model-s', premium: 'model-p' };
+    for (const fallback of ['up', 'down', 'fail']) {
+        const r = routing({ A: SAME, B: MIXED, O: SAME }, { doer: ['A', 'B'], default: ['O'] }, { tierFallback: fallback });
+        assert.equal(r.active, false, `fallback=${fallback}`);
+        assert.deepEqual(r.warnings, []);
+        assert.deepEqual(r.unserved, []);
+        for (const m of ['A', 'B', 'O']) assert.deepEqual(r.served(m), ['cheap', 'standard', 'premium']);
+        for (const t of ['cheap', 'standard', 'premium']) {
+            assert.equal(r.effectiveTier('A', t), t);
+            assert.equal(r.roleEffectiveTier('doer', t), t);
+            assert.equal(r.unservedDispatchWarning('A', t, 'doer'), null);
+        }
+        assert.deepEqual(r.checkDoerTiers([{ id: 'b1', tier: 'cheap' }, { id: 'b2', tier: 'premium' }]), { warnings: [], unserved: [] });
+    }
+});
+
+test('unservedDispatchWarning: under fail only, a dispatch the routing checks did not cover that its member does not serve gets a WARN', () => {
+    const fail = routing({ A: A_CS, O: null }, { doer: ['A'], default: ['O'] }, { tierFallback: 'fail' });
+    assert.equal(fail.unservedDispatchWarning('A', 'standard', 'doer'), null, 'served tier');
+    assert.equal(fail.unservedDispatchWarning('O', 'premium', 'reviewer'), null, 'a member with no map serves every tier');
+    assert.equal(fail.unservedDispatchWarning('A', 'opus', 'doer'), null, 'a literal model id is not a tier');
+    assert.equal(
+        fail.unservedDispatchWarning('A', 'premium', 'doer'),
+        "[tier-routing] WARN: doer on member 'A' asks for tier 'premium', which it does not serve (serves cheap, standard); tierFallback=fail does not cover this dispatch, so the member runs its nearest served tier.",
+    );
+    const up = routing({ A: A_CS, O: null }, { doer: ['A'], default: ['O'] }, { tierFallback: 'up' });
+    assert.equal(up.unservedDispatchWarning('A', 'premium', 'doer'), null, 'up/down rewrite the tier instead (effectiveTier)');
+});
+
 test('buildTierRouting: doers A {cheap,standard} + B {premium} together serve every tier -- no fallback; per member the served tier runs', () => {
     const r = routing({ A: A_CS, B: B_P, O: null }, { doer: ['A', 'B'], default: ['O'] });
     assert.equal(r.active, true);
