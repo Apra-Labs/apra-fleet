@@ -299,6 +299,14 @@ describe('budget-awareness: estimateDispatchCost pricing', () => {
     });
   }
 
+  it('prices the model that actually ran when one is given, not the tier model', () => {
+    const m = makeTestAgent({ id: 'm-agy-fallback', llmProvider: 'agy', modelTiers: { standard: 'stale-model' } });
+    const p = { modelTiers: () => ({ cheap: 'x', standard: 'x', premium: 'x' }) } as unknown as ProviderAdapter;
+    const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
+    expect(estimateDispatchCost(m, p, 'standard', usage, 'dollars')).toBe(0);
+    expect(estimateDispatchCost(m, p, 'standard', usage, 'dollars', 'gemini-4-neon-high')).toBeCloseTo(0.35 + 1.05, 10);
+  });
+
   it('an unpriceable tier contributes 0 rather than a fabricated cost', () => {
     const noneAgent = makeTestAgent({ id: 'm-none', llmProvider: 'none' });
     const cost = estimateDispatchCost(

@@ -8,6 +8,23 @@ import { stageAuthEnv, removeMemberSecretFile } from './member-secret-env.js';
 export type ModelListExecFn = (command: string, timeoutMs?: number) => Promise<SSHExecResult>;
 
 const LIST_MODELS_TIMEOUT_MS = 30_000;
+/** How long a dispatch reuses a member's listing (see ListModelsOptions.cache). */
+const LIST_MODELS_CACHE_TTL_MS = 10 * 60_000;
+const listingCache = new Map<string, { at: number; entries: ModelCatalogEntry[] }>();
+const cacheKey = (agent: Agent, provider: ProviderAdapter) => `${agent.id}:${provider.name}`;
+
+export interface ListModelsOptions {
+  /** Upper bound for the listing command (default 30s; a smaller value wins). */
+  timeoutMs?: number;
+  /** Reuse a successful listing of this member for a few minutes, and store
+   *  a new one. Failed listings are never cached. */
+  cache?: boolean;
+}
+
+/** Drops a member's cached listing (e.g. when its first model was refused too). */
+export function forgetProviderModels(agent: Agent, provider: ProviderAdapter): void {
+  listingCache.delete(cacheKey(agent, provider));
+}
 
 /**
  * Runs the provider CLI's model listing on the member (wrapped for the
@@ -20,14 +37,19 @@ export async function listProviderModels(
   agent: Agent,
   provider: ProviderAdapter,
   exec?: ModelListExecFn,
+  options: ListModelsOptions = {},
 ): Promise<ModelCatalogEntry[] | null> {
   if (!provider.listModelsArgs || !provider.parseModelList) return null;
+  if (options.cache) {
+    const hit = listingCache.get(cacheKey(agent, provider));
+    if (hit && Date.now() - hit.at < LIST_MODELS_CACHE_TTL_MS) return hit.entries;
+  }
   // The listing authenticates like a dispatch does: the member's stored auth
   // env vars are staged for this one command (never put on its command line).
   const run: ModelListExecFn = exec ?? (async (cmd, t) => {
     const staged = await stageAuthEnv(agent);
     try {
-      return await getStrategy(agent).execCommand(staged.prefix + cmd, t);
+      return await getStrategy(agent).execCommand(staged.prefix + cmd, t, t);
     } catch (err) {
       if (staged.path) await removeMemberSecretFile(agent, staged.path).catch(() => undefined);
       throw err;
@@ -35,10 +57,13 @@ export async function listProviderModels(
   });
   const cmd = getOsCommands(getAgentOS(agent), getAgentShell(agent)).agentCommand(provider, provider.listModelsArgs());
   try {
-    const r = await run(cmd, LIST_MODELS_TIMEOUT_MS);
+    const timeoutMs = Math.max(1, Math.min(LIST_MODELS_TIMEOUT_MS, options.timeoutMs ?? LIST_MODELS_TIMEOUT_MS));
+    const r = await run(cmd, timeoutMs);
     if (r.code !== 0) return null;
     const entries = provider.parseModelList(r.stdout ?? '');
-    return entries.length > 0 ? entries : null;
+    if (entries.length === 0) return null;
+    if (options.cache) listingCache.set(cacheKey(agent, provider), { at: Date.now(), entries });
+    return entries;
   } catch {
     return null;
   }

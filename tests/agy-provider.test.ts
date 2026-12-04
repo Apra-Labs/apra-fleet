@@ -5,6 +5,7 @@ import { AgyProvider, detectAgyPermissionDenial } from '../src/providers/agy.js'
 import { LinuxCommands, WindowsCommands } from '../src/os/index.js';
 import { executePrompt } from '../src/tools/execute-prompt.js';
 import { ensureAgyProject } from '../src/services/agy-project.js';
+import { setBudget, estimatedSpendFor, _resetBudgetState } from '../src/services/budget-awareness.js';
 import { addAgent } from '../src/services/registry.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
 import type { Agent, SSHExecResult } from '../src/types.js';
@@ -587,6 +588,59 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
       const dispatches = mockExecCommand.mock.calls.filter(c => c[0].includes('--add-dir')).map(c => c[0].match(/--model "([^"]*)"/)![1]);
       expect(dispatches).toEqual(['stale-model', 'gemini-4-neon-high']);
     }
+  });
+
+  it('prices a fallback run against the budget as the model that ran, not the refused one', async () => {
+    _resetBudgetState();
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    setBudget(member.id, { limit: 100, unit: 'dollars' });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+    expect(res.structuredContent.modelFallback).toBeDefined();
+    // AGY_OK used 10 input + 5 output tokens at gemini-4-neon-high's rate.
+    expect(estimatedSpendFor(member.id)).toBeCloseTo((10 * 0.35 + 5 * 1.05) / 1_000_000, 12);
+    _resetBudgetState();
+  });
+
+  it('caps the model listing to the time left of max_total_s', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+
+    await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, max_total_s: 20, model: 'standard' });
+
+    const listCall = mockExecCommand.mock.calls.find(c => /agy models/.test(c[0]));
+    // 20s less the 2s cleanup reserve; the clock does not move under fake timers.
+    expect(listCall![1]).toBe(18_000);
+  });
+
+  it('skips the model listing and fails with invalid_model once the time budget is spent', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+    const inner = mockExecCommand.getMockImplementation()!;
+    mockExecCommand.mockImplementation(async (cmd: string, ...rest: any[]) => {
+      const r = await (inner as any)(cmd, ...rest);
+      if (/--model "stale-model"/.test(cmd)) vi.setSystemTime(Date.now() + 25_000);
+      return r;
+    });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, max_total_s: 20, model: 'standard' }) as any;
+
+    expect(res.structuredContent.reason).toBe('invalid_model');
+    expect(res.text).toContain('no time budget left to retry');
+    expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
+  });
+
+  it("reuses a member's model listing across dispatches", async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+
+    for (let i = 0; i < 2; i++) {
+      const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+      expect(res.structuredContent.modelFallback?.fallbackModel).toBe('gemini-4-neon-high');
+    }
+    expect(mockExecCommand.mock.calls.filter(c => /agy models/.test(c[0]))).toHaveLength(1);
   });
 
   it('fails with reason invalid_model, naming the valid models, when the fallback is refused too', async () => {

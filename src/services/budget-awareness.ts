@@ -1,6 +1,6 @@
 import type { Agent } from '../types.js';
 import type { ProviderAdapter, TokenUsage } from '../providers/provider.js';
-import { getMemberModelPricing } from './model-pricing.js';
+import { getMemberModelPricing, getMemberModelPrice } from './model-pricing.js';
 
 /**
  * Usage/budget awareness for execute_prompt (apra-fleet-eft.80.2).
@@ -141,7 +141,9 @@ export function _resetBudgetState(): void {
  * times sooner for an upgrading user. Cache cost is carried by dollar budgets.
  * For a dollar budget the provider's own reported cost (usage.cost_usd) is
  * used as-is when present; otherwise each count is priced at its own rate via
- * getMemberModelPricing() for the resolved tier; an unpriceable
+ * getMemberModelPricing() for the resolved tier -- or, when `model` is given
+ * (the model that actually ran differs from the tier's, e.g. after a refused-
+ * model fallback), for that model; an unpriceable
  * tier (unknown model, subscription-plan member with no meter) contributes 0
  * rather than a fabricated cost -- the same "never invent a price" discipline
  * model-pricing.ts already follows.
@@ -152,13 +154,15 @@ export function estimateDispatchCost(
   tier: 'cheap' | 'standard' | 'premium' | undefined,
   usage: TokenUsage,
   unit: BudgetUnit,
+  model?: string,
 ): number {
   if (unit === 'tokens') return usage.input_tokens + usage.output_tokens;
   if (typeof usage.cost_usd === 'number' && Number.isFinite(usage.cost_usd)) return usage.cost_usd;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
-  const pricing = getMemberModelPricing(agent, provider);
-  const price = pricing[tier ?? 'standard'];
+  const price = model
+    ? getMemberModelPrice(agent, model)
+    : getMemberModelPricing(agent, provider)[tier ?? 'standard'];
   if (!price) return 0;
   return (usage.input_tokens / 1_000_000) * price.promptPrice
     + (usage.output_tokens / 1_000_000) * price.completionPrice
@@ -228,11 +232,13 @@ export async function recordAndEvaluate(opts: {
   provider: ProviderAdapter;
   tier: 'cheap' | 'standard' | 'premium' | undefined;
   usage: TokenUsage;
+  /** The model that actually ran, when it is not the tier's (see estimateDispatchCost). */
+  model?: string;
 }): Promise<BudgetState | undefined> {
   const cfg = budgets.get(opts.scope);
   if (!cfg) return undefined;
   if (typeof opts.provider.getUsage !== 'function') {
-    recordEstimatedSpend(opts.scope, estimateDispatchCost(opts.agent, opts.provider, opts.tier, opts.usage, cfg.unit));
+    recordEstimatedSpend(opts.scope, estimateDispatchCost(opts.agent, opts.provider, opts.tier, opts.usage, cfg.unit, opts.model));
   }
   return evaluateBudget({ scope: opts.scope, agent: opts.agent, provider: opts.provider });
 }

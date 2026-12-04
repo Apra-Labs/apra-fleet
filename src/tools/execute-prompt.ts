@@ -50,7 +50,7 @@ import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
 import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal, InvalidModelRejection } from '../providers/provider.js';
 import { isMaxTurnsResponse } from '../providers/provider.js';
-import { listProviderModels, pickFallbackModel, describeAvailableModels } from '../services/provider-models.js';
+import { listProviderModels, forgetProviderModels, pickFallbackModel, describeAvailableModels } from '../services/provider-models.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
@@ -1979,7 +1979,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       });
       recordSessionUsage(p.sessionId ?? expectedSid, p.usage);
       if (budgetScope) {
-        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
       }
     }
     return {
@@ -2034,7 +2034,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         tokenUsage: { input: prev.input + p.usage.input_tokens, output: prev.output + p.usage.output_tokens },
       });
       recordSessionUsage(p.sessionId ?? mintedId, p.usage);
-      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
     }
   };
   // Every provider.parseResponse in the dispatch path goes through this, so
@@ -2149,7 +2149,12 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         : agent.modelTiers
           ? 'the member\'s model_tiers with update_member'
           : 'the member\'s model_tiers with update_member (it has none, so the server\'s tier defaults or config overrides chose this model)';
-      const catalog = await listProviderModels(agent, provider);
+      // The listing shares the call's time budget: skipped once it is spent,
+      // and never allowed to outlast what remains of it.
+      const listBudget = retryBudget();
+      const catalog = listBudget.exhausted
+        ? null
+        : await listProviderModels(agent, provider, undefined, { cache: true, timeoutMs: listBudget.maxTotalMs });
       const fallback = pickFallbackModel(rejectedModel, rejection, catalog);
       const invalidModelFailure = (exitCode: number, why: string, lastRejection: InvalidModelRejection, tried?: string): ExecutePromptResult => {
         const available = describeAvailableModels(lastRejection, catalog);
@@ -2169,6 +2174,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           },
         };
       };
+      if (listBudget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
       if (!fallback) {
         const listCmd = provider.listModelsArgs ? provider.cliCommand(provider.listModelsArgs()) : 'the model listing';
         return invalidModelFailure(result.code, catalog ? 'no other model is listed' : `"${listCmd}" could not be run to find another`, rejection);
@@ -2184,7 +2190,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       parsed = parseDispatch(result);
       if (parsed.usage) _epUsage = parsed.usage;
       const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
-      if (retryRejection) return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
+      if (retryRejection) {
+        forgetProviderModels(agent, provider);
+        return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
+      }
       // The fallback ran: every result from here on (success, or a later
       // typed failure) names it as the model that ran and carries the warning
       // (stamped by executePrompt from `resolution`).
@@ -2516,7 +2525,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // band, and nothing happens at all when no budget is configured.
     let budgetUsage: BudgetUsageBlock | undefined;
     if (budgetScope && parsed.usage) {
-      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage });
+      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage, model: resolution.model_fallback?.fallbackModel });
       if (postBudget?.warned) budgetUsage = postBudget.block;
     }
 
