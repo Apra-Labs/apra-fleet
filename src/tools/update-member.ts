@@ -218,8 +218,8 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
         );
         warnings.push(...tierWarnings);
       } else {
-        // Providers whose CLI lists its models (agy). Checked on the member
-        // as it stands after this update (host, OS, shell).
+        // Providers whose CLI lists its models (agy), run over the member's
+        // current connection (later fields of this update are not applied yet).
         const provider = getProvider(effectiveProvider);
         if (provider.listModelsArgs) {
           const { warnings: tierWarnings } = await validateProviderModelTiers(

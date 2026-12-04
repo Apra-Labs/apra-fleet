@@ -200,7 +200,7 @@ if (isInvalidModel(r)) {
   const listed = spawnAgy(${JSON.stringify([...leadArgs, 'models'])});
   availableModels = [];
   String(listed.stdout || '').split(/\\r?\\n/).forEach(function (l) {
-    const m = l.trim().match(/^([a-z0-9][a-z0-9._-]*)(\\s{2,}\\S.*)?$/);
+    const m = l.trim().match(/^([a-z0-9]+(?:[._-][a-z0-9]+)+)(\\s+\\S.*)?$/);
     if (m) availableModels.push(m[1]);
   });
   if (availableModels.length && availableModels[0] !== requestedModel) {

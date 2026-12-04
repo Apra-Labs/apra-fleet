@@ -3,6 +3,7 @@ import type { ProviderAdapter, ModelCatalogEntry, InvalidModelRejection } from '
 import { getStrategy } from './strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { stageAuthEnv, removeMemberSecretFile } from './member-secret-env.js';
 
 export type ModelListExecFn = (command: string, timeoutMs?: number) => Promise<SSHExecResult>;
 
@@ -21,7 +22,17 @@ export async function listProviderModels(
   exec?: ModelListExecFn,
 ): Promise<ModelCatalogEntry[] | null> {
   if (!provider.listModelsArgs || !provider.parseModelList) return null;
-  const run: ModelListExecFn = exec ?? ((cmd, t) => getStrategy(agent).execCommand(cmd, t));
+  // The listing authenticates like a dispatch does: the member's stored auth
+  // env vars are staged for this one command (never put on its command line).
+  const run: ModelListExecFn = exec ?? (async (cmd, t) => {
+    const staged = await stageAuthEnv(agent);
+    try {
+      return await getStrategy(agent).execCommand(staged.prefix + cmd, t);
+    } catch (err) {
+      if (staged.path) await removeMemberSecretFile(agent, staged.path).catch(() => undefined);
+      throw err;
+    }
+  });
   const cmd = getOsCommands(getAgentOS(agent), getAgentShell(agent)).agentCommand(provider, provider.listModelsArgs());
   try {
     const r = await run(cmd, LIST_MODELS_TIMEOUT_MS);

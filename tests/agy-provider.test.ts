@@ -492,9 +492,9 @@ const AGY_REJECTION = [
   '',
 ].join('\n');
 const AGY_MODELS_OUTPUT = [
-  'gemini-4-neon-high             Gemini 4 Neon (High)',
-  'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
-  'gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
+  'gemini-4-neon-high\tGemini 4 Neon (High)',
+  'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
 ].join('\n');
 const AGY_OK = JSON.stringify({ conversation_id: 'conv-ok', status: 'SUCCESS', response: 'done', usage: { input_tokens: 10, output_tokens: 5 } });
 
@@ -520,7 +520,7 @@ describe('AgyProvider invalid-model detection', () => {
   });
 
   it('parses `agy models` slug/display-name columns in order', () => {
-    expect(p.parseModelList(`some banner: v1\n${AGY_MODELS_OUTPUT}\n`)).toEqual([
+    expect(p.parseModelList(`Fetching available models...\nslug\tname\n${AGY_MODELS_OUTPUT}\n`)).toEqual([
       { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)' },
       { id: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (XHigh)' },
       { id: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)' },
@@ -546,7 +546,10 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     return member;
   }
 
-  function fakeMember(models: { list?: SSHExecResult | Error; accepts: string[] }) {
+  // shape 'envelope' is what agy 1.x prints with --output-format json (captured
+  // live); 'text' is the plain-text form. Both arrive with the trailing
+  // transcript reader's exit 0.
+  function fakeMember(models: { list?: SSHExecResult | Error; accepts: string[]; shape?: 'text' | 'envelope' }) {
     mockExecCommand.mockImplementation(async (cmd: string) => {
       if (/agy models/.test(cmd)) {
         if (models.list instanceof Error) throw models.list;
@@ -554,7 +557,11 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
       }
       const m = cmd.match(/--model "([^"]*)"/);
       if (m && cmd.includes('--add-dir')) {
-        return models.accepts.includes(m[1]) ? makeResult(AGY_OK) : makeResult(AGY_REJECTION.replace(/stale-model/g, m[1]));
+        if (models.accepts.includes(m[1])) return makeResult(AGY_OK);
+        const text = AGY_REJECTION.replace(/stale-model/g, m[1]).trimEnd();
+        return makeResult(models.shape === 'envelope'
+          ? JSON.stringify({ conversation_id: '', status: 'ERROR', response: '', error: text, duration_seconds: 0, num_turns: 0, usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 }, finished_reason: 'error' })
+          : text);
       }
       return makeResult('{"result":"done"}');
     });
@@ -564,7 +571,7 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     for (const os of ['linux', 'windows'] as const) {
       vi.clearAllMocks();
       const member = agyMember(os, { modelTiers: { standard: 'stale-model' } });
-      fakeMember({ accepts: ['gemini-4-neon-high'] });
+      fakeMember({ accepts: ['gemini-4-neon-high'], shape: os === 'linux' ? 'envelope' : 'text' });
 
       const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
 

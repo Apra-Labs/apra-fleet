@@ -30,9 +30,9 @@ if (fake['--fake-args-file']) fs.appendFileSync(fake['--fake-args-file'], JSON.s
 // `agy models`: slug and display name, best model first.
 if (args[0] === 'models') {
   process.stdout.write([
-    'gemini-4-neon-high             Gemini 4 Neon (High)',
-    'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
-    'gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
+    'gemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
   ].join('\n') + '\n');
   process.exit(0);
 }
@@ -71,7 +71,7 @@ if (logFile) {
 const accepted = fake['--fake-accept-models'];
 const model = argAfter('--model');
 if (accepted && !accepted.split(',').includes(model)) {
-  process.stderr.write('invalid model selection (--model "' + model + '" --effort ""): model ' + model + ' is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)\n');
+  process.stderr.write('error: invalid model selection (--model "' + model + '" --effort ""): model ' + model + ' is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)\n');
   process.exit(1);
 }
 process.stdout.write(JSON.stringify({ conversation_id: crypto.randomUUID(), status: 'SUCCESS', response: 'OK\n' }) + '\n');

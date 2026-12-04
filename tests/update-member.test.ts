@@ -603,9 +603,9 @@ describe('updateMember -- vcs_provider (explicit override)', () => {
 
 describe('updateMember -- agy model_tiers checked against `agy models`', () => {
   const AGY_MODELS = [
-    'gemini-4-neon-high             Gemini 4 Neon (High)',
-    'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
-    'gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
+    'gemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
   ].join('\n');
 
   beforeEach(() => {

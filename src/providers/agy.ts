@@ -56,21 +56,21 @@ export const AGY_MODEL_FOR_TIER: Record<'cheap'|'standard'|'premium', string> = 
 
 /**
  * Parses `agy models` output: one model per line, slug first, then the display
- * name after a run of spaces, best model first. Lines whose first column is not
- * a lowercase slug (headers, banners, warnings) are skipped.
+ * name after whitespace (agy prints a tab), best model first. Lines whose first column is not
+ * a lowercase slug (headers, banners) or that has no separator (a bare word) are skipped.
  */
 export function parseAgyModelList(output: string): ModelCatalogEntry[] {
   const entries: ModelCatalogEntry[] = [];
   for (const rawLine of stripAnsi(output).split(/\r?\n/)) {
     const line = rawLine.trim();
-    const m = line.match(/^([a-z0-9][a-z0-9._-]*)(?:\s{2,}(\S.*))?$/);
+    const m = line.match(/^([a-z0-9]+(?:[._-][a-z0-9]+)+)(?:\s+(\S.*))?$/);
     if (!m) continue;
     entries.push(m[2] ? { id: m[1], displayName: m[2].trim() } : { id: m[1] });
   }
   return entries;
 }
 
-const AGY_INVALID_MODEL_RE = /^\s*invalid model selection \(--model "([^"]*)"[^\n]*?\):[^\n]*not recognized as a known model/;
+const AGY_INVALID_MODEL_RE = /^\s*(?:error:\s*)?invalid model selection \(--model "([^"]*)"[^\n]*?\):[^\n]*not recognized as a known model/;
 
 /**
  * Recognises agy's unknown-model rejection, e.g.
