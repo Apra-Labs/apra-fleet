@@ -504,6 +504,10 @@ export const GUARDED_MODULES = [
     // verdict gate) (pure): no command() or agent() site; runner.js and
     // phases/integ-test.mjs own the reads, final-review.mjs the verdict gate.
     'verify-carry-over.mjs',
+    // Verify reopen guard (implicated-path rule, reopen records, commit-log
+    // parsing) (pure): builds the git log string but issues no command() or
+    // agent(); phases/integ-test.mjs and runner.js run the commands.
+    'verify-reopen-guard.mjs',
     'vcs-providers/azure-devops.mjs',
     'vcs-providers/bitbucket.mjs',
     'vcs-providers/dolt.mjs',

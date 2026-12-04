@@ -30,12 +30,18 @@
 //          recorded via markBounceCapDeferral).
 //        - deferred: deferred by someone else (a human or LLM scope
 //          decision), picked up by syncDeferredVerifyIds.
+//   3. REOPENED UNCHANGED. A reviewer reopened the bead and Integration Test
+//      kept closing it with no new commit on an implicated path since the
+//      reopen (./verify-reopen-guard.mjs); at the verify-gap cap, with no
+//      decision channel, the engine stops re-dispatching it. The bead stays
+//      OPEN (not deferred), so syncDeferredVerifyIds keeps this entry.
 //
 // All kinds are named in the verdict notes (and so the PR body). A
 // needs-external-evidence carry-over forces the sprint verdict to FAIL: the
 // bead's acceptance was never verified. A deferred-bounce-cap carry-over also
 // forces FAIL: the bead's acceptance was proven failing on every pass. A
-// plain deferred carry-over is named only; the verdict stays with the other
+// reopened-unchanged carry-over forces FAIL and names the reviewer finding.
+// A plain deferred carry-over is named only; the verdict stays with the other
 // gates, like any other deferred bead.
 //
 // Everything here is pure; runner.js and phases/integ-test.mjs gather the
@@ -54,6 +60,9 @@ export const DEFERRED_VERIFY = 'deferred';
 /** Carry-over kind: verify-routed bead the engine's verify bounce cap deferred (forces FAIL). */
 export const DEFERRED_BOUNCE_CAP = 'deferred-bounce-cap';
 
+/** Carry-over kind: reviewer-reopened bead Integration Test kept closing on unchanged code (forces FAIL). */
+export const REOPENED_UNCHANGED = 'reopened-unchanged';
+
 /**
  * Records a verify-routed bead the engine's verify bounce cap deferred. The
  * entry is marked so the carry-over forces the verdict to FAIL.
@@ -65,6 +74,23 @@ export const DEFERRED_BOUNCE_CAP = 'deferred-bounce-cap';
 export function markBounceCapDeferral(deferred, id, reason) {
     deferred.set(id, { reason, bounceCap: true });
 }
+
+/**
+ * Records a reviewer-reopened verify-routed bead the reopen guard stopped
+ * re-dispatching at the verify-gap cap (./verify-reopen-guard.mjs). The
+ * entry forces the verdict to FAIL and survives syncDeferredVerifyIds while
+ * the bead is open.
+ *
+ * @param {Map<string, string|object>} deferred mutated in place
+ * @param {string} id
+ * @param {string} reason names the reviewer finding
+ */
+export function markReopenGuardCarryOver(deferred, id, reason) {
+    deferred.set(id, { reason, bounceCap: true, reopenGuard: true });
+}
+
+/** True for an entry recorded by markReopenGuardCarryOver. */
+export const isReopenGuardEntry = (value) => !!(value && typeof value === 'object' && value.reopenGuard === true);
 
 const deferredReason = (value) =>
     (value && typeof value === 'object' ? value.reason : value) || 'deferred during the run';
@@ -124,7 +150,7 @@ export function syncDeferredVerifyIds(deferred, { beads, verifyEverIds }) {
         if (!b || !verifyEverIds.has(b.id)) continue;
         if (b.status === 'deferred') {
             if (!deferred.has(b.id)) deferred.set(b.id, 'deferred during the run');
-        } else if (b.status !== 'closed') {
+        } else if (b.status !== 'closed' && !isReopenGuardEntry(deferred.get(b.id))) {
             deferred.delete(b.id);
         }
     }
@@ -171,7 +197,8 @@ export function buildVerifyCarryOver({
         ...deferredIds.map((id) => ({
             id,
             ...(belowGoal(id) ? { belowGoal: true } : {}),
-            kind: isBounceCap(deferred.get(id)) ? DEFERRED_BOUNCE_CAP : DEFERRED_VERIFY,
+            kind: isReopenGuardEntry(deferred.get(id)) ? REOPENED_UNCHANGED
+                : isBounceCap(deferred.get(id)) ? DEFERRED_BOUNCE_CAP : DEFERRED_VERIFY,
             reason: deferredReason(deferred.get(id)),
         })),
     ];
@@ -205,6 +232,14 @@ export function formatVerifyCarryOverNotes(carryOver) {
             `Carried over as ${DEFERRED_BOUNCE_CAP} (verify-routed bead kept failing Integration Test verification and the ` +
             `engine deferred it; its acceptance is not met and it stays open): ` +
             bounceCap.map((e) => `${e.id} -- ${e.reason}`).join('; ') + '.'
+        );
+    }
+    const unchanged = carryOver.entries.filter((e) => e.kind === REOPENED_UNCHANGED);
+    if (unchanged.length > 0) {
+        parts.push(
+            `Carried over as ${REOPENED_UNCHANGED} (a reviewer reopened the bead and Integration Test kept closing it with no ` +
+            `new commit on a non-metadata path since the reopen; the reviewer finding stands and the bead stays open): ` +
+            unchanged.map((e) => `${e.id} -- ${e.reason}`).join('; ') + '.'
         );
     }
     if (deferred.length > 0) {

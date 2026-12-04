@@ -382,8 +382,9 @@ export async function runReviewPhase({
             label: `Reopen ${id} per reviewer verdict`,
         }),
         onReopened: ({ id }) => {
-            // Track per-bead reopen counts for reopen-thrash detection.
-            recordReopen(id);
+            // Track per-bead reopen counts for reopen-thrash detection, and
+            // the reviewer finding for the verify-close reopen guard.
+            recordReopen(id, { reason: verdict.notes, site: `Review C${cycle}`, cycle });
             // Per-bead feedback routing: only beads named in reopenIds
             // carry this round's feedback into the next round's doer
             // prompt -- never a blanket broadcast.

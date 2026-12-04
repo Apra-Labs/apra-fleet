@@ -200,8 +200,9 @@ export async function runReReviewPhase({
             cmd: `bd update ${id} --status=open`,
             label: `Reopen ${id} per re-review verdict`,
         }),
-        // Track per-bead reopen counts for reopen-thrash detection.
-        onReopened: ({ id }) => recordReopen(id),
+        // Track per-bead reopen counts for reopen-thrash detection, and the
+        // reviewer finding for the verify-close reopen guard.
+        onReopened: ({ id }) => recordReopen(id, { reason: reReviewVerdict && reReviewVerdict.notes, site: `Re-Review C${cycle}`, cycle }),
         onSkippedBelowGoal: ({ id }) => skippedBelowGoalIds.push(id),
     }));
     // A reopened CONTAINER whose children are all closed would be routed

@@ -137,6 +137,25 @@ Design record for sprint-engine hardening around work that gets stranded mid-run
   runbook, the leaf is carried over as `needs-external-evidence` with a typed reason
   and the verdict is FAIL, not a stall. A parent still stays verify-ineligible while
   any unrelated child is open; that rule is unchanged.
+- **Verify close of a reviewer-reopened bead needs new work.** When Review or
+  Re-Review reopens a bead, the engine records the commit the reviewer judged (the
+  reviewer member's HEAD right after that review) and the reviewer's finding. After
+  an Integration Test dispatch closes such a bead again, the close stands only if a
+  commit after that sha (on the integ runner's checkout, the build just verified)
+  touches an implicated path. Implicated paths are every path except the
+  engine-owned metadata prefixes `.fleet/` (KB bible) and `.beads/` (beads export),
+  so a KB bible commit alone is not new work. The two other rules considered were
+  rejected: files named in the reopen reason depend on reviewer wording, and files
+  changed by the bead's own subtree would refuse a fix that lands in a shared helper.
+  A refused close is reopened with a note naming the reopen sha and the finding, and
+  counts as a verify gap (same counter and limit as a filed gap bug). At the limit
+  the bead becomes a NEEDS-DECISION when the run has a decision channel; without
+  one it is carried over as `reopened-unchanged`, which forces the verdict FAIL and
+  names the finding. When the reopen sha or the commit log cannot be read, the close
+  stands with a WARN and an entry in the Final Review evidence. Final Review's own
+  reopens are not recorded: no Integration Test runs after it. Code:
+  `fleet-sprint/verify-reopen-guard.mjs`, `applyReopenedVerifyCloseGuard` in
+  `fleet-sprint/phases/integ-test.mjs`.
 - **Refusal resume on every role.** Every dispatched role row sets
   `retry.unmappableRefusalResume`; the resume happens at most once and only for a
   refused dispatch that reported a session id and whose row has a resume secondary.

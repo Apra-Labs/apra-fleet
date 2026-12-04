@@ -933,8 +933,11 @@ test('every command() call site in phases/deploy.mjs passes member_name or membe
 const INTEG_TEST_PHASE_PATH = path.join(__dirname, '../fleet-sprint/phases/integ-test.mjs');
 // The verify-fail bounce cap's `bd show <bugId> --json` parent lookup and its
 // `bd update <parentId> --status=deferred --append-notes` deferral -- exactly
-// the two sites that left runner.js with this phase.
-const EXPECTED_INTEG_TEST_PHASE_COMMAND_COUNT = 2;
+// the two sites that left runner.js with this phase. Plus the verify reopen
+// guard's four (applyReopenedVerifyCloseGuard): `bd show <id> --json`, the
+// `git log <reopenSha>..HEAD` read on the integ member, `bd update <id>
+// --status=open` and `bd note <id> --file`.
+const EXPECTED_INTEG_TEST_PHASE_COMMAND_COUNT = 6;
 
 const RE_REVIEW_PHASE_PATH = path.join(__dirname, '../fleet-sprint/phases/re-review.mjs');
 // None: every bead write this phase makes goes through applyGuardedReopens or

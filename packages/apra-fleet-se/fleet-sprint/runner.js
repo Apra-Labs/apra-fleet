@@ -170,7 +170,7 @@ import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
 import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
 import { openAtGoalLeafIds, isNoProgressCycle, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
-import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes } from './verify-carry-over.mjs';
+import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes, isReopenGuardEntry } from './verify-carry-over.mjs';
 // apra-fleet-3swo.6.8: the next two phase() boundaries -- the per-cycle Integ
 // Test and the Re-Review that Cycle Evaluation dispatches when the goal-
 // priority count already reads 0 but no review ran this cycle. Integ Test is
@@ -181,7 +181,10 @@ import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, sti
 // `if (openAtGoal.length === 0 && !reviewedThisCycle)` branch and hands back
 // the same three the per-round Review does. See each module's header for where
 // its boundary is drawn and why the surrounding `if`/exit-gate stayed here.
-import { runIntegTestPhase, applyVerifyGapAccounting } from './phases/integ-test.mjs';
+import { runIntegTestPhase, applyVerifyGapAccounting, applyReopenedVerifyCloseGuard } from './phases/integ-test.mjs';
+// Reviewer-reopen records for the verify-close reopen guard (header of that
+// module states the implicated-path rule).
+import { recordReviewerReopen, resolvePendingReopenShas } from './verify-reopen-guard.mjs';
 import { runReReviewPhase } from './phases/re-review.mjs';
 // apra-fleet-3swo.6.6: the next two phase() boundaries -- the sprint's closing
 // Final Review and the once-per-sprint Regression Test. Final Review runs from
@@ -3446,8 +3449,34 @@ async function runSprintCycle(context) {
     // just that the sprint stalled.
     const REOPEN_THRASH_LIMIT = 3;
     const reopenCounts = new Map();
-    function recordReopen(id) {
+    // Reviewer reopens with the commit the reviewer judged, for the verify
+    // close reopen guard (./verify-reopen-guard.mjs): id -> { sha, reason,
+    // site, ... }. Only a reopen carrying a reviewer finding (`info.site`) is
+    // recorded; the sha is read by resolveReopenShas() right after the review
+    // phase returns, before any later Develop round can commit.
+    const reopenRecords = new Map();
+    // Beads the reopen guard escalated to a NEEDS-DECISION (kept out of
+    // Integration Test while that decision holds them aside).
+    const reopenGuardDecisionIds = new Set();
+    async function resolveReopenShas() {
+        if (![...reopenRecords.values()].some((r) => r && r.pending)) return;
+        const unresolved = await resolvePendingReopenShas(reopenRecords, async (member) => {
+            if (!member) return null;
+            const snap = await gitSync.branchSnapshot(member);
+            return snap ? snap.tip : null;
+        });
+        if (unresolved.length > 0) {
+            log(`WARN: Reopen guard could not read the reviewed commit for reopened bead(s) ${unresolved.join(', ')}; a later Integration Test close of them cannot be checked for new work.`);
+        }
+    }
+    function recordReopen(id, info = {}) {
         reopenCounts.set(id, (reopenCounts.get(id) ?? 0) + 1);
+        if (info && info.site) {
+            recordReviewerReopen(reopenRecords, id, {
+                reason: info.reason, site: info.site, cycle: info.cycle,
+                member: getMembersForRole(ROLE_REVIEWER)[0] ?? null,
+            });
+        }
         // A reopened bead's earlier review covered a close that no longer
         // stands: drop it from the review-scope ledger so a LATER close the
         // sprint never reviewed in a round (e.g. a failed streak whose close
@@ -4370,6 +4399,7 @@ async function runSprintCycle(context) {
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
                 tierPolicy,
             }));
+            await resolveReopenShas();
 
             await updateDashboard();
 
@@ -4495,7 +4525,14 @@ async function runSprintCycle(context) {
                 verifySetForIntegTest, integTestRunnerDispatchCount, integTestRunnerSpend,
                 getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
                 bdListScoped, fetchAllBeadsShared, updateDashboard,
-                excludedVerifyIds: new Set(needsEvidenceVerifyIds.keys()),
+                excludedVerifyIds: new Set([
+                    ...needsEvidenceVerifyIds.keys(),
+                    // Held by the verify reopen guard at the verify-gap cap:
+                    // a reopened-unchanged carry-over, or a NEEDS-DECISION
+                    // still set aside.
+                    ...[...deferredVerifyIds].filter(([, v]) => isReopenGuardEntry(v)).map(([id]) => id),
+                    ...[...reopenGuardDecisionIds].filter((id) => sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)),
+                ]),
             }));
         } else if (hasPlaybook && !deployedThisCycle) {
             log('Skipping Integration Test Phase (deploy did not succeed this cycle, or no deploy.md was present to attempt)');
@@ -4539,6 +4576,49 @@ async function runSprintCycle(context) {
                 parseBdJson, VERIFY_GAP_LIMIT,
             });
             integVerifyOutcome.gapParentIds = gapParentIds;
+            // The reopen guard (./verify-reopen-guard.mjs): a reviewer-reopened
+            // bead this dispatch closed again with no commit on a non-metadata
+            // path since the reopen is reopened here, BEFORE the closed list
+            // below is read, so it is never counted as verified. A refusal is
+            // a verdict, so it also resets the needs-external-evidence count.
+            // It runs even after an infra-inconclusive dispatch: a close the
+            // runner made before its envelope was lost is still a close.
+            {
+                const guard = await applyReopenedVerifyCloseGuard({
+                    log, command, cycle, backlogMember,
+                    integMember: getMemberForRole('integ-test-runner'),
+                    dispatchedIds: integVerifyOutcome.dispatchedIds,
+                    reopenRecords, verifyGapCounts, integFailures, deferredVerifyIds,
+                    parseBdJson, VERIFY_GAP_LIMIT,
+                    raiseDecision: decisionWait ? async ({ id, record, gapCount }) => {
+                        const scopeBeads = await bdListScoped('');
+                        const recorded = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
+                            sprintState,
+                            decision: {
+                                beadId: id,
+                                question:
+                                    `A reviewer reopened ${id} at commit ${record.sha}${record.site ? ` (${record.site})` : ''}, and Integration Test ` +
+                                    `has closed it again ${gapCount} time(s) with no commit since then on any non-metadata path, so the engine ` +
+                                    `refused each close. Reviewer finding: ${record.reason || '(none recorded)'}. How should this bead proceed?`,
+                                options: [
+                                    { id: 'a', text: 'The reviewer finding stands: keep the bead open for new implementation work (file or reopen the fix task) before it is verified again.' },
+                                    { id: 'b', text: 'The finding is resolved without a code change: close the bead yourself, citing the evidence, and the engine leaves it closed.' },
+                                ],
+                                recommendation: 'a, because the build the reviewer rejected has not changed on any non-metadata path.',
+                            },
+                            raisedBy: 'the verify reopen guard', cycle, round: null,
+                            command, member: backlogMember, scopeBeads, log,
+                        }));
+                        if (recorded) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                        return recorded;
+                    } : null,
+                });
+                for (const e of guard.escalated) if (e.via === 'decision') reopenGuardDecisionIds.add(e.id);
+                if (guard.refusedIds.length > 0) {
+                    integVerifyOutcome.gapParentIds = [...new Set([...integVerifyOutcome.gapParentIds, ...guard.refusedIds])];
+                    await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                }
+            }
         }
         // A decomposed parent (any bead that is itself someone's --parent,
         // including a childful --issue target) is excluded here the same way
@@ -4906,6 +4986,7 @@ async function runSprintCycle(context) {
                 computeChildFloor, createChildBeadWithAllocatedId,
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
             }));
+            await resolveReopenShas();
             sprintState.unreviewedTipMove = false;
         }
 
