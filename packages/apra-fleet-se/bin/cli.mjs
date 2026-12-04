@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
-import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
+import { WorkflowEngine, isFailedResult } from '@apralabs/apra-fleet-workflow/engine';
 import { createDashboardViewer } from '@apralabs/apra-fleet-workflow/viewer';
 import { McpClient } from '@apralabs/apra-fleet-client/client';
 import { ApraFleet } from '@apralabs/apra-fleet-client';
@@ -282,6 +282,19 @@ Options:
 // wins; the engine's previous env name is still read as a fallback so existing
 // setups keep working (built from parts: a repo guard rejects the literal).
 const LEGACY_FAILURE_GRACE_ENV = ['AUTO', 'SPRINT', 'FAILURE', 'GRACE', 'MS'].join('_');
+/**
+ * The process exit code for a sprint run that RESOLVED with `res`: 1 when the
+ * result reports failure (status 'failed', the engine's terminal-state test, or a
+ * verdict of FAIL), else 0.
+ *
+ * @param {unknown} res
+ * @returns {0|1}
+ */
+export function sprintExitCode(res) {
+    if (isFailedResult(res)) return 1;
+    return res && typeof res === 'object' && res.verdict === 'FAIL' ? 1 : 0;
+}
+
 export function failureGraceMs(env = process.env) {
     return Number(env.FLEET_SPRINT_FAILURE_GRACE_MS ?? env[LEGACY_FAILURE_GRACE_ENV] ?? 5 * 60 * 1000);
 }
@@ -1335,7 +1348,7 @@ async function main() {
         console.log('Sprint finished:', res);
         server.close();
         await closeFleetTransport();
-        process.exit(0);
+        process.exit(sprintExitCode(res));
     } catch (err) {
         process.removeListener('SIGINT', onSigint);
         await releaseReservationOnce();

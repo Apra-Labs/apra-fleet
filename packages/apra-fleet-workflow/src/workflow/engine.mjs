@@ -18,6 +18,20 @@ import { JournalWriter, loadJournal, resolveJournalWritePath } from './journal.m
  * risky-looking patterns as warnings; it is NOT a security boundary and does
  * not block execution unless a caller explicitly opts into strict mode.
  */
+/**
+ * True when a workflow module's resolved value explicitly reports failure
+ * with `status === 'failed'`. Anything else (including a non-object or
+ * undefined result) is not a failure. The core names no domain fields: a
+ * workflow that reports failure some other way maps it to
+ * this generic status itself.
+ *
+ * @param {unknown} result
+ * @returns {boolean}
+ */
+export function isFailedResult(result) {
+    return !!result && typeof result === 'object' && result.status === 'failed';
+}
+
 export class WorkflowEngine {
     /**
      * @param {import('./index.mjs').FleetWorkflow} workflowApi
@@ -155,10 +169,18 @@ export class WorkflowEngine {
         }
 
         let status = 'success';
+        let terminalReason;
         let result;
         let error;
         try {
             result = await this.wf.runWithContext(args, entry, { runId, journalEnabled, replay });
+            // A module that RESOLVES with an explicit failed outcome (verdict
+            // FAIL or status 'failed') is a failed run, not a success: report
+            // it as such, keep the result in the payload, and name the reason.
+            if (isFailedResult(result)) {
+                status = 'failed';
+                terminalReason = 'completed_failed';
+            }
             return result;
         } catch (err) {
             console.error('[WorkflowEngine] Execution Failed:', err);
@@ -169,7 +191,8 @@ export class WorkflowEngine {
             this.wf.emit('end', {
                 runId,
                 status,
-                result: status === 'success' ? result : undefined,
+                result: (status === 'success' || terminalReason === 'completed_failed') ? result : undefined,
+                terminalReason,
                 error: error
                     ? { message: error.message, code: error.code, name: error.name }
                     : undefined

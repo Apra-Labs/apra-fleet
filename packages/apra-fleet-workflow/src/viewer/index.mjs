@@ -1473,7 +1473,7 @@ export function createDashboardViewer(workflow, opts = {}) {
         state.endedAt = nowIso();
         state.terminalReason = res.error
             ? (res.error.message || res.error.name || res.status)
-            : res.status;
+            : (res.terminalReason || res.status);
         broadcast({ type: 'update' });
         persistState();
         // apra-fleet-eft.2.1: synchronous flush-on-exit -- a run ending is

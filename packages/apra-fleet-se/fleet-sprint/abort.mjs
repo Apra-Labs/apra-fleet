@@ -573,6 +573,26 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
         log, maxTransientRetries: 1, onAuthFailure, provider,
     });
     if (!revListRes.ok) {
+        // An abort before the sprint branch was ever created (e.g. before
+        // Ensure Sprint Branch ran) has no branch to diff, so the rev-list
+        // failure is expected and must not bury the real abort cause under
+        // [Abort Finalize Failed]. Probe the local ref, then the remote-
+        // tracking ref (`--verify --quiet` exits non-zero only for a missing
+        // ref); with neither, there are provably zero commits. Any other
+        // rev-list failure (branch present) still throws below.
+        let branchExists = false;
+        for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+            const probe = await runGitStep({
+                command, member, cmd: `git rev-parse --verify --quiet ${ref}`,
+                label: `Check whether sprint branch '${branch}' exists (${ref}) after the abort-path diff failed`,
+                log, maxTransientRetries: 1, onAuthFailure, provider,
+            });
+            if (probe.ok) { branchExists = true; break; }
+        }
+        if (!branchExists) {
+            log(`finalizeAbort: sprint branch '${branch}' does not exist on '${member}' (the run aborted before it was created) -- nothing to publish, no [ABORTED] PR raised.`);
+            return { prUrl: null, reason: 'zero-commit-abort', pushed: false, commitCount: 0 };
+        }
         throw new CommandError(
             `[Abort Finalize Failed] git rev-list --count origin/${baseBranch}..${branch} failed: ${revListRes.error}`,
             { details: { branch, baseBranch, error: revListRes.error, kind: revListRes.kind } }
