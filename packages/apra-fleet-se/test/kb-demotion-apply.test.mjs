@@ -551,3 +551,154 @@ describe('kbChangesOnMerge: withdrawals carried on the branch from an earlier ru
         assert.deepEqual(report.carried.map((c) => [c.id, c.title]), [[CARRIED, CARRIED]]);
     });
 });
+
+// Carried-withdrawal reporting must list only ids a merge will withdraw:
+// R1 -- a restore the publish push lands (maintainer == harvester) after an
+// earlier bible push failed; R2 -- a failed branch read followed by a
+// successful one. Each has a safe-direction variant that still over-lists.
+describe('kbChangesOnMerge: carried-withdrawal reporting does not over-list (R1 late restore, R2 sticky read failure)', () => {
+    const ID = 'kb-held-after-earlier-run';
+    const row = () => ({
+        ...demotable(ID, { title: `withdrawn entry ${ID}` }), base_title: 'Cache keys by tenant id only', tombstone_note: 'the earlier final review judged it false',
+    });
+    const failingPush = { gPush: async () => { throw new Error('rejected: non-fast-forward'); }, canResetCheckout: async () => ({ safe: false, reason: 'unrelated local work' }) };
+
+    // The maintainer is also the harvester: the bible commit's own push fails
+    // and the reset is unsafe, so the restore sits in a local commit. The
+    // publish push of the sprint branch later lands it (or does not).
+    async function r1({ publishPushLands, tombstoneStays = false }) {
+        let onOrigin = false;
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => ({ ok: true, rows: (reads++ === 0 || tombstoneStays) ? [row()] : [] }) });
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: { ...failingPush, bibleUnpushed: async () => ({ unpushed: !onOrigin }) },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        assert.deepEqual(client.pendingWithdrawals().flatMap((p) => p.restores), [ID], 'the restore is still queued after the failed push');
+        if (publishPushLands) onOrigin = true;
+        await client.branchPublished();
+        return client.kbChangesOnMerge();
+    }
+
+    test('R1: the publish push lands the restore -> the PR body does not list the id as withdrawn', async () => {
+        const report = await r1({ publishPushLands: true });
+        assert.deepEqual(report.carried, []);
+        assert.equal(report.restored, 1);
+    });
+
+    test('R1: the publish push does not land it -> the id is still listed (safe direction)', async () => {
+        const report = await r1({ publishPushLands: false });
+        assert.deepEqual(report.carried.map((c) => [c.id, c.restoreNotPushed]), [[ID, true]]);
+        assert.equal(report.restored, 0);
+    });
+
+    test('R1: origin holds the checkout bible but the branch read still shows the tombstone -> the id is still listed', async () => {
+        const report = await r1({ publishPushLands: true, tombstoneStays: true });
+        assert.deepEqual(report.carried.map((c) => c.id), [ID]);
+        assert.equal(report.restored, 0);
+    });
+
+    // Both bible pushes are rejected and the reset onto the remote tip is
+    // safe: the reset drops the local commit holding the restore, so origin
+    // still carries the tombstone even though the checkout equals origin.
+    async function r1SafeReset({ tombstoneOnBranch }) {
+        let reads = 0;
+        let resets = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => ({ ok: true, rows: (reads++ === 0 || tombstoneOnBranch) ? [row()] : [] }) });
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: {
+                gPush: async () => { throw new Error('rejected: non-fast-forward'); },
+                gPull: async (_m, o) => { if (o && o.resetToRemoteTip) resets++; },
+                canResetCheckout: async () => ({ safe: true }),
+                bibleUnpushed: async () => ({ unpushed: false }),
+            },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        assert.ok(resets >= 1, 'the checkout was reset onto the remote tip');
+        assert.deepEqual(await client.branchPublished(), [], 'a reset restore is never settled');
+        return client.kbChangesOnMerge();
+    }
+
+    test('R1 safe reset: the tombstone is still on the branch -> the id is listed, not counted restored', async () => {
+        const report = await r1SafeReset({ tombstoneOnBranch: true });
+        assert.deepEqual(report.carried.map((c) => c.id), [ID]);
+        assert.equal(report.restored, 0);
+    });
+
+    test('R1 safe reset: the reset alone drops the local restore, whatever the branch read says', async () => {
+        const report = await r1SafeReset({ tombstoneOnBranch: false });
+        assert.deepEqual(report.carried.map((c) => [c.id, c.restoreNotPushed]), [[ID, true]]);
+        assert.equal(report.restored, 0);
+    });
+
+    test('R1: a branch read that answers ok:false never settles the restore', async () => {
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => (reads++ === 0 ? { ok: true, rows: [row()] } : { ok: false, rows: [] }) });
+        let onOrigin = false;
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: { ...failingPush, bibleUnpushed: async () => ({ unpushed: !onOrigin }) },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        onOrigin = true;
+        assert.deepEqual(await client.branchPublished(), [], 'a failed branch read leaves the restore unsettled');
+    });
+
+    test('R1: the retry resets onto the remote tip, then fails before kb_bible_commit -> the reset alone drops the local restore', async () => {
+        // The first push is rejected; the retry's reset succeeds, then base
+        // resolution fails, so the post-failure reset never runs.
+        let rejected = false;
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], { read: async () => ({ ok: true, rows: reads++ === 0 ? [row()] : [] }) });
+        const { client } = harness({
+            branchWithdrawals: branchRead,
+            extra: {
+                gPush: async () => { rejected = true; throw new Error('rejected: non-fast-forward'); },
+                bibleBase: async () => { if (rejected) { rejected = false; throw new Error('base unreadable'); } return BASE; },
+                canResetCheckout: async () => ({ safe: true }),
+                bibleUnpushed: async () => ({ unpushed: false }),
+            },
+        });
+        await offerDemotions(client, []);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        assert.deepEqual(await client.branchPublished(), [], 'a restore the reset dropped is never settled');
+    });
+
+    async function r2({ laterReadSucceeds }) {
+        let reads = 0;
+        const branchRead = Object.assign(async () => [], {
+            read: async () => {
+                const n = reads++;
+                // Read 1 (first offer) fails; read 2 (second offer) succeeds, or
+                // fails too; the merge-time read always succeeds with no tombstone.
+                if (n === 0 || (n === 1 && !laterReadSucceeds)) throw new Error('member unreachable');
+                return { ok: true, rows: [] };
+            },
+        });
+        const { client } = harness({ branchWithdrawals: branchRead, extra: failingPush });
+        await offerDemotions(client, [demotable(ID)]);
+        await offerDemotions(client, [demotable(ID)]);
+        await client.apply('reviewer', 'reviewer-1', { kb_holds: [ID] });
+        await client.commitRound('final review');
+        return client.kbChangesOnMerge();
+    }
+
+    test('R2: a failed branch read followed by a successful one -> an id the branch does not withdraw is not carried', async () => {
+        const report = await r2({ laterReadSucceeds: true });
+        assert.deepEqual(report.carried, []);
+    });
+
+    test('R2: the read only fails -> the held id is listed (over-list, never hide)', async () => {
+        const report = await r2({ laterReadSucceeds: false });
+        assert.deepEqual(report.carried.map((c) => [c.id, c.restoreNotPushed]), [[ID, true]]);
+    });
+});

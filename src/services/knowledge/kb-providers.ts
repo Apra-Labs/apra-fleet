@@ -423,6 +423,26 @@ export async function getKbProviders(cwd?: string, remoteUrl?: string): Promise<
   return selection.providers;
 }
 
+/**
+ * Close every SQLite handle this module cached (each per-slug project provider
+ * and the shared global one), then reset the caches. resetKbProviders alone
+ * only disposes HTTP providers and drops the maps, leaving the sqlite files
+ * open -- which keeps them locked on Windows, so a caller that deletes the data
+ * directory afterwards (a scratch folder) needs this instead. Never throws.
+ */
+export async function closeKbProviders(): Promise<void> {
+  const pending: Array<Promise<KbBaseProviders> | Promise<SqliteProvider>> = [..._baseProviders.values()];
+  if (_globalProvider) pending.push(_globalProvider);
+  for (const p of pending) {
+    try {
+      const resolved = await p;
+      const providers: Array<{ close(): void }> = 'projectSqlite' in resolved ? [resolved.projectSqlite] : [resolved];
+      for (const q of providers) q.close();
+    } catch { /* a build that failed holds nothing open */ }
+  }
+  resetKbProviders();
+}
+
 export function resetKbProviders(): void {
   // Every tracked HttpKbProvider is disposed before the maps are cleared, so a
   // provider that ever holds a resource releases it on reset.
