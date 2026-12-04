@@ -52,7 +52,7 @@
 export const ENGINE_METADATA_PATH_PREFIXES = Object.freeze(['.fleet/', '.beads/']);
 
 /** Marker the commit header lines of reopenCommitLogCommand() carry. */
-const COMMIT_MARK = 'commit:';
+const COMMIT_MARK = 'commit=';
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
@@ -80,7 +80,7 @@ export function isImplicatedPath(path, metadataPrefixes = ENGINE_METADATA_PATH_P
  */
 export function reopenCommitLogCommand(sinceSha) {
     if (!SHA_RE.test(String(sinceSha || ''))) throw new Error(`not a commit sha: ${JSON.stringify(sinceSha)}`);
-    return `git log -m --name-only --pretty=format:${COMMIT_MARK}%H ${sinceSha}..HEAD`;
+    return `git log -m --name-only --format=${COMMIT_MARK}%H ${sinceSha}..HEAD`;
 }
 
 /**
