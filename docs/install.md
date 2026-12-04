@@ -400,7 +400,27 @@ installer cannot parse counts as a mismatch.
   reported loudly rather than skipped.
 - An install with an off-pin `bd` exits 1, and the last stderr line carries the
   found version, the expected version and the fix. (The same check exists in the
-  apra-pm installer.)
+  apra-pm installer.) The apra-pm installer reports a pin mismatch as
+  `pm install FAILED ... npm install -g <pin>`, exits 1 and does not print its
+  success line.
+- The pin is bumped at every install site together (product pin, engine mirror,
+  apra-pm installer, CI workflows, e2e setup, fresh-install checklist); tests
+  walk each of them so one cannot drift alone.
+- The sprint and simple-sprint PM playbooks carry a version gate before the
+  first `bd` write: on a missing or off-pin `bd` they STOP and name the install
+  command. A doc test enforces its presence, order and wording.
+- The pinned `bd` still has the conflicted `dolt pull` link-drop caution; it is
+  fixed only from `bd` 1.4.0, so the caution text stays in place until the pin
+  moves past that.
+- `bd` 1.3.1 and later write `config.yaml` with a nested `sync:` block. Member
+  beads set-up still writes the flat `sync.remote` key into
+  `.beads/config.local.yaml`; `bd` reads that flat key and it overrides the
+  nested value, so both forms are valid.
+- A beads DB migrated under `bd` 1.3.x can mark unblocked beads blocked, so they
+  drop out of `bd ready` (upstream 1.3.2 upgrade note). Sprint launch runs
+  `bd recompute-blocked` once per member clone, recorded by an untracked
+  `.beads/fleet-recompute-blocked-v1.done` marker; the PM playbooks run it after
+  their version gate. Elsewhere, run `bd recompute-blocked` once per clone.
 
 The same pin is enforced at run time, so a drifted tool cannot corrupt a shared
 beads database:

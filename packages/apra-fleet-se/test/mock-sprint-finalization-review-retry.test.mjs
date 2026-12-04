@@ -7,6 +7,7 @@ import { runDevelopLoopScenario, withScenarioMarkers, stagedCurlBody } from './h
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { SPRINT_ANALYSIS_EXCLUDE_PATTERN } from '../fleet-sprint/phases/harvest.mjs';
 import { VCS_PAYLOAD_SUBDIR } from '../fleet-sprint/vcs-payload.mjs';
+import { BEADS_RECOMPUTE_BLOCKED_MARKER } from '../fleet-sprint/beads-identity-check.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
@@ -286,12 +287,16 @@ const HARVEST_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: 'bash' }).ensure
 // The engine's own git-exclude of the VCS request-body staging directory
 // (vcs-payload.mjs): a fixed engine command, no notes text can reach it.
 const VCS_PAYLOAD_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: '' }).ensureGitExcluded(`${VCS_PAYLOAD_SUBDIR}/`);
+// The one-time is_blocked repair's git-exclude of its marker
+// (ensureBlockedRecomputed): a fixed engine command, no notes text can reach it.
+const RECOMPUTE_MARKER_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: '' }).ensureGitExcluded(BEADS_RECOMPUTE_BLOCKED_MARKER);
 
 function assertNoShellSubstitution(commandLog) {
     for (const cmd of commandLog) {
         if (isPrRestCurl(cmd)) continue;
         if (cmd === HARVEST_GIT_EXCLUDE) continue;
         if (cmd === VCS_PAYLOAD_GIT_EXCLUDE) continue;
+        if (cmd === RECOMPUTE_MARKER_GIT_EXCLUDE) continue;
         check(!cmd.includes('$('), `No dispatched command outside the PR REST calls may contain '$(' (found in: ${cmd})`);
         check(!/`/.test(cmd), `No dispatched command outside the PR REST calls may contain a backtick (found in: ${cmd})`);
     }

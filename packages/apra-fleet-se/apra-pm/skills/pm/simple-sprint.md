@@ -18,7 +18,15 @@ out bigger than expected, promote to a full sprint.
 1. Check the beads database size (`beads.md` Database size check); show any warning
    to the user verbatim and continue. Write a concise requirements.md on the branch
    and commit.
-2. Create a small beads sprint root + a task per item, each with `--acceptance="..."` and a
+2. **First check the bd version** (before this first bd write): run `bd version`. If its
+   major.minor differs from the pinned `@beads/bd@1.3.4` (1.3), or bd is missing or its
+   output is unparseable, **STOP** and tell the user to run `npm install -g @beads/bd@1.3.4`
+   (reason: other bd versions are unsupported -- an older bd can silently revert closed
+   tasks, and bd 1.4.x is not yet supported: it migrates the shared beads remote one way and
+   locks out every 1.3.x clone; patch versions inside the pinned minor are accepted). On a
+   match, run `bd recompute-blocked` once (idempotent; repairs beads a bd 1.3 migration
+   wrongly marked blocked, which otherwise drop out of `bd ready`; if it fails, tell the
+   user and continue). Then create a small beads sprint root + a task per item, each with `--acceptance="..."` and a
    `--metadata '{"model": "<tier>"}'` tag.
 3. Dispatch the doer (tier sized to the work). The doer claims each task
    (`bd update <id> --claim`), implements, commits, pushes, and closes it
