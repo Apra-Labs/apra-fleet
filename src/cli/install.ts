@@ -1339,6 +1339,27 @@ export function recordAccessRestartNotice(changed: boolean, shownInline: boolean
   appendServiceNotice(ACCESS_RESTART_NOTE, file, new Date(), shownInline);
 }
 
+/**
+ * The --llm providers an install targets, in the order given and deduplicated.
+ * --llm is repeatable (`--llm claude --llm agy`) and takes comma lists
+ * (`--llm=claude,agy`). None given -> ['claude']. Values are not validated here.
+ */
+export function parseInstallLlms(args: string[]): string[] {
+  const raw: string[] = [];
+  const add = (value: string) => {
+    const parts = value.split(',').map(p => p.trim());
+    // A bare empty value (--llm=) stays as-is so it is refused as unsupported.
+    raw.push(...(value === '' ? [''] : parts.filter(p => p !== '')));
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a.startsWith('--llm=')) add(a.slice('--llm='.length));
+    else if (a === '--llm' && i < args.length - 1) add(args[++i]);
+  }
+  const unique = raw.filter((v, i) => raw.indexOf(v) === i);
+  return unique.length > 0 ? unique : ['claude'];
+}
+
 export async function runInstall(args: string[]): Promise<void> {
   // --help / -h guard - must come first, before any side effects (#142)
   if (args.includes('--help') || args.includes('-h')) {
@@ -1357,13 +1378,19 @@ Usage:
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
   apra-fleet install --force           Stop a running server before installing
   apra-fleet install --llm <provider>  Target LLM provider: claude (default), codex, copilot, agy, opencode
+  apra-fleet install --llm claude --llm agy
+                                       Configure several providers in one install
   apra-fleet install --transport http  Register MCP server with HTTP transport (default)
   apra-fleet install --transport stdio Register MCP server with stdio transport (legacy)
   apra-fleet install --help            Show this help
 
 Options:
   --llm <provider>        LLM provider to configure. Supported: claude, codex, copilot, agy, opencode.
-                          Defaults to claude.
+                          Defaults to claude. Repeat it, or give a comma list (--llm=claude,agy),
+                          to configure several providers: the server, data dir, auto-start and
+                          workflows are installed once; MCP registration, settings, skills,
+                          agents and permissions are written for each provider. Every provider
+                          is checked before anything is written.
   --transport <mode>      MCP transport to use: http (default) or stdio. HTTP uses the singleton
                           fleet server at http://localhost:7523/mcp. stdio runs fleet as a subprocess.
   --skill <mode>          Which skills to install: all (default), fleet, pm, or none.
@@ -1399,25 +1426,25 @@ Options:
     return;
   }
 
-  // Parse --llm flag
-  let llm: LlmProvider = 'claude';
-  const llmArg = args.find(a => a.startsWith('--llm='));
-  if (llmArg) {
-    llm = llmArg.split('=')[1] as LlmProvider;
-  } else {
-    const idx = args.indexOf('--llm');
-    if (idx >= 0 && idx < args.length - 1) {
-      llm = args[idx + 1] as LlmProvider;
-    }
-  }
-
+  // Parse --llm (repeatable, comma lists allowed). Every provider is validated
+  // here, before anything is stopped or written.
+  const requestedLlms = parseInstallLlms(args);
   const supported = INSTALLABLE_LLM_PROVIDERS;
-  if (!supported.includes(llm)) {
-    console.error(`Error: Unsupported LLM provider "${llm}". Supported: ${supported.join(', ')}`);
+  const unsupportedLlms = requestedLlms.filter(l => !supported.includes(l as LlmProvider));
+  if (unsupportedLlms.length > 0) {
+    for (const bad of unsupportedLlms) {
+      console.error(`Error: Unsupported LLM provider "${bad}". Supported: ${supported.join(', ')}`);
+    }
     process.exit(1);
   }
-
-  const paths = getProviderInstallConfig(llm);
+  // One entry per provider, in the order given. Shared steps run once;
+  // provider steps loop over this list.
+  const targets = (requestedLlms as LlmProvider[]).map(llm => ({ llm, paths: getProviderInstallConfig(llm) }));
+  const multi = targets.length > 1;
+  const targetLlms = targets.map(t => t.llm);
+  const targetNames = targets.map(t => t.paths.name).join(', ');
+  /** Step-header suffix naming the provider, only when several are installed. */
+  const forName = (name: string) => multi ? ` (${name})` : '';
 
   // Parse --skill flag: default (no flag) = all; accepts all|fleet|pm|none; --no-skill = synonym for none
   type SkillMode = 'none' | 'all' | 'fleet' | 'pm';
@@ -1556,7 +1583,8 @@ Options:
 
   const installFleet = skillMode === 'fleet' || skillMode === 'pm' || skillMode === 'all';
   const installPm = skillMode === 'pm' || skillMode === 'all';
-  const installAgents = installPm && paths.agentsDir !== undefined;
+  // Agents go to every target provider with an agents dir (codex/copilot have none).
+  const installAgents = installPm && targets.some(t => t.paths.agentsDir !== undefined);
   const installWorkflows = workflowsMode === 'all';
 
   // fleet-se prerequisites: fail before the running-process guard so nothing is stopped or written.
@@ -1761,7 +1789,7 @@ ${manualStopHint(pidsAfterStop)}
     }
   }
 
-  console.log(`\nInstalling Apra Fleet ${serverVersion} for ${paths.name}...\n`);
+  console.log(`\nInstalling Apra Fleet ${serverVersion} for ${targetNames}...\n`);
   // Installing is an explicit (re)start intent: end a previous 'apra-fleet stop'.
   {
     const { clearStoppedMarker } = await import('../services/stopped-marker.js');
@@ -1841,42 +1869,44 @@ ${manualStopHint(pidsAfterStop)}
 
   // --- Step 4: Configure hooks + statusline in settings.json ---
   let claudeModResult: ClaudeModResult | null = null;
-  console.log(`  [4/${totalSteps}] Configuring ${paths.name} settings...`);
-  // OpenCode has a strict config schema -- hooks/statusLine/defaultModel are not valid keys
-  if (memberMode) {
-    console.log('    Skipped (--member): user-scope settings are left untouched.');
-  } else if (llm !== 'opencode') {
-    const installedHooksConfig = JSON.parse(
-      fs.readFileSync(path.join(HOOKS_DIR, 'hooks-config.json'), 'utf-8')
-    );
-    mergeHooksConfig(paths, installedHooksConfig, llm);
+  for (const { llm, paths } of targets) {
+    console.log(`  [4/${totalSteps}] Configuring ${paths.name} settings...`);
+    // OpenCode has a strict config schema -- hooks/statusLine/defaultModel are not valid keys
+    if (memberMode) {
+      console.log('    Skipped (--member): user-scope settings are left untouched.');
+    } else if (llm !== 'opencode') {
+      const installedHooksConfig = JSON.parse(
+        fs.readFileSync(path.join(HOOKS_DIR, 'hooks-config.json'), 'utf-8')
+      );
+      mergeHooksConfig(paths, installedHooksConfig, llm);
 
-    // Claude: install the fleet-status mod (status line entry + /fleet-status
-    // pane). Only when it installed does the statusLine script go away (and
-    // only apra-fleet's own entry); otherwise today's statusLine stays.
-    // Runs before configureStatusline and between the settings writes: the
-    // claude CLI edits the same settings.json, and every helper re-reads it.
-    if (llm === 'claude' && claudeModStepEnabled()) {
-      let modFiles: Array<{ relPath: string; content: Buffer }> = [];
-      try { modFiles = claudeModFiles(manifest); } catch { /* unreadable asset -> reported as not packaged */ }
-      claudeModResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
-    }
-    if (claudeModResult?.status === 'installed') {
-      if (removeApraFleetStatusLine(paths)) {
-        console.log('    Removed the apra-fleet statusLine entry (the fleet-status mod replaces it).');
+      // Claude: install the fleet-status mod (status line entry + /fleet-status
+      // pane). Only when it installed does the statusLine script go away (and
+      // only apra-fleet's own entry); otherwise today's statusLine stays.
+      // Runs before configureStatusline and between the settings writes: the
+      // claude CLI edits the same settings.json, and every helper re-reads it.
+      if (llm === 'claude' && claudeModStepEnabled()) {
+        let modFiles: Array<{ relPath: string; content: Buffer }> = [];
+        try { modFiles = claudeModFiles(manifest); } catch { /* unreadable asset -> reported as not packaged */ }
+        claudeModResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
       }
-    } else {
-      if (claudeModResult?.status === 'skipped') {
-        console.log(`    fleet-status mod not installed: ${claudeModResult.reason} -- keeping the statusLine script.`);
+      if (claudeModResult?.status === 'installed') {
+        if (removeApraFleetStatusLine(paths)) {
+          console.log('    Removed the apra-fleet statusLine entry (the fleet-status mod replaces it).');
+        }
+      } else {
+        if (claudeModResult?.status === 'skipped') {
+          console.log(`    fleet-status mod not installed: ${claudeModResult.reason} -- keeping the statusLine script.`);
+        }
+        const statuslineScript = path.join(SCRIPTS_DIR, 'fleet-statusline.sh');
+        if (configureStatusline(paths, statuslineScript, llm) === 'kept-foreign') {
+          console.log(`    Kept your existing statusLine in ${paths.settingsFile} (not apra-fleet's; left unchanged).`);
+        }
       }
-      const statuslineScript = path.join(SCRIPTS_DIR, 'fleet-statusline.sh');
-      if (configureStatusline(paths, statuslineScript, llm) === 'kept-foreign') {
-        console.log(`    Kept your existing statusLine in ${paths.settingsFile} (not apra-fleet's; left unchanged).`);
-      }
-    }
 
-    const standardModel = PROVIDER_STANDARD_MODELS[llm] ?? PROVIDER_STANDARD_MODELS['claude'];
-    writeDefaultModel(paths, standardModel);
+      const standardModel = PROVIDER_STANDARD_MODELS[llm] ?? PROVIDER_STANDARD_MODELS['claude'];
+      writeDefaultModel(paths, standardModel);
+    }
   }
 
   // --- Step 5: Register MCP server ---
@@ -1904,16 +1934,19 @@ ${manualStopHint(pidsAfterStop)}
     // install must never register apra-fleet in any provider's user-scope config.
     console.log('    Skipped (--member): no user-scope MCP registration.');
   } else if (transport === 'http') {
-    const before = mcpRegistrationSnapshot(llm, paths);
-    registerHttpMcp(llm, paths, fleetUrl, fleetAccessHeaders);
-    if (mcpRegistrationSnapshot(llm, paths) !== before) registrationChanged = true;
+    for (const { llm, paths } of targets) {
+      const before = mcpRegistrationSnapshot(llm, paths);
+      registerHttpMcp(llm, paths, fleetUrl, fleetAccessHeaders);
+      if (mcpRegistrationSnapshot(llm, paths) !== before) registrationChanged = true;
+      if (multi) console.log(`    ${llm}: registered`);
+    }
     // Upgrade path: every OTHER provider this install registered earlier holds a
     // header-less http entry the server now refuses; rewrite those too. Each
     // provider keeps its own transport: a stdio entry (its own server process,
     // not gated by the access secret) is left untouched, and a provider with
     // no apra-fleet entry is not given one by another provider's install.
     for (const other of Object.keys(readInstallConfig().providers) as LlmProvider[]) {
-      if (other === llm || !INSTALLABLE_LLM_PROVIDERS.includes(other)) continue;
+      if (targetLlms.includes(other) || !INSTALLABLE_LLM_PROVIDERS.includes(other)) continue;
       try {
         const otherPaths = getProviderInstallConfig(other);
         const existing = registeredMcpTransport(other, otherPaths);
@@ -1948,32 +1981,34 @@ ${manualStopHint(pidsAfterStop)}
       ? { command: process.execPath, args: [process.argv[1], 'run', '--transport', 'stdio'] }
       : { command: 'node', args: [path.join(findProjectRoot(), 'dist', 'index.js'), 'run', '--transport', 'stdio'] };
 
-    if (llm === 'claude') {
-      // Build the claude MCP command from the actual mcpConfig structure.
-      // All args are quoted and joined so paths with spaces (e.g. Windows "Program Files") work.
-      const quotedArgs = mcpConfig.args.map((a: string) => `"${a.replace(/"/g, '\\"')}"`).join(' ');
-      const cmd = `claude mcp add --scope user apra-fleet -- "${mcpConfig.command}" ${quotedArgs}`;
-      if (!isCommandAvailable('claude')) {
-        console.warn(
-          `  Warning: the 'claude' CLI was not found on PATH -- skipping MCP server registration.\n` +
-          `  Install Claude Code (https://claude.com/claude-code), then re-run 'apra-fleet install'\n` +
-          `  to register apra-fleet with it, or register manually with:\n` +
-          `    ${cmd}`
-        );
-      } else {
-        try {
-          run('claude mcp remove apra-fleet --scope user', { stdio: 'ignore' });
-        } catch { /* not registered */ }
-        run(cmd);
+    for (const { llm, paths } of targets) {
+      if (llm === 'claude') {
+        // Build the claude MCP command from the actual mcpConfig structure.
+        // All args are quoted and joined so paths with spaces (e.g. Windows "Program Files") work.
+        const quotedArgs = mcpConfig.args.map((a: string) => `"${a.replace(/"/g, '\\"')}"`).join(' ');
+        const cmd = `claude mcp add --scope user apra-fleet -- "${mcpConfig.command}" ${quotedArgs}`;
+        if (!isCommandAvailable('claude')) {
+          console.warn(
+            `  Warning: the 'claude' CLI was not found on PATH -- skipping MCP server registration.\n` +
+            `  Install Claude Code (https://claude.com/claude-code), then re-run 'apra-fleet install'\n` +
+            `  to register apra-fleet with it, or register manually with:\n` +
+            `    ${cmd}`
+          );
+        } else {
+          try {
+            run('claude mcp remove apra-fleet --scope user', { stdio: 'ignore' });
+          } catch { /* not registered */ }
+          run(cmd);
+        }
+      } else if (llm === 'codex') {
+        mergeCodexConfig(paths, mcpConfig);
+      } else if (llm === 'copilot') {
+        mergeCopilotConfig(paths, mcpConfig);
+      } else if (llm === 'agy') {
+        mergeAgyConfig(paths, mcpConfig);
+      } else if (llm === 'opencode') {
+        mergeOpenCodeConfig(paths, mcpConfig);
       }
-    } else if (llm === 'codex') {
-      mergeCodexConfig(paths, mcpConfig);
-    } else if (llm === 'copilot') {
-      mergeCopilotConfig(paths, mcpConfig);
-    } else if (llm === 'agy') {
-      mergeAgyConfig(paths, mcpConfig);
-    } else if (llm === 'opencode') {
-      mergeOpenCodeConfig(paths, mcpConfig);
     }
   }
 
@@ -1981,145 +2016,147 @@ ${manualStopHint(pidsAfterStop)}
   if (skillMode === 'pm') {
     console.warn(`\n- Note: PM skill depends on fleet skill - installing fleet skill first.\n`);
   }
-  if (installFleet) {
-    console.log(`  [6/${totalSteps}] Installing fleet skill...`);
-    clearDirSync(paths.fleetSkillsDir);
-    if (isSea()) {
-      fs.mkdirSync(paths.fleetSkillsDir, { recursive: true });
-      for (const [name, assetKey] of Object.entries(manifest.fleetSkills)) {
-        const content = extractAsset(assetKey);
-        writeAssetFile(path.join(paths.fleetSkillsDir, name), content);
+  for (const { llm, paths } of targets) {
+    if (installFleet) {
+      console.log(`  [6/${totalSteps}] Installing fleet skill${forName(paths.name)}...`);
+      clearDirSync(paths.fleetSkillsDir);
+      if (isSea()) {
+        fs.mkdirSync(paths.fleetSkillsDir, { recursive: true });
+        for (const [name, assetKey] of Object.entries(manifest.fleetSkills)) {
+          const content = extractAsset(assetKey);
+          writeAssetFile(path.join(paths.fleetSkillsDir, name), content);
+        }
+      } else {
+        // Dev mode: copy from project skills/fleet/
+        const fleetSrc = path.join(findProjectRoot(), 'skills', 'fleet');
+        copyDirSync(fleetSrc, paths.fleetSkillsDir);
       }
-    } else {
-      // Dev mode: copy from project skills/fleet/
-      const fleetSrc = path.join(findProjectRoot(), 'skills', 'fleet');
-      copyDirSync(fleetSrc, paths.fleetSkillsDir);
     }
-  }
 
-  // --- Step 7: Install PM skill (optional) ---
-  if (installPm) {
-    console.log(`  [7/${totalSteps}] Installing PM skill...`);
-    clearDirSync(paths.skillsDir);
-    if (isSea()) {
-      fs.mkdirSync(paths.skillsDir, { recursive: true });
-      for (const [name, assetKey] of Object.entries(manifest.skills)) {
-        const content = extractAsset(assetKey);
-        writeAssetFile(path.join(paths.skillsDir, name), content);
+    // --- Step 7: Install PM skill (optional) ---
+    if (installPm) {
+      console.log(`  [7/${totalSteps}] Installing PM skill${forName(paths.name)}...`);
+      clearDirSync(paths.skillsDir);
+      if (isSea()) {
+        fs.mkdirSync(paths.skillsDir, { recursive: true });
+        for (const [name, assetKey] of Object.entries(manifest.skills)) {
+          const content = extractAsset(assetKey);
+          writeAssetFile(path.join(paths.skillsDir, name), content);
+        }
+      } else {
+        // Dev/npm mode: prefer apra-pm local copy, fall back to dist/
+        const root = findProjectRoot();
+        const vendorPm = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'skills', 'pm');
+        const pmSrc = fs.existsSync(vendorPm) ? vendorPm : path.join(root, 'dist', 'skills', 'pm');
+        copyDirSync(pmSrc, paths.skillsDir);
       }
-    } else {
-      // Dev/npm mode: prefer apra-pm local copy, fall back to dist/
-      const root = findProjectRoot();
-      const vendorPm = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'skills', 'pm');
-      const pmSrc = fs.existsSync(vendorPm) ? vendorPm : path.join(root, 'dist', 'skills', 'pm');
-      copyDirSync(pmSrc, paths.skillsDir);
     }
-  }
 
-  // --- Step 8: remove retired PM assets an older release left behind ---
-  // cost.js needs no step of its own: it ships inside skills/pm (step 7).
-  // The cleanup runs for every Claude install (not only PM ones) so an
-  // upgraded user who reinstalls without PM still loses the stale copies.
-  if (installPm) console.log(`  [8/${totalSteps}] Removing retired PM assets...`);
-  if (llm === 'claude' && !memberMode) removeRetiredPmAssets(paths.configDir);
+    // --- Step 8: remove retired PM assets an older release left behind ---
+    // cost.js needs no step of its own: it ships inside skills/pm (step 7).
+    // The cleanup runs for every Claude install (not only PM ones) so an
+    // upgraded user who reinstalls without PM still loses the stale copies.
+    if (installPm) console.log(`  [8/${totalSteps}] Removing retired PM assets${forName(paths.name)}...`);
+    if (llm === 'claude' && !memberMode) removeRetiredPmAssets(paths.configDir);
 
-  // --- fleet-sprint-cli helper skill (all providers) ---
-  // Documents the `apra-fleet workflow fleet-sprint` CLI contract for any LLM
-  // driving apra-fleet. Deliberately NOT gated on provider (every provider gets
-  // it) and NOT gated on installPm (fleet-sprint ships independently of the PM
-  // skill) -- only on "skills are being installed at all".
-  if (installFleet || installPm) {
-    const cliSkillDest = path.join(paths.configDir, 'skills', FLEET_SPRINT_CLI_SKILL_NAME);
-    const cliSkillEntries = isSea()
-      ? Object.entries(manifest.fleetSprintCliSkill ?? {}).map(([relPath, assetKey]) => ({
-          relPath,
-          content: extractAsset(assetKey),
-        }))
-      : (() => {
-          const root = findProjectRoot();
-          const vendorCliSkill = path.join(root, ...FLEET_SPRINT_CLI_SKILL_VENDOR_BASE.split('/'));
-          const distCliSkill = path.join(root, 'dist', 'skills', FLEET_SPRINT_CLI_SKILL_NAME);
-          const cliSkillSrc = fs.existsSync(vendorCliSkill) ? vendorCliSkill : distCliSkill;
-          const cliSkillBase = fs.existsSync(vendorCliSkill)
-            ? FLEET_SPRINT_CLI_SKILL_VENDOR_BASE
-            : `dist/skills/${FLEET_SPRINT_CLI_SKILL_NAME}`;
-          const collected = collectFilesRec(cliSkillSrc, cliSkillBase, cliSkillBase);
-          return Object.entries(collected).map(([relPath, rootRelativeLabel]) => ({
+    // --- fleet-sprint-cli helper skill (all providers) ---
+    // Documents the `apra-fleet workflow fleet-sprint` CLI contract for any LLM
+    // driving apra-fleet. Deliberately NOT gated on provider (every provider gets
+    // it) and NOT gated on installPm (fleet-sprint ships independently of the PM
+    // skill) -- only on "skills are being installed at all".
+    if (installFleet || installPm) {
+      const cliSkillDest = path.join(paths.configDir, 'skills', FLEET_SPRINT_CLI_SKILL_NAME);
+      const cliSkillEntries = isSea()
+        ? Object.entries(manifest.fleetSprintCliSkill ?? {}).map(([relPath, assetKey]) => ({
             relPath,
-            content: fs.readFileSync(path.join(root, rootRelativeLabel), 'utf-8'),
-          }));
-        })();
+            content: extractAsset(assetKey),
+          }))
+        : (() => {
+            const root = findProjectRoot();
+            const vendorCliSkill = path.join(root, ...FLEET_SPRINT_CLI_SKILL_VENDOR_BASE.split('/'));
+            const distCliSkill = path.join(root, 'dist', 'skills', FLEET_SPRINT_CLI_SKILL_NAME);
+            const cliSkillSrc = fs.existsSync(vendorCliSkill) ? vendorCliSkill : distCliSkill;
+            const cliSkillBase = fs.existsSync(vendorCliSkill)
+              ? FLEET_SPRINT_CLI_SKILL_VENDOR_BASE
+              : `dist/skills/${FLEET_SPRINT_CLI_SKILL_NAME}`;
+            const collected = collectFilesRec(cliSkillSrc, cliSkillBase, cliSkillBase);
+            return Object.entries(collected).map(([relPath, rootRelativeLabel]) => ({
+              relPath,
+              content: fs.readFileSync(path.join(root, rootRelativeLabel), 'utf-8'),
+            }));
+          })();
 
-    if (cliSkillEntries.length > 0) {
-      clearDirSync(cliSkillDest);
-      for (const { relPath, content } of cliSkillEntries) {
-        writeAssetFile(path.join(cliSkillDest, relPath), content);
+      if (cliSkillEntries.length > 0) {
+        clearDirSync(cliSkillDest);
+        for (const { relPath, content } of cliSkillEntries) {
+          writeAssetFile(path.join(cliSkillDest, relPath), content);
+        }
+      } else {
+        console.warn(`  [!] ${FLEET_SPRINT_CLI_SKILL_NAME} skill source not found -- skill not installed`);
       }
-    } else {
-      console.warn(`  [!] ${FLEET_SPRINT_CLI_SKILL_NAME} skill source not found -- skill not installed`);
     }
-  }
 
-  // --- fleet-supervisor helper skill (all providers) ---
-  // Documents the supervisor HTTP API contract for starting/checking/killing
-  // sprints. Same gating as fleet-sprint-cli above.
-  if (installFleet || installPm) {
-    const supervisorSkillDest = path.join(paths.configDir, 'skills', FLEET_SUPERVISOR_SKILL_NAME);
-    const supervisorSkillEntries = isSea()
-      ? Object.entries(manifest.fleetSupervisorSkill ?? {}).map(([relPath, assetKey]) => ({
-          relPath,
-          content: extractAsset(assetKey),
-        }))
-      : (() => {
-          const root = findProjectRoot();
-          const vendorSupervisorSkill = path.join(root, ...FLEET_SUPERVISOR_SKILL_VENDOR_BASE.split('/'));
-          const distSupervisorSkill = path.join(root, 'dist', 'skills', FLEET_SUPERVISOR_SKILL_NAME);
-          const supervisorSkillSrc = fs.existsSync(vendorSupervisorSkill) ? vendorSupervisorSkill : distSupervisorSkill;
-          const supervisorSkillBase = fs.existsSync(vendorSupervisorSkill)
-            ? FLEET_SUPERVISOR_SKILL_VENDOR_BASE
-            : `dist/skills/${FLEET_SUPERVISOR_SKILL_NAME}`;
-          const collected = collectFilesRec(supervisorSkillSrc, supervisorSkillBase, supervisorSkillBase);
-          return Object.entries(collected).map(([relPath, rootRelativeLabel]) => ({
+    // --- fleet-supervisor helper skill (all providers) ---
+    // Documents the supervisor HTTP API contract for starting/checking/killing
+    // sprints. Same gating as fleet-sprint-cli above.
+    if (installFleet || installPm) {
+      const supervisorSkillDest = path.join(paths.configDir, 'skills', FLEET_SUPERVISOR_SKILL_NAME);
+      const supervisorSkillEntries = isSea()
+        ? Object.entries(manifest.fleetSupervisorSkill ?? {}).map(([relPath, assetKey]) => ({
             relPath,
-            content: fs.readFileSync(path.join(root, rootRelativeLabel), 'utf-8'),
-          }));
-        })();
+            content: extractAsset(assetKey),
+          }))
+        : (() => {
+            const root = findProjectRoot();
+            const vendorSupervisorSkill = path.join(root, ...FLEET_SUPERVISOR_SKILL_VENDOR_BASE.split('/'));
+            const distSupervisorSkill = path.join(root, 'dist', 'skills', FLEET_SUPERVISOR_SKILL_NAME);
+            const supervisorSkillSrc = fs.existsSync(vendorSupervisorSkill) ? vendorSupervisorSkill : distSupervisorSkill;
+            const supervisorSkillBase = fs.existsSync(vendorSupervisorSkill)
+              ? FLEET_SUPERVISOR_SKILL_VENDOR_BASE
+              : `dist/skills/${FLEET_SUPERVISOR_SKILL_NAME}`;
+            const collected = collectFilesRec(supervisorSkillSrc, supervisorSkillBase, supervisorSkillBase);
+            return Object.entries(collected).map(([relPath, rootRelativeLabel]) => ({
+              relPath,
+              content: fs.readFileSync(path.join(root, rootRelativeLabel), 'utf-8'),
+            }));
+          })();
 
-    if (supervisorSkillEntries.length > 0) {
-      clearDirSync(supervisorSkillDest);
-      for (const { relPath, content } of supervisorSkillEntries) {
-        writeAssetFile(path.join(supervisorSkillDest, relPath), content);
+      if (supervisorSkillEntries.length > 0) {
+        clearDirSync(supervisorSkillDest);
+        for (const { relPath, content } of supervisorSkillEntries) {
+          writeAssetFile(path.join(supervisorSkillDest, relPath), content);
+        }
+      } else {
+        console.warn(`  [!] ${FLEET_SUPERVISOR_SKILL_NAME} skill source not found -- skill not installed`);
       }
-    } else {
-      console.warn(`  [!] ${FLEET_SUPERVISOR_SKILL_NAME} skill source not found -- skill not installed`);
     }
-  }
 
-  if (!installFleet && !installPm) {
-    console.log(`  Skipping skills (use --skill all to install, or omit --skill for default)`);
-  }
+    if (!installFleet && !installPm && llm === targetLlms[0]) {
+      console.log(`  Skipping skills (use --skill all to install, or omit --skill for default)`);
+    }
 
-  // --- Agent install step (only when agentsDir is defined and PM is installed) ---
-  if (installAgents) {
-    const agentStep = (installFleet && installPm) ? 9 : installPm ? 9 : 7;
-    console.log(`  [${agentStep}/${totalSteps}] Installing PM agents...`);
-    const agentsDestDir = paths.agentsDir!;
-    fs.mkdirSync(agentsDestDir, { recursive: true });
-    // #336's loadAgentAssets() unifies SEA and dev-mode sourcing; its
-    // dev-mode path reads packages/apra-fleet-se/apra-pm/agents directly (dist/agents only
-    // as a fallback), preserving this branch's no-dist/agents rule, and it
-    // recurses into _shared/ and schemas/ which the old flat readdir missed.
-    for (const { relPath, content: rawContent } of loadAgentAssets()) {
-      // Every branch runs a transform -- the default one is NOT a passthrough. Claude
-      // keeps the source frontmatter and every conditional's if-branch, but the
-      // conditional markers themselves still have to be stripped or they ship
-      // verbatim into the installed agent file (apra-fleet-oomh.1).
-      const content = llm === 'opencode'
-        ? transformAgentForOpenCode(rawContent, relPath)
-        : llm === 'agy'
-        ? transformAgentForAgy(rawContent, relPath)
-        : transformAgentForClaude(rawContent, relPath);
-      writeAssetFile(path.join(agentsDestDir, relPath), content);
+    // --- Agent install step (only when agentsDir is defined and PM is installed) ---
+    if (installPm && paths.agentsDir !== undefined) {
+      const agentStep = (installFleet && installPm) ? 9 : installPm ? 9 : 7;
+      console.log(`  [${agentStep}/${totalSteps}] Installing PM agents${forName(paths.name)}...`);
+      const agentsDestDir = paths.agentsDir!;
+      fs.mkdirSync(agentsDestDir, { recursive: true });
+      // #336's loadAgentAssets() unifies SEA and dev-mode sourcing; its
+      // dev-mode path reads packages/apra-fleet-se/apra-pm/agents directly (dist/agents only
+      // as a fallback), preserving this branch's no-dist/agents rule, and it
+      // recurses into _shared/ and schemas/ which the old flat readdir missed.
+      for (const { relPath, content: rawContent } of loadAgentAssets()) {
+        // Every branch runs a transform -- the default one is NOT a passthrough. Claude
+        // keeps the source frontmatter and every conditional's if-branch, but the
+        // conditional markers themselves still have to be stripped or they ship
+        // verbatim into the installed agent file (apra-fleet-oomh.1).
+        const content = llm === 'opencode'
+          ? transformAgentForOpenCode(rawContent, relPath)
+          : llm === 'agy'
+          ? transformAgentForAgy(rawContent, relPath)
+          : transformAgentForClaude(rawContent, relPath);
+        writeAssetFile(path.join(agentsDestDir, relPath), content);
+      }
     }
   }
 
@@ -2296,15 +2333,17 @@ ${manualStopHint(pidsAfterStop)}
 
   // OpenCode uses --dangerously-skip-permissions and per-agent permission: frontmatter;
   // a top-level "permissions" key is invalid in opencode.json
-  if (llm !== 'opencode' && !memberMode) {
-    const extraPerms = (llm === 'claude' && installPm)
-      ? ['Bash(*)']
-      : [];
-    mergePermissions(paths, extraPerms);
-  }
+  for (const { llm, paths } of targets) {
+    if (llm !== 'opencode' && !memberMode) {
+      const extraPerms = (llm === 'claude' && installPm)
+        ? ['Bash(*)']
+        : [];
+      mergePermissions(paths, extraPerms);
+    }
 
-  // Write install-config.json (merge provider entry)
-  writeInstallConfig(llm, skillMode, workflowsMode);
+    // Write install-config.json (merge provider entry)
+    writeInstallConfig(llm, skillMode, workflowsMode);
+  }
 
   // The fleet owns this install from here on: record the marker BEFORE the
   // auto-start registration, which can fail. A failed auto-start still exits
@@ -2453,19 +2492,32 @@ ${restartHint}
       ? `MISMATCH -- found ${beadsResult.found} (${beadsResult.where}), expected ${beadsResult.expected}. Fix: ${beadsResult.fix}`
       : `${beadsResult.version}${beadsResult.location === 'bin-dir' ? ` (${beadsResult.binPath})` : ''}`;
 
-  const clientName = llm === 'claude' ? 'Claude Code' : paths.name;
+  const clientNames = targets.map(({ llm, paths }) => llm === 'claude' ? 'Claude Code' : paths.name).join(', ');
   // A member install touched no user-scope settings or MCP registration, so it
   // names only what it did and the member's one next step (on the orchestrator).
   const instructions = memberMode
     ? MEMBER_INSTALL_NEXT_STEP
-    : llm === 'claude' ? 'Run /mcp in Claude Code to load the server.' : `Restart ${paths.name} to load the server.`;
-  const forceNote = force && !memberMode ? `\nRestart ${clientName} to reload the MCP server.` : '';
+    : targets.map(({ llm, paths }) => llm === 'claude' ? 'Run /mcp in Claude Code to load the server.' : `Restart ${paths.name} to load the server.`).join('\n');
+  const forceNote = force && !memberMode ? `\nRestart ${clientNames} to reload the MCP server.` : '';
   const accessNote = registrationChanged && !memberMode ? `
 ${ACCESS_RESTART_NOTE}` : '';
   // apra-fleet update runs install detached with stdio ignored, so the note above
   // never reaches that user: persist it for the next status/start/update.
   recordAccessRestartNotice(registrationChanged && !memberMode, Boolean(process.stdout.isTTY));
-  const settingsLine = memberMode ? '' : `\n  Settings:    ${paths.settingsFile}`;
+  // What was configured for each provider. One provider: the lines sit at the
+  // top level; several: one indented block per provider.
+  const providerLines = targets.map(({ paths }) => {
+    const ind = multi ? '    ' : '  ';
+    const lines = [
+      ...(memberMode ? [] : [`${ind}Settings:    ${paths.settingsFile}`]),
+      ...(installFleet ? [`${ind}Fleet Skill: ${paths.fleetSkillsDir}`] : []),
+      ...(installPm ? [`${ind}PM Skill:    ${paths.skillsDir}`] : []),
+      ...(installPm && paths.agentsDir !== undefined ? [`${ind}Agents:      ${paths.agentsDir}`] : []),
+    ];
+    if (!multi) return lines.map(l => `\n${l}`).join('');
+    if (lines.length === 0) lines.push(`${ind}Recorded only (--member writes no settings, MCP entry, skills or agents)`);
+    return `\n  ${paths.name}:${lines.map(l => `\n${l}`).join('')}`;
+  }).join('');
   const serviceState = serviceHealthy === true ? 'registered and running' : serviceHealthy === false ? 'registered, but NOT answering /health (see the warning above)' : 'registered (health not checked)';
   const claudeModLine = claudeModResult
     ? `\n  Claude mod:  fleet-status ${claudeModResult.status === 'installed' ? `installed (${claudeModResult.dir}${claudeModResult.note ? `; ${claudeModResult.note}` : ''})` : `skipped: ${claudeModResult.reason}`}`
@@ -2474,10 +2526,10 @@ ${ACCESS_RESTART_NOTE}` : '';
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
     : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : 'registration skipped'}` : '';
   console.log(`
-Apra Fleet ${serverVersion} installed successfully for ${paths.name}.
+Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Binary:      ${BIN_DIR}
   Hooks:       ${HOOKS_DIR}
-  Scripts:     ${SCRIPTS_DIR}${settingsLine}${installFleet ? `\n  Fleet Skill: ${paths.fleetSkillsDir}` : ''}${installPm ? `\n  PM Skill:    ${paths.skillsDir}` : ''}${installAgents ? `\n  Agents:      ${paths.agentsDir}` : ''}
+  Scripts:     ${SCRIPTS_DIR}${providerLines}
   Beads:       ${beadsVersion}
   Dolt:        ${doltVersion}${claudeModLine}${serviceLine}
 
@@ -2495,7 +2547,7 @@ ${instructions}${forceNote}${accessNote}
     if (!memberMode) process.exitCode = 1;
   }
 
-  if (llm === 'claude' && installPm) {
+  if (targetLlms.includes('claude') && installPm) {
     console.log('  /pm                            (provider-agnostic skill, fleet-ready)');
     console.log('');
   }
