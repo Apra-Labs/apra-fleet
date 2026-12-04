@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { preflightBeadsHealthGate, doltPullBefore, classifyDoltFailure } from '../fleet-sprint/dolt-sync.mjs';
+import { preflightBeadsHealthGate, doltPullBefore, classifyDoltFailure, parseBdDiffKeptClosed } from '../fleet-sprint/dolt-sync.mjs';
 import { setupMemberBeads } from '../fleet-sprint/beads-identity-check.mjs';
 import { classifyFailure } from '../fleet-sprint/vcs-module.mjs';
 import {
@@ -249,7 +249,14 @@ describe('member beads set-up (existing database) on the same output', () => {
 // callers (launch gate, member set-up) check it after the successful pull.
 describe('in-sync clone after prune + flatten (successful pull)', () => {
     const NO_CHANGES = 'No changes between remotes/origin/main and main';
-    /** A member whose pull succeeds. `ahead`: true/false/null answers the unpushed read. */
+    /** Real bd 1.3.0 `bd diff --json` row shapes. */
+    const KEPT_CLOSED_ROW = { IssueID: 'p-old', DiffType: 'added', OldValue: null, NewValue: { id: 'p-old', status: 'closed' } };
+    const MODIFIED_ROW = { IssueID: 'p-1', DiffType: 'modified', OldValue: { id: 'p-1', status: 'open' }, NewValue: { id: 'p-1', status: 'in_progress' } };
+    /**
+     * A member whose pull succeeds. `ahead`: true (a closed bead the remote
+     * lacks), false (No changes), 'modified' (only edits differ) or null
+     * (the diff read is unanswered).
+     */
     function inSyncMember({ local, remote, ahead = null }) {
         const member = makeMember({ local, remote });
         member.fsx.get('.beads').db.unrelated = false;
@@ -259,7 +266,8 @@ describe('in-sync clone after prune + flatten (successful pull)', () => {
             if (cmd === 'git rev-parse --show-prefix') return { ok: true, output: '\n', error: null };
             if (ahead !== null && cmd === 'bd vc status --json') return { ok: true, output: JSON.stringify({ branch: 'main' }), error: null };
             if (ahead !== null && /^bd diff remotes\/origin\/main main --json$/.test(cmd)) {
-                return { ok: true, output: ahead ? JSON.stringify([{ id: 'x' }]) : NO_CHANGES, error: null };
+                const rows = ahead === 'modified' ? [MODIFIED_ROW] : ahead ? [KEPT_CLOSED_ROW] : null;
+                return { ok: true, output: rows ? JSON.stringify(rows) : NO_CHANGES, error: null };
             }
             return member.command(cmd, opts);
         };
@@ -274,8 +282,8 @@ describe('in-sync clone after prune + flatten (successful pull)', () => {
     });
     const exported = (member) => member.texts().some((t) => /^bd export/.test(t));
 
-    test('member set-up: pruned closed bead kept, nothing unpushed known -> re-bootstrapped with one warning', async () => {
-        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE });
+    test('member set-up: pruned closed bead kept, clone ahead of the remote -> re-bootstrapped with one warning', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE, ahead: true });
         const logs = [];
         await setup(command, logs);
         assert.equal(member.fsx.get('.beads').db.original, false, 're-bootstrapped');
@@ -284,14 +292,14 @@ describe('in-sync clone after prune + flatten (successful pull)', () => {
     });
 
     test('launch gate: same clone is recovered (recovered:true)', async () => {
-        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE });
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE, ahead: true });
         const res = await gate(command);
         assert.equal(res.recovered, true);
         assert.equal(member.fsx.get('.beads').db.original, false);
     });
 
     test('member set-up: prune evidence plus local-only work -> typed refusal, clone untouched', async () => {
-        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old'), issue('p-mine')], remote: BASE });
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old'), issue('p-mine')], remote: BASE, ahead: true });
         const original = member.fsx.get('.beads');
         await assert.rejects(() => setup(command), (err) => err instanceof BeadsFlattenRecoveryRefusedError && err.message.includes('p-mine'));
         assert.strictEqual(member.fsx.get('.beads'), original);
@@ -303,6 +311,31 @@ describe('in-sync clone after prune + flatten (successful pull)', () => {
         assert.equal(exported(member), false, member.texts().join('\n'));
         assert.equal(bootstrapIndex(member), -1);
         assert.equal(member.fsx.get('.beads').db.original, true);
+    });
+
+    test('unreadable diff (ahead unknown): the clone is left untouched and the skip is logged', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE, ahead: null });
+        const original = member.fsx.get('.beads');
+        const logs = [];
+        await setup(command, logs);
+        assert.equal(exported(member), false, member.texts().join('\n'));
+        assert.equal(bootstrapIndex(member), -1);
+        assert.strictEqual(member.fsx.get('.beads'), original);
+        assert.equal(member.fsx.get('.beads').db.original, true);
+        assert.ok(logs.some((l) => /could not tell whether the clone holds closed beads/.test(l)), logs.join('\n'));
+        const res = await gate(command);
+        assert.notEqual(res.recovered, true);
+        assert.strictEqual(member.fsx.get('.beads'), original);
+    });
+
+    test('ahead with edits only (modified rows): no bootstrap comparison runs', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE, ahead: 'modified' });
+        const original = member.fsx.get('.beads');
+        await setup(command);
+        await gate(command);
+        assert.equal(exported(member), false, member.texts().join('\n'));
+        assert.equal(bootstrapIndex(member), -1);
+        assert.strictEqual(member.fsx.get('.beads'), original);
     });
 
     test('ahead but no prune evidence (ordinary merge): the clone is left untouched', async () => {
@@ -321,5 +354,25 @@ describe('in-sync clone after prune + flatten (successful pull)', () => {
         assert.equal(res.ok, true);
         assert.equal(exported(member), false);
         assert.equal(member.fsx.get('.beads').db.original, true);
+    });
+});
+
+describe('parseBdDiffKeptClosed (in-sync prune+flatten suspicion)', () => {
+    const row = (DiffType, status) => ({ IssueID: 'p-1', DiffType, OldValue: null, NewValue: status === undefined ? { id: 'p-1' } : { id: 'p-1', status } });
+    test('No changes and edit-only or open-added diffs are not suspect', () => {
+        assert.equal(parseBdDiffKeptClosed('No changes between remotes/origin/main and main'), false);
+        assert.equal(parseBdDiffKeptClosed('[]'), false);
+        assert.equal(parseBdDiffKeptClosed(JSON.stringify([row('modified', 'closed'), row('added', 'open'), row('removed', 'closed')])), false);
+    });
+    test('a closed bead the remote lacks, an unknown row shape or an unreadable status is suspect', () => {
+        assert.equal(parseBdDiffKeptClosed(JSON.stringify([row('modified', 'open'), row('added', 'closed')])), true);
+        assert.equal(parseBdDiffKeptClosed(JSON.stringify([{ id: 'x' }])), true);
+        assert.equal(parseBdDiffKeptClosed(JSON.stringify([row('renamed', 'open')])), true);
+        assert.equal(parseBdDiffKeptClosed(JSON.stringify([row('added')])), true);
+    });
+    test('unparseable output is unknown', () => {
+        assert.equal(parseBdDiffKeptClosed('error: boom'), null);
+        assert.equal(parseBdDiffKeptClosed('{"a":1}'), null);
+        assert.equal(parseBdDiffKeptClosed(''), null);
     });
 });

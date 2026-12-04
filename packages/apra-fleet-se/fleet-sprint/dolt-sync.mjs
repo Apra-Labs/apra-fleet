@@ -1762,6 +1762,41 @@ export function parseBdDiffPending(output) {
     return null;
 }
 
+/** `bd diff` row kinds the pinned bd emits (`bd diff <from> <to> --json`). */
+const BD_DIFF_KNOWN_TYPES = new Set(['added', 'modified', 'removed']);
+
+/**
+ * Parse `bd diff remotes/origin/<branch> <branch> --json` for the in-sync
+ * prune+flatten suspicion: does the clone hold a CLOSED bead the
+ * remote-tracking branch lacks (an `added` row whose NewValue.status is
+ * `closed`)? That is exactly what a pruned row an in-sync clone kept looks
+ * like; an ordinary unpushed edit is a `modified` row and a new local bead an
+ * open `added` row, neither of which can be a pruned row. A row bd may emit in
+ * another shape (no DiffType, an unknown DiffType, an `added` row with no
+ * readable status) counts as a suspicion, so an unfamiliar answer still runs
+ * the (evidence-gated) comparison rather than silently skipping it.
+ * @param {string|null|undefined} output
+ * @returns {boolean|null} true = suspect, false = no closed row the remote lacks, null = unreadable
+ */
+export function parseBdDiffKeptClosed(output) {
+    const text = String(output == null ? '' : output).trim();
+    if (/^No changes between /m.test(text)) return false;
+    let rows;
+    try {
+        rows = JSON.parse(text);
+    } catch {
+        return null;
+    }
+    if (!Array.isArray(rows)) return null;
+    return rows.some((row) => {
+        const type = row && typeof row.DiffType === 'string' ? row.DiffType : null;
+        if (!type || !BD_DIFF_KNOWN_TYPES.has(type)) return true;
+        if (type !== 'added') return false;
+        const status = row.NewValue && typeof row.NewValue.status === 'string' ? row.NewValue.status : null;
+        return status === null || status === 'closed';
+    });
+}
+
 /** Branch names bd may report that are safe to put in a command string on
  *  any member shell (no whitespace, quotes or shell metacharacters). */
 const SAFE_DOLT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
@@ -1778,6 +1813,18 @@ const SAFE_DOLT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
  * @returns {Promise<{ pending: boolean|null, why?: string }>}
  */
 export async function readUnpushedWith(runBd) {
+    const diff = await readBranchDiffWith(runBd);
+    if (diff.output === null) return { pending: null, why: diff.why };
+    const pending = parseBdDiffPending(diff.output);
+    return pending === null ? { pending: null, why: 'bd diff output was not recognized' } : { pending };
+}
+
+/**
+ * `bd diff remotes/origin/<branch> <branch> --json` for the clone's current
+ * branch. Never throws.
+ * @returns {Promise<{ output: string|null, why?: string }>}
+ */
+async function readBranchDiffWith(runBd) {
     let branch = null;
     try {
         const res = await runBd('bd vc status --json', 'branch read');
@@ -1786,16 +1833,15 @@ export async function readUnpushedWith(runBd) {
             if (parsed && typeof parsed.branch === 'string') branch = parsed.branch;
         }
     } catch { /* unknown branch -> inconclusive below */ }
-    if (!branch || !SAFE_DOLT_BRANCH_RE.test(branch)) return { pending: null, why: 'could not read the clone\'s Dolt branch' };
+    if (!branch || !SAFE_DOLT_BRANCH_RE.test(branch)) return { output: null, why: 'could not read the clone\'s Dolt branch' };
     let res;
     try {
         res = await runBd(`bd diff remotes/origin/${branch} ${branch} --json`, 'unpushed-change read');
     } catch (err) {
-        return { pending: null, why: `bd diff threw: ${(err && err.message) || err}` };
+        return { output: null, why: `bd diff threw: ${(err && err.message) || err}` };
     }
-    if (!res || res.ok === false) return { pending: null, why: `bd diff failed: ${res ? res.error : 'no result'}` };
-    const pending = parseBdDiffPending(typeof res === 'object' ? res.output : res);
-    return pending === null ? { pending: null, why: 'bd diff output was not recognized' } : { pending };
+    if (!res || res.ok === false) return { output: null, why: `bd diff failed: ${res ? res.error : 'no result'}` };
+    return { output: String((typeof res === 'object' ? res.output : res) ?? '') };
 }
 
 async function readUnpushedDoltChanges(member, { command }) {
@@ -1803,6 +1849,21 @@ async function readUnpushedDoltChanges(member, { command }) {
         member_name: member, silent: true, failSoft: true,
         label: `D-push landed check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
     }));
+}
+
+/**
+ * In-sync prune+flatten suspicion after a successful launch/member-set-up
+ * pull: does the clone hold a closed bead its remote-tracking branch lacks?
+ * @returns {Promise<{ suspect: boolean|null, why?: string }>}
+ */
+async function readKeptClosedBeads(member, { command }) {
+    const diff = await readBranchDiffWith((cmd, what) => command(cmd, {
+        member_name: member, silent: true, failSoft: true,
+        label: `in-sync prune+flatten check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
+    }));
+    if (diff.output === null) return { suspect: null, why: diff.why };
+    const suspect = parseBdDiffKeptClosed(diff.output);
+    return suspect === null ? { suspect: null, why: 'bd diff output was not recognized' } : { suspect };
 }
 
 /**
@@ -2009,14 +2070,22 @@ export async function doltPullBefore(member, opts = {}) {
     // rows the prune deleted, and its next push republishes them. Only at the
     // opted-in callers (launch gate, member set-up). Cheap pre-check: a clone
     // that holds nothing the remote-tracking branch lacks (a plain
-    // fast-forward) cannot be carrying republishable rows, so the bootstrap
-    // comparison runs only when the clone is ahead of (or cannot be compared
-    // with) the remote. The comparison itself requires positive prune
-    // evidence, so an ordinary merge leaves the clone untouched; evidence plus
-    // local-only work throws BeadsFlattenRecoveryRefusedError before any push.
+    // fast-forward) cannot be carrying republishable rows, and neither can one
+    // whose only differences are edits (`modified` rows) or new open beads: a
+    // pruned row is a CLOSED bead the clone holds and the remote-tracking
+    // branch lacks (an `added` row with status closed). So the bootstrap
+    // comparison runs only on a POSITIVE suspicion (parseBdDiffKeptClosed).
+    // An unreadable diff is logged and skipped: a speculative re-bootstrap of
+    // every healthy member whose diff cannot be read would be destructive,
+    // and any failure in it would abort the launch. The comparison itself
+    // requires positive prune evidence, so an ordinary merge leaves the clone
+    // untouched; evidence plus local-only work throws
+    // BeadsFlattenRecoveryRefusedError before any push.
     if (flattenConflictRecovery) {
-        const ahead = await readUnpushedDoltChanges(member, { command });
-        if (ahead.pending !== false) {
+        const kept = await readKeptClosedBeads(member, { command });
+        if (kept.suspect === null) {
+            log(`[Dolt] D-pull for member '${member}': could not tell whether the clone holds closed beads the remote lacks after its pull (${kept.why || 'unknown'}) -- skipping the in-sync prune+flatten check`);
+        } else if (kept.suspect === true) {
             const rec = await recoverFlattenedClone({
                 command, member, shell: flattenConflictRecovery, log,
                 requireFlattenEvidence: true, syncedPull: true,
