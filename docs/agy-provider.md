@@ -282,7 +282,10 @@ agy --add-dir <workFolder> --project <agyProjectId> --model <model> --output-for
   exits without a turn. `execute_prompt` retries once on the first model
   `agy models` lists (agy lists its best model first). `resolved_model` names
   the model that ran, and the result carries a `modelFallback` warning naming
-  both models and the setting to fix. When no fallback is found, or the
+  both models and the setting to fix (fleet-sprint prints it to the sprint log
+  as `[Agent Model Fallback]`). Budgets price the run as the fallback model.
+  The listing shares the call's `max_total_s` budget and is reused for a few
+  minutes per member. When no fallback is found, or the
   fallback is refused too, the dispatch fails with reason `invalid_model` and
   lists the models agy accepts. Project creation (`agy --new-project`) runs on
   the member's cheap-tier model and falls back the same way, and
