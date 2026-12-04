@@ -170,6 +170,9 @@ export interface ExecutePromptStructured {
   requestedModel?: string;
   fallbackModel?: string;
   availableModels?: string[];
+  /** Warnings raised while preparing the dispatch (e.g. the member's agent
+   *  project re-created on a fallback model). Also in the text as [WARN]. */
+  warnings?: string[];
   [key: string]: unknown;
 }
 
@@ -743,6 +746,9 @@ interface PromptResolution {
   resolved_model?: string;
   /** Set when the CLI refused the requested model and the dispatch ran on a fallback. */
   model_fallback?: ModelFallbackWarning;
+  /** Warnings raised while preparing the dispatch (e.g. member setup redone
+   *  on a fallback model), surfaced on whatever result follows. */
+  warnings?: string[];
 }
 
 /**
@@ -779,6 +785,15 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
         resolved_tier: resolution.resolved_tier ?? null,
         resolved_model: resolution.resolved_model,
       },
+    };
+  }
+  if (typeof result === 'object' && result !== null && resolution.warnings?.length) {
+    result = {
+      ...result,
+      text: `${result.text}${resolution.warnings.map(w => `
+
+[WARN] ${w}`).join('')}`,
+      structuredContent: { ...(result.structuredContent ?? {}), warnings: [...resolution.warnings] },
     };
   }
   if (typeof result === 'object' && result !== null && resolution.model_fallback) {
@@ -1192,7 +1207,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   let agyProjectId: string | undefined;
   if (agent.llmProvider === 'agy') {
     try {
-      agyProjectId = (await ensureAgyProject(agent)).projectId;
+      const ensured = await ensureAgyProject(agent);
+      agyProjectId = ensured.projectId;
+      if (ensured.modelWarning) (resolution.warnings ??= []).push(ensured.modelWarning);
     } catch (e: any) {
       inFlightAgents.delete(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));

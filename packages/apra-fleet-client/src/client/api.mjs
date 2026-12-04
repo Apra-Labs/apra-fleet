@@ -177,6 +177,8 @@
  * @property {string} [requestedModel] - On an 'invalid_model' failure: the refused model.
  * @property {string} [fallbackModel] - On an 'invalid_model' failure: the fallback also refused.
  * @property {string[]} [availableModels] - On an 'invalid_model' failure: the models the CLI accepts.
+ * @property {string[]} [warnings] - Warnings raised while preparing the dispatch (e.g. the member's
+ *   agent project re-created on a fallback model). Also in the text as [WARN] lines.
  * @property {PermissionDenied} [permissionWarning] - Present on a SUCCESSFUL dispatch whose
  *   session refused tool calls without failing it: a healable:false refusal (never grant it),
  *   or any Claude refusal when `fail_on_permission_denial` was not set. A logged warning.

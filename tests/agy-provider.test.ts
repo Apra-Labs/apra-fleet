@@ -4,6 +4,7 @@ import path from 'node:path';
 import { AgyProvider, detectAgyPermissionDenial } from '../src/providers/agy.js';
 import { LinuxCommands, WindowsCommands } from '../src/os/index.js';
 import { executePrompt } from '../src/tools/execute-prompt.js';
+import { ensureAgyProject } from '../src/services/agy-project.js';
 import { addAgent } from '../src/services/registry.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
 import type { Agent, SSHExecResult } from '../src/types.js';
@@ -625,6 +626,18 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
       expect(res.structuredContent.modelFallback).toBeUndefined();
     }
     expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
+  });
+
+  it('surfaces the warning of a project re-created on a fallback model during dispatch', async () => {
+    const member = agyMember('linux');
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+    vi.mocked(ensureAgyProject).mockResolvedValueOnce({ projectId: 'proj-refused-linux', provisioned: 'missing', modelWarning: 'project created on fallback model X' });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+    expect(res.structuredContent.isError).toBeFalsy();
+    expect(res.structuredContent.warnings).toEqual(['project created on fallback model X']);
+    expect(res.text).toContain('[WARN] project created on fallback model X');
   });
 
   // On resume the transcript reader prints the conversation's PREVIOUS turn,
