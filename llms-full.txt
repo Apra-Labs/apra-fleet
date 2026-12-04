@@ -2999,6 +2999,9 @@ Why some of these are there:
 - **Actions** (`push+pr`, `admin`, `full`): lets an agent re-run failed CI jobs
   (`gh run rerun --failed`) on its own PR. Added to `push+pr` in 0.4.3.
 - **Discussions** (`issues`, `full`): the Discussions GraphQL API.
+- **Dependabot alerts, Code scanning alerts** (`security`, `full`): list and
+  dismiss/reopen alerts on the repository's Security tab. Secret scanning
+  alerts are never requested.
 
 ### Which to pick
 
@@ -3008,6 +3011,9 @@ Grant the union of every level you will actually use. Common cases:
   Metadata, Contents, Workflows, Pull requests, Actions. Sprints mint `push`
   for sync and `push+pr` just before raising the PR, so both must succeed.
 - **Plus issue/Discussions triage:** add Issues and Discussions.
+- **Plus security-alert triage:** add Dependabot alerts and Code scanning
+  alerts (the `security` column). `full` requests both too, so an App without
+  them fails `full` mints with a 422.
 - **Everything fleet can request:** the `full` column.
 
 Note: `register_member` / `update_member` accept `git_access` values
