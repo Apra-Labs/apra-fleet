@@ -357,6 +357,13 @@ const retry = (over) => ({
     /** Auth/workspace-trust failures end the ladder instead of burning attempts. */
     abortOnNonRetryable: false,
     /**
+     * details.reason values that end the ladder after the first failure with
+     * no further attempt (the failed dispatch used its whole time budget, so
+     * an identical retry only repeats it). Unlike abortOnNonRetryable it keeps
+     * the degrade path.
+     */
+    noRetryReasons: [],
+    /**
      * An auth/trust failure the self-heal could NOT fix PROPAGATES rather than
      * degrading. For a ladder whose own failure legitimately fails the whole
      * sprint (the final review), fabricating a verdict when the dispatch
@@ -906,6 +913,9 @@ const doer = policy('doer', {
         turnEscalation: 'double',
         abortAfterSpentResumeLadder: true,
         unmappableRefusalResume: true,
+        // A doer that ran out of max_total_s is not re-dispatched on the same
+        // input within the round (phases/develop.mjs owns the later rounds).
+        noRetryReasons: ['max_total_time'],
     }),
     degrade: degrade({
         kind: 'per-bead-attribution',

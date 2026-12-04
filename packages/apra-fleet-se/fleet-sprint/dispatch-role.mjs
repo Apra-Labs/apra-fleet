@@ -1499,12 +1499,19 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             }
             await runDegradeSteps(ctx, policy, err, errorClass);
             degradedValue = synthesizeDegradedValue(policy, opts, err, errorClass);
-            const isLastAttempt = attempt === attempts || healRetryIsFinal || completedButSyncFailed;
+            // retry.noRetryReasons: a failure whose structured details.reason
+            // is listed ran for its whole budget (a doer's max_total_time), so
+            // the same input would only burn that budget again: the ladder
+            // ends here and the caller decides what a LATER round changes.
+            const noRetryReason = Array.isArray(retry.noRetryReasons) && retry.noRetryReasons.includes(err?.details?.reason)
+                ? err.details.reason : null;
+            const isLastAttempt = attempt === attempts || healRetryIsFinal || completedButSyncFailed || noRetryReason !== null;
             ctx.log(
                 `${roleLabel} dispatch threw: ${err.message}.` +
-                (isLastAttempt ? ' Retries exhausted.' : ` Retrying (attempt ${attempt + 1} of ${attempts}).`)
+                (noRetryReason !== null ? ` Not retrying within this round (reason '${noRetryReason}': the same input would only repeat it).`
+                    : isLastAttempt ? ' Retries exhausted.' : ` Retrying (attempt ${attempt + 1} of ${attempts}).`)
             );
-            if (healRetryIsFinal || completedButSyncFailed) break;
+            if (healRetryIsFinal || completedButSyncFailed || noRetryReason !== null) break;
         }
     }
 
