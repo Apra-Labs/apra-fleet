@@ -721,7 +721,9 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // The tier the main dispatch of this role was priced at (see runDispatch).
     let pricedTier;
     const runDispatch = (dispatch, defaultPrompt, defaultLabel, attemptOpts, extra = {}) => {
-        const invoke = async () => {
+        // `bracketInfo` is what the git-sync bracket's pre-dispatch sync
+        // handed over (withGitSync passes it; an unwrapped dispatch gets none).
+        const invoke = async (bracketInfo) => {
             // In-bracket pre-dispatch steps, then the caller's own preparation.
             const inBracket = await runPreDispatchSteps(ctx, dispatch, member, opts, extra, 'in-bracket');
             if (inBracket) return inBracket.value;
@@ -783,6 +785,14 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // APPENDED, never prepended: callers and the transport identify a
             // prompt by its opening text.
             let dispatchedPrompt = prepared.prompt ?? defaultPrompt;
+            // A retry whose pre-dispatch reset salvaged the killed attempt's
+            // work: say whether it was restored into the checkout or must be
+            // restored by the agent from the named local ref. APPENDED, like
+            // the wait notice below.
+            const salvageNotice = bracketInfo && bracketInfo.salvageRestore && bracketInfo.salvageRestore.notice;
+            if (salvageNotice && typeof dispatchedPrompt === 'string' && !dispatchedPrompt.includes(salvageNotice)) {
+                dispatchedPrompt = `${dispatchedPrompt}\n\n${salvageNotice}`;
+            }
             if (receivesLongRunWait(dispatch.agentType) && typeof options.timeout_s === 'number' && typeof dispatchedPrompt === 'string') {
                 const notice = longRunWaitNotice(options.timeout_s);
                 if (notice) dispatchedPrompt = `${dispatchedPrompt}\n\n${notice}`;

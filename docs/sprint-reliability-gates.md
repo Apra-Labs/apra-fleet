@@ -159,6 +159,13 @@ Design record for sprint-engine hardening around work that gets stranded mid-run
 - **Salvage before reset.** Before a retry hard-resets a member workspace, member
   sync pins unpushed commits and tracked working-tree changes on a local
   `fleet-salvage/` ref. If the pin fails the reset is refused (fail closed).
+- **Retry resumes from the salvage.** On a doer retry, after that reset the engine
+  re-applies the salvaged work on the fresh tip (`git merge --squash --ff <ref>`)
+  as staged, uncommitted changes and appends a note to the retry prompt saying so.
+  The ref is kept as a backup and never deleted; a second failure salvages to a
+  new ref. If the restore conflicts, the checkout is reset back to the clean tip
+  (never left mid-merge), the conflict is logged, and the retry prompt instead
+  tells the agent to restore the ref itself.
 - **Harvester analysis excludes cost.** The sprint-analysis artifact carries no
   cost block; cost lives only in the PR body.
 - **Harvester analysis is never committed.** The harvester writes

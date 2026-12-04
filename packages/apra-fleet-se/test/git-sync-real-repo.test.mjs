@@ -283,7 +283,7 @@ describe('withGitSync against a real git origin (no network, no credentials)', {
     // -------------------------------------------------------------------
     // 4. The documented recovery from case 2: resumeOntoRemoteTip.
     // -------------------------------------------------------------------
-    test('G-pull: resumeOntoRemoteTip really hard-resets onto the fetched remote tip, discarding the stale unpublished commit', async () => {
+    test('G-pull: resumeOntoRemoteTip really hard-resets onto the fetched remote tip; the stale unpublished commit leaves history and is carried only as staged changes', async () => {
         fixture = createGitRepoFixture({ member: 'resume-member', prefix: 'j918-6-1-res-' });
         const gitSync = makeGitSync(fixture);
 
@@ -305,7 +305,10 @@ describe('withGitSync against a real git origin (no network, no credentials)', {
         assert.deepEqual(fixture.localSubjects(), ['published-tip', 'seed'], 'the discarded commit is absent from the resumed history');
         assert.deepEqual(fixture.localMergeSubjects(), [], 'a reset, not a merge');
         assert.equal(fixture.originTip(), peerSha, 'the no-op post-dispatch push left origin unchanged');
-        assert.equal(fixture.localStatus(), '', 'the hard reset left a clean working tree');
+        // The retry carries the salvaged work (restoreSalvageAfterReset): the
+        // stale commit's content is staged on top of the tip, uncommitted, for
+        // the retried agent to keep or drop -- never re-committed by the engine.
+        assert.equal(fixture.localStatus(), 'A  stale-unpublished-retry-work.txt', 'the only local change is the carried work, staged and uncommitted');
         assert.equal(gitSync.openBracketCount(), 0, 'the bracket closed');
     });
 

@@ -113,17 +113,25 @@ export { isMissingRemoteRefError };
  * uncommitted tracked changes are pinned on a local fleet-salvage/ side ref
  * (see salvageBeforeReset); if that fails, no reset happens.
  *
+ * An optional `restoreSalvage` (default false, only meaningful together with
+ * `resetToRemoteTip`) carries that salvaged work INTO the retry: after the
+ * reset, restoreSalvageAfterReset() re-applies it on the fresh tip as staged,
+ * uncommitted changes, leaving the fleet-salvage/ ref in place. A restore
+ * conflict is cleaned back to the bare tip, logged, and reported so the retry
+ * prompt carries an explicit instruction to restore the ref itself. The result
+ * then carries `salvageRestore: { status: 'restored'|'conflict', ref, notice }`.
+ *
  * apra-fleet-417.7: an optional injected `resolveMemberProvider` (see
  * createMemberVcsProviderResolver) is resolved ONCE at the top of this call
  * and threaded into every runGitStep call below, so a G-pull auth failure for
  * a non-GitHub member classifies via that member's own provider chain.
  *
  * @param {string} member
- * @param {{ command: Function, log?: Function, maxTransientRetries?: number, remote?: string, branch?: string, onAuthFailure?: Function, resetToRemoteTip?: boolean, resolveMemberProvider?: (member: string) => Promise<string|undefined> }} opts
- * @returns {Promise<{ ok: true, member: string }>}
+ * @param {{ command: Function, log?: Function, maxTransientRetries?: number, remote?: string, branch?: string, onAuthFailure?: Function, resetToRemoteTip?: boolean, restoreSalvage?: boolean, resolveMemberProvider?: (member: string) => Promise<string|undefined> }} opts
+ * @returns {Promise<{ ok: true, member: string, salvageRef?: string, salvageRestore?: { status: 'restored'|'conflict', ref: string, notice: string, error?: string } }>}
  */
 export async function syncMemberBefore(member, opts = {}) {
-    const { command, log = () => {}, maxTransientRetries = 1, remote = 'origin', branch, onAuthFailure, resetToRemoteTip = false, resolveMemberProvider } = opts;
+    const { command, log = () => {}, maxTransientRetries = 1, remote = 'origin', branch, onAuthFailure, resetToRemoteTip = false, restoreSalvage = false, resolveMemberProvider } = opts;
     if (typeof command !== 'function') {
         throw new Error("syncMemberBefore requires an injected command() in opts");
     }
@@ -187,7 +195,13 @@ export async function syncMemberBefore(member, opts = {}) {
             );
         }
         log(`[Sync] G-pull for member '${member}': hard-reset local branch onto '${resetTarget}' so a retried dispatch resumes on the published tip instead of re-committing.`);
-        return salvage ? { ok: true, member, salvageRef: salvage.ref } : { ok: true, member };
+        if (!salvage) return { ok: true, member };
+        // CARRY THE SALVAGE INTO THE RETRY (opt-in: only the doer retry
+        // bracket asks for it -- a bible-commit retry reset must NOT re-apply
+        // its own rejected commit). See restoreSalvageAfterReset.
+        if (!restoreSalvage) return { ok: true, member, salvageRef: salvage.ref };
+        const salvageRestore = await restoreSalvageAfterReset(member, { command, log, salvage });
+        return { ok: true, member, salvageRef: salvage.ref, salvageRestore };
     }
 
     const mergeCmd = branch ? `git merge --ff-only ${remote}/${branch}` : 'git merge --ff-only';
@@ -266,6 +280,20 @@ const SALVAGE_REF_PREFIX = 'fleet-salvage';
 const SALVAGE_IDENTITY_ARGS = '-c user.name=fleet-salvage -c user.email=fleet-salvage.invalid';
 const FULL_SHA_LINE_RE = /^[0-9a-f]{40,64}$/i;
 
+/**
+ * One local git command of the salvage/restore path on `member`'s checkout.
+ * Never throws: a thrown command() or an empty result becomes { ok: false }.
+ */
+async function runLocalSalvageGit(command, member, cmd, label) {
+    let res;
+    try {
+        res = await command(cmd, { member_name: member, silent: true, failSoft: true, label: `${label} for '${member}'` });
+    } catch (err) {
+        res = { ok: false, error: (err && err.message) || String(err) };
+    }
+    return res || { ok: false, error: 'no result' };
+}
+
 /** Lines of a command's output, trimmed, blanks dropped. */
 function outputLines(text) {
     return String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -295,15 +323,7 @@ export async function salvageBeforeReset(member, { command, log = () => {}, remo
             { member, gitOutput: output || null, details: { kind: 'retry-salvage-failed' } },
         );
     };
-    const run = async (cmd, label) => {
-        let res;
-        try {
-            res = await command(cmd, { member_name: member, silent: true, failSoft: true, label: `${label} for '${member}'` });
-        } catch (err) {
-            res = { ok: false, error: (err && err.message) || String(err) };
-        }
-        return res || { ok: false, error: 'no result' };
-    };
+    const run = (cmd, label) => runLocalSalvageGit(command, member, cmd, label);
 
     // 1. Local HEAD and the freshly fetched remote tip, in one read.
     const revs = await run(`git rev-parse HEAD ${remoteRef}`, 'Retry salvage: HEAD and remote tip read');
@@ -369,6 +389,113 @@ export async function salvageBeforeReset(member, { command, log = () => {}, remo
         `Recover with: ${recovery.join(' ; ')}. Untracked files are left in place. The side ref is local only and is never pushed.`
     );
     return { ref, target, headSha, remoteTipSha, ahead, stashSha };
+}
+
+// ---------------------------------------------------------------------------
+// Carrying the salvage into the retry
+// ---------------------------------------------------------------------------
+//
+// DESIGN (chosen over "only tell the retry about the ref"): the engine restores
+// the salvaged work onto the fresh checkout itself, and falls back to a prompt
+// instruction only when that restore conflicts. A retry that starts from the
+// bare remote tip throws away everything the killed attempt did (hours of
+// re-recorded fixtures, in the incident that motivated this), and an
+// instruction alone relies on the agent noticing and acting on it first.
+//
+//   - `git merge --squash --ff <salvage-ref>` replays BOTH the unpublished
+//     commits and the uncommitted tracked edits (the ref's stash commit sits on
+//     top of the commits) onto the fresh tip as staged, uncommitted changes. A
+//     squash merge never creates MERGE_HEAD and never moves HEAD, so the sprint
+//     branch is untouched and nothing is committed or pushed by the engine;
+//     the retry's own commit publishes the work. `--ff` overrides a member's
+//     merge.ff=false/only config, which would otherwise refuse --squash or a
+//     non-fast-forward. Work the remote tip already carries (a prior attempt
+//     that did publish some of it) merges cleanly as identical changes.
+//   - The fleet-salvage ref is NEVER deleted here: it stays as the backup the
+//     retry has not yet consumed. A second failure salvages the restored state
+//     again on a NEW ref (its stash commit differs), leaving the first intact.
+//   - A conflict (or any failure: untracked files in the way, a git error) is
+//     logged and cleaned back to the bare tip with `git reset --hard
+//     <remote tip sha>`, which also clears the squash state. The tree is then
+//     verified clean (no unmerged paths, no tracked changes); if it is not,
+//     GitSyncError is thrown so no agent is dispatched onto a half-merged tree.
+//     The result then carries a notice telling the retry to restore the ref.
+//
+// The `notice` text is appended to the retry's prompt by dispatchRole (via the
+// withGitSync bracket), whichever way the restore went.
+
+/** The retry-prompt notice for a salvage restore outcome. Generic git wording only. */
+export function salvageRestoreNotice(status, ref) {
+    if (status === 'restored') {
+        return 'WORK RESTORED FROM AN INTERRUPTED ATTEMPT: a previous attempt on this work was stopped before it published. ' +
+            'The engine restored its unpublished commits and uncommitted tracked changes into this checkout as STAGED, uncommitted ' +
+            `changes on top of the current branch tip; a backup copy stays on local ref '${ref}' (do not delete it). ` +
+            "Before anything else, inspect them with 'git status' and 'git diff --cached', keep what is correct, and continue from " +
+            'there instead of starting over.';
+    }
+    return 'UNRESTORED WORK FROM AN INTERRUPTED ATTEMPT: a previous attempt on this work was stopped before it published. ' +
+        `Its unpublished commits and uncommitted tracked changes are saved on local ref '${ref}', but the engine could not restore ` +
+        'them automatically because they conflict with the current branch tip. Before anything else, restore them with ' +
+        `'git merge --squash --ff ${ref}', resolve the conflicts it reports, and continue from the restored work instead of ` +
+        'starting over. Do not delete that ref.';
+}
+
+/**
+ * Restore a salvage (as returned by salvageBeforeReset) onto the freshly reset
+ * checkout. Resolves { status: 'restored' } or, after cleaning a failed
+ * restore back to the bare tip, { status: 'conflict', error }; both carry the
+ * ref and the retry-prompt notice. Throws GitSyncError only when a failed
+ * restore could not be cleaned back to a clean tree.
+ *
+ * @param {string} member
+ * @param {{ command: Function, log?: Function, salvage: { ref: string, remoteTipSha: string } }} opts
+ * @returns {Promise<{ status: 'restored'|'conflict', ref: string, notice: string, error?: string }>}
+ */
+export async function restoreSalvageAfterReset(member, { command, log = () => {}, salvage }) {
+    const { ref, remoteTipSha } = salvage;
+    const run = (cmd, label) => runLocalSalvageGit(command, member, cmd, label);
+    const unmergedPaths = async (label) => {
+        const out = outputOf(await run('git ls-files --unmerged', label));
+        return out === null ? null : outputLines(out);
+    };
+
+    const merge = await run(`git merge --squash --ff ${ref}`, 'Retry salvage restore: squash-merge the salvage ref');
+    let failure = null;
+    if (outputOf(merge) === null) {
+        failure = String(merge.error || merge.output || 'git merge --squash failed').trim();
+    } else {
+        const unmerged = await unmergedPaths('Retry salvage restore: unmerged path check');
+        if (unmerged === null) failure = 'could not list unmerged paths after the squash merge';
+        else if (unmerged.length > 0) failure = `unmerged paths after the squash merge: ${unmerged.join(' | ')}`;
+    }
+    if (!failure) {
+        log(
+            `[Sync] Retry salvage restore for member '${member}': re-applied the work saved on local ref '${ref}' onto the fresh tip as staged, uncommitted changes; ` +
+            'the ref is kept as a backup. The retry is told to continue from it.'
+        );
+        return { status: 'restored', ref, notice: salvageRestoreNotice('restored', ref) };
+    }
+
+    // Clean back to the bare tip. The salvage ref holds everything, so a hard
+    // reset here destroys nothing that exists only in the work tree.
+    const reset = await run(`git reset --hard ${remoteTipSha}`, 'Retry salvage restore: clean a failed restore');
+    const unmergedAfter = await unmergedPaths('Retry salvage restore: post-clean unmerged path check');
+    const statusOut = outputOf(await run('git status --porcelain --untracked-files=no', 'Retry salvage restore: post-clean status'));
+    const clean = outputOf(reset) !== null && unmergedAfter !== null && unmergedAfter.length === 0
+        && statusOut !== null && outputLines(statusOut).length === 0;
+    if (!clean) {
+        throw new GitSyncError(
+            `[Sync] Retry salvage restore for member '${member}' failed (${failure}) and the checkout could not be cleaned back to '${remoteTipSha}'; ` +
+            `NOT dispatching onto a half-restored tree. The prior work is saved on local ref '${ref}'.` +
+            `${reset && reset.ok === false && reset.error ? ` Output: ${reset.error}` : ''}`,
+            { member, gitOutput: (reset && reset.error) || null, details: { kind: 'retry-salvage-restore-unclean', salvageRef: ref } },
+        );
+    }
+    log(
+        `[Sync] Retry salvage restore for member '${member}': could not re-apply local ref '${ref}' onto the fresh tip (${failure}); ` +
+        `cleaned the checkout back to '${remoteTipSha}' and the retry prompt now tells the agent to restore that ref itself. The ref is kept.`
+    );
+    return { status: 'conflict', ref, notice: salvageRestoreNotice('conflict', ref), error: failure };
 }
 
 /**

@@ -326,7 +326,12 @@ export function createSyncBrackets({ setPauseGuard } = {}) {
 //     fleet-salvage/<branch-slug>/<short sha> side ref (git stash create +
 //     git branch -f), without moving the sprint branch or touching
 //     untracked files; a salvage failure aborts the bracket with
-//     GitSyncError instead of resetting (see salvageBeforeReset).
+//     GitSyncError instead of resetting (see salvageBeforeReset). After the
+//     reset the salvaged work is re-applied on the fresh tip as staged,
+//     uncommitted changes (restoreSalvageAfterReset), the ref kept as a
+//     backup; on a restore conflict the checkout is cleaned back to the tip
+//     and the outcome's notice tells the retry to restore the ref itself.
+//     The outcome reaches dispatchFn as its argument ({ salvageRestore }).
 //   skipPreDispatchSync and resumeOntoRemoteTip encode opposite assumptions
 //   about whether the prior attempt published anything and MUST never be
 //   passed together. Nothing in the code enforces this today.
@@ -365,6 +370,11 @@ export async function withGitSync(ctx, member, pushCode, dispatchFn, { pushBeads
     // guarantees the decrement fires on every exit path (the normal return,
     // or any of the throws below), never leaving a stale increment behind.
     return brackets.withOpenSyncBracket(async () => {
+        // What the pre-dispatch sync learned that the dispatch itself must
+        // act on, handed to dispatchFn: today only a retry's salvage restore
+        // outcome (see restoreSalvageAfterReset), whose notice goes into the
+        // retry prompt.
+        const bracketInfo = {};
         if (skipPreDispatchSync) {
             log(`[Sync] Skipping pre-dispatch G-pull/D-pull for member '${member}' on a retry after a terminal no-mutation dispatch failure (prior attempt published nothing -- workspace unchanged since the last pull).`);
         } else {
@@ -400,7 +410,11 @@ export async function withGitSync(ctx, member, pushCode, dispatchFn, { pushBeads
             if (pushCode && typeof warnWorkflowsPermissionMissing === 'function') {
                 await warnWorkflowsPermissionMissing(member, branch, baseBranch);
             }
-            await syncMemberBefore(member, { command, log, branch, onAuthFailure, resetToRemoteTip: resumeOntoRemoteTip, resolveMemberProvider });
+            // restoreSalvage rides with resumeOntoRemoteTip: a retry that
+            // resets also gets the salvaged work re-applied on the fresh tip
+            // (or, on a restore conflict, a prompt notice naming the ref).
+            const preSync = await syncMemberBefore(member, { command, log, branch, onAuthFailure, resetToRemoteTip: resumeOntoRemoteTip, restoreSalvage: resumeOntoRemoteTip, resolveMemberProvider });
+            if (preSync && preSync.salvageRestore) bracketInfo.salvageRestore = preSync.salvageRestore;
             // EXPLICITLY FATAL (apra-fleet-417.3.1): a pre-dispatch D-pull that
             // silently degraded would hand the agent a STALE beads clone and
             // let it act on it -- worse than not dispatching at all.
@@ -436,7 +450,7 @@ export async function withGitSync(ctx, member, pushCode, dispatchFn, { pushBeads
         let dispatchThrew = null;
         let dispatchResult;
         try {
-            dispatchResult = await dispatchFn();
+            dispatchResult = await dispatchFn(bracketInfo);
         } catch (err) {
             dispatchThrew = err;
         }
