@@ -399,7 +399,7 @@ test('redaction: a dispatched command that echoes the credential back in stdout 
     });
 
     assert.doesNotMatch(res.structuredContent.stdout, /mock-vcs-module-token/, `expected no plaintext token in the returned stdout, got: ${res.structuredContent.stdout}`);
-    assert.match(res.structuredContent.stdout, /\[REDACTED:vcs_token\]/, `expected a redaction marker in place of the token, got: ${res.structuredContent.stdout}`);
+    assert.match(res.structuredContent.stdout, /\[REDACTED]/, `expected a redaction marker in place of the token, got: ${res.structuredContent.stdout}`);
     assert.ok(res.structuredContent.tokenRedactions > 0, `expected a nonzero tokenRedactions count, got: ${res.structuredContent.tokenRedactions}`);
 });
 

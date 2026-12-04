@@ -63,7 +63,7 @@ function fakeFleet({ recording, store }) {
             assert.ok(args.command.includes('{{vcs_token_inline}}'), 'the orchestrator sends the placeholder, never a token');
             const substituted = args.command.replaceAll('{{vcs_token_inline}}', SENTINEL);
             state.dispatched.push(substituted);
-            const stdout = recording.replaceAll(SENTINEL, '[REDACTED:vcs_token]');
+            const stdout = recording.replaceAll(SENTINEL, '[REDACTED]');
             return { content: [{ text: '[OK]' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout, stderr: '' } };
         }
         throw new Error(`unexpected tool ${name}`);

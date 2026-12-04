@@ -201,7 +201,7 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
 
   const taskCreds = getTaskCredentials(input.task_id);
   const logTail = taskCreds.reduce(
-    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, `[REDACTED:${c.name}]`) : out,
+    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, "[REDACTED]") : out,
     rawLogTail,
   );
 

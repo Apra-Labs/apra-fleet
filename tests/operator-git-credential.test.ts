@@ -218,7 +218,7 @@ describe('operator git-credential helper', () => {
   });
 
   it('exec redacts the token in the child output: gh-auth-token-style stdout, and a token split across chunks on stderr', async () => {
-    const MARK = '[REDACTED:vcs_token]';
+    const MARK = '[REDACTED]';
     const a = io();
     const runChild = async (_c: string, _a: string[], env: NodeJS.ProcessEnv,
       onStdout: (c: Buffer | string) => void, onStderr: (c: Buffer | string) => void) => {
@@ -235,7 +235,7 @@ describe('operator git-credential helper', () => {
   });
 
   it('exec redacts a real child that echoes GH_TOKEN on stdout and stderr', async () => {
-    const MARK = '[REDACTED:vcs_token]';
+    const MARK = '[REDACTED]';
     const a = io();
     const script = 'process.stdout.write(process.env.GH_TOKEN + "\\n"); process.stderr.write("tok:" + process.env.GH_TOKEN)';
     const { runChild: _omit, ...aio } = a.io as typeof a.io & { runChild?: unknown };

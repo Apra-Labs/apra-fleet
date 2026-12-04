@@ -97,7 +97,9 @@ describe('execute_command long_running: a launch that did not start is a typed f
     expect(r.structuredContent).toMatchObject({ isError: true, reason: 'launch_failed', exitCode: -1 });
     expect(r.text).not.toContain(secret);
     expect(r.structuredContent!.stderr).not.toContain(secret);
-    expect(r.structuredContent!.stderr).toContain(`[REDACTED:${credName}]`);
+    expect(r.structuredContent!.stderr).toContain("[REDACTED]");
+    expect(r.structuredContent!.stderr).not.toContain(credName);
+    expect(r.text).not.toContain(credName);
     expect(r.structuredContent!.stderr).toContain('Win32_Process.Create failed');
   });
 

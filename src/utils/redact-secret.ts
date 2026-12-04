@@ -4,8 +4,8 @@
  */
 import { StringDecoder } from 'node:string_decoder';
 
-/** Marker that replaces a VCS token in redacted output. */
-export const TOKEN_REDACTION = '[REDACTED:vcs_token]';
+/** Plain marker (never a name or type label) that replaces a VCS token in redacted output. */
+export const TOKEN_REDACTION = '[REDACTED]';
 
 /** Replace every occurrence of `secret` in `output`, and report how many. */
 export function redactSecret(output: string, secret: string, marker: string): { text: string; count: number } {

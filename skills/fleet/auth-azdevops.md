@@ -112,7 +112,7 @@ execute_command  command="curl -sf -u :{{secret.azdevops_pat}} 'https://dev.azur
 execute_command  command="git remote set-url origin https://token:{{secret.azdevops_pat}}@dev.azure.com/{org}/{project}/_git/{repo}"
 ```
 
-The token is resolved server-side and redacted in output (`[REDACTED:azdevops_pat]`) - it never appears in the LLM conversation or command logs.
+The token is resolved server-side and redacted in output (`[REDACTED]`) - it never appears in the LLM conversation or command logs.
 
 ## Notes
 

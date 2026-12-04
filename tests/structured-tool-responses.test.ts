@@ -555,8 +555,8 @@ describe('check 5: vcs_credential_exec never returns the plaintext credential', 
     // neither the structured payload nor the human summary -- carries the token.
     expect(payloadContains(result.structuredContent, FIXTURE_TOKEN)).toBe(false);
     expect(result.text).not.toContain(FIXTURE_TOKEN);
-    expect(result.structuredContent.stdout).toContain('[REDACTED:vcs_token]');
-    expect(result.structuredContent.stderr).toContain('[REDACTED:vcs_token]');
+    expect(result.structuredContent.stdout).toContain('[REDACTED]');
+    expect(result.structuredContent.stderr).toContain('[REDACTED]');
     expect(result.structuredContent.tokenRedactions).toBe(2);
 
     // ...while the token DID reach the member: the dispatched command carries

@@ -148,13 +148,13 @@ async function resolveSecretTokens(
 }
 
 /**
- * Replace occurrences of credential plaintext values in output with [REDACTED:NAME].
+ * Replace occurrences of credential plaintext values in output with [REDACTED] (never the secret name).
  */
 function redactOutput(output: string, credentials: ResolvedCredential[]): string {
   let redacted = output;
   for (const cred of credentials) {
     if (cred.plaintext.length > 0) {
-      redacted = redacted.replaceAll(cred.plaintext, `[REDACTED:${cred.name}]`);
+      redacted = redacted.replaceAll(cred.plaintext, `[REDACTED]`);
     }
   }
   return redacted;

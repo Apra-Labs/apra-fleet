@@ -276,7 +276,8 @@ describe('execute_command: output redaction', () => {
 
     // Secret should be redacted in returned output
     expect(result).not.toContain(secret);
-    expect(result).toContain(`[REDACTED:${name}]`);
+    expect(result).toContain("[REDACTED]");
+    expect(result).not.toContain(name);
 
     credentialDelete(name);
   });
@@ -297,7 +298,8 @@ describe('execute_command: output redaction', () => {
     }));
 
     expect(result).not.toContain(secret);
-    expect(result).toContain(`[REDACTED:${name}]`);
+    expect(result).toContain("[REDACTED]");
+    expect(result).not.toContain(name);
 
     credentialDelete(name);
   });
