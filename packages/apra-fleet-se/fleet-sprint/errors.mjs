@@ -762,7 +762,7 @@ export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or
 // model_tiers.
 export const INVALID_MODEL_DISPATCH_REASON = 'invalid_model';
 
-const NON_RETRYABLE_DISPATCH_RE =/authentication failed|failed to authenticate|oauth session expired|could not be refreshed|not logged in|workspace not trusted|has not been trusted/i;
+const NON_RETRYABLE_DISPATCH_RE = /authentication failed|failed to authenticate|oauth session expired|could not be refreshed|not logged in|workspace not trusted|has not been trusted/i;
 
 /**
  * True when a dispatch error can NEVER be fixed by retrying (auth /
