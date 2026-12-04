@@ -268,9 +268,12 @@ root keeps the rows the prune deleted: in the recorded fixture such a clone
 held 7 issues against the remote's 4. Its next `bd dolt push` is then a
 fast-forward of that merge commit and puts the pruned beads back on the
 remote. The sprint launch gate and member setup also recover this clone: after
-the successful pull, if the clone is ahead of the remote, they run the same
-re-bootstrap comparison, which needs pruned beads as evidence, and recover or
-refuse before any push.
+the successful pull, if `bd diff` against the remote-tracking branch shows a
+closed bead the remote lacks (or a row shape the engine does not recognise),
+they run the same re-bootstrap comparison, which needs pruned beads as
+evidence, and recover or refuse before any push. If that diff cannot be read,
+the check is skipped (see "Automatic, at the next sprint launch"), so such a
+clone needs the manual re-bootstrap below.
 
 Recovery of a conflicted or in-sync clone is automatic at the next sprint
 launch or member setup; every clone can also be recovered with the manual
@@ -284,7 +287,7 @@ A sprint launch recovers the clones it pulls: the backlog/orchestrator clone
 (the launch's beads-health gate) and any member clone the beads preflight
 sets up. When the pull fails with the unrelated-history error, or with the
 merge-conflict error after a prune and flatten, or the pull succeeds but an
-in-sync clone ahead of the remote still holds pruned beads (see "Merge
+in-sync clone whose diff shows closed beads the remote lacks still holds pruned beads (see "Merge
 conflict after prune + flatten"), the engine (`fleet-sprint/beads-flatten-recovery.mjs`,
 also behind `DoltSync.repair()` for operators and tools):
 
@@ -315,8 +318,15 @@ clone holds work the remote does not.
 
 The in-sync case (`dolt-sync.mjs` `doltPullBefore`) runs after a pull that
 succeeded. To keep ordinary launches cheap it only runs the comparison when
-the clone is ahead of the remote-tracking branch (or cannot be compared with
-it); a plain fast-forward clone cannot be carrying republishable rows. When it
+`bd diff remotes/origin/<branch> <branch> --json` shows an `added` row with
+status closed (a closed bead the remote-tracking branch lacks), or a row shape
+it does not recognise. A fast-forward, an edits-only (`modified`) diff and new
+open beads skip it, since none can carry republishable pruned rows. When the
+diff cannot be read at all, the engine logs `[Dolt] D-pull for member '<m>':
+could not tell whether the clone holds closed beads the remote lacks after its
+pull (<why>) -- skipping the in-sync prune+flatten check` and skips the
+comparison: that clone is NOT checked and could republish pruned rows on its
+next push, so re-bootstrap it with the manual steps below. When the check
 recovers, the next push keeps the remote pruned.
 
 Any step failing after the rename puts the original `.beads` back before the
@@ -383,6 +393,6 @@ backups.
   and would republish them on its next push. A clone that was behind it gets a
   merge conflict after a prune, and an unrelated-history error when its
   database came from its own `bd init`. The automatic recovery at launch and
-  member setup handles all three (the in-sync clone only when it is ahead of
-  the remote and the bootstrap comparison finds pruned beads); clones no
+  member setup handles all three (the in-sync clone only when `bd diff` shows a
+  closed bead the remote lacks and the bootstrap comparison finds pruned beads); clones no
   launch touches need the manual steps.
