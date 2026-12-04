@@ -415,12 +415,7 @@ export class AgyProvider implements ProviderAdapter {
 
     // Fallback: ANSI-strip stdout (covers cases where transcript is missing or incomplete)
     console.error('[agy] warning: transcript markers not found -- falling back to raw ANSI-stripped output');
-    const stripped = stripAnsi(raw)
-      .replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '')
-      .replace(/^FLEET_PID:\d+\r?\n/m, '')
-      .replace(/^FLEET_SESSION_ID:[^\r\n]+\r?\n/m, '')
-      .replace(/\r/g, '')
-      .trim();
+    const stripped = agyOwnOutput(raw);
     return {
       result: stripped,
       sessionId: extractedSessionId,
@@ -507,7 +502,11 @@ export class AgyProvider implements ProviderAdapter {
   detectInvalidModel(result: SSHExecResult, parsed: ParsedResponse): InvalidModelRejection | null {
     const used = (parsed.usage?.input_tokens ?? 0) + (parsed.usage?.output_tokens ?? 0);
     if (used > 0) return null;
+    // parsed.result can be a transcript turn rather than what agy printed: a
+    // resumed run whose stdout has no JSON envelope parses to the PREVIOUS
+    // turn from the transcript. So agy's own stdout is checked too.
     return detectAgyInvalidModelText(parsed.result ?? '')
+      ?? detectAgyInvalidModelText(agyOwnOutput(result.stdout ?? ''))
       ?? detectAgyInvalidModelText(result.stderr ?? '');
   }
 
@@ -748,6 +747,18 @@ const AGY_TRANSCRIPT_DENIAL_RES = [
   /user denied permission for ([a-z_]+)\(([^)]*)\)/,
 ];
 const SHELL_CHAIN_RE = /[|;`]|&&|\$\(/;
+
+/** What agy itself printed on stdout: the wrapper's FLEET_PID line, the
+ *  transcript reader's FLEET_SESSION_ID line and transcript block removed,
+ *  ANSI codes and carriage returns stripped. */
+function agyOwnOutput(raw: string): string {
+  return stripAnsi(raw)
+    .replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '')
+    .replace(/^FLEET_PID:\d+\r?\n/m, '')
+    .replace(/^FLEET_SESSION_ID:[^\r\n]+\r?\n/m, '')
+    .replace(/\r/g, '')
+    .trim();
+}
 
 function stripTranscript(text: string): string {
   return text.replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '');

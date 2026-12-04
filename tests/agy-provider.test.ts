@@ -626,4 +626,36 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     }
     expect(mockExecCommand.mock.calls.some(c => /agy models/.test(c[0]))).toBe(false);
   });
+
+  // On resume the transcript reader prints the conversation's PREVIOUS turn,
+  // and a plain-text refusal has no JSON envelope -- so the parsed reply is
+  // that old turn. The refusal must still be caught from agy's own stdout.
+  it.each(['linux', 'windows'] as const)('a plain-text refusal on a resumed run, with the old turn in the transcript, falls back (%s)', async (os) => {
+    {
+      const nl = os === 'windows' ? '\r\n' : '\n';
+      const member = agyMember(os, { modelTiers: { standard: 'stale-model' }, sessionId: 'conv-prev' });
+      const oldTurn = JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'the previous turn reply', conversation_id: 'conv-prev' });
+      const accepted = JSON.stringify({ conversation_id: 'conv-prev', status: 'SUCCESS', response: 'done', usage: { input_tokens: 10, output_tokens: 5 } });
+      mockExecCommand.mockImplementation(async (cmd: string) => {
+        if (/agy models/.test(cmd)) return makeResult(AGY_MODELS_OUTPUT);
+        const m = cmd.match(/--model "([^"]*)"/);
+        if (m && cmd.includes('--add-dir')) {
+          if (m[1] === 'gemini-4-neon-high') return makeResult(`FLEET_PID:4242${nl}${accepted}${nl}`);
+          const refusal = AGY_REJECTION.replace(/stale-model/g, m[1]).trimEnd().split('\n').join(nl);
+          return makeResult(`FLEET_PID:4242${nl}${refusal}${nl}FLEET_SESSION_ID:conv-prev${nl}FLEET_TRANSCRIPT_START${nl}${oldTurn}${nl}FLEET_TRANSCRIPT_END${nl}`);
+        }
+        return makeResult('{"result":"done"}');
+      });
+
+      const res = await executePrompt({ member_id: member.id, prompt: 'continue', resume: true, timeout_s: 5, model: 'standard' }) as any;
+
+      expect(res.structuredContent.isError).toBeFalsy();
+      expect(res.structuredContent.response).toBe('done');
+      expect(res.text).not.toContain('the previous turn reply');
+      expect(res.structuredContent.modelFallback).toMatchObject({ requestedModel: 'stale-model', fallbackModel: 'gemini-4-neon-high' });
+      const dispatches = mockExecCommand.mock.calls.filter(c => c[0].includes('--add-dir'));
+      expect(dispatches.map(c => c[0].match(/--model "([^"]*)"/)![1])).toEqual(['stale-model', 'gemini-4-neon-high']);
+      expect(dispatches[0][0]).toContain('--conversation "conv-prev"');
+    }
+  });
 });
