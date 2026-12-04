@@ -2552,6 +2552,30 @@
       }
     },
     {
+      "id": "782ee7cd-2bf2-4dd3-a434-05ab598cb30b",
+      "type": "learning",
+      "title": "Post-pull in-sync flatten check must not treat an unreadable bd diff as ahead",
+      "summary": "doltPullBefore's post-pull in-sync check (flattenConflictRecovery callers) ran recoverFlattenedClone whenever readUnpushedDoltChanges returned pending !== false. pending:null (diff unreadable) then re-bootstrapped healthy members at every launch, and any failure in that speculative recovery aborted the launch; 28 apra-fleet-se tests failed.",
+      "symbols": [
+        "doltPullBefore",
+        "readUnpushedDoltChanges",
+        "readUnpushedWith",
+        "recoverFlattenedClone"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs",
+        "packages/apra-fleet-se/test/beads-launch-pull.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T05:48:34.554Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/test/beads-launch-pull.test.mjs": "02371d0074e0cb6b68a8d050638d96c25d659e63"
+      }
+    },
+    {
       "id": "78f14fd2-717c-4201-9897-fb638379f393",
       "type": "knowledge",
       "title": "Supervisor sprint-row progress is pulled from each child's GET /state?summary=1, never recomputed",
