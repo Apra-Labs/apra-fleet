@@ -205,8 +205,10 @@ its members can stay reserved on the fleet server and the first launch
 fails with `409 member overlap rejects launch: sprint '<id or branch>'
 already claims [...]`. Clear each listed member with the fleet MCP tool
 `member_reservation {member_name: "<member>", action: "force_release"}`
-(from your agent; the supervisor has no HTTP route for it), then launch
-again.
+(from your agent), then launch again. If instead the sprint is still held in
+the supervisor's own ledger, the fleet tool cannot clear it (it answers "not
+reserved"): use the supervisor route
+`POST /api/reservations/<sprintId>/force-release` (admin role).
 
 See the `fleet-supervisor` skill for the full
 start/stop/restart/auto-start-on-login procedures, and `docs/supervisor-api.md`

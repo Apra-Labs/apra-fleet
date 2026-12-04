@@ -3969,6 +3969,10 @@ async function runSprintCycle(context) {
         // call at all unless a doer streak of this run failed.
         await reclaimInRunOrphanedClaims({ reasonTag: `Cycle ${cycle} in-run reclaim` });
 
+        // From here the sprint has started work: a failure is no longer an
+        // init failure (see markInitFailure / main()).
+        context.sprintWorkStarted = true;
+
         // =======================
         // 1. Planning Loop
         // =======================
@@ -5404,6 +5408,19 @@ async function runSprintCycle(context) {
 // A non-terminal error (isTerminalSprintFailure() === false: CancelledError
 // from a cooperative /stop, or an untyped Error/TypeError -- a real bug) is
 // re-thrown immediately with no finalizeAbort()/history-record side effects.
+/**
+ * Marks an error thrown before the sprint started work (argument validation,
+ * lock, preflight, member/beads set-up, the launch beads-health gate) so the
+ * CLI can exit at once instead of lingering for its failure grace window.
+ * Best-effort: a frozen or non-object error is left unmarked.
+ */
+export function markInitFailure(err) {
+    if (err && typeof err === 'object') {
+        try { err.sprintInitFailure = true; } catch { /* unmarkable: keeps the grace window */ }
+    }
+    return err;
+}
+
 export async function main(context) {
     const { command, log = () => {}, publishState, phase: rawPhase, args } = context;
 
@@ -5414,8 +5431,14 @@ export async function main(context) {
     // the same shared git branch/beads DB. validateArgs() is pure, so
     // running it here ahead of runSprintCycle()'s own call changes nothing
     // for invalid args except failing one call frame higher.
-    const validatedForLock = validateArgs(args);
-    const sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    let validatedForLock;
+    let sprintLock;
+    try {
+        validatedForLock = validateArgs(args);
+        sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    } catch (err) {
+        throw markInitFailure(err);
+    }
 
     // apra-fleet-5d5.1: the SAME reactive git/dolt credential self-heal
     // callback runSprintCycle wires into every withGitSync bracket (see its
@@ -5454,6 +5477,7 @@ export async function main(context) {
     try {
         return await runSprintCycle(runContext);
     } catch (err) {
+        if (!runContext.sprintWorkStarted) markInitFailure(err);
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {
