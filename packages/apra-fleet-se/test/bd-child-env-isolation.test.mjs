@@ -157,7 +157,8 @@ test(
             const scratchConfig = fs.readFileSync(path.join(scratchDir, '.beads', 'config.yaml'), 'utf-8');
             assert.match(
                 scratchConfig,
-                /sync\.remote:\s*"origin"/,
+                // bd < 1.3.1 writes flat `sync.remote: "origin"`; since 1.3.1 nested `sync:` / `  remote: origin`.
+                /sync\.remote:\s*"?origin"?|^sync:\s*\r?\n\s+remote:\s*"?origin"?/m,
                 'scratchDir (the real cwd workspace) must show the attack commands actually landed on IT',
             );
 

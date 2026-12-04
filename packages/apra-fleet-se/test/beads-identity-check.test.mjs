@@ -880,8 +880,8 @@ describe('verifyBeadsIdentity: bd/dolt version pin (checkToolVersions)', () => {
                 assert.equal(err.reason, BEADS_IDENTITY_FAILURE_REASONS.VERSION_MISMATCH);
                 assert.equal(err.member, 'm1');
                 assert.match(err.message, /member 'm1': bd 1\.4\.0, expected bd 1\.3\.x/);
-                assert.match(err.message, /To fix: install the pinned bd \(@beads\/bd@1\.3\.0\)/);
-                assert.match(err.message, /npm install -g @beads\/bd@1\.3\.0/);
+                assert.ok(err.message.includes(`To fix: install the pinned bd (@beads/bd@${BEADS_VERSION})`));
+                assert.ok(err.message.includes(`npm install -g @beads/bd@${BEADS_VERSION}`));
                 assert.match(err.message, /relaunch/);
                 assert.deepEqual(err.details.offenders, [{ member: 'm1', tool: 'bd', found: '1.4.0', expected: '1.3' }]);
                 return true;
