@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { BEADS_VERSION as ENGINE_BEADS_VERSION, BEADS_PACKAGE as ENGINE_BEADS_PACKAGE, DOLT_VERSION as ENGINE_DOLT_VERSION, BEADS_CONFLICTED_PULL_FIXED_IN as ENGINE_BEADS_FIXED_IN, bdConflictedPullWarningText as engineWarningText } from '../fleet-sprint/tool-version-pin.mjs';
+import { BEADS_VERSION as ENGINE_BEADS_VERSION, BEADS_PACKAGE as ENGINE_BEADS_PACKAGE, DOLT_VERSION as ENGINE_DOLT_VERSION, BEADS_CONFLICTED_PULL_FIXED_IN as ENGINE_BEADS_FIXED_IN, bdConflictedPullWarningText as engineWarningText, bdConflictedPullAffected as engineBdConflictedPullAffected } from '../fleet-sprint/tool-version-pin.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -224,6 +224,11 @@ test('engine BEADS_CONFLICTED_PULL_FIXED_IN and warning text match src/cli/beads
     check(tpl, 'beads-pin.ts still exports bdConflictedPullWarningText');
     const productText = tpl[1].replace('${version}', '1.3.0').replace('${BEADS_CONFLICTED_PULL_FIXED_IN}', match[1]);
     assert.equal(engineWarningText('1.3.0'), productText);
+});
+
+test('engine bdConflictedPullAffected: true for 1.3.4 (the pin), false for 1.4.0', () => {
+    assert.equal(engineBdConflictedPullAffected('1.3.4'), true);
+    assert.equal(engineBdConflictedPullAffected('1.4.0'), false);
 });
 
 // ---------------------------------------------------------------------------

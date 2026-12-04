@@ -5,6 +5,8 @@ import { readFileSync } from 'fs';
 import os from 'os';
 import crypto from 'node:crypto';
 import { runCmd as bdRunCmd } from './bd-replay.mjs';
+import { BEADS_RECOMPUTE_BLOCKED_MARKER } from '../../fleet-sprint/beads-identity-check.mjs';
+import { FILE_PROBE_ABSENT } from '../../fleet-sprint/se-posix.mjs';
 import { FleetWorkflow, AgentDispatchError, FleetTransportError } from '@apralabs/apra-fleet-workflow';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 import { withKbOffNotice } from '../../fleet-sprint/kb-off.mjs';
@@ -1538,6 +1540,12 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             // its real-shell behaviour is covered by its own tests.
             if (/^if excl=\$\(git rev-parse --git-path info\/exclude /.test(opts.command)) {
                 return mockCmdResult(0, '', '');
+            }
+            // The one-time is_blocked repair's marker probe and marker write
+            // (ensureBlockedRecomputed) are POSIX shell too: answered
+            // hermetically (marker absent, write succeeds) for the same reason.
+            if (opts.command.includes(BEADS_RECOMPUTE_BLOCKED_MARKER)) {
+                return mockCmdResult(0, /^if \[ -e /.test(opts.command) ? `${FILE_PROBE_ABSENT}\n` : '', '');
             }
 
             // git/gh commands (apra-fleet-unw.14's branch-ensure/push
