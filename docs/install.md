@@ -732,8 +732,11 @@ apra-fleet update
 
 This checks the latest GitHub release, downloads the installer for your
 platform, and re-runs it automatically. The server restarts with the new
-binary. If you are already on the latest version it reports so and exits. Full
-detail: [docs/features/update.md](features/update.md).
+binary. If you are already on the latest version it reports so and exits.
+Every provider recorded in `install-config.json` is refreshed in that one run
+when they share the same `--skill` and `--workflows` modes; a provider
+installed with other modes is named, with the `apra-fleet install` command
+that refreshes it. Full detail: [docs/features/update.md](features/update.md).
 
 ### Stopping a running server before an overwrite install
 
