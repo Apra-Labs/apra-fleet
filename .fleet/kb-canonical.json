@@ -4459,6 +4459,33 @@
       "updated_at": "2026-09-25T22:26:37.343Z"
     },
     {
+      "id": "d5692552-0345-4f69-bce8-bc69f995d03c",
+      "type": "knowledge",
+      "title": "Local POSIX dispatches run in their own process group so the tree kill can signal it",
+      "summary": "LocalStrategy.execCommand spawns with detached:true on a non-Windows host, so the dispatch's process group is not the fleet server's. posixTreeKill (linux.ts killPid) signals the group of every process in the tree, never the killer's own or its parent's group, which is what reaches a descendant whose parent already exited.",
+      "symbols": [
+        "posixTreeKill",
+        "killLocalProcessTreeAsync",
+        "LocalStrategy.execCommand",
+        "parseKillSurvivors",
+        "collectTreeKills"
+      ],
+      "source_files": [
+        "src/os/linux.ts",
+        "src/services/strategy.ts",
+        "src/utils/tree-kill-tracker.ts",
+        "tests/execute-prompt-reap-process-tree.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T03:00:23.153Z",
+      "source_file_hashes": {
+        "src/os/linux.ts": "61dfda3a0e0f59a5f0e86ef8e2c1cc43de299005",
+        "src/services/strategy.ts": "0c22cb8ac128af5586f747050d96950329a5ace8",
+        "src/utils/tree-kill-tracker.ts": "32c2876a0f07202539ec89be6875a4726ae532e8",
+        "tests/execute-prompt-reap-process-tree.test.ts": "e5ce7c92724b18aaade132a6bc19318404002e31"
+      }
+    },
+    {
       "id": "d5d34405-0b41-49cb-b3e7-d7b934af7955",
       "type": "knowledge",
       "title": "buildSprintPrBody never exceeds the limit because of outside text: compact block or description left unchanged",
