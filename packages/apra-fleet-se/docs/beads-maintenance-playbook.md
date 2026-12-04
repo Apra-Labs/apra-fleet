@@ -41,7 +41,8 @@ existing commit chain and replace it with a single snapshot commit. A clone
 left behind by that rewrite cannot merge forward. Its next `bd dolt pull`
 fails either as unrelated history or as a merge conflict, depending on
 whether the remote was pruned first (see "How the engine recognises the
-failure"). The only way any *other* clone recovers is to set its local
+failure"); a clone that was in sync pulls without error but keeps the pruned
+rows and would republish them. The only way any *other* clone recovers is to set its local
 `.beads/` aside and re-bootstrap fresh from the rewritten remote. Do not
 settle or merge that clone by hand: merging against the flattened root
 republishes the rows the prune deleted.
@@ -266,12 +267,14 @@ safe either. Its `bd dolt pull` exits 0, but the merge against the flattened
 root keeps the rows the prune deleted: in the recorded fixture such a clone
 held 7 issues against the remote's 4. Its next `bd dolt push` is then a
 fast-forward of that merge commit and puts the pruned beads back on the
-remote. The launch recovery does not run for it, because the pull succeeded,
-so it must be re-bootstrapped by hand (set `.beads` aside, then
-`bd bootstrap --yes`, as in "Manual" below) before it pushes.
+remote. The sprint launch gate and member setup also recover this clone: after
+the successful pull, if the clone is ahead of the remote, they run the same
+re-bootstrap comparison, which needs pruned beads as evidence, and recover or
+refuse before any push.
 
-Recovery of a conflicted clone is automatic at the next sprint launch; every
-clone, conflicted or not, can be recovered with the manual re-bootstrap below.
+Recovery of a conflicted or in-sync clone is automatic at the next sprint
+launch or member setup; every clone can also be recovered with the manual
+re-bootstrap below.
 
 ## Recovering every other clone
 
@@ -280,8 +283,9 @@ clone, conflicted or not, can be recovered with the manual re-bootstrap below.
 A sprint launch recovers the clones it pulls: the backlog/orchestrator clone
 (the launch's beads-health gate) and any member clone the beads preflight
 sets up. When the pull fails with the unrelated-history error, or with the
-merge-conflict error after a prune and flatten (see "Merge conflict after
-prune + flatten"), the engine (`fleet-sprint/beads-flatten-recovery.mjs`,
+merge-conflict error after a prune and flatten, or the pull succeeds but an
+in-sync clone ahead of the remote still holds pruned beads (see "Merge
+conflict after prune + flatten"), the engine (`fleet-sprint/beads-flatten-recovery.mjs`,
 also behind `DoltSync.repair()` for operators and tools):
 
 1. exports the clone (`bd export --all -o .beads/flatten-recovery-local.jsonl`)
@@ -302,11 +306,18 @@ also behind `DoltSync.repair()` for operators and tools):
    the launch fails with `BEADS_FLATTEN_RECOVERY_REFUSED`, naming the ids,
    the export path and the fix. Nothing is replayed automatically.
 
-For the merge-conflict case, step 3 also has to find pruned beads (closed
-beads the clone held that the fresh clone lacks). If it finds none, the
-engine puts the original clone back, changes nothing, and the launch carries
-on with the conflict as an ordinary one (settle, then `DoltDivergedError`).
-A refusal is the same in both cases: the clone holds work the remote does not.
+For the merge-conflict case and for an in-sync clone, step 3 also has to find
+pruned beads (closed beads the clone held that the fresh clone lacks). If it
+finds none, the engine puts the original clone back and changes nothing: a
+conflict carries on as an ordinary one (settle, then `DoltDivergedError`), and
+an in-sync clone simply continues. A refusal is the same in every case: the
+clone holds work the remote does not.
+
+The in-sync case (`dolt-sync.mjs` `doltPullBefore`) runs after a pull that
+succeeded. To keep ordinary launches cheap it only runs the comparison when
+the clone is ahead of the remote-tracking branch (or cannot be compared with
+it); a plain fast-forward clone cannot be carrying republishable rows. When it
+recovers, the next push keeps the remote pruned.
 
 Any step failing after the rename puts the original `.beads` back before the
 launch fails (`BEADS_FLATTEN_RECOVERY_FAILED`, naming the step). A launch that
@@ -327,10 +338,11 @@ the clone is verified.
 ### Manual, for clones no sprint launch touches
 
 Every other checkout (dev checkouts, deploy checkouts, local scratch clones,
-and member clones the launch does not pull) still needs this by hand. So does
-any clone whose pull succeeded after the flatten (one that was in sync before
-it): nothing in the launch detects it, and it would republish pruned beads on
-its next push.
+and member clones the launch does not pull) still needs this by hand,
+whichever way its pull went after the flatten (conflict, unrelated history, or
+an in-sync clone that kept the pruned rows): nothing runs the automatic
+recovery for them, and an in-sync one would republish pruned beads on its next
+push. Do this before such a clone pushes.
 
 First, in each clone, run `bd export` and compare it with the source's
 pre-flatten export: a write that landed after the prerequisite check is lost
@@ -368,8 +380,9 @@ backups.
 - On the pinned bd, `bd flatten --force` plus
   `bd dolt remote reset-data origin --yes` kept the root commit. A clone that
   was in sync before the flatten pulls with exit 0 but keeps the pruned rows
-  and would republish them on its next push; the launch does not recover it,
-  so re-bootstrap it by hand. A clone that was behind it gets a merge
-  conflict after a prune, and an unrelated-history error when its database
-  came from its own `bd init`. The automatic recovery at launch and member
-  setup handles those two.
+  and would republish them on its next push. A clone that was behind it gets a
+  merge conflict after a prune, and an unrelated-history error when its
+  database came from its own `bd init`. The automatic recovery at launch and
+  member setup handles all three (the in-sync clone only when it is ahead of
+  the remote and the bootstrap comparison finds pruned beads); clones no
+  launch touches need the manual steps.
