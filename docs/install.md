@@ -196,7 +196,13 @@ scheduled-task creation can be refused ("Access is denied"); install then
 falls back to a per-user HKCU Run entry. That entry starts the server only at
 the next interactive logon and never restarts it, and a server started from
 the SSH session stops when that session ends. `apra-fleet status` shows which
-one you got.
+one you got. The scheduled task itself runs only in an interactive logon of
+that user: on a host reached only over SSH it never runs, so `apra-fleet start`
+(and a client auto-start) waits a few seconds for it, then starts the server
+directly, outside the SSH session's job object so it outlives the session,
+and says so. When the session's job forbids that, the message says the server
+stops with the session. Nothing revives that server; the next start or client
+auto-start launches it again.
 
 `apra-fleet status` also prints a **Supervisor** line, read from the `supervisor.json` heartbeat
 the fleet-sprint supervisor keeps in the data directory: UP (fresh heartbeat, live pid), DOWN (heartbeat

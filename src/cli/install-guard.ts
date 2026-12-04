@@ -99,12 +99,36 @@ export function liveInstancePidForDataDir(): number | null {
   }
 }
 
+/**
+ * Windows: apra-fleet.exe processes as "<pid>|<path>" from Get-Process, the
+ * fallback when tasklist fails (seen for a key-auth SSH user while a server
+ * runs). Null when PowerShell could not run.
+ */
+export function getProcessApraFleet(): RunningApraFleetProcess[] | null {
+  const out = runFileCapture(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', "Get-Process -Name apra-fleet -ErrorAction SilentlyContinue | ForEach-Object { $_.Id.ToString() + '|' + $_.Path }"],
+  );
+  if (out === null) return null;
+  const procs: RunningApraFleetProcess[] = [];
+  for (const line of String(out).split('\n')) {
+    const [pidText, ...rest] = line.trim().split('|');
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    procs.push({ pid, exePath: rest.join('|').trim() || null });
+  }
+  return procs;
+}
+
 /** Running apra-fleet processes (excluding this one) with their executable paths. */
 export function getRunningApraFleetProcesses(): RunningApraFleetProcess[] {
   const currentPid = process.pid;
 
   if (process.platform === 'win32') {
-    const out = runFileCapture('tasklist', ['/FI', 'IMAGENAME eq apra-fleet.exe', '/NH', '/FO', 'CSV']) ?? '';
+    const listed = runFileCapture('tasklist', ['/FI', 'IMAGENAME eq apra-fleet.exe', '/NH', '/FO', 'CSV']);
+    // tasklist failed (e.g. over SSH): Get-Process has pid + path.
+    if (listed === null) return (getProcessApraFleet() ?? []).filter(p => p.pid !== currentPid);
+    const out = listed;
     const pids: number[] = [];
     for (const line of out.split('\n')) {
       const match = line.match(/"apra-fleet\.exe","(\d+)"/);

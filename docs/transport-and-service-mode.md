@@ -190,6 +190,22 @@ Last Result. JScript was chosen over a .vbs (VBScript is being deprecated) and o
 `conhost --headless` (undocumented). The .bat sets `APRA_FLEET_SERVICE=1`, re-creates the log dir
 if it was deleted (otherwise the `>>` redirect fails before the server starts), and appends the
 server's output to `fleet.log`. The HKCU Run fallback uses the same launcher.
+InteractiveToken means the task runs only in an interactive logon of the user: with none (a host
+reached only over SSH) `schtasks /run` succeeds but the task never runs. `apra-fleet start` reads
+the task's Last Run Time and Last Result (`schtasks /query /fo csv /v`, by column position) before
+and after `/run`. Last Result 267009 (already running) counts as run. If it has not run within
+5 seconds, start launches the same launcher (or .bat) directly with CreateProcess and
+CREATE_BREAKAWAY_FROM_JOB (through `powershell -EncodedCommand`; Node's spawn cannot ask for
+breakaway), so the server leaves the SSH session's job object and outlives the session; if the job
+forbids breakaway it launches without it and says the server stops with the session. Endpoint
+security (AMSI/EDR) or Constrained Language Mode may block this encoded PowerShell launcher; start
+then falls back to a plain detached launch and names the reason in the same message.
+Install, uninstall and their `--force` stop find running servers with `tasklist`; when it fails
+(seen for a key-auth SSH user) they use `Get-Process`. They also count the server recorded live in
+`server.json` for the data dir unless that pid is verifiably not apra-fleet. The message
+names the missing interactive logon only for Last Result 267011 (never run). The task does not
+revive that server. After a service-manager start, `apra-fleet start` waits up to 20 seconds for
+the server to answer.
 Non-ASCII profile paths: the launcher is pure ASCII (non-ASCII path characters are `\uXXXX`
 escapes, since WSH reads a .js in the ANSI code page) and the UTF-8 .bat switches cmd to UTF-8
 (`chcp 65001`) before using any path. If Windows Script Host is disabled (probed at install), the

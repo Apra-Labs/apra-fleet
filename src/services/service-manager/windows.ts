@@ -51,6 +51,150 @@ export interface WindowsServiceOptions {
   interactive?: () => boolean;
   /** Pending-notice file for guidance a detached install could not show (default: SERVICE_NOTICE_PATH). */
   noticePath?: string;
+  /** Waits between task-run checks after /run (default: setTimeout). */
+  sleep?: (ms: number) => Promise<void>;
+  /** How long start() waits for the task to run before launching the server directly (default: TASK_RUN_WAIT_MS). */
+  taskRunWaitMs?: number;
+  /** Starts a command line out of the caller's job object (default: defaultLaunchBreakaway); { error } = not launched. */
+  launchBreakaway?: (commandLine: string, cwd: string) => BreakawayResult;
+}
+
+/** Task Scheduler's SCHED_S_TASK_HAS_NOT_RUN (0x41303) as schtasks prints it in Last Result. */
+export const TASK_HAS_NOT_RUN = '267011';
+/** Task Scheduler's SCHED_S_TASK_RUNNING (0x41301) as schtasks prints it in Last Result. */
+export const TASK_IS_RUNNING = '267009';
+/** Default wait for the task to run after /run before start() launches the server directly. */
+export const TASK_RUN_WAIT_MS = 5_000;
+
+export interface TaskRunInfo {
+  /** Last Run Time exactly as schtasks prints it (localized; compared, never parsed). */
+  lastRunTime: string;
+  /** Last Result as schtasks prints it (a decimal code, not localized). */
+  lastResult: string;
+}
+
+/**
+ * Last Run Time and Last Result from `schtasks /query /tn X /fo csv /v /nh`
+ * (first row; one row per trigger). Columns by position, since the header
+ * text is localized: HostName, TaskName, Next Run Time, Status, Logon Mode,
+ * Last Run Time, Last Result, ... Null when the output has no such row.
+ */
+export function parseTaskRunInfo(raw: Buffer | string): TaskRunInfo | null {
+  const line = decodeSchtasks(raw).split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith('"'));
+  if (!line) return null;
+  const cols = line.replace(/^"|"$/g, '').split('","');
+  if (cols.length < 7) return null;
+  const lastResult = cols[6].trim();
+  if (!/^-?\d+$/.test(lastResult)) return null;
+  return { lastRunTime: cols[5].trim(), lastResult };
+}
+
+/**
+ * Whether the task did not run after /run: Last Result still reads "has not
+ * yet run", or Last Run Time is what it was before /run. Null info (query
+ * failed or unreadable) never claims anything.
+ */
+export function taskDidNotRun(before: TaskRunInfo | null, after: TaskRunInfo | null): boolean {
+  if (!after) return false;
+  // Already running (e.g. its logon trigger fired a moment ago): /run is
+  // ignored and Last Run Time stays, but the task did run.
+  if (after.lastResult === TASK_IS_RUNNING) return false;
+  if (after.lastResult === TASK_HAS_NOT_RUN) return true;
+  return before !== null && before.lastRunTime === after.lastRunTime;
+}
+
+/**
+ * Printed when start() launches the server directly because the task did not
+ * run. The no-logon cause is named only when Last Result says the task has
+ * never run; `launch` says whether the server left the launching session's
+ * job object (an SSH session ends its processes when it closes), or why the
+ * breakaway launcher failed.
+ */
+export function directLaunchNote(lastResult: string, waitMs: number, launch: BreakawayResult): string {
+  const why = lastResult === TASK_HAS_NOT_RUN
+    ? `The ${WINDOWS_TASK_NAME} scheduled task did not run: it runs only in an interactive logon session of this user, ` +
+      'and there is none (an SSH session is not one).'
+    : `The ${WINDOWS_TASK_NAME} scheduled task did not run within ${Math.round(waitMs / 1000)} s (Last Result ${lastResult}).`;
+  const life = 'error' in launch
+    ? `It could not be started outside this session (${launch.error}), so it stops when this session ends (an SSH session included), and nothing revives it`
+    : launch.breakaway
+      ? 'It outlives this session, but nothing revives it if it stops'
+      : 'This session does not allow leaving it, so the server stops when this session ends (an SSH session included), and nothing revives it';
+  return `${why} Started the server directly instead. ${life}; the next 'apra-fleet start' or client auto-start launches it again.`;
+}
+
+/** A launch by launchBreakaway: the new pid, and whether it left the caller's job object. */
+export interface BreakawayLaunch { pid: number; breakaway: boolean }
+/** A launch, or why the breakaway launcher could not start anything (one line). */
+export type BreakawayResult = BreakawayLaunch | { error: string };
+
+/**
+ * PowerShell that starts `commandLine` with CreateProcessW, DETACHED_PROCESS |
+ * CREATE_NEW_PROCESS_GROUP, first with CREATE_BREAKAWAY_FROM_JOB (out of the
+ * SSH session's job object, which kills its processes when the session ends),
+ * then without it if the job forbids breakaway. Node's spawn cannot ask for
+ * breakaway. Both values travel base64-encoded (UTF-16LE), so no character in
+ * a path (PowerShell treats several Unicode quotes like ') can break the
+ * script. Prints `LAUNCHED rc=<win32 error> pid=<pid> breakaway=yes|no`.
+ */
+export function breakawayLaunchScript(commandLine: string, cwd: string): string {
+  const b64 = (s: string) => Buffer.from(s, 'utf16le').toString('base64');
+  const decode = (v: string) => `[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${b64(v)}'))`;
+  const cs = [
+    'using System; using System.Runtime.InteropServices; using System.Text;',
+    'public static class ApraFleetLaunch {',
+    '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct SI { public int cb; public string r; public string d; public string t; public int x, y, xs, ys, xc, yc, fa, f; public short sw, r2; public IntPtr r3, i, o, e; }',
+    '  [StructLayout(LayoutKind.Sequential)] public struct PI { public IntPtr hp, ht; public int pid, tid; }',
+    '  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inh, uint flags, IntPtr env, string cwd, ref SI si, out PI pi);',
+    '  public static string Run(string cmd, string cwd) {',
+    '    int last = 0;',
+    '    foreach (uint extra in new uint[] { 0x01000000u, 0u }) {',
+    '      SI si = new SI(); si.cb = Marshal.SizeOf(typeof(SI)); si.f = 1; si.sw = 0; PI pi;',
+    '      if (CreateProcessW(null, new StringBuilder(cmd), IntPtr.Zero, IntPtr.Zero, false, 0x00000008u | 0x00000200u | extra, IntPtr.Zero, cwd, ref si, out pi))',
+    '        return "LAUNCHED rc=0 pid=" + pi.pid + " breakaway=" + (extra != 0 ? "yes" : "no");',
+    '      last = Marshal.GetLastWin32Error();',
+    '    }',
+    '    return "LAUNCHED rc=" + last + " pid=0";',
+    '  }',
+    '}',
+  ].join('\n');
+  return `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition (${decode(cs)}); ` +
+    `Write-Output ([ApraFleetLaunch]::Run((${decode(commandLine)}), (${decode(cwd)})))`;
+}
+
+/** The launch from breakawayLaunchScript's output, or null when nothing started. */
+export function parseBreakawayLaunch(stdout: string): BreakawayLaunch | null {
+  const m = /^LAUNCHED rc=(\d+) pid=(\d+)(?: breakaway=(yes|no))?\s*$/m.exec(stdout.replace(/\r/g, ''));
+  return m && m[1] === '0' && m[2] !== '0' ? { pid: Number(m[2]), breakaway: m[3] === 'yes' } : null;
+}
+
+/** First non-empty line of a failure's output (stderr first), or its message. */
+function firstLine(...texts: Array<string | undefined>): string {
+  for (const t of texts) {
+    const line = String(t ?? '').split(/\r?\n/).map(l => l.trim()).find(Boolean);
+    if (line) return line.slice(0, 200);
+  }
+  return 'unknown error';
+}
+
+/**
+ * Runs breakawayLaunchScript through powershell -EncodedCommand. Security
+ * software may block an encoded PowerShell launcher (or Constrained Language
+ * Mode refuses Add-Type): the result then carries the reason and the caller
+ * falls back to a plain detached launch.
+ */
+export function defaultLaunchBreakaway(commandLine: string, cwd: string): BreakawayResult {
+  try {
+    const encoded = Buffer.from(breakawayLaunchScript(commandLine, cwd), 'utf16le').toString('base64');
+    const out = execFileSync(windowsExecutable('powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { stdio: 'pipe', windowsHide: true, timeout: 60_000 });
+    const text = out.toString('utf8');
+    return parseBreakawayLaunch(text) ?? { error: `launcher said: ${firstLine(text)}` };
+  } catch (err) {
+    const e = err as { stderr?: Buffer | string; message?: string };
+    return { error: `powershell launcher failed: ${firstLine(e.stderr?.toString(), e.message)}` };
+  }
 }
 
 // GitHub #585: every schtasks/taskkill/reg call pipes ALL stdio (stderr too)
@@ -488,6 +632,9 @@ export class WindowsServiceManager implements ServiceManager {
   private readonly stoppedByUser: () => boolean;
   private readonly interactive: () => boolean;
   private readonly noticePath: string;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly taskRunWaitMs: number;
+  private readonly launchBreakaway: (commandLine: string, cwd: string) => BreakawayResult;
 
   constructor(
     private readonly runSchtasks: SchtasksRunner = defaultSchtasksRunner,
@@ -503,6 +650,9 @@ export class WindowsServiceManager implements ServiceManager {
     this.stoppedByUser = opts.stoppedByUser ?? (() => readStoppedMarker() !== null);
     this.interactive = opts.interactive ?? (() => !!process.stdout.isTTY);
     this.noticePath = opts.noticePath ?? SERVICE_NOTICE_PATH;
+    this.sleep = opts.sleep ?? ((ms) => new Promise(resolve => setTimeout(resolve, ms)));
+    this.taskRunWaitMs = opts.taskRunWaitMs ?? TASK_RUN_WAIT_MS;
+    this.launchBreakaway = opts.launchBreakaway ?? defaultLaunchBreakaway;
   }
 
   async register(binaryPath: string, args: string[], logPath: string): Promise<RegisterResult> {
@@ -707,12 +857,7 @@ export class WindowsServiceManager implements ServiceManager {
         // HKCU Run fallback: no task to run -- launch the way the Run entry
         // does: the hidden launcher, or (no launcher) cmd with the wrapper
         // quoted verbatim so a path with & or spaces stays one argument.
-        const launcher = launcherPathFor(this.wrapperPath);
-        if (fs.existsSync(launcher)) {
-          this.spawnDetached(wscriptPath(this.env), ['//B', '//Nologo', '//E:JScript', launcher]);
-        } else {
-          this.spawnDetached(windowsExecutable('cmd.exe'), ['/d', '/s', '/c', `""${this.wrapperPath}""`], true);
-        }
+        this.launchWrapperDirectly();
         return;
       }
       throw new Error(`no ${WINDOWS_TASK_NAME} task or HKCU Run entry is registered -- run apra-fleet install`);
@@ -722,6 +867,7 @@ export class WindowsServiceManager implements ServiceManager {
     // Best-effort: a reused (elevated) task may refuse /change, and /run
     // below then surfaces the real failure.
     try { this.runSchtasks(['/change', '/tn', WINDOWS_TASK_NAME, '/enable']); } catch { /* see above */ }
+    const before = this.taskRunInfo();
     if (this.reusedExistingTask) {
       // Reused task: run synchronously so a failure is surfaced, not swallowed.
       try {
@@ -729,11 +875,63 @@ export class WindowsServiceManager implements ServiceManager {
       } catch (err) {
         throw new Error(`schtasks /run /tn ${WINDOWS_TASK_NAME} failed: ${(err as Error).message}`);
       }
-      return;
+    } else {
+      // Detached so schtasks /run does not block the installer (on some Windows
+      // versions it waits for the launched process).
+      this.spawnDetached(windowsExecutable('schtasks'), ['/run', '/tn', WINDOWS_TASK_NAME]);
     }
-    // Detached so schtasks /run does not block the installer (on some Windows
-    // versions it waits for the launched process).
-    this.spawnDetached(windowsExecutable('schtasks'), ['/run', '/tn', WINDOWS_TASK_NAME]);
+    await this.launchDirectlyIfTaskDidNotRun(before);
+  }
+
+  /** Last Run Time / Last Result of the task, or null when they cannot be read. */
+  private taskRunInfo(): TaskRunInfo | null {
+    try {
+      return parseTaskRunInfo(this.runSchtasks(['/query', '/tn', WINDOWS_TASK_NAME, '/fo', 'csv', '/v', '/nh']));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The task's principal is InteractiveToken: with no interactive logon of
+   * this user (a host reached only over SSH) /run succeeds but the task never
+   * runs, and nothing would start the server. Wait for the task to run; if it
+   * has not, launch the wrapper the way the HKCU Run entry does (same
+   * service marker and log), out of the session's job object when allowed,
+   * and say so. Unreadable task info launches nothing.
+   */
+  private async launchDirectlyIfTaskDidNotRun(before: TaskRunInfo | null): Promise<void> {
+    const step = 500;
+    let after: TaskRunInfo | null = null;
+    for (let waited = 0; ; waited += step) {
+      after = this.taskRunInfo();
+      if (!after || !taskDidNotRun(before, after)) return;
+      if (waited >= this.taskRunWaitMs) break;
+      await this.sleep(step);
+    }
+    // Out of the SSH session's job object when the job allows it, so the
+    // server outlives the session that started it.
+    const launched = this.launchBreakaway(this.directLaunchCommandLine(), detachedLaunchCwd());
+    console.warn(directLaunchNote(after!.lastResult, this.taskRunWaitMs, launched));
+    if ('error' in launched) this.launchWrapperDirectly();
+  }
+
+  /** The command line that launches the wrapper as the HKCU Run entry does (launcher, else the .bat via cmd). */
+  private directLaunchCommandLine(): string {
+    const launcher = launcherPathFor(this.wrapperPath);
+    return fs.existsSync(launcher)
+      ? `"${wscriptPath(this.env)}" ${launcherArguments(launcher)}`
+      : `"${windowsExecutable('cmd.exe')}" /d /s /c ""${this.wrapperPath}""`;
+  }
+
+  /** Launch the wrapper as the HKCU Run entry does: the hidden launcher, else cmd with the wrapper quoted verbatim. */
+  private launchWrapperDirectly(): void {
+    const launcher = launcherPathFor(this.wrapperPath);
+    if (fs.existsSync(launcher)) {
+      this.spawnDetached(wscriptPath(this.env), ['//B', '//Nologo', '//E:JScript', launcher]);
+    } else {
+      this.spawnDetached(windowsExecutable('cmd.exe'), ['/d', '/s', '/c', `""${this.wrapperPath}""`], true);
+    }
   }
 
   async stop(opts?: StopOptions): Promise<boolean> {
