@@ -75,8 +75,9 @@
 // control clone holds 7 issues against the remote's 4); its next push
 // republishes them. dolt-sync.mjs doltPullBefore therefore also runs this
 // (requireFlattenEvidence + syncedPull) after a real, successful pull at
-// the same opted-in callers, when `bd diff` shows the clone holds changes
-// the remote-tracking branch lacks. Same outcomes: recovered, refused, or
+// the same opted-in callers, when `bd diff` shows the clone holds a CLOSED
+// bead the remote-tracking branch lacks (dolt-sync.mjs parseBdDiffKeptClosed;
+// edit-only diffs and an unreadable diff skip it). Same outcomes: recovered, refused, or
 // no-flatten-evidence (clone put back, launch continues).
 // Residuals: a flatten with nothing pruned is not recognised (it falls to the
 // ordinary conflict path); and, as for every recovery here, an unpushed local
