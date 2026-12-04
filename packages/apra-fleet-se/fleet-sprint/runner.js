@@ -4873,7 +4873,10 @@ async function runSprintCycle(context) {
         // CURRENT state here, before ever deciding to exit -- rather than either
         // silently exiting on a stale verdict nothing this cycle backs, or
         // looping forever with no way to confirm completion.
-        if (openAtGoal.length === 0 && !reviewedThisCycle) {
+        // A verdict never stands for a tip it did not see: commits pushed by a
+        // failed streak that no Review covered (sprintState.unreviewedTipMove)
+        // make the cycle count as unreviewed here too.
+        if (openAtGoal.length === 0 && (!reviewedThisCycle || sprintState.unreviewedTipMove)) {
             // The phase body lives in ./phases/re-review.mjs
             // (apra-fleet-3swo.6.8), which receives its state explicitly
             // instead of closing over runSprintCycle's locals. The `if` above
@@ -4895,6 +4898,7 @@ async function runSprintCycle(context) {
                 computeChildFloor, createChildBeadWithAllocatedId,
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
             }));
+            sprintState.unreviewedTipMove = false;
         }
 
         // apra-fleet-jfo.2: verify-routed beads are decomposed parents, so

@@ -111,6 +111,31 @@ export function reviewScopeBeadIds(streakOutcomes) {
 }
 
 /**
+ * The still-open beads of failed streaks whose commits moved the branch tip
+ * (outcome tipMoved) and were published: a round that closed nothing but pushed
+ * work still has something to review. Outcomes whose push was blocked or failed
+ * are skipped, like reviewScopeBeadIds does.
+ *
+ * @param {object[]} streakOutcomes
+ * @returns {string[]} de-duplicated bead ids, in first-seen order
+ */
+export function tipMovedBeadIds(streakOutcomes) {
+    const seen = new Set();
+    for (const o of streakOutcomes || []) {
+        if (!o || o.outcome !== 'failed' || !o.tipMoved || o.publishBlocked || o.postDispatchSyncFailed) continue;
+        for (const id of Array.isArray(o.unclosedIds) ? o.unclosedIds : []) seen.add(id);
+    }
+    return [...seen];
+}
+
+/** The last branch tip an outcome of the round recorded, or null. */
+export function latestOutcomeTip(streakOutcomes) {
+    let tip = null;
+    for (const o of streakOutcomes || []) if (o && typeof o.tip === 'string' && o.tip) tip = o.tip;
+    return tip;
+}
+
+/**
  * Adds `ids` to the sprint's review-scope ledger (sprintState.reviewedScopeIds,
  * see ../sprint-state.mjs), creating it when a caller's sprint state predates
  * it. Called by every Review round, the catch-up round included, before the
@@ -239,12 +264,21 @@ export async function runReviewPhase({
     // Review scope = every bead the engine's own read-back confirmed
     // closed AND published (see reviewScopeBeadIds), including beads a
     // failed or BLOCKED streak closed before it stopped.
-    const assignedBeadIds = reviewScopeBeadIds(streakOutcomes)
-        .slice().sort((a, b) => {
-            const ta = readyTitleById.get(a) || a;
-            const tb = readyTitleById.get(b) || b;
-            return ta.localeCompare(tb) || a.localeCompare(b);
-        });
+    const byTitle = (a, b) => {
+        const ta = readyTitleById.get(a) || a;
+        const tb = readyTitleById.get(b) || b;
+        return ta.localeCompare(tb) || a.localeCompare(b);
+    };
+    const closedScope = reviewScopeBeadIds(streakOutcomes).slice().sort(byTitle);
+    // apra-fleet-lqdz.4: a round that closed nothing but whose failed doer
+    // streak(s) pushed commits is still reviewed -- over the beads whose
+    // commits landed -- instead of leaving that tip unreviewed behind a stale
+    // verdict. No moved tip: no review (nothing to look at).
+    const tipScope = closedScope.length === 0 ? tipMovedBeadIds(streakOutcomes).slice().sort(byTitle) : [];
+    const assignedBeadIds = closedScope.length > 0 ? closedScope : tipScope;
+    if (tipScope.length > 0) {
+        log(`Develop C${cycle} R${devRounds}: every streak failed, but the sprint branch tip moved (commits pushed by failed/timed-out doer streak(s)) -- reviewing the new tip over bead(s) ${tipScope.join(', ')} instead of skipping Review.`);
+    }
     const acceptanceCriteriaJson = assignedBeadIds.length > 0
         ? await command(`bd show ${assignedBeadIds.join(' ')} --json`, { member_name: backlogMember, silent: true })
         : '[]';
@@ -302,7 +336,14 @@ export async function runReviewPhase({
     lastReviewVerdict = verdict.verdict;
     // The last Review/Re-Review verdict and notes of the run (kept across
     // cycles, unlike lastReviewVerdict): a stall abort names it.
-    if (sprintState) sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle };
+    // The verdict record names the tip it reviewed (the checkout tip a doer
+    // outcome of this round recorded); a tip no review covered is cleared
+    // from the unreviewed flag Cycle Evaluation reads.
+    if (sprintState) {
+        const reviewedTip = latestOutcomeTip(streakOutcomes);
+        sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle, ...(reviewedTip ? { tip: reviewedTip } : {}) };
+        sprintState.unreviewedTipMove = false;
+    }
     // Sticky red-build flag (../red-build-integ-gate.mjs): gates the
     // Integration Test dispatch until a later review reports the build green.
     lastBuildFailing = nextLastBuildFailing(lastBuildFailing, verdict);

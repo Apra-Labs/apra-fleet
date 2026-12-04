@@ -202,8 +202,10 @@ test('mock sprint (balanced): a real verify failure on a standard bead is redone
         assert.deepEqual(doerModels(scenario), ['standard', 'premium']);
         assert.equal(final.metadata.tierEscalatedFrom, 'standard');
         assert.ok(scenario.logs.some((l) => l.includes(`[tier-escalation] bead ${id} escalated standard -> premium (verify failure)`)));
-        // The round reviewing the escalated bead is premium.
-        assert.deepEqual(roundReviews(scenario).map((d) => d.model), ['premium']);
+        // Round 1 closed nothing but the doer pushed a commit, so its new tip
+        // is reviewed (apra-fleet-lqdz.4); the bead is escalated by then, so
+        // that review and the round that closes it are both premium.
+        assert.deepEqual(roundReviews(scenario).map((d) => d.model), ['premium', 'premium']);
     });
 });
 
