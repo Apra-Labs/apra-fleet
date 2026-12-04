@@ -2250,6 +2250,30 @@
       }
     },
     {
+      "id": "68279683-9d9e-4176-8063-ff920849aecd",
+      "type": "knowledge",
+      "title": "apra-fleet workflow runs fleet-sprint in-process: no script path in the OS command line",
+      "summary": "src/cli/workflow.ts imports the workflow entry in-process and rewrites process.argv, so a sprint started with 'apra-fleet workflow fleet-sprint' shows only the apra-fleet binary or npm dist/index.js in its OS command line, never cli.mjs under WORKFLOWS_DIR. Command-line based ownership checks must not assume a script path is present.",
+      "symbols": [
+        "runWorkflow",
+        "commandLineRunsUnderTarget",
+        "isFleetSprintCommandLine",
+        "detectRunningFleetSe"
+      ],
+      "source_files": [
+        "src/cli/workflow.ts",
+        "src/cli/fleet-se-guard.ts",
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T00:47:21.172Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "ea08fa20232e1f22fffb9017a7a2cadbebca83d6",
+        "src/cli/fleet-se-guard.ts": "13da8e714cab5e871342dfead84b6a3b43e8921f",
+        "src/cli/workflow.ts": "428f36a14ce7f65a6e2318541b574126fe4e6a2f"
+      }
+    },
+    {
       "id": "686dfe22-5326-404b-a658-22ed83e96fa6",
       "type": "knowledge",
       "title": "LLM auth label is shared by list_members and member_detail via llm-auth-label.ts",
@@ -2752,6 +2776,31 @@
       "source_file_hashes": {
         "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
         "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+      }
+    },
+    {
+      "id": "80baa084-38d1-46ff-9a3f-0244e83b3c4e",
+      "type": "knowledge",
+      "title": "After prune+flatten, a clone behind the remote fails pull with a merge-conflict sentence, not no-common-ancestor",
+      "summary": "On the pinned bd 1.3.0, bd flatten keeps the root commit, so after prune+flatten+reset-data on one clone, another clone's merge base becomes that root. A clone behind the remote fails pull with 'merge conflicts in child_counters, issues require operator resolution'; an in-sync clone merges with exit 0 and keeps the pruned rows.",
+      "symbols": [
+        "recoverFlattenedClone",
+        "doltPullBefore",
+        "classifyDoltFailure"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T00:47:20.852Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "cfb65b3d4c136f6a9a2bfa83c16312322032aa74",
+        "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs": "06217cba40ec697cc5b32d724e4dd1a955e78c2d",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt": "a1aac5765342b30ba84702799b45a208e3a50dd2",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs": "47afba79726614ffa915c8020f0091c8be936d84"
       }
     },
     {
