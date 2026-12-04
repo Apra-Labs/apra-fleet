@@ -1830,9 +1830,9 @@ If you set `APRA_FLEET_DATA_DIR`, the file lives at
   "providers": {
     "agy": {
       "modelMapping": {
-        "cheap":    "gemini-3.8-flash-low",
-        "standard": "gemini-3.8-flash-high",
-        "premium":  "gemini-3.1-pro-high"
+        "cheap":    "gemini-4-hydrogen-medium",
+        "standard": "gemini-4-neon-high",
+        "premium":  "gemini-4-neon-xhigh"
       }
     },
     "claude": {
