@@ -91,7 +91,22 @@ describe('mapAccessLevel', () => {
     expect(mapAccessLevel('full')).toEqual({
       contents: 'write', administration: 'write', issues: 'write',
       pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write',
+      vulnerability_alerts: 'write', security_events: 'write',
     });
+  });
+
+  it("security grants exactly vulnerability_alerts and security_events write plus metadata read", () => {
+    expect(mapAccessLevel('security')).toEqual({ vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' });
+  });
+
+  it("full also carries vulnerability_alerts and security_events write", () => {
+    const perms = mapAccessLevel('full');
+    expect(perms.vulnerability_alerts).toBe('write');
+    expect(perms.security_events).toBe('write');
+  });
+
+  it.each(['read', 'push', 'push+pr', 'admin', 'issues', 'security', 'full'])("never requests secret_scanning_alerts for level '%s'", (level) => {
+    expect(mapAccessLevel(level)).not.toHaveProperty('secret_scanning_alerts');
   });
 
   it('falls back to read for unknown levels', () => {
@@ -111,7 +126,7 @@ describe('mapAccessLevel', () => {
     },
   );
 
-  it.each(['read', 'issues'])("does not grant workflows for level '%s'", (level) => {
+  it.each(['read', 'issues', 'security'])("does not grant workflows for level '%s'", (level) => {
     expect(mapAccessLevel(level)).not.toHaveProperty('workflows');
   });
 });
