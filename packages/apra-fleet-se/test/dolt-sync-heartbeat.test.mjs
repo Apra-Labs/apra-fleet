@@ -28,6 +28,7 @@ import {
     clearLastSyncedTip,
     clearTipProbeFailures,
 } from '../fleet-sprint/dolt-sync.mjs';
+import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { DoltSyncTimeLimitError } from '../fleet-sprint/errors.mjs';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 
@@ -149,41 +150,70 @@ function alive(pid) {
     try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
-/** Every descendant pid of `root` (OS process table walk). */
+/**
+ * One process-table snapshot as [pid, ppid] pairs. A single query per call:
+ * per-pid powershell starts are multi-second each on a loaded Windows runner.
+ */
+function processTable() {
+    const rows = [];
+    const r = IS_WIN
+        ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8' })
+        : spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' });
+    for (const line of String(r.stdout || '').split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)$/);
+        if (m) rows.push([Number(m[1]), Number(m[2])]);
+    }
+    return rows;
+}
+
+/** Every descendant pid of `root` (one process-table snapshot, walked in JS). */
 function descendants(root) {
+    const kidsOf = new Map();
+    for (const [pid, ppid] of processTable()) {
+        if (!kidsOf.has(ppid)) kidsOf.set(ppid, []);
+        kidsOf.get(ppid).push(pid);
+    }
     const out = [];
+    const seen = new Set([root]);
     const walk = (pid) => {
-        let kids = [];
-        if (IS_WIN) {
-            const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" | ForEach-Object { $_.ProcessId }`], { encoding: 'utf8' });
-            kids = r.stdout.split(/\s+/).filter(Boolean).map(Number);
-        } else {
-            const r = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
-            kids = String(r.stdout || '').split(/\s+/).filter(Boolean).map(Number);
+        for (const k of kidsOf.get(pid) ?? []) {
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(k);
+            walk(k);
         }
-        for (const k of kids) { out.push(k); walk(k); }
     };
     walk(root);
     return out;
 }
 
+// Budgets scale with test concurrency. The fake sync outlives the WORST-CASE
+// (largest scaling) heartbeat wait + kill deadline by at least 60s, so a
+// broken killPid cannot pass merely because the fake finished on its own.
+const KILL_TEST_TIMEOUT_MS = scaledTimeout(120_000);
+const FIRST_HEARTBEAT_WAIT_MS = scaledTimeout(30_000);
+const KILL_DEADLINE_MS = scaledTimeout(10_000);
+const WORST_CASE_MS = scaledTimeout(30_000, { concurrency: 8 }) + scaledTimeout(10_000, { concurrency: 8 });
+const FAKE_SLEEP_S = Math.ceil(WORST_CASE_MS / 1000) + 60;
+
 const killSkip = !fs.existsSync(path.join(DIST_OS, IS_WIN ? 'windows.js' : 'linux.js'))
     ? 'needs the root build (dist/os)'
-    : (!IS_WIN && spawnSync('pgrep', ['-V']).status !== 0 ? 'no pgrep' : false);
+    : (!IS_WIN && spawnSync('ps', ['-A', '-o', 'pid=,ppid=']).status !== 0 ? 'no ps' : false);
 
-test('the product kill path (OsCommands.killPid) on a heartbeating sync leaves no sync child running', { skip: killSkip, timeout: 60_000 }, async () => {
+test('the product kill path (OsCommands.killPid) on a heartbeating sync leaves no sync child running', { skip: killSkip, timeout: KILL_TEST_TIMEOUT_MS }, async () => {
     const dir = makeFakeDir();
     try {
-        const env = envWith(dir, { FAKE_SLEEP_S: '40', FAKE_EXIT: '0' });
+        const env = envWith(dir, { FAKE_SLEEP_S: String(FAKE_SLEEP_S), FAKE_EXIT: '0' });
         const target = IS_WIN ? { os: 'windows', shell: 'powershell' } : { os: 'linux', shell: '' };
-        const wrapped = withSyncHeartbeat(`${FAKE} dolt push`, target, { intervalS: 1, capS: 60 });
+        const wrapped = withSyncHeartbeat(`${FAKE} dolt push`, target, { intervalS: 1, capS: FAKE_SLEEP_S + 20 });
         const child = IS_WIN
             ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', wrapped], { env, windowsHide: true })
             : spawn('bash', ['-c', wrapped], { env });
         let out = '';
         child.stdout.on('data', (d) => { out += d; });
         // Wait for the first heartbeat: the sync child is running by then.
-        for (let i = 0; i < 100 && !out.includes(SYNC_HEARTBEAT_PREFIX); i += 1) await new Promise((r) => setTimeout(r, 100));
+        const firstBeatBy = Date.now() + FIRST_HEARTBEAT_WAIT_MS;
+        while (!out.includes(SYNC_HEARTBEAT_PREFIX) && Date.now() < firstBeatBy) await new Promise((r) => setTimeout(r, 100));
         assert.ok(out.includes(SYNC_HEARTBEAT_PREFIX), 'the wrapper is heartbeating');
         const tree = descendants(child.pid);
         assert.ok(tree.length > 0, 'the sync child exists before the kill');
@@ -195,7 +225,7 @@ test('the product kill path (OsCommands.killPid) on a heartbeating sync leaves n
         // Termination is asynchronous (taskkill /F /T on Windows): poll the tree
         // until it is gone or the deadline passes, then assert on what remains.
         const everyPid = [child.pid, ...tree];
-        const deadline = Date.now() + 10_000;
+        const deadline = Date.now() + KILL_DEADLINE_MS;
         let left = everyPid.filter(alive);
         while (left.length > 0 && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 100));

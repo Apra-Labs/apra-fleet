@@ -4,7 +4,7 @@
 // baseline logic) and the checklist the shared verdict logic evaluates.
 // Unit-tested by tests/member-host-harness.test.ts; runnable on any OS.
 import { baselineAsset, baselineStaleness, newestBaselineTag } from '../../fresh-install/lib/baseline.mjs';
-import { QUOTE_LED_CASES } from './commands.mjs';
+import { QUOTE_LED_CASES, LONG_COMMAND_CASES } from './commands.mjs';
 
 /** The install guard's refusal (the release binary's `install`, RBS). */
 export const REFUSAL_CODE = 'E-FLEET-SE-RUNNING';
@@ -167,10 +167,10 @@ export const KNOWN_GAP_TASK_NOT_RUN = 'SKIPPED (the Task Scheduler task could no
  */
 export const PASSES = Object.freeze([
   {
-    id: 'Q', title: 'quote-led commands reach the member intact',
-    expected: 'each command is echoed back with the exact argv',
+    id: 'Q', title: 'quote-led and long commands reach the member intact',
+    expected: 'each quote-led command is echoed back with the exact argv; each long command (~6KB, ~12KB) reports the exact length and sha256 of its quoted string',
     refusalKeepsState: false,
-    steps: QUOTE_LED_CASES.map(c => ({ id: `q-${c.id}`, title: c.title, expect: { exit: 0, keyline: '^MATCH$' } })),
+    steps: [...QUOTE_LED_CASES, ...LONG_COMMAND_CASES].map(c => ({ id: `q-${c.id}`, title: c.title, expect: { exit: 0, keyline: '^MATCH$' } })),
   },
   {
     id: 'RF', title: 'replace-full from the latest release (no supervisor)',

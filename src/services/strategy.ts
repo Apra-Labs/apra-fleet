@@ -12,6 +12,7 @@ import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/s
 import { logWarn } from '../utils/log-helpers.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
+import { GITBASH_INLINE_COMMAND_MAX_BYTES } from './gitbash-command-delivery.js';
 
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -179,16 +180,9 @@ export function privateSecretDir(base = os.tmpdir()): string {
   return dir;
 }
 
-/**
- * Largest command (in UTF-8 bytes) a local Git Bash member receives inline as
- * the `bash.exe -c <command>` argv element. Above it the command travels as
- * DATA in a temp file instead: a single large argv element is corrupted
- * between Node's spawn() and the MSYS runtime's argv reconstruction somewhere
- * around 8.1-8.4KB (a PowerShell -EncodedCommand payload then fails with
- * "not properly encoded", exit 127), and past ~29KB spawn() throws
- * ENAMETOOLONG. 4KB leaves a wide margin under the empirical limit.
- */
-export const GITBASH_INLINE_COMMAND_MAX_BYTES = 4096;
+// Largest inline Git Bash command; local (temp file) and remote (SSH stdin)
+// delivery above it are documented on the definition.
+export { GITBASH_INLINE_COMMAND_MAX_BYTES };
 
 /**
  * Write an oversized local Git Bash command to a fresh owner-only file

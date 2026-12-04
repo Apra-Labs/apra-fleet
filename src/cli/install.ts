@@ -1776,6 +1776,16 @@ ${manualStopHint(pidsAfterStop)}
     const binaryName = process.platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet';
     binaryPath = path.join(BIN_DIR, binaryName);
     fs.copyFileSync(process.execPath, binaryPath);
+    // A Windows uninstall moves its running exe aside as
+    // apra-fleet.exe.<pid>-<ms>.uninstalling for a background delete; clear
+    // any that delete left behind (one still in use is skipped).
+    if (process.platform === 'win32') {
+      for (const name of (() => { try { return fs.readdirSync(BIN_DIR); } catch { return []; } })()) {
+        if (/^apra-fleet\.exe\.\d+-\d+\.uninstalling$/.test(String(name))) {
+          try { fs.unlinkSync(path.join(BIN_DIR, String(name))); } catch { /* still in use: its own deferred delete removes it */ }
+        }
+      }
+    }
     if (process.platform !== 'win32') {
       fs.chmodSync(binaryPath, 0o755);
     }
