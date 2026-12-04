@@ -78,6 +78,49 @@ export function runSummaryFromState(state) {
 }
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/**
+ * The run's summed cost and tokens from a terminal run state, as numbers
+ * (every dispatch the run made, failed and timed-out ones included: the
+ * workflow engine tallies a failed dispatch's reported usage, and counts one
+ * that reported none as an unknown-cost activity rather than dropping it).
+ * Null for a state carrying no stats at all.
+ * @param {object|null|undefined} state
+ * @returns {{ cost: number, tokens: number }|null}
+ */
+export function terminalTotals(state) {
+    const s = runSummaryFromState(state);
+    const stats = s && s.stats && typeof s.stats === 'object' ? s.stats : null;
+    if (!stats || num(stats.totalCost) === null || num(stats.totalTokens) === null) return null;
+    return { cost: stats.totalCost, tokens: stats.totalTokens };
+}
+
+/**
+ * A run summary built from the cost/tokens a terminal history event recorded,
+ * for a sprint known only from history (its persisted run state is gone).
+ * Null when the event carries no numbers (an older record).
+ * @param {object|null|undefined} event
+ * @returns {object|null}
+ */
+export function runSummaryFromHistoryEvent(event) {
+    if (!event || num(event.cost) === null || num(event.tokens) === null) return null;
+    return { stats: { totalCost: event.cost, totalTokens: event.tokens } };
+}
+
+/**
+ * The stats-only run summary for a sprint known only from history: the totals
+ * of its persisted terminal state, else those its FINISHED event recorded.
+ * Carries nothing but stats, so every other field of the summary stays null as
+ * for any history-only sprint.
+ * @param {object|boolean|null|undefined} persistedState
+ * @param {object|null|undefined} finishedEvent
+ * @returns {object|null}
+ */
+export function historyTotalsSummary(persistedState, finishedEvent) {
+    const totals = persistedState && typeof persistedState === 'object' ? terminalTotals(persistedState) : null;
+    if (totals) return { stats: { totalCost: totals.cost, totalTokens: totals.tokens } };
+    return runSummaryFromHistoryEvent(finishedEvent);
+}
 const str = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
 
 /**

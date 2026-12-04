@@ -56,7 +56,7 @@ import { toBeadsSummary } from './beads-identity.mjs';
 import { unpushedBeadsMessage, UNPUSHED_BEADS_REMEDY } from './beads-pushed-check.mjs';
 import { fleetMembersUnavailableReason, fleetMembersStoppedByUserReason } from './fleet-members.mjs';
 import { resolveStringRefs } from '@apralabs/apra-fleet-workflow/viewer/lean-state';
-import { buildSprintSummary, runSummaryFromState } from './sprint-summary.mjs';
+import { buildSprintSummary, runSummaryFromState, historyTotalsSummary } from './sprint-summary.mjs';
 
 /** This module's own on-disk path -- the default build-version stamp's source (see defaultBuildVersion() below). */
 const API_MODULE_PATH = fileURLToPath(import.meta.url);
@@ -1338,7 +1338,12 @@ export function createSprintController(deps = {}) {
             return {
                 // Known only from history: no run summary; status is the
                 // latest history event's name.
-                ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null }),
+                // Cost/tokens still come from the persisted terminal state, or the
+                // totals the FINISHED event recorded, instead of reading null.
+                ...buildSprintSummary({
+                    sprintId: id, live: false, reservation, status: latest.event ?? null,
+                    runSummary: historyTotalsSummary(persisted, fin),
+                }),
                 sprintId: id, live: false, history: history.forSprint(id), latest,
                 ...terminalAnalysisFields(persisted),
                 ...(fin && fin.resultStatus ? { resultStatus: fin.resultStatus } : {}),
