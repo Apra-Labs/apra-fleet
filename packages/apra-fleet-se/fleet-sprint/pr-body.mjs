@@ -612,6 +612,29 @@ export const KB_NO_VERDICT_MAX_IDS = 40;
 const KB_UNREADABLE_MAX_NAMES = 3;
 
 /**
+ * The "Reopened by review" section for buildSprintPrBody's `sections` hook,
+ * from the run's reopen log (sprintState.reopenLog: one {id, reason, site,
+ * cycle} per reviewer / Re-Review reopen actually applied). One line per
+ * reopen: bead id, site and cycle, reason. Default (caller) priority, below
+ * the reviewer notes, so it overflows to a comment rather than displacing
+ * them. The reason is LLM-authored; buildSprintPrBody sanitizes every
+ * section's text, so it is not escaped here. Returns null when nothing was
+ * reopened.
+ * @param {Array<{ id: string, reason?: string, site?: string, cycle?: number }>|null|undefined} reopenLog
+ * @returns {{ id: string, priority: number, heading: string, text: string }|null}
+ */
+export function buildReopenedSection(reopenLog) {
+    const entries = (Array.isArray(reopenLog) ? reopenLog : []).filter((e) => e && typeof e.id === 'string' && e.id);
+    if (entries.length === 0) return null;
+    const lines = entries.map((e) => {
+        const where = [e.site, e.cycle !== undefined && e.cycle !== null ? `cycle ${e.cycle}` : null].filter(Boolean).join(', ');
+        const reason = inline(e.reason) || 'no reason recorded';
+        return `- ${e.id}${where ? ` (${where})` : ''}: ${reason}`;
+    });
+    return { id: 'reopened-by-review', priority: SECTION_PRIORITY.extra, heading: 'Reopened by review', text: lines.join('\n') };
+}
+
+/**
  * The "KB changes on merge" section for buildSprintPrBody's `sections` hook,
  * from kbWork.kbChangesOnMerge() (this run's verdicts plus the withdrawn
  * tombstones the branch carries over its base). Registered right after the

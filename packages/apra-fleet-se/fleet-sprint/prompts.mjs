@@ -536,12 +536,17 @@ export const PRIOR_REVIEW_FINDINGS_CAP = 3000;
 /**
  * Bounded summary of the previous review round's verdict in this cycle, for a
  * fresh reviewer session that has no memory of it. Empty when there is none.
- * @param {{ verdict?: string, notes?: string, reopenIds?: string[], newTasks?: Array<{title?: string}> }|undefined} prior
+ * @param {{ verdict?: string, notes?: string, reopenIds?: Array<string|{id?: string, reason?: string}>, newTasks?: Array<{title?: string}> }|undefined} prior
  * @returns {string[]}
  */
 function priorReviewFindingsBlock(prior) {
     if (!prior || typeof prior !== 'object') return [];
-    const reopen = Array.isArray(prior.reopenIds) ? prior.reopenIds : [];
+    // Ids only, whatever the entry shape: a bead id string or an {id, reason}
+    // entry (the verdict is normalized to strings at dispatchReview, but an
+    // object must still never render as [object Object]).
+    const reopen = (Array.isArray(prior.reopenIds) ? prior.reopenIds : [])
+        .map((e) => (typeof e === 'string' ? e : (e && typeof e.id === 'string' ? e.id : '')))
+        .filter(Boolean);
     const titles = (Array.isArray(prior.newTasks) ? prior.newTasks : [])
         .map((t) => (t && typeof t.title === 'string' ? t.title : ''))
         .filter(Boolean);
@@ -617,7 +622,10 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
         'Do NOT run any `bd` command yourself and do NOT mutate beads directly in any way ' +
         '(no bd update, bd close, bd create, etc.) -- the orchestrator applies your ' +
         '`reopenIds` via `bd update <id> --status=open` and creates your `newTasks` via ' +
-        '`bd create`. Optionally include `replanIds`: a SUBSET of the ids you also named in ' +
+        '`bd create`. Return each `reopenIds` entry as `{ id, reason }` with ONE reason per ' +
+        'reopened bead (why THIS bead needs rework, one or two sentences, first sentence ' +
+        'self-contained); the orchestrator records that reason on that bead. A bare id string ' +
+        'is deprecated. Optionally include `replanIds`: a SUBSET of the ids you also named in ' +
         '`reopenIds` above whose acceptance criteria are themselves defective (not fixable by ' +
         're-development) and need a planner pass before the next dispatch, scoped to this ' +
         'cycle. An id you did not also name in `reopenIds` is dropped and never reaches the ' +

@@ -521,7 +521,27 @@ const FALLBACK_reviewerVerdict = {
         // Required when verdict is NEEDS-DECISION (allOf below). Mirrors
         // reviewer-output.json.
         decision: FALLBACK_decisionRequest,
-        reopenIds: { type: 'array', items: { type: 'string' } },
+        // Mirrors reviewer-output.json: each entry is {id, reason}; a bare id
+        // string is accepted for one release (its reason is the verdict
+        // notes). Normalized once at the verdict boundary
+        // (normalizeReviewerVerdict in beads-transitions.mjs, called by
+        // runner.js dispatchReview) so every consumer sees string ids.
+        reopenIds: {
+            type: 'array',
+            items: {
+                anyOf: [
+                    { type: 'string' },
+                    {
+                        type: 'object',
+                        properties: {
+                            id: { type: 'string', minLength: 1 },
+                            reason: { type: 'string', minLength: 1 },
+                        },
+                        required: ['id', 'reason'],
+                    },
+                ],
+            },
+        },
         // apra-fleet-eft.67.2: optional, deliberately NOT in `required` below
         // -- mirrors packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json
         // (apra-fleet-eft.67.1). Flags reopened beads whose ACCEPTANCE

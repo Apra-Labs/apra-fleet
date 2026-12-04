@@ -20,6 +20,36 @@ import { DoltDivergedError, SprintBlockedOnOperatorError, BLOCKED_ON_OPERATOR_TE
 // It deliberately does not attempt to recover or continue -- by the time either
 // process-level event fires the process's control flow is in an unspecified
 // state.
+//
+// BROKEN OUTPUT PIPE (apra-fleet-81w2.1). log() ends in a console write to the
+// process's own stdout/stderr. When that output is a pipe whose reader is gone
+// (the parent test runner or supervisor died), the write fails with EPIPE --
+// on macOS pipe writes are asynchronous, so the failure arrives later as an
+// unhandled stream 'error' event, i.e. as an uncaughtException routed back
+// into this very handler. Logging THAT error wrote to the same dead pipe and
+// raised the next EPIPE: a self-feeding loop, driven from the immediate queue,
+// that pinned a CPU at 100% for hours (observed as
+// test/phase-sequence-order.test.mjs running for 25h after its parent went
+// away). Node's stdio sockets cannot be destroyed, so the stream still reads
+// writable after the EPIPE; the error itself is the only reliable signal.
+//
+// So a broken-output write error is logged at most ONCE per guard (enough to
+// name it when some other pipe broke and the output is still alive) and is
+// never published as a terminal sprint failure -- the sprint itself has not
+// failed, and it carries on (or ends) normally. Every later one is dropped,
+// which is what breaks the loop.
+/**
+ * True when `err` is a pipe/stream write failure (EPIPE on write, or a write
+ * to a destroyed stream) -- the error a console write to a dead stdout/stderr
+ * raises, which this guard must not answer with another write.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isBrokenOutputPipeError(err) {
+    if (!err || typeof err !== 'object') return false;
+    return (err.code === 'EPIPE' && err.syscall === 'write') || err.code === 'ERR_STREAM_DESTROYED';
+}
+
 /**
  * @param {{ log?: (msg: string) => void, publishState?: (namespace: string, data: any) => void, phaseOf?: () => string|null, kbWorkOf?: () => ({ warnPending?: () => void }|null|undefined) }} deps
  * @returns {() => void} uninstall() -- removes both listeners.
@@ -29,8 +59,19 @@ export function installFatalDiagnosticsGuard(deps = {}) {
     const publishState = typeof deps.publishState === 'function' ? deps.publishState : null;
     const phaseOf = typeof deps.phaseOf === 'function' ? deps.phaseOf : () => null;
     const kbWorkOf = typeof deps.kbWorkOf === 'function' ? deps.kbWorkOf : () => null;
+    let brokenOutputReported = false;
 
     const handle = (kind) => (err) => {
+        // A dead output channel: report it once, never again (each report is a
+        // write that can raise the same error -- see BROKEN OUTPUT PIPE above),
+        // and never as a sprint failure.
+        if (isBrokenOutputPipeError(err)) {
+            if (brokenOutputReported) return;
+            brokenOutputReported = true;
+            log(`[WARN] ${kind}: output write failed (${err.code}${err.syscall ? ` on ${err.syscall}` : ''}): ` +
+                `${err.message || String(err)} -- later output write failures are not logged`);
+            return;
+        }
         const message = (err && err.message) || String(err);
         const stack = (err && err.stack) || null;
         const phase = phaseOf();
