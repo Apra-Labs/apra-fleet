@@ -150,6 +150,9 @@ export function buildAnalysisText({
     // from session_stats snapshots). Omitted -> no section; an unknown count
     // is printed as unknown, never 0.
     dispatchToolCalls = null,
+    // Why tier routing was disabled at launch (the member tiers could not be
+    // read), or null. Reported in "Tier decisions".
+    tierRoutingDisabled = null,
     // The KB work client's unpublishedBible(): per repository, confirmations
     // still not in a pushed bible commit. Rendered as a loud section only
     // when any are, so a sprint whose bible was published reads as before.
@@ -220,6 +223,9 @@ export function buildAnalysisText({
         ...regressionLines,
         ...kbBibleLines(kbBibleUnpublished),
     ];
+    const tierRoutingLines = tierRoutingDisabled
+        ? [`- Tier routing disabled: could not read member tiers (${tierRoutingDisabled}); every member was treated as serving every tier.`]
+        : [];
     if (Array.isArray(dispatchToolCalls)) {
         lines.push(
             '',
@@ -232,7 +238,10 @@ export function buildAnalysisText({
             '## Tier decisions',
             '',
             ...formatTierSummary(dispatchToolCalls),
+            ...tierRoutingLines,
         );
+    } else if (tierRoutingLines.length > 0) {
+        lines.push('', '## Tier decisions', '', ...tierRoutingLines);
     }
     return lines.join('\n');
 }
