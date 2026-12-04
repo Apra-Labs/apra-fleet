@@ -117,6 +117,8 @@ export async function runHarvestPhase({
     regressionSkippedBy = null,
     // Sprint state's per-dispatch kb_* and code_* call records (dispatch-accounting.mjs).
     dispatchToolCalls = null,
+    // Why tier routing was disabled at launch (member tiers unreadable), or null.
+    tierRoutingDisabled = null,
     // The run's set-aside records (../set-aside.mjs collectSetAsideEntries).
     setAside = [],
     // The run's wait records (../set-aside.mjs collectWaitEntries).
@@ -166,6 +168,7 @@ export async function runHarvestPhase({
         regressionResult,
         regressionSkippedBy,
         dispatchToolCalls,
+        tierRoutingDisabled,
         setAside,
         waited,
         // Confirmations the final review round's bible commit could not
