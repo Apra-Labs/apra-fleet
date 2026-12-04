@@ -152,7 +152,8 @@ async function resolveSecretTokens(
  */
 function redactOutput(output: string, credentials: ResolvedCredential[]): string {
   let redacted = output;
-  for (const cred of credentials) {
+  // Longest value first: masking a shorter secret that prefixes a longer one would leak the rest.
+  for (const cred of [...credentials].sort((a, b) => b.plaintext.length - a.plaintext.length)) {
     if (cred.plaintext.length > 0) {
       redacted = redacted.replaceAll(cred.plaintext, `[REDACTED]`);
     }

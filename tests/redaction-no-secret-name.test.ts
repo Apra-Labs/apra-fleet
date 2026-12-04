@@ -50,6 +50,48 @@ describe('redaction never reveals the secret name', () => {
     expect(all).not.toMatch(/REDACTED:/);
   });
 
+  // One secret is a prefix of the other, listed shorter-first: masking in that
+  // order would leave "SUFFIXsecret" of the longer value in the output.
+  const SHORT = 'tok123abc';
+  const LONG = 'tok123abcSUFFIXsecret';
+
+  it('execute_command: a secret that prefixes another does not leak the longer one', async () => {
+    credentialSet('PFX_SHORT', SHORT, false, 'allow');
+    credentialSet('PFX_LONG', LONG, false, 'allow');
+    try {
+      const member = makeTestAgent({ os: 'linux' });
+      addAgent(member);
+      mockExecCommand.mockResolvedValue({ stdout: `v=${LONG}`, stderr: '', code: 0 });
+      const result = await executeCommand({
+        member_id: member.id, command: 'echo {{secret.PFX_SHORT}} {{secret.PFX_LONG}}', timeout_s: 5,
+      });
+      const all = JSON.stringify(result);
+      expect(all).toContain('v=[REDACTED]');
+      expect(all).not.toContain('SUFFIXsecret');
+    } finally {
+      credentialDelete('PFX_SHORT');
+      credentialDelete('PFX_LONG');
+    }
+  });
+
+  it('monitor_task: a secret that prefixes another does not leak the longer one', async () => {
+    registerTaskCredentials('task-prefix-secret', [
+      { name: 'PFX_SHORT', plaintext: SHORT },
+      { name: 'PFX_LONG', plaintext: LONG },
+    ]);
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      if (cmd.includes('status.json')) return { stdout: '{"status":"running","retries":0}', stderr: '', code: 0 };
+      if (cmd.includes('task.pid')) return { stdout: 'alive', stderr: '', code: 0 };
+      if (cmd.includes('task.log')) return { stdout: `log ${LONG}`, stderr: '', code: 0 };
+      return { stdout: '', stderr: '', code: 0 };
+    });
+    const out = await monitorTask({ member_id: member.id, task_id: 'task-prefix-secret', auto_stop: false });
+    expect(out).toContain('log [REDACTED]');
+    expect(out).not.toContain('SUFFIXsecret');
+  });
+
   it('monitor_task: logTail carries [REDACTED] and no name', async () => {
     credentialSet(NAME, SECRET, false, 'allow');
     registerTaskCredentials('task-redact-name', [{ name: NAME, plaintext: SECRET }]);
