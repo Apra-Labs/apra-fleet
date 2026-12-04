@@ -191,10 +191,11 @@ full bootstrap comparison and a rollback at every launch until it is pushed
 
 Known gap: the supervisor's backlog clone is pulled by the beads view with no
 flatten recovery and no settle. A backlog clone behind a flattened remote
-fails that pull, and `POST /api/sprints` answers 503 (cannot verify
-issue-scope overlap) before the sprint child, and its recovering health gate,
-exists. Member clones and CLI launches recover as designed. Until the
-supervisor path opts in, re-bootstrap the backlog clone by hand.
+fails that pull (merge conflict or unrelated history), and `POST /api/sprints`
+answers 503 (cannot verify issue-scope overlap) before the sprint child, and
+its recovering health gate, exists. Member clones and CLI launches recover as
+designed. The backlog clone needs the manual recovery in the beads maintenance
+playbook (`packages/apra-fleet-se/docs/beads-maintenance-playbook.md`).
 
 Related launch/setup behaviour:
 

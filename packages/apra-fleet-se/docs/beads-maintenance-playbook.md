@@ -283,9 +283,14 @@ re-bootstrap below.
 
 ### Automatic, at the next sprint launch
 
-A sprint launch recovers the clones it pulls: the backlog/orchestrator clone
-(the launch's beads-health gate) and any member clone the beads preflight
-sets up. When the pull fails with the unrelated-history error, or with the
+A sprint launch recovers the clones it pulls: the orchestrator clone of a
+launch made straight from the CLI (the launch's beads-health gate) and any
+member clone the beads preflight sets up. A supervisor launch (POST
+/api/sprints) does not recover the supervisor's backlog clone: its beads view
+pulls that clone with no flatten recovery, so behind a flattened remote
+(unrelated history or merge conflict) the launch answers 503 before the
+sprint starts, and the backlog clone must be recovered manually (see below).
+When the pull fails with the unrelated-history error, or with the
 merge-conflict error after a prune and flatten, or the pull succeeds but an
 in-sync clone whose diff shows closed beads the remote lacks still holds pruned beads (see "Merge
 conflict after prune + flatten"), the engine (`fleet-sprint/beads-flatten-recovery.mjs`,
