@@ -473,7 +473,14 @@ Options:
   const force = args.includes('--force');
   const skipConfirm = args.includes('--yes');
 
-  // Parse --llm
+  // Parse --llm: one provider, or none for all recorded providers.
+  const llmValues = args.flatMap((a, i) =>
+    a.startsWith('--llm=') ? [a.slice('--llm='.length)] : a === '--llm' && i < args.length - 1 ? [args[i + 1]] : []);
+  if (llmValues.length > 1 || llmValues.some(v => v.includes(','))) {
+    console.error('Error: uninstall takes one --llm provider. Run it once per provider, or omit --llm to uninstall all recorded providers.');
+    process.exitCode = 1;
+    return;
+  }
   let targetLlm: LlmProvider | 'all' = 'all';
   const llmArg = args.find(a => a.startsWith('--llm='));
   if (llmArg) {
