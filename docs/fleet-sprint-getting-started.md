@@ -371,8 +371,13 @@ ones) into a git stash named
 `fleet-sprint[<branch>] auto-stash of orphaned WIP blocking branch ensure` and
 continues. (On a multi-member launch, a member with any uncommitted changes has
 them stashed as `fleet-sprint[<branch>] auto-stash of uncommitted work before
-launch alignment`.) If nothing blocks the checkout, your changes stay in the
-working tree. Run `git stash list` in that folder to find stashed work.
+launch alignment`.) A folder left with unmerged (conflicted) files gets a WARN
+line and has all its changes stashed, conflict markers kept, as
+`fleet-sprint[<branch>] auto-stash of unmerged (conflicted) files before branch
+ensure` (`... before launch alignment` on a multi-member launch); any
+in-progress merge, rebase or cherry-pick is cleared. If nothing blocks the
+checkout, your changes stay in the working tree. Run `git stash list` in that
+folder to find stashed work.
 
 Future direction: [projects declaring their environment needs](https://github.com/Apra-Labs/apra-fleet/discussions/770).
 

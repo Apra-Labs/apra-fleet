@@ -61,7 +61,7 @@ const IN_PROGRESS_OPERATIONS = [
     { ref: 'CHERRY_PICK_HEAD', quit: 'git cherry-pick --quit' },
 ];
 
-function unmergedPaths(output) {
+export function unmergedPaths(output) {
     // `git ls-files -u` lines: "<mode> <sha> <stage>\t<path>" (one per stage).
     const paths = [];
     for (const line of String(output || '').split('\n')) {
@@ -73,36 +73,77 @@ function unmergedPaths(output) {
     return paths;
 }
 
-async function healUnmergedIndex({ command, log, member, branch }) {
+/**
+ * The part of a failed member command's error text that git itself printed:
+ * drops the `Exit code: N` / `[Command Failed] Exit code N:` framing the fleet
+ * adds, joins the remaining lines and caps the result. Falls back to the
+ * framing itself when git printed nothing.
+ * @param {unknown} error
+ * @returns {string}
+ */
+export function gitErrorDetail(error) {
+    const raw = String(error || '').trim();
+    const lines = raw.split(/\r?\n/)
+        .map((l) => l.replace(/^\[Command Failed\]\s*/, '').replace(/^Exit code:?\s*-?\d+:?\s*/, '').trim())
+        .filter(Boolean);
+    const text = lines.join(' | ');
+    if (!text) return raw.split(/\r?\n/)[0].trim() || 'unknown error';
+    return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+}
+
+/**
+ * Named-stash message for the unmerged-index heal.
+ * @param {string} branch
+ * @param {string} [when] - tail naming the step that healed
+ * @returns {string}
+ */
+export function unmergedStashMessage(branch, when = 'before branch ensure') {
+    return `${UNMERGED_STASH_MESSAGE_PREFIX}${branch}] auto-stash of unmerged (conflicted) files ${when}`;
+}
+
+/**
+ * Heal an unmerged (conflicted) index on one member: WARN, `git add -A`
+ * (conflict markers kept), named stash, quit any in-progress merge/rebase/
+ * cherry-pick, re-check. A clean index issues only the probe. Shared with
+ * launch alignment (../member-align.mjs); `prefix` and `when` name the caller.
+ * `command` must throw on a failed command unless `failSoft` is set.
+ * @param {{ command: Function, log: (msg: string) => void, member: string, branch: string,
+ *   prefix?: string, when?: string }} p
+ * @returns {Promise<{ healed: boolean, paths: string[], stash: string|null }>}
+ */
+export async function healUnmergedIndex({
+    command, log, member, branch, prefix = 'Ensure Sprint Branch:', when = 'before branch ensure',
+}) {
     const readUnmerged = (label) => command('git ls-files -u', {
         member_name: member, silent: true, failSoft: true, label,
     });
     const probe = await readUnmerged(`Probe for unmerged (conflicted) index paths on member '${member}'`);
     if (!probe.ok) {
         throw new Error(
-            `Ensure Sprint Branch: could not read the index on member '${member}' ` +
-            `(${probe.error || 'unknown error'}) -- aborting.`
+            `${prefix} could not read the index on member '${member}' ` +
+            `(${gitErrorDetail(probe.error)}) -- aborting.`
         );
     }
     const paths = unmergedPaths(probe.output);
-    if (paths.length === 0) return;
+    if (paths.length === 0) return { healed: false, paths, stash: null };
 
     log(
-        `WARN Ensure Sprint Branch: member '${member}' has unmerged (conflicted) paths from a previous run: ` +
-        `${paths.join(', ')} -- preserving them (with conflict markers) in a named stash before branch ensure.`
+        `WARN ${prefix} member '${member}' has unmerged (conflicted) paths from a previous run: ` +
+        `${paths.join(', ')} -- preserving them (with conflict markers) in a named stash ${when}.`
     );
-    const manualFix = 'resolve or stash the conflicted files on the member and relaunch';
+    const manualFix = "resolve the conflicts on the member (or 'git add' the conflicted files, then stash them) and relaunch";
     const fail = (why) => new Error(
-        `Ensure Sprint Branch: could not heal the unmerged index on member '${member}' (${why}). ` +
+        `${prefix} could not heal the unmerged index on member '${member}' (${why}). ` +
         `Unmerged paths: ${paths.join(', ')}. Manual fix: ${manualFix}. No content was discarded.`
     );
+    const stash = unmergedStashMessage(branch, when);
     try {
         await command('git add -A', {
             member_name: member, silent: true,
             label: `Mark conflicted files resolved (keeping conflict markers) on member '${member}'`,
         });
         await command(
-            `git stash push -u -m "${UNMERGED_STASH_MESSAGE_PREFIX}${branch}] auto-stash of unmerged (conflicted) files before branch ensure"`,
+            `git stash push -u -m "${stash}"`,
             { member_name: member, silent: true, label: `Stash unmerged (conflicted) files on member '${member}'` }
         );
         for (const op of IN_PROGRESS_OPERATIONS) {
@@ -118,12 +159,13 @@ async function healUnmergedIndex({ command, log, member, branch }) {
             }
         }
     } catch (err) {
-        throw fail(err && err.message ? err.message : String(err));
+        throw fail(gitErrorDetail(err && err.message ? err.message : String(err)));
     }
     const after = await readUnmerged(`Re-check unmerged index paths after heal on member '${member}'`);
     if (!after.ok || unmergedPaths(after.output).length > 0) {
-        throw fail(after.ok ? 'the index is still unmerged after the heal' : (after.error || 'index re-read failed'));
+        throw fail(after.ok ? 'the index is still unmerged after the heal' : gitErrorDetail(after.error || 'index re-read failed'));
     }
+    return { healed: true, paths, stash };
 }
 
 /**

@@ -74,7 +74,7 @@ test('still-unmerged after heal -> throws naming member, paths, manual fix; no c
     const r = run({ lsFiles: [UNMERGED, UNMERGED] });
     await assert.rejects(r.go(), (e) =>
         e.message.includes("'m1'") && e.message.includes('a.txt') && e.message.includes('dir/b.txt') &&
-        /Manual fix: resolve or stash the conflicted files on the member and relaunch/.test(e.message));
+        e.message.includes("Manual fix: resolve the conflicts on the member (or 'git add' the conflicted files, then stash them) and relaunch"));
     assert.ok(!r.cmds.some((c) => c.startsWith('git checkout -B')), JSON.stringify(r.cmds));
 });
 
