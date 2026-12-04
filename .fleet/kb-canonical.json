@@ -4501,6 +4501,31 @@
       "updated_at": "2026-09-25T22:26:40.205Z"
     },
     {
+      "id": "d343ae30-446d-40ae-a26a-5c2c0b74d7e1",
+      "type": "knowledge",
+      "title": "In-sync prune+flatten check triggers only on a closed 'added' bd diff row",
+      "summary": "doltPullBefore with flattenConflictRecovery runs the in-sync recovery after a successful pull only when parseBdDiffKeptClosed finds an 'added' row with status closed (or an unrecognised row) in bd diff remotes/origin/<branch> <branch> --json. Modified-only diffs and new open beads skip it; an unreadable diff is logged and skipped.",
+      "symbols": [
+        "parseBdDiffKeptClosed",
+        "readKeptClosedBeads",
+        "readBranchDiffWith",
+        "readUnpushedWith",
+        "doltPullBefore"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-terminal-beads-sync.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T05:44:04.588Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "5770b5e97634be685b64726cfa9ed347f1c3b3dc",
+        "packages/apra-fleet-se/test/mock-sprint-terminal-beads-sync.test.mjs": "ca1b67a87f518f57818cec3e8306c0fc1e9cc6d5"
+      }
+    },
+    {
       "id": "d3e704fd-d1ee-49d5-aca9-c9eea9c03cb4",
       "type": "knowledge",
       "title": "Parent-NOTES staleness collector misses closed children because its bd list --parent call omits closed issues",
