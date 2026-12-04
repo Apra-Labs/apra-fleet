@@ -261,11 +261,17 @@ the conflict is handled as an ordinary one (settle, then `DoltDivergedError`).
 A mid-sprint D-pull never runs this check and treats `merge-conflict` as
 `diverged`.
 
-A clone that was in sync with the remote before the prune and flatten merges
-cleanly and needs no recovery.
+A clone that was in sync with the remote before the prune and flatten is NOT
+safe either. Its `bd dolt pull` exits 0, but the merge against the flattened
+root keeps the rows the prune deleted: in the recorded fixture such a clone
+held 7 issues against the remote's 4. Its next `bd dolt push` is then a
+fast-forward of that merge commit and puts the pruned beads back on the
+remote. The launch recovery does not run for it, because the pull succeeded,
+so it must be re-bootstrapped by hand (set `.beads` aside, then
+`bd bootstrap --yes`, as in "Manual" below) before it pushes.
 
-Recovery is automatic at the next sprint launch, or the manual re-bootstrap
-below.
+Recovery of a conflicted clone is automatic at the next sprint launch; every
+clone, conflicted or not, can be recovered with the manual re-bootstrap below.
 
 ## Recovering every other clone
 
@@ -321,7 +327,10 @@ the clone is verified.
 ### Manual, for clones no sprint launch touches
 
 Every other checkout (dev checkouts, deploy checkouts, local scratch clones,
-and member clones the launch does not pull) still needs this by hand.
+and member clones the launch does not pull) still needs this by hand. So does
+any clone whose pull succeeded after the flatten (one that was in sync before
+it): nothing in the launch detects it, and it would republish pruned beads on
+its next push.
 
 First, in each clone, run `bd export` and compare it with the source's
 pre-flatten export: a write that landed after the prerequisite check is lost
@@ -358,7 +367,9 @@ backups.
   really met. Clones no launch touches still need the manual steps.
 - On the pinned bd, `bd flatten --force` plus
   `bd dolt remote reset-data origin --yes` kept the root commit. A clone that
-  was in sync before the flatten pulls cleanly afterwards. A clone that was
-  behind it gets a merge conflict after a prune, and an unrelated-history
-  error when its database came from its own `bd init`. The automatic recovery
-  at launch and member setup handles both.
+  was in sync before the flatten pulls with exit 0 but keeps the pruned rows
+  and would republish them on its next push; the launch does not recover it,
+  so re-bootstrap it by hand. A clone that was behind it gets a merge
+  conflict after a prune, and an unrelated-history error when its database
+  came from its own `bd init`. The automatic recovery at launch and member
+  setup handles those two.
