@@ -909,6 +909,33 @@
       }
     },
     {
+      "id": "28633f59-e339-49a2-894a-6e7f3c385a9d",
+      "type": "knowledge",
+      "title": "Doer retry restores the fleet-salvage ref via squash merge; restore is opt-in",
+      "summary": "syncMemberBefore(restoreSalvage) re-applies the salvage ref after the reset with 'git merge --squash --ff <ref>' as staged changes and keeps the ref. Only withGitSync sets it, with resumeOntoRemoteTip, so the kb.mjs bible-commit reset stays bare. On conflict it resets to the tip and returns a prompt notice that dispatchRole appends.",
+      "symbols": [
+        "restoreSalvageAfterReset",
+        "salvageRestoreNotice",
+        "syncMemberBefore",
+        "withGitSync",
+        "runLocalSalvageGit"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/member-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs",
+        "packages/apra-fleet-se/test/retry-salvage-carry-real-repo.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T06:54:11.433Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "1d8e06a3c2ddabbafa9b22da4f9876d0e489998d",
+        "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "5d9d3955911a10ad671c24e4b123e92fe6efa2d4",
+        "packages/apra-fleet-se/fleet-sprint/member-sync.mjs": "e52a958617403d6e873264fd8a17a49848544705",
+        "packages/apra-fleet-se/test/retry-salvage-carry-real-repo.test.mjs": "59c05c853f046d9d35363aaeb73aeb084c8eb99b"
+      }
+    },
+    {
       "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
       "type": "knowledge",
       "title": "Operator auth --api-key stores the key in ~/.apra-fleet/env/NAME like members",
@@ -2879,6 +2906,34 @@
         "memory-contract/v1/generate-contract.mjs": "dcd3ef9234288e2558712b6bc0c3f4bb4c42d4b6",
         "src/services/tool-registry.ts": "099aa042a6602d90c9401a8fd399cf1bda1f568f",
         "tests/knowledge/kb-member-read-scope-wording.test.ts": "cbd0387bc3c84e6a808d00b76bc625ceba574bc2"
+      }
+    },
+    {
+      "id": "8884d12c-651b-4c5d-a8bc-19b398739031",
+      "type": "knowledge",
+      "title": "Streak attribution confirms closes against remotes/origin via bd show --as-of",
+      "summary": "verifyDoerStreakClosed reads the backlog clone, then confirms locally-closed beads with 'bd show <ids> --as-of remotes/origin/<branch> --json' (branch from 'bd vc status --json'). A local-only close gets one publishBeads D-push and a re-read; still absent means not closed. A 'no-remote' D-pull or an inconclusive read keeps the local read.",
+      "symbols": [
+        "verifyDoerStreakClosed",
+        "readRemoteClosedIds",
+        "attributionMismatchLine",
+        "verifiedPresentUnclosed",
+        "engineCloseCommand",
+        "runDevelopPhase"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/streak-attribution.mjs",
+        "packages/apra-fleet-se/test/streak-attribution-durable.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T06:54:12.853Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "2a4c872e6d019f1b46eb2bffd32661d3b152424c",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "870e4d63ce93016fc3650131d5ef235776f7c16f",
+        "packages/apra-fleet-se/fleet-sprint/streak-attribution.mjs": "ddd77bcaf0c3a630367bd9c39642cb30e15aeb11",
+        "packages/apra-fleet-se/test/streak-attribution-durable.test.mjs": "93d6abd0a07eb74ee4588bfa5c76a7dbb1b52aac"
       }
     },
     {
