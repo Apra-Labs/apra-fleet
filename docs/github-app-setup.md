@@ -34,16 +34,18 @@ Set these under the App's **Repository permissions**. In the GitHub UI,
 "read" is **Read-only** and "write" is **Read and write**. **Metadata:
 Read-only** is mandatory on every App and is requested by every level.
 
-| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `full` |
-|---|---|---|---|---|---|---|
-| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
-| Contents | Read-only | Read and write | Read and write | Read and write | - | Read and write |
-| Workflows | - | Read and write | Read and write | Read and write | - | Read and write |
-| Pull requests | - | - | Read and write | - | Read and write | Read and write |
-| Actions | - | - | Read and write | Read and write | - | Read and write |
-| Administration | - | - | - | Read and write | - | Read and write |
-| Issues | - | - | - | - | Read and write | Read and write |
-| Discussions | - | - | - | - | Read and write | Read and write |
+| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `security` | `full` |
+|---|---|---|---|---|---|---|---|
+| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
+| Contents | Read-only | Read and write | Read and write | Read and write | - | - | Read and write |
+| Workflows | - | Read and write | Read and write | Read and write | - | - | Read and write |
+| Pull requests | - | - | Read and write | - | Read and write | - | Read and write |
+| Actions | - | - | Read and write | Read and write | - | - | Read and write |
+| Administration | - | - | - | Read and write | - | - | Read and write |
+| Issues | - | - | - | - | Read and write | - | Read and write |
+| Discussions | - | - | - | - | Read and write | - | Read and write |
+| Dependabot alerts (`vulnerability_alerts`) | - | - | - | - | - | Read and write | Read and write |
+| Code scanning alerts (`security_events`) | - | - | - | - | - | Read and write | Read and write |
 
 Source of truth: `mapAccessLevel()` in `src/services/github-app.ts`. If this
 table and that function ever disagree, the function wins -- please file an
@@ -67,7 +69,7 @@ Grant the union of every level you will actually use. Common cases:
 - **Everything fleet can request:** the `full` column.
 
 Note: `register_member` / `update_member` accept `git_access` values
-`read | push | admin | issues | full` only. `push+pr` is passed per call to
+`read | push | admin | issues | security | full` only. `push+pr` is passed per call to
 `provision_vcs_auth` (fleet-sprint does this itself).
 
 ## Step 1 -- Create the App

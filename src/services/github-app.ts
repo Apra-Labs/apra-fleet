@@ -88,6 +88,11 @@ export function mapAccessLevel(level: string): Record<string, string> {
   // a GitHub App to create or update workflow ... without workflows
   // permission", regardless of git_access level.
   //
+  // 'vulnerability_alerts' (Dependabot alerts) and 'security_events' (code
+  // scanning alerts) are fine-grained App permissions too; same constraint as
+  // above: the App must hold BOTH or the mint 422s. Granted on 'security' and
+  // 'full' only. Secret scanning is deliberately not requested by any level.
+  //
   // 'actions' on 'push+pr' lets the agent re-run failed CI jobs
   // (gh run rerun --failed) on its own PRs.
   const levels: Record<string, Record<string, string>> = {
@@ -96,7 +101,8 @@ export function mapAccessLevel(level: string): Record<string, string> {
     'push+pr': { contents: 'write', pull_requests: 'write', metadata: 'read', workflows: 'write', actions: 'write' },
     admin: { contents: 'write', administration: 'write', actions: 'write', metadata: 'read', workflows: 'write' },
     issues: { issues: 'write', pull_requests: 'write', discussions: 'write', metadata: 'read' },
-    full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write' },
+    security: { vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' },
+    full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write', vulnerability_alerts: 'write', security_events: 'write' },
   };
   return levels[level] ?? levels.read;
 }
