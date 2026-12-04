@@ -85,7 +85,7 @@ export function gitErrorDetail(error) {
     const raw = String(error || '').trim();
     const lines = raw.split(/\r?\n/)
         .map((l) => l.replace(/^\[Command Failed\]\s*/, '').replace(/^Exit code:?\s*-?\d+:?\s*/, '').trim())
-        .filter(Boolean);
+        .filter((l) => l && l !== '[stderr]'); // execute_command's bare stream marker line
     const text = lines.join(' | ');
     if (!text) return raw.split(/\r?\n/)[0].trim() || 'unknown error';
     return text.length > 500 ? `${text.slice(0, 500)}...` : text;

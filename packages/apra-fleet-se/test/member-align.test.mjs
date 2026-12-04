@@ -474,7 +474,7 @@ test('fake runner: a clean member issues no unmerged probe; a dirty, merged memb
 test('fake runner: a stash failing for another reason reports git stderr and no unworkable fix', async () => {
     const { runGit } = fakeRunner({
         overrides: (cmd, member) => (member === 'win' && cmd.startsWith('git stash push')
-            ? { ok: false, output: '', error: 'Exit code: 1\nfatal: Unable to create index.lock: File exists' }
+            ? { ok: false, output: '', error: 'Exit code: 1\n[stderr]\nfatal: Unable to create index.lock: File exists' }
             : undefined),
     });
     const res = await prepareLaunchTopology({ members: ['win', 'lin'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
@@ -482,6 +482,7 @@ test('fake runner: a stash failing for another reason reports git stderr and no 
     assert.ok(res.message.includes("member 'win'"), res.message);
     assert.ok(res.message.includes('Unable to create index.lock: File exists'), res.message);
     assert.ok(!/stash the work on the member by hand/.test(res.message), res.message);
+    assert.ok(!res.message.includes('[stderr]'), res.message);
 });
 
 test('fake runner: a failing heal refuses with git stderr, the paths and a workable manual fix', async () => {
@@ -489,7 +490,7 @@ test('fake runner: a failing heal refuses with git stderr, the paths and a worka
         overrides: (cmd, member) => {
             if (member !== 'win') return undefined;
             if (cmd === 'git ls-files -u') return { ok: true, output: '100644 aaa 2\tREADME.md\n' };
-            if (cmd.startsWith('git stash push')) return { ok: false, output: '', error: 'Exit code: 1\nerror: disk full' };
+            if (cmd.startsWith('git stash push')) return { ok: false, output: '', error: 'Exit code: 1\n[stderr]\nerror: disk full' };
             return undefined;
         },
     });
@@ -497,5 +498,6 @@ test('fake runner: a failing heal refuses with git stderr, the paths and a worka
     assert.equal(res.ok, false);
     assert.ok(res.message.startsWith(`${ALIGN_LOG_PREFIX} could not heal the unmerged index on member 'win'`), res.message);
     assert.ok(res.message.includes('error: disk full') && res.message.includes('README.md'), res.message);
+    assert.ok(!res.message.includes('[stderr]'), res.message);
     assert.ok(res.message.includes("'git add' the conflicted files") && res.message.includes('Members already aligned: lin'), res.message);
 });
