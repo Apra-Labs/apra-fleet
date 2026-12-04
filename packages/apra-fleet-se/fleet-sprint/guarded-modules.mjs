@@ -496,6 +496,10 @@ export const GUARDED_MODULES = [
     // Run-scoped set-aside stall decision and report section (pure): no
     // command() or agent() site; runner.js owns the reads and the throw.
     'set-aside.mjs',
+    // Doer streak attribution decisions (pure): the mismatch line, the
+    // verified-present eligibility and the engine-close command string; no
+    // command() or agent() site -- phases/develop.mjs issues the close.
+    'streak-attribution.mjs',
     // Verify carry-over (needs-external-evidence count, deferred verify ids,
     // verdict gate) (pure): no command() or agent() site; runner.js and
     // phases/integ-test.mjs own the reads, final-review.mjs the verdict gate.

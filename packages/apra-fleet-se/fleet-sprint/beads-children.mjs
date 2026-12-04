@@ -585,10 +585,35 @@ async function createChildBeadAttempt(opts, shared, attempt, attempts) {
  * Returns the ids that are NOT closed after the D-pull-then-read. An empty
  * array means the streak genuinely closed everything it was assigned.
  *
- * @param {{ command: Function, backlogMember: string, beadIds: string[], log?: Function, args?: { callTool?: Function }, sprintState?: object }} opts
+ * DURABLE, NOT LOCAL (root cause of a closed=[a,b,c] attribution whose a and
+ * b were never closed on the shared beads remote): the `bd show` above reads
+ * the backlog member's OWN clone, and that clone is not proof of the shared
+ * remote. Whenever the doer's `bd close` lands in that very clone -- a local
+ * doer, or any topology where the doer and the backlog member share a beads
+ * workspace -- the read sees the close the moment it is written, whether or
+ * not the doer's D-push ever published it (a push that degraded, a reconcile
+ * pull whose conflict resolution kept the remote's open row, a close in the
+ * working set that the push did not carry). The D-pull cannot help: it
+ * merges remote INTO the clone and never removes a local-only close. So a
+ * locally-closed bead is now confirmed against the remote-tracking branch the
+ * D-pull just refreshed (`bd show <ids> --as-of remotes/origin/<branch>`):
+ *   - closed there too            -> closed (durable);
+ *   - open there / absent there   -> the close exists only in this clone. The
+ *     engine publishes it once (`publishBeads`, a bracketed D-push of the
+ *     backlog clone -- the close is the doer's own, it simply never left),
+ *     D-pulls again and re-reads; still not on the remote -> NOT closed;
+ *   - the remote read is impossible or inconclusive (no shared Dolt remote
+ *     at all -- the D-pull's 'no-remote' skip -- or a bd that cannot answer)
+ *     -> the local read stands, as before, and an inconclusive read is
+ *     logged.
+ * `onDurability(report)` receives { localClosed, remoteClosed, unconfirmed,
+ * published, checked, why? } so the caller can log one loud mismatch line
+ * against the agent's own claim.
+ *
+ * @param {{ command: Function, backlogMember: string, beadIds: string[], log?: Function, args?: { callTool?: Function }, sprintState?: object, publishBeads?: () => Promise<unknown>, onDurability?: (report: object) => void }} opts
  * @returns {Promise<string[]>} the still-unclosed bead ids
  */
-export async function verifyDoerStreakClosed({ command, backlogMember, beadIds, log = () => {}, args, sprintState }) {
+export async function verifyDoerStreakClosed({ command, backlogMember, beadIds, log = () => {}, args, sprintState, publishBeads, onDurability }) {
     // D-pull FIRST so the orchestrator's clone observes the doer's just-pushed
     // closes. Routed through the single dolt-sync module's purpose-based BEFORE
     // bracket (apra-fleet-417.2.1); behavior is identical to the previous
@@ -597,12 +622,98 @@ export async function verifyDoerStreakClosed({ command, backlogMember, beadIds, 
     // guarded on args.callTool the same way the pre-dispatch bracket is
     // (apra-fleet-7dir.24).
     const shell = await resolveSettleShell({ args, member: backlogMember, log, sprintState });
-    await DoltSync.syncBefore(backlogMember, { command, log, fatal: true, settle: buildSettleCallback(backlogMember, { command, log, shell }) });
+    const dPull = () => DoltSync.syncBefore(backlogMember, { command, log, fatal: true, settle: buildSettleCallback(backlogMember, { command, log, shell }) });
+    const pull = await dPull();
     const label = `bd show ${beadIds.join(' ')} --json`;
     const showRes = await command(label, { member_name: backlogMember, silent: true });
     const showBeads = parseBdJson(showRes, label);
     const statusById = new Map(showBeads.map((b) => [b.id, b.status]));
-    return beadIds.filter((id) => statusById.get(id) !== 'closed');
+    const localUnclosed = beadIds.filter((id) => statusById.get(id) !== 'closed');
+    const localClosed = beadIds.filter((id) => !localUnclosed.includes(id));
+    // Who holds each bead in this clone: an engine close made on the
+    // holder's behalf must name it (bd refuses a close by another actor).
+    const assigneeById = Object.fromEntries(showBeads.filter((b) => b && b.id && typeof b.assignee === 'string' && b.assignee).map((b) => [b.id, b.assignee]));
+    const report = (extra) => {
+        if (typeof onDurability !== 'function') return;
+        try { onDurability({ localClosed, assigneeById, ...extra }); } catch { /* reporting only */ }
+    };
+
+    // No shared remote at all: the local clone IS the only beads state.
+    if ((pull && pull.ok && pull.kind === 'no-remote') || localClosed.length === 0) {
+        report({ remoteClosed: null, unconfirmed: [], published: false, checked: false });
+        return localUnclosed;
+    }
+
+    let remote = await readRemoteClosedIds({ command, backlogMember, beadIds: localClosed });
+    if (remote.closed === null) {
+        log(`[Dolt] Doer streak durability check for [${localClosed.join(', ')}] on '${backlogMember}' was inconclusive (${remote.why}); attributing from the local read of that clone, which is NOT proof the closes reached the shared beads remote.`);
+        report({ remoteClosed: null, unconfirmed: [], published: false, checked: false, why: remote.why });
+        return localUnclosed;
+    }
+    let unconfirmed = localClosed.filter((id) => !remote.closed.has(id));
+    let published = false;
+    if (unconfirmed.length > 0 && typeof publishBeads === 'function') {
+        log(`[Dolt] Doer streak close(s) [${unconfirmed.join(', ')}] are closed in '${backlogMember}' clone but NOT on the shared beads remote; publishing that clone once (D-push) and re-reading the remote.`);
+        published = true;
+        try {
+            await publishBeads();
+            await dPull();
+            const again = await readRemoteClosedIds({ command, backlogMember, beadIds: unconfirmed });
+            if (again.closed === null) {
+                log(`[Dolt] Re-read of the shared beads remote after publishing [${unconfirmed.join(', ')}] was inconclusive (${again.why}); those closes stay unconfirmed.`);
+            } else {
+                for (const id of again.closed) remote.closed.add(id);
+                unconfirmed = unconfirmed.filter((id) => !again.closed.has(id));
+            }
+        } catch (err) {
+            log(`[Dolt] Publishing '${backlogMember}' beads clone for unconfirmed close(s) [${unconfirmed.join(', ')}] failed: ${(err && err.message) || err}; those closes stay unconfirmed.`);
+        }
+    }
+    report({ remoteClosed: [...remote.closed].filter((id) => beadIds.includes(id)), unconfirmed, published, checked: true });
+    return beadIds.filter((id) => localUnclosed.includes(id) || unconfirmed.includes(id));
+}
+
+/** Dolt branch names safe to put in a command string on any member shell. */
+const SAFE_DOLT_BRANCH_NAME_RE = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * Which of `beadIds` are closed on the shared beads remote, as of the
+ * remote-tracking branch the last D-pull refreshed in `backlogMember`'s clone
+ * (`bd show <ids> --as-of remotes/origin/<branch> --json`; an id the remote
+ * does not have is absent from the answer, i.e. not closed). Never throws:
+ * `closed` is null when the read is impossible or unrecognized, with `why`.
+ *
+ * @returns {Promise<{ closed: Set<string>|null, why?: string }>}
+ */
+export async function readRemoteClosedIds({ command, backlogMember, beadIds }) {
+    const run = async (cmd, what) => {
+        try {
+            const res = await command(cmd, { member_name: backlogMember, silent: true, failSoft: true, label: `Doer streak durability check: ${what} for '${backlogMember}'` });
+            if (res && typeof res === 'object') return res.ok === false ? { ok: false, error: res.error } : { ok: true, output: String(res.output ?? '') };
+            return { ok: true, output: String(res ?? '') };
+        } catch (err) {
+            return { ok: false, error: (err && err.message) || String(err) };
+        }
+    };
+    const status = await run('bd vc status --json', 'beads branch read');
+    if (!status.ok) return { closed: null, why: `could not read the clone's Dolt branch: ${status.error}` };
+    let branch = null;
+    try {
+        const parsed = JSON.parse(status.output);
+        if (parsed && typeof parsed.branch === 'string') branch = parsed.branch;
+    } catch { /* unrecognized below */ }
+    if (!branch || !SAFE_DOLT_BRANCH_NAME_RE.test(branch)) return { closed: null, why: 'could not read the clone\'s Dolt branch' };
+    const cmd = `bd show ${beadIds.join(' ')} --as-of remotes/origin/${branch} --json`;
+    const shown = await run(cmd, 'remote bead status read');
+    if (!shown.ok) return { closed: null, why: `the remote-tracking read failed: ${shown.error}` };
+    let beads;
+    try {
+        beads = parseBdJson(shown.output.trim() === '' ? '[]' : shown.output, cmd);
+    } catch (err) {
+        return { closed: null, why: `the remote-tracking read was not recognized: ${err.message}` };
+    }
+    if (!Array.isArray(beads)) return { closed: null, why: 'the remote-tracking read was not a JSON array' };
+    return { closed: new Set(beads.filter((b) => b && b.status === 'closed').map((b) => b.id)) };
 }
 
 /**
