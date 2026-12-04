@@ -606,7 +606,11 @@ export async function probeBeadsSize(opts = {}) {
         // Only now pay for the remote measurement (bounded, off the hot path),
         // and at most once per remote interval: a fresh cached result (from
         // this process or another on the same host) is reused with its age.
-        const syncRemote = opts.syncRemote !== undefined ? opts.syncRemote : readSyncRemoteFromConfig(beadsDir, fsImpl);
+        // An empty/blank value means the caller's own read of sync.remote failed
+        // (the supervisor's startup identity probe stores '' then): fall back to
+        // the .beads config file, as when it is omitted.
+        const givenRemote = typeof opts.syncRemote === 'string' ? opts.syncRemote.trim() : opts.syncRemote;
+        const syncRemote = givenRemote !== undefined && givenRemote !== '' ? opts.syncRemote : readSyncRemoteFromConfig(beadsDir, fsImpl);
         const target = gitUrlFromSyncRemote(syncRemote);
         if ('reason' in target) {
             errors.push(`remote size not measured: ${target.reason}`);
