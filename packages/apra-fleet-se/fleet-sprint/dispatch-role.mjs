@@ -1589,12 +1589,25 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
  */
 function inconclusiveOf(policy, lastErr) {
     if (policy.degrade.kind !== 'inconclusive' || !lastErr) return null;
-    if (classifyLadderError(lastErr, policy) !== 'infra') return null;
-    return {
-        reason: (lastErr.details && lastErr.details.reason) ?? 'unknown',
+    const errorClass = classifyLadderError(lastErr, policy);
+    const classes = policy.degrade.inconclusiveClasses ?? ['infra'];
+    if (!classes.includes(errorClass)) return null;
+    const record = {
+        class: errorClass,
+        reason: (lastErr.details && lastErr.details.reason) ?? (errorClass === 'schema' ? 'schema_repair_exhausted' : 'unknown'),
         message: lastErr.message,
     };
+    // The raw non-compliant payload (agent()'s details.text) is kept,
+    // bounded, so a repair exhaustion can be diagnosed afterwards.
+    if (errorClass === 'schema' && typeof lastErr.details?.text === 'string') {
+        record.candidate = lastErr.details.text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS
+            ? `${lastErr.details.text.slice(0, INCONCLUSIVE_CANDIDATE_MAX_CHARS)}...[truncated, ${lastErr.details.text.length} chars total]`
+            : lastErr.details.text;
+    }
+    return record;
 }
+
+const INCONCLUSIVE_CANDIDATE_MAX_CHARS = 8000;
 
 /**
  * The `preDispatch` steps role-policies.mjs records for a dispatch. Only one

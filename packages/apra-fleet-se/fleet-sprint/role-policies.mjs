@@ -497,6 +497,12 @@ const degrade = (over) => ({
     extraDispatchErrors: [],
     /** Tell an envelope-less INFRA dispatch failure apart from a real verdict. */
     classifiesInfraFailures: false,
+    /**
+     * Ladder error classes an 'inconclusive' degrade reports as "no verdict"
+     * (the `inconclusive` record) instead of as a plain failure. Only
+     * meaningful with kind 'inconclusive'.
+     */
+    inconclusiveClasses: ['infra'],
     /** Tell a sync failure AROUND the dispatch apart from the dispatch failing. */
     classifiesSyncFailures: false,
     /** Give even an unrecognised error class a degrade path of its own. */
@@ -1207,6 +1213,10 @@ const integTestRunner = policy('integ-test-runner', {
         kind: 'inconclusive',
         marker: 'integInfraInconclusive',
         classifiesInfraFailures: true,
+        // A repair-exhausted report is no more a verdict than a lost
+        // envelope: the runner never parsed to pass/fail, so 'schema' is
+        // reported INCONCLUSIVE too (with the raw candidate for diagnosis).
+        inconclusiveClasses: ['infra', 'schema'],
         classes: ['schema', 'dispatch'],
         noteTemplates: degradeNotes('Integ test runner', 'report'),
         synthesized: { featuresClosed: 0, issuesCreated: 0, passed: false, bugsFiled: [] },

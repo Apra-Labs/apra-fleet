@@ -330,7 +330,9 @@ export async function runIntegTestPhase({
             issuesCreated: 0,
             passed: false,
             bugsFiled: [],
-            summary: `Integ test runner infra dispatch failure (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`,
+            summary: integInfraInconclusive.class === 'schema'
+                ? `Integ test runner returned no schema-valid report (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`
+                : `Integ test runner infra dispatch failure (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`,
         };
     }
     // No duplicate log() dump -- see dispatchReview() for why.
@@ -347,9 +349,18 @@ export async function runIntegTestPhase({
     // Checked BEFORE `passed` because the stubbed integResult carries no
     // meaningful verdict.
     if (integInfraInconclusive) {
-        const inconclusiveNote = `INCONCLUSIVE (infra dispatch failure -- ${integInfraInconclusive.reason}; the member CLI produced no test verdict): ${integInfraInconclusive.message}`;
-        integFailures.push({ cycle, notes: inconclusiveNote, bugsFiled: [], inconclusive: true });
-        log(`Integration tests INCONCLUSIVE this cycle (C${cycle}): infra dispatch failure (${integInfraInconclusive.reason}) -- not accepted as pass or fail evidence.`);
+        const isSchema = integInfraInconclusive.class === 'schema';
+        const inconclusiveNote = isSchema
+            ? `INCONCLUSIVE (no verdict was parsed -- the runner never returned a schema-valid report after repair attempts; ${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`
+            : `INCONCLUSIVE (infra dispatch failure -- ${integInfraInconclusive.reason}; the member CLI produced no test verdict): ${integInfraInconclusive.message}`;
+        integFailures.push({
+            cycle, notes: inconclusiveNote, bugsFiled: [], inconclusive: true,
+            ...(integInfraInconclusive.candidate !== undefined ? { rawCandidate: integInfraInconclusive.candidate } : {}),
+        });
+        log(`Integration tests INCONCLUSIVE this cycle (C${cycle}): ${isSchema ? 'schema-repair exhaustion' : 'infra dispatch failure'} (${integInfraInconclusive.reason}) -- not accepted as pass or fail evidence.`);
+        if (integInfraInconclusive.candidate !== undefined) {
+            log(`Integ test runner raw non-compliant candidate (C${cycle}, for diagnosis): ${integInfraInconclusive.candidate}`);
+        }
     } else if (integResult.passed !== true) {
         // Never swallow a failure just because the agent chose to (or
         // didn't) file bugs -- `passed` is the source of truth, checked

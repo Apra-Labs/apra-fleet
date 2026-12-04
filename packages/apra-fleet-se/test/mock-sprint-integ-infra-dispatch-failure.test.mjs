@@ -213,3 +213,33 @@ for (const reason of ['max_total_time', 'agent_never_started']) {
         });
     });
 }
+
+test('mock sprint: an integ runner that never returns a schema-valid report is recorded INCONCLUSIVE with its raw candidate, never a test FAIL', async () => {
+    await withScenarioMarkers('integschema', async () => {
+        const result = await runDevelopLoopScenario('integschema', {
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: integ schema exhaustion scenario work' }],
+            maxCycles: 1,
+            withRunbooks: true,
+            doerHandler: closeAssignedDoer,
+            reviewerHandler: approveReviewer,
+            // Every dispatch AND every schema-repair re-ask returns JSON
+            // that is not the integ report shape.
+            integHandler: async () => ({ content: [{ text: JSON.stringify({ rawIntegGarbage: 'SCHEMA-GARBAGE-MARKER' }) }] }),
+        });
+
+        check(!result.error, `Scenario should not throw on schema-repair exhaustion: ${result.error ? result.error.message : ''}`);
+        check(
+            result.logs.some((m) => m.includes('Integration tests INCONCLUSIVE this cycle') && m.includes('schema-repair exhaustion')),
+            `Expected the schema exhaustion to be recorded INCONCLUSIVE, logs: ${JSON.stringify(result.logs)}`
+        );
+        check(
+            !result.logs.some((m) => m.includes('Integration tests FAILED this cycle')),
+            `A schema-repair exhaustion must NEVER be recorded as a genuine test FAILURE, logs: ${JSON.stringify(result.logs)}`
+        );
+        check(
+            result.logs.some((m) => m.includes('raw non-compliant candidate') && m.includes('SCHEMA-GARBAGE-MARKER')),
+            `Expected the raw candidate payload to be persisted in the log, logs: ${JSON.stringify(result.logs)}`
+        );
+    });
+});

@@ -862,7 +862,7 @@ describe('execution-role dispatch: retry and degrade ladders', () => {
         assert.strictEqual(outcome.degraded, true);
         assert.deepStrictEqual(
             outcome.inconclusive,
-            { reason: 'empty_response', message: 'envelope lost again' },
+            { class: 'infra', reason: 'empty_response', message: 'envelope lost again' },
             'A persistent infra failure records the INCONCLUSIVE reason and message rather than a verdict.'
         );
         assert.strictEqual(
@@ -872,15 +872,20 @@ describe('execution-role dispatch: retry and degrade ladders', () => {
         );
         assert.strictEqual(p.degrade.marker, 'integInfraInconclusive', 'The marker names what the caller records it as.');
 
-        // ...while a schema or ordinary dispatch failure DID reach a running
-        // pass and legitimately records passed:false. That asymmetry is the
-        // whole variance.
-        for (const make of [schemaError, transportError]) {
-            const { ctx } = createRecordingCtx({ responses: [make(), make()] });
+        // ...while an ordinary dispatch failure DID reach a running pass and
+        // legitimately records passed:false. A schema-repair exhaustion never
+        // produced a parseable verdict, so it is INCONCLUSIVE too (class
+        // 'schema', carrying the raw candidate when agent() kept one).
+        {
+            const { ctx } = createRecordingCtx({ responses: [transportError(), transportError()] });
             const failed = await dispatchRole(ctx, 'integ-test-runner', ROLE_CALL_OPTS['integ-test-runner']);
-            assert.strictEqual(failed.value.passed, false, 'A real dispatch/schema failure is recorded as a failed pass.');
-            assert.notStrictEqual(failed.value.passed, true);
+            assert.strictEqual(failed.value.passed, false, 'A real dispatch failure is recorded as a failed pass.');
             assert.strictEqual(failed.inconclusive, null, 'It is NOT inconclusive -- there was a verdict channel, and it failed.');
+        }
+        {
+            const { ctx } = createRecordingCtx({ responses: [schemaError(), schemaError()] });
+            const failed = await dispatchRole(ctx, 'integ-test-runner', ROLE_CALL_OPTS['integ-test-runner']);
+            assert.strictEqual(failed.inconclusive?.class, 'schema', 'A repair-exhausted report is no verdict: INCONCLUSIVE.');
         }
 
         const unrecognised = createRecordingCtx({ responses: [new TypeError('not a dispatch failure at all')] });
