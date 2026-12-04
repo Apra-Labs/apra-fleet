@@ -120,6 +120,29 @@
       }
     },
     {
+      "id": "089d131b-e5ee-4bd7-88b5-39964ec7ce46",
+      "type": "learning",
+      "title": "remoteBytes null on /api/health after restart is expected when local store is ok",
+      "summary": "probeBeadsSize reads the remote size cache only when the local Dolt store is over the warning level. After a beads maintenance re-bootstrap the local store drops below the threshold, so a restarted supervisor reports remoteBytes null even with a fresh cache entry; this is by design, not a cache bug.",
+      "symbols": [
+        "probeBeadsSize",
+        "createBeadsSizeMonitor",
+        "probeBeadsIdentity"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/src/supervisor/beads-size.mjs",
+        "packages/apra-fleet-se/src/supervisor/beads-identity.mjs",
+        "packages/apra-fleet-se/bin/serve.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T08:13:00.332Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/bin/serve.mjs": "05229f63ce965ecf71b77c4a6a051cfb5555d18f",
+        "packages/apra-fleet-se/src/supervisor/beads-identity.mjs": "8eed5d450a4836e1f338061249a519216330fe82",
+        "packages/apra-fleet-se/src/supervisor/beads-size.mjs": "f9d044d275c02e72ce38b258f5e24ad5a3edcb78"
+      }
+    },
+    {
       "id": "0908c35d-f0cb-4032-87c6-9dfd30bbc306",
       "type": "learning",
       "title": "Node's npx.cmd is not npm cmd-shim shaped; resolveWindowsCommand runs it under absolute cmd.exe",
@@ -3522,6 +3545,23 @@
       "source_file_hashes": {
         "packages/apra-fleet-client/src/client/auto-start.mjs": "e47491504eac8e4ff2fde01aebd2ed9b9f7ef632",
         "packages/apra-fleet-client/test/auto-start-console-close.test.mjs": "88b954f89bf85bf4250c3726475e6da05074949e"
+      }
+    },
+    {
+      "id": "9d9bb4bb-2266-4748-8e52-faf720c42443",
+      "type": "learning",
+      "title": "A timed-out apra-fleet-se npm test reports only files that sorted before the kill",
+      "summary": "On a Windows box the bounded apra-fleet-se npm test (20 min) can be killed while beads-flatten-recovery-real-bd.test.mjs is running, because each of its tests takes 250-290 s. Results print in file order, so every later file is killed without a report. Seeing no FAIL lines in a killed run does not mean the suite passed.",
+      "symbols": [],
+      "source_files": [
+        "packages/apra-fleet-se/scripts/run-tests.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T08:13:00.030Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/scripts/run-tests.mjs": "b8d3ac9bf216bae3f643a138c6bfdf675a85c420",
+        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs": "5ad33a430d53b43548fa81ed386fedc3e2a3bed1"
       }
     },
     {
