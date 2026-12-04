@@ -4,6 +4,7 @@ import { policyFor, PRE_DISPATCH_STEPS_IN_BRACKET } from './role-policies.mjs';
 import { receivesLongRunWait, longRunWaitNotice } from './long-run-wait.mjs';
 import {
     isNonRetryableDispatchError,
+    DETERMINISTIC_REJECTION_REASONS,
     isAuthDispatchError,
     SECRET_DELIVERY_UNAVAILABLE_REASON,
     SECRET_DELIVERY_UNAVAILABLE_REMEDY,
@@ -1503,7 +1504,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // is listed ran for its whole budget (a doer's max_total_time), so
             // the same input would only burn that budget again: the ladder
             // ends here and the caller decides what a LATER round changes.
-            const noRetryReason = Array.isArray(retry.noRetryReasons) && retry.noRetryReasons.includes(err?.details?.reason)
+            // DETERMINISTIC_REJECTION_REASONS (early execute_prompt
+            // rejections) end every ladder the same way.
+            const noRetryReason = (Array.isArray(retry.noRetryReasons) && retry.noRetryReasons.includes(err?.details?.reason))
+                || DETERMINISTIC_REJECTION_REASONS.includes(err?.details?.reason)
                 ? err.details.reason : null;
             const isLastAttempt = attempt === attempts || healRetryIsFinal || completedButSyncFailed || noRetryReason !== null;
             ctx.log(

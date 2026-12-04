@@ -755,6 +755,14 @@ export class DoltBinaryUnavailableError extends WorkflowError {
 export const SECRET_DELIVERY_UNAVAILABLE_REASON = 'secret_delivery_unavailable';
 export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or clear its stored credentials (provision_llm_auth with clear_stored_credentials) and provide the credential on the member itself';
 
+// execute_prompt early rejections (dispatched:false) that depend only on the
+// request or the member's static configuration, never on timing: every retry
+// re-sends the same arguments and is rejected identically. Keyed on the
+// structured details.reason only, never on message text.
+export const DETERMINISTIC_REJECTION_REASONS = Object.freeze([
+    'secret_in_prompt', 'invalid_arguments', 'substitution_failed', 'provider_none', 'agent_file_not_found',
+]);
+
 const NON_RETRYABLE_DISPATCH_RE = /authentication failed|failed to authenticate|oauth session expired|could not be refreshed|not logged in|workspace not trusted|has not been trusted/i;
 
 /**
@@ -768,7 +776,8 @@ export function isNonRetryableDispatchError(err) {
     const reason = err?.details?.reason;
     if (reason === 'auth' || reason === 'workspace_not_trusted'
         || reason === 'preflight_auth_missing' || reason === 'preflight_auth_expired'
-        || reason === SECRET_DELIVERY_UNAVAILABLE_REASON) return true;
+        || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
+        || DETERMINISTIC_REJECTION_REASONS.includes(reason)) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
 }
 
