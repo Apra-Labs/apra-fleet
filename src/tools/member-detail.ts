@@ -110,6 +110,9 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
   const fleetMcpFix = fleetMcpFixLine(fleetMcp);
   result.fleetMcpFix = fleetMcpFix;
 
+  // As declared: the keys present are the tiers the member serves; null = every tier.
+  result.modelTiers = agent.modelTiers ?? null;
+
   // -- codeIntel: provider, availability and (when unavailable) the cause and remedy --
   // Checked against THIS server's PATH, so it only describes a member whose
   // code tools run here; a remote member's own fleet MCP runs them on its host

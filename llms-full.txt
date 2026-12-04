@@ -262,6 +262,8 @@ per-folder MCP entry, recorded as `fleetMcp` (see
 [docs/member-fleet-mcp-wiring.md](docs/member-fleet-mcp-wiring.md)).
 `session_stats` reports each member's `kb_*` / `code_*` call counts, which
 fleet-sprint shows per dispatch in its Knowledge & Code Intel viewer tab.
+Sprints report which KB entries helped or proved wrong, and can run with
+`kb=off` for a no-KB baseline; see [docs/kb-telemetry.md](docs/kb-telemetry.md).
 
 `kb_setup --remote <url> --token <key>` takes effect immediately: the next
 KB tool call resolves its project provider from this config, so a stock build
@@ -3172,7 +3174,9 @@ provider and base URL in `opencode.json`; see
 
 Because OpenCode members can run any model, model tiers (cheap / standard /
 premium) are set per member at registration via `model_tiers` in
-`register_member`. A single-model entry fills all three tiers.
+`register_member`. The tiers you list are the tiers the member serves:
+a one-entry map serves only that tier. A member without `model_tiers`
+serves every tier.
 
 **Registering a member from a shell.** `apra-fleet register-member --name
 <name> --path <folder> [options]` is a shell-drivable equivalent of the

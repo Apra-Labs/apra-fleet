@@ -940,6 +940,30 @@
       }
     },
     {
+      "id": "28e7b3bf-5049-4db9-86b7-919b3956ab52",
+      "type": "learning",
+      "title": "runner.js agent() wrapper's agentRaw call text is regex-pinned by the dispatch pin tests",
+      "summary": "planning-role-dispatch-pins and execution-role-dispatch-pins assert, by regex over runner.js source, that the wrapper calls agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts }). Adding another key inside that object literal fails both pins and the phase3 nested-suite gate; add new per-dispatch opts to opts earlier in the wrapper instead.",
+      "symbols": [
+        "agentRaw",
+        "sprintMutexId"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:31.612Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
+        "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs": "bfe6e7ab9fd2abf16f364b7f640e5a12863e93d2",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
+      }
+    },
+    {
       "id": "29487f1f-2037-47f2-b8e0-a66db49ba41e",
       "type": "knowledge",
       "title": "kb_bible_commit builds from the bible committed at HEAD and trusts only the blob it committed",
@@ -966,6 +990,30 @@
         "src/tools/kb-export.ts": "c6a6f23af469cc8969864b46bdb8f8ac637de6b7",
         "src/tools/kb-import.ts": "ea4858060b85621ef8d18eb7fb31c34d678a73a7",
         "tests/knowledge/kb-bible-commit-worktree-drift.test.ts": "f12fe59c582f5253ae6df30d78a584007951cc0f"
+      }
+    },
+    {
+      "id": "299d016e-d256-4bd1-ab74-dfaeeda04405",
+      "type": "learning",
+      "title": "Editing a registered tool description also needs the INVENTORY.md Appendix A block",
+      "summary": "tests/memory-contract-roster-guard.test.ts compares each INVENTORY.md Appendix A text block to the live registerAllTools() description. A description change needs tool-registry.ts, the generate-contract.mjs DESCRIPTIONS table, contract:generate, and the Appendix A block (plus the table row) updated together.",
+      "symbols": [
+        "DESCRIPTIONS",
+        "registerAllTools"
+      ],
+      "source_files": [
+        "memory-contract/v1/INVENTORY.md",
+        "tests/memory-contract-roster-guard.test.ts",
+        "memory-contract/v1/generate-contract.mjs",
+        "src/services/tool-registry.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:17.001Z",
+      "source_file_hashes": {
+        "memory-contract/v1/INVENTORY.md": "c52a5f67f7cb17c6344e815459c96f5d2f797bc3",
+        "memory-contract/v1/generate-contract.mjs": "596da6dd861553aa29a512ba699899424732485c",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/memory-contract-roster-guard.test.ts": "4b30b1181945497d4ba3a4123208f4b73de1fae4"
       }
     },
     {
@@ -3148,6 +3196,37 @@
       }
     },
     {
+      "id": "8ec6bb9a-4a95-44e9-9cac-269d9a33a7a5",
+      "type": "knowledge",
+      "title": "KB-off sprint: execute_prompt kb_off gates kb_* by server marker (local members) and CLI deny (claude)",
+      "summary": "execute_prompt kb_off:true holds an in-memory per-member KB-off marker (src/services/kb-off-members.ts) on the server that received the call, for exactly the call duration: non-engine member sessions that server opens meanwhile register no kb_* tool and their kb_* calls get E-KB-OFF. That covers local members only; a remote member session uses its own server. The dispatch is also given --disallowedTools for every kb_* tool where the provider has deniedToolsFlag (claude); other providers on remote members are not gated and the engine WARNs from the session_stats delta.",
+      "symbols": [
+        "beginMemberKbOff",
+        "memberKbOffState",
+        "kbOffDeniedToolNames",
+        "scopeGatedServer",
+        "executePrompt"
+      ],
+      "source_files": [
+        "src/services/kb-off-members.ts",
+        "src/services/tool-registry.ts",
+        "src/tools/execute-prompt.ts",
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "tests/member-kb-off-scope.test.ts",
+        "src/providers/claude.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:13.373Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "675324dec7617da588f2b0d7ac556835980c772e",
+        "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "src/tools/execute-prompt.ts": "122c0db250fc968b7080243fcd03c1f7c84d5d45",
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
+      }
+    },
+    {
       "id": "8fdf21fa-e64c-43d2-a22a-edfd21bd6791",
       "type": "knowledge",
       "title": "Three distinct git-credential-helper file shapes exist across member OS/shell combinations",
@@ -3913,6 +3992,36 @@
         "packages/apra-fleet-se/fleet-sprint/git-sync.mjs": "0c97d9ee4e6c1e854f1240134b9ee4bddb329abf",
         "packages/apra-fleet-se/test/decision-answer-sync-bracket.test.mjs": "1cd7c44598ef8fba15416b48e872a2f7a9263a3c",
         "packages/apra-fleet-workflow/src/workflow/index.mjs": "7e5eb559093799e8e8d0923636eb27fb9d83c0ab"
+      }
+    },
+    {
+      "id": "afbce3bc-6f3c-43e5-851d-80f681a9bda2",
+      "type": "knowledge",
+      "title": "KB usage counting: engine-origin session reads bump no use_count/last_accessed",
+      "summary": "tool-registry wrapTool runs every engine-origin call inside runWithoutUsageCounting (kb-usage-counting.ts). SqliteProvider.query/touch skip the bump there, so kb_stats hit_rate counts agent-session reads only; over http the provider sends count_usage=false on GET /api/kb/query and in the POST /api/kb/prime body.",
+      "symbols": [
+        "runWithoutUsageCounting",
+        "runWithUsageCounting",
+        "usageCounted",
+        "wrapTool"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-usage-counting.ts",
+        "src/services/tool-registry.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/commands/kb-server.ts",
+        "tests/knowledge/kb-usage-counting.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:32:09.760Z",
+      "source_file_hashes": {
+        "src/commands/kb-server.ts": "0369dc6d10ceeb0e9ebf9ce3755d5c2650c268ef",
+        "src/services/knowledge/http-provider.ts": "3ce25f55f6e26e8c6d05b217f734d7816fa38c6c",
+        "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
+        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/knowledge/kb-usage-counting.test.ts": "381c1e12f1e3354c8121597450104181726379b4"
       }
     },
     {
@@ -5595,6 +5704,29 @@
       "updated_at": "2026-10-06T10:58:52.734Z"
     },
     {
+      "id": "f5b6ec39-e744-4fc4-943d-73ade93201dd",
+      "type": "knowledge",
+      "title": "KB-off gate exempts engine-origin member sessions by design",
+      "summary": "During a kb_off execute_prompt, only non-engine member sessions of that member lose kb_* tools and get E-KB-OFF. Engine-origin sessions (origin=engine) still list and call kb_* so another sprint's engine bookkeeping on the member is not refused.",
+      "symbols": [
+        "scopeGatedServer",
+        "memberKbOffState",
+        "beginMemberKbOff"
+      ],
+      "source_files": [
+        "src/services/tool-registry.ts",
+        "src/services/kb-off-members.ts",
+        "tests/member-kb-off-scope.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T13:52:28.545Z",
+      "source_file_hashes": {
+        "src/services/kb-off-members.ts": "68aeac9733877fdc85b6fd8c8b24357c363b171b",
+        "src/services/tool-registry.ts": "f25458186a5150cc1d79afc2603b1bb0cb8e1ecb",
+        "tests/member-kb-off-scope.test.ts": "731a62451a8f09bb532c7da92090b195d3a050cc"
+      }
+    },
+    {
       "id": "f5c5d252-51e0-4107-a55f-c4eba27ea15d",
       "type": "knowledge",
       "title": "gitnexus readiness fences a live analyze before meta completeness",
@@ -5899,6 +6031,15 @@
       "evidence_files": [
         "tests/retired-name-guard.test.ts",
         "docs/install.md"
+      ]
+    },
+    {
+      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
+      "at": "2026-12-03T13:52:42.560Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: no reviewer re-verified it by the final review, the sprint's last review (retries exhausted)",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js"
       ]
     }
   ]
