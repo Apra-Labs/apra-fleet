@@ -529,12 +529,30 @@ export function hasContextHeadroomForResume(usage, opts = {}) {
  *    round via `overflow`. An EMPTY worklist always accepts, so a single
  *    over-budget streak still dispatches rather than starving forever.
  *
+ * TIER ELIGIBILITY (opts.eligibility, tier-eligibility.mjs): when some doer
+ * does not serve every tier, streaks are grouped by their EFFECTIVE tier
+ * (eligibility.streakTier: the tier the dispatch will run at, after
+ * tierFallback) and each group packs, with the rules above, ONLY onto the
+ * doers that serve that tier -- never onto another doer because it is idle.
+ * `doerOf[i]` names the doer index worklist i runs on. A streak whose
+ * in-round `blocks` dependency sits in another tier group overflows to the
+ * next round (the groups run on different doers, so order across them is not
+ * guaranteed). A doer holds at most ONE worklist per round, across tier
+ * groups (worklists run in parallel): groups claim free eligible doers most
+ * urgent first (lowest priority number, then fewest eligible doers); a group
+ * with no free eligible doer left waits whole for the next round, so tiers
+ * stay homogeneous and in-round dependency order holds (a cross-group
+ * dependent already overflowed above). Without opts.eligibility the doer of
+ * worklist i is i % doerCount, exactly as before.
+ *
  * @param {Array<Array<object>>} streaks - arrays of ORIGINAL bead objects
  * @param {number} doerCount
  * @param {{ effortBudget?: number, tierHomogeneous?: boolean,
- *   streakTier?: (streak: Array<object>) => string|null }} [opts]
+ *   streakTier?: (streak: Array<object>) => string|null,
+ *   eligibility?: { doerServed: Array<string[]>, streakTier: (streak: Array<object>) => string } }} [opts]
  * @returns {{
- *   worklists: Array<Array<Array<object>>>,  // worklists[doerIndex] = ordered streak list
+ *   worklists: Array<Array<Array<object>>>,  // ordered streak lists
+ *   doerOf: number[],                         // doerOf[i] = doer index worklist i runs on
  *   overflow: Array<Array<object>>,          // streaks queued to the next round
  *   packed: boolean,                          // false = pass-through (no packing needed)
  * }}
@@ -542,8 +560,92 @@ export function hasContextHeadroomForResume(usage, opts = {}) {
 export function assignDoerWorklists(streaks, doerCount, opts = {}) {
     if (!Array.isArray(streaks) || streaks.length === 0
         || !Number.isInteger(doerCount) || doerCount < 1) {
-        return { worklists: [], overflow: [], packed: false };
+        return { worklists: [], doerOf: [], overflow: [], packed: false };
     }
+    if (opts.eligibility) return assignByEligibility(streaks, doerCount, opts);
+    const packing = packDoerWorklists(streaks, doerCount, opts);
+    return { ...packing, doerOf: packing.worklists.map((_, i) => i % doerCount) };
+}
+
+function assignByEligibility(streaks, doerCount, opts) {
+    const { doerServed, streakTier } = opts.eligibility;
+    const { eligibility: _drop, ...packOpts } = opts;
+    const tierOfStreak = streaks.map((s) => streakTier(s));
+    const groupOfBead = new Map();
+    streaks.forEach((s, i) => { for (const b of s) groupOfBead.set(String(b && b.id), i); });
+    // Cross-group in-round dependencies overflow, to a fixpoint (a dependent of
+    // an overflowed streak overflows too).
+    const overflowed = new Set();
+    let changed = true;
+    while (changed) {
+        changed = false;
+        streaks.forEach((s, i) => {
+            if (overflowed.has(i)) return;
+            for (const b of s) {
+                for (const dep of beadBlocksDependencyIds(b)) {
+                    const j = groupOfBead.get(String(dep));
+                    if (j === undefined || j === i) continue;
+                    if (overflowed.has(j) || tierOfStreak[j] !== tierOfStreak[i]) {
+                        overflowed.add(i);
+                        changed = true;
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    const groups = new Map();
+    streaks.forEach((s, i) => {
+        if (overflowed.has(i)) return;
+        if (!groups.has(tierOfStreak[i])) groups.set(tierOfStreak[i], []);
+        groups.get(tierOfStreak[i]).push(s);
+    });
+    const eligibleFor = (tier) => {
+        const eligible = [];
+        for (let d = 0; d < doerCount; d++) {
+            const served = doerServed[d];
+            if (!Array.isArray(served) || served.includes(tier)) eligible.push(d);
+        }
+        // The effective tier is computed over the doers' served union, so
+        // some doer always serves it; all doers is only a defensive default.
+        return eligible.length > 0 ? eligible : Array.from({ length: doerCount }, (_, d) => d);
+    };
+    const groupMinPriority = (members) => Math.min(...members.map((m) => streakMinPriority(m)));
+    const ordered = [...groups.entries()]
+        .map(([tier, members], order) => ({ tier, members, order, eligible: eligibleFor(tier), priority: groupMinPriority(members) }))
+        .sort((a, b) => a.priority - b.priority || a.eligible.length - b.eligible.length || a.order - b.order);
+    const worklists = [];
+    const doerOf = [];
+    const overflow = streaks.filter((_, i) => overflowed.has(i));
+    const taken = new Set();
+    let packed = false;
+    for (const { tier, members, eligible } of ordered) {
+        // Narrowest doers first (fewest served tiers; stable otherwise), so a
+        // broad doer stays free for a tier only it can serve this round.
+        const width = (d) => (Array.isArray(doerServed[d]) ? doerServed[d].length : Number.POSITIVE_INFINITY);
+        const free = eligible.filter((d) => !taken.has(d)).sort((x, y) => width(x) - width(y) || x - y);
+        if (free.length === 0) {
+            // Every doer serving this tier already holds a worklist this round.
+            overflow.push(...members);
+            continue;
+        }
+        const sub = packDoerWorklists(members, free.length, { ...packOpts, streakTier: () => tier });
+        sub.worklists.forEach((wl, i) => {
+            if (i >= free.length) {
+                overflow.push(...wl);
+                return;
+            }
+            worklists.push(wl);
+            doerOf.push(free[i]);
+            taken.add(free[i]);
+        });
+        overflow.push(...sub.overflow);
+        packed = packed || sub.packed;
+    }
+    return { worklists, doerOf, overflow, packed };
+}
+
+function packDoerWorklists(streaks, doerCount, opts = {}) {
     if (streaks.length <= doerCount) {
         return { worklists: streaks.map((s) => [s]), overflow: [], packed: false };
     }

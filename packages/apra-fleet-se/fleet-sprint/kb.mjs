@@ -686,6 +686,14 @@ export function createKbWorkClient(opts = {}) {
         // git operations kb.mjs has no access to (every kb_* call here goes
         // through memberCall, never a shell).
         sprintChangedFiles,
+        // () => [{ id, count, reasons: string[] }]: the entries a doer or
+        // reviewer reported WRONG this sprint through kb_wrong (kb-usage.mjs).
+        // Each is added to the final review's demotion candidates for its
+        // repository, marked reported wrong with the clipped reasons, subject
+        // to the same eligibility rules as every other candidate. The engine
+        // never calls kb_demote or kb_feedback for one: a verdict reaches it
+        // only through the final review's kb_demotions / kb_holds.
+        reportedWrong,
         // (member: object) => Promise<tools/list result> on that member's
         // session: the first half of the withdrawal feature detection (the
         // session must list KB_CAPABILITIES_TOOL; the second half is that
@@ -707,6 +715,12 @@ export function createKbWorkClient(opts = {}) {
         // (memberName, baseCommit) => Promise<Set<string>|null>: the entry ids
         // the bible at `baseCommit` carries (null: unreadable -> withdrawals kept).
         baseBibleIds,
+        // (memberName, ids) => Promise<{ ok, rows, error? }>: the entries the
+        // sprint branch's committed bible (HEAD on the maintainer) carries for
+        // `ids`. A kb_wrong id the candidate reads did not return (another
+        // member's entry citing no changed file) is looked up here, so a
+        // report reaches the final review whoever captured the entry.
+        bibleEntriesById,
         // D6 in-sprint ping-pong guard's disk-hash read --
         // (memberName: string, files: string[]) => Promise<Record<string, string>>,
         // the CURRENT sha256 of each file in `files` on `memberName`'s own
@@ -1738,6 +1752,32 @@ export function createKbWorkClient(opts = {}) {
      * @returns {Promise<object[]>}
      */
     async function readDemotionCandidates(target, changedFilesFor, scopeLabel) {
+        const reported = reportedWrongEntries();
+        const whyNot = new Map();
+        const offered = await readDemotionCandidatesFor(target, changedFilesFor, scopeLabel, reported, whyNot);
+        // Every reported id this repository's read did not offer is logged
+        // with the reason (a specific one when the read recorded it).
+        const offeredIds = new Set(offered.map((e) => e.id));
+        for (const r of reported) {
+            if (offeredIds.has(r.id)) continue;
+            log(`[kb-work] reported-wrong entry ${r.id} not offered to the final review for ${target.repo}: ${whyNot.get(r.id) || 'no demotion candidates could be read for this repository (see the log lines above)'}`);
+        }
+        return offered;
+    }
+
+    /** The kb_wrong reports so far, [{ id, count, reasons }] (never throws). */
+    function reportedWrongEntries() {
+        if (typeof reportedWrong !== 'function') return [];
+        try {
+            const rows = reportedWrong();
+            return (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r.id === 'string' && r.id);
+        } catch (err) {
+            log(`[kb-work] could not read the kb_wrong reports (non-fatal): ${errText(err)}`);
+            return [];
+        }
+    }
+
+    async function readDemotionCandidatesFor(target, changedFilesFor, scopeLabel, reported, whyNot) {
         // Feature detection FIRST, before any git or KB traffic: a maintainer
         // that cannot record a withdrawal, or whose KB could not apply one
         // after the merge, is offered nothing to judge. Never a fallback to
@@ -1789,7 +1829,7 @@ export function createKbWorkClient(opts = {}) {
                 readFailed(errText(err));
             }
         }
-        if (files.length === 0 && earlier.length === 0) return [];
+        if (files.length === 0 && earlier.length === 0 && reported.length === 0) return [];
         // Two reads, merged by id (the bible view wins on a shared id): every
         // CONFIRMED entry the branch's bible holds that cites a changed file,
         // and the maintainer's own CONFIRMED rows (promoted this sprint, not
@@ -1811,10 +1851,20 @@ export function createKbWorkClient(opts = {}) {
         };
         const results = [];
         const seen = new Set(earlier.map((e) => e.id));
-        const reads = files.length === 0 ? [] : [
-            await readOne('bible', buildBibleDemotionCandidateQuery(files)),
-            await readOne('own', buildDemotionCandidateQuery(target.record.id)),
-        ];
+        const reads = [];
+        if (files.length > 0) reads.push(await readOne('bible', buildBibleDemotionCandidateQuery(files)));
+        if (files.length > 0 || reported.length > 0) reads.push(await readOne('own', buildDemotionCandidateQuery(target.record.id)));
+        // Reported ids neither read returned: the branch bible, by id.
+        const unresolved = reported.map((r) => r.id).filter((id) => !seen.has(id) && !reads.some((rows) => rows.some((e) => e && e.id === id)));
+        if (unresolved.length > 0 && typeof bibleEntriesById === 'function') {
+            try {
+                const res = await bibleEntriesById(target.member, unresolved);
+                if (res && res.ok === true) reads.push(Array.isArray(res.rows) ? res.rows : []);
+                else log(`[kb-work] could not read the branch bible for reported-wrong entries on maintainer '${target.member}' (non-fatal): ${(res && res.error) || 'the read failed'}`);
+            } catch (err) {
+                log(`[kb-work] could not read the branch bible for reported-wrong entries on maintainer '${target.member}' (non-fatal): ${errText(err)}`);
+            }
+        }
         for (const rows of reads) {
             for (const e of rows) {
                 if (!e || typeof e.id !== 'string' || seen.has(e.id)) continue;
@@ -1824,16 +1874,42 @@ export function createKbWorkClient(opts = {}) {
         }
         const fileSet = new Set(files);
         const touchesChangedFiles = (e) => Array.isArray(e.source_files) && e.source_files.some((f) => fileSet.has(f));
+        const reverifyIds = offeredReverify.get(target.repo) || new Set();
+        // Entries a doer or reviewer reported wrong: offered even when they
+        // cite no changed file (the report is the relevance), under the same
+        // eligibility rules and re-verification exclusion as every other
+        // candidate. Marked with the clipped reasons so the final reviewer
+        // sees why.
+        const reportedBy = new Map(reported.map((r) => [r.id, r]));
+        const markReported = (e) => {
+            const r = reportedBy.get(e.id);
+            return r ? { ...e, reported_wrong: r.reasons.slice(), reported_wrong_count: r.count } : e;
+        };
+        const reportedRows = [];
+        for (const r of reported) {
+            if (earlier.some((e) => e.id === r.id)) continue;
+            const row = results.find((e) => e && e.id === r.id);
+            if (!row) { whyNot.set(r.id, "not among this repository's CONFIRMED entries the maintainer could read, nor in its branch bible (it may belong to another repository, or is not CONFIRMED)"); continue; }
+            if (!isDemotableCandidate(row)) { whyNot.set(r.id, 'not a demotable entry (it is not CONFIRMED, is superseded, or is a user directive)'); continue; }
+            if (reverifyIds.has(r.id)) { whyNot.set(r.id, 'it is already offered for re-verification in this review'); continue; }
+            reportedRows.push(markReported(row));
+        }
+        const reportedIdSet = new Set(reportedRows.map((e) => e.id));
         // Filter the WHOLE read first (eligibility, then relevance), and only
         // cap the survivors -- see the method comment.
-        const offered = [
-            ...earlier,
+        const allOffered = [
+            ...earlier.map(markReported),
+            ...reportedRows,
             // An id offered for RE-VERIFICATION in this review (its bible
             // commit was refused for a drifted basis) is judged there, never
             // in both blocks at once.
             ...results.filter((e) => isDemotableCandidate(e) && touchesChangedFiles(e)
-                && !(offeredReverify.get(target.repo) || new Set()).has(e.id)),
-        ].slice(0, KB_MAX_DEMOTION_CANDIDATES);
+                && !reportedIdSet.has(e.id) && !reverifyIds.has(e.id)),
+        ];
+        const offered = allOffered.slice(0, KB_MAX_DEMOTION_CANDIDATES);
+        for (const e of allOffered.slice(KB_MAX_DEMOTION_CANDIDATES)) {
+            if (reportedBy.has(e.id)) whyNot.set(e.id, `over the offer cap of ${KB_MAX_DEMOTION_CANDIDATES} candidates`);
+        }
         offeredDemotions.set(target.repo, new Set(offered.map((e) => e.id)));
         if (offered.length > 0) {
             const rec = recordFor(target.repo);
@@ -2145,7 +2221,7 @@ export function createKbWorkClient(opts = {}) {
             noVerdict,
         });
         demotionOfferOpen.delete(repo);
-        log(`[kb-work] final review demotion verdicts for ${repo}: ${offered.size} offered, ${accepted.length} demoted, ${held.length} held, ${noVerdict.length} with no verdict${noVerdict.length > 0 ? ` (${noVerdict.join(', ')})` : ''}`);
+        log(`[kb-work] final review demotion verdicts for ${repo}: ${offered.size} offered [${[...offered].join(', ')}], ${accepted.length} demoted [${accepted.map((d) => d.id).join(', ')}], ${held.length} held [${held.join(', ')}], ${noVerdict.length} with no verdict [${noVerdict.join(', ')}]`);
         for (const d of accepted) log(`[kb-work] demote ${d.id} (${role}): ${d.reason}`);
         for (const id of held) log(`[kb-work] hold ${id} (${role})`);
         return { accepted, held, refused };
@@ -2766,6 +2842,9 @@ export function createKbWorkClient(opts = {}) {
             if (!demotionLoopOn) {
                 log("[kb-work] reviewer demotion loop is disabled by the kb_demotion_loop setting ('off'): offering no demotion candidates.");
                 offeredDemotions.clear();
+                for (const r of reportedWrongEntries()) {
+                    log(`[kb-work] reported-wrong entry ${r.id} not offered to the final review: the kb_demotion_loop setting is 'off'`);
+                }
                 return [];
             }
             // Demotion candidates are offered at the FINAL review only: a
@@ -3462,7 +3541,7 @@ export function kbDemotionBlock(kbCandidates) {
     if (!Array.isArray(kbCandidates) || kbCandidates.length === 0) return [];
     return [
         'KNOWLEDGE BANK -- demotion candidates. These entries are currently CONFIRMED and each '
-        + 'cites a file this sprint changed. Judge every one of them against the code at the '
+        + 'cites a file this sprint changed or was reported wrong by a role. Judge every one of them against the code at the '
         + 'sprint branch HEAD. Do NOT call any kb_* tool yourself: return your decisions in your '
         + 'structured output and the orchestrator records them.\n'
         + 'Demote an entry if and only if its claim is false at the sprint branch HEAD -- '
@@ -3479,6 +3558,12 @@ export function kbDemotionBlock(kbCandidates) {
         + '(INFERRED) capture you showed to be wrong is `kb_discards`, never a demotion. Never '
         + 'list the same id in more than one of `kb_promotions`, `kb_discards` and '
         + '`kb_demotions`; the orchestrator refuses it in every list it appears in.\n'
+        + (kbCandidates.some((e) => e && Array.isArray(e.reported_wrong))
+            ? 'An entry marked `reported_wrong_by_a_role` was reported wrong or stale by a role that '
+              + 'worked this sprint (the reasons are given, and may cite no file this sprint changed): '
+              + 'treat the report as a lead, not a verdict, and judge the claim against the code at HEAD '
+              + 'like every other entry.\n'
+            : '')
         + (kbCandidates.some((e) => e && e.withdrawn_on_branch === true)
             ? 'An entry marked `withdrawn_on_this_branch` was withdrawn by an earlier final review on '
               + 'this branch: holding it restores it, demoting it keeps the withdrawal.\n'
@@ -3490,6 +3575,7 @@ export function kbDemotionBlock(kbCandidates) {
                 summary: e.summary,
                 source_files: e.source_files,
                 ...(e && e.withdrawn_on_branch === true ? { withdrawn_on_this_branch: true } : {}),
+                ...(e && Array.isArray(e.reported_wrong) ? { reported_wrong_by_a_role: e.reported_wrong } : {}),
             })),
             null,
             2

@@ -44,6 +44,7 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
+import { beginMemberKbOff, kbOffDeniedToolNames } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
@@ -51,6 +52,7 @@ import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal } f
 import { isMaxTurnsResponse } from '../providers/provider.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
+import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
 
 
@@ -152,8 +154,8 @@ export interface ExecutePromptStructured {
   dispatched?: false;
   /** The tier that actually ran (cheap|standard|premium): the member's model_tiers
    *  key that supplied resolved_model. Equals the requested tier keyword ('standard'
-   *  when model omitted) unless the member lacks that tier and fell back to another,
-   *  in which case it names the fallback tier. null when the caller passed a literal
+   *  when model omitted) unless the member lacks that tier, in which case it names
+   *  the nearest tier the member serves (round down first, then up). null when the caller passed a literal
    *  model id. Present on every result that got as far as model resolution. */
   resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
   /** Concrete model string actually passed to the provider. */
@@ -237,6 +239,17 @@ export const executePromptSchema = z.object({
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
     'is also set.'
+  ),
+  kb_off: z.boolean().optional().describe(
+    'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
+    'true = the dispatched session is denied every kb_* tool where the provider CLI has a per-dispatch ' +
+    'deny flag (claude), whichever server the session connects to. On THIS server, for exactly the duration ' +
+    'of this call, member sessions opened for this member (not engine-origin ones) list no kb_* tools and a ' +
+    'kb_* call from one is refused with E-KB-OFF naming the KB-off sprint (sprint_id when given); this ' +
+    'covers local members only, since the session of a remote member uses its own server. A remote member on a ' +
+    'provider without a deny flag is not gated: a WARN is logged. The state is cleared when this call ends, ' +
+    'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
+    'Omitted/false = unchanged behavior.'
   ),
 }).strict();
 
@@ -407,23 +420,21 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
   }
 }
 
-type ModelTier = 'cheap' | 'standard' | 'premium';
-const MODEL_TIERS: readonly ModelTier[] = ['cheap', 'standard', 'premium'];
-
 /**
  * The model a tier request resolves to on a member, and the tier that model
- * actually belongs to. A member whose model_tiers lacks the requested tier
- * falls back to standard, then cheap, then its first configured model; `tier`
- * then names the fallback (null when that first model sits under a key that
- * is not a tier name), so a caller can see the request was not honoured.
+ * actually belongs to. The tiers a member serves are the keys of its
+ * model_tiers; a request for a tier it does not serve resolves to the NEAREST
+ * served tier, rounding down first, then up (nearestServedTier) -- never a
+ * refusal, so direct calls outside sprints keep working. `tier` names the
+ * tier that runs, so a caller can see the request was not honoured.
  */
 export function resolveTierForMember(agent: Agent, tier: string, provider: ProviderAdapter): { tier: ModelTier | null; model: string } {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
     const t = tier as keyof typeof memberTiers;
     if (memberTiers[t]) return { tier: tier as ModelTier, model: memberTiers[t] as string };
-    if (memberTiers.standard) return { tier: 'standard', model: memberTiers.standard };
-    if (memberTiers.cheap) return { tier: 'cheap', model: memberTiers.cheap };
+    const nearest = (MODEL_TIERS as readonly string[]).includes(tier) ? nearestServedTier(memberTiers, tier as ModelTier) : null;
+    if (nearest) return { tier: nearest, model: memberTiers[nearest] as string };
     const first = Object.entries(memberTiers).find(([, v]) => Boolean(v));
     const key = first ? first[0] : null;
     return {
@@ -723,11 +734,16 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   const resolution: PromptResolution = {};
   const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
   let result: string | ExecutePromptResult;
+  // kb_off: mark the member KB-off for exactly this call (released in the
+  // finally, however the call ends).
+  const releaseKbOff = beginKbOffForDispatch(input);
   try {
     result = await executePromptImpl(input, extra, tap, resolution);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
+  } finally {
+    releaseKbOff?.();
   }
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
@@ -751,6 +767,14 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
     return { ...result, structuredContent: { ...result.structuredContent, model, modelSource } };
   }
   return result;
+}
+
+/** Begin the member's KB-off hold for a kb_off dispatch; undefined when none applies. */
+function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefined {
+  if (input.kb_off !== true) return undefined;
+  const agentOrError = resolveMember(input.member_id, input.member_name);
+  if (typeof agentOrError === 'string') return undefined;
+  return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
 async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
@@ -1417,7 +1441,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     fork: forkDescriptor,
     projectId: agyProjectId,
     ...(sessionMcpPath ? { mcpConfigPath: sessionMcpPath } : {}),
+    // kb_off: the provider CLI denies the kb_* tools to the session, whichever
+    // server answers it (a remote member's own server never sees the hold).
+    ...(input.kb_off === true && provider.deniedToolsFlag ? { deniedTools: kbOffDeniedToolNames() } : {}),
   };
+  if (input.kb_off === true && !provider.deniedToolsFlag && agent.agentType !== 'local') {
+    scope.warn(`kb_off: provider ${provider.name} cannot deny tools per dispatch; this remote member's session still lists the kb_* tools (its kb_* calls show in session_stats)`);
+  }
 
   // apra-fleet issue #390: session log paths live on the MEMBER's machine, under
   // the MEMBER's home directory, joined with the MEMBER's OS convention. Before

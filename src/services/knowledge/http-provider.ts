@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { usageCounted } from './kb-usage-counting.js';
 import type { SqliteProvider } from './sqlite-provider.js';
 import type {
   MemoryProvider,
@@ -23,6 +24,7 @@ import type {
 } from './types.js';
 
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './kb-config.js';
+import { logWarn } from '../../utils/log-helpers.js';
 import { isAbsoluteOrTraversing } from './path-validation.js';
 import { CITED_FILTER_FIELDS, hasCitedFilter, normalizeCitedFilter, type CitedFilterField } from './cited-filter.js';
 import { lookupServerSecret } from '../credential-store.js';
@@ -42,6 +44,10 @@ export { DEFAULT_REQUEST_TIMEOUT_MS };
 // Most entries one owner-tag lookup reads back. An owned entry beyond it is
 // reported not-found (a refusal, never a wrong promote).
 const OWNED_LOOKUP_LIMIT = 1000;
+
+// Servers already warned about refusing count_usage (one WARN per server URL
+// per process, not one per read).
+const countUsageRefusedWarned = new Set<string>();
 
 /**
  * Optional settings for HttpKbProvider. An options object rather than more
@@ -967,6 +973,27 @@ export class HttpKbProvider implements MemoryProvider {
     return err;
   }
 
+  /**
+   * One read that should carry count_usage=false when `uncounted` (spec 4.6).
+   * Every server MUST accept the field; a server that still answers HTTP 400
+   * to it is retried once without it (the read is then counted) and WARNed
+   * about once per server, so the engine read is not lost.
+   */
+  private async uncountedRead<T>(uncounted: boolean, send: (withCountUsage: boolean) => Promise<T>): Promise<T> {
+    if (!uncounted) return send(false);
+    try {
+      return await send(true);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'HTTP_400') throw err;
+      const result = await send(false);
+      if (!countUsageRefusedWarned.has(this.baseUrl)) {
+        countUsageRefusedWarned.add(this.baseUrl);
+        logWarn('kb-http', `the KB server at ${this.displayUrl} answered HTTP 400 to a read carrying count_usage (memory-contract v1 spec 4.6 requires every server to accept it); engine reads are retried without it and counted as usage on this server.`);
+      }
+      return result;
+    }
+  }
+
   async capture(input: KBEntryInput): Promise<{ id: string; audn_decision: AudnDecision }> {
     return this.writeRequest('capture', '/api/kb/capture', input);
   }
@@ -993,6 +1020,9 @@ export class HttpKbProvider implements MemoryProvider {
     // from an owner-tagged read.
     const tag = opts.tag ?? opts.owner_tag;
     if (tag) params.tag = tag;
+    // An engine read (usage counting off, kb-usage-counting.ts) asks the server
+    // not to count it (spec 4.6); an agent read sends nothing.
+    const uncounted = !usageCounted();
     // The cited filter (files / symbols) is sent only to a server whose
     // capabilities list it in query_filters: a server that does not would
     // ignore the unknown parameter and answer unfiltered, so the filter is
@@ -1024,7 +1054,9 @@ export class HttpKbProvider implements MemoryProvider {
       if (cited.symbols.length) params.symbols = JSON.stringify(cited.symbols);
     }
 
-    const result = await this.readRequest<KBResult>('query', 'GET', '/api/kb/query', undefined, params);
+    const result = await this.uncountedRead(uncounted, send => this.readRequest<KBResult>(
+      'query', 'GET', '/api/kb/query', undefined, send ? { ...params, count_usage: 'false' } : params,
+    ));
     return opts.owner_tag ? this.keepOwned(result, opts.owner_tag, opts.tag) : result;
   }
 
@@ -1100,8 +1132,11 @@ export class HttpKbProvider implements MemoryProvider {
   async prime(opts: PrimeOptions): Promise<PrimedContext> {
     // owner_tag is internal (never part of the contract body); it is applied
     // to the server's answer here instead.
-    const { owner_tag: ownerTag, ...body } = opts;
-    const primed = await this.readRequest<PrimedContext>('prime', 'POST', '/api/kb/prime', body);
+    const { owner_tag: ownerTag, ...rest } = opts;
+    // An engine read asks the server not to count it (spec 4.6).
+    const primed = await this.uncountedRead(!usageCounted(), send => this.readRequest<PrimedContext>(
+      'prime', 'POST', '/api/kb/prime', send ? { ...rest, count_usage: false } : rest,
+    ));
     if (!ownerTag) return primed;
     const owned = await this.ownedIds(ownerTag);
     return {

@@ -1085,6 +1085,7 @@ function assertProviderIdentity(provider) {
  */
 export const FIXTURES_OUTSIDE_SCENARIO = new Map([
   ['kb_feedback/refusal-unreachable', 'needs an unreachable HTTP KB server; tests/knowledge/kb-feedback-http.test.ts compares it with the real tool error'],
+  ['kb_query/refusal-kb-off', 'needs a KB-off dispatch running on the member for that one call; tests/member-kb-off-scope.test.ts compares it with the real refusal'],
 ]);
 
 function coverageFailures(rosterTools) {
