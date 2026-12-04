@@ -243,3 +243,83 @@ describe('member beads set-up (existing database) on the same output', () => {
         assert.deepEqual([...member.fsx.keys()], ['.beads']);
     });
 });
+
+// An IN-SYNC clone (its pull succeeds, exit 0) keeps the rows a prune+flatten
+// of the remote deleted; its next push would republish them. The opted-in
+// callers (launch gate, member set-up) check it after the successful pull.
+describe('in-sync clone after prune + flatten (successful pull)', () => {
+    const NO_CHANGES = 'No changes between remotes/origin/main and main';
+    /** A member whose pull succeeds. `ahead`: true/false/null answers the unpushed read. */
+    function inSyncMember({ local, remote, ahead = null }) {
+        const member = makeMember({ local, remote });
+        member.fsx.get('.beads').db.unrelated = false;
+        const command = async (cmd, opts) => {
+            if (cmd === 'pwd') return { ok: true, output: '/work/m1', error: null };
+            if (cmd === 'bd dolt remote list --json') return { ok: true, output: JSON.stringify([{ name: 'origin', url: REMOTE }]), error: null };
+            if (cmd === 'git rev-parse --show-prefix') return { ok: true, output: '\n', error: null };
+            if (ahead !== null && cmd === 'bd vc status --json') return { ok: true, output: JSON.stringify({ branch: 'main' }), error: null };
+            if (ahead !== null && /^bd diff remotes\/origin\/main main --json$/.test(cmd)) {
+                return { ok: true, output: ahead ? JSON.stringify([{ id: 'x' }]) : NO_CHANGES, error: null };
+            }
+            return member.command(cmd, opts);
+        };
+        return { member, command };
+    }
+    const setup = (command, logs = []) => setupMemberBeads({
+        command, member: 'm2', url: REMOTE, hasDb: true, memberShell: async () => posix, log: (l) => logs.push(l), sleep: async () => {},
+    });
+    const gate = (command, logs = []) => preflightBeadsHealthGate('m1', {
+        command, log: (l) => logs.push(l), checkSyncRemoteConfigured: async () => true, remoteTipFingerprint: false,
+        sleep: async () => {}, flattenRecovery: async () => posix,
+    });
+    const exported = (member) => member.texts().some((t) => /^bd export/.test(t));
+
+    test('member set-up: pruned closed bead kept, nothing unpushed known -> re-bootstrapped with one warning', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE });
+        const logs = [];
+        await setup(command, logs);
+        assert.equal(member.fsx.get('.beads').db.original, false, 're-bootstrapped');
+        assert.ok([...member.fsx.keys()].some((k) => k.startsWith(FLATTEN_BACKUP_PREFIX)), 'backup kept');
+        assert.equal(logs.filter((l) => l.startsWith(FLATTEN_RECOVERY_WARNING_PREFIX)).length, 1, logs.join('\n'));
+    });
+
+    test('launch gate: same clone is recovered (recovered:true)', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE });
+        const res = await gate(command);
+        assert.equal(res.recovered, true);
+        assert.equal(member.fsx.get('.beads').db.original, false);
+    });
+
+    test('member set-up: prune evidence plus local-only work -> typed refusal, clone untouched', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old'), issue('p-mine')], remote: BASE });
+        const original = member.fsx.get('.beads');
+        await assert.rejects(() => setup(command), (err) => err instanceof BeadsFlattenRecoveryRefusedError && err.message.includes('p-mine'));
+        assert.strictEqual(member.fsx.get('.beads'), original);
+    });
+
+    test('a plain fast-forward (nothing ahead of the remote) runs no bootstrap comparison', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE, ahead: false });
+        await setup(command);
+        assert.equal(exported(member), false, member.texts().join('\n'));
+        assert.equal(bootstrapIndex(member), -1);
+        assert.equal(member.fsx.get('.beads').db.original, true);
+    });
+
+    test('ahead but no prune evidence (ordinary merge): the clone is left untouched', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, issue('p-mine')], remote: BASE, ahead: true });
+        const original = member.fsx.get('.beads');
+        await setup(command);
+        assert.strictEqual(member.fsx.get('.beads'), original);
+        assert.equal(member.fsx.get('.beads').db.original, true);
+    });
+
+    test('mid-sprint D-pull (no flattenConflictRecovery) never runs the check', async () => {
+        const { member, command } = inSyncMember({ local: [...BASE, closedOld('p-old')], remote: BASE });
+        const res = await doltPullBefore('m1', {
+            command, log: () => {}, checkSyncRemoteConfigured: async () => true, remoteTipFingerprint: false, sleep: async () => {},
+        });
+        assert.equal(res.ok, true);
+        assert.equal(exported(member), false);
+        assert.equal(member.fsx.get('.beads').db.original, true);
+    });
+});
