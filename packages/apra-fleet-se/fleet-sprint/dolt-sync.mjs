@@ -2003,6 +2003,31 @@ export async function doltPullBefore(member, opts = {}) {
     // owes neither.
     if (!membersOwingLinkVerify.has(member)) membersOwingLinkVerify.set(member, 'after an earlier beads pull merged remote changes');
 
+    // IN-SYNC CLONE AFTER PRUNE + FLATTEN: a clone that was in sync with the
+    // remote before the maintenance does NOT fail its pull (flatten keeps the
+    // root commit, so the merge succeeds with exit 0) -- it silently keeps the
+    // rows the prune deleted, and its next push republishes them. Only at the
+    // opted-in callers (launch gate, member set-up). Cheap pre-check: a clone
+    // that holds nothing the remote-tracking branch lacks (a plain
+    // fast-forward) cannot be carrying republishable rows, so the bootstrap
+    // comparison runs only when the clone is ahead of (or cannot be compared
+    // with) the remote. The comparison itself requires positive prune
+    // evidence, so an ordinary merge leaves the clone untouched; evidence plus
+    // local-only work throws BeadsFlattenRecoveryRefusedError before any push.
+    if (flattenConflictRecovery) {
+        const ahead = await readUnpushedDoltChanges(member, { command });
+        if (ahead.pending !== false) {
+            const rec = await recoverFlattenedClone({
+                command, member, shell: flattenConflictRecovery, log,
+                requireFlattenEvidence: true, syncedPull: true,
+            });
+            if (rec.recovered) {
+                clearLastSyncedTip(member);
+                return { ok: true, member, recovered: true, backup: rec.backup, totalIssues: rec.totalIssues };
+            }
+        }
+    }
+
     return { ok: true, member };
 }
 

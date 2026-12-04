@@ -70,6 +70,14 @@
 // one bootstrap, but nothing is lost -- a clone with local-only work is always
 // refused (classifyLocalWork) and put back exactly as it was, and the
 // re-bootstrapped case keeps the original clone as the backup directory.
+// IN-SYNC CLONE (a SUCCESSFUL pull): a clone that was in sync before the
+// maintenance merges with exit 0 and keeps the pruned rows (the fixture's
+// control clone holds 7 issues against the remote's 4); its next push
+// republishes them. dolt-sync.mjs doltPullBefore therefore also runs this
+// (requireFlattenEvidence + syncedPull) after a real, successful pull at
+// the same opted-in callers, when `bd diff` shows the clone holds changes
+// the remote-tracking branch lacks. Same outcomes: recovered, refused, or
+// no-flatten-evidence (clone put back, launch continues).
 // Residuals: a flatten with nothing pruned is not recognised (it falls to the
 // ordinary conflict path); and, as for every recovery here, an unpushed local
 // edit older than the remote's later edit of the same bead is not seen as
@@ -582,11 +590,14 @@ export async function restoreLeftoverFlattenBackup({ command, member, shell, log
  *   keep the re-bootstrap only when the remote shows it pruned closed beads
  *   the clone held; otherwise put the clone back and resolve
  *   `{ recovered: false, reason: 'no-flatten-evidence' }`.
+ *   `syncedPull`: the pull SUCCEEDED (an in-sync clone merged with exit 0); only changes the wording.
  * @returns {Promise<{ recovered: true, backup: string, localExport: string, freshExport: string, totalIssues: number|null, issued: string[] } | { recovered: false, reason: 'no-flatten-evidence', localOnly: object[], issued: string[] }>}
  */
-export async function recoverFlattenedClone({ command, member, shell, log = () => {}, timeoutS = FLATTEN_RECOVERY_TIMEOUT_S, now = Date.now, doltOutput = null, requireFlattenEvidence = false }) {
+export async function recoverFlattenedClone({ command, member, shell, log = () => {}, timeoutS = FLATTEN_RECOVERY_TIMEOUT_S, now = Date.now, doltOutput = null, requireFlattenEvidence = false, syncedPull = false }) {
     // What made the caller suspect a rewritten remote, in every log/error line.
-    const suspicion = requireFlattenEvidence
+    const suspicion = syncedPull
+        ? 'its beads clone merged cleanly with the shared remote but may still hold closed beads a prune-and-flatten of that remote deleted (an in-sync clone keeps them and its next push would republish them)'
+        : requireFlattenEvidence
         ? 'its beads pull stopped on merge conflicts, which is what a clone behind a pruned and flattened shared remote sees'
         : 'its beads clone shares no history with the shared remote';
     if (typeof command !== 'function') throw new TypeError('recoverFlattenedClone: command must be a function');
