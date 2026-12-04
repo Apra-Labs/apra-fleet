@@ -6009,15 +6009,6 @@
       ]
     },
     {
-      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
-      "at": "2026-12-03T13:52:42.560Z",
-      "reason": "withdrawn",
-      "note": "not re-verified at the sprint head after its cited files changed: no reviewer re-verified it by the final review, the sprint's last review (retries exhausted)",
-      "evidence_files": [
-        "packages/apra-fleet-se/fleet-sprint/runner.js"
-      ]
-    },
-    {
       "id": "e3e977ba-8ff5-4b21-a405-a0d01f2281a4",
       "at": "2026-12-03T17:41:25.976Z",
       "reason": "withdrawn",
@@ -6025,6 +6016,15 @@
       "evidence_files": [
         "src/cli/kb-import.ts",
         "tests/knowledge/kb-import-cli.test.ts"
+      ]
+    },
+    {
+      "id": "fe1d7963-1998-4c50-8d92-7da11dd34196",
+      "at": "2026-12-03T13:52:42.560Z",
+      "reason": "withdrawn",
+      "note": "not re-verified at the sprint head after its cited files changed: no reviewer re-verified it by the final review, the sprint's last review (retries exhausted)",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js"
       ]
     }
   ]
