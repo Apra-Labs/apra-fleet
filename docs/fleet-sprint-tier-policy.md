@@ -110,7 +110,11 @@ number of escalations, mismatches and unavailable escalations.
 ## Tier-eligible members
 
 A member serves the tiers that are keys of its `model_tiers`
-(register_member / update_member). A member without `model_tiers` serves every
+(register_member / update_member store the map as declared; missing tiers are
+never filled). A one-entry map (e.g. `{standard: ...}`) serves only that tier.
+A map with all three keys serves every tier, whatever models it names (the
+same model in every key included), and so does a member without `model_tiers`.
+Routing is active only when some assigned member serves fewer than every
 tier. Eligibility is decided once at launch from these declarations, never from
 load: an eligible member that is busy is waited for.
 
@@ -161,12 +165,17 @@ sprint after planning instead, if the plan has a premium bead.
 Known limits:
 
 - The engine reads the member list once more at launch (`list_members`), on
-  top of the supervisor's own read.
+  top of the supervisor's own read. That read probes every registered member
+  (seconds when members are offline); the fleet has no registry-only read.
 - A cross-tier `blocks` chain takes one Develop round per tier change.
 - One worklist per doer per round can push work into a later round when a doer
   serves several tiers that are in use.
-- The nearest-tier fallback for a direct dispatch picks the same tier as the
-  old behaviour for every 1- and 2-key `model_tiers` map.
+- `fail` covers the tiers the launch and plan checks see. A dispatch outside
+  them (the sync conflict-resolution agent, which names no tier and is checked
+  as standard) on a member that does not serve its tier is not refused: it
+  logs `[tier-routing] WARN: <role> on member '<name>' asks for tier '<tier>',
+  which it does not serve ...` once and runs at the member's nearest served
+  tier.
 
 ## One account, one 5-hour window
 
@@ -176,11 +185,6 @@ on the same 5-hour usage window, so a cheaper tier mix (`economy`, or
 capacity.
 
 ## Upgrade notes
-
-register_member / update_member now store `model_tiers` as declared instead of
-filling missing tiers, so a newly written one-entry map (e.g. `{standard: ...}`)
-now limits that member's sprint eligibility to that tier. Maps stored before
-this change were already filled and keep serving every tier.
 
 fleet-sprint default tier policy is now balanced; launch with tierPolicy:
 quality to restore the previous engine tiers (the new planner and plan-reviewer
