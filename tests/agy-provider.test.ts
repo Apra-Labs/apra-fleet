@@ -672,6 +672,10 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     expect(res.structuredContent.fallbackModel).toBe('gemini-4-neon-high');
     expect(res.structuredContent.availableModels).toContain('gemini-4-neon-xhigh (Gemini 4 Neon (XHigh))');
     expect(res.structuredContent.response).toBeUndefined();
+    // The fallback stamp is undone when the fallback is refused too.
+    expect(res.structuredContent.modelFallback).toBeUndefined();
+    expect(res.structuredContent.resolved_model).toBe('stale-model');
+    expect(JSON.stringify(res)).not.toContain('[WARN]');
   });
 
   it('fails with reason invalid_model, without a retry, when `agy models` cannot run', async () => {
