@@ -331,7 +331,7 @@ export async function runReviewPhase({
     const skippedBelowGoalIds = [];
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
-        entries: reviewerReopenEntries(verdict, assignedBeadIds),
+        entries: reviewerReopenEntries(verdict, assignedBeadIds, sprintState),
         bdListScoped, goalMax, goal: validated.goal, log, command,
         member: backlogMember,
         workedOnIds,
@@ -369,11 +369,22 @@ export async function runReviewPhase({
     // the named bead aside -- see ../decisions.mjs. A closed bead was
     // reopened just above, through the same guarded reopen call
     // (reviewerReopenEntries).
+    let decisionReturned = false;
     await applyReviewerDecision({
         verdict, scopeIds: assignedBeadIds, reopenedIds, sprintState, command,
         member: backlogMember, bdListScoped, cycle, round: devRounds,
         site: reviewLabel, log,
+        onRejected: () => { decisionReturned = true; },
     });
+    // A NEEDS-DECISION the engine returned (already answered, or an engine
+    // question) is no review verdict: nothing was reviewed, reopened or set
+    // aside. Do not count this as the cycle's review, so Cycle Evaluation runs
+    // the Re-Review this cycle (its prompt carries the binding answer and the
+    // returned feedback is on the bead) instead of losing a whole cycle.
+    if (decisionReturned) {
+        reviewedThisCycle = false;
+        log(`${reviewLabel}: the reviewer's NEEDS-DECISION was returned to it -- this round does not count as the cycle's review; the Re-Review at Cycle Evaluation reviews again.`);
+    }
     // Fold this round's reviewer `replanIds` (absent/undefined on
     // verdicts that do not use it, so a no-op then) into the cycle's
     // running union, consulted at the top of the next iteration's

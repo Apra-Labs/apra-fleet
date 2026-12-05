@@ -54,7 +54,7 @@ import { ADMITTED_REQUEST_STRIP_HEADERS } from '@apralabs/apra-fleet-workflow/vi
 import { withTimestamps } from './log-timestamp.mjs';
 import { createChildPortResolver } from './child-port.mjs';
 import { prefixLocation, prefixRootUrls } from './base-path.mjs';
-import { FORWARDED_PREFIX_HEADER, IDENTITY_HEADER } from './auth.mjs';
+import { FORWARDED_PREFIX_HEADER, IDENTITY_HEADER, hasRole } from './auth.mjs';
 
 /** Hop-by-hop headers that must never be forwarded verbatim across a proxy. */
 const HOP_BY_HOP = Object.freeze([
@@ -218,7 +218,21 @@ function proxyStream({ host, port, childPath, req, res, logError, base = '' }) {
  * transform -- everything else streams). A pre-response connection failure
  * invokes `onConnectError` so the base handler can fall through to history.
  */
-function proxyHtml({ host, port, req, res, prefix, logError, onConnectError }) {
+/**
+ * Marks a live page served to a caller without the operator role: the body
+ * gets data-fleet-can-operate="0", which the page's operator-only controls
+ * (the decisions banner's answer form) read to render read-only. The routes
+ * themselves are refused for such a caller either way (auth.mjs).
+ * @param {string} html
+ * @param {boolean} readOnly
+ * @returns {string}
+ */
+export function markLiveHtmlReadOnly(html, readOnly) {
+    if (!readOnly || typeof html !== 'string') return html;
+    return html.replace(/<body(?=[\s>])/, '<body data-fleet-can-operate="0"');
+}
+
+function proxyHtml({ host, port, req, res, prefix, logError, onConnectError, readOnly = false }) {
     let settled = false;
     const fail = (err) => {
         if (settled) return;
@@ -236,7 +250,7 @@ function proxyHtml({ host, port, req, res, prefix, logError, onConnectError }) {
             up.on('end', () => {
                 if (settled) return;
                 settled = true;
-                const html = rewriteChildHtml(Buffer.concat(chunks).toString('utf-8'), prefix);
+                const html = markLiveHtmlReadOnly(rewriteChildHtml(Buffer.concat(chunks).toString('utf-8'), prefix), readOnly);
                 const body = Buffer.from(html, 'utf-8');
                 if (res.headersSent) { try { res.end(); } catch { /* gone */ } return; }
                 res.writeHead(up.statusCode || 200, {
@@ -409,10 +423,15 @@ export function createLiveProxy(deps = {}) {
             await serveHistory(sprintId, res, base);
             return;
         }
+        // A caller below the operator role (trusted-front identity) gets a
+        // read-only page; local mode carries no identity and is unchanged.
+        const identity = ctx?.auth?.identity;
+        const readOnly = Boolean(identity && Array.isArray(identity.roles) && !hasRole(identity.roles, 'operator'));
         proxyHtml({
             host, port, req, res,
             prefix: base + livePrefixFor(sprintId),
             logError,
+            readOnly,
             // A live entry existed but the child is unreachable (raced with exit):
             // fall through to history rather than serve a dead proxy.
             onConnectError: () => { serveHistory(sprintId, res, base).catch((e) => logError(e)); },

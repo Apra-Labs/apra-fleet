@@ -203,6 +203,26 @@ describe('forwarded prefix through a trusted-front supervisor', () => {
         assert.equal(redirect.headers.location, '/fleet/extensions/beads/detail/elsewhere');
     });
 
+    test('live viewer for a viewer role: body marked read-only (the decision banner renders no answer form) and the answer action is refused; an operator page is unmarked', async () => {
+        const v = await get(port, '/sprints/sprint-1/live', signed(BASE, ['viewer']));
+        assert.equal(v.status, 200);
+        assert.ok(v.body.includes('<body data-fleet-can-operate="0"'), 'viewer page is marked read-only');
+        assert.deepEqual(unprefixedUrls(v.body, BASE), [], 'still fully prefixed');
+        assert.ok(v.body.includes("fetch('/fleet/sprints/sprint-1/live/extensions/decisions/actions/answer'"), 'the answer call is re-rooted under the prefix');
+        const o = await get(port, '/sprints/sprint-1/live', signed(BASE, ['operator']));
+        assert.ok(!o.body.includes('data-fleet-can-operate="0"'), 'operator page is not marked');
+        const status = await new Promise((resolve, reject) => {
+            const body = JSON.stringify({ decisionId: 'decision-1-x-1', answer: 'a' });
+            const req = http.request({
+                host: '127.0.0.1', port, path: '/sprints/sprint-1/live/extensions/decisions/actions/answer', method: 'POST',
+                headers: { ...signed(BASE, ['viewer']), 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+            }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+            req.on('error', reject);
+            req.end(body);
+        });
+        assert.equal(status, 403, 'a viewer cannot answer a decision');
+    });
+
     test('history view and live history fallthrough under a verified prefix', async () => {
         for (const p of ['/sprints/sprint-old/history', '/sprints/sprint-old/live']) {
             const r = await get(port, p, signed(BASE));

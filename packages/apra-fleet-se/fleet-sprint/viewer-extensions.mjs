@@ -1314,13 +1314,32 @@ export const DECISION_ANSWER_MAX_CHARS = 4000;
  * take the page down. Returns '' when nothing is pending. Question, options
  * and recommendation are never truncated.
  *
+ * Layout (plain CSS in the markup, no external assets): the question as a
+ * prominent block (>= 14px, high contrast), each option as a selectable card
+ * (a radio inside its label: one click or arrow keys pick it) with the
+ * recommended option marked, a first-class free-text answer box (operators
+ * often write their own instructions), and a Submit button. A decision whose
+ * answer is recorded but not yet applied (`answerRecorded` from the run, or a
+ * just-submitted answer the client keeps in `opts.recorded`, keyed by
+ * decisionId) renders "Answer recorded: <answer> -- applying..." with no form.
+ * `opts.readOnly` (a viewer without the operator role) renders no form.
+ *
  * @param {{ state?: string, pending?: object[] }|null|undefined} data
+ * @param {{ recorded?: Object<string, string>, readOnly?: boolean }} [opts]
  * @returns {string}
  */
-export function renderDecisionsBannerHtml(data) {
+export function renderDecisionsBannerHtml(data, opts) {
     try {
         const pending = data && Array.isArray(data.pending) ? data.pending.filter(function (d) { return d && typeof d === 'object'; }) : [];
         if (pending.length === 0) return '';
+        const recordedLocal = opts && opts.recorded && typeof opts.recorded === 'object' ? opts.recorded : {};
+        const readOnly = !!(opts && opts.readOnly);
+        // Apply failures the decision wait published (answerErrors): the
+        // decision stays pending and the form is shown again with the error.
+        const applyErrors = {};
+        for (const e of (data && Array.isArray(data.answerErrors) ? data.answerErrors : [])) {
+            if (e && e.decisionId) applyErrors[String(e.decisionId)] = String(e.error || 'unknown error');
+        }
         function channelHtml(name, n) {
             if (!n || typeof n !== 'object' || !n.status) {
                 return '<span data-notify-channel="' + escapeHtml(name) + '" style="color: #a1a1aa;">' + escapeHtml(name) + ': not attempted</span>';
@@ -1328,38 +1347,130 @@ export function renderDecisionsBannerHtml(data) {
             if (n.status === 'sent') {
                 return '<span data-notify-channel="' + escapeHtml(name) + '" style="color: #4ade80;">' + escapeHtml(name) + ': sent</span>';
             }
-            return '<span data-notify-channel="' + escapeHtml(name) + '" data-notify-failed="true" style="color: #f87171;">'
+            return '<span data-notify-channel="' + escapeHtml(name) + '" data-notify-failed="true" style="color: #fca5a5;">'
                 + escapeHtml(name) + ': notification failed' + (n.reason ? ' (' + escapeHtml(String(n.reason)) + ')' : '') + '</span>';
         }
+        // The option the recommendation names: its leading token ("a", "(a)",
+        // "a, because ...") when that is one of the option ids.
+        function recommendedId(d, options) {
+            const m = /^\s*\(?([A-Za-z0-9_.-]+)\)?(?=$|[\s,.:;)-])/.exec(String(d.recommendation || ''));
+            if (!m) return null;
+            const id = m[1].replace(/[.]+$/, '');
+            return options.some(function (o) { return o && String(o.id) === id; }) ? id : null;
+        }
+        const css = '<style>'
+            + '.fsd-root{box-sizing:border-box;max-width:100%;margin:8px;padding:14px 16px;border:1px solid #f59e0b;border-left-width:6px;border-radius:8px;background:#18181b;color:#f4f4f5;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;line-height:1.45;}'
+            + '.fsd-root *{box-sizing:border-box;}'
+            + '.fsd-head{font-size:16px;font-weight:700;color:#fbbf24;margin:0 0 4px 0;}'
+            + '.fsd-dec{margin-top:14px;padding-top:12px;border-top:1px solid #3f3f46;}'
+            // The viewer caps every banner slot at 45vh; a paused sprint's answer
+            // form must fit without a nested scroll on a phone.
+            + '#extension-banner-decisions{max-height:85vh;}'
+            + '@media (max-width:600px){#extension-banner-decisions{max-height:none;}}'
+            + '.fsd-meta{font-size:13px;color:#a1a1aa;overflow-wrap:anywhere;}'
+            + '.fsd-q{margin:8px 0 10px 0;padding:10px 12px;background:#27272a;border-radius:6px;font-size:16px;font-weight:600;color:#fafafa;white-space:pre-wrap;overflow-wrap:anywhere;}'
+            + '.fsd-opts{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;min-width:0;}'
+            + '.fsd-opts legend{font-size:13px;color:#d4d4d8;margin-bottom:4px;padding:0;}'
+            + '.fsd-opt{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border:2px solid #3f3f46;border-radius:8px;background:#202024;cursor:pointer;font-size:15px;color:#f4f4f5;white-space:pre-wrap;overflow-wrap:anywhere;}'
+            + '.fsd-opt:hover{border-color:#a1a1aa;}'
+            + '.fsd-opt:focus-within{outline:3px solid #60a5fa;outline-offset:1px;}'
+            + '.fsd-opt:has(input:checked){border-color:#f59e0b;background:#3a2a0c;}'
+            + '.fsd-opt input{margin-top:4px;width:18px;height:18px;flex:0 0 auto;accent-color:#f59e0b;}'
+            + '.fsd-opt-id{font-weight:700;color:#fbbf24;}'
+            + '.fsd-rec-badge{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#14532d;color:#bbf7d0;font-size:12px;font-weight:700;vertical-align:middle;}'
+            + '.fsd-rec{margin:8px 0 0 0;font-size:14px;color:#d4d4d8;white-space:pre-wrap;overflow-wrap:anywhere;}'
+            + '.fsd-label{display:block;margin:12px 0 4px 0;font-size:14px;font-weight:600;color:#e4e4e7;}'
+            + '.fsd-text{display:block;width:100%;min-height:72px;padding:8px 10px;border:2px solid #52525b;border-radius:6px;background:#0f0f12;color:#f4f4f5;font-size:15px;font-family:inherit;resize:vertical;}'
+            + '.fsd-text:focus{outline:3px solid #60a5fa;border-color:#60a5fa;}'
+            + '.fsd-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:10px;}'
+            + '.fsd-submit{padding:9px 18px;border:0;border-radius:6px;background:#f59e0b;color:#111827;font-size:15px;font-weight:700;cursor:pointer;}'
+            + '.fsd-submit:focus{outline:3px solid #60a5fa;outline-offset:2px;}'
+            + '.fsd-result{font-size:14px;color:#fde68a;}'
+            + '.fsd-recorded{margin-top:10px;padding:10px 12px;border-radius:6px;background:#052e16;color:#bbf7d0;font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere;}'
+            + '.fsd-readonly{margin-top:10px;font-size:14px;color:#d4d4d8;}'
+            + '.fsd-error{margin:8px 0;padding:8px 12px;border-radius:6px;background:#450a0a;color:#fecaca;font-size:14px;overflow-wrap:anywhere;}'
+            + '.fsd-opts-ro .fsd-opt{cursor:default;}'
+            + '.fsd-opts-ro .fsd-opt:hover{border-color:#3f3f46;}'
+            + '.fsd-notify{margin-top:8px;font-size:13px;}'
+            + '</style>';
         const paused = data.state === 'paused-awaiting-decision';
-        let html = '<div data-decisions-banner="true" style="border: 1px solid #f59e0b; background: #2a2110; border-radius: 6px; padding: 10px; margin: 6px;">'
-            + '<div style="font-weight: 600; color: #fbbf24; font-size: 13px;">Operator decision needed ('
+        let html = '<div data-decisions-banner="true" class="fsd-root" role="region" aria-label="Operator decision needed">' + css
+            + '<div class="fsd-head">Operator decision needed ('
             + escapeHtml(String(pending.length)) + ' pending' + (paused ? ', sprint paused awaiting decision' : '') + ')</div>';
         for (const d of pending) {
             const id = escapeHtml(String(d.decisionId || ''));
             const options = Array.isArray(d.options) ? d.options : [];
             const n = d.notification && typeof d.notification === 'object' ? d.notification : {};
-            html += '<div data-decision-id="' + id + '" style="margin-top: 10px; font-size: 12px; color: #e4e4e7;">'
-                + '<div style="color: #a1a1aa;">Bead ' + escapeHtml(String(d.beadId || '')) + (d.decisionBeadId ? ' (decision bead ' + escapeHtml(String(d.decisionBeadId)) + ')' : '') + '</div>'
-                + '<div data-decision-question="true" style="white-space: pre-wrap; margin: 4px 0;">' + escapeHtml(String(d.question || '')) + '</div>'
-                + '<ul style="margin: 4px 0; padding-left: 18px;">';
-            for (const o of options) {
-                html += '<li data-decision-option="' + escapeHtml(String(o && o.id)) + '" style="white-space: pre-wrap;">(' + escapeHtml(String(o && o.id)) + ') ' + escapeHtml(String(o && o.text)) + '</li>';
+            const rec = recommendedId(d, options);
+            const localAnswer = Object.prototype.hasOwnProperty.call(recordedLocal, String(d.decisionId || '')) ? recordedLocal[String(d.decisionId || '')] : null;
+            const recorded = d.answerRecorded === true || localAnswer !== null;
+            const recordedText = (typeof d.recordedAnswer === 'string' && d.recordedAnswer) ? d.recordedAnswer : (localAnswer || '');
+            const attached = Array.isArray(d.attached) ? d.attached.filter(function (a) { return a && a.beadId; }) : [];
+            html += '<div data-decision-id="' + id + '" class="fsd-dec">'
+                + '<div class="fsd-meta">Bead ' + escapeHtml(String(d.beadId || ''))
+                + (attached.length > 0 ? ' (also raised on ' + attached.map(function (a) { return escapeHtml(String(a.beadId)); }).join(', ') + ')' : '')
+                + (d.decisionBeadId ? ' &middot; decision bead ' + escapeHtml(String(d.decisionBeadId)) : '')
+                + (d.raisedBy ? ' &middot; raised by ' + escapeHtml(String(d.raisedBy)) : '') + '</div>'
+                + '<div data-decision-question="true" class="fsd-q" id="fsd-q-' + id + '">' + escapeHtml(String(d.question || '')) + '</div>';
+            if (recorded) {
+                html += '<div data-decision-recorded="true" class="fsd-recorded" role="status">Answer recorded: '
+                    + escapeHtml(recordedText || '(recorded)') + ' -- applying...</div></div>';
+                continue;
             }
-            html += '</ul><div data-decision-recommendation="true">Recommendation: ' + escapeHtml(String(d.recommendation || '')) + '</div>'
-                + '<div style="margin-top: 4px; font-size: 11px;">Notification: ' + channelHtml('message', n.message) + ' &middot; ' + channelHtml('email', n.email) + '</div>'
-                + '<form data-decision-form="' + id + '" style="margin-top: 6px;">';
-            for (const o of options) {
-                html += '<label style="margin-right: 10px;"><input type="radio" name="option-' + id + '" value="' + escapeHtml(String(o && o.id)) + '"/> ' + escapeHtml(String(o && o.id)) + '</label>';
+            if (readOnly) {
+                html += '<ul class="fsd-opts fsd-opts-ro" style="list-style:none;">';
+                for (const o of options) {
+                    const oid = escapeHtml(String(o && o.id));
+                    html += '<li data-decision-option="' + oid + '" class="fsd-opt"><span><span class="fsd-opt-id">(' + oid + ')</span> '
+                        + escapeHtml(String(o && o.text))
+                        + (rec !== null && String(o && o.id) === rec ? '<span class="fsd-rec-badge">Recommended</span>' : '') + '</span></li>';
+                }
+                html += '</ul><div data-decision-recommendation="true" class="fsd-rec">Recommendation: ' + escapeHtml(String(d.recommendation || '')) + '</div>'
+                    + '<div data-decision-readonly="true" class="fsd-readonly">Answering needs the operator role.</div></div>';
+                continue;
             }
-            html += '<div><textarea name="text" maxlength="4000" rows="2" placeholder="Answer or extra instructions" style="width: 90%; margin-top: 4px; background: #18181b; color: #e4e4e7; border: 1px solid #3f3f46;"></textarea></div>'
-                + '<button type="submit" style="margin-top: 4px;">Submit answer</button> <span data-decision-result="true" style="font-size: 11px;"></span>'
-                + '</form></div>';
+            if (Object.prototype.hasOwnProperty.call(applyErrors, String(d.decisionId || ''))) {
+                html += '<div data-decision-apply-error="true" class="fsd-error" role="alert">The last answer could not be applied ('
+                    + escapeHtml(applyErrors[String(d.decisionId || '')]) + '). Answer again.</div>';
+            }
+            html += '<form data-decision-form="' + id + '" aria-labelledby="fsd-q-' + id + '">'
+                + '<fieldset class="fsd-opts"><legend>Pick an option (or write your own answer below)</legend>';
+            for (const o of options) {
+                const oid = escapeHtml(String(o && o.id));
+                const isRec = rec !== null && String(o && o.id) === rec;
+                html += '<label data-decision-option="' + oid + '" class="fsd-opt"' + (isRec ? ' data-recommended="true"' : '') + '>'
+                    + '<input type="radio" name="option-' + id + '" value="' + oid + '"/>'
+                    + '<span><span class="fsd-opt-id">(' + oid + ')</span> ' + escapeHtml(String(o && o.text))
+                    + (isRec ? '<span class="fsd-rec-badge">Recommended</span>' : '') + '</span></label>';
+            }
+            html += '</fieldset>'
+                + '<div data-decision-recommendation="true" class="fsd-rec">Recommendation: ' + escapeHtml(String(d.recommendation || '')) + '</div>'
+                + '<label class="fsd-label" for="fsd-text-' + id + '">Your answer or extra instructions (optional when an option is picked)</label>'
+                + '<textarea id="fsd-text-' + id + '" class="fsd-text" name="text" maxlength="4000" rows="3" placeholder="Write your own answer, or add instructions to the option you picked"></textarea>'
+                + '<div class="fsd-actions"><button type="submit" class="fsd-submit">Submit answer</button>'
+                + '<span data-decision-result="true" class="fsd-result" role="status" aria-live="polite"></span></div>'
+                + '</form>'
+                + '<div class="fsd-notify">Notification: ' + channelHtml('message', n.message) + ' &middot; ' + channelHtml('email', n.email) + '</div>'
+                + '</div>';
         }
         return html + '</div>';
     } catch (err) {
-        return '<div data-decisions-banner="true" data-decisions-error="true" style="color: #f87171; padding: 8px;">(pending decisions present but could not be rendered)</div>';
+        return '<div data-decisions-banner="true" data-decisions-error="true" style="color: #fca5a5; padding: 8px;">(pending decisions present but could not be rendered)</div>';
     }
+}
+
+/**
+ * The answer text a banner form sends: the picked option id, the free text,
+ * or both as "<option> -- <text>". Empty when neither is given.
+ * @param {string} picked
+ * @param {string} text
+ * @returns {string}
+ */
+export function composeDecisionAnswer(picked, text) {
+    const p = String(picked || '').trim();
+    const t = String(text || '').trim();
+    if (p && t) return p + ' -- ' + t;
+    return p || t;
 }
 
 /**
@@ -1393,6 +1504,8 @@ export function createDecisionsExtension({ answer = answerPendingDecision } = {}
                 state: d.state || 'running',
                 pending: Array.isArray(d.pending) ? d.pending : [],
                 waitingSince: d.waitingSince ?? null,
+                // Apply failures, so the banner shows the form again with the error.
+                answerErrors: Array.isArray(d.answerErrors) ? d.answerErrors : [],
             };
         },
         actions: {
@@ -1415,42 +1528,100 @@ export function createDecisionsExtension({ answer = answerPendingDecision } = {}
         js: `
             ${escapeHtml.toString()}
             ${renderDecisionsBannerHtml.toString()}
+            ${composeDecisionAnswer.toString()}
 
             let lastDecisions = null;
             let formBusy = false;
-            // A render that arrived while an answer was in flight; applied once
-            // the operator has had a moment to read the inline result.
+            // A render that arrived while an answer was in flight; applied as
+            // soon as the answer settles.
             let renderDeferred = false;
+            // Answers this page submitted and the run accepted (200), keyed by
+            // decisionId: the decision renders as "Answer recorded" from the
+            // moment of the 200, and a later state push that still lists it as
+            // pending (the run has not applied it yet) never restores its form.
+            // An entry is dropped once its decision leaves pending.
+            const recordedLocal = {};
             // Last HTML written to each surface: an identical re-publish must
             // not wipe an answer the operator is still typing.
             const renderedHtml = { panel: null, banner: null };
 
-            function renderDecisionsPanel() {
+            // A viewer without the operator role (the supervisor marks the
+            // page body) sees the decision but no answer form; the answer
+            // route refuses it server-side either way.
+            function readOnlyViewer() {
+                const body = typeof document !== 'undefined' ? document.body : null;
+                return !!(body && body.getAttribute && body.getAttribute('data-fleet-can-operate') === '0');
+            }
+
+            function bannerHtml() {
+                const pending = lastDecisions && Array.isArray(lastDecisions.pending) ? lastDecisions.pending : [];
+                const live = {};
+                for (const d of pending) if (d && d.decisionId) live[d.decisionId] = true;
+                // The local copy only bridges the gap until the server reports
+                // the answer: drop it once the decision leaves pending, once the
+                // server itself reports it recorded (from then on the server is
+                // authoritative), or when applying it failed (answerErrors), so
+                // a failed apply shows the form again with the error.
+                const failed = {};
+                for (const e of (lastDecisions && Array.isArray(lastDecisions.answerErrors) ? lastDecisions.answerErrors : [])) {
+                    if (e && e.decisionId) failed[e.decisionId] = true;
+                }
+                for (const d of pending) if (d && d.decisionId && d.answerRecorded === true) delete recordedLocal[d.decisionId];
+                for (const k of Object.keys(recordedLocal)) if (!live[k] || failed[k]) delete recordedLocal[k];
+                return renderDecisionsBannerHtml(lastDecisions, { recorded: recordedLocal, readOnly: readOnlyViewer() });
+            }
+
+            // Keeps what the operator picked/typed in an unanswered form across
+            // a re-render (another decision arriving re-renders the surface).
+            function captureDrafts(root) {
+                const drafts = {};
+                if (!root || !root.querySelectorAll) return drafts;
+                for (const form of root.querySelectorAll('form[data-decision-form]')) {
+                    const picked = form.querySelector('input[type=radio]:checked');
+                    const ta = form.querySelector('textarea');
+                    drafts[form.getAttribute('data-decision-form')] = { picked: picked ? picked.value : '', text: ta ? ta.value : '' };
+                }
+                return drafts;
+            }
+            function restoreDrafts(root, drafts) {
+                if (!root || !root.querySelectorAll) return;
+                for (const form of root.querySelectorAll('form[data-decision-form]')) {
+                    const d = drafts[form.getAttribute('data-decision-form')];
+                    if (!d) continue;
+                    if (d.picked) for (const r of form.querySelectorAll('input[type=radio]')) if (r.value === d.picked) r.checked = true;
+                    const ta = form.querySelector('textarea');
+                    if (ta && d.text) ta.value = d.text;
+                }
+            }
+            function writeSurface(el, html, key) {
+                if (html === renderedHtml[key]) return;
+                renderedHtml[key] = html;
+                const drafts = captureDrafts(el);
+                el.innerHTML = html;
+                restoreDrafts(el, drafts);
+            }
+
+            function renderDecisionsPanel(html) {
                 const container = document.getElementById('extension-decisions');
                 if (!container) return;
-                const html = renderDecisionsBannerHtml(lastDecisions) || '<div style="font-size: 11px; color: #71717a; padding: 8px;">(no decisions pending)</div>';
-                if (html === renderedHtml.panel) return;
-                renderedHtml.panel = html;
-                container.innerHTML = html;
+                writeSurface(container, html || '<div style="font-size: 14px; color: #a1a1aa; padding: 8px;">(no decisions pending)</div>', 'panel');
             }
 
             // The header-level banner (the viewer's per-extension slot outside
             // every tab panel): visible on every tab while a decision is
             // pending, hidden when none is.
-            function renderDecisionsHeaderBanner() {
+            function renderDecisionsHeaderBanner(html) {
                 const slot = document.getElementById('extension-banner-decisions');
                 if (!slot) return;
-                const html = renderDecisionsBannerHtml(lastDecisions);
-                if (html === renderedHtml.banner) return;
-                renderedHtml.banner = html;
-                slot.innerHTML = html;
+                writeSurface(slot, html, 'banner');
                 slot.style.display = html ? 'block' : 'none';
             }
 
             function renderDecisions() {
                 if (formBusy) { renderDeferred = true; return; }
-                renderDecisionsPanel();
-                renderDecisionsHeaderBanner();
+                const html = bannerHtml();
+                renderDecisionsPanel(html);
+                renderDecisionsHeaderBanner(html);
             }
 
             // GET /state leans long strings under state.extensions, so the
@@ -1473,31 +1644,40 @@ export function createDecisionsExtension({ answer = answerPendingDecision } = {}
                 const decisionId = form.getAttribute('data-decision-form');
                 const picked = form.querySelector('input[type=radio]:checked');
                 const text = (form.querySelector('textarea') || {}).value || '';
-                const answer = [picked ? picked.value : '', text.trim()].filter(Boolean).join(': ');
+                const answer = composeDecisionAnswer(picked ? picked.value : '', text);
                 const result = form.querySelector('[data-decision-result]');
-                if (!answer) { if (result) result.textContent = 'Choose an option or type an answer.'; return; }
+                if (!answer) { if (result) result.textContent = 'Pick an option or write an answer.'; return; }
+                if (result) result.textContent = 'Submitting...';
                 formBusy = true;
-                let recorded = false;
                 try {
                     // Same-origin JSON POST: the answer routes refuse any other
-                    // content type and any cross-site origin.
+                    // content type and any cross-site origin. Root-absolute and
+                    // single-quoted, so the supervisor's live proxy re-roots it
+                    // under its prefix (and a trusted-front path prefix).
                     const res = await fetch('/extensions/decisions/actions/answer', {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ decisionId: decisionId, answer: answer })
                     });
                     const out = await res.json().catch(() => ({}));
-                    recorded = res.ok;
-                    if (result) result.textContent = res.ok ? 'Answer recorded; the sprint resumes.' : ('Failed: ' + (out.error || res.status));
+                    if (res.ok) {
+                        recordedLocal[decisionId] = answer;
+                        // The server cleared any earlier apply error when it
+                        // queued this answer; mirror that until its next push.
+                        if (lastDecisions && Array.isArray(lastDecisions.answerErrors)) {
+                            lastDecisions.answerErrors = lastDecisions.answerErrors.filter(function (e) { return !e || e.decisionId !== decisionId; });
+                        }
+                    } else if (result) {
+                        result.textContent = 'Failed: ' + (out.error || res.status);
+                    }
                 } catch (err) {
                     if (result) result.textContent = 'Failed: ' + err.message;
                 } finally {
-                    const release = () => {
-                        formBusy = false;
-                        if (renderDeferred) { renderDeferred = false; renderDecisions(); }
-                    };
-                    // Keep a recorded result readable briefly before a state
-                    // update that drops the answered decision hides it.
-                    if (recorded) setTimeout(release, 2500); else release();
+                    formBusy = false;
+                    renderDeferred = false;
+                    // Recorded: re-render now (the form becomes "Answer
+                    // recorded ... applying..."). Failed: re-render only what
+                    // changed, which keeps the inline error and the draft.
+                    renderDecisions();
                 }
             });
 

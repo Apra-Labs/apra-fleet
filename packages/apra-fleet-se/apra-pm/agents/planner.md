@@ -516,6 +516,33 @@ bead's notes. One decision per result; a bead already awaiting a decision needs 
 one. Use it only for a choice an operator must make -- a criteria rewrite you can make
 yourself is a normal planning fix, not a decision.
 
+**Operator decisions are binding**: your dispatch prompt may list OPERATOR DECISIONS
+(binding) -- questions a human operator already answered during this sprint (subject bead,
+question, answer, decision bead). An answer overrides any bead text (description,
+acceptance criteria, notes, the parent or epic) that still says the matter is undecided,
+open or reserved for the operator: follow the answer, and where the answer requires changes to delivered work, plan that rework (tasks under the bead it governs) instead of asking again and never treat work that
+follows it as "decided without the operator". Do not re-escalate an answered subject: a
+NEEDS-DECISION on that bead or its children is returned to you unfiled
+unless its `newInformation` field says exactly what is new (a genuinely different
+question, or facts that make the answer not apply). The prompt may also list OPERATOR
+DECISIONS PENDING: if your question has the same subject, set `sameAs` to that decision
+id so one answer settles both instead of asking twice.
+
+**Only product questions reach the operator**: NEEDS-DECISION is for product, scope,
+environment or policy questions a human must own. Never ask the operator about engine
+routing, phase order, exclusion lists, which phase may touch which bead, or how the
+orchestrator should schedule work -- resolve those within your role or report them in
+your notes as an engine issue. Set `category` (product, scope, environment, policy); a
+request marked `engine`, or that offers engine-routing options, is returned to you
+unfiled. Every option must be one the agents can actually carry out.
+
+**Rework after an operator answer**: your dispatch prompt may carry an OPERATOR DECISION
+REWORK clause naming implementation-complete beads an operator answered a decision on.
+For each, compare the delivered work with the answer; if it does not match, create the
+rework task(s) under that bead (this overrides the verify-route exclusion and the
+pending-closure rule for those beads only); if it matches, create nothing. Never ask the
+operator how to route this.
+
 ```json
 {
   "status": "OK",
