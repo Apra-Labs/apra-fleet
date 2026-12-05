@@ -98,7 +98,7 @@ first)
   expect "target: $FLEET_GATEWAY_HOME/supervisors/fleet/gateway.json"
   expect "FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS="
   expect "FLEET_SUPERVISOR_FRONT_ISSUER='fleet-gateway' node "
-  expect "serve.mjs' --beads-dir <project>"
+  expect "serve.mjs' --foreground --beads-dir <project>"
   expect "az login --tenant 11111111-1111-1111-1111-111111111111 --use-device-code"
   expect "/_gateway/healthz"
   expect "Dry run only. Re-run with --apply"
@@ -110,6 +110,22 @@ first)
   expect_not "FLEET_SE_DATA_DIR"
   expect_not "--port "
   [ ! -e "$FLEET_GATEWAY_HOME/supervisors" ] || { echo "FAIL: a dry run wrote into the gateway home"; exit 1; }
+  if [ "${FAKE_APPS_EXIST:-0}" != 1 ]; then
+    # 03 --apply only writes local files (no az call changes anything): the start scripts a service
+    # manager runs must not depend on its minimal PATH.
+    mkdir -p "$WORK/project"
+    bash "$KIT/03-gateway-config.sh" --beads-dir "$WORK/project" --apply > "$WORK/apply.txt" 2>&1 || { echo "FAIL: 03 --apply failed"; tail -20 "$WORK/apply.txt"; exit 1; }
+    SUPDIR="$FLEET_GATEWAY_HOME/supervisors/fleet"
+    NODE_ABS="$(command -v node)"
+    for f in start-gateway.sh start-supervisor.sh; do
+      [ -f "$SUPDIR/$f" ] || { echo "FAIL: 03 --apply did not write $f"; exit 1; }
+      grep -qF "exec '$NODE_ABS' " "$SUPDIR/$f" || { echo "FAIL: $f does not run node by its absolute path"; cat "$SUPDIR/$f"; exit 1; }
+      grep -qF "export PATH='$(dirname "$NODE_ABS"):$WORK/bin':\"\$PATH\"" "$SUPDIR/$f" || { echo "FAIL: $f does not put node and az on PATH"; cat "$SUPDIR/$f"; exit 1; }
+      bash -n "$SUPDIR/$f" || { echo "FAIL: $f is not valid bash"; exit 1; }
+    done
+    grep -qF -- "--foreground --auth trusted-front" "$SUPDIR/start-supervisor.sh" || { echo "FAIL: start-supervisor.sh is not trusted-front in the foreground"; exit 1; }
+    [ ! -e "$SUPDIR/keys" ] || { echo "FAIL: 03 created keys"; exit 1; }
+  fi
   ;;
 second)
   # An existing deployment: supervisor "fleet" is configured on port 8787, its hybrid connection exists,

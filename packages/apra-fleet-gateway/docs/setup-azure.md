@@ -69,12 +69,16 @@ None of these are secret.
 | Region | `westeurope` | Any Azure region (`az account list-locations -o table`) |
 | Name prefix | `myfleet` | 2-11 lowercase letters and digits, starting with a letter; every name is derived from it |
 | Admin user | `you@example.com` | Gets `fleet.admin` |
-| Beads project folder | `C:\work\myproject` or `~/work/myproject` | The project the supervisor tracks |
+| Beads project folder | `~/work/myproject`; on Windows in Git Bash `/c/work/myproject` | The project the supervisor tracks (in Git Bash write Windows paths with forward slashes, or quote them) |
 | Optional test users | `viewer@example.com` | To see that roles are enforced |
 
 ## Set up the first supervisor (about 15 minutes)
 
-All commands run in bash on the supervisor machine (Git Bash on Windows). Set this once per terminal:
+All commands run in bash on the supervisor machine, including the ones you type yourself. On Windows
+that is **Git Bash** (Start menu > Git Bash), not PowerShell, cmd or WSL: from PowerShell a bare `bash`
+usually starts WSL, which has its own home folder and cannot see this install (the scripts refuse to
+run there). An agent whose shell is PowerShell calls Git Bash explicitly:
+`& "C:\Program Files\Git\bin\bash.exe" -lc '<command>'`. Set this once per terminal:
 
 ```bash
 KIT=~/.apra-fleet/gateway/deploy/azure
@@ -105,7 +109,7 @@ Edit `~/.apra-fleet/gateway-home/config.env`: set `TENANT_ID`, `SUBSCRIPTION_ID`
 
 ### 3. Check prerequisites and sign in [AGENT, then YOU]
 
-1. [AGENT] `"$KIT/00-prereqs.sh"`. The first time it reports `[FAIL] not logged in` and prints a login
+1. [AGENT] `bash "$KIT/00-prereqs.sh"`. The first time it reports `[FAIL] not logged in` and prints a login
    command.
 2. [YOU] Run that command yourself, in a terminal on this machine:
 
@@ -116,8 +120,8 @@ Edit `~/.apra-fleet/gateway-home/config.env`: set `TENANT_ID`, `SUBSCRIPTION_ID`
    It prints a code; open https://microsoft.com/devicelogin in any browser, enter it and sign in. (Leave
    out `--use-device-code` to sign in with a browser on this machine instead.) This only affects the
    isolated profile.
-3. [AGENT] `"$KIT/00-prereqs.sh"` again. Every line must be `[ OK ]`. If only `Microsoft.Relay` is not
-   registered: show [YOU], then `"$KIT/00-prereqs.sh" --apply` registers it (a minute or two).
+3. [AGENT] `bash "$KIT/00-prereqs.sh"` again. Every line must be `[ OK ]`. If only `Microsoft.Relay` is not
+   registered: show [YOU], then `bash "$KIT/00-prereqs.sh" --apply` registers it (a minute or two).
 
 A `[FAIL]` on your subscription role or on app registrations means a permission from
 [What you need](#what-you-need) is missing: stop and get it first.
@@ -125,8 +129,8 @@ A `[FAIL]` on your subscription role or on app registrations means a permission 
 ### 4. Create the Azure resources [AGENT, YOU approve]
 
 ```bash
-"$KIT/01-infra.sh"            # dry run: shows `az deployment sub what-if`
-"$KIT/01-infra.sh" --apply    # after [YOU] approve
+bash "$KIT/01-infra.sh"            # dry run: shows `az deployment sub what-if`
+bash "$KIT/01-infra.sh" --apply    # after [YOU] approve
 ```
 
 The what-if must show only `+ Create`: the resource group, the relay namespace, the hybrid connection
@@ -135,8 +139,8 @@ The what-if must show only `+ Create`: the resource group, the relay namespace, 
 ### 5. Register the apps in Entra ID [AGENT, YOU approve]
 
 ```bash
-"$KIT/02-entra.sh" --assign-role fleet.admin --user you@example.com            # dry run
-"$KIT/02-entra.sh" --assign-role fleet.admin --user you@example.com --apply    # after [YOU] approve
+bash "$KIT/02-entra.sh" --assign-role fleet.admin --user you@example.com            # dry run
+bash "$KIT/02-entra.sh" --assign-role fleet.admin --user you@example.com --apply    # after [YOU] approve
 ```
 
 Add more pairs for test users, e.g. `--assign-role fleet.viewer --user viewer@example.com` (every role
@@ -162,8 +166,8 @@ required = Yes**, so only users you assigned can get a token at all.
 ### 7. Write the gateway configuration and key [AGENT, YOU approve]
 
 ```bash
-"$KIT/03-gateway-config.sh" --beads-dir <project folder>            # dry run
-"$KIT/03-gateway-config.sh" --beads-dir <project folder> --apply
+bash "$KIT/03-gateway-config.sh" --beads-dir <project folder>            # dry run
+bash "$KIT/03-gateway-config.sh" --beads-dir <project folder> --apply
 ```
 
 This writes `~/.apra-fleet/gateway-home/supervisors/fleet/` (`gateway.json`, `supervisor.env`, and start
@@ -179,24 +183,39 @@ public `keys/jwks.json`.
 
 ### 8. Start the supervisor and the gateway [AGENT, YOU approve]
 
-Two long-running processes, each in its own terminal (or as a service, see
-[Run as a service](#run-as-a-service)). Use the commands step 7 printed; they look like this:
+**First, free the port.** A supervisor already running on port 8787 in its default mode would not check
+anyone's identity, so the gateway refuses to forward to it (every page answers "Supervisor not ready",
+HTTP 503). See what is there:
 
 ```bash
-# supervisor, trusted-front mode, loopback only
+curl -s http://127.0.0.1:8787/api/whoami     # no answer: the port is free; "mode":"trusted-front": already right
+curl -X POST http://127.0.0.1:8787/api/shutdown   # [YOU approve] stops a supervisor in another mode
+```
+
+Also remove whatever starts that supervisor automatically, or it takes the port again at the next log-on:
+a Task Scheduler task (`schtasks /Query /TN ApraFleetSupervisor`, then `schtasks /Delete /TN ApraFleetSupervisor /F`),
+an NSSM service, a systemd unit or a launchd agent. The service scripts in
+[Run as a service](#run-as-a-service) replace it.
+
+Then two long-running processes, each in its own terminal (or as a service). Use the commands step 7
+printed; they look like this:
+
+```bash
+# supervisor, trusted-front mode, loopback only, attached to this terminal
 FLEET_SUPERVISOR_AUTH=trusted-front \
 FLEET_SUPERVISOR_FRONT_JWKS=~/.apra-fleet/gateway-home/supervisors/fleet/keys/jwks.json \
 FLEET_SUPERVISOR_FRONT_ISSUER=fleet-gateway \
-node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project folder>
+node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --foreground --beads-dir <project folder>
 
 # gateway (uses the isolated profile's login for its relay token)
 AZURE_CONFIG_DIR="$HOME/.azure-fleet-gateway" \
 node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs run --config ~/.apra-fleet/gateway-home/supervisors/fleet/gateway.json
 ```
 
-If a supervisor already runs on port 8787 without trusted-front mode, stop it first (it would not check
-the gateway's identity). Expected logs: `[supervisor] auth: trusted-front (...)` and
-`[azure-relay] control channel connected`. Then check both from the machine itself:
+(Without `--foreground` the supervisor detaches from an interactive terminal and logs to its own log
+file instead.) Expected output: `[supervisor] auth: trusted-front (...)` from the supervisor;
+`[gateway] supervisor http://127.0.0.1:8787 is in trusted-front mode` and
+`[azure-relay] control channel connected` from the gateway. Then check both from the machine itself:
 
 ```bash
 node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs check --config ~/.apra-fleet/gateway-home/supervisors/fleet/gateway.json
@@ -208,8 +227,8 @@ Every line must be `[ OK ]`, including `supervisor auth mode: trusted-front`.
 ### 9. Verify from the outside [AGENT]
 
 ```bash
-"$KIT/04-verify.sh"            # shows the four checks
-"$KIT/04-verify.sh" --apply    # runs them: read-only, anonymous HTTPS requests
+bash "$KIT/04-verify.sh"            # shows the four checks
+bash "$KIT/04-verify.sh" --apply    # runs them: read-only, anonymous HTTPS requests
 ```
 
 Expected: health `200`, an anonymous page load redirected (`302`) to the sign-in page, sign-in page
@@ -249,14 +268,14 @@ hybrid connection (its URL path), its own gateway, and on a shared machine its o
 name (letters, digits, `. _ ~ -`), e.g. `build2`, and run the same steps with `--hyco build2`:
 
 ```bash
-"$KIT/01-infra.sh" --hyco build2              # what-if: + Create for the hybrid connection build2 and its role assignment only
-"$KIT/01-infra.sh" --hyco build2 --apply
-"$KIT/02-entra.sh" --hyco build2              # adds .../build2/_gateway/login to the SAME sign-in app; existing URIs are kept
-"$KIT/02-entra.sh" --hyco build2 --apply
-"$KIT/03-gateway-config.sh" --hyco build2 --supervisor-url http://127.0.0.1:8788 --beads-dir <its project> --apply
+bash "$KIT/01-infra.sh" --hyco build2              # what-if: + Create for the hybrid connection build2 and its role assignment only
+bash "$KIT/01-infra.sh" --hyco build2 --apply
+bash "$KIT/02-entra.sh" --hyco build2              # adds .../build2/_gateway/login to the SAME sign-in app; existing URIs are kept
+bash "$KIT/02-entra.sh" --hyco build2 --apply
+bash "$KIT/03-gateway-config.sh" --hyco build2 --supervisor-url http://127.0.0.1:8788 --beads-dir <its project> --apply
 node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs keys --config ~/.apra-fleet/gateway-home/supervisors/build2/gateway.json
 # start its supervisor and gateway with the commands 03 printed, then:
-"$KIT/04-verify.sh" --hyco build2 --apply
+bash "$KIT/04-verify.sh" --hyco build2 --apply
 ```
 
 - 01 lists the hybrid connections already in the namespace and adds only the new one; it never changes
@@ -309,7 +328,38 @@ user's `~/.azure-fleet-gateway`. Step 7 (`03-gateway-config.sh --apply`) wrote s
   supervisor.
 
 `start-supervisor.*` is written only when you pass `--beads-dir` to 03. The supervisor scripts use
-`--foreground`, so the service manager owns the process.
+`--foreground`, so the service manager owns the process. The `.sh` scripts run node by its absolute path
+and put node's and az's folders on `PATH`, because launchd and systemd start them with a minimal `PATH`;
+if you later move node or az, run 03 `--apply` again.
+
+## Run the gateway as a less privileged user
+
+By default the always-on gateway gets its relay token from the sign-in of the person who ran the setup,
+usually a subscription Owner. The gateway only needs *Azure Relay Listener* on its own hybrid connection.
+To run it on an account that has nothing else:
+
+1. [YOU] Pick or create an Entra user for the gateway (no subscription roles, no fleet role needed) and
+   look up its object id: Entra admin center > Users > the user > Object ID, or
+   `AZURE_CONFIG_DIR="$HOME/.azure-fleet-gateway" az ad user show --id <its sign-in name> --query id -o tsv`.
+2. [AGENT] Give that user the listener role instead of yourself (dry run, then `--apply` after [YOU] approve):
+
+   ```bash
+   bash "$KIT/01-infra.sh" --listener-principal-id <object id> --listener-principal-type User
+   ```
+
+   For an added supervisor add `--hyco <name>`.
+3. [YOU] On the gateway machine, as the OS account that runs the gateway service, sign the isolated
+   profile in as that user (it has no subscription, hence the extra flag):
+
+   ```bash
+   AZURE_CONFIG_DIR="$HOME/.azure-fleet-gateway" az login --tenant <tenant-id> --allow-no-subscriptions --use-device-code
+   ```
+
+   You (the Owner) are then no longer signed in to that profile on this machine; to run 01 or 02 again
+   later, sign in as yourself again, then sign the gateway user back in.
+
+A service principal (no person at all) can hold the role too (`--listener-principal-type ServicePrincipal`),
+but the gateway cannot get a token for one yet (see [known gaps](#what-has-been-verified-and-known-gaps)).
 
 ## Updating apra-fleet
 
@@ -326,14 +376,15 @@ home. They never use those files silently.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Sign-in: `AADSTS50011` (redirect URI mismatch) | The supervisor's sign-in URL was not registered (an added supervisor without its 02 run, or a changed namespace) | `"$KIT/02-entra.sh" --hyco <name> --apply` merges the right URI |
+| Sign-in: `AADSTS50011` (redirect URI mismatch) | The supervisor's sign-in URL was not registered (an added supervisor without its 02 run, or a changed namespace) | `bash "$KIT/02-entra.sh" --hyco <name> --apply` merges the right URI |
 | 04-verify: health `404`, or the browser shows a relay error | No listener: the gateway is not running, its relay token failed, or the role is not effective yet | Check the gateway log. Right after step 4, wait 5 minutes (role assignments propagate slowly) and restart the gateway. `401` in the gateway log: the user in the isolated profile lacks *Azure Relay Listener* on this hybrid connection (run 01 for it while signed in as that user) |
 | Gateway log: `az` / token errors after a reboot or weeks later | The isolated profile's sign-in expired or the service runs as another user | Sign in again (step 3) as the user the service runs as |
 | "No access" for someone who should have access | No `fleet.*` role, or assigned after they signed in | Assign the role (step 5 or 6), then sign out and in again |
 | Sign-in: `AADSTS65001` (consent) | User consent is disabled in your tenant | Step 6, Grant admin consent |
 | Sign-in: `AADSTS9002326` or a CORS error on the token request | The sign-in app is not a single-page application | Re-run step 5; or in the portal: App registrations > sign-in app > Authentication, platform "Single-page application" |
 | `az login --use-device-code` refused (an error about the device code flow, or Conditional Access) | Your tenant blocks the device-code flow | Run `az login` without `--use-device-code` in a terminal on the machine (opens a browser) |
-| `fleet-gateway check`: `supervisor auth mode is "none"` or `no /api/whoami` | The supervisor was started without trusted-front mode, or is older than 0.4.7 | Stop it; start it with the step 7 command (`FLEET_SUPERVISOR_AUTH=trusted-front ...`) |
+| Browser: "Supervisor not ready" (HTTP 503 `supervisor_not_trusted_front`); `fleet-gateway check`: `supervisor auth mode is "none"` or `no /api/whoami` | The supervisor on that port was started without trusted-front mode (for example by an older auto-start task), or is older than 0.4.7. The gateway refuses to forward to it | Step 8: stop it, remove its auto-start, start it with the step 7 command |
+| Scripts: `this is WSL running the kit of a Windows install` | `bash` from PowerShell or cmd started WSL | Use Git Bash (see the start of the steps) |
 | Supervisor exits at start mentioning the JWKS | `keys/jwks.json` missing: the `keys` command was not run | Run the `keys` command from step 7, then start the supervisor |
 | 03: `supervisor '<name>' already uses port ...` | Two supervisors on one port | Pass `--supervisor-url http://127.0.0.1:<free port>` as suggested |
 | Scripts: `refusing to continue: .../config.env exists but ... does not` | Files from an older kit layout | Move them as the message says (or pass `--config`) |
@@ -368,10 +419,9 @@ a second supervisor and the old-layout check.
 
 Known gaps:
 
-- The listener token comes from a person's `az` sign-in. A dedicated service identity holding only
-  *Azure Relay Listener* on its hybrid connection is the better production setup; 01 accepts
-  `--listener-principal-id <object id> --listener-principal-type ServicePrincipal`, but the gateway's
-  token provider for such an identity is not built yet.
+- The listener token always comes from a user's `az` sign-in (you, or a dedicated low-privilege user:
+  [Run the gateway as a less privileged user](#run-the-gateway-as-a-less-privileged-user)). 01 can give the
+  role to a service principal, but the gateway's token provider for one is not built yet.
 - Adding supervisors (`--hyco`) and the gateway home layout are tested in dry runs, not yet against Azure.
 - The scripts were used live with Git Bash on Windows; Linux and macOS bash are expected to work but
   have not been run against Azure.

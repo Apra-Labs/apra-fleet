@@ -205,6 +205,20 @@ export function extractGatewayAssets(opts: ExtractGatewayAssetsOptions): boolean
     warn('  [!] This build has no fleet-gateway assets -- skipping the gateway install.');
     return false;
   }
-  extractPackageTree(opts.destDir ?? GATEWAY_DIR, files, 'gateway', opts.extractAssetBuffer, warn);
+  const dest = opts.destDir ?? GATEWAY_DIR;
+  extractPackageTree(dest, files, 'gateway', opts.extractAssetBuffer, warn);
+  // Assets carry no file mode: restore the execute bit on the deploy scripts and the CLI so the
+  // documented "$KIT/01-infra.sh" style commands run on Linux and macOS.
+  if (process.platform !== 'win32') {
+    for (const rel of Object.keys(files)) {
+      if (!GATEWAY_EXECUTABLE_RE.test(rel)) continue;
+      try { fs.chmodSync(path.join(dest, ...rel.split('/')), 0o755); } catch (err) {
+        warn(`  [!] could not make ${rel} executable: ${(err as Error).message}`);
+      }
+    }
+  }
   return true;
 }
+
+/** Gateway files installed with the execute bit (POSIX): the deploy scripts and the CLI entry. */
+export const GATEWAY_EXECUTABLE_RE = /^(deploy\/azure\/[^/]+\.sh|bin\/[^/]+\.mjs)$/;

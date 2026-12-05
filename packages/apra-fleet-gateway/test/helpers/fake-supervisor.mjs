@@ -33,29 +33,33 @@ function verifyAssertion(token, { jwksPath, issuer, audience }) {
  * @param {{ jwksPath: string, issuer: string, audience?: string }} o
  */
 export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-supervisor', mode = 'trusted-front' }) {
-  const requests = [];
+  const requests = []; // what reached the supervisor as forwarded traffic
+  const localRequests = []; // unsigned local probes (GET /api/health, GET /api/whoami): not forwarded traffic
   const sockets = new Set();
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const rec = { method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString(), claims: null, header: null, error: null };
-    requests.push(rec);
     // `fleet-gateway check` probes GET /api/health unsigned, as a local process (the real supervisor
     // treats an unsigned loopback caller as the local operator). Every other unsigned request is
     // recorded as an error here, so a test notices any request the gateway forwarded unsigned.
     if (req.headers['x-fleet-identity'] === undefined && req.method === 'GET' && req.url === '/api/health') {
       rec.local = true;
+      localRequests.push(rec);
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end('{"status":"ok"}');
     }
     // ... and GET /api/whoami unsigned, to read the supervisor's auth mode (option mode, default
-    // trusted-front; null answers 404 like a supervisor that predates the route).
+    // trusted-front; null answers 404 like a supervisor that predates the route). The gateway reads it
+    // too, before forwarding, to refuse a supervisor that would not enforce roles.
     if (req.headers['x-fleet-identity'] === undefined && req.method === 'GET' && req.url === '/api/whoami') {
       rec.local = true;
+      localRequests.push(rec);
       if (mode === null) { res.writeHead(404); return res.end(); }
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ sub: 'local', name: 'local', email: null, roles: ['admin'], mode }));
     }
+    requests.push(rec);
     try {
       const v = verifyAssertion(req.headers['x-fleet-identity'], { jwksPath, issuer, audience });
       rec.claims = v.claims;
@@ -103,6 +107,7 @@ export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-
     port,
     url: `http://127.0.0.1:${port}`,
     requests,
+    localRequests,
     /** Runs fn and returns how many requests reached the supervisor meanwhile. */
     async hits(fn, settleMs = 100) {
       const before = requests.length;

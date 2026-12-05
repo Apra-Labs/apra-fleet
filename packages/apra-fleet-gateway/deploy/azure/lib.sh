@@ -19,6 +19,15 @@
 # HYCO_NAME in config.env, else "fleet").
 
 export MSYS_NO_PATHCONV=1
+# WSL started on a Windows apra-fleet install (a bare `bash` from PowerShell or cmd often starts WSL):
+# another home folder, another az, other paths. Refuse; a full apra-fleet install inside WSL is fine.
+case "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" in
+  /mnt/[a-z]/*)
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+      printf 'ERROR: %s\n' "this is WSL running the kit of a Windows install. Run the scripts with Git Bash instead, e.g. from PowerShell: & \"C:\\Program Files\\Git\\bin\\bash.exe\" -lc '...' (see docs/setup-azure.md)" >&2
+      exit 1
+    fi ;;
+esac
 export AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-$HOME/.azure-fleet-gateway}"
 # The Windows az.cmd cannot use a POSIX-style path such as /c/Users/...; convert when we can.
 if command -v cygpath >/dev/null 2>&1; then
@@ -135,7 +144,8 @@ load_config() {
   unset HYCO_NAME SUPERVISOR_URL
   # config.env is shell syntax (KEY=value lines): only use a file you wrote yourself.
   # shellcheck disable=SC1090
-  . "$CONFIG_FILE"
+  # Carriage returns are dropped: a Windows editor may save the file with CRLF line ends.
+  eval "$(tr -d '\r' < "$CONFIG_FILE")"
   local v
   for v in TENANT_ID SUBSCRIPTION_ID LOCATION NAME_PREFIX; do
     [ -n "${!v:-}" ] || die "$v is not set in $CONFIG_FILE"
@@ -185,7 +195,7 @@ load_config() {
 load_state() {
   [ -f "$STATE_FILE" ] || die "state file not found: $STATE_FILE (run 02-entra.sh --apply first)"
   # shellcheck disable=SC1090
-  . "$STATE_FILE"
+  eval "$(tr -d '\r' < "$STATE_FILE")"
   local v
   for v in API_APP_ID SPA_APP_ID; do [ -n "${!v:-}" ] || die "$v missing from $STATE_FILE"; done
 }

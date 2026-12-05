@@ -124,12 +124,20 @@ if [ "$HYCO_NAME" != "$DEFAULT_HYCO" ]; then
 fi
 DATA_ENV=""; [ -n "$DATA_DIR_W" ] && DATA_ENV="FLEET_SE_DATA_DIR='$DATA_DIR_W' "
 
+# Service managers (launchd above all, also systemd) start with a minimal PATH that has neither node
+# nor az: the .sh start scripts use node's absolute path and put node's and az's folders on PATH.
+NODE_BIN="$(command -v node || true)"; AZ_BIN="$(command -v az || true)"
+[ -n "$NODE_BIN" ] || die "node not found on PATH"
+[ -n "$AZ_BIN" ] || die "az not found on PATH (the gateway uses it for its relay token)"
+SVC_PATH="$(dirname "$NODE_BIN"):$(dirname "$AZ_BIN")"
+
 GW_SH="$(cat <<EOF
 #!/usr/bin/env bash
 # Written by deploy/azure/03-gateway-config.sh: runs the gateway of supervisor '$HYCO_NAME' in the
 # foreground (by hand, or from systemd / launchd). Paths and identifiers only.
 export AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR'
-exec node '$BIN_W' run --config '$OUT_W'
+export PATH='$SVC_PATH':"\$PATH"
+exec '$NODE_BIN' '$BIN_W' run --config '$OUT_W'
 EOF
 )"
 GW_CMD="$(cat <<EOF
@@ -149,7 +157,8 @@ SUP_SH="$(cat <<EOF
 # Written by deploy/azure/03-gateway-config.sh: runs supervisor '$HYCO_NAME' in trusted-front mode, in
 # the foreground (by hand, or from systemd / launchd).
 $( [ -n "$DATA_DIR_W" ] && printf "export FLEET_SE_DATA_DIR='%s'" "$DATA_DIR_W" )
-exec node '$SERVE_W' $SUP_FLAGS
+export PATH='$SVC_PATH':"\$PATH"
+exec '$NODE_BIN' '$SERVE_W' $SUP_FLAGS
 EOF
 )"
 SUP_CMD="$(cat <<EOF
@@ -203,8 +212,10 @@ say "  0) sign in to the isolated Azure CLI profile, as the user that holds 'Azu
 say "       AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' az login --tenant $TENANT_ID --use-device-code"
 say "  1) create this gateway's signing key and see the matching supervisor settings:"
 say "       node '$BIN_W' keys --config '$OUT_W'"
-say "  2) start the supervisor in trusted-front mode, on loopback ($SUPERVISOR_URL), in its own terminal:"
-say "       ${DATA_ENV}FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='$JWKS_W' FLEET_SUPERVISOR_FRONT_ISSUER='$GATEWAY_ISSUER' node '$SERVE_W'$PORT_FLAG --beads-dir $BEADS_ARG"
+say "  2) start the supervisor in trusted-front mode, on loopback ($SUPERVISOR_URL), in its own terminal"
+say "     (first stop any supervisor already on that port that is not in trusted-front mode, and remove its auto-start;"
+say "     curl -s $SUPERVISOR_URL/api/whoami shows the mode, curl -X POST $SUPERVISOR_URL/api/shutdown stops it):"
+say "       ${DATA_ENV}FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='$JWKS_W' FLEET_SUPERVISOR_FRONT_ISSUER='$GATEWAY_ISSUER' node '$SERVE_W' --foreground$PORT_FLAG --beads-dir $BEADS_ARG"
 [ -z "$SERVE_NOTE" ] || say "$SERVE_NOTE"
 say "     (FLEET_SUPERVISOR_FRONT_AUDIENCE keeps its default, fleet-supervisor, which is also the gateway's default.)"
 [ -z "$DATA_ENV" ] || say "     (FLEET_SE_DATA_DIR: an added supervisor keeps its own sprint history and member reservations; do not let two supervisors use the same fleet members.)"

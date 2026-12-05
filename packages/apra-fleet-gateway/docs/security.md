@@ -98,8 +98,21 @@ the checks above, but anonymous traffic can use listener capacity and relay quot
 concurrency and body size. Rate limiting is not implemented.
 
 The gateway's relay listener token comes from the operator's `az` login in an isolated profile
-(`AZURE_CONFIG_DIR`). Whoever can read that profile folder can act as that user in Azure; for production use a
-dedicated identity holding only *Azure Relay Listener* on the one hybrid connection.
+(`AZURE_CONFIG_DIR`). Whoever can read that profile folder can act as that user in Azure. For production sign that profile in as a
+dedicated user that holds only *Azure Relay Listener* on the one hybrid connection (setup-azure.md, "Run the
+gateway as a less privileged user"); a service principal can hold the role but the gateway cannot use one yet.
+
+All supervisors published through one relay namespace share one origin
+(`https://<namespace>.servicebus.windows.net`): the same-origin check and the path-scoped session cookie do not
+isolate one supervisor's pages from another's. Roles belong to the deployment, so this grants no extra role; use
+separate deployments (another name prefix) where supervisors must be isolated from each other.
+
+## A supervisor that would not enforce roles
+
+A supervisor in its default `none` mode treats every request as the local operator and ignores the identity
+assertion. The gateway therefore reads the supervisor's mode (unsigned `GET /api/whoami` over loopback, cached
+for 5 seconds) before forwarding, and refuses (503 `supervisor_not_trusted_front`, logged as a WARNING) unless
+the mode is `trusted-front`. `fleet-gateway check` reports the same.
 
 ## Trust boundaries you inherit from the supervisor
 

@@ -38,8 +38,14 @@ and follow it step by step. This skill is the short form plus the rules you must
 | Gateway home: the operator's files (kept across installs) | `~/.apra-fleet/gateway-home/` (`FLEET_GATEWAY_HOME`) |
 | One supervisor's files | `~/.apra-fleet/gateway-home/supervisors/<hyco>/` |
 
-Run the scripts with bash (Git Bash on Windows). If `~/.apra-fleet/gateway` is missing, the operator
-must run `apra-fleet install` (apra-fleet 0.4.7 or newer; not with `--workflows none`).
+Run every command below in bash: `KIT=~/.apra-fleet/gateway/deploy/azure`, then `bash "$KIT/<script>"`.
+
+- **Windows:** use Git Bash, never WSL. If your own shell is PowerShell or cmd, a bare `bash` usually
+  starts WSL (another machine with another home folder; the scripts refuse to run there). Call Git Bash
+  explicitly, for example `& "C:\Program Files\Git\bin\bash.exe" -lc 'KIT=~/.apra-fleet/gateway/deploy/azure; bash "$KIT/00-prereqs.sh"'`
+  (find it with `where.exe git`: `bash.exe` is in the `bin` folder next to the `cmd` folder).
+- If `~/.apra-fleet/gateway` is missing, the operator must run `apra-fleet install` (apra-fleet 0.4.7
+  or newer; not with `--workflows none`).
 
 ## Procedure (first supervisor)
 
@@ -51,25 +57,30 @@ must run `apra-fleet install` (apra-fleet 0.4.7 or newer; not with `--workflows 
    `$KIT/00-prereqs.sh` exists.
 3. **Config.** `mkdir -p ~/.apra-fleet/gateway-home && cp $KIT/config.example.env ~/.apra-fleet/gateway-home/config.env`,
    then set `TENANT_ID`, `SUBSCRIPTION_ID`, `LOCATION`, `NAME_PREFIX` in it. Show it to the operator.
-4. **Prerequisites.** `$KIT/00-prereqs.sh`. The first time it reports `not logged in` and prints a
+4. **Prerequisites.** `bash "$KIT/00-prereqs.sh"`. The first time it reports `not logged in` and prints a
    command: ask the operator to run it themselves in their own terminal
    (`AZURE_CONFIG_DIR=... az login --tenant <tenant-id> --use-device-code`) and tell you when done.
    Run `00-prereqs.sh` again. If only the `Microsoft.Relay` provider is not registered, show that and,
-   after approval, `00-prereqs.sh --apply`. Any other `[FAIL]` is a permissions problem: stop.
-5. **Azure resources.** `$KIT/01-infra.sh` (dry run). Show the what-if; expect `+ Create` only.
-   After approval: `$KIT/01-infra.sh --apply`.
-6. **Entra apps.** `$KIT/02-entra.sh --assign-role fleet.admin --user <admin sign-in name>` (add more
+   after approval, `bash "$KIT/00-prereqs.sh" --apply`. Any other `[FAIL]` is a permissions problem: stop.
+5. **Azure resources.** `bash "$KIT/01-infra.sh"` (dry run). Show the what-if; expect `+ Create` only.
+   After approval: `bash "$KIT/01-infra.sh" --apply`.
+6. **Entra apps.** `bash "$KIT/02-entra.sh" --assign-role fleet.admin --user <admin sign-in name>` (add more
    `--assign-role`/`--user` pairs for test users). Show the plan; after approval, the same with
    `--apply`. If it says a role assignment or consent was refused, hand the operator the portal steps
    it printed (or setup-azure.md, step 6) and wait.
-7. **Gateway config.** `$KIT/03-gateway-config.sh --beads-dir <project>` (dry run), then with
+7. **Gateway config.** `bash "$KIT/03-gateway-config.sh" --beads-dir <project>` (dry run), then with
    `--apply`. Then run the `keys` command it printed (creates the signing key; do not read the key).
-8. **Start.** Ask the operator before starting long-running processes. Start the supervisor and the
-   gateway with the commands 03 printed, each as its own background process or terminal. If a
-   supervisor already runs on that port without trusted-front mode, ask the operator before stopping
-   it. Expected: supervisor log `[supervisor] auth: trusted-front (...)`; gateway log
-   `[azure-relay] control channel connected`.
-9. **Verify.** `$KIT/04-verify.sh`, then `$KIT/04-verify.sh --apply` (read-only HTTP checks). A `404`
+8. **Start.** Ask the operator before starting long-running processes. First check the port:
+   `curl -s http://127.0.0.1:8787/api/whoami`. If a supervisor answers with a mode other than
+   `trusted-front`, it must go (the gateway refuses to forward to it): ask the operator, then stop it
+   with `curl -X POST http://127.0.0.1:8787/api/shutdown`, and have them remove any auto-start for it
+   (a Task Scheduler task such as `ApraFleetSupervisor`, an NSSM service, a systemd unit), or it comes
+   back on the next log-on. Then start the supervisor and the gateway with the commands 03 printed
+   (the supervisor command has `--foreground`), each as its own background process or terminal.
+   Expected: supervisor output `[supervisor] auth: trusted-front (...)`; gateway output
+   `[azure-relay] control channel connected`. Then run the `check` command 03 printed: every line
+   `[ OK ]`.
+9. **Verify.** `bash "$KIT/04-verify.sh"`, then `bash "$KIT/04-verify.sh" --apply` (read-only HTTP checks). A `404`
    right after step 5 usually means the role has not propagated yet: wait 5 minutes, restart the
    gateway, check again.
 10. **Browser check [operator].** Ask the operator to open `https://<relay host>/<hyco>/` and sign in:
@@ -91,7 +102,8 @@ Each always-connected gateway costs about USD 10 per month.
 03 `--apply` writes `start-gateway.sh`/`.cmd` (and with `--beads-dir`, `start-supervisor.*`) into the
 supervisor's folder and prints the exact Task Scheduler / systemd / launchd commands for this
 machine. Show them; the operator decides. The gateway must run as the user who signed in to the
-isolated profile.
+isolated profile. For a lower-privilege setup (the gateway not running on the login of a subscription
+Owner), see setup-azure.md, "Run the gateway as a less privileged user".
 
 ## Teardown
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Microsoft Entra ID sign-in, reachable from the internet through Azure Relay. Replace every <placeholder>. deploy/azure/04-gateway-config.sh writes this file for you.",
+  "$comment": "Microsoft Entra ID sign-in, reachable from the internet through Azure Relay. Replace every <placeholder>. deploy/azure/03-gateway-config.sh writes this file for you.",
   "supervisor": { "url": "http://127.0.0.1:8787" },
   "gateway": {
     "keyDir": "keys",

@@ -96,6 +96,7 @@ const errCode = (e) => (e && (e.code || e.name)) || 'error';
 export function createFront({
   keys, verifyToken, loginConfig, issuer, audience, roleMap, upstreamUrl, prefix, publicOrigin,
   cookieSecure = true, sse = 'pass', webDir = DEFAULT_WEB_DIR, maxBodyBytes = DEFAULT_MAX_BODY, maxInflight = 64, log = () => {},
+  upstreamGuard = null,
 }) {
   if (!isValidPrefix(prefix)) throw new Error(`the published prefix "${prefix}" is not accepted by the supervisor as X-Forwarded-Prefix (^(/[A-Za-z0-9._~-]+)+$, no . or .. segment), and is not empty`);
   if (sse !== 'pass' && sse !== 'refuse204') throw new Error('sse must be pass or refuse204');
@@ -125,6 +126,14 @@ export function createFront({
     });
     res.end(body);
   };
+
+  function supervisorRefusedPage() {
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Supervisor not ready</title>
+<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;line-height:1.5}</style></head>
+<body><h1>Supervisor not ready</h1><p>The fleet supervisor behind this gateway is not running in trusted-front mode, so it would
+not check who you are. The gateway refuses to forward requests to it. Ask the operator to restart the supervisor with the
+command the gateway setup printed (see the gateway log), then reload this page.</p></body></html>`;
+  }
 
   function noAccessPage(user) {
     const who = user.email || user.name || user.id;
@@ -230,6 +239,16 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
     }
     const body = req.body || Buffer.alloc(0);
     if (body.length > maxBodyBytes) return json(res, 413, { error: 'payload_too_large', limit: maxBodyBytes });
+
+    // Refuse to forward to a supervisor that would not enforce roles (see gateway.mjs).
+    if (upstreamGuard) {
+      let refusal;
+      try { refusal = await upstreamGuard(); } catch { refusal = { status: 503, body: { error: 'gateway_unavailable' } }; }
+      if (refusal) {
+        if (nav) return html(res, refusal.status, supervisorRefusedPage(), { 'retry-after': '30' });
+        return json(res, refusal.status, refusal.body, { 'retry-after': '30' });
+      }
+    }
 
     let assertion;
     try {

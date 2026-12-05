@@ -18,7 +18,7 @@ import {
   isGatewaySecretPath,
   GATEWAY_SHIP_ALLOWLIST,
 } from '../src/cli/install.js';
-import { extractGatewayAssets, extractPackageTree } from '../src/cli/workflow-assets.js';
+import { extractGatewayAssets, extractPackageTree, GATEWAY_EXECUTABLE_RE } from '../src/cli/workflow-assets.js';
 
 const root = path.resolve(__dirname, '..');
 
@@ -152,6 +152,13 @@ describe('extractGatewayAssets', () => {
       expect(fs.existsSync(path.join(base, 'gateway', 'docs', 'setup-azure.md'))).toBe(true);
       expect(fs.existsSync(path.join(base, 'gateway', 'deploy', 'azure', 'keys'))).toBe(false);
       expect(fs.existsSync(path.join(base, 'gateway', 'deploy', 'azure', 'config.env'))).toBe(false);
+      if (process.platform !== 'win32') {
+        // Assets carry no mode: the deploy scripts and the CLI must come out executable.
+        for (const rel of ['deploy/azure/00-prereqs.sh', 'deploy/azure/03-gateway-config.sh', 'bin/fleet-gateway.mjs']) {
+          expect(fs.statSync(path.join(base, 'gateway', ...rel.split('/'))).mode & 0o111, rel).toBe(0o111);
+        }
+        expect(fs.statSync(path.join(base, 'gateway', 'deploy', 'azure', 'README.md')).mode & 0o111).toBe(0);
+      }
       // --help imports the whole gateway (including ws) from the installed layout.
       const r = spawnSync(process.execPath, [path.join(base, 'gateway', 'bin', 'fleet-gateway.mjs'), '--help'], {
         encoding: 'utf8', cwd: base, timeout: 60_000,
@@ -163,6 +170,15 @@ describe('extractGatewayAssets', () => {
       extractGatewayAssets({ manifest, extractAssetBuffer: read, destDir: path.join(base, 'gateway') });
       expect(fs.existsSync(path.join(base, 'gateway', 'stale.txt'))).toBe(false);
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it('marks exactly the deploy scripts and the CLI entry as executable', () => {
+    const keys = Object.keys(buildDevManifest(root).gatewayPackage ?? {});
+    const exec = keys.filter((k) => GATEWAY_EXECUTABLE_RE.test(k)).sort();
+    expect(exec).toContain('bin/fleet-gateway.mjs');
+    expect(exec).toContain('deploy/azure/01-infra.sh');
+    expect(exec).toContain('deploy/azure/lib.sh');
+    for (const k of exec) expect(k.endsWith('.sh') || k === 'bin/fleet-gateway.mjs', k).toBe(true);
   });
 
   it('warns and does nothing for a manifest without gateway assets', () => {

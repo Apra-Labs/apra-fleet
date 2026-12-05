@@ -17,6 +17,7 @@ import { createOidcVerifier, normalizeOidcConfig } from '../src/identity/oidc.mj
 import { resolveIdentity } from '../src/identity/presets/index.mjs';
 import { loadOrCreateKeys, signAssertion, signSession, verifySession, SESSION_AUDIENCE } from '../src/keys.mjs';
 import { createFront, isLocalOnly, isValidPrefix } from '../src/front.mjs';
+import { createSupervisorModeGuard } from '../src/gateway.mjs';
 import { signRs256 } from './helpers/dev-idp.mjs';
 import { mkTmp, rmTmp, listen, sleep, writeConfig } from './helpers/common.mjs';
 
@@ -442,6 +443,71 @@ describe('front units', () => {
     assert.equal(front.rewriteLocation('/hc1?x'), '/hc1?x');
     assert.equal(front.rewriteLocation('//other/x'), '//other/x');
     assert.equal(front.rewriteLocation('https://other.example.test/x'), 'https://other.example.test/x');
+  });
+
+  test('a supervisor that would not enforce roles is never forwarded to (503 supervisor_not_trusted_front)', async () => {
+    let contacted = 0;
+    const upstream = http.createServer((_q, s) => { contacted++; s.end('reached'); });
+    const port = await listen(upstream);
+    const keys = loadOrCreateKeys(path.join(mkTmp('gw-guard-'), 'keys'));
+    const mk = (upstreamGuard) => createFront({
+      keys, upstreamGuard,
+      verifyToken: async () => ({ user: { id: 'oid-v', name: 'V', email: 'v@example.test', roles: ['fleet.viewer'] }, exp: nowS() + 600 }),
+      loginConfig: async () => ({}), issuer: 'gw', audience: 'fleet-supervisor', roleMap: parseRoleMap(undefined),
+      upstreamUrl: `http://127.0.0.1:${port}`, prefix: '/hc1', publicOrigin: 'https://ns.example.test',
+    });
+    const call = async (front, headers) => {
+      const res = new EventEmitter();
+      const out = { status: 0, body: '' };
+      res.headersSent = false;
+      res.writeHead = (s) => { out.status = s; res.headersSent = true; };
+      res.write = (c) => { out.body += c; return true; };
+      res.end = (c) => { if (c) out.body += c; res.emit('finish'); };
+      res.destroy = () => {};
+      await front.handle({ method: 'GET', headers: { authorization: 'Bearer x', ...headers }, body: Buffer.alloc(0) }, res, '/state');
+      await sleep(50);
+      return out;
+    };
+    const refuse = async () => ({ status: 503, body: { error: 'supervisor_not_trusted_front', reason: 'auth mode "none"' } });
+    const api = await call(mk(refuse), {});
+    assert.equal(api.status, 503);
+    assert.equal(JSON.parse(api.body).error, 'supervisor_not_trusted_front');
+    const page = await call(mk(refuse), { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', accept: 'text/html' });
+    assert.equal(page.status, 503);
+    assert.match(page.body, /not running in trusted-front mode/);
+    assert.equal(contacted, 0, 'the supervisor is never contacted');
+    const ok = await call(mk(async () => null), {});
+    assert.equal(ok.status, 200);
+    assert.equal(contacted, 1);
+    upstream.close();
+  });
+
+  test('the supervisor mode guard reads GET /api/whoami, caches it briefly, and fails closed on a wrong mode', async () => {
+    let mode = 'trusted-front';
+    let status = 200;
+    let calls = 0;
+    const fetchImpl = async (url) => {
+      calls++;
+      assert.equal(url, 'http://127.0.0.1:8787/api/whoami');
+      if (status === 'down') throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
+      return { status, json: async () => ({ mode }) };
+    };
+    let t = 0;
+    const logs = [];
+    const g = createSupervisorModeGuard({ url: 'http://127.0.0.1:8787/', fetchImpl, now: () => t, ttlMs: 1000, log: (m) => logs.push(m) });
+    assert.equal(await g.check(), null);
+    assert.equal(await g.check(), null);
+    assert.equal(calls, 1, 'cached within the TTL');
+    mode = 'none'; t = 1500;
+    assert.deepEqual(await g.check(), { status: 503, body: { error: 'supervisor_not_trusted_front', reason: 'auth mode "none"' } });
+    assert.match(logs.join('\n'), /WARNING: .*auth mode "none".*refused \(503\)/);
+    status = 404; t = 3000;
+    assert.equal((await g.check()).body.reason, 'no /api/whoami (older than trusted-front mode)');
+    status = 'down'; t = 4500;
+    assert.equal(await g.check(), null, 'an unreachable supervisor is left to the forwarded request (503 supervisor_unreachable)');
+    status = 200; mode = 'trusted-front';
+    assert.equal(await g.check(), null);
+    assert.equal(calls, 5, 'an unreachable result is not cached');
   });
 
   test('the in-flight cap answers 503 overloaded', async () => {

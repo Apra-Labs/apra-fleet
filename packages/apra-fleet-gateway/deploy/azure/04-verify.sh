@@ -30,7 +30,7 @@ step "1. Health through the relay"
 HEALTH=(curl -sS -m 20 -o "$TMPC/body" -w '%{http_code}' "$BASE/_gateway/healthz")
 say "  \$ $(fmt_cmd "${HEALTH[@]}")"
 if [ "$APPLY" = 1 ]; then
-  CODE="$("${HEALTH[@]}" || echo 000)"
+  CODE="$("${HEALTH[@]}")" || true; CODE="${CODE:-000}"   # curl prints 000 itself when it gets no answer
   case "$CODE" in
     200) say "  [ OK ] 200: the gateway is connected and answering." ;;
     404) say "  [FAIL] 404: the relay has no listener for '$HYCO_NAME'. The gateway is not running, cannot get a relay token (az login in the isolated profile, Azure Relay Listener role), or uses another name."; FAILS=$((FAILS+1)) ;;
@@ -55,7 +55,7 @@ step "3. The sign-in page is served"
 LOGIN=(curl -sS -m 20 -o "$TMPC/login" -w '%{http_code} %{content_type}' "$BASE/_gateway/login")
 say "  \$ $(fmt_cmd "${LOGIN[@]}")"
 if [ "$APPLY" = 1 ]; then
-  OUTL="$("${LOGIN[@]}" || echo 000)"
+  OUTL="$("${LOGIN[@]}")" || true; OUTL="${OUTL:-000}"
   case "$OUTL" in "200 text/html"*) say "  [ OK ] $OUTL" ;;
     *) say "  [FAIL] $OUTL"; FAILS=$((FAILS+1)) ;; esac
 else say "    (dry run: not executed)"; fi
@@ -64,7 +64,7 @@ step "4. The sign-in configuration is served"
 CFG=(curl -sS -m 20 -o "$TMPC/cfg" -w '%{http_code}' "$BASE/_gateway/login/config.json")
 say "  \$ $(fmt_cmd "${CFG[@]}")"
 if [ "$APPLY" = 1 ]; then
-  CODE="$("${CFG[@]}" || echo 000)"
+  CODE="$("${CFG[@]}")" || true; CODE="${CODE:-000}"
   case "$CODE" in
     200) say "  [ OK ] 200: $(head -c 300 "$TMP/cfg")" ;;
     503) say "  [FAIL] 503: the gateway cannot fetch the provider's discovery document (network from the gateway machine to login.microsoftonline.com?)"; FAILS=$((FAILS+1)) ;;
