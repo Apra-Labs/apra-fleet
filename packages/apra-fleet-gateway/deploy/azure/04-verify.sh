@@ -12,6 +12,9 @@
 #   2. An anonymous page load of /<hyco>/ is redirected (302) to /<hyco>/_gateway/login?return=...
 #   3. The sign-in page is served (200, text/html).
 #   4. The sign-in configuration is served (200): the gateway reached the provider's discovery document.
+#      With Google sign-in it must also say that the gateway redeems the code itself ("exchange":"server").
+# The identity provider is read from this supervisor's gateway.json when it exists ("preset"), else
+# IDENTITY_PROVIDER in config.env.
 
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -20,6 +23,12 @@ load_config
 banner
 
 BASE="https://$RELAY_HOST/$HYCO_NAME"
+IDENTITY="$IDENTITY_PROVIDER"
+if [ -f "$SUPERVISOR_DIR/gateway.json" ]; then
+  if grep -q '"preset": *"google"' "$SUPERVISOR_DIR/gateway.json"; then IDENTITY=google; else IDENTITY=entra; fi
+fi
+if [ "$IDENTITY" = google ]; then PROVIDER_HOST=accounts.google.com; else PROVIDER_HOST=login.microsoftonline.com; fi
+say "Identity         : $IDENTITY"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # curl may be the native Windows build, which cannot open Git Bash paths such as /tmp/...: give curl
 # the native form of the folder and keep the POSIX form for reading the files back here.
@@ -66,14 +75,21 @@ say "  \$ $(fmt_cmd "${CFG[@]}")"
 if [ "$APPLY" = 1 ]; then
   CODE="$("${CFG[@]}")" || true; CODE="${CODE:-000}"
   case "$CODE" in
-    200) say "  [ OK ] 200: $(head -c 300 "$TMP/cfg")" ;;
-    503) say "  [FAIL] 503: the gateway cannot fetch the provider's discovery document (network from the gateway machine to login.microsoftonline.com?)"; FAILS=$((FAILS+1)) ;;
+    200)
+      if [ "$IDENTITY" = google ] && ! grep -q '"exchange":"server"' "$TMP/cfg"; then
+        say "  [FAIL] 200, but the gateway does not redeem the code itself: is it running the google preset? $(head -c 300 "$TMP/cfg")"; FAILS=$((FAILS+1))
+      else say "  [ OK ] 200: $(head -c 300 "$TMP/cfg")"; fi ;;
+    503) say "  [FAIL] 503: the gateway cannot fetch the provider's discovery document (network from the gateway machine to $PROVIDER_HOST?)"; FAILS=$((FAILS+1)) ;;
     *)   say "  [FAIL] HTTP $CODE"; FAILS=$((FAILS+1)) ;;
   esac
 else say "    (dry run: not executed)"; fi
 
 say ""
-say "  Next [MANUAL]: open $BASE/ in a browser and sign in with a user that holds a fleet.* role."
+if [ "$IDENTITY" = google ]; then
+  say "  Next [MANUAL]: open $BASE/ in a browser and sign in with a Google account that has a role in identity.roleAssignments (or the domain role)."
+else
+  say "  Next [MANUAL]: open $BASE/ in a browser and sign in with a user that holds a fleet.* role."
+fi
 
 step "Summary"
 if [ "$APPLY" = 0 ]; then say "Dry run only. Re-run with --apply to perform the checks."

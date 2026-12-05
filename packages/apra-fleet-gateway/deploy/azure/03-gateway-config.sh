@@ -4,6 +4,8 @@
 #
 # Usage: deploy/azure/03-gateway-config.sh [--apply] [--config FILE] [--hyco NAME]
 #          [--supervisor-url http://127.0.0.1:PORT] [--beads-dir PATH] [--out FILE]
+#          [--identity entra|google] [google: --client-id ID] [--hosted-domain DOMAIN]
+#          [--domain-role ROLE] [--roles-file FILE] [--admin EMAIL] [--operator EMAIL] [--viewer EMAIL]
 #   (no flag)  DRY RUN: prints the config file that would be written and the start commands.
 #   --apply    writes, in <gateway home>/supervisors/<hyco>/: gateway.json, supervisor.env (the
 #              supervisor's address), start-gateway.sh (and start-gateway.cmd on Windows) and, with
@@ -15,9 +17,20 @@
 #   --beads-dir the project folder this supervisor tracks (used in the printed commands and in
 #              start-supervisor.*). Without it the commands show <project>.
 #   --out FILE write only the config file, to FILE.
+#   --identity who signs users in: entra (default; the app registrations of 02-entra.sh) or google
+#              (Google accounts; 02-entra.sh is not used). Default: IDENTITY_PROVIDER in config.env.
+#   Google only (defaults from config.env: GOOGLE_CLIENT_ID, GOOGLE_HOSTED_DOMAIN, GOOGLE_DOMAIN_ROLE):
+#   --client-id      the OAuth client id (<number>-<id>.apps.googleusercontent.com)
+#   --hosted-domain  admit only accounts of this Google Workspace domain (verified hd claim)
+#   --domain-role    give every account of --hosted-domain this role (viewer, operator or admin)
+#   --roles-file     "<role> <email> ..." per line; default <gateway home>/google-roles.txt when it exists
+#   --admin/--operator/--viewer EMAIL  give this address that role (repeatable; merged with the file)
+#   The OAuth client SECRET is never passed to this script and never written by it: you put it in
+#   <gateway home>/supervisors/<hyco>/client-secret yourself (the script prints how).
 #
-# The files hold identifiers and paths only: the Entra preset (tenant, API app, sign-in app), the
-# relay namespace and hybrid connection, the supervisor's loopback address and the gateway issuer.
+# The files hold identifiers and paths only: the identity preset (Entra: tenant, API app, sign-in app;
+# Google: client id, domain, role assignments), the relay namespace and hybrid connection, the
+# supervisor's loopback address and the gateway issuer.
 # The gateway creates its PRIVATE signing key on first start in the "keys" folder next to
 # gateway.json (never commit or copy it); the supervisor only needs keys/jwks.json.
 # Run this on the machine that runs the gateway and the supervisor. It starts NOTHING.
@@ -25,20 +38,34 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-OUT="" BEADS_DIR=""
+OUT="" BEADS_DIR="" IDENTITY_ARG="" G_CLIENT_ARG="" G_DOMAIN_ARG="" G_DOMAIN_ROLE_ARG="" G_ROLES_FILE_ARG=""
+G_ROLE_ARGS=()
 while [ $# -gt 0 ]; do
   if parse_shared_opt "$@"; then shift "$SHIFT_N"; continue; fi
   case "$1" in
     --out) [ $# -ge 2 ] || die "--out needs a file"; OUT="$2"; shift ;;
     --supervisor-url) [ $# -ge 2 ] || die "--supervisor-url needs a URL"; SUPERVISOR_URL_ARG="$2"; shift ;;
     --beads-dir) [ $# -ge 2 ] || die "--beads-dir needs a folder"; BEADS_DIR="$2"; shift ;;
+    --identity) [ $# -ge 2 ] || die "--identity needs entra or google"; IDENTITY_ARG="$2"; shift ;;
+    --client-id) [ $# -ge 2 ] || die "--client-id needs the OAuth client id"; G_CLIENT_ARG="$2"; shift ;;
+    --hosted-domain) [ $# -ge 2 ] || die "--hosted-domain needs a domain"; G_DOMAIN_ARG="$2"; shift ;;
+    --domain-role) [ $# -ge 2 ] || die "--domain-role needs a role"; G_DOMAIN_ROLE_ARG="$2"; shift ;;
+    --roles-file) [ $# -ge 2 ] || die "--roles-file needs a file"; G_ROLES_FILE_ARG="$2"; shift ;;
+    --admin|--operator|--viewer) [ $# -ge 2 ] || die "$1 needs an email address"; G_ROLE_ARGS+=("$1" "$2"); shift ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
   shift
 done
 load_config
-load_state
+IDENTITY="${IDENTITY_ARG:-$IDENTITY_PROVIDER}"
+case "$IDENTITY" in entra|google) ;; *) die "--identity must be entra or google (got '$IDENTITY')" ;; esac
+if [ "$IDENTITY" = entra ]; then
+  { [ -z "$G_CLIENT_ARG$G_DOMAIN_ARG$G_DOMAIN_ROLE_ARG$G_ROLES_FILE_ARG" ] && [ "${#G_ROLE_ARGS[@]}" -eq 0 ]; } \
+    || die "--client-id, --hosted-domain, --domain-role, --roles-file, --admin, --operator and --viewer are for --identity google"
+  load_state
+fi
 banner
+say "Identity         : $IDENTITY"
 
 WRITE_EXTRAS=1
 if [ -n "$OUT" ]; then WRITE_EXTRAS=0; else OUT="$SUPERVISOR_DIR/gateway.json"; fi
@@ -77,21 +104,62 @@ if [ -n "$CLASH" ]; then
     $0 --hyco $HYCO_NAME --supervisor-url http://127.0.0.1:$((MAXPORT + 1))"
 fi
 
-CONTENT="$(cat <<EOF
+SECRET_FILE="$OUT_DIR/client-secret"
+if [ "$IDENTITY" = google ]; then
+  G_CLIENT="${G_CLIENT_ARG:-${GOOGLE_CLIENT_ID:-}}"
+  G_DOMAIN="${G_DOMAIN_ARG:-${GOOGLE_HOSTED_DOMAIN:-}}"
+  G_DOMAIN_ROLE="${G_DOMAIN_ROLE_ARG:-${GOOGLE_DOMAIN_ROLE:-}}"
+  G_ROLES_FILE="$G_ROLES_FILE_ARG"
+  if [ -z "$G_ROLES_FILE" ] && [ -f "$FLEET_GATEWAY_HOME/google-roles.txt" ]; then G_ROLES_FILE="$FLEET_GATEWAY_HOME/google-roles.txt"; fi
+  [ -z "$G_ROLES_FILE" ] || [ -f "$G_ROLES_FILE" ] || die "--roles-file: no such file: $G_ROLES_FILE"
+  G_ARGS=(--client-id "$G_CLIENT")
+  [ -z "$G_DOMAIN" ] || G_ARGS+=(--hosted-domain "$G_DOMAIN")
+  [ -z "$G_DOMAIN_ROLE" ] || G_ARGS+=(--domain-role "$G_DOMAIN_ROLE")
+  [ -z "$G_ROLES_FILE" ] || G_ARGS+=(--roles-file "$(winpath "$G_ROLES_FILE")")
+  G_ARGS+=(${G_ROLE_ARGS[@]+"${G_ROLE_ARGS[@]}"})
+  step "Google sign-in"
+  # Printed first: the OAuth client (and so its client id) is created with this URI.
+  say "  authorised redirect URI to register on the OAuth client (exactly): $SIGNIN_URL"
+  if [ -z "$G_CLIENT" ]; then
+    say "  OAuth client id : [TODO] not set yet. Create the OAuth client in Google Cloud Console with the"
+    say "                    redirect URI above (docs/setup-azure.md, step G2), then set GOOGLE_CLIENT_ID in"
+    say "                    $CONFIG_FILE (or pass --client-id) and run this script again."
+    [ "$APPLY" = 1 ] && die "GOOGLE_CLIENT_ID is not set (or pass --client-id): nothing was written"
+    say ""
+    say "Dry run stopped here: nothing was written."
+    exit 0
+  fi
+  # The helper validates with the gateway's own rules; it never sees or writes the client secret.
+  IDENTITY_JSON="$(node "$(winpath "$LIB_DIR/google-identity.mjs")" "${G_ARGS[@]}")" || die "the Google sign-in settings above are not valid"
+  say "  OAuth client id : $G_CLIENT"
+  say "  domain          : ${G_DOMAIN:-any Google account (no --hosted-domain)}"
+  say "  roles file      : ${G_ROLES_FILE:-none}"
+  GATEWAY_EXTRA=""
+  COMMENT_EXTRA=" Google sign-in: the OAuth client secret is NOT in this file; the gateway reads it from ./client-secret (or FLEET_GATEWAY_CLIENT_SECRET)."
+else
+  IDENTITY_JSON="$(cat <<EOF
 {
-  "\$comment": "Written by deploy/azure/03-gateway-config.sh for supervisor '$HYCO_NAME'. Identifiers only. The private signing key is created in ./keys on first start.",
-  "supervisor": { "url": "$SUPERVISOR_URL" },
-  "gateway": {
-    "keyDir": "keys",
-    "issuer": "$GATEWAY_ISSUER",
-    "roleMap": { "fleet.admin": "admin", "fleet.operator": "operator", "fleet.viewer": "viewer" }
-  },
-  "identity": {
     "preset": "entra",
     "tenantId": "$TENANT_ID",
     "apiAppId": "$API_APP_ID",
     "clientId": "$SPA_APP_ID"
+  }
+EOF
+)"
+  GATEWAY_EXTRA=",
+    \"roleMap\": { \"fleet.admin\": \"admin\", \"fleet.operator\": \"operator\", \"fleet.viewer\": \"viewer\" }"
+  COMMENT_EXTRA=""
+fi
+
+CONTENT="$(cat <<EOF
+{
+  "\$comment": "Written by deploy/azure/03-gateway-config.sh for supervisor '$HYCO_NAME'. Identifiers only. The private signing key is created in ./keys on first start.$COMMENT_EXTRA",
+  "supervisor": { "url": "$SUPERVISOR_URL" },
+  "gateway": {
+    "keyDir": "keys",
+    "issuer": "$GATEWAY_ISSUER"$GATEWAY_EXTRA
   },
+  "identity": $IDENTITY_JSON,
   "transport": {
     "type": "azure-relay",
     "namespace": "$RELAY_HOST",
@@ -213,6 +281,16 @@ fi
 step "Start (run these yourself, on this machine)"
 say "  0) sign in to the isolated Azure CLI profile, as the user that holds 'Azure Relay Listener' (once per machine):"
 say "       AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' az login --tenant $TENANT_ID --use-device-code"
+if [ "$IDENTITY" = google ]; then
+  say "  0b) [YOU] put the Google OAuth client secret into $SECRET_FILE yourself (never in gateway.json, never"
+  say "     in chat or an agent prompt). This reads it from the keyboard without echoing it and writes it readable only by you:"
+  say "       mkdir -p '$OUT_DIR' && ( umask 077; read -rs -p 'Client secret: ' S; printf '%s' \"\$S\" > '$SECRET_FILE' ); echo"
+  if [ "$IS_WINDOWS" = 1 ]; then
+    say "     Windows: the file inherits the folder's permissions; keep the gateway home in your own profile (check with icacls '$(winpath "$OUT_DIR")')."
+  fi
+  if [ -f "$SECRET_FILE" ]; then say "     ($SECRET_FILE exists; it was not read. The gateway checks it at start.)"; fi
+  say "     For a second supervisor on this machine, copy it: cp -p <first supervisor>/client-secret '$SECRET_FILE'"
+fi
 say "  1) create this gateway's signing key and see the matching supervisor settings:"
 say "       node '$BIN_W' keys --config '$OUT_W'"
 say "  2) start the supervisor in trusted-front mode, on loopback ($SUPERVISOR_URL), in its own terminal"
@@ -228,7 +306,11 @@ say "     optional first: node '$BIN_W' check --config '$OUT_W'"
 say ""
 say "  Expected gateway log: '[azure-relay] control channel connected'."
 say "  Then open https://$RELAY_HOST/$HYCO_NAME/ in a browser: you are sent to the sign-in page, then to the dashboard."
-say "  Users need one of the app roles fleet.viewer, fleet.operator or fleet.admin (02-entra.sh --assign-role)."
+if [ "$IDENTITY" = google ]; then
+  say "  Users need a role in identity.roleAssignments (google-roles.txt, --admin/--operator/--viewer) or the domain role; others see 'No access'."
+else
+  say "  Users need one of the app roles fleet.viewer, fleet.operator or fleet.admin (02-entra.sh --assign-role)."
+fi
 
 if [ "$WRITE_EXTRAS" = 1 ]; then
   step "Run as a service, later (optional; as this same user, after the steps above work)"

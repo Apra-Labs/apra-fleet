@@ -38,6 +38,9 @@ done
 if [ "${#ROLES[@]}" -gt 0 ] && [ "${#USERS[@]}" -eq 0 ]; then die "--assign-role needs at least one --user"; fi
 if [ "${#USERS[@]}" -gt 0 ] && [ "${#ROLES[@]}" -eq 0 ]; then die "--user needs at least one --assign-role"; fi
 load_config
+if [ "$IDENTITY_PROVIDER" = google ]; then
+  die "IDENTITY_PROVIDER=google in $CONFIG_FILE: users sign in with Google, so no Entra app registrations are needed. Skip this script and continue with 03-gateway-config.sh (see docs/setup-azure.md, \"Use Google sign-in instead of Microsoft Entra ID\")."
+fi
 banner
 VALID_ROLES="fleet.viewer fleet.operator fleet.admin"
 for R in ${ROLES[@]+"${ROLES[@]}"}; do

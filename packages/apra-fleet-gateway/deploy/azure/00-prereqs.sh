@@ -9,7 +9,8 @@
 # Checks: Azure CLI version, Node >= 22, login to the right tenant in the ISOLATED profile
 # (AZURE_CONFIG_DIR, default ~/.azure-fleet-gateway), subscription reachable, provider, your role on
 # the subscription (Owner, or Contributor + User Access Administrator), and (best effort) whether
-# you may create Entra app registrations. Nothing here ever reads keys or tokens.
+# you may create Entra app registrations (skipped with IDENTITY_PROVIDER=google: no app registrations
+# are needed then). Nothing here ever reads keys or tokens.
 
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -78,6 +79,10 @@ if [ "$LOGGED_IN" = 1 ]; then
     fi
   fi
 
+  if [ "$IDENTITY_PROVIDER" = google ]; then
+  step "Entra app registrations"
+  ok "not needed: IDENTITY_PROVIDER=google (users sign in with Google; 02-entra.sh is skipped)"
+  else
   step "Entra: can you create app registrations? (best effort)"
   ALLOWED="$(az_try rest --method GET --url https://graph.microsoft.com/v1.0/policies/authorizationPolicy \
     --query defaultUserRolePermissions.allowedToCreateApps -o tsv | tr -d '\r')"
@@ -89,6 +94,7 @@ if [ "$LOGGED_IN" = 1 ]; then
   if [ -n "$PRIV" ] || [ "$ALLOWED" = "true" ]; then ok "app registrations: probably yes"
   elif [ "$ALLOWED" = "false" ]; then bad "app registrations: probably NO (the tenant blocks users from creating apps and you hold no app-creating role). See docs/setup-azure.md, Troubleshooting."
   else note "app registrations: unknown (the tenant policy could not be read). 02-entra.sh will tell you if it is refused."; fi
+  fi
 fi
 
 step "Summary"

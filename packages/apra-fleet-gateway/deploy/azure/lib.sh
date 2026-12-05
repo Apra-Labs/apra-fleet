@@ -15,6 +15,9 @@
 #   <home>/supervisors/<hyco>/supervisor.env this supervisor's loopback address (03-gateway-config.sh)
 #   <home>/supervisors/<hyco>/gateway.json   this supervisor's gateway config (03-gateway-config.sh)
 #   <home>/supervisors/<hyco>/keys/          this gateway's signing key (created by the gateway)
+#   <home>/supervisors/<hyco>/client-secret  Google sign-in only: the OAuth client secret (written by
+#                                            the operator, never by a script; never read by the kit)
+#   <home>/google-roles.txt                  Google sign-in only: "<role> <email> ..." lines (optional)
 # One hybrid connection <hyco> = one supervisor = one gateway. --hyco <name> picks it (default: the
 # HYCO_NAME in config.env, else "fleet").
 
@@ -141,7 +144,7 @@ load_config() {
     mkdir -p '$FLEET_GATEWAY_HOME' && cp '$LIB_DIR/config.example.env' '$CONFIG_FILE'"
   fi
   # Only config.env decides these (an inherited environment variable must not).
-  unset HYCO_NAME SUPERVISOR_URL
+  unset HYCO_NAME SUPERVISOR_URL IDENTITY_PROVIDER GOOGLE_CLIENT_ID GOOGLE_HOSTED_DOMAIN GOOGLE_DOMAIN_ROLE
   # config.env is shell syntax (KEY=value lines): only use a file you wrote yourself.
   # shellcheck disable=SC1090
   # Carriage returns are dropped: a Windows editor may save the file with CRLF line ends.
@@ -186,6 +189,10 @@ load_config() {
   fi
   SUPERVISOR_URL="${SUPERVISOR_URL_ARG:-${recorded:-${cfg_url:-http://127.0.0.1:8787}}}"
   [[ "$SUPERVISOR_URL" =~ ^http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}$ ]] || die "the supervisor URL must be http://127.0.0.1:<port> (the supervisor accepts the gateway over loopback only): $SUPERVISOR_URL"
+  # Who signs users in: entra (default; 02-entra.sh registers the apps) or google (see setup-azure.md,
+  # "Use Google sign-in instead of Microsoft Entra ID"). The relay itself always uses Azure (az login).
+  IDENTITY_PROVIDER="${IDENTITY_PROVIDER:-entra}"
+  case "$IDENTITY_PROVIDER" in entra|google) ;; *) die "IDENTITY_PROVIDER in $CONFIG_FILE must be entra or google (got '$IDENTITY_PROVIDER')" ;; esac
   GATEWAY_ISSUER="${GATEWAY_ISSUER:-fleet-gateway}"
   [[ "$GATEWAY_ISSUER" =~ ^[A-Za-z0-9._:/-]{1,200}$ ]] || die "GATEWAY_ISSUER may only contain letters, digits and . _ : / -"
   # The sign-in page URL; must be registered exactly as an SPA redirect URI.
