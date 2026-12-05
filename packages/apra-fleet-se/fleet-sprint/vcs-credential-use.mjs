@@ -56,7 +56,7 @@ export function credentialUrlForLog(handoff, url = '') {
     // Everything up to the first '@' after the scheme is masked, even a
     // password holding an unencoded '/': over-masking an odd URL is safer
     // than printing part of a secret.
-    return String(url || '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@\s]*@/i, '$1');
+    return String(url || '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@\s]*@/i, (_m, scheme) => scheme);
 }
 
 // Reasons for which nothing was dispatched because the credential read failed.
