@@ -11,9 +11,10 @@ Exactly these, all under `<prefix>/_gateway/`:
 | Route | What it reveals |
 |---|---|
 | `GET login`, `GET login/`, `GET login/login.js`, `GET login/login-lib.js` | The sign-in page and its scripts (static, the same for everyone) |
-| `GET login/config.json` | The provider's authorization and token endpoints, the public client id, scopes, redirect URI, the prefix. All of it is public by nature (it is in every sign-in URL) |
+| `GET login/config.json` | The provider's authorization and token endpoints, the public client id, scopes, redirect URI, the prefix. All of it is public by nature (it is in every sign-in URL). With the Google preset: no token endpoint, and never the client secret |
 | `GET healthz` | `{"ok":true}` |
 | `POST session` | Needs a valid provider token; answers 401 / 403 / 200 |
+| `POST exchange` | Google preset only (404 otherwise): same-origin JSON `{code, codeVerifier, nonce}`; the gateway redeems the code at the provider and answers 400 / 401 / 403 / 415 / 503 / 200 with short error codes only |
 | `POST logout` | Same-origin requests only; clears the cookie |
 | `OPTIONS` anything | `204`, no CORS grant, never forwarded |
 
@@ -90,6 +91,54 @@ Verified on every use: signature with a key from the provider's JWKS (algorithm 
 when configured, `exp`/`nbf`/`iat` with a 30 s skew, and a non-empty user id. Unknown key ids trigger at most
 one JWKS refetch per 30 s. The gateway does not keep provider tokens and never logs them.
 
+## Google sign-in: the client secret and the server-side exchange
+
+Google's token endpoint wants the client secret of a "Web application" OAuth client, so with the `google`
+preset the gateway, not the browser, redeems the authorization code (backend-for-frontend):
+
+1. The sign-in page creates the PKCE verifier (S256), `state` and `nonce`, keeps them in
+   `sessionStorage` and sends the browser to Google, exactly as for Entra.
+2. On return it checks `state` (a response it did not start is refused before anything is posted) and
+   POSTs `{code, codeVerifier, nonce}` as JSON to `<prefix>/_gateway/exchange`.
+3. The gateway accepts only a same-origin request (`Origin` equal to `gateway.publicOrigin`, or
+   `Sec-Fetch-Site: same-origin`) with `Content-Type: application/json`, a body of at most 8 KiB and
+   bounded values (the verifier must be an RFC 7636 verifier). A cross-site form cannot post here.
+4. It POSTs `grant_type=authorization_code`, the code, the redirect URI **it computes itself**
+   (`<publicOrigin><prefix>/_gateway/login`), the client id, the client secret and the verifier to the
+   `token_endpoint` of the discovery document of the configured issuer (`https://accounts.google.com`;
+   the preset fixes the issuer, discovery and JWKS URLs, audience, claims and algorithms, and refuses a
+   config file that sets them).
+   That URL must be https without credentials; nothing in the request chooses where the gateway connects,
+   and redirects are not followed. Google checks the verifier against the challenge (code injection
+   fails) and spends the code (replay fails).
+5. The returned ID token is verified like any provider token (signature from the JWKS, `iss`
+   `https://accounts.google.com` or `accounts.google.com`, `aud` = the client id, `exp`/`nbf`/`iat`),
+   plus: `nonce` equal to the one the page sent, `email_verified` `true`, and `hd` equal to
+   `identity.hostedDomain` when set. Roles come from `identity.roleAssignments` / `identity.domainRoles`
+   (verified email address, case-insensitive; verified `hd`). Only then is the session cookie set.
+   Google's access token is discarded; the page never receives any token.
+
+**Where the secret lives.** `FLEET_GATEWAY_CLIENT_SECRET` if set, else the file `identity.clientSecretFile`
+(default `client-secret` next to the config file). It is never a config setting: `gateway.json` holds only
+the file name. The gateway refuses to start without it, naming the file; on Linux and macOS it refuses a file
+other accounts can read (mode `0600` expected, as ssh does for keys); on Windows the folder's ACL applies
+(keep the gateway home in your own profile). The gateway reads it at start, once to check it and once for
+the exchange function, which then holds it; when it comes from `FLEET_GATEWAY_CLIENT_SECRET` it also stays
+in the gateway's own environment, but is removed from the environment of the `az` helper the relay
+transport runs for its tokens. It is never logged (the start log says only where it came from), never in `config.json`, the sign-in page,
+cookies, sessions, assertions or error bodies (tests check all of these), and any provider error text the
+gateway logs is scrubbed of it. The deploy kit never reads or writes it, and the fleet-gateway-setup skill
+tells the agent never to handle it: the operator types it into the file.
+
+**Errors.** The browser gets short codes only (`exchange_failed` with `invalid_grant`, `invalid_client`,
+`invalid_id_token`, ..., or 403 `email_not_verified`, `hosted_domain_mismatch`, `no_access`); the
+provider's own description goes to the gateway log, scrubbed.
+
+**Bearer tokens.** A Google ID token for this client is also accepted as `Authorization: Bearer` on
+forwarded requests (as an Entra access token is), with the same `email_verified`, `hd` and role checks.
+`<prefix>/_gateway/session` is not available with the `google` preset (404): a session cookie is only set
+by the code exchange, for an ID token bound to the sign-in's nonce.
+
 ## The relay accepts anonymous senders
 
 With the `azure-relay` transport the hybrid connection has client authorization off: anyone who knows the URL
@@ -125,4 +174,5 @@ the mode is `trusted-front`. `fleet-gateway check` reports the same.
 
 The gateway logs: the key id and the `jwks.json` path at start, the supervisor command line, sign-ins
 (`sub` and roles) and refused sign-ins (`sub`), provider discovery and key-fetch problems, relay connection
-state. It never logs the private key, provider tokens, session cookies or assertions (tests check this).
+state. It never logs the private key, provider tokens, session cookies, assertions or the OAuth client secret
+(tests check this).

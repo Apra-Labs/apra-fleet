@@ -4,6 +4,10 @@ This guide publishes your fleet supervisor's dashboard to the internet, behind M
 sign-in, from a machine that keeps every inbound port closed. You need an Azure subscription and
 apra-fleet 0.4.7 or newer installed on the supervisor machine. Nothing else from us.
 
+To let people sign in with **Google accounts** instead (Google Workspace or personal Google accounts;
+Azure Relay stays the transport), follow the same steps with the changes in
+[Use Google sign-in instead of Microsoft Entra ID](#use-google-sign-in-instead-of-microsoft-entra-id).
+
 The quickest way: open your coding agent (Claude Code, Codex, Copilot, ...) on the supervisor machine and
 say **"set up my fleet gateway"**. `apra-fleet install` gave it the `fleet-gateway-setup` skill, which
 follows this guide: it runs each script as a dry run, shows you the result, and changes something only
@@ -246,6 +250,208 @@ Open `https://<namespace>.servicebus.windows.net/fleet/` (step 4 printed it) on 
 | Sign in as a viewer test user (private window) | "(viewer)": no launch or stop controls |
 | Sign in as a user with no fleet role | "No access" from the gateway |
 
+## Use Google sign-in instead of Microsoft Entra ID
+
+Everything above stays the same except who signs people in: the relay, the hybrid connections, the
+isolated `az` profile and the gateway are unchanged, and **no Entra app registrations are made** (step 5
+and step 6 are skipped). People sign in with a Google account; you decide who gets which role by email
+address (Google tokens carry no roles or groups), optionally for a whole Google Workspace domain.
+
+How it differs inside: Google's token endpoint wants the **client secret** of a "Web application" OAuth
+client, even with PKCE. A browser cannot keep a secret, so with Google the sign-in page sends the
+authorization code to the gateway, and the **gateway** redeems it at Google with the secret (still with
+PKCE, `state` and `nonce`), checks the ID token and sets the session cookie. The secret stays on the
+supervisor machine in a file only you can read; it is never in `gateway.json`, never shown to the browser
+and never logged. Details: [security.md](security.md), "Google sign-in: the client secret".
+
+What you need on top of [What you need](#what-you-need): a Google account that may create a project in
+Google Cloud Console (or an existing project), and, to admit only your organisation, a Google Workspace
+domain. The Entra permission to register applications is **not** needed; the tenant id is still needed
+because the relay and your `az` sign-in live in it.
+
+### G1. Steps 1 to 4 as above, with Google in config.env [AGENT]
+
+Do steps 1 and 2 (tools, `config.env`). Then switch `config.env` to Google sign-in (the OAuth client id
+is added in step G2, once the client exists):
+
+```bash
+echo 'IDENTITY_PROVIDER=google' >> ~/.apra-fleet/gateway-home/config.env
+```
+
+Optional, to admit only accounts of your Google Workspace domain (the verified `hd` claim of the ID token
+must equal it), and to give every account of that domain a role (`viewer`, `operator` or `admin`; leave
+`GOOGLE_DOMAIN_ROLE` out to give roles only by address):
+
+```bash
+cat >> ~/.apra-fleet/gateway-home/config.env <<'EOF'
+GOOGLE_HOSTED_DOMAIN=<your-domain>
+GOOGLE_DOMAIN_ROLE=viewer
+EOF
+```
+
+Then who gets which role, by email address, one role per line followed by one or more addresses (matched
+without regard to case; a person listed nowhere and not covered by the domain role sees "No access"):
+
+```bash
+cat > ~/.apra-fleet/gateway-home/google-roles.txt <<'EOF'
+admin    you@example.com
+operator ops@example.com
+viewer   viewer@example.com
+EOF
+```
+
+Then steps 3 and 4 exactly as above. `00-prereqs.sh` reports the Entra app registrations as "not needed":
+
+```bash
+bash "$KIT/00-prereqs.sh"
+bash "$KIT/01-infra.sh"
+bash "$KIT/01-infra.sh" --apply
+```
+
+(The sign-in at step 3 and the approval of the what-if at step 4 are yours, as above.) **Skip steps 5
+and 6**: with `IDENTITY_PROVIDER=google`, `02-entra.sh` refuses to run.
+
+### G2. Create the OAuth client in Google Cloud Console [YOU]
+
+The redirect URI to register is your supervisor's sign-in page:
+`https://<namespace>.servicebus.windows.net/<hyco>/_gateway/login` (for the first supervisor `<hyco>`
+is `fleet`). This dry run prints it exactly, as "authorised redirect URI to register on the OAuth
+client"; while the client id is not set it then stops with `OAuth client id : [TODO] not set yet` and
+writes nothing:
+
+```bash
+bash "$KIT/03-gateway-config.sh"
+```
+
+1. Open https://console.cloud.google.com, sign in, and create a project (top bar > project picker > New
+   project, for example `fleet-gateway`) or pick an existing one.
+2. Open **APIs & Services > OAuth consent screen** (in newer consoles **Google Auth Platform**; the first
+   time it asks you to **Get started**). Enter an app name (for example `Fleet supervisor`), a support
+   email and a contact email.
+   - **Audience Internal**: only users of your Google Workspace organisation can sign in. Choose it when
+     you have a Workspace domain.
+   - **Audience External**: any Google account can reach the Google sign-in. Leave the app in **Testing**
+     and add each person under **Test users** (at most 100), or publish it. The gateway still admits only
+     the addresses and domain you configure.
+   - Scopes: the gateway asks only for `openid`, `email` and `profile`, which need no verification by
+     Google.
+3. Open **APIs & Services > Credentials > Create credentials > OAuth client ID** (newer consoles:
+   **Google Auth Platform > Clients > Create client**). Application type **Web application**, any name.
+   Leave **Authorised JavaScript origins** empty. Under **Authorised redirect URIs** add the redirect URI
+   above, exactly (https, the namespace host, the `<hyco>` path, `/_gateway/login`, no trailing slash).
+   Create.
+4. Copy the **Client ID** (`<number>-<id>.apps.googleusercontent.com`; not secret) into `config.env`
+   (the command after this list).
+5. Copy the **Client secret** only into the secret file in step G4, yourself. Newer consoles show the
+   secret only once, at creation; if you lose it, add a new secret to the same client and delete the old
+   one. Never paste it into chat, an agent prompt, an issue or email.
+
+```bash
+echo 'GOOGLE_CLIENT_ID=<client-id>' >> ~/.apra-fleet/gateway-home/config.env
+```
+
+### G3. Write the gateway configuration [AGENT, YOU approve]
+
+```bash
+bash "$KIT/03-gateway-config.sh" --beads-dir <project folder>
+bash "$KIT/03-gateway-config.sh" --beads-dir <project folder> --apply
+```
+
+The dry run shows `gateway.json` with `"preset": "google"`, your client id, domain and role assignments
+(no `roleMap`, no secret) and the redirect URI to register. Instead of `config.env` and
+`google-roles.txt` you can pass everything as flags: `--identity google --client-id <client-id>
+[--hosted-domain <domain> --domain-role viewer] [--roles-file <file>] [--admin <email>] [--operator <email>]
+[--viewer <email>]` (repeatable; merged with the roles file). A malformed address, an unknown role or an
+address listed under two roles stops the script with the reason.
+
+### G4. Put the client secret in place [YOU, never the agent]
+
+Type this yourself in a terminal on the supervisor machine (Git Bash on Windows). It reads the secret
+without showing it and writes it to a file only your account can read; paste the client secret from
+step G2 at the prompt and press Enter:
+
+```bash
+mkdir -p ~/.apra-fleet/gateway-home/supervisors/fleet
+( umask 077; read -rs -p 'Client secret: ' S; printf '%s' "$S" > ~/.apra-fleet/gateway-home/supervisors/fleet/client-secret ); echo
+```
+
+- The gateway reads it at start and refuses to start without it, naming this file. On Linux and macOS it
+  also refuses a file other accounts can read (`chmod 600` fixes that). On Windows the file has the
+  permissions of its folder: keep the gateway home in your own user profile (the default) and check with
+  `icacls`.
+- Instead of the file, a service manager can provide the secret in the environment variable
+  `FLEET_GATEWAY_CLIENT_SECRET` (it wins over the file). Do not write it into the start scripts.
+- An agent following this guide never asks for, reads, prints or writes the secret: this step is yours.
+
+Then create the gateway's signing key (as in step 7):
+
+```bash
+node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs keys --config ~/.apra-fleet/gateway-home/supervisors/fleet/gateway.json
+```
+
+### G5. Start, verify and sign in
+
+Steps 8, 9 and 10 as above. `fleet-gateway check` also prints `[ OK ] OAuth client secret: file ...
+(value not shown)`; the gateway log says `server-side code exchange; client secret from the file ...` and
+how many addresses have roles. `04-verify.sh` checks that the sign-in configuration says the gateway
+redeems the code itself. At step 10 you see Google's account chooser instead of Microsoft's sign-in.
+
+### Roles with Google sign-in
+
+- A person's fleet role is the role listed for their verified email address, plus the domain role when
+  their account belongs to `GOOGLE_HOSTED_DOMAIN`; roles are cumulative as described in [Roles](#roles).
+- The address must be verified at Google (`email_verified`); an unverified address is refused.
+- To change roles, edit `google-roles.txt` (or the flags) and run `03-gateway-config.sh --apply` again for
+  each supervisor, then restart its gateway; people get the new role at their next sign-in. Sessions last
+  as long as Google's ID token, one hour, after which the page signs people in again (usually without a
+  prompt).
+- Google groups are not looked up (yet): list addresses, or use the domain role.
+
+### Domain restriction
+
+With `GOOGLE_HOSTED_DOMAIN` (`identity.hostedDomain`), the gateway admits only accounts whose ID token has
+`hd` equal to that domain, even when their address is listed with a role. Consumer accounts (no `hd`) and
+other domains get "This account is not in the organisation this fleet supervisor admits". The audience
+setting of the consent screen (Internal) restricts the Google sign-in itself; the gateway's check is what
+counts, because the Google side can be changed without the gateway knowing.
+
+### Add another supervisor (Google)
+
+The same OAuth client serves every supervisor: add one more **Authorised redirect URI** to it,
+`https://<namespace>.servicebus.windows.net/<hyco>/_gateway/login` for the new `<hyco>` (03 prints it).
+Then, as in [Add another supervisor](#add-another-supervisor) but without 02:
+
+```bash
+bash "$KIT/01-infra.sh" --hyco build2
+bash "$KIT/01-infra.sh" --hyco build2 --apply
+bash "$KIT/03-gateway-config.sh" --hyco build2 --supervisor-url http://127.0.0.1:8788 --beads-dir <its project> --apply
+```
+
+and give the new supervisor the secret file too (you, as in G4; on the same machine a copy keeps the
+permissions):
+
+```bash
+cp -p ~/.apra-fleet/gateway-home/supervisors/fleet/client-secret ~/.apra-fleet/gateway-home/supervisors/build2/client-secret
+```
+
+On another machine, copy `config.env` and `google-roles.txt` (identifiers only) into its gateway home and
+write the secret file there yourself.
+
+### Troubleshooting (Google)
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Google: `Error 400: redirect_uri_mismatch` | The redirect URI on the OAuth client differs from the supervisor's sign-in page (another `<hyco>`, a trailing slash, http) | Add the exact URI 03 printed under Authorised redirect URIs (G2, step 3). Changes can take a few minutes at Google |
+| Sign-in page: `Sign-in did not complete (HTTP 401: invalid_client)`; gateway log `code exchange refused by the provider: HTTP 401 invalid_client` | Wrong client secret, a secret of another client, or a deleted secret | Write the right secret again (G4) and restart the gateway |
+| Gateway does not start: `needs an OAuth client secret and there is none` | No secret file and no `FLEET_GATEWAY_CLIENT_SECRET` | G4 |
+| Gateway does not start: `can be read by other accounts` | The secret file is readable by others (Linux, macOS) | `chmod 600 <file>` |
+| Sign-in page: `This account is not in the organisation this fleet supervisor admits`; log `sign-in refused (hosted_domain_mismatch)` | The account is not in `GOOGLE_HOSTED_DOMAIN` (a personal account, or another domain) | Use an account of the domain, or change the domain setting |
+| Sign-in page: `This account has no verified email address`; log `sign-in refused (email_not_verified)` | The Google account's address is not verified | Verify it at Google, or use another account |
+| "No access" for someone who should have access; log `sign-in refused (no fleet role assigned)` | Their address is in no role and not covered by the domain role (a typo, another address of the same person) | Add the address the "No access" page shows to `google-roles.txt`, run 03 `--apply` again, restart the gateway |
+| Google: `Error 403: access_denied` / "has not completed the Google verification process" | External audience in Testing and the person is not a test user | Add them under Test users, or publish the app |
+| Google: `Error 403: org_internal` | Internal audience and the account is outside the organisation | Use an account of the organisation, or make the audience External |
+| `02-entra.sh` refuses: `IDENTITY_PROVIDER=google` | Expected: no Entra apps with Google sign-in | Skip it |
+
 ## Roles
 
 The gateway maps the Entra app roles to supervisor roles; the supervisor enforces them on every request.
@@ -260,6 +466,8 @@ Roles are cumulative (operator includes viewer, admin includes operator).
 Roles belong to the deployment (the two app registrations), not to one supervisor: a `fleet.admin` is
 admin on every supervisor of the deployment. If different teams need different rights per supervisor,
 use a separate deployment (another `NAME_PREFIX`, so other app registrations) for each team.
+With Google sign-in, roles are per supervisor instead: each `gateway.json` holds its own role
+assignments (see "Roles with Google sign-in").
 
 ## Add another supervisor
 
@@ -411,6 +619,11 @@ To remove only one supervisor: stop its gateway, delete its hybrid connection
 and delete `~/.apra-fleet/gateway-home/supervisors/<hyco>/`. Its redirect URI stays on the sign-in app
 until you remove it in the portal (harmless).
 
+With Google sign-in there are no app registrations to delete (leave out the two `az ad app delete`
+lines): delete the OAuth client in Google Cloud Console (APIs & Services > Credentials, or Google Auth
+Platform > Clients) or remove the supervisor's redirect URI from it. The secret files go with the gateway
+home.
+
 ## What has been verified, and known gaps
 
 Verified live in a real tenant: Entra sign-in through Azure Relay to the gateway and on to a trusted-front
@@ -429,6 +642,10 @@ Known gaps:
   have not been run against Azure.
 - Live views poll; server-sent events and relayed WebSockets are not supported over the relay
   (see [transports.md](transports.md)).
+- Google sign-in is tested offline only so far: end to end against a fake Google (whose token endpoint
+  requires the client secret and checks PKCE) over the listen transport and a fake relay, the kit in dry
+  runs, and the commands of [Use Google sign-in instead of Microsoft Entra ID](#use-google-sign-in-instead-of-microsoft-entra-id)
+  followed in a test. It has not yet been run against Google itself.
 - Other identity providers: see [identity-providers.md](identity-providers.md) (Amazon Cognito is untested).
 
 More: [security.md](security.md) (what is reachable anonymously, keys, cookies),

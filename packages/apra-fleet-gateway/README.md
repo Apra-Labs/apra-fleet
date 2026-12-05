@@ -1,7 +1,7 @@
 # fleet-gateway
 
 An identity-aware gateway in front of the fleet supervisor. It signs people in with an OpenID Connect
-provider (Microsoft Entra ID out of the box), keeps a first-party session cookie, and vouches for every
+provider (Microsoft Entra ID and Google out of the box), keeps a first-party session cookie, and vouches for every
 request it forwards to the supervisor (on loopback) with a short-lived signed assertion. The supervisor, in
 `trusted-front` mode, checks that signature with the gateway's public key and enforces the roles viewer,
 operator and admin. Browsers reach the gateway either directly on a network address (`listen` transport) or,
@@ -26,7 +26,8 @@ so any number of supervisors share one deployment.
 `~/.apra-fleet/gateway-home`, which installs and updates never touch.
 
 - **Set up on Azure (Entra ID sign-in, Azure Relay): [docs/setup-azure.md](docs/setup-azure.md).** Or ask your
-  coding agent to "set up my fleet gateway".
+  coding agent to "set up my fleet gateway". For Google sign-in over the same relay:
+  [Use Google sign-in instead of Microsoft Entra ID](docs/setup-azure.md#use-google-sign-in-instead-of-microsoft-entra-id).
 - **Other identity providers, or a LAN / your own reverse proxy:**
   [docs/identity-providers.md](docs/identity-providers.md) (section F for the LAN steps).
 - [docs/transports.md](docs/transports.md): `listen` versus `azure-relay`; why server-sent events are refused
@@ -81,9 +82,17 @@ refused (typos fail loudly). `"$comment"` at the top level is allowed.
 
 A preset fills in provider-specific values; anything set explicitly wins.
 
+| Preset | Provider | Parameters | Token checked | Code redeemed by | Roles from | Status |
+|---|---|---|---|---|---|---|
+| `entra` | Microsoft Entra ID | `tenantId`, `apiAppId`, `clientId`, optional `scope` | access token | the browser (public client) | the token's `roles` via `gateway.roleMap` | verified live |
+| `google` | Google (Workspace and personal accounts) | `clientId`; `roleAssignments`, `domainRoles`, `hostedDomain`, `clientSecretFile` | ID token (`nonce`, `email_verified`, `hd`) | the gateway, with the client secret | `identity.roleAssignments` / `identity.domainRoles` | tested offline (fake Google) |
+| `cognito` | Amazon Cognito | `region`, `userPoolId`, `clientId` | access token | the browser | `cognito:groups` via `gateway.roleMap` | untested |
+| `dev` | the test provider | `issuer` | access token | the browser | `gateway.roleMap` | tests only |
+| none | any OpenID Connect provider | the settings below | `loginToken` | the browser | `rolesClaim` via `gateway.roleMap` | |
+
 | Setting | Default | Meaning |
 |---|---|---|
-| `preset` | none (generic) | `entra`, `cognito`, or `dev` (tests only). Preset parameters: `entra`: `tenantId`, `apiAppId`, `clientId` (and optional `scope`); `cognito`: `region`, `userPoolId`, `clientId` |
+| `preset` | none (generic) | `entra`, `google`, `cognito`, or `dev` (tests only). Preset parameters: `entra`: `tenantId`, `apiAppId`, `clientId` (and optional `scope`); `google`: `clientId`; `cognito`: `region`, `userPoolId`, `clientId` |
 | `issuer` | from preset | OpenID Connect issuer, compared exactly with the token's `iss`; https only |
 | `discoveryUrl` | `<issuer>/.well-known/openid-configuration` | Discovery document (authorization, token and JWKS endpoints); fetched at start, retried on demand |
 | `jwksUrl` | `jwks_uri` from discovery | Provider signing keys |
@@ -100,6 +109,10 @@ A preset fills in provider-specific values; anything set explicitly wins.
 | `scopes` | `openid profile` (presets set their own) | Scopes requested at sign-in; must include `openid` |
 | `loginToken` | `access` | Which token the sign-in page posts to the gateway: `access` or `id` (the `id` token's `nonce` is checked by the page) |
 | `prompt` | `select_account` (entra) | Optional `prompt` parameter of the authorization request |
+| `roleAssignments` | none (`google` only, required unless `domainRoles`) | `{ "admin" \| "operator" \| "viewer": [email addresses] }`; case-insensitive match on the verified email; each address once |
+| `domainRoles` | none (`google` only) | `{ "<domain>": "viewer" \| "operator" \| "admin" }`: role for every account of that Google Workspace domain (`hd` claim) |
+| `hostedDomain` | none (`google` only) | Admit only accounts whose `hd` claim equals this domain |
+| `clientSecretFile` | `client-secret` (`google` only) | File holding the OAuth client secret (relative to the config file; mode 0600 on Linux/macOS). `FLEET_GATEWAY_CLIENT_SECRET` wins. The secret itself is never a setting |
 
 ### `transport`
 
@@ -138,6 +151,9 @@ They win over the file; relative `FLEET_GATEWAY_KEY_DIR` resolves against the wo
 | `FLEET_GATEWAY_LISTEN_HOST`, `FLEET_GATEWAY_LISTEN_PORT` | `transport.host`, `transport.port` |
 | `FLEET_GATEWAY_RELAY_TENANT`, `FLEET_GATEWAY_RELAY_URL_OVERRIDE` | `transport.tenant`, `transport.urlOverride` |
 
+`FLEET_GATEWAY_CLIENT_SECRET` is not an override of a setting: it is the OAuth client secret of the `google`
+preset (instead of the file `identity.clientSecretFile`). The gateway never logs or shows it.
+
 ## Routes the gateway answers itself
 
 Everything under `<prefix>/_gateway/` is handled by the gateway and never forwarded.
@@ -147,6 +163,7 @@ Everything under `<prefix>/_gateway/` is handled by the gateway and never forwar
 | `GET <prefix>/_gateway/login[?return=<path>]` | none | Sign-in page (`web/login.html`, `web/login.js`, `web/login-lib.js`) |
 | `GET <prefix>/_gateway/login/config.json` | none | Provider endpoints, client id, scopes, redirect URI, which token to post |
 | `POST <prefix>/_gateway/session` | `Authorization: Bearer <provider token>` | Verifies the token, maps roles, sets the session cookie (403 `no_access` with no mapped role) |
+| `POST <prefix>/_gateway/exchange` | same origin, JSON `{code, codeVerifier, nonce}` | `google` only (404 otherwise): redeems the code at the provider with the client secret, verifies the ID token, assigns roles, sets the session cookie |
 | `POST <prefix>/_gateway/logout` | same origin | Clears the cookie |
 | `GET <prefix>/_gateway/healthz` | none | `{"ok":true}` |
 
@@ -159,12 +176,17 @@ routes (`/api/dolt-push-mutex`, `/api/child-id-allocator` and everything under t
 `npm test --workspace=@apralabs/apra-fleet-gateway` (also part of the root `npm test`). Everything runs
 offline on loopback with free ports, temporary folders and keys and certificates generated at run time: a
 fake Azure Relay service, a fake supervisor that verifies every assertion against the gateway's
-`jwks.json`, a development OpenID Connect provider, and the Azure deploy kit in dry run against a fake `az`.
+`jwks.json`, a development OpenID Connect provider, a fake Google and a fake Entra (`test/helpers/fake-oidc.mjs`)
+driven by the real sign-in page script (`test/helpers/login-browser.mjs`), and the Azure deploy kit in dry run
+against a fake `az` (`test/docs-google-walkthrough.test.mjs` follows the Google section of setup-azure.md
+literally).
 `test/supervisor-integration.test.mjs` runs the real supervisor server from `packages/apra-fleet-se` in
 `trusted-front` mode and is skipped, with the reason, when that supervisor has no trusted-front support;
 `FLEET_GATEWAY_SUPERVISOR_PKG=<path to packages/apra-fleet-se>` points it at another checkout.
 
 ## Not implemented (follow-ups)
+
+- Google groups as a role source (Workspace Directory API); today Google roles are by address and domain.
 
 - Relayed WebSocket sockets (the prototype's notification socket and streamed-GET socket): the azure-relay
   transport refuses every sender socket with 404, because a socket would reach the supervisor without a

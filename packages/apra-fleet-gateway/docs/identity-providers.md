@@ -5,6 +5,10 @@ to set it up with:
 
 - **Microsoft Entra ID**: supported, with a preset (`identity.preset: "entra"`) and a scripted Azure deployment:
   follow [setup-azure.md](setup-azure.md).
+- **Google** (Google Workspace and personal Google accounts): a preset (`identity.preset: "google"`) with
+  role assignments by email address and a server-side code exchange; scripted over Azure Relay in
+  [setup-azure.md](setup-azure.md#use-google-sign-in-instead-of-microsoft-entra-id). Tested offline against a
+  fake Google; not yet run against Google itself. See [G. Google](#g-google).
 - **Amazon Cognito**: a preset exists (`identity.preset: "cognito"`) and is covered by unit tests with
   Cognito-shaped tokens, but it is **untested against a real user pool**.
 - **Any other OpenID Connect provider**: the generic settings, no preset.
@@ -25,6 +29,10 @@ with your own values.
     Authorization: Bearer <token>          map roles, Set-Cookie fleet_gateway_session (HttpOnly)
  7. GET <prefix>/ (cookie) ------------->  sign an assertion for THIS request ----------> X-Fleet-Identity
 ```
+
+With Google (section G) steps 5 and 6 differ: the page posts the code, its PKCE verifier and the nonce to
+`<prefix>/_gateway/exchange`, and the gateway redeems the code at Google's token endpoint with the client
+secret, verifies the ID token and sets the cookie (the page never holds a token).
 
 The sign-in page is plain JavaScript served by the gateway (`web/login.html`, `web/login.js`,
 `web/login-lib.js`): no library, no build step. The gateway reads the provider's discovery document itself
@@ -187,6 +195,71 @@ README): `issuer`, `audience`, and the claim names your provider uses for the us
 the name and the email; a public client id with the redirect URI registered; `scopes` including `openid` and
 whatever makes the provider put groups in the token you post (`loginToken`). Run `fleet-gateway check` to see
 the discovery result.
+
+## G. Google
+
+The preset `google` is for Google sign-in (Google Workspace and personal Google accounts). It differs from
+the others in three ways, all per-preset capabilities (Entra, Cognito and generic providers are unchanged):
+
+1. **The ID token is verified**, not an access token: Google's access tokens are opaque. The ID token's
+   `nonce` must equal the one of the sign-in, and `email_verified` must be `true`.
+2. **Roles come from the config file**, because Google tokens carry no roles or groups:
+   `identity.roleAssignments` lists email addresses per fleet role, `identity.domainRoles` gives every
+   account of a Google Workspace domain a role. `gateway.roleMap` is refused with this preset.
+3. **The gateway redeems the authorization code** (backend-for-frontend), because Google's token endpoint
+   wants the OAuth client's secret for a "Web application" client even with PKCE; a browser cannot keep a
+   secret. The secret is read from `FLEET_GATEWAY_CLIENT_SECRET` or a file, never from the config file.
+
+The preset expands to:
+
+| Setting | Value |
+|---|---|
+| `issuer` | `https://accounts.google.com` (tokens with `iss` `accounts.google.com`, which Google also issues, are accepted too) |
+| `audience` / `audienceClaim` | `<clientId>` / `aud` |
+| `userIdClaim` | `sub` (Google's stable account id) |
+| `nameClaim` / `emailClaim` | `name`, then `email` / `email` |
+| `scopes` | `openid email profile` |
+| `loginToken` | `id` |
+| exchange | server side, at the token endpoint of the discovery document of `issuer` |
+
+```json
+"identity": {
+  "preset": "google",
+  "clientId": "<number>-<id>.apps.googleusercontent.com",
+  "hostedDomain": "example.com",
+  "roleAssignments": { "admin": ["you@example.com"], "operator": ["ops@example.com"], "viewer": ["viewer@example.org"] },
+  "domainRoles": { "example.com": "viewer" }
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `clientId` | The OAuth client id from Google Cloud Console (client type **Web application**) |
+| `roleAssignments` | `{ "admin" | "operator" | "viewer": [email addresses] }`. Matched without regard to case against the verified `email` claim. An address may appear once (roles are cumulative: list it under the highest one). Unknown roles, malformed addresses and duplicates stop the gateway at start. Entries such as `group:...` are reserved for a later groups lookup and refused for now |
+| `domainRoles` | `{ "<domain>": "viewer" | "operator" | "admin" }`: every account whose ID token has that `hd` (Google Workspace domain) gets the role. A consumer account has no `hd` |
+| `hostedDomain` | Admit only accounts whose `hd` equals this domain; others are refused (`hosted_domain_mismatch`), even when their address has a role. The `hd` parameter of the authorization request is only a hint to Google's account chooser; the gateway checks the claim |
+| `clientSecretFile` | The secret file, relative to the config file's folder. Default: `client-secret` next to the config file. `FLEET_GATEWAY_CLIENT_SECRET` wins when set |
+
+At least one address or domain must have a role. A person whose address and domain match nothing gets the
+"No access" page. Fleet roles are `viewer`, `operator`, `admin` (see [Role mapping](#role-mapping)).
+
+**The client secret.** The gateway refuses to start the google preset without it and names the file to
+write. On Linux and macOS a secret file other accounts can read is refused (`chmod 600`); on Windows the
+folder's permissions apply. The secret is sent only in the POST body to the token endpoint of the configured
+issuer's discovery document, never to the browser (the page's `config.json` holds no token endpoint and no
+secret), never logged, and scrubbed from any provider message the gateway logs. See
+[security.md](security.md#google-sign-in-the-client-secret-and-the-server-side-exchange).
+
+**Google Cloud Console** (details in [setup-azure.md](setup-azure.md#g2-create-the-oauth-client-in-google-cloud-console-you)):
+an OAuth consent screen (Internal for a Workspace organisation, or External with test users), and an OAuth
+client of type Web application whose authorised redirect URI is exactly
+`<publicOrigin><prefix>/_gateway/login` (one per supervisor; with Azure Relay
+`https://<namespace>.servicebus.windows.net/<hyco>/_gateway/login`). No JavaScript origin is needed.
+
+**Sessions** end with the ID token (one hour at Google); the page then signs the person in again.
+
+**Not built yet:** looking up Google groups (Workspace Directory API). The assignment entries are designed
+so a `group:` source can be added later without changing the existing ones.
 
 ## E. Transport is separate from identity
 

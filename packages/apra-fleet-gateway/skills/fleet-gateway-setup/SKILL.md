@@ -1,6 +1,6 @@
 ---
 name: fleet-gateway-setup
-description: Set up fleet-gateway on Azure so people can sign in to a fleet supervisor dashboard from anywhere (Microsoft Entra ID sign-in, Azure Relay, no inbound port), add another supervisor to an existing gateway deployment, or run the gateway as a service. Drives the installed deploy kit dry run first, applies only after the operator approves, and never reads secrets or key files. Trigger on "set up my fleet gateway", "publish the supervisor", "remote access to the fleet dashboard", "add a supervisor to the gateway".
+description: Set up fleet-gateway on Azure so people can sign in to a fleet supervisor dashboard from anywhere (Microsoft Entra ID or Google sign-in, Azure Relay, no inbound port), add another supervisor to an existing gateway deployment, or run the gateway as a service. Drives the installed deploy kit dry run first, applies only after the operator approves, and never reads secrets or key files. Trigger on "set up my fleet gateway", "publish the supervisor", "remote access to the fleet dashboard", "add a supervisor to the gateway".
 ---
 
 # fleet-gateway-setup
@@ -22,6 +22,10 @@ and follow it step by step. This skill is the short form plus the rules you must
    `keys/` folder (`gateway-private.pem` above all), tokens, or `az` token caches. You may read and
    write the gateway home's `config.env` (identifiers only); `.state.env`, `gateway.json` and
    `supervisor.env` hold identifiers only and the scripts write them, so you do not need to open them.
+   With Google sign-in, the OAuth **client secret** is the operator's alone: never ask for it, never
+   accept it in chat, never read, print, copy or write `client-secret` files or
+   `FLEET_GATEWAY_CLIENT_SECRET`. If the operator pastes a secret into chat, do not repeat it; tell them
+   to create a new secret on the OAuth client, delete the old one and write the new one themselves.
 4. **Stop at the first unexpected result** (a `[FAIL]`, an error, a what-if showing `- Delete` or
    `~ Modify` of something you did not expect) and report it with the exact text. Do not improvise a
    workaround that changes Azure or Entra.
@@ -49,7 +53,9 @@ Run every command below in bash: `KIT=~/.apra-fleet/gateway/deploy/azure`, then 
 
 ## Procedure (first supervisor)
 
-1. **Inputs.** Ask the operator for: tenant id, subscription id, Azure region, a name prefix (2-11
+1. **Inputs.** First ask who should sign people in: **Microsoft Entra ID** (default) or **Google**
+   accounts. For Google, follow the "Google sign-in" section below in addition to these steps. Ask the
+   operator for: tenant id, subscription id, Azure region, a name prefix (2-11
    lowercase letters/digits, e.g. `myfleet`), the admin user's sign-in name, and the beads project
    folder the supervisor tracks. Optional: test users for the viewer role. Confirm they have the
    permissions in setup-azure.md, section "What you need".
@@ -64,7 +70,7 @@ Run every command below in bash: `KIT=~/.apra-fleet/gateway/deploy/azure`, then 
    after approval, `bash "$KIT/00-prereqs.sh" --apply`. Any other `[FAIL]` is a permissions problem: stop.
 5. **Azure resources.** `bash "$KIT/01-infra.sh"` (dry run). Show the what-if; expect `+ Create` only.
    After approval: `bash "$KIT/01-infra.sh" --apply`.
-6. **Entra apps.** `bash "$KIT/02-entra.sh" --assign-role fleet.admin --user <admin sign-in name>` (add more
+6. **Entra apps (Entra only; skip with Google).** `bash "$KIT/02-entra.sh" --assign-role fleet.admin --user <admin sign-in name>` (add more
    `--assign-role`/`--user` pairs for test users). Show the plan; after approval, the same with
    `--apply`. If it says a role assignment or consent was refused, hand the operator the portal steps
    it printed (or setup-azure.md, step 6) and wait.
@@ -85,6 +91,31 @@ Run every command below in bash: `KIT=~/.apra-fleet/gateway/deploy/azure`, then 
    gateway, check again.
 10. **Browser check [operator].** Ask the operator to open `https://<relay host>/<hyco>/` and sign in:
     expect the dashboard with "Signed in as <name> (admin)". A user with no role sees "No access".
+
+## Google sign-in
+
+Procedure: setup-azure.md, section "Use Google sign-in instead of Microsoft Entra ID" (G1-G5). Same
+steps 1-5 and 7-10 as above, with these differences:
+
+- **Inputs:** instead of the admin's Entra sign-in name, the email addresses that get admin, operator
+  or viewer; optionally the Google Workspace domain to restrict sign-in to, and a role for every
+  account of that domain. The tenant and subscription are still needed (the relay lives there).
+- **Config (step 3):** add `IDENTITY_PROVIDER=google` (and `GOOGLE_HOSTED_DOMAIN`, `GOOGLE_DOMAIN_ROLE`
+  if wanted) to `config.env`, and write `~/.apra-fleet/gateway-home/google-roles.txt` (one
+  `<role> <email> ...` per line). Show both to the operator.
+- **Skip step 6** (`02-entra.sh` refuses to run with Google).
+- **OAuth client [operator]:** run `03-gateway-config.sh` as a dry run; it prints the exact authorised
+  redirect URI (`https://<namespace>.servicebus.windows.net/<hyco>/_gateway/login`). Hand the operator
+  setup-azure.md, step G2 (consent screen, a "Web application" OAuth client with that redirect URI) and
+  wait. They give you the **client id** only (not secret): put it in `config.env` as `GOOGLE_CLIENT_ID`.
+- **Step 7:** `03-gateway-config.sh` dry run, show, then `--apply`, as above.
+- **Client secret [operator only]:** hand them the command 03 printed (or setup-azure.md, step G4); they
+  run it themselves in their own terminal. Never run it for them. Then continue with the `keys`
+  command, steps 8-10. `check` must show `[ OK ] OAuth client secret: ... (value not shown)`.
+- **Another supervisor:** the operator adds one more redirect URI (03 prints it for the new `--hyco`) to
+  the same OAuth client and gives the new supervisor's folder its own `client-secret` (setup-azure.md,
+  "Add another supervisor (Google)"); no 02.
+- **Role changes:** edit `google-roles.txt`, rerun 03 `--apply` per supervisor, restart its gateway.
 
 ## Add another supervisor
 
