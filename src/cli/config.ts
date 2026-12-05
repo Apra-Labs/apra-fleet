@@ -17,6 +17,12 @@ export const INSTALL_CONFIG_PATH = path.join(DATA_DIR, 'install-config.json');
 export const NODE_MODULES_DIR = path.join(FLEET_BASE, 'node_modules');
 export const SCHEMAS_DIR = path.join(FLEET_BASE, 'schemas');
 export const WORKFLOWS_DIR = path.join(FLEET_BASE, 'workflows');
+// fleet-gateway (packages/apra-fleet-gateway): the installed package, replaced on every install, and
+// the operator's own files (config, Entra ids, per-supervisor gateway.json and signing keys), which no
+// install, update or uninstall touches. GATEWAY_HOME_DIR is the deploy kit's default FLEET_GATEWAY_HOME
+// (packages/apra-fleet-gateway/deploy/azure/lib.sh) -- keep the two in step.
+export const GATEWAY_DIR = path.join(FLEET_BASE, 'gateway');
+export const GATEWAY_HOME_DIR = path.join(FLEET_BASE, 'gateway-home');
 
 // Claude entries use the bare family aliases (haiku/sonnet/opus) instead of
 // dated model IDs -- the claude CLI/settings.json resolve these to the

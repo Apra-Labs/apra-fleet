@@ -26,7 +26,7 @@ import {
 } from './config.js';
 import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
-import { extractWorkflowSubsystemAssets } from './workflow-assets.js';
+import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
@@ -316,6 +316,90 @@ const FLEET_SUPERVISOR_SKILL_NAME = 'fleet-supervisor';
 const FLEET_SUPERVISOR_SKILL_VENDOR_BASE =
   'packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor';
 
+// Setup skill for fleet-gateway (an identity-aware front for the supervisor, published through Azure
+// Relay): drives an agent through the deploy kit, dry run first. Provider-agnostic, installed like
+// the two skills above.
+export const FLEET_GATEWAY_SETUP_SKILL_NAME = 'fleet-gateway-setup';
+const FLEET_GATEWAY_SETUP_SKILL_VENDOR_BASE =
+  'packages/apra-fleet-gateway/skills/fleet-gateway-setup';
+
+// fleet-gateway package, installed to ~/.apra-fleet/gateway (GATEWAY_DIR). SECURITY: it is shipped
+// from this explicit ALLOWLIST, never as a whole tree -- a checkout that ran the deploy kit can hold
+// a live private signing key and deployment files (keys/, config.env, .state.env, gateway.json) that
+// must never enter a manifest or a binary. Entries: 'dir/' = every file below it; 'dir/*.ext' = files
+// directly in dir with that extension; anything else = one file. isGatewaySecretPath() is applied on
+// top, to every candidate. scripts/gen-sea-config.mjs holds an identical copy of both (parity is
+// tested in tests/install-gateway.test.ts) -- keep them in lockstep.
+export const GATEWAY_PACKAGE_BASE = 'packages/apra-fleet-gateway';
+export const GATEWAY_SHIP_ALLOWLIST: readonly string[] = [
+  'package.json',
+  'README.md',
+  'bin/',
+  'src/',
+  'web/',
+  'deploy/azure/*.sh',
+  'deploy/azure/*.mjs',
+  'deploy/azure/infra/',
+  'deploy/azure/config.example.env',
+  'deploy/azure/README.md',
+  'examples/*.json',
+  'docs/setup-azure.md',
+  'docs/identity-providers.md',
+  'docs/transports.md',
+  'docs/security.md',
+];
+
+/** True for a package-relative path that may hold a key, a deployment's settings or local state. */
+export function isGatewaySecretPath(relPath: string): boolean {
+  const parts = relPath.replace(/\\/g, '/').split('/');
+  const base = parts[parts.length - 1];
+  if (parts.slice(0, -1).some((d) => d === 'keys' || d === 'node_modules' || d.startsWith('.'))) return true;
+  if (base.startsWith('.')) return true;
+  if (/\.(pem|key|pfx|p12|crt|cer)$/i.test(base)) return true;
+  return base === 'config.env' || base === 'gateway.json' || base === 'supervisor.env';
+}
+
+/**
+ * The fleet-gateway files to ship, keyed by package-relative path, valued by root-relative path.
+ * Regular files only (symbolic links are skipped). Empty when the package is not present.
+ */
+export function collectGatewayShipFiles(root: string): Record<string, string> {
+  const pkgDir = path.join(root, ...GATEWAY_PACKAGE_BASE.split('/'));
+  const found: string[] = [];
+  if (!fs.existsSync(path.join(pkgDir, 'package.json'))) return {};
+  const walk = (rel: string): void => {
+    const dir = path.join(pkgDir, ...rel.split('/'));
+    if (!fs.existsSync(dir)) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const childRel = `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(childRel);
+      else if (e.isFile()) found.push(childRel);
+    }
+  };
+  for (const entry of GATEWAY_SHIP_ALLOWLIST) {
+    if (entry.endsWith('/')) {
+      walk(entry.slice(0, -1));
+    } else if (entry.includes('*')) {
+      const slash = entry.lastIndexOf('/');
+      const rel = entry.slice(0, slash);
+      const ext = entry.slice(slash + 2); // after '/*'
+      const dir = path.join(pkgDir, ...rel.split('/'));
+      if (!fs.existsSync(dir)) continue;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (e.isFile() && e.name.endsWith(ext)) found.push(`${rel}/${e.name}`);
+      }
+    } else {
+      const p = path.join(pkgDir, ...entry.split('/'));
+      if (fs.existsSync(p) && fs.lstatSync(p).isFile()) found.push(entry);
+    }
+  }
+  const out: Record<string, string> = {};
+  for (const rel of [...new Set(found)].sort()) {
+    if (!isGatewaySecretPath(rel)) out[rel] = `${GATEWAY_PACKAGE_BASE}/${rel}`;
+  }
+  return out;
+}
+
 interface AssetManifest {
   version: string;
   hooks: Record<string, string>;
@@ -335,6 +419,13 @@ interface AssetManifest {
   // Optional for the same additive-only reason: older manifests (built before
   // this skill existed) simply omit it and the install step skips.
   fleetSupervisorSkill?: Record<string, string>;
+  // Optional for the same additive-only reason: older manifests (built before
+  // fleet-gateway shipped) simply omit both and the install step skips them.
+  // gatewayPackage: package-relative path -> asset key, from GATEWAY_SHIP_ALLOWLIST
+  // only; extracted to ~/.apra-fleet/gateway. fleetGatewaySetupSkill: the setup
+  // skill, installed like fleetSupervisorSkill.
+  gatewayPackage?: Record<string, string>;
+  fleetGatewaySetupSkill?: Record<string, string>;
   // Optional for the same additive-only reason: older manifests (built before
   // the fleet-status Claude Code mod shipped) simply omit it and the install
   // keeps the statusLine script. Keys are '<plugin>/<path in plugin>'
@@ -558,6 +649,23 @@ export function buildDevManifest(root: string): AssetManifest {
     }
   }
 
+  // fleet-gateway (mirrors scripts/gen-sea-config.mjs): its one runtime dependency, ws, ships in the
+  // shared runtime node_modules (the installed gateway resolves it from ~/.apra-fleet/node_modules),
+  // and the package itself from the allowlist. Both are omitted together when ws or the workflow
+  // runtime is unavailable (an npm tree without them), so an installed gateway always has ws.
+  const wsDir = resolveNodeModulesDir(root, 'ws');
+  let gatewayPackage: Record<string, string> | undefined;
+  if (workflowRuntime && wsDir) {
+    const gatewayFiles = collectGatewayShipFiles(root);
+    if (Object.keys(gatewayFiles).length > 0) {
+      Object.assign(workflowRuntime, collectPackageTree(root, wsDir, 'ws'));
+      gatewayPackage = gatewayFiles;
+    }
+  }
+  const fleetGatewaySetupSkill = collectFilesRec(
+    path.join(root, ...FLEET_GATEWAY_SETUP_SKILL_VENDOR_BASE.split('/')),
+    FLEET_GATEWAY_SETUP_SKILL_VENDOR_BASE, FLEET_GATEWAY_SETUP_SKILL_VENDOR_BASE);
+
   const agentSchemasDir = path.join(root, 'packages', 'apra-fleet-se', 'apra-pm', 'agents', 'schemas');
   let agentSchemas: Record<string, string> | undefined;
   if (fs.existsSync(agentSchemasDir)) {
@@ -588,6 +696,7 @@ export function buildDevManifest(root: string): AssetManifest {
     version: vf.version, hooks, scripts, skills, fleetSkills, agents,
     workflowRuntime, agentSchemas, builtinWorkflows,
     fleetSprintCliSkill, fleetSupervisorSkill, claudePlugins,
+    gatewayPackage, fleetGatewaySetupSkill,
   };
 }
 
@@ -2095,6 +2204,22 @@ ${manualStopHint(pidsAfterStop)}
     }
   }
 
+  // --- fleet-gateway-setup skill (all providers) ---
+  // Same gating as fleet-supervisor above. Read through the manifest in both
+  // modes (dev-mode manifest values are root-relative paths extractAsset reads).
+  if (installFleet || installPm) {
+    const gatewaySkillDest = path.join(paths.configDir, 'skills', FLEET_GATEWAY_SETUP_SKILL_NAME);
+    const gatewaySkillEntries = Object.entries(manifest.fleetGatewaySetupSkill ?? {});
+    if (gatewaySkillEntries.length > 0) {
+      clearDirSync(gatewaySkillDest);
+      for (const [relPath, assetKey] of gatewaySkillEntries) {
+        writeAssetFile(path.join(gatewaySkillDest, relPath), extractAsset(assetKey));
+      }
+    } else {
+      console.warn(`  [!] ${FLEET_GATEWAY_SETUP_SKILL_NAME} skill not in this build -- skill not installed`);
+    }
+  }
+
   if (!installFleet && !installPm) {
     console.log(`  Skipping skills (use --skill all to install, or omit --skill for default)`);
   }
@@ -2138,6 +2263,9 @@ ${manualStopHint(pidsAfterStop)}
       extractAssetBuffer,
       version: serverVersion,
     });
+    // fleet-gateway -> ~/.apra-fleet/gateway (replaced wholesale; operator files live in
+    // ~/.apra-fleet/gateway-home, which no install touches).
+    extractGatewayAssets({ manifest, extractAssetBuffer });
   }
 
   // --- Dolt CLI install step (apra-fleet-ire.3) ---
