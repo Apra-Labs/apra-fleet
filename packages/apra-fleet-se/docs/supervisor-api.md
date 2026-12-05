@@ -113,7 +113,7 @@ short-circuits before anything downstream runs:
    `target_issue`, `branch`, `base`, `base_branch`, `members`, `goal`,
    `maxCycles`, `allowMissingMembers`, `requirementsFile`, `roleMap`, `budget`,
    `phases`, `kbDemotionLoop`, `kb`, `tierPolicy`, `tierOverrides`, `decisionNotify`,
-   `overrideRelaunchGate`); any other key -> `400` naming it (field = the key).
+   `overrideRelaunchGate`, `name`); any other key -> `400` naming it (field = the key).
    A known sprint/CLI argument the API does not take (e.g.
    `azdevops_pat_secret_name`) gets a message saying the launch API does not
    accept it. Then `issue` is
@@ -145,6 +145,13 @@ short-circuits before anything downstream runs:
    positive integer; `budget` a non-negative finite number (USD). Invalid ->
    `400`, field `goal` / `maxCycles` / `budget`, before any spawn or member
    reservation. Omitted values launch as before.
+   Optional `name` is the sprint's human-readable name, validated by
+   `validateSprintName` (`fleet-sprint/sprint-args.mjs`, the same check as the
+   CLI's `--sprint-name`): trimmed; at most 80 characters; printable ASCII
+   only (space to `~`); no `{` or `}` (the PR title carrying the name must never
+   spell a `{{...}}` credential placeholder); must not start with `-`; any
+   other value -> `400`, field `name`. A blank or omitted `name` is not an error: see
+   "Sprint names" below.
    Any failure -> `400` naming the field. Note the split has to happen first:
    `ISSUE_ID_PATTERN` has no comma in its charset, so an un-split `"a,b"`
    would be rejected.
@@ -442,6 +449,45 @@ block, or no fleet client) is logged once at launch and recorded `failed` per
 decision without a repeated warning. See
 `docs/fleet-sprint-set-aside.md`.
 
+## Sprint names
+
+A sprint id (`<first-root>-<count>-<hash>-<uuid8>`) is unique and bounded but
+not readable, so every sprint also has a NAME:
+
+- **Given**: POST /api/sprints `name` (validated as above).
+- **Default**: when the body has no `name` (or a blank one), the supervisor
+  builds one from the root beads' titles, read from its cached beads view:
+  the single root's title, or `<first title> + N more` for several roots;
+  titles are folded to printable ASCII (braces and leading dashes dropped)
+  and the result is cut to 80
+  characters at a word boundary (`src/supervisor/sprint-name.mjs`
+  `defaultSprintName`). A root whose title cannot be read contributes its id
+  instead, so a lookup failure never refuses a launch.
+- **Stored**: on the ledger entry (`name`) and carried onto the history events
+  recorded for that sprint (force-release, auto-release, restart abort,
+  launch-failed, finished), so it stays known after the reservation is
+  released. Both fields are optional: entries and events written before names
+  existed load unchanged and read as `name: null`.
+- **Shown**: the `201` launch response (`name`), every `GET /api/sprints` row
+  and `GET /api/sprints/:id` (`name` in the summary), the dashboard's sprint
+  row (name first, id beside it), and the live/history viewer's run title and
+  browser tab (the child gets it as `--sprint-name`, published in
+  `state.args.name`). The dashboard's Restart button relaunches with the same
+  name (and every root, not only the first).
+- **PR title**: `fleet-sprint [<VERDICT>]: <name> (<branch>)`; without a name
+  it stays `fleet-sprint [<VERDICT>]: <branch>`. The `fleet-sprint
+  [<VERDICT>]: ` prefix is unchanged, which is all `isFleetPrTitle()` reads,
+  and an existing PR is found by head branch, never by title -- so a relaunch
+  that adds, changes or drops the name still recognises and updates its PR.
+
+The dashboard's launch wizard suggests the same default name (computed in the
+page from the selected Backlog rows) and, when the branch is left as
+suggested, derives it from the name: `fleet-sprint/<slug>-<xxx>`, where
+`<slug>` is the name lowercased to `[a-z0-9-]`, at most 40 characters, and
+`<xxx>` three random characters so two sprints with the same name do not
+share a branch. A body sent without a `branch` is still a `400`: the server
+never invents a branch.
+
 ## GET /api/sprints/:id: the summary shape
 
 Every `GET /api/sprints/:id` response, and every `GET /api/sprints` row,
@@ -452,6 +498,7 @@ unknown:
 | Field | Meaning | Source |
 |---|---|---|
 | `sprintId` | the sprint id | ledger / request |
+| `name` | the sprint's human-readable name (see "Sprint names"); `null` for a sprint launched before names existed | ledger `name`, else the latest history event carrying one |
 | `live` | `true` while a running child answered for this sprint | supervisor |
 | `status` | run status (`running`, `completed`, `failed`, ...); for a sprint known only from history, the latest history event name | child summary |
 | `phase` | current (or last) phase title, e.g. `Develop C1 R2` | child summary |

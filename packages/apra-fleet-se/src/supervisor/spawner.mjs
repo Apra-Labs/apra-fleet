@@ -209,13 +209,13 @@ export async function allocateFreePort(opts = {}) {
  *   viewerPort: number, serviceUrl?: string, runId?: string, expectBeads?: string,
  *   extraArgs?: string[], skipRegression?: boolean, kbDemotionLoop?: 'on'|'off', kb?: 'on'|'off',
  *   tierPolicy?: string, tierOverrides?: string|object,
- *   decisionNotify?: string|object,
+ *   decisionNotify?: string|object, sprintName?: string,
  * }} opts
  * @returns {string[]}
  */
 export function buildSprintArgv(opts = {}) {
     const { issue, members, branch, base, goal, maxCycles, allowMissingMembers,
-        requirementsFile, roleMap, budget, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify } = opts;
+        requirementsFile, roleMap, budget, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, sprintName } = opts;
 
     if (!issue || !members || !branch || !base) {
         throw new Error('buildSprintArgv requires issue, members, branch, and base');
@@ -245,6 +245,11 @@ export function buildSprintArgv(opts = {}) {
     if (tierPolicy !== undefined) args.push('--tier-policy', tierPolicy);
     if (tierOverrides !== undefined) args.push('--tier-overrides', typeof tierOverrides === 'string' ? tierOverrides : JSON.stringify(tierOverrides));
     if (decisionNotify !== undefined) args.push('--decision-notify', typeof decisionNotify === 'string' ? decisionNotify : JSON.stringify(decisionNotify));
+    // The launch's human-readable name (POST /api/sprints `name`, or the
+    // supervisor's default). Omitted when there is none.
+    // One '--flag=value' token, so a value that looks like an option can never
+    // be misparsed by the child's strict parseArgs.
+    if (typeof sprintName === 'string' && sprintName.length > 0) args.push('--sprint-name=' + sprintName);
     // apra-fleet-f34.1: when this supervisor instance has a known --service-url
     // (its own HTTP listen address, wired in from createSpawner()'s deps.serviceUrl
     // below), forward it so the spawned cli.mjs child threads it into

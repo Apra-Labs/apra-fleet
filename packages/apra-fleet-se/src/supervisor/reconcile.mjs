@@ -181,6 +181,7 @@ export function createReconciler(deps = {}) {
                 members: entry.members,
                 issueRoots: entry.issueRoots,
                 at: now(),
+                ...(entry.name ? { name: entry.name } : {}),
             });
             released.push(entry.sprintId);
         }
@@ -231,11 +232,12 @@ export function createReconciler(deps = {}) {
             at: now(),
             ...(entry.launchedBy ? { launchedBy: entry.launchedBy } : {}),
             ...(audit.actor ? { stoppedBy: audit.actor } : {}),
+            ...(entry.name ? { name: entry.name } : {}),
             // Recorded so the launch-time stale-holder rule can tell a
             // confirmed kill from a failed one (EPERM) or no child at all.
             ...(typeof killed === 'boolean' ? { killed } : {}),
         });
-        return { ...recorded, childPid, killed, branch, base, goal };
+        return { ...recorded, childPid, killed, branch, base, goal, name: entry.name ?? null };
     }
 
     /**

@@ -186,10 +186,13 @@ describe('forwarded prefix through a trusted-front supervisor', () => {
         assert.ok(r.body.includes('data-fleet-can-operate="0" data-fleet-can-admin="0"'));
         assert.ok(r.body.includes('Signed in as Test User (viewer)'));
         assert.ok(!r.body.includes('id="launch-sprint-form"'));
+        assert.ok(!r.body.includes('id="launch-open-wizard"'), 'no launch call to action for a viewer');
+        assert.ok(!r.body.includes('id="launch-wizard"'), 'no launch wizard for a viewer');
         assert.ok(!r.body.includes('PROJ-2'), 'backlog rows are not rendered for a viewer');
         const op = await get(port, '/', signed(undefined, ['operator']));
         assert.ok(op.body.includes('data-fleet-can-operate="1" data-fleet-can-admin="0"'));
         assert.ok(op.body.includes('id="launch-sprint-form"'));
+        assert.ok(op.body.includes('id="launch-open-wizard"'));
     });
 
     test('proxied live viewer under a verified prefix: every client call prefixed, Location re-rooted', async () => {

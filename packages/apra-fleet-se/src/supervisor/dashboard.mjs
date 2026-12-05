@@ -266,6 +266,13 @@ export function renderPrNotOpenedHtml(prNotOpened) {
  */
 export function renderSprintSection(view, nowMs) {
     const sprintId = escapeHtml(view.sprintId);
+    // The human-readable sprint name leads the row when there is one; the
+    // sprint id stays visible beside it (it is what the API, the log file
+    // and the live-view URL use). A sprint without a name shows its id alone.
+    const nameHtml = view.name
+        ? '<strong class="sprint-name" style="font-size: 14px;">' + escapeHtml(view.name) + '</strong>' +
+          '<span class="sprint-id" style="font-size: 12px; color: #a1a1aa; font-family: monospace;">' + sprintId + '</span>'
+        : '<strong style="font-size: 14px;">' + sprintId + '</strong>';
     const branch = view.branch ? escapeHtml(view.branch) : 'unknown';
     const base = view.base ? escapeHtml(view.base) : '';
     const goal = view.goal ? escapeHtml(view.goal) : 'unknown';
@@ -316,7 +323,7 @@ export function renderSprintSection(view, nowMs) {
         '<section data-sprint-id="' + sprintId + '" style="border: 1px solid rgba(255,255,255,0.1); ' +
         'border-radius: 6px; padding: 12px 14px; margin-bottom: 12px;">' +
         '<div style="display:flex; align-items:center; gap: 10px; flex-wrap: wrap;">' +
-        '<strong style="font-size: 14px;">' + sprintId + '</strong>' +
+        nameHtml +
         statusBadge(view.status) +
         (view.verdict ? '<span class="sprint-verdict" style="font-size: 12px; color: #d4d4d8;">' + escapeHtml(view.verdict) + '</span>' : '') +
         renderPrNotOpenedHtml(view.prNotOpened) +
@@ -622,10 +629,13 @@ const SPRINT_RESTART_SCRIPT = `
             var audit = (r.json && r.json.audit) || {};
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];
             var members = Array.isArray(audit.members) ? audit.members : [];
-            var issue = issueRoots.length > 0 ? issueRoots[0] : null;
+            // Every root, comma-joined: a sprint launched on several Backlog
+            // beads restarts on all of them, not just the first.
+            var issue = issueRoots.length > 0 ? issueRoots.join(',') : null;
             var branch = (typeof audit.branch === 'string' && audit.branch) ? audit.branch : null;
             var base = (typeof audit.base === 'string' && audit.base) ? audit.base : null;
             var goal = (typeof audit.goal === 'string' && audit.goal) ? audit.goal : null;
+            var sprintName = (typeof audit.name === 'string' && audit.name) ? audit.name : null;
 
             if (!issue || members.length === 0) {
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the original issue/members could not be recovered -- use the Launch Sprint form to relaunch manually.'; }
@@ -652,6 +662,7 @@ const SPRINT_RESTART_SCRIPT = `
             if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Relaunching...'; }
             var body = { issue: issue, members: members, branch: branch, base: base };
             if (goal) body.goal = goal;
+            if (sprintName) body.name = sprintName;
             fetch('/api/sprints', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -999,6 +1010,7 @@ const VIEWER_ROLE_CSS = `
     body[data-fleet-can-operate="0"] .btn-pause-sprint,
     body[data-fleet-can-operate="0"] .btn-resume-sprint,
     body[data-fleet-can-operate="0"] #launch-sprint-form button[type="submit"],
+    body[data-fleet-can-operate="0"] #launch-open-wizard,
     body[data-fleet-can-admin="0"] .btn-stop-sprint,
     body[data-fleet-can-admin="0"] .btn-restart-sprint { display: none; }
     .fleet-identity { font-size: 12px; color: var(--text-muted); margin-right: 10px; }
@@ -1087,8 +1099,9 @@ export function renderIndexPageHtml(views, backlogHtml, launchFormHtml, opts = {
         '<div id="tab-backlog" class="tab-content panel">' +
         '<div class="panel-header">Backlog</div>' +
         '<div id="backlog" class="panel-body">\n' + backlogSection +
-        '\n<div class="panel-header" style="border-top: 1px solid var(--border); margin: 12px -14px -14px; border-radius: 0 0 6px 6px;">Launch Sprint</div>' +
-        '<div id="launch-form" style="padding-top: 12px;">\n' + launchFormSection + '\n</div>' +
+        // The Launch Sprint section (launch-form.mjs): a selection tray kept
+        // sticky at the bottom of this panel, plus the launch wizard dialog.
+        '\n<div id="launch-form">\n' + launchFormSection + '\n</div>' +
         '\n</div>' +
         '</div>\n' +
         '</div></div>\n' +
@@ -1110,6 +1123,7 @@ export function renderIndexPageHtml(views, backlogHtml, launchFormHtml, opts = {
 /**
  * @typedef {object} SprintView
  * @property {string} sprintId
+ * @property {string|null} [name] - the sprint's human-readable name (ledger entry `name`); absent or null for a sprint launched without one
  * @property {string|null} branch
  * @property {string|null} goal
  * @property {string} status - one of WATCHDOG_STATUS's six values
@@ -1146,6 +1160,7 @@ export function buildStatePayload(views, opts = {}) {
         beadsFreshness: (opts && opts.beadsFreshness) ?? null,
         sprints: list.map((v) => ({
             sprintId: v.sprintId,
+            name: v.name ?? null,
             branch: v.branch ?? null,
             goal: v.goal ?? null,
             status: v.status,
@@ -1587,6 +1602,7 @@ export function createDashboard(deps = {}) {
 
             return {
                 sprintId: entry.sprintId,
+                name: typeof entry.name === 'string' && entry.name ? entry.name : null,
                 branch,
                 goal: meta.goal ?? null,
                 status: classification.status,

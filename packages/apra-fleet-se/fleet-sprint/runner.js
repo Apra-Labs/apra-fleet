@@ -103,7 +103,7 @@ import {
     createLlmAuthSelfHealCallback,
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget } from './sprint-args.mjs';
+import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateSprintName } from './sprint-args.mjs';
 import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
@@ -389,7 +389,7 @@ export {
 // Re-exported so importers of the CLI arg-contract validators from runner.js
 // keep working (notably bin/cli.mjs); sprint-args.mjs is the single source of
 // truth for their implementation (apra-fleet-3swo.3.3).
-export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget };
+export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateSprintName };
 // Re-exported so importers of the five previously-exported prompt builders
 // from runner.js keep working; prompts.mjs is the single source of truth for
 // their implementation (apra-fleet-3swo.3.4). buildPlanReviewerPrompt and
@@ -5513,6 +5513,9 @@ export async function main(context) {
                     // one's) committed travel with the branch: the
                     // [ABORTED] body must list them.
                     kbChanges: await kbChangesForPrBody(runContext.kbWork, log),
+                    // The launch's human-readable name, for the [ABORTED]
+                    // title (same shape as the PASS/FAIL title).
+                    sprintName: validatedForLock && validatedForLock.sprintName,
                 });
             } catch (finalizeErr) {
                 log(

@@ -155,6 +155,25 @@ Environment:
  *
  * @param {{ ledger: object, watchdog: object, beadsIdentity?: object, beadsView: object, resolvePort?: Function }} deps
  */
+/**
+ * `(ids) => { [id]: title }` over a beads rows reader (the cached beads view),
+ * for the launch API's default sprint name. Ids missing from the rows are
+ * simply absent from the result.
+ * @param {() => object[]|Promise<object[]>} readRows
+ * @returns {(ids: string[]) => Promise<Record<string, string>>}
+ */
+export function createBeadTitleLookup(readRows) {
+    return async function beadTitles(ids) {
+        const wanted = new Set(Array.isArray(ids) ? ids : []);
+        const out = {};
+        const rows = await readRows();
+        for (const row of Array.isArray(rows) ? rows : []) {
+            if (row && wanted.has(row.id) && typeof row.title === 'string') out[row.id] = row.title;
+        }
+        return out;
+    };
+}
+
 export function createBeadsBackedViews({ ledger, watchdog, beadsIdentity, beadsView, resolvePort, ...extra }) {
     const dashboardRows = createSnapshotRowsReader(beadsView);
     const backlogRows = createSnapshotRowsReader(beadsView, { openOnly: true, emptyWhenNoRows: true });
@@ -745,6 +764,10 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         backlogMember,
         checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
         releaseMemberReservation,
+        // The default sprint name's bead titles: read from the cached beads
+        // view (never a bd spawn on the launch path). No rows yet -> the
+        // controller falls back to the bead ids.
+        beadTitles: createBeadTitleLookup(createSnapshotRowsReader(beadsView)),
     });
     registerSprintRoutes(supervisor, sprintController);
 

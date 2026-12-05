@@ -1328,10 +1328,15 @@ mid-sprint under an already-claimed root is claimed the instant it exists and
 never leaks into the Backlog. A parent bead with only some children claimed
 stays visible in the Backlog showing just its free children, annotated with
 which sprint(s) hold the claimed ones, rather than disappearing or
-duplicating. A Launch Sprint form (issue picker fed from Backlog rows, member/
-role assignment, goal selector, branch naming) submits through the exact same
-validated launch endpoint the CLI path uses, so it can never diverge from
-server-side validation.
+duplicating. Launching starts from the Backlog too (`launch-form.mjs`): ticked
+rows (multi-select; a parent ticks its visible children) feed a selection tray
+whose "Launch sprint (N)" button opens a four-step wizard (review scope,
+members and roles, details -- name, branch, base, goal, budget, max cycles,
+skip regression -- and confirm). It validates with the server's own embedded
+validators and submits through the exact same validated launch endpoint the
+CLI path uses, so it can never diverge from server-side validation; the
+server's 400/409 answers are shown verbatim with a way back to the step that
+fixes them.
 
 The Backlog's flat task list (`GET /api/backlog/tasks`, distinct from the
 tree endpoint above) accepts an optional `sort`/`dir` query-param pair,
