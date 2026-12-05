@@ -227,7 +227,14 @@ describe('launch wizard -- rendered page', () => {
     });
     test('loads nothing from another origin and its client script parses', () => {
         assert.ok(!/(src|href)="https?:/i.test(html), 'no CDN or external asset');
-        const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+        // The page's own inline scripts are emitted as a plain '<script>'
+        // open tag; slice them out by index rather than with a regex.
+        const scripts = [];
+        for (let at = html.indexOf('<script>'); at !== -1; at = html.indexOf('<script>', at + 1)) {
+            const end = html.indexOf('</script>', at);
+            if (end === -1) break;
+            scripts.push(html.slice(at + '<script>'.length, end));
+        }
         assert.ok(scripts.length > 0);
         for (const s of scripts) assert.doesNotThrow(() => new Function(s));
     });
