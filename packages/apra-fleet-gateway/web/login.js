@@ -11,7 +11,7 @@
 //   5. go to the validated return path.
 // Dev mode (tests only): pick a user of the development identity provider instead of steps 2-3.
 import {
-  safeReturn, sameOriginPath, randomString, pkceChallenge, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken,
+  safeReturn, sameOriginUrl, randomString, pkceChallenge, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken,
 } from './login-lib.js';
 
 const PENDING_KEY = 'fleet-gateway-sign-in';
@@ -51,7 +51,7 @@ async function startSession(cfg, token, ret) {
     credentials: 'same-origin',
   });
   if (r.ok) {
-    window.location.replace(sameOriginPath(safeReturn(ret, cfg.prefix)));
+    window.location.replace(sameOriginUrl(safeReturn(ret, cfg.prefix), window.location.origin));
     return true;
   }
   let body = {};

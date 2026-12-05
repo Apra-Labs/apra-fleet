@@ -25,11 +25,12 @@ export function safeReturn(ret, prefix) {
   return ret;
 }
 
-// The redirect target actually handed to the browser: always a same-origin path. The constant "/"
-// plus the rest with every leading slash or backslash removed can never be read as a scheme, a
-// host or a protocol-relative URL, whatever string reaches it.
-export function sameOriginPath(p) {
-  return '/' + String(p).replace(/^[/\\]+/, '');
+// The redirect target actually handed to the browser: always a URL on `origin` (the page's own).
+// The path is made relative ("./" plus the rest with every leading slash or backslash removed)
+// and resolved against the origin root, so whatever string reaches it can never name another
+// scheme or host.
+export function sameOriginUrl(p, origin) {
+  return new URL('./' + String(p).replace(/^[/\\]+/, ''), origin).href;
 }
 
 const b64url = (bytes) => {

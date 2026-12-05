@@ -11,7 +11,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { parseRoleMap, mapRoles } from '../src/roles.mjs';
-import { safeReturn, sameOriginPath, pkceChallenge, randomString, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken } from '../web/login-lib.js';
+import { safeReturn, sameOriginUrl, pkceChallenge, randomString, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken } from '../web/login-lib.js';
 import { resolveConfig, loadConfig, supervisorCommand, defaultSupervisorServe, ConfigError } from '../src/config.mjs';
 import { createOidcVerifier, normalizeOidcConfig } from '../src/identity/oidc.mjs';
 import { resolveIdentity } from '../src/identity/presets/index.mjs';
@@ -43,9 +43,11 @@ describe('sign-in page helpers', () => {
   test('return path validation, published under a prefix', () => {
     const ok = ['/hc1/', '/hc1', '/hc1/sprints/1/live?tab=x', '/hc1?x=1'];
     for (const r of ok) assert.equal(safeReturn(r, '/hc1'), r);
-    for (const r of ok) assert.equal(sameOriginPath(r), r, 'a valid return path passes the redirect sink unchanged');
-    for (const [r, want] of [['//evil.example.test/x', '/evil.example.test/x'], ['/\\evil', '/evil'], ['https://evil.example.test', '/https://evil.example.test'], ['', '/']]) {
-      assert.equal(sameOriginPath(r), want, r);
+    const origin = 'https://gw.example.test';
+    for (const r of ok) assert.equal(sameOriginUrl(r, origin), origin + r, 'a valid return path reaches the redirect sink unchanged');
+    for (const [r, want] of [['//evil.example.test/x', '/evil.example.test/x'], ['/\\evil', '/evil'], ['https://evil.example.test', '/https://evil.example.test'],
+      ['', '/'], ['/../../x', '/x']]) {
+      assert.equal(sameOriginUrl(r, origin), origin + want, r);
     }
     const bad = ['', 'https://evil.example.test/', '//evil.example.test/hc1/', '/\\evil.example.test', '/hc1\\..\\x', '/hc2/x',
       '/hc1/../hc2/x', '/hc1/%2e%2e/hc2', '/hc1/_gateway/login?return=x', '/hc1/_gateway/session', '/hc1/_gateway', 'javascript:alert(1)',
