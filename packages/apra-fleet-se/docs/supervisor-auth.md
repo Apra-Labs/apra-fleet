@@ -344,8 +344,11 @@ is trusted: see "Security notes".
 The front is any process that follows the "Front contract" below. It typically signs users in
 with an OpenID Connect identity provider (your organisation's directory, or a hosted user pool),
 maps the provider's groups or app roles to `viewer` / `operator` / `admin`, and publishes the
-supervisor to browsers. Ready-made fronts and provider-specific walkthroughs live with the front
-implementation, not in this repository.
+supervisor to browsers. apra-fleet ships one front, **fleet-gateway** (`packages/apra-fleet-gateway`,
+installed to `~/.apra-fleet/gateway`): Microsoft Entra ID or any OpenID Connect provider, published on a
+network address or through Azure Relay. Its step-by-step Azure setup is
+[packages/apra-fleet-gateway/docs/setup-azure.md](../../apra-fleet-gateway/docs/setup-azure.md); its `keys`
+command prints the exact supervisor settings for step 3 below.
 
 Procedure:
 

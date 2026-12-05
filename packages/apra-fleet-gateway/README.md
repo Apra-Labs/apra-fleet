@@ -1,14 +1,12 @@
 # fleet-gateway
 
 An identity-aware gateway in front of the fleet supervisor. It signs people in with an OpenID Connect
-provider, keeps a first-party session cookie, and vouches for every request it forwards to the supervisor
-(on loopback) with a short-lived signed assertion. It is reachable either directly on a network address
-(`listen` transport) or through a reverse tunnel when the machine is behind a firewall (`azure-relay`
-transport).
-
-It is the "front" of the supervisor's authentication design: see
-`packages/apra-fleet-se/docs/supervisor-auth.md` (supervisor mode `trusted-front`). The supervisor never
-talks to the identity provider; it only checks the gateway's signature with the gateway's public key file.
+provider (Microsoft Entra ID out of the box), keeps a first-party session cookie, and vouches for every
+request it forwards to the supervisor (on loopback) with a short-lived signed assertion. The supervisor, in
+`trusted-front` mode, checks that signature with the gateway's public key and enforces the roles viewer,
+operator and admin. Browsers reach the gateway either directly on a network address (`listen` transport) or,
+from a machine behind a firewall, through Azure Relay (`azure-relay` transport: the gateway dials out, no
+inbound port).
 
 ```
  browser --HTTPS--> [ transport ] --> fleet-gateway ------------------------> supervisor 127.0.0.1:8787
@@ -20,81 +18,32 @@ talks to the identity provider; it only checks the gateway's signature with the 
  OpenID Connect provider (authorization code + PKCE, from the sign-in page)
 ```
 
-- [docs/identity-providers.md](docs/identity-providers.md): what the gateway needs from a provider;
-  Microsoft Entra ID step by step; Amazon Cognito (untested); any other OpenID Connect provider.
+One gateway fronts one supervisor. On Azure, one Relay namespace holds a hybrid connection per supervisor,
+so any number of supervisors share one deployment.
+
+`apra-fleet install` (0.4.7 or newer) installs the gateway to `~/.apra-fleet/gateway` and the
+`fleet-gateway-setup` skill for your coding agent. Your own files (settings, signing keys) live in
+`~/.apra-fleet/gateway-home`, which installs and updates never touch.
+
+- **Set up on Azure (Entra ID sign-in, Azure Relay): [docs/setup-azure.md](docs/setup-azure.md).** Or ask your
+  coding agent to "set up my fleet gateway".
+- **Other identity providers, or a LAN / your own reverse proxy:**
+  [docs/identity-providers.md](docs/identity-providers.md) (section F for the LAN steps).
 - [docs/transports.md](docs/transports.md): `listen` versus `azure-relay`; why server-sent events are refused
-  over the relay; a possible future transport.
+  over the relay.
 - [docs/security.md](docs/security.md): what is reachable anonymously, keys, cookies, CSRF, threat notes.
-- [deploy/azure/README.md](deploy/azure/README.md): scripted Azure Relay + Entra ID deployment (dry run by
-  default).
-- [docs/trial-deployment-runbook.md](docs/trial-deployment-runbook.md): a first end-to-end trial in a
-  subscription you choose, step by step, with who does what.
-
-## Quick start: on a LAN or behind your own reverse proxy
-
-1. Register the gateway with your provider (see docs/identity-providers.md): a public client for the
-   sign-in page with redirect URI `<public origin><prefix>/_gateway/login`, and an API (audience) whose
-   tokens carry the user's groups or roles.
-2. Write a config file, starting from one in [examples/](examples/): for example `entra-lan.json` (Entra ID,
-   loopback listener behind a TLS-terminating reverse proxy) or `generic-oidc-listen.json`.
-3. Create the gateway key and read the matching supervisor command line:
-
-   ```bash
-   node packages/apra-fleet-gateway/bin/fleet-gateway.mjs keys --config gateway.json
-   ```
-
-4. Start the supervisor in `trusted-front` mode with the command that printed (it names the gateway's
-   `jwks.json` and issuer). `keys` prints the supervisor from the same apra-fleet checkout when that
-   supervisor has trusted-front mode; otherwise the installed one, which must be a build that includes it
-   (its `src/supervisor/auth.mjs` exists). For example:
-
-   ```bash
-   FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=/path/keys/jwks.json \
-   FLEET_SUPERVISOR_FRONT_ISSUER=fleet-gateway node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project>
-   ```
-
-5. Check and start the gateway:
-
-   ```bash
-   node packages/apra-fleet-gateway/bin/fleet-gateway.mjs check --config gateway.json
-   node packages/apra-fleet-gateway/bin/fleet-gateway.mjs run --config gateway.json
-   ```
-
-6. Open the public origin in a browser. You are sent to the sign-in page, then to the dashboard, which says
-   "Signed in as <you> (<role>)".
-
-The listener binds `127.0.0.1` by default. To accept connections from the network directly, set
-`transport.host` (for example `0.0.0.0`) and `transport.public: true` (or pass `--public`), set
-`gateway.publicOrigin`, and either configure `transport.tls` or terminate TLS in front: the session cookie is
-`Secure` and provider tokens travel in requests, so plain http on a network is refused unless
-`gateway.cookieSecure` is false (tests only).
-
-## Quick start: from the internet through Azure Relay
-
-For a machine behind a firewall: the gateway dials out to an Azure Relay hybrid connection and browsers use
-`https://<namespace>.servicebus.windows.net/<hybrid connection>/`. No inbound port is opened. The deploy kit
-in [deploy/azure/](deploy/azure/README.md) creates the relay and the Entra ID app registrations and writes the
-gateway config file (every script is a dry run unless you pass `--apply`):
-
-```bash
-cd packages/apra-fleet-gateway
-cp deploy/azure/config.example.env deploy/azure/config.env    # edit: tenant, subscription, region, prefix
-deploy/azure/00-prereqs.sh            # checks; then sign in to the isolated az profile it prints
-deploy/azure/01-infra.sh --apply      # relay namespace + hybrid connection + Azure Relay Listener role
-deploy/azure/02-entra.sh --apply --assign-role fleet.admin --user <you@your-domain>
-deploy/azure/03-gateway-config.sh --apply   # writes deploy/azure/gateway.json, prints the start commands
-deploy/azure/04-verify.sh --apply     # after starting the supervisor and the gateway
-```
-
-The relay buffers HTTP responses, so over this transport the gateway answers server-sent-event requests
-with `204` and the supervisor pages fall back to polling (see docs/transports.md).
+- [deploy/azure/README.md](deploy/azure/README.md): reference of the Azure deploy scripts.
+- The supervisor side: `packages/apra-fleet-se/docs/supervisor-auth.md` (mode `trusted-front`).
 
 ## Command line
+
+Installed: `apra-fleet gateway <command> ...`, or `node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs <command> ...`.
+From a checkout: `node packages/apra-fleet-gateway/bin/fleet-gateway.mjs <command> ...`.
 
 ```
 fleet-gateway run   --config <file.json> [--public]   start the gateway
 fleet-gateway keys  --config <file.json>              create the key if needed; print jwks.json and the supervisor command
-fleet-gateway check --config <file.json>              validate config, GET <supervisor>/api/health, fetch provider discovery
+fleet-gateway check --config <file.json>              validate config; supervisor reachable and in trusted-front mode; provider discovery
 ```
 
 `--config` can also come from `FLEET_GATEWAY_CONFIG`. Exit status: 0 ok, 1 a check or the configuration
@@ -223,3 +172,5 @@ fake Azure Relay service, a fake supervisor that verifies every assertion agains
 - Rate limiting of sign-in and of anonymous traffic.
 - Key rotation tooling (rotation by hand is described in docs/security.md).
 - A token provider for a service principal with a certificate (the relay listener token comes from `az`).
+- One gateway serving several supervisors on one hybrid connection (by path), to cut the per-listener cost
+  when many supervisors share a machine.

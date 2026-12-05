@@ -3,8 +3,8 @@
 This page explains how fleet-gateway signs users in, what it needs from an OpenID Connect provider, and how
 to set it up with:
 
-- **Microsoft Entra ID**: supported, with a preset (`identity.preset: "entra"`) and a scripted deployment
-  (`deploy/azure/`).
+- **Microsoft Entra ID**: supported, with a preset (`identity.preset: "entra"`) and a scripted Azure deployment:
+  follow [setup-azure.md](setup-azure.md).
 - **Amazon Cognito**: a preset exists (`identity.preset: "cognito"`) and is covered by unit tests with
   Cognito-shaped tokens, but it is **untested against a real user pool**.
 - **Any other OpenID Connect provider**: the generic settings, no preset.
@@ -104,22 +104,23 @@ Two single-tenant app registrations (`signInAudience` `AzureADMyOrg`):
 - A service principal.
 
 The script is idempotent (apps found by display name, existing ids kept, redirect URIs merged, nothing
-deleted) and writes only ids to `deploy/azure/.state.env`. For a LAN deployment without the relay, register
-the same two apps by hand (or run 02-entra.sh with a `config.env` whose names you then edit) and use your own
-redirect URI.
+deleted) and writes only ids to `.state.env` in the gateway home (`~/.apra-fleet/gateway-home`). For a LAN
+deployment without the relay, register the same two apps by hand and use your own redirect URI (see
+[F. On a LAN or behind your own reverse proxy](#f-on-a-lan-or-behind-your-own-reverse-proxy)).
 
 ### B2. Assign users to roles
 
 - **[AUTOMATED]** `deploy/azure/02-entra.sh --apply --assign-role fleet.operator --user <user-principal-name>`
-  (repeatable).
+  (repeatable; see [setup-azure.md](setup-azure.md), step 5).
 - **[MANUAL]** Microsoft Entra admin center > Enterprise applications > `<API app>` > Users and groups > Add
   user/group > pick the user and the role. Optionally set "Assignment required" so only assigned users can get
   a token at all.
 
 ### B3. Gateway config [AUTOMATED: deploy/azure/03-gateway-config.sh]
 
-Writes the config file (`examples/entra-azure-relay.json` is the same shape) and prints the commands to start
-the supervisor and the gateway. `fleet-gateway check --config <file>` fetches the discovery document and
+Writes the config file to `~/.apra-fleet/gateway-home/supervisors/<hyco>/gateway.json`
+(`examples/entra-azure-relay.json` is the same shape) and prints the commands to start the supervisor and the
+gateway. `fleet-gateway check --config <file>` fetches the discovery document and
 prints the redirect URI to register.
 
 ## C. Amazon Cognito (untested against a real user pool)
@@ -192,3 +193,28 @@ the discovery result.
 How a browser reaches the gateway (`listen` or `azure-relay`, see transports.md) and who the user is are
 independent choices: any provider works over any transport. The relay's own authentication (the gateway's
 listener token from `az`) is unrelated to how users sign in.
+
+## F. On a LAN or behind your own reverse proxy
+
+Without Azure Relay, the gateway listens on an address itself (`listen` transport; see
+[transports.md](transports.md)). With apra-fleet installed, the gateway is `~/.apra-fleet/gateway`;
+`apra-fleet gateway <command>` is the same as `node ~/.apra-fleet/gateway/bin/fleet-gateway.mjs <command>`.
+
+1. Register the gateway with your provider (sections B to D): a public client for the sign-in page with
+   redirect URI `<public origin><prefix>/_gateway/login`, and an API (audience) whose tokens carry the user's
+   roles or groups.
+2. Write a config file from one in [examples/](../examples/): `entra-lan.json` (Entra ID, loopback listener
+   behind a TLS-terminating reverse proxy) or `generic-oidc-listen.json`. Keep it, and the `keys` folder the
+   gateway creates next to it, outside the install directory (for example in `~/.apra-fleet/gateway-home`).
+3. `apra-fleet gateway keys --config gateway.json` creates the signing key and prints the matching
+   supervisor command line.
+4. Start the supervisor in `trusted-front` mode with that command line.
+5. `apra-fleet gateway check --config gateway.json` (every line `[ OK ]`, including the supervisor's auth
+   mode), then `apra-fleet gateway run --config gateway.json`.
+6. Open the public origin: the sign-in page, then the dashboard ("Signed in as <you> (<role>)").
+
+The listener binds `127.0.0.1` by default. To accept connections from the network directly, set
+`transport.host` (for example `0.0.0.0`) and `transport.public: true` (or pass `--public`), set
+`gateway.publicOrigin`, and either configure `transport.tls` or terminate TLS in front: the session cookie is
+`Secure` and provider tokens travel in requests, so plain http on a network is refused unless
+`gateway.cookieSecure` is false (tests only).

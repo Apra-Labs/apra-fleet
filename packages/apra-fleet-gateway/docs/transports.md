@@ -70,8 +70,10 @@ for this transport.
 
 ### Cost and limits
 
-About $10 per month per always-connected listener (Standard tier) plus message charges beyond the free
-allowance; check current pricing. Anonymous senders can use listener capacity and relay quota.
+About USD 10 per month per always-connected listener (Standard tier; USD 0.0134 per listener hour) plus data
+transfer above the monthly free allowance; check current pricing. One namespace holds many hybrid
+connections, so several supervisors share one namespace and pay per connected gateway (see
+[setup-azure.md](setup-azure.md), "What it creates, and what it costs"). Anonymous senders can use listener capacity and relay quota.
 
 ## A possible future transport: API Gateway WebSocket (NOT implemented)
 
