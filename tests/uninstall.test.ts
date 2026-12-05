@@ -433,8 +433,7 @@ describe('uninstall', () => {
     expect(rmCalls).toContain(config.GATEWAY_DIR);
     expect(rmCalls).toContain(path.join(config.getProviderInstallConfig('claude').configDir, 'skills', 'fleet-gateway-setup'));
     expect(rmCalls).not.toContain(config.GATEWAY_HOME_DIR);
-    const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('
-');
+    const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
     expect(out).toContain(`${config.GATEWAY_HOME_DIR}: fleet-gateway settings and signing keys (kept;`);
   });
 
@@ -1249,3 +1248,4 @@ describe('uninstall', () => {
     });
   });
 });
+    const json = section.split(/\r?\n/).filter((l) => l.startsWith('    | ')).map((l) => l.slice(6)).join('\n');
