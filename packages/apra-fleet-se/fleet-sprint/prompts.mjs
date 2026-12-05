@@ -15,6 +15,7 @@
 import { wrapUntrustedBlock, MERGE_RECOMMENDATIONS } from './contracts.mjs';
 import { formatStalenessBlock } from './parent-notes-staleness.mjs';
 import { LIVE_EVIDENCE_LABEL } from './beads-scope.mjs';
+import { formatPlannerReworkClause, formatPlanReviewerReworkClause } from './decision-binding.mjs';
 import { buildRejectedNewTaskResurfaceLines, kbKnowledgeBlock, kbPromotionBlock, kbDemotionBlock } from './runner.js';
 
 /**
@@ -129,7 +130,7 @@ export function premiumCapReplanReviewClause(r) {
  * }} opts
  * @returns {string}
  */
-export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requirementsFile, requirementsContent, feedback, replanScope = null, replanFindings = null, rejectedNewTasksToResubmit = [], verifyExcluded = [], stalenessNotes = [], premiumCapPct = null, premiumCapReplan = null }) {
+export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requirementsFile, requirementsContent, feedback, replanScope = null, replanFindings = null, rejectedNewTasksToResubmit = [], verifyExcluded = [], stalenessNotes = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [] }) {
     const lines = [];
 
     // Premium-cap scoped replan (tier-cap.mjs): the engine's premium-cap gate
@@ -242,6 +243,11 @@ export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requireme
             `a real gap).`
         );
     }
+    // Operator decisions answered on verify-routed beads (decision-binding.mjs):
+    // those beads were lifted out of the exclusion above so the rework an
+    // answer requires can be planned. Absent when there is none.
+    const reworkClause = formatPlannerReworkClause(decisionRework);
+    if (reworkClause) lines.push(reworkClause);
     lines.push(`Goal priority for this sprint: ${goal}.`);
     lines.push(
         // Mirrors buildPlanReviewerPrompt's matching criterion. Doers may only
@@ -318,7 +324,7 @@ export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requireme
  * }} opts
  * @returns {string}
  */
-export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts = [], replanScope = null, verifyExcluded = [], stalenessNotes = [], decisionSetAside = [], premiumCapPct = null, premiumCapReplan = null }) {
+export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts = [], replanScope = null, verifyExcluded = [], stalenessNotes = [], decisionSetAside = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [] }) {
     const capReplanReview = premiumCapReplanReviewClause(premiumCapReplan);
     if (capReplanReview) replanScope = null;
     const hasReplanScope = Array.isArray(replanScope) && replanScope.length > 0;
@@ -367,6 +373,9 @@ export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts
             `round, settles it. Mention them as non-blocking notes only.`
         );
     }
+
+    const reviewerReworkClause = formatPlanReviewerReworkClause(decisionRework);
+    if (reviewerReworkClause) lines.push(reviewerReworkClause);
 
     if (capReplanReview) lines.push(capReplanReview);
     const reviewerCapLine = premiumCapLine(premiumCapPct, 'plan-reviewer');

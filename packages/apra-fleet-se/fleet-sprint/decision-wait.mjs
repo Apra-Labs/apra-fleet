@@ -117,7 +117,8 @@
 
 import { stageCommandBodyMemberSide } from './member-provisioning.mjs';
 import { collectSetAsideEntries } from './set-aside.mjs';
-import { removeStagedBody } from './decisions.mjs';
+import { removeStagedBody, appendBeadNote } from './decisions.mjs';
+import { formatAncestorDecisionNote, decisionSubjectIds } from './decision-binding.mjs';
 import { CancelledError } from '@apralabs/apra-fleet-workflow';
 
 /** The run state while waiting (sprintState.decisionWait.state, published under 'decisions'). */
@@ -228,7 +229,8 @@ export function formatDecisionAnswerNote(decision, answer, via) {
         '',
         `Recommendation was: ${decision.recommendation}`,
         '',
-        'Follow this answer when working the bead.',
+        'Follow this answer when working the bead. It is binding: it supersedes any text in this bead, its parent ' +
+            'or its children that says the matter is undecided, open, or reserved for the operator.',
     ].join('\n');
 }
 
@@ -317,6 +319,14 @@ export function createDecisionWait({
             raisedBy: d.raisedBy, cycle: d.cycle, round: d.round, raisedAt: d.raisedAt || null,
             notification: d.notification || {},
             answerRecorded: queued.has(d.decisionId),
+            // The recorded (not yet applied) answer, so the banner shows
+            // "Answer recorded: <answer> -- applying..." instead of the form.
+            recordedAnswer: queued.has(d.decisionId) ? queued.get(d.decisionId).answer : null,
+            ...(d.category ? { category: d.category } : {}),
+            // Duplicate requests merged into this decision (one answer settles all).
+            attached: Array.isArray(d.attached)
+                ? d.attached.map((a) => ({ beadId: a.beadId, raisedBy: a.raisedBy, question: a.question }))
+                : [],
         }));
         try {
             publishState(DECISIONS_STATE_NAMESPACE, {
@@ -362,6 +372,24 @@ export function createDecisionWait({
             log(`decision ${decision.decisionId}: appending the answer to '${decision.beadId}' notes FAILED (non-fatal): ${err.message}`);
         }
         await removeStagedBody({ command, member, file: noteFile, log });
+        // Binding on every bead the answer governs (decision-binding.mjs): the
+        // same note on each merged duplicate's bead, and an ancestor note on
+        // each in-scope ancestor (epic/parent), so bead text there that still
+        // says the matter is undecided is visibly superseded.
+        const subjects = decisionSubjectIds(decision);
+        for (const id of subjects.filter((x) => x !== decision.beadId)) {
+            await appendBeadNote({
+                command, member, beadId: id, content: formatDecisionAnswerNote({ ...decision, beadId: id }, answer, via),
+                label: `Append operator decision to ${id} notes`, log,
+            });
+        }
+        const ancestors = decision.lineage && Array.isArray(decision.lineage.ancestorIds) ? decision.lineage.ancestorIds : [];
+        for (const id of ancestors.filter((x) => !subjects.includes(x))) {
+            await appendBeadNote({
+                command, member, beadId: id, content: formatAncestorDecisionNote(decision, answer),
+                label: `Append operator decision to ancestor ${id} notes`, log,
+            });
+        }
         const released = [];
         for (const [id, e] of [...setAside()]) {
             if (e && e.decisionId === decision.decisionId) {

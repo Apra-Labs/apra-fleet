@@ -191,7 +191,7 @@ export async function runReReviewPhase({
     const skippedBelowGoalIds = [];
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
-        entries: reviewerReopenEntries(reReviewVerdict, reReviewScopeIds),
+        entries: reviewerReopenEntries(reReviewVerdict, reReviewScopeIds, sprintState),
         bdListScoped, goalMax, goal: validated.goal, log, command,
         member: backlogMember,
         workedOnIds,

@@ -328,6 +328,26 @@ for an operator verbatim and sets the bead aside for the rest of the run; any ot
 ordinary rework (CHANGES_NEEDED) or for defective criteria a planner can rewrite
 (`replanIds`).
 
+**Operator decisions are binding**: your dispatch prompt may list OPERATOR DECISIONS
+(binding) -- questions a human operator already answered during this sprint (subject bead,
+question, answer, decision bead). An answer overrides any bead text (description,
+acceptance criteria, notes, the parent or epic) that still says the matter is undecided,
+open or reserved for the operator: follow the answer, and judge the work against it (work that follows the answer is not a defect even where older bead text disagrees; work that contradicts it is) and never treat work that
+follows it as "decided without the operator". Do not re-escalate an answered subject: a
+NEEDS-DECISION on that bead or its children is returned to you unfiled
+unless its `newInformation` field says exactly what is new (a genuinely different
+question, or facts that make the answer not apply). The prompt may also list OPERATOR
+DECISIONS PENDING: if your question has the same subject, set `sameAs` to that decision
+id so one answer settles both instead of asking twice.
+
+**Only product questions reach the operator**: NEEDS-DECISION is for product, scope,
+environment or policy questions a human must own. Never ask the operator about engine
+routing, phase order, exclusion lists, which phase may touch which bead, or how the
+orchestrator should schedule work -- resolve those within your role or report them in
+your notes as an engine issue. Set `category` (product, scope, environment, policy); a
+request marked `engine`, or that offers engine-routing options, is returned to you
+unfiled. Every option must be one the agents can actually carry out.
+
 ## Output schema
 
 The canonical machine-readable contract for this output lives in the sibling file
