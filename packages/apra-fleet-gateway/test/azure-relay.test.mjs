@@ -75,10 +75,13 @@ describe('azure-relay transport inside the gateway (offline)', () => {
 
   test('control channel drop: the listener reconnects and requests work again', async () => {
     const conns = fake.stats.controlConnections;
+    // Hold reconnects off while the no-listener state is observed (the first reconnect is immediate).
+    fake.refuseListeners(true);
     fake.dropListener();
     assert.equal(fake.hasListener(), false);
     const r = await call('/api/whoami');
     assert.equal(r.status, 404, 'while no listener is connected the service answers 404');
+    fake.refuseListeners(false);
     await fake.waitListener(15_000);
     assert.ok(fake.stats.controlConnections > conns);
     assert.equal((await call('/api/whoami')).status, 200);

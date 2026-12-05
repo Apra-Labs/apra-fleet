@@ -329,6 +329,7 @@ export async function startFakeRelay(opts = {}) {
     });
   }
 
+  let refuseListeners = false; // set by refuseListeners(): listen attempts are answered 404
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     const u = new URL(req.url, 'http://x');
@@ -337,6 +338,7 @@ export async function startFakeRelay(opts = {}) {
     if ((m = /^\/\$rv\/([^/]+)$/.exec(u.pathname))) return onRendezvous(req, socket, head, m[1]);
     const prefix = `/$hc/${o.hyco}`;
     if (u.pathname === prefix && action === 'listen') {
+      if (refuseListeners) return socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
       return controlWss.handleUpgrade(req, socket, head, (ws) => onControl(ws, req));
     }
     if (u.pathname.startsWith(`${prefix}/`)) {
@@ -367,6 +369,8 @@ export async function startFakeRelay(opts = {}) {
     },
     // Simulates the control channel dropping (network blip).
     dropListener() { control?.terminate(); },
+    // While on, listener (re)connections are refused, so a test can observe the no-listener state.
+    refuseListeners(on) { refuseListeners = !!on; },
     async close() {
       control?.terminate();
       for (const s of sockets) s.destroy();
