@@ -256,7 +256,9 @@ export function supervisorCommand({ jwksPath, issuer, audience, supervisorPort, 
   const port = supervisorPort !== 8787 ? ` --port ${supervisorPort}` : '';
   const chosen = serveOverride ? { serve: serveOverride, note: null } : defaultSupervisorServe();
   const serve = chosen.serve;
-  const dq = (v) => `"${String(v).replace(/"/g, '\\"')}"`;
+  // A double-quoted argument for "any shell": Windows paths use forward slashes (node and Windows
+  // accept them, and no shell treats them specially), and JSON quoting escapes quotes and backslashes.
+  const dq = (v) => JSON.stringify(String(v).split('\\').join('/'));
   const flags = [`--auth trusted-front`, `--front-jwks ${dq(jwksPath)}`, `--front-issuer ${dq(issuer)}`];
   if (audience !== DEFAULT_AUDIENCE) flags.push(`--front-audience ${dq(audience)}`);
   return {

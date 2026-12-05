@@ -353,8 +353,8 @@ export function createAzureRelayListener({
   firstResponseMs = 55_000,
 }) {
   if (framing !== 'messages' && framing !== 'fragments') throw new Error('framing must be messages or fragments');
-  const isRelayAddress = relayAddressCheck(url);
-  const ctx = { framing, holdMs, firstResponseMs, isRelayAddress };
+  const relayDialUrl = relayDialUrlFor(url);
+  const ctx = { framing, holdMs, firstResponseMs };
   let stopped = false;
   let ws = null;
   let attempt = 0;
@@ -470,13 +470,14 @@ export function createAzureRelayListener({
 
   function dispatch(r, body, controlWs, rv) {
     // A response may be sent over a rendezvous socket opened to r.address: only ever the relay's.
-    if (r.address !== undefined && !isRelayAddress(r.address)) {
+    const rvUrl = r.address === undefined ? undefined : relayDialUrl(r.address);
+    if (rvUrl === null) {
       rv?.close(1008);
       return log('ignored a request whose rendezvous address is not on the relay');
     }
     const headers = {};
     for (const [k, v] of Object.entries(r.requestHeaders || {})) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
-    const req = { id: r.id, method: String(r.method || 'GET').toUpperCase(), target: r.requestTarget || '/', headers, body, address: r.address };
+    const req = { id: r.id, method: String(r.method || 'GET').toUpperCase(), target: r.requestTarget || '/', headers, body, address: rvUrl };
     const res = new RelayResponse({ ctx, req, rv, controlWs });
     Promise.resolve()
       .then(() => onRequest(req, res))
@@ -485,8 +486,9 @@ export function createAzureRelayListener({
 
   // Large request: the full request message (then the body) arrives on a rendezvous socket we open.
   function fetchRendezvousRequest(address) {
-    if (!isRelayAddress(address)) return log('ignored a request whose rendezvous address is not on the relay');
-    const rv = new WebSocket(address,{ perMessageDeflate: false, maxPayload: maxBodyBytes });
+    const target = relayDialUrl(address);
+    if (target === null) return log('ignored a request whose rendezvous address is not on the relay');
+    const rv = new WebSocket(target, { perMessageDeflate: false, maxPayload: maxBodyBytes });
     guardSocket(rv);
     let request = null;
     let delivered = false;
@@ -508,9 +510,9 @@ export function createAzureRelayListener({
   }
 
   async function handleAccept(a) {
-    const address = a.address;
-    if (!isRelayAddress(address)) return log('ignored a sender socket whose address is not on the relay');
-    const parsed = new URL(address);
+    const target = relayDialUrl(a.address);
+    if (target === null) return log('ignored a sender socket whose address is not on the relay');
+    const parsed = new URL(target);
     const path = parsed.pathname.replace(/^\/\$hc\/[^/]+/, '') || '/';
     const query = new URLSearchParams(parsed.search);
     for (const k of [...query.keys()]) if (k.startsWith('sb-hc-')) query.delete(k);
@@ -520,16 +522,16 @@ export function createAzureRelayListener({
     } catch {
       decision = { reject: { status: 500, description: 'error' } };
     }
-    const sep = address.includes('?') ? '&' : '?';
+    const sep = target.includes('?') ? '&' : '?';
     if (decision?.accept) {
-      const sock = new WebSocket(address, { perMessageDeflate: false });
+      const sock = new WebSocket(target, { perMessageDeflate: false });
       sock.on('error', () => {});
       guardSocket(sock);
       sock.once('open', () => decision.accept(sock));
     } else {
       const { status = 401, description = 'unauthorized' } = decision?.reject || {};
       // Connecting with these parameters is how a listener rejects; the service answers HTTP 410 on purpose.
-      const sock = new WebSocket(`${address}${sep}sb-hc-statusCode=${status}&sb-hc-statusDescription=${encodeURIComponent(description)}`);
+      const sock = new WebSocket(`${target}${sep}sb-hc-statusCode=${status}&sb-hc-statusDescription=${encodeURIComponent(description)}`);
       sock.on('error', () => {});
       // Deliberately NO 'unexpected-response' listener: with one, ws leaves the 410 response's
       // connection open and unowned, and the service's later reset of it is an unhandled
@@ -556,29 +558,47 @@ export function createAzureRelayListener({
 
 const HYCO_RE = /^[A-Za-z0-9._~-]+$/;
 
+// One DNS label: an Azure Relay gateway node name such as g1-prod-xx-001-sb.
+const RELAY_NODE_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
 /**
- * Returns a predicate for the rendezvous / accept addresses the relay hands out on the control channel:
- * the gateway only ever dials back to the relay itself. Same scheme as the listener URL, and the
- * listener's host or, for an Azure Relay host, another host in the relay's servicebus domain (the service
- * may name a gateway node). Anything else is ignored, so a control message cannot make the gateway
- * connect to an arbitrary address.
+ * Returns a function that turns a rendezvous / accept address the relay hands out on the control
+ * channel into the URL the gateway actually dials, or null when the address is not the relay's.
+ * The gateway only ever dials back to the relay itself, so the URL is rebuilt rather than used as
+ * given: scheme and host come from the configured listener URL, and only the path and query come
+ * from the message. The one exception is an Azure Relay host, where the service may name another
+ * gateway node in the relay's own servicebus domain: that node must be a single DNS label, and the
+ * dialled host is that label plus the configured domain. Anything else is refused, so a control
+ * message cannot make the gateway connect to an arbitrary address.
  * @param {string} listenUrl
+ * @returns {(address: unknown) => string | null}
  */
-export function relayAddressCheck(listenUrl) {
+export function relayDialUrlFor(listenUrl) {
   const base = new URL(listenUrl);
   const host = base.hostname.toLowerCase();
+  const origin = `${base.protocol}//${base.host}`;
   // <namespace>.servicebus.windows.net, or a national cloud's servicebus domain: the part from
   // ".servicebus." on is the relay's own domain.
   const at = host.indexOf('.servicebus.');
   const relayDomain = at > 0 ? host.slice(at) : null;
   return (address) => {
     let u;
-    try { u = new URL(String(address)); } catch { return false; }
-    if (u.protocol !== base.protocol || u.username || u.password) return false;
+    try { u = new URL(String(address)); } catch { return null; }
+    if (u.protocol !== base.protocol || u.username || u.password) return null;
+    const rest = `${u.pathname}${u.search}`;
     const h = u.hostname.toLowerCase();
-    if (h === host && u.port === base.port) return true;
-    return relayDomain !== null && h.endsWith(relayDomain) && h.length > relayDomain.length && u.port === '';
+    if (h === host && u.port === base.port) return `${origin}${rest}`;
+    if (relayDomain === null || u.port !== '' || !h.endsWith(relayDomain)) return null;
+    const node = h.slice(0, h.length - relayDomain.length);
+    if (!RELAY_NODE_RE.test(node)) return null;
+    return `${base.protocol}//${encodeURIComponent(node)}${relayDomain}${rest}`;
   };
+}
+
+/** True when the relay handed out an address the gateway will dial (see relayDialUrlFor). */
+export function relayAddressCheck(listenUrl) {
+  const dial = relayDialUrlFor(listenUrl);
+  return (address) => dial(address) !== null;
 }
 
 /** The listener URL for a namespace host and hybrid connection name. */

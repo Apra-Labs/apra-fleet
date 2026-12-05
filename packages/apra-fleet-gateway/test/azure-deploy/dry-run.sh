@@ -91,6 +91,9 @@ first)
   expect '"value": "fleet.operator"'
   expect '"value": "fleet.admin"'
   expect '"requestedAccessTokenVersion": 2'
+  # The scope and role ids reach 02 through the helper's ids file (never by evaluating its output).
+  grep -Eq 'scope id: (<new-uuid>|[0-9a-f-]{36})   role ids: fleet\.viewer=(<new-uuid>|[0-9a-f-]{36}) fleet\.operator=(<new-uuid>|[0-9a-f-]{36}) fleet\.admin=(<new-uuid>|[0-9a-f-]{36})$' "$OUT" \
+    || { echo "FAIL: 02 did not read the scope and role ids"; grep -n 'scope id' "$OUT"; exit 1; }
   expect "assign fleet.admin to alice@example.com"
   expect '"preset": "entra"'
   expect '"type": "azure-relay"'

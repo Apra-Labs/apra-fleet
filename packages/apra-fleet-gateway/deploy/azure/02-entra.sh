@@ -127,9 +127,14 @@ MODE=plan; [ "$APPLY" = 1 ] && MODE=apply
 step "API app registration: $API_APP_NAME"
 ensure_app "$API_APP_NAME"; API_OBJ="$APP_OBJ"; API_APP_ID="$APP_ID"
 cp "$TMP/existing.json" "$TMP/api-existing.json"
-eval "$(node "$HELPER" api "$(W api-existing.json)" "$API_APP_ID" "$(W api-body.json)" "$MODE")"
+node "$HELPER" api "$(W api-existing.json)" "$API_APP_ID" "$(W api-body.json)" "$MODE" "$(W api-ids.json)" \
+  || die "could not build the API app body (see the error above)"
+SCOPE_ID="$(jget .SCOPE_ID < "$TMP/api-ids.json")"
 ROLE_SUMMARY=""
-for R in $VALID_ROLES; do V="ROLE_ID_${R//./_}"; ROLE_SUMMARY+=" $R=${!V}"; done
+for R in $VALID_ROLES; do
+  V="ROLE_ID_${R//./_}"; printf -v "$V" '%s' "$(jget ".$V" < "$TMP/api-ids.json")"
+  ROLE_SUMMARY+=" $R=${!V}"
+done
 say "  scope id: $SCOPE_ID   role ids:$ROLE_SUMMARY"
 say "  step 1/2: identifier URI, token version 2, scope '$SCOPE_NAME', app roles"
 retry 3 patch_app "$API_OBJ" "$TMP/api-body.json" || die "Graph PATCH of the API app failed (see the error above)"

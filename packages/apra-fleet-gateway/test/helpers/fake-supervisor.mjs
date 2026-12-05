@@ -29,6 +29,9 @@ function verifyAssertion(token, { jwksPath, issuer, audience }) {
   return { header, claims };
 }
 
+const BIG_BODY_MAX = 10 * 1024 * 1024;
+let BIG_BODY = null;
+
 /**
  * @param {{ jwksPath: string, issuer: string, audience?: string }} o
  */
@@ -84,9 +87,11 @@ export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-
       return res.end('{}');
     }
     if (u.pathname === '/big') {
-      const n = Math.min(Number(u.searchParams.get('bytes')) || 0, 10 * 1024 * 1024);
+      // A slice of one preallocated buffer: the request picks how much of it is sent, never how much is allocated.
+      BIG_BODY ??= Buffer.alloc(BIG_BODY_MAX, 'x');
+      const n = Math.max(0, Math.min(Math.floor(Number(u.searchParams.get('bytes'))) || 0, BIG_BODY_MAX));
       res.writeHead(200, { 'content-type': 'text/plain' });
-      return res.end('x'.repeat(n));
+      return res.end(BIG_BODY.subarray(0, n));
     }
     if (u.pathname === '/events') { // a small SSE stream: 3 events 300 ms apart
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });

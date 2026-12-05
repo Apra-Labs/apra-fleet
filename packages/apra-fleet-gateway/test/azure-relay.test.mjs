@@ -9,7 +9,7 @@ import { startFakeSupervisor } from './helpers/fake-supervisor.mjs';
 import { startDevIdp, DEV_ROLE_MAP, DEV_AUDIENCE } from './helpers/dev-idp.mjs';
 import { spawnGateway, writeConfig, mkTmp, rmTmp, sleep, waitFor } from './helpers/common.mjs';
 import {
-  createAzureRelayListener, parseAzOutput, azCliTokenProvider, buildAzCommand, createTokenProvider, stripHybridConnection, relayListenUrl, relayAddressCheck,
+  createAzureRelayListener, parseAzOutput, azCliTokenProvider, buildAzCommand, createTokenProvider, stripHybridConnection, relayListenUrl, relayAddressCheck, relayDialUrlFor,
 } from '../src/transports/azure-relay.mjs';
 
 const MB5 = 5 * 1024 * 1024;
@@ -266,6 +266,13 @@ describe('azure-relay listener (offline, direct)', () => {
       'wss://ns.servicebus.windows.net:8443/x', 'wss://u:p@ns.servicebus.windows.net/x', 'http://ns.servicebus.windows.net/x', 'not a url', undefined]) {
       assert.equal(azure(bad), false, String(bad));
     }
+    assert.equal(azure('wss://a.b.servicebus.windows.net/x'), false, 'a node is one DNS label');
+    assert.equal(azure('wss://-bad.servicebus.windows.net/x'), false);
+    const dial = relayDialUrlFor('wss://NS.servicebus.windows.net/$hc/hc1');
+    assert.equal(dial('wss://ns.servicebus.windows.net:443/$hc/hc1?sb-hc-id=1#frag'), 'wss://ns.servicebus.windows.net/$hc/hc1?sb-hc-id=1',
+      'the dialled URL is rebuilt from the configured origin plus path and query');
+    assert.equal(dial('wss://G1-prod-node.servicebus.windows.net/$hc/hc1?sb-hc-action=accept'), 'wss://g1-prod-node.servicebus.windows.net/$hc/hc1?sb-hc-action=accept');
+    assert.equal(dial('wss://evil.example.test/$hc/hc1'), null);
     const local = relayAddressCheck('ws://127.0.0.1:4000/$hc/hc1');
     assert.equal(local('ws://127.0.0.1:4000/$rv/1'), true);
     assert.equal(local('ws://127.0.0.1:4001/$rv/1'), false);
