@@ -38,6 +38,7 @@
 import type { Agent, VcsCredentialRecord } from '../types.js';
 import { listVcsCredentials, type VcsCredentialEntry } from './vcs-credential-record.js';
 import { detectVcsProviderFromRemoteUrl } from '../utils/vcs-provider-detect.js';
+import { isSafeGitCredentialScope } from '../os/os-commands.js';
 
 export type VcsProviderName = VcsCredentialRecord['provider'];
 
@@ -107,8 +108,10 @@ export function parseCredentialUrl(raw: unknown): CredentialUrl | null {
   const url = String(raw ?? '').trim();
   if (!url) return null;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
-    // scp-like: [user@]host:path (never a Windows drive letter).
-    const m = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)(.+)$/.exec(url);
+    // scp-like: [user@]host:path (never a Windows drive letter). The user may
+    // not hold ':' and the path may not hold '@', so a scheme-less
+    // 'user:secret@host/path' is refused rather than misread as a host.
+    const m = /^(?:[^@:/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)([^@]+)$/.exec(url);
     if (!m || m[1].length < 2) return null;
     return sshToHttps(m[1], segments(m[2]));
   }
@@ -189,7 +192,9 @@ export function compareCredentialOrder(a: OrderedEntry, b: OrderedEntry): number
 export function gitRegisteredEntries(entries: VcsCredentialEntry[]): VcsCredentialEntry[] {
   const labeled = entries.filter(e => e.label !== undefined && e.scopeUrl !== undefined);
   const ownScopes = new Set(labeled.filter(e => e.memberScoped).map(e => e.scopeUrl!));
-  return labeled.filter(e => e.memberScoped || ownScopes.has(e.scopeUrl!));
+  // A legacy scope recorded before scope validation existed is skipped rather
+  // than allowed to break the whole prefix.
+  return labeled.filter(e => e.memberScoped || (ownScopes.has(e.scopeUrl!) && isSafeGitCredentialScope(e.scopeUrl!)));
 }
 
 /**
@@ -215,7 +220,8 @@ export interface ResolvedVcsCredential {
   label: string;
   scopeUrl: string | null;
   provider: VcsProviderName;
-  memberScoped: boolean;
+  /** null when the member records nothing for the label (provider default). */
+  memberScoped: boolean | null;
   expiresAt: string | null;
 }
 
@@ -262,7 +268,7 @@ export function describeVcsCredential(c: ResolvedVcsCredential, now: number = Da
   const exp = c.expiresAt
     ? (Date.parse(c.expiresAt) <= now ? `EXPIRED ${c.expiresAt}` : `expires ${c.expiresAt}`)
     : 'no recorded expiry';
-  return `label '${c.label}' (scope ${c.scopeUrl ?? '(none)'}, ${c.memberScoped ? 'member-scoped' : 'machine-wide legacy helper'}, ${exp})`;
+  return `label '${c.label}' (scope ${c.scopeUrl ?? '(none)'}, ${c.memberScoped === null ? 'no record on the member' : c.memberScoped ? 'member-scoped' : 'machine-wide legacy helper'}, ${exp})`;
 }
 
 const LABEL_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -274,7 +280,10 @@ const LABEL_RE = /^[a-zA-Z0-9_-]{1,64}$/;
  * for a legacy <org>.visualstudio.com host.
  */
 export function provisionFixFor(memberName: string, provider: VcsProviderName, url: CredentialUrl): string {
-  const owner = /\.visualstudio\.com$/.test(url.hostname) ? undefined : url.path[0];
+  // Only a plain segment is quoted into the fix text: a crafted remote must
+  // not inject quotes or line breaks into it.
+  const first = url.path[0];
+  const owner = /\.visualstudio\.com$/.test(url.hostname) || !first || !/^[A-Za-z0-9._~-]{1,100}$/.test(first) ? undefined : first;
   const scope = `${url.scheme}://${url.host}${owner ? `/${owner}` : ''}`;
   const label = owner && LABEL_RE.test(owner) ? owner : provider;
   return `provision_vcs_auth(member_name="${memberName}", provider="${provider}", label="${label}", scope_url="${scope}", ...)`;
@@ -313,7 +322,7 @@ export function resolveVcsCredential(agent: Agent, rawUrl: string): VcsCredentia
     return {
       ok: true, url: url.display, via: 'provider-default',
       label: provider, scopeUrl: rec?.scopeUrl ?? null, provider,
-      memberScoped: rec?.memberScoped === true, expiresAt: rec?.expiresAt ?? null,
+      memberScoped: rec ? rec.memberScoped === true : null, expiresAt: rec?.expiresAt ?? null,
     };
   }
   if (labeled.length === 0) {
@@ -339,13 +348,28 @@ export function resolveVcsCredential(agent: Agent, rawUrl: string): VcsCredentia
   }
   if (candidates.length === 0) {
     const fix = provisionFixFor(agent.friendlyName, provider, url);
+    // Git still gets an excluded legacy helper from the global config for
+    // this URL (the dispatch prefix resets only the member's own scopes), so
+    // say so rather than let pushes and direct-token calls disagree silently.
+    const legacyStillUsedByGit = considered.some((c) => {
+      if (c.memberScoped !== false || !c.scopeUrl) return false;
+      const scope = parseCredentialUrl(c.scopeUrl);
+      return scope !== null && scopeMatchesUrl(scope, url);
+    });
     return {
       ok: false, reason: 'no_matching_credential', url: url.display, provider, considered, fix,
       message: `member '${agent.friendlyName}' holds no ${provider} credential whose scope covers ${url.display}`
-        + ` (considered: ${considered.map(c => `${describeVcsCredential(c)}: ${c.why}`).join('; ')}). Fix: ${fix}`,
+        + ` (considered: ${considered.map(c => `${describeVcsCredential(c)}: ${c.why}`).join('; ')}).`
+        + (legacyStillUsedByGit
+          ? ' Git on this member still falls back to that machine-wide legacy helper for this URL, so pushes may work while direct-token calls (PR, REST probes) are refused.'
+          : '')
+        + ` Fix: ${fix}`,
     };
   }
-  const best = [...candidates].sort((a, b) =>
-    scopeSpecificity(b.scopeUrl!) - scopeSpecificity(a.scopeUrl!) || compareWithinScope(a, b))[0];
+  // Exactly git's choice: the first helper of the LAST matching scope group in
+  // git emission order (compareCredentialOrder, the order vcs-git-env uses).
+  const ordered = [...candidates].sort(compareCredentialOrder);
+  const lastScope = ordered[ordered.length - 1].scopeUrl;
+  const best = ordered.find(e => e.scopeUrl === lastScope)!;
   return { ok: true, url: url.display, via: 'scope', ...describe(best) };
 }

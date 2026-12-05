@@ -179,7 +179,7 @@ describe('resolveVcsCredential', () => {
 
   it('back-compat: no recorded labelled credential for the provider reads the provider-named label', () => {
     const preLabel = makeTestAgent({ friendlyName: 'm0', vcsProvider: 'bitbucket' });
-    expect(resolveVcsCredential(preLabel, 'https://bitbucket.org/ws/r.git')).toMatchObject({ ok: true, label: 'bitbucket', via: 'provider-default', memberScoped: false });
+    expect(resolveVcsCredential(preLabel, 'https://bitbucket.org/ws/r.git')).toMatchObject({ ok: true, label: 'bitbucket', via: 'provider-default', memberScoped: null });
   });
 
   it('three members on one machine (Bitbucket, GitHub, Azure DevOps) each resolve only their own credential', () => {
@@ -234,5 +234,46 @@ describe('describeVcsCredential / provisionFixFor', () => {
       .toBe('provision_vcs_auth(member_name="m", provider="azure-devops", label="azure-devops", scope_url="https://orga.visualstudio.com", ...)');
     expect(provisionFixFor('m', 'bitbucket', parseCredentialUrl('https://bitbucket.org/ws/r.git')!))
       .toBe('provision_vcs_auth(member_name="m", provider="bitbucket", label="ws", scope_url="https://bitbucket.org/ws", ...)');
+  });
+});
+
+describe('review hardening', () => {
+  it('a scheme-less user:secret@host/path is refused, never displayed', () => {
+    expect(parseCredentialUrl('user:fake-secret@github.com/o/r.git')).toBeNull();
+    const r = resolveVcsCredential(member({}), 'user:fake-secret@github.com/o/r.git');
+    expect(r).toMatchObject({ ok: false, reason: 'url_invalid' });
+    expect(JSON.stringify(r)).not.toContain('fake-secret');
+  });
+
+  it('the fix text never quotes an unsafe path segment', () => {
+    const fix = provisionFixFor('m', 'github', parseCredentialUrl('https://github.com/a%22b%0Ac/r.git')!);
+    expect(fix).toBe('provision_vcs_auth(member_name="m", provider="github", label="github", scope_url="https://github.com", ...)');
+  });
+
+  it('two scope strings for one path (trailing slash): the resolver picks exactly what git uses', () => {
+    const a = member({
+      zz: { provider: 'github', scopeUrl: 'https://github.com/contoso', memberScoped: true },
+      aa: { provider: 'github', scopeUrl: 'https://github.com/contoso/', memberScoped: true },
+    });
+    const url = 'https://github.com/contoso/app.git';
+    expect(resolveVcsCredential(a, url)).toMatchObject({ ok: true, label: gitChoice(a, url)! });
+  });
+
+  it('a legacy helper excluded for isolation is named as still used by git', () => {
+    const a = member({
+      'azure-devops': { provider: 'azure-devops', scopeUrl: 'https://dev.azure.com' },
+      orgb: { provider: 'azure-devops', scopeUrl: 'https://dev.azure.com/orgb', memberScoped: true },
+    });
+    const r = resolveVcsCredential(a, 'https://dev.azure.com/orga/p/_git/r');
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.message).toContain('Git on this member still falls back to that machine-wide legacy helper');
+    expect(gitChoice(a, 'https://dev.azure.com/orga/p/_git/r')).toBeNull();
+  });
+
+  it('the provider default reports no record rather than a legacy helper', () => {
+    const r = resolveVcsCredential(makeTestAgent({ friendlyName: 'm0', vcsProvider: 'github' }), 'https://github.com/o/r');
+    expect(r).toMatchObject({ ok: true, memberScoped: null });
+    if (r.ok) expect(describeVcsCredential(r)).toContain('no record on the member');
   });
 });

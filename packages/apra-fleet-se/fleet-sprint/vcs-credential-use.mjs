@@ -53,5 +53,36 @@ export function credentialFixSuffix(handoff) {
  */
 export function credentialUrlForLog(handoff, url = '') {
     if (handoff && typeof handoff.requestedUrl === 'string' && handoff.requestedUrl) return handoff.requestedUrl;
-    return String(url || '').replace(/\/\/[^/@\s]*@/, '//');
+    // Everything up to the first '@' after the scheme is masked, even a
+    // password holding an unencoded '/': over-masking an odd URL is safer
+    // than printing part of a secret.
+    return String(url || '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@\s]*@/i, '$1');
+}
+
+// Reasons for which nothing was dispatched because the credential read failed.
+const READ_FAILURE_REASONS = new Set(['credential_read_failed', 'credential_empty', 'username_empty']);
+
+/**
+ * vcs_credential_exec selected by `url` (the server resolves the member
+ * credential git uses for it), else by `label`.
+ *
+ * Version skew: a fleet server that predates `url` drops the unknown key and
+ * reads the UNLABELLED helper instead. Its result carries no
+ * credentialResolvedBy field. When such a result is a credential-read
+ * failure (nothing was dispatched), the call is repeated once with the
+ * fallback label -- the provider-named label every caller used before URL
+ * selection -- so a new engine on an old server behaves as before.
+ *
+ * @param {object} fleetApi
+ * @param {{ member_name: string, url?: string, label?: string, command: string }} args
+ * @returns {Promise<object>} the vcs_credential_exec result
+ */
+export async function vcsCredentialExecSelected(fleetApi, { member_name, url, label, command }) {
+    if (!url) return fleetApi.vcsCredentialExec({ member_name, label, command });
+    const res = await fleetApi.vcsCredentialExec({ member_name, url, command });
+    const h = res && res.structuredContent;
+    if (label && h && h.ok === false && h.credentialResolvedBy === undefined && READ_FAILURE_REASONS.has(h.reason)) {
+        return fleetApi.vcsCredentialExec({ member_name, label, command });
+    }
+    return res;
 }

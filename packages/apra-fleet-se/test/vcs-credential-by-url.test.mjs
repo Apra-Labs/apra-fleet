@@ -57,6 +57,7 @@ describe('vcs-credential-use helpers', () => {
         assert.equal(credentialFixSuffix(ORGA), ` Fix: ${ORGA.credentialFix}`);
         assert.equal(credentialFixSuffix({}), '');
         assert.equal(credentialUrlForLog(null, 'https://user:fake-secret@github.com/o/r.git'), 'https://github.com/o/r.git');
+        assert.equal(credentialUrlForLog(null, 'https://user:fake/secret@github.com/o/r.git'), 'https://github.com/o/r.git');
         assert.equal(credentialUrlForLog(ORGA, ADO_REMOTE), ADO_URL);
     });
 });
@@ -103,6 +104,29 @@ describe('Publish PR (raiseVcsPrForMember) selects the credential by the PR repo
         assert.match(res.error, /HTTP 401/);
         assert.match(res.error, /\[credential used: label 'gh-contoso' \(scope https:\/\/github\.com\/contoso, member-scoped, EXPIRED 2020-01-01T00:00:00\.000Z\)\]/);
         assert.match(res.error, /Fix: provision_vcs_auth\(member_name="gh-m", provider="github", label="gh-contoso"/);
+        // The URL resolves to 'gh-contoso', not the provider-named 'github' the
+        // self-heal re-provisions: no pointless re-provision and retry.
+        assert.match(res.error, /re-provisioning 'github' would not change it/);
+        assert.equal(api.provisionCalls.length, 1, 'only the initial provision; no self-heal');
+        assert.equal(api.execCalls.length, 1, 'no retry with the same credential');
+    });
+
+    test('an older server that ignores url (no credentialResolvedBy): retried once with the provider-named label', async () => {
+        const api = fleet((args) => (args.url
+            ? { content: [{ text: '[FAIL] read' }], structuredContent: { ok: false, reason: 'credential_read_failed', exitCode: 1, stdout: '', stderr: '' } }
+            : rest(201, { number: 9, html_url: 'https://github.com/contoso/widgets/pull/9' })));
+        const res = await raiseVcsPrForMember({ fleetApi: api, command, member: 'gh-m', base: 'main', head: 'feat/x', title: 't', body: 'b', logPrefix: 'p' });
+        assert.equal(res.ok, true);
+        assert.equal(api.execCalls.length, 2);
+        assert.equal(api.execCalls[0].url, GH_REMOTE);
+        assert.deepEqual([api.execCalls[1].url, api.execCalls[1].label], [undefined, 'github']);
+    });
+
+    test('a new server that resolved by url and failed the read is NOT retried with a label', async () => {
+        const api = fleet(() => ({ content: [{ text: '[FAIL] read' }], structuredContent: { ok: false, reason: 'credential_read_failed', exitCode: 1, stdout: '', stderr: '', ...GH_EXPIRED } }));
+        await raiseVcsPrForMember({ fleetApi: api, command, member: 'gh-m', base: 'main', head: 'feat/x', title: 't', body: 'b', logPrefix: 'p' }).catch(() => {});
+        assert.ok(api.execCalls.length >= 1);
+        assert.ok(api.execCalls.every((c) => c.label === undefined), JSON.stringify(api.execCalls));
     });
 
     test('no credential covers the URL: no PR, authFailure, and the server\'s fix is surfaced', async () => {
@@ -183,6 +207,27 @@ describe('VCS preflight probes the credential resolved for the origin URL', () =
         assert.equal(errors.length, 1, h.logs.join('\n'));
         assert.match(errors[0], /no credential of the member covers its origin https:\/\/dev\.azure\.com\/orga\/proj\/_git\/repo/);
         assert.match(errors[0], /provision_vcs_auth\(member_name="ado-local", provider="azure-devops", label="orga"/);
+    });
+});
+
+describe('preflight provider follows the origin URL; the registered provider is only a default', () => {
+    test('a member registered for bitbucket whose origin is on github.com is not probed as a Bitbucket member', async () => {
+        const tools = [];
+        const callTool = async (name, args) => {
+            tools.push({ name, args });
+            if (name === 'member_detail') return { content: [{ text: JSON.stringify({ type: 'local', os: 'linux', shell: '', vcsProvider: 'bitbucket' }) }] };
+            return { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', expiresAt: null } };
+        };
+        const logs = [];
+        const ensure = createVcsAuthPreflightCallback({
+            callTool,
+            command: async (cmd) => (cmd === 'git remote get-url origin' ? { ok: true, output: 'https://user:fake-secret@github.com/contoso/widgets.git', error: null } : { ok: true, output: '', error: null }),
+            log: (m) => logs.push(m),
+        });
+        await ensure('gh-origin');
+        assert.ok(!tools.some((t) => t.name === 'vcs_credential_exec' && /api\.bitbucket\.org/.test(t.args.command || '')), 'no Bitbucket REST probe');
+        assert.ok(!logs.some((l) => /provider 'bitbucket'/.test(l)), logs.join('\n'));
+        for (const l of logs) assert.ok(!l.includes('fake-secret'), l);
     });
 });
 

@@ -18,7 +18,7 @@ import { LLM_AUTH_SELF_HEAL_REMEDY } from './errors.mjs';
 import { resolveVcsPayloadDir, memberPayloadPath, execVcsWithPayload } from './vcs-payload.mjs';
 import { publishPrOverflowComments } from './pr-overflow-comments.mjs';
 import { classifyPrResponseBody, unmappedPrResponseFailure } from './vcs-providers/index.mjs';
-import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog } from './vcs-credential-use.mjs';
+import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog, vcsCredentialExecSelected } from './vcs-credential-use.mjs';
 
 /**
  * Best-effort, GENERIC extraction of an "owner/repo" string from a git remote
@@ -1490,6 +1490,20 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             }
         }
 
+        // The self-heal re-provisions the provider-named label. When the PR's
+        // URL resolves to a DIFFERENT label (a more specific scope the member
+        // also holds), re-provisioning cannot change the credential used, so
+        // say so with the fix for the credential that was used instead of
+        // retrying with the same one.
+        const resolvedOther = !!lastHandoff && lastHandoff.credentialResolvedBy === 'url'
+            && typeof lastHandoff.credentialLabel === 'string' && lastHandoff.credentialLabel !== credentialLabel;
+        if (authFailed && !authHealAttempted && resolvedOther) {
+            const why = await statusHint(parsedResponse);
+            const message = `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]`
+                + ` -- the repository URL resolves to that credential, not to the '${credentialLabel}' credential the sprint provisions, so re-provisioning '${credentialLabel}' would not change it; renew the credential used.${credentialFixSuffix(lastHandoff)}`;
+            log(`${logPrefix}: PR creation for member '${member}' was refused and no self-heal applies: ${message}`);
+            return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: true };
+        }
         if (authFailed && !authHealAttempted) {
             authHealAttempted = true;
             log(`${logPrefix}: PR creation returned an auth-classified failure (HTTP ${status ?? '(unknown)'}) for member '${member}'; re-provisioning a push+pr credential and retrying once (command: ${built.logSafeCommand}): ${errorText}`);
@@ -2008,7 +2022,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
             try {
                 // Selected by the origin URL: the server resolves the credential
                 // git uses for it, which is what Publish PR will read too.
-                const execRes = await fleetApi.vcsCredentialExec({ member_name: member, url: remoteUrl, command: built.command });
+                const execRes = await vcsCredentialExecSelected(fleetApi, { member_name: member, url: remoteUrl, label, command: built.command });
                 handoff = (execRes && execRes.structuredContent) || {};
                 if (handoff.reason === 'no_matching_credential') handoff = { ...handoff, text: resultText(execRes) };
             } catch (err) {

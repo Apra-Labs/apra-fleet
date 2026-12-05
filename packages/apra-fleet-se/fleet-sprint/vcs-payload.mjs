@@ -40,6 +40,7 @@ import path from 'path';
 import { MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { getSeCommands } from './se-os-commands.mjs';
 import { resultText } from './mcp-result.mjs';
+import { vcsCredentialExecSelected } from './vcs-credential-use.mjs';
 
 /** Work-folder-relative subdirectory request bodies are staged in. Shared
  *  with member-call.mjs's args files: one excluded, engine-owned scratch dir. */
@@ -158,9 +159,8 @@ export async function execVcsWithPayload({ fleetApi, command, member, label, url
     const payload = built && built.payload;
     // The credential selector: the URL when known (the server resolves the
     // credential git uses for it), else the explicit label. Never both.
-    const selector = url ? { url } : { label };
     if (!payload) {
-        return fleetApi.vcsCredentialExec({ member_name: member, ...selector, command: built.command });
+        return vcsCredentialExecSelected(fleetApi, { member_name: member, url, label, command: built.command });
     }
     if (!fleetApi || typeof fleetApi.sendFiles !== 'function') {
         return stagingFailure(member, label, 'this fleet client exposes no send_files tool, and request bodies are never sent inline on the command line. Upgrade the fleet server/client.');
@@ -201,7 +201,7 @@ export async function execVcsWithPayload({ fleetApi, command, member, label, url
                 try { fs.rmSync(localDir, { recursive: true, force: true }); } catch { /* ignore */ }
             }
         }
-        return await fleetApi.vcsCredentialExec({ member_name: member, ...selector, command: built.command });
+        return await vcsCredentialExecSelected(fleetApi, { member_name: member, url, label, command: built.command });
     } finally {
         // Even after a failed send_files: a partial delivery may have landed.
         await runMember(cmds.removeFile(relPath), 'delete the staged VCS request body');

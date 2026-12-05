@@ -39,7 +39,7 @@ import {
 } from './vcs-auth.mjs';
 import { resolveMemberTarget } from './member-target.mjs';
 import { resultText } from './mcp-result.mjs';
-import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog } from './vcs-credential-use.mjs';
+import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog, vcsCredentialExecSelected } from './vcs-credential-use.mjs';
 
 /** Gate outcomes. Only PASS is a pass; everything else is a recorded non-pass. */
 export const CI_GATE_OUTCOME = Object.freeze({
@@ -344,7 +344,7 @@ export function createCiGateContextResolver({ fleetApi, command, backlogMember, 
         repo = repo || parseOwnerRepoFromRemoteUrl(originUrl);
         const { os, shell } = await resolveMemberTarget({ fleetApi, member: backlogMember, log });
         const transport = async (built) => {
-            const execRes = await fleetApi.vcsCredentialExec({ member_name: backlogMember, url: originUrl, command: built.command });
+            const execRes = await vcsCredentialExecSelected(fleetApi, { member_name: backlogMember, url: originUrl, label, command: built.command });
             const handoff = (execRes && execRes.structuredContent) || {};
             if (handoff.ok && !credentialLogged) {
                 credentialLogged = true;
