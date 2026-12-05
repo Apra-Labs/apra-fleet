@@ -130,6 +130,9 @@ NODE_BIN="$(command -v node || true)"; AZ_BIN="$(command -v az || true)"
 [ -n "$NODE_BIN" ] || die "node not found on PATH"
 [ -n "$AZ_BIN" ] || die "az not found on PATH (the gateway uses it for its relay token)"
 SVC_PATH="$(dirname "$NODE_BIN"):$(dirname "$AZ_BIN")"
+# The supervisor also runs bd, git, dolt and the members' tools: its script keeps this shell's whole
+# PATH (single quotes escaped), so it finds them under a service manager too.
+SUP_PATH_Q="$(printf '%s' "$PATH" | sed "s/'/'\\\\''/g")"
 
 GW_SH="$(cat <<EOF
 #!/usr/bin/env bash
@@ -157,7 +160,7 @@ SUP_SH="$(cat <<EOF
 # Written by deploy/azure/03-gateway-config.sh: runs supervisor '$HYCO_NAME' in trusted-front mode, in
 # the foreground (by hand, or from systemd / launchd).
 $( [ -n "$DATA_DIR_W" ] && printf "export FLEET_SE_DATA_DIR='%s'" "$DATA_DIR_W" )
-export PATH='$SVC_PATH':"\$PATH"
+export PATH='$SVC_PATH:$SUP_PATH_Q':"\$PATH"
 exec '$NODE_BIN' '$SERVE_W' $SUP_FLAGS
 EOF
 )"
@@ -214,7 +217,7 @@ say "  1) create this gateway's signing key and see the matching supervisor sett
 say "       node '$BIN_W' keys --config '$OUT_W'"
 say "  2) start the supervisor in trusted-front mode, on loopback ($SUPERVISOR_URL), in its own terminal"
 say "     (first stop any supervisor already on that port that is not in trusted-front mode, and remove its auto-start;"
-say "     curl -s $SUPERVISOR_URL/api/whoami shows the mode, curl -X POST $SUPERVISOR_URL/api/shutdown stops it):"
+say "     curl -s $SUPERVISOR_URL/api/whoami shows the mode, curl -sS -X POST -H 'Content-Type: application/json' -d '{}' $SUPERVISOR_URL/api/shutdown stops it):"
 say "       ${DATA_ENV}FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='$JWKS_W' FLEET_SUPERVISOR_FRONT_ISSUER='$GATEWAY_ISSUER' node '$SERVE_W' --foreground$PORT_FLAG --beads-dir $BEADS_ARG"
 [ -z "$SERVE_NOTE" ] || say "$SERVE_NOTE"
 say "     (FLEET_SUPERVISOR_FRONT_AUDIENCE keeps its default, fleet-supervisor, which is also the gateway's default.)"

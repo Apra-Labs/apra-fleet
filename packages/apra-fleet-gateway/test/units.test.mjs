@@ -508,6 +508,9 @@ describe('front units', () => {
     status = 200; mode = 'trusted-front';
     assert.equal(await g.check(), null);
     assert.equal(calls, 5, 'an unreachable result is not cached');
+    // A timeout (a busy supervisor would still receive the forwarded request) is refused, not ignored.
+    const slow = createSupervisorModeGuard({ url: 'http://127.0.0.1:8787', fetchImpl: async () => { throw Object.assign(new Error('t'), { name: 'TimeoutError' }); } });
+    assert.equal((await slow.check()).body.reason, 'its auth mode could not be read (timeout)');
   });
 
   test('the in-flight cap answers 503 overloaded', async () => {

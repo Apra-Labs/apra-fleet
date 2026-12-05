@@ -189,7 +189,7 @@ HTTP 503). See what is there:
 
 ```bash
 curl -s http://127.0.0.1:8787/api/whoami     # no answer: the port is free; "mode":"trusted-front": already right
-curl -X POST http://127.0.0.1:8787/api/shutdown   # [YOU approve] stops a supervisor in another mode
+curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8787/api/shutdown   # [YOU approve] stops a supervisor in another mode
 ```
 
 Also remove whatever starts that supervisor automatically, or it takes the port again at the next log-on:
@@ -328,9 +328,11 @@ user's `~/.azure-fleet-gateway`. Step 7 (`03-gateway-config.sh --apply`) wrote s
   supervisor.
 
 `start-supervisor.*` is written only when you pass `--beads-dir` to 03. The supervisor scripts use
-`--foreground`, so the service manager owns the process. The `.sh` scripts run node by its absolute path
-and put node's and az's folders on `PATH`, because launchd and systemd start them with a minimal `PATH`;
-if you later move node or az, run 03 `--apply` again.
+`--foreground`, so the service manager owns the process. launchd and systemd start them with a minimal
+`PATH`, so the `.sh` scripts run node by its absolute path and put node's and az's folders on `PATH`;
+`start-supervisor.sh` also keeps the whole `PATH` of the terminal that ran 03 (the supervisor runs `bd`,
+`git`, `dolt` and the members' tools). If you later move or upgrade node (nvm, asdf and volta paths change
+with the version) or install those tools elsewhere, run 03 `--apply` again.
 
 ## Run the gateway as a less privileged user
 

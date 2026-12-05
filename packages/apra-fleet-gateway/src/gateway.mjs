@@ -115,8 +115,13 @@ export function createSupervisorModeGuard({ url, fetchImpl = fetch, ttlMs = SUPE
       } else {
         verdict = { ok: false, reason: `GET /api/whoami answered HTTP ${r.status}` };
       }
-    } catch {
-      verdict = { ok: true, unreachable: true };
+    } catch (e) {
+      // Nothing listening: the forwarded request fails on its own (503 supervisor_unreachable). Anything
+      // else (a timeout above all: a busy supervisor still receives what is forwarded) is refused.
+      const code = e?.cause?.code || e?.code;
+      verdict = ['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code)
+        ? { ok: true, unreachable: true }
+        : { ok: false, reason: `its auth mode could not be read (${e?.name === 'TimeoutError' ? 'timeout' : code || e?.name || 'error'})` };
     }
     const key = verdict.ok ? (verdict.unreachable ? 'unreachable' : 'ok') : verdict.reason;
     if (key !== lastLogged) {

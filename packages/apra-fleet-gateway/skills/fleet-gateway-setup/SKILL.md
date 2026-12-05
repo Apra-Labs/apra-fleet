@@ -73,7 +73,7 @@ Run every command below in bash: `KIT=~/.apra-fleet/gateway/deploy/azure`, then 
 8. **Start.** Ask the operator before starting long-running processes. First check the port:
    `curl -s http://127.0.0.1:8787/api/whoami`. If a supervisor answers with a mode other than
    `trusted-front`, it must go (the gateway refuses to forward to it): ask the operator, then stop it
-   with `curl -X POST http://127.0.0.1:8787/api/shutdown`, and have them remove any auto-start for it
+   with `curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8787/api/shutdown`, and have them remove any auto-start for it
    (a Task Scheduler task such as `ApraFleetSupervisor`, an NSSM service, a systemd unit), or it comes
    back on the next log-on. Then start the supervisor and the gateway with the commands 03 printed
    (the supervisor command has `--foreground`), each as its own background process or terminal.

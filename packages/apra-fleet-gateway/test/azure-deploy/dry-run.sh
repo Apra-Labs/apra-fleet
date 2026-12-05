@@ -99,6 +99,7 @@ first)
   expect "FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS="
   expect "FLEET_SUPERVISOR_FRONT_ISSUER='fleet-gateway' node "
   expect "serve.mjs' --foreground --beads-dir <project>"
+  expect "curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8787/api/shutdown"
   expect "az login --tenant 11111111-1111-1111-1111-111111111111 --use-device-code"
   expect "/_gateway/healthz"
   expect "Dry run only. Re-run with --apply"
@@ -120,9 +121,13 @@ first)
     for f in start-gateway.sh start-supervisor.sh; do
       [ -f "$SUPDIR/$f" ] || { echo "FAIL: 03 --apply did not write $f"; exit 1; }
       grep -qF "exec '$NODE_ABS' " "$SUPDIR/$f" || { echo "FAIL: $f does not run node by its absolute path"; cat "$SUPDIR/$f"; exit 1; }
-      grep -qF "export PATH='$(dirname "$NODE_ABS"):$WORK/bin':\"\$PATH\"" "$SUPDIR/$f" || { echo "FAIL: $f does not put node and az on PATH"; cat "$SUPDIR/$f"; exit 1; }
+      grep -qF "export PATH='$(dirname "$NODE_ABS"):$WORK/bin" "$SUPDIR/$f" || { echo "FAIL: $f does not put node and az on PATH"; cat "$SUPDIR/$f"; exit 1; }
       bash -n "$SUPDIR/$f" || { echo "FAIL: $f is not valid bash"; exit 1; }
     done
+    grep -qF "export PATH='$(dirname "$NODE_ABS"):$WORK/bin':\"\$PATH\"" "$SUPDIR/start-gateway.sh" || { echo "FAIL: start-gateway.sh PATH line"; exit 1; }
+    # The supervisor keeps the whole PATH of the shell that ran 03 (it runs bd, git, dolt, member tools).
+    ( eval "$(grep '^export PATH=' "$SUPDIR/start-supervisor.sh")"; case ":$PATH:" in *":$WORK/bin:"*":/usr/bin:"*) ;; *) exit 1 ;; esac ) \
+      || { echo "FAIL: start-supervisor.sh does not keep the operator's PATH"; cat "$SUPDIR/start-supervisor.sh"; exit 1; }
     grep -qF -- "--foreground --auth trusted-front" "$SUPDIR/start-supervisor.sh" || { echo "FAIL: start-supervisor.sh is not trusted-front in the foreground"; exit 1; }
     [ ! -e "$SUPDIR/keys" ] || { echo "FAIL: 03 created keys"; exit 1; }
   fi
