@@ -222,22 +222,26 @@ const INSTALLED_SERVE = 'node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs
 
 /**
  * How to start the supervisor that this gateway fronts. trusted-front mode exists only in
- * apra-fleet builds that include it, and an installed copy can be older than the checkout the
- * gateway runs from. So prefer the supervisor from the same checkout (a sibling package that has
- * the trusted-front auth module); fall back to the installed path, with a note saying what it needs.
+ * apra-fleet builds that include it. Looks, in order, for a supervisor that has the trusted-front auth
+ * module: the sibling package of an apra-fleet checkout (packages/apra-fleet-se), then the installed
+ * one next to an installed gateway (<install dir>/workflows/fleet-sprint, the layout `apra-fleet
+ * install` writes: the gateway in <install dir>/gateway). Falls back to the default installed path,
+ * with a note saying what it needs.
+ * @param {string} [pkgRoot] - this package's folder (tests pass another one)
  * @returns {{ serve: string, note: string|null }}
  */
-export function defaultSupervisorServe() {
-  const pkgs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const se = path.join(pkgs, 'apra-fleet-se');
-  const serveJs = path.join(se, 'bin', 'serve.mjs');
-  if (fs.existsSync(serveJs) && fs.existsSync(path.join(se, 'src', 'supervisor', 'auth.mjs'))) {
-    return { serve: `node ${shQuote(serveJs)}`, note: null };
+export function defaultSupervisorServe(pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')) {
+  const parent = path.dirname(pkgRoot);
+  for (const se of [path.join(parent, 'apra-fleet-se'), path.join(parent, 'workflows', 'fleet-sprint')]) {
+    const serveJs = path.join(se, 'bin', 'serve.mjs');
+    if (fs.existsSync(serveJs) && fs.existsSync(path.join(se, 'src', 'supervisor', 'auth.mjs'))) {
+      return { serve: `node ${shQuote(serveJs)}`, note: null };
+    }
   }
   return {
     serve: INSTALLED_SERVE,
-    note: 'the installed supervisor must be an apra-fleet build that includes trusted-front mode '
-      + '(check that its src/supervisor/auth.mjs exists); otherwise run bin/serve.mjs from an apra-fleet checkout that has it',
+    note: 'no supervisor with trusted-front mode was found next to this gateway; the installed supervisor must be '
+      + 'apra-fleet 0.4.7 or newer (its src/supervisor/auth.mjs exists): run apra-fleet install',
   };
 }
 

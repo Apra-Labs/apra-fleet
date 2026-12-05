@@ -79,6 +79,18 @@ describe('fleet-gateway CLI', () => {
     assert.match(noIdp.out, /\[FAIL\] identity provider discovery/);
   });
 
+  test('check: a supervisor that is not in trusted-front mode (or predates it) fails the check', async () => {
+    assert.match((await runCli(['check', '--config', cfg])).out, /\[ OK \] supervisor auth mode: trusted-front/);
+    for (const [mode, re] of [['none', /\[FAIL\] supervisor auth mode is "none", not trusted-front/], [null, /\[FAIL\] the supervisor has no \/api\/whoami/]]) {
+      const other = await startFakeSupervisor({ jwksPath: path.join(tmp, 'keys', 'jwks.json'), issuer: 'gw-test', mode });
+      try {
+        const r = await runCli(['check', '--config', cfg], { env: { FLEET_GATEWAY_SUPERVISOR_URL: other.url } });
+        assert.equal(r.code, 1, r.out);
+        assert.match(r.out, re);
+      } finally { await other.close(); }
+    }
+  });
+
   test('run refuses bad configuration before binding anything, naming the setting', async () => {
     const cases = [
       [{ supervisor: { url: 'http://192.0.2.10:8787' }, identity: { preset: 'dev', issuer: idp.issuer }, transport: { type: 'listen' } }, /supervisor.url must be http:\/\/127.0.0.1/],

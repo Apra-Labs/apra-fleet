@@ -1,152 +1,54 @@
-# Deploy fleet-gateway with Azure Relay and Microsoft Entra ID
+# deploy/azure: script reference
 
-This kit publishes a fleet supervisor to the internet from a machine behind a firewall, in **any** Azure
-subscription and Microsoft Entra tenant:
+The step-by-step guide is **[docs/setup-azure.md](../../docs/setup-azure.md)**. This page only describes
+the scripts. An installed apra-fleet has them in `~/.apra-fleet/gateway/deploy/azure/`.
 
-- an Azure Relay namespace with one hybrid connection (the public endpoint browsers use, client
-  authorization off: the gateway validates every request);
-- two Entra app registrations: an API app with the app roles `fleet.viewer`, `fleet.operator`,
-  `fleet.admin`, and a sign-in app (single-page application) whose redirect URI is the gateway's sign-in page;
-- the gateway config file for the machine that runs the gateway and the supervisor.
+Every script is a **dry run** unless `--apply` is given, and no script deletes anything. Run them with
+bash (Git Bash on Windows). `--help` prints a script's own usage.
 
-No storage account and no website: the gateway serves its own sign-in page. Users open
-`https://<relay namespace>.servicebus.windows.net/<hybrid connection>/`.
+## Common behaviour
 
-Every script defaults to a **dry run** that prints what it would change and the exact commands; nothing
-changes until you add `--apply`. No script deletes anything (teardown is at the end, for you to run by hand).
-No script reads or prints keys, connection strings or tokens: everything uses Entra sign-in (RBAC).
+- **Isolated Azure CLI profile:** `AZURE_CONFIG_DIR` defaults to `~/.azure-fleet-gateway`, so the kit's
+  `az login` never touches the machine's default profile. Every subscription-scoped command passes
+  `--subscription`; no script runs `az account set`. `MSYS_NO_PATHCONV=1` stops Git Bash rewriting
+  arguments that start with `/`.
+- **Gateway home** (`FLEET_GATEWAY_HOME`, default `~/.apra-fleet/gateway-home`): the operator's files,
+  outside the install directory so installs and updates never delete them.
 
-Placeholders: `<tenant-id>`, `<subscription-id>`, `myfleet`, `example.com`. Replace them with your own.
+  | File | Written by | Holds |
+  |---|---|---|
+  | `config.env` | you (from `config.example.env`) | tenant, subscription, region, name prefix (shell `KEY=value` syntax) |
+  | `.state.env` | 02 | app registration ids (shared by every supervisor) |
+  | `supervisors/<hyco>/supervisor.env` | 03 | this supervisor's loopback address |
+  | `supervisors/<hyco>/gateway.json` | 03 | this supervisor's gateway config |
+  | `supervisors/<hyco>/start-*.sh`, `start-*.cmd` | 03 | start scripts for a service manager |
+  | `supervisors/<hyco>/keys/` | the gateway (`keys` / `run`) | the gateway's private signing key and public `jwks.json` |
 
-## Overview
+  None holds a secret except `keys/gateway-private.pem`. `CONFIG_FILE=...` / `--config FILE` and
+  `STATE_FILE=...` name other files explicitly.
+- **Older layout:** `config.env`, `.state.env`, `gateway.json` or `keys/` next to the scripts are reported
+  with the commands to move them; they are never used. A script refuses to continue when the old
+  `config.env` (or `.state.env`) exists and the gateway home has none, unless the file is named explicitly.
+- **Supervisors:** one hybrid connection = one supervisor = one gateway. `--hyco NAME` (every script)
+  selects the supervisor; default `HYCO_NAME` from `config.env`, else `fleet`. The name is the URL path
+  `https://<namespace>.servicebus.windows.net/<hyco>/` and the folder `supervisors/<hyco>/`.
 
-```
- 00-prereqs -> 01-infra -> 02-entra -> 03-gateway-config -> (start supervisor + gateway) -> 04-verify
- checks        RG, Relay,   API + sign-in  gateway.json,         you run them                 health, redirect,
-               role         app regs,      start commands                                     sign-in page
-                            roles
-```
+## Scripts
 
-Scripts are run from `packages/apra-fleet-gateway` in Git Bash (Windows) or any bash:
-`deploy/azure/00-prereqs.sh`. Each step below is **[AUTOMATED: script]** (dry run first) or **[MANUAL]**.
+| Script | Dry run (default) | `--apply` | Other options |
+|---|---|---|---|
+| `00-prereqs.sh` | Read-only checks: az and Node versions, sign-in to the isolated profile (prints the `az login --use-device-code` command), subscription visible in the tenant, `Microsoft.Relay` provider, your role on the subscription, whether you may create app registrations | also registers `Microsoft.Relay` | |
+| `01-infra.sh` | Lists the hybrid connections already in the namespace; `az deployment sub what-if` of `infra/main.json` | `az deployment sub create`: resource group, Relay namespace (Standard), the hybrid connection (client authorization off) and *Azure Relay Listener* on it. Incremental: other hybrid connections are untouched | `--listener-principal-id ID`, `--listener-principal-type User\|ServicePrincipal` (default: the signed-in user) |
+| `02-entra.sh` | Looks up the two app registrations by display name; prints every Microsoft Graph body | creates or updates the API app (identifier URI, v2 tokens, scope `access_as_user`, app roles `fleet.viewer`/`fleet.operator`/`fleet.admin`) and the sign-in app (single-page application; this supervisor's redirect URI merged in, existing ones kept), pre-authorizes the sign-in app, creates the service principals, writes `.state.env` | `--assign-role ROLE --user UPN\|OBJECT-ID` (repeatable; every role to every user) |
+| `03-gateway-config.sh` | Prints `gateway.json`, the start commands, and the service commands for this OS; checks the port against the other supervisors in the gateway home | writes the files of `supervisors/<hyco>/` listed above (keys are left alone) | `--supervisor-url http://127.0.0.1:PORT`, `--beads-dir PATH` (also writes `start-supervisor.*`), `--out FILE` (only the config file) |
+| `04-verify.sh` | Prints the four checks and their curl commands | runs them (anonymous, read-only): health `200` through the relay, anonymous page `302` to the sign-in page, sign-in page `200`, sign-in config `200` | |
 
-## Prerequisites
+Helpers: `lib.sh` (sourced by every script), `entra-bodies.mjs` (builds the Graph bodies; keeps existing
+scope and role ids so re-runs never invalidate tokens or assignments), `infra/main.json` (the
+subscription-scope template; no secrets created or output).
 
-| Need | Why |
-|---|---|
-| Azure CLI (`az`) 2.50 or newer | all Azure calls, and the gateway's relay token |
-| Node 22+ | the gateway |
-| Git Bash (or another bash), `curl` | the scripts |
-| An Azure subscription in the Entra tenant of your users | the relay |
+## Tests
 
-Permissions: on the subscription `Owner`, or `Contributor` plus `User Access Administrator` (01 creates one
-role assignment). In Entra: users may register applications (the tenant default), or you hold `Application
-Developer` / `Application Administrator` / `Cloud Application Administrator`. Assigning users to app roles
-from the script needs a role that can manage app role assignments; otherwise 02 prints the portal steps.
-
-## The isolated Azure CLI profile
-
-Every script sets
-
-```
-AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-$HOME/.azure-fleet-gateway}"
-MSYS_NO_PATHCONV=1
-```
-
-so `az login` for this kit lives in its own profile and the machine's default Azure account is never touched.
-Every subscription-scoped command passes `--subscription` explicitly; no script runs `az account set`.
-`MSYS_NO_PATHCONV=1` stops Git Bash from rewriting arguments that start with `/`. The gateway gets its relay
-token from the same profile (start it with `AZURE_CONFIG_DIR` set, as 03 prints).
-
-## Step by step
-
-1. **[MANUAL]** `cp deploy/azure/config.example.env deploy/azure/config.env` and set `TENANT_ID`,
-   `SUBSCRIPTION_ID`, `LOCATION`, `NAME_PREFIX`. Names are derived from the prefix and a stable 5-character
-   suffix; the relay namespace name is globally unique (set `NAME_SUFFIX` if it is taken). `HYCO_NAME`
-   (default `fleet`) is also the URL path and the gateway's published prefix. `config.env` holds no secrets.
-2. **[AUTOMATED: 00-prereqs.sh]** `deploy/azure/00-prereqs.sh`. Read-only. The first time it reports
-   `[FAIL] not logged in` and prints the login command.
-3. **[MANUAL]** Sign in to the isolated profile: `AZURE_CONFIG_DIR="$HOME/.azure-fleet-gateway" az login --tenant <tenant-id>`.
-4. **[AUTOMATED: 00-prereqs.sh]** Again, then `--apply` to register `Microsoft.Relay` if needed. Fix every
-   `[FAIL]` first.
-5. **[AUTOMATED: 01-infra.sh]** Dry run shows `az deployment sub what-if` (`+ Create` for the resource group,
-   namespace, hybrid connection, role assignment; no `- Delete`). `--apply` deploys `infra/main.json`. The
-   listener role goes to you by default; pass `--listener-principal-id` (and `--listener-principal-type
-   ServicePrincipal`) for another identity.
-6. **[AUTOMATED: 02-entra.sh]** `deploy/azure/02-entra.sh --assign-role fleet.admin --user you@example.com`
-   (dry run shows the exact Graph bodies), then with `--apply`. It registers
-   `https://<relay host>/<HYCO_NAME>/_gateway/login` as the sign-in redirect URI (a mismatch gives AADSTS50011)
-   and writes ids only to `deploy/azure/.state.env`.
-7. **[MANUAL, only if 6 reported a refusal]** Role assignment refused: Entra admin center > Enterprise
-   applications > `<prefix>-fleet-gateway-api` > Users and groups > Add. Admin consent needed: App registrations >
-   `<prefix>-fleet-gateway-signin` > API permissions > Grant admin consent. App creation blocked: ask an
-   administrator to create the two registrations exactly as described in docs/identity-providers.md, section
-   B1, then write `API_APP_ID`, `API_SCOPE`, `SPA_APP_ID` into `.state.env` by hand.
-8. **[AUTOMATED: 03-gateway-config.sh]** `--apply` writes `deploy/azure/gateway.json` (Entra preset, relay
-   namespace and hybrid connection, supervisor address) and prints the start commands.
-9. **[MANUAL]** On the machine that runs the supervisor (copy `gateway.json` there if needed; sign in to the
-   isolated profile there too, step 3):
-   1. `node bin/fleet-gateway.mjs keys --config deploy/azure/gateway.json` creates the gateway key in
-      `deploy/azure/keys/` and prints the supervisor command;
-   2. start the supervisor with the command 03 printed (it uses the supervisor from this apra-fleet checkout
-      when that has trusted-front mode, otherwise the installed one, which must be a build that includes it), e.g.
-      `FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=<keys>/jwks.json
-      FLEET_SUPERVISOR_FRONT_ISSUER=fleet-gateway node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project>`;
-   3. start the gateway: `AZURE_CONFIG_DIR=<profile> node bin/fleet-gateway.mjs run --config deploy/azure/gateway.json`.
-      Expected log: `[azure-relay] control channel connected`.
-10. **[AUTOMATED: 04-verify.sh]** `--apply`: health `200`, anonymous page load `302` to the sign-in page,
-    sign-in page `200`, sign-in config `200`.
-11. **[MANUAL]** Open `https://<relay host>/<HYCO_NAME>/` and sign in with a user holding a `fleet.*` role. A
-    user without one sees "No access". Live views update by polling (server-sent events are not relayed).
-
-| 04-verify result | Meaning |
-|---|---|
-| health `404` | no listener: gateway not running, no relay token (not signed in to the isolated profile, or no *Azure Relay Listener* role yet; role assignments can take minutes), or wrong `HYCO_NAME` |
-| config `503` | the gateway cannot reach the provider's discovery document |
-| no response (`000`) | wrong relay host or network |
-
-## Running the gateway as a service (text only, nothing is scripted)
-
-Run it as the same Windows user who ran `az login` for the isolated profile (the token cache lives in that
-user's profile). Task Scheduler: trigger "At log on" (or "At startup" with the user's password), program
-`C:\Program Files\Git\bin\bash.exe`, arguments
-`-lc "cd /c/path/to/apra-fleet/packages/apra-fleet-gateway && AZURE_CONFIG_DIR=<profile> exec node bin/fleet-gateway.mjs run --config deploy/azure/gateway.json >> gateway.log 2>&1"`,
-and "If the task fails, restart every 1 minute". The gateway exits non-zero on a fatal error so the task
-restarts it.
-
-## Cost
-
-Azure Relay Standard: about $0.0134 per hour while a listener is connected (roughly $10 per month for one
-always-on gateway) plus message charges beyond the free allowance (5 GB per month at the time of writing).
-Entra app registrations are free. Prices vary by region and change.
-
-## Security notes
-
-- The hybrid connection accepts **anonymous senders**; the gateway is the only gate (see docs/security.md).
-- `deploy/azure/keys/gateway-private.pem` can impersonate any user towards the supervisor: keep it on the
-  machine, never copy or commit it (on Windows restrict the folder's ACL to the gateway's user). Only
-  `jwks.json` is given to the supervisor. `keys/`, `config.env`, `.state.env` and `gateway.json` are listed in
-  the package's `.gitignore`.
-- The relay listener token comes from the operator's `az` login. For production use a dedicated identity
-  holding only *Azure Relay Listener* on the one hybrid connection (not scripted yet).
-- Enable "Assignment required" on the API's enterprise application to limit who can get a token at all.
-
-## Not verified live
-
-The Entra sign-in page (authorization code + PKCE from the browser) against a real tenant, and listener token
-renewal beyond the first hour. The kit itself is exercised offline only (`test/deploy-dry-run.test.mjs`, dry
-runs against a fake `az`); the first `--apply` is the first time the commands meet Azure.
-
-## Teardown (DESTRUCTIVE: not scripted, run by hand only if you are sure)
-
-Use the isolated profile (`export AZURE_CONFIG_DIR="$HOME/.azure-fleet-gateway"`) and check the names first.
-
-```
-az group delete --subscription <subscription-id> --name <resource-group> --yes   # relay and role assignment
-az ad app delete --id <api-app-id>                                                # ids are in .state.env
-az ad app delete --id <spa-app-id>
-az logout; rm -rf "$HOME/.azure-fleet-gateway"                                    # the isolated profile
-# local files: deploy/azure/config.env, .state.env, gateway.json, keys/ (deleting keys/ ends every session)
-```
-
-Stop the gateway (and any scheduled task) before deleting the relay.
+`test/deploy-dry-run.test.mjs` runs every script in dry run against a fake `az` (`test/azure-deploy/`):
+first deployment, existing apps with explicit `CONFIG_FILE`/`STATE_FILE`, adding a second supervisor,
+and the old-layout check. It fails if any changing `az` call is executed or a dry run writes a file.

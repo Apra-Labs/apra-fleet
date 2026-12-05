@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 04-verify.sh - check the deployment from the outside (read-only; nothing is created or changed).
 #
-# Usage: deploy/azure/04-verify.sh [--apply] [--config FILE]
+# Usage: deploy/azure/04-verify.sh [--apply] [--config FILE] [--hyco NAME]
+#   --hyco     the supervisor to check (default: HYCO_NAME in config.env, else "fleet").
 #   (no flag)  DRY RUN: prints the checks and the exact curl commands; contacts nothing.
 #   --apply    runs the checks against the real relay (read-only, anonymous HTTP requests).
 #

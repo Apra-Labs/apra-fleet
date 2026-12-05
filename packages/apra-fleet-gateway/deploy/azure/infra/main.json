@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "Subscription-scope deployment for the fleet gateway: resource group, Azure Relay namespace (Standard) with one hybrid connection (client authorization off: the gateway validates every request), and the Azure Relay Listener role on it. No storage, no website. No secrets are created or output."
+    "description": "Subscription-scope deployment for the fleet gateway: resource group, Azure Relay namespace (Standard) with one hybrid connection per run (one per supervisor; client authorization off: the gateway validates every request), and the Azure Relay Listener role on it. No storage, no website. Incremental: running it again with another hybridConnectionName adds that hybrid connection and its role assignment and leaves existing ones untouched. No secrets are created or output."
   },
   "parameters": {
     "resourceGroupName": { "type": "string" },
@@ -17,7 +17,7 @@
     "tags": { "type": "object", "defaultValue": { "app": "fleet-gateway" } }
   },
   "variables": {
-    "nestedName": "[format('fleet-gateway-resources-{0}', uniqueString(subscription().subscriptionId, parameters('resourceGroupName')))]"
+    "nestedName": "[format('fleet-gateway-resources-{0}', uniqueString(subscription().subscriptionId, parameters('resourceGroupName'), parameters('hybridConnectionName')))]"
   },
   "resources": [
     {

@@ -46,6 +46,22 @@ function getHealth(url) {
   });
 }
 
+/** GET <url>/api/whoami unsigned (as a local process): the supervisor's auth mode, or why not. */
+function getAuthMode(url) {
+  return new Promise((resolve) => {
+    const req = http.get(`${url}/api/whoami`, { timeout: 5000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve({ status: res.statusCode });
+        try { resolve({ mode: JSON.parse(Buffer.concat(chunks).toString('utf8')).mode ?? null, status: 200 }); } catch { resolve({ mode: null, status: 200 }); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (e) => resolve({ error: e.code || e.message }));
+  });
+}
+
 export async function main(argv = process.argv.slice(2), { env = process.env, out = console.log, err = console.error } = {}) {
   let parsed;
   try {
@@ -93,8 +109,24 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     let failures = 0;
     out(`[ OK ] config ${config.file}: transport ${config.transport.type}, prefix "${config.gateway.prefix}", public origin ${config.gateway.publicOrigin}`);
     const h = await getHealth(config.supervisor.url);
-    if (h.ok) out(`[ OK ] supervisor answers GET ${config.supervisor.url}/api/health`);
-    else { failures++; out(`[FAIL] supervisor at ${config.supervisor.url}: ${h.error || `HTTP ${h.status}`} (is it running, on this port?)`); }
+    if (h.ok) {
+      out(`[ OK ] supervisor answers GET ${config.supervisor.url}/api/health`);
+      // A supervisor that is not in trusted-front mode ignores the gateway's assertions and so does not
+      // enforce roles (every signed-in user could do everything): a failed check, not a note.
+      const a = await getAuthMode(config.supervisor.url);
+      if (a.mode === 'trusted-front') {
+        out("[ OK ] supervisor auth mode: trusted-front (it verifies this gateway's assertions and enforces roles)");
+      } else if (a.mode) {
+        failures++;
+        out(`[FAIL] supervisor auth mode is "${a.mode}", not trusted-front: it would not enforce roles. Restart it with the settings "keys" prints.`);
+      } else if (a.status === 404) {
+        failures++;
+        out('[FAIL] the supervisor has no /api/whoami: it predates trusted-front mode (needs apra-fleet 0.4.7 or newer).');
+      } else {
+        failures++;
+        out(`[FAIL] could not read the supervisor's auth mode (GET /api/whoami: ${a.error || `HTTP ${a.status}`}).`);
+      }
+    } else { failures++; out(`[FAIL] supervisor at ${config.supervisor.url}: ${h.error || `HTTP ${h.status}`} (is it running, on this port?)`); }
     if (config.identity.loginMode === 'dev') out('[ .. ] identity: dev preset (tests only)');
     {
       try {

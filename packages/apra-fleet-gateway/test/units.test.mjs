@@ -238,6 +238,26 @@ describe('configuration', () => {
     assert.ok(c.env.includes(d.serve), c.env);
     assert.ok(!c.env.includes('~/.apra-fleet'), c.env);
   });
+
+  test('an installed gateway (<install dir>/gateway) uses the installed supervisor next to it', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-gateway-layout-'));
+    try {
+      const gw = path.join(base, 'gateway');
+      const se = path.join(base, 'workflows', 'fleet-sprint');
+      fs.mkdirSync(gw, { recursive: true });
+      fs.mkdirSync(path.join(se, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(se, 'bin', 'serve.mjs'), '');
+      // Without the trusted-front module: the fallback, with a note.
+      const before = defaultSupervisorServe(gw);
+      assert.match(before.serve, /~\/\.apra-fleet\/workflows\/fleet-sprint\/bin\/serve\.mjs/);
+      assert.match(before.note, /0\.4\.7 or newer/);
+      fs.mkdirSync(path.join(se, 'src', 'supervisor'), { recursive: true });
+      fs.writeFileSync(path.join(se, 'src', 'supervisor', 'auth.mjs'), '');
+      const after = defaultSupervisorServe(gw);
+      assert.ok(after.serve.includes(path.join(se, 'bin', 'serve.mjs')), after.serve);
+      assert.equal(after.note, null);
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  });
 });
 
 describe('generic OpenID Connect verifier', () => {

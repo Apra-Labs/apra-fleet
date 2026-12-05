@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # 02-entra.sh - create or update the two Microsoft Entra app registrations the gateway uses.
 #
-# Usage: deploy/azure/02-entra.sh [--apply] [--config FILE]
+# Usage: deploy/azure/02-entra.sh [--apply] [--config FILE] [--hyco NAME]
 #          [--assign-role ROLE ...] [--user <upn-or-object-id> ...]
 #   ROLE: fleet.viewer | fleet.operator | fleet.admin
 #   (no flag)  DRY RUN: looks up existing apps (read-only) and prints what would be created or
 #              changed, including the exact JSON bodies sent to Microsoft Graph.
-#   --apply    creates/updates the apps and service principals and writes deploy/azure/.state.env.
+#   --apply    creates/updates the apps and service principals and writes .state.env in the gateway
+#              home (ids only; shared by every supervisor of the deployment).
+#   --hyco     the supervisor whose sign-in page is registered (default: HYCO_NAME in config.env, else
+#              "fleet"). For an added supervisor this only ADDS its redirect URI to the same sign-in app.
 #   --assign-role / --user  assign every given role to every given user (repeatable).
 #
 # Creates:
 #   * the API app: Application ID URI api://<api-app-id>, v2 access tokens, delegated scope
 #     access_as_user, app roles fleet.viewer / fleet.operator / fleet.admin;
 #   * the sign-in app (platform "Single-page application") whose redirect URI is the gateway's
-#     sign-in page https://<relay host>/<hyco>/_gateway/login, with permission to the API scope and
+#     sign-in page https://<relay host>/<hyco>/_gateway/login (one per supervisor), with permission to the API scope and
 #     pre-authorized on it (no consent prompt for the custom scope).
 # Idempotent: apps are found by exact display name; existing scope and app-role ids are kept;
 # redirect URIs and pre-authorized apps are merged, never removed. The state file holds ids only.
@@ -24,12 +27,10 @@ set -euo pipefail
 
 ROLES=(); USERS=()
 while [ $# -gt 0 ]; do
+  if parse_shared_opt "$@"; then shift "$SHIFT_N"; continue; fi
   case "$1" in
-    --apply) APPLY=1 ;;
-    --config) CONFIG_FILE="$2"; shift ;;
-    --assign-role) ROLES+=("$2"); shift ;;
-    --user) USERS+=("$2"); shift ;;
-    -h|--help) usage; exit 0 ;;
+    --assign-role) [ $# -ge 2 ] || die "$1 needs a role"; ROLES+=("$2"); shift ;;
+    --user) [ $# -ge 2 ] || die "$1 needs a user"; USERS+=("$2"); shift ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
   shift
@@ -136,7 +137,9 @@ retry 3 patch_app "$API_OBJ" "$TMP/api-body.json" || die "Graph PATCH of the API
 step "Sign-in app registration: $SPA_APP_NAME"
 ensure_app "$SPA_APP_NAME"; SPA_OBJ="$APP_OBJ"; SPA_APP_ID="$APP_ID"
 node "$HELPER" spa "$(W existing.json)" "$API_APP_ID" "$SCOPE_ID" "$SIGNIN_URL" "$(W spa-body.json)"
-say "  redirect URI (platform: Single-page application): $SIGNIN_URL; permission: the API scope"
+say "  redirect URI for this supervisor (platform: Single-page application): $SIGNIN_URL; permission: the API scope"
+say "  redirect URIs after this change (existing ones are kept, never removed):"
+node -e 'for (const u of JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).spa.redirectUris) console.log("    - " + u)' "$(W spa-body.json)"
 retry 3 patch_app "$SPA_OBJ" "$TMP/spa-body.json" || die "Graph PATCH of the sign-in app failed (see the error above)"
 
 step "Pre-authorize the sign-in app on the API (no consent prompt for the custom scope)"
@@ -186,6 +189,7 @@ say "  API app id     : $API_APP_ID   (gateway identity.apiAppId: the audience o
 say "  API scope      : $API_SCOPE_FULL"
 say "  sign-in app id : $SPA_APP_ID   (gateway identity.clientId)"
 if [ "$APPLY" = 1 ]; then
+  mkdir -p "$(dirname "$STATE_FILE")"
   {
     echo "# Written by 02-entra.sh. Identifiers only, no secrets."
     echo "TENANT_ID=$TENANT_ID"
@@ -200,6 +204,9 @@ if [ "$APPLY" = 1 ]; then
 else
   say "  (dry run: state file not written)"
 fi
+say "  Roles are per deployment, not per supervisor: a user with fleet.admin is admin on every supervisor that"
+say "  uses these two app registrations."
+say "  Next: 03-gateway-config.sh$( [ "$HYCO_NAME" = "$DEFAULT_HYCO" ] || printf ' --hyco %s' "$HYCO_NAME" ) (dry run first)."
 
 step "Things a tenant administrator may have to do"
 cat <<'EOF'

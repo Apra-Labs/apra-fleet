@@ -32,7 +32,7 @@ function verifyAssertion(token, { jwksPath, issuer, audience }) {
 /**
  * @param {{ jwksPath: string, issuer: string, audience?: string }} o
  */
-export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-supervisor' }) {
+export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-supervisor', mode = 'trusted-front' }) {
   const requests = [];
   const sockets = new Set();
   const server = http.createServer(async (req, res) => {
@@ -47,6 +47,14 @@ export async function startFakeSupervisor({ jwksPath, issuer, audience = 'fleet-
       rec.local = true;
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end('{"status":"ok"}');
+    }
+    // ... and GET /api/whoami unsigned, to read the supervisor's auth mode (option mode, default
+    // trusted-front; null answers 404 like a supervisor that predates the route).
+    if (req.headers['x-fleet-identity'] === undefined && req.method === 'GET' && req.url === '/api/whoami') {
+      rec.local = true;
+      if (mode === null) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ sub: 'local', name: 'local', email: null, roles: ['admin'], mode }));
     }
     try {
       const v = verifyAssertion(req.headers['x-fleet-identity'], { jwksPath, issuer, audience });

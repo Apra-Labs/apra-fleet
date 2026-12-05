@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 00-prereqs.sh - check that this machine and your accounts can run the rest of the kit.
 #
-# Usage: deploy/azure/00-prereqs.sh [--apply] [--config FILE]
+# Usage: deploy/azure/00-prereqs.sh [--apply] [--config FILE] [--hyco NAME]
 #   (no flag)  DRY RUN. Read-only checks only; prints the commands it would run to fix things.
 #   --apply    additionally registers the resource provider Microsoft.Relay on the subscription
 #              if it is not registered yet.
@@ -33,12 +33,13 @@ if command -v node >/dev/null 2>&1; then
 else bad "Node not found (need >= 22)"; fi
 
 step "Login (isolated profile)"
-LOGIN_CMD="AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' az login --tenant $TENANT_ID"
+LOGIN_CMD="AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' az login --tenant $TENANT_ID --use-device-code"
 ACTIVE_TENANT="$(az_try account show --subscription "$SUBSCRIPTION_ID" --query tenantId -o tsv | tr -d '\r')"
 LOGGED_IN=0
 if [ -z "$ACTIVE_TENANT" ]; then
   bad "not logged in in this profile, or subscription $SUBSCRIPTION_ID is not visible to it."
-  say "       Run this yourself (opens a browser; it only affects the isolated profile):"
+  say "       Run this yourself, in a terminal (it only affects the isolated profile; it prints a code to enter at"
+  say "       https://microsoft.com/devicelogin in any browser; drop --use-device-code to sign in in a local browser instead):"
   say "         $LOGIN_CMD"
 elif [ "$(printf '%s' "$ACTIVE_TENANT" | tr 'A-F' 'a-f')" != "$(printf '%s' "$TENANT_ID" | tr 'A-F' 'a-f')" ]; then
   bad "subscription belongs to tenant $ACTIVE_TENANT, config says $TENANT_ID. Fix config.env, or log in again:"
@@ -86,7 +87,7 @@ if [ "$LOGGED_IN" = 1 ]; then
   say "  tenant setting allowedToCreateApps : ${ALLOWED:-unknown}"
   say "  directory roles that can create apps: ${PRIV:-none found}"
   if [ -n "$PRIV" ] || [ "$ALLOWED" = "true" ]; then ok "app registrations: probably yes"
-  elif [ "$ALLOWED" = "false" ]; then bad "app registrations: probably NO (the tenant blocks users from creating apps and you hold no app-creating role). See README, 'If something is blocked'."
+  elif [ "$ALLOWED" = "false" ]; then bad "app registrations: probably NO (the tenant blocks users from creating apps and you hold no app-creating role). See docs/setup-azure.md, Troubleshooting."
   else note "app registrations: unknown (the tenant policy could not be read). 02-entra.sh will tell you if it is refused."; fi
 fi
 
