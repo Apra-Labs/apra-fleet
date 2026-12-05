@@ -15,6 +15,11 @@
  * registered here (its shared legacy file) only on a scope that also has a
  * member-scoped entry, because the prefix resets that scope's global list.
  *
+ * Order (src/services/vcs-credential-resolve.ts, shared with the direct-token
+ * resolver so the two cannot disagree): git applies every matching
+ * credential.<url> entry in order and each scope group starts with a reset,
+ * so the LAST matching group wins -- groups go from the least to the most
+ * specific scope, making the most specific matching scope the one git uses.
  * Several labels on one scope URL: git uses the FIRST helper that answers, so
  * the order is explicit, never provisioning order (a refresh must not change
  * which token git pushes with): the provider-named label (the one the sprint
@@ -28,22 +33,20 @@ import { isSafeGitCredentialScope } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { listVcsCredentials } from './vcs-credential-record.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { compareCredentialOrder, gitRegisteredEntries } from './vcs-credential-resolve.js';
 import { OPERATOR_SCOPE_URL, hasOperatorGithubCredential } from './operator-auth-record.js';
 
 /** The helpers to register for a member, in the order git should try them. */
 export function vcsGitHelperRegistrations(agent: Agent): GitCredentialHelperRegistration[] {
-  const labeled = listVcsCredentials(agent)
-    .filter(e => e.label !== undefined && e.scopeUrl !== undefined);
-  const ownScopes = new Set(labeled.filter(e => e.memberScoped).map(e => e.scopeUrl!));
   // A legacy entry (still served by the global key an older release wrote) is
   // registered too when its scope also has a member-scoped helper: the prefix
   // resets that scope's global list, which would otherwise hide it -- e.g. a
   // legacy 'github' push credential behind a newly provisioned 'github-issues'.
-  const entries = labeled.filter(e => e.memberScoped
-    || (ownScopes.has(e.scopeUrl!) && isSafeGitCredentialScope(e.scopeUrl!)));
-  const rank = (e: (typeof entries)[number]) => (e.label === e.provider ? 0 : 1);
-  return [...entries]
-    .sort((a, b) => rank(a) - rank(b) || (a.label! < b.label! ? -1 : a.label! > b.label! ? 1 : 0))
+  // A legacy scope recorded before scope validation existed is skipped
+  // rather than allowed to break the whole prefix.
+  return gitRegisteredEntries(listVcsCredentials(agent))
+    .filter(e => e.memberScoped || isSafeGitCredentialScope(e.scopeUrl!))
+    .sort(compareCredentialOrder)
     .map(e => ({ scopeUrl: e.scopeUrl!, label: e.label!, ...(e.memberScoped ? {} : { legacy: true }) }));
 }
 

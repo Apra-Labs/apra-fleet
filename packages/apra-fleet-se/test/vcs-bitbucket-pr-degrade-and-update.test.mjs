@@ -75,7 +75,7 @@ function fakeBitbucket({ registered = true, registeredAs = 'bitbucket', credenti
         }
         if (name === 'credential_store_list') return { content: [{ text: '[]' }] };
         if (name === 'vcs_credential_exec') {
-            state.execLabels.push(toolArgs.label);
+            state.execLabels.push(toolArgs.label ?? `url:${toolArgs.url}`);
             return state.exec(toolArgs.command);
         }
         throw new Error(`unexpected tool ${name}`);
@@ -215,7 +215,7 @@ describe('(F1) the PR provider follows the target remote host, not the member re
         const { result, logs } = await publish({ bb, runId: 'run-f1', member: 'bb-gh-registered' });
         assert.deepEqual(result, { pushed: true });
         assert.deepEqual(bb.provisionCalls, [], 'the member\'s GitHub credential must never be minted for, or replaced by, a Bitbucket repo');
-        assert.deepEqual(bb.execLabels, ['bitbucket', 'bitbucket']);
+        assert.deepEqual(bb.execLabels, [`url:${BB_ORIGIN}`, `url:${BB_ORIGIN}`], 'the credential is selected by the repository URL of the PR');
         assert.deepEqual(bb.calls, ['GET', 'POST']);
         assert.ok(logs.some((m) => m.includes("registered for VCS provider 'github'") && m.includes("served by 'bitbucket'")), JSON.stringify(logs));
     });
@@ -380,7 +380,7 @@ describe('(36mo) transient credential read vs missing credential', () => {
             logPrefix: '[Publish PR]', remoteUrlOverride: BB_ORIGIN,
         });
         assert.equal(result.credentialAbsent, true);
-        assert.match(result.error, /No usable 'bitbucket' VCS credential/);
+        assert.match(result.error, /No usable VCS credential label 'bitbucket'/);
     });
 });
 

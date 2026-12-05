@@ -301,7 +301,9 @@ describe('createVcsAuthPreflightCallback', () => {
         // github one.
         assert.deepEqual(calls.map((c) => c.name), ['credential_store_list', 'vcs_credential_exec', 'credential_store_list', 'provision_vcs_auth', 'vcs_credential_exec']);
         for (const exec of calls.filter((c) => c.name === 'vcs_credential_exec')) {
-            assert.equal(exec.args.label, 'bitbucket');
+            // Selected by the origin URL (the server resolves the credential git uses for it).
+            assert.equal(exec.args.url, 'https://bitbucket.org/acme/widgets.git');
+            assert.equal(exec.args.label, undefined);
             assert.ok(!exec.args.command.includes('github'), exec.args.command);
         }
         const provisionCall = calls.find((c) => c.name === 'provision_vcs_auth');

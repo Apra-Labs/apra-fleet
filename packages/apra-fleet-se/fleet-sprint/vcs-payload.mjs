@@ -144,7 +144,8 @@ function stagingFailure(member, label, message) {
  *   fleetApi: object,          // sendFiles + vcsCredentialExec
  *   command: Function,         // the engine's member command runner: (cmd, opts) => { ok, output, error }
  *   member: string,
- *   label: string,             // vcs_credential_exec credential label
+ *   label?: string,            // vcs_credential_exec credential label (when no url)
+ *   url?: string,              // the repository URL; the server picks the credential for it (wins over label)
  *   built: { command: string, payload?: { path: string, content: string } },
  *   target: { os: string, shell: string },
  *   log?: Function,
@@ -153,10 +154,13 @@ function stagingFailure(member, label, message) {
  * }} opts
  * @returns {Promise<object>} the vcs_credential_exec result (or a dispatch_failed-shaped staging failure)
  */
-export async function execVcsWithPayload({ fleetApi, command, member, label, built, target, log = () => {}, logPrefix = '[vcs-payload]', tmpdir = os.tmpdir() }) {
+export async function execVcsWithPayload({ fleetApi, command, member, label, url, built, target, log = () => {}, logPrefix = '[vcs-payload]', tmpdir = os.tmpdir() }) {
     const payload = built && built.payload;
+    // The credential selector: the URL when known (the server resolves the
+    // credential git uses for it), else the explicit label. Never both.
+    const selector = url ? { url } : { label };
     if (!payload) {
-        return fleetApi.vcsCredentialExec({ member_name: member, label, command: built.command });
+        return fleetApi.vcsCredentialExec({ member_name: member, ...selector, command: built.command });
     }
     if (!fleetApi || typeof fleetApi.sendFiles !== 'function') {
         return stagingFailure(member, label, 'this fleet client exposes no send_files tool, and request bodies are never sent inline on the command line. Upgrade the fleet server/client.');
@@ -197,7 +201,7 @@ export async function execVcsWithPayload({ fleetApi, command, member, label, bui
                 try { fs.rmSync(localDir, { recursive: true, force: true }); } catch { /* ignore */ }
             }
         }
-        return await fleetApi.vcsCredentialExec({ member_name: member, label, command: built.command });
+        return await fleetApi.vcsCredentialExec({ member_name: member, ...selector, command: built.command });
     } finally {
         // Even after a failed send_files: a partial delivery may have landed.
         await runMember(cmds.removeFile(relPath), 'delete the staged VCS request body');

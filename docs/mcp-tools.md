@@ -539,6 +539,18 @@ anyone's gh or git identity, provision it under its own `label` (for example
 `github-issues` with `git_access: "issues"`) and use that token per call
 through `vcs_credential_exec` with the same `label`.
 
+**Several credentials per provider (`vcs_credential_exec` `url`):** when the
+repository URL is known, pass `url` instead of `label`: the server picks the
+credential git would use for that URL (the member's credentials for the URL's
+provider whose scope covers it, most specific scope first, then the
+provider-named label, then alphabetical). Two Azure DevOps organisations on
+dev.azure.com, or a code remote and a beads remote on different providers,
+each get their own credential. The result names the credential used
+(`credentialLabel`, `credentialScopeUrl`, `credentialMemberScoped`,
+`credentialExpiresAt`); no covering credential is refused with reason
+`no_matching_credential` and the provision_vcs_auth call that fixes it.
+`label` and `url` are mutually exclusive.
+
 **Upgrade from 0.4.5 or older:** the helper is no longer registered in the
 global git config; fleet dispatches get it through `GIT_CONFIG_PARAMETERS`.
 The first re-provision of a label an older release deployed removes from the
