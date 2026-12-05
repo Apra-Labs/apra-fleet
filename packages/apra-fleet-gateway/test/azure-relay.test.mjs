@@ -9,7 +9,7 @@ import { startFakeSupervisor } from './helpers/fake-supervisor.mjs';
 import { startDevIdp, DEV_ROLE_MAP, DEV_AUDIENCE } from './helpers/dev-idp.mjs';
 import { spawnGateway, writeConfig, mkTmp, rmTmp, sleep, waitFor } from './helpers/common.mjs';
 import {
-  createAzureRelayListener, parseAzOutput, azCliTokenProvider, buildAzCommand, createTokenProvider, stripHybridConnection, relayListenUrl,
+  createAzureRelayListener, parseAzOutput, azCliTokenProvider, buildAzCommand, createTokenProvider, stripHybridConnection, relayListenUrl, relayAddressCheck,
 } from '../src/transports/azure-relay.mjs';
 
 const MB5 = 5 * 1024 * 1024;
@@ -253,5 +253,19 @@ describe('azure-relay listener (offline, direct)', () => {
     assert.equal(stripHybridConnection('/hc10/x', 'hc1'), '/hc10/x', 'a longer name is not a match');
     assert.equal(stripHybridConnection('/api/x', 'hc1'), '/api/x', 'targets without the name pass unchanged');
     assert.equal(relayListenUrl('ns.servicebus.windows.net', 'hc1'), 'wss://ns.servicebus.windows.net/$hc/hc1');
+  });
+
+  test('the gateway only dials back to the relay: rendezvous and accept addresses are checked', () => {
+    const azure = relayAddressCheck('wss://ns.servicebus.windows.net/$hc/hc1');
+    assert.equal(azure('wss://ns.servicebus.windows.net/$hc/hc1?sb-hc-action=request&sb-hc-id=1'), true);
+    assert.equal(azure('wss://g1-prod-node.servicebus.windows.net/$hc/hc1?sb-hc-action=accept'), true);
+    for (const bad of ['ws://ns.servicebus.windows.net/$hc/hc1', 'wss://evil.example.test/$hc/hc1', 'wss://servicebus.windows.net.evil.example.test/x',
+      'wss://ns.servicebus.windows.net:8443/x', 'wss://u:p@ns.servicebus.windows.net/x', 'http://ns.servicebus.windows.net/x', 'not a url', undefined]) {
+      assert.equal(azure(bad), false, String(bad));
+    }
+    const local = relayAddressCheck('ws://127.0.0.1:4000/$hc/hc1');
+    assert.equal(local('ws://127.0.0.1:4000/$rv/1'), true);
+    assert.equal(local('ws://127.0.0.1:4001/$rv/1'), false);
+    assert.equal(local('ws://127.0.0.2:4000/$rv/1'), false);
   });
 });

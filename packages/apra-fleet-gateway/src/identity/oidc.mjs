@@ -28,6 +28,14 @@ const asList = (v, name) => {
 };
 
 /** Validates and normalises the identity settings (after a preset was applied). */
+/** s without trailing slashes (a loop: no regular expression runs on configuration input). */
+export function trimTrailingSlashes(s) {
+  const str = String(s);
+  let end = str.length;
+  while (end > 0 && str.charCodeAt(end - 1) === 47) end--;
+  return str.slice(0, end);
+}
+
 export function normalizeOidcConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') throw new Error('identity settings missing');
   const issuer = cfg.issuer;
@@ -56,7 +64,7 @@ export function normalizeOidcConfig(cfg) {
     emailClaim: asList(cfg.emailClaim ?? DEFAULTS.emailClaim, 'emailClaim'),
     algorithms: [...algorithms],
     clockSkewSeconds: skew,
-    discoveryUrl: cfg.discoveryUrl || `${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`,
+    discoveryUrl: cfg.discoveryUrl || `${trimTrailingSlashes(issuer)}/.well-known/openid-configuration`,
     jwksUrl: cfg.jwksUrl || null,
   };
 }

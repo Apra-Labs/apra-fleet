@@ -61,7 +61,7 @@ describe('fleet-gateway CLI', () => {
     const ok = await runCli(['check', '--config', cfg]);
     assert.equal(ok.code, 0, ok.out);
     assert.match(ok.out, /\[ OK \] supervisor answers GET http:\/\/127.0.0.1:\d+\/api\/health/);
-    assert.match(ok.out, new RegExp(`\\[ OK \\] identity provider discovery: issuer ${idp.issuer.replace(/[.]/g, '\\.')}`));
+    assert.ok(ok.out.includes(`[ OK ] identity provider discovery: issuer ${idp.issuer}`), ok.out);
     assert.match(ok.out, /sign-in redirect URI to register at the provider: http:\/\/127.0.0.1:8790\/_gateway\/login/);
     assert.match(ok.out, /\[ OK \] signing key present/);
     const dead = await freePort();

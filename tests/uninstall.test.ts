@@ -1248,4 +1248,3 @@ describe('uninstall', () => {
     });
   });
 });
-    const json = section.split(/\r?\n/).filter((l) => l.startsWith('    | ')).map((l) => l.slice(6)).join('\n');

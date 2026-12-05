@@ -353,7 +353,8 @@ export function createAzureRelayListener({
   firstResponseMs = 55_000,
 }) {
   if (framing !== 'messages' && framing !== 'fragments') throw new Error('framing must be messages or fragments');
-  const ctx = { framing, holdMs, firstResponseMs };
+  const isRelayAddress = relayAddressCheck(url);
+  const ctx = { framing, holdMs, firstResponseMs, isRelayAddress };
   let stopped = false;
   let ws = null;
   let attempt = 0;
@@ -468,6 +469,11 @@ export function createAzureRelayListener({
   }
 
   function dispatch(r, body, controlWs, rv) {
+    // A response may be sent over a rendezvous socket opened to r.address: only ever the relay's.
+    if (r.address !== undefined && !isRelayAddress(r.address)) {
+      rv?.close(1008);
+      return log('ignored a request whose rendezvous address is not on the relay');
+    }
     const headers = {};
     for (const [k, v] of Object.entries(r.requestHeaders || {})) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
     const req = { id: r.id, method: String(r.method || 'GET').toUpperCase(), target: r.requestTarget || '/', headers, body, address: r.address };
@@ -479,7 +485,8 @@ export function createAzureRelayListener({
 
   // Large request: the full request message (then the body) arrives on a rendezvous socket we open.
   function fetchRendezvousRequest(address) {
-    const rv = new WebSocket(address, { perMessageDeflate: false, maxPayload: maxBodyBytes });
+    if (!isRelayAddress(address)) return log('ignored a request whose rendezvous address is not on the relay');
+    const rv = new WebSocket(address,{ perMessageDeflate: false, maxPayload: maxBodyBytes });
     guardSocket(rv);
     let request = null;
     let delivered = false;
@@ -502,6 +509,7 @@ export function createAzureRelayListener({
 
   async function handleAccept(a) {
     const address = a.address;
+    if (!isRelayAddress(address)) return log('ignored a sender socket whose address is not on the relay');
     const parsed = new URL(address);
     const path = parsed.pathname.replace(/^\/\$hc\/[^/]+/, '') || '/';
     const query = new URLSearchParams(parsed.search);
@@ -547,6 +555,31 @@ export function createAzureRelayListener({
 // ---------------------------------------------------------------- gateway transport
 
 const HYCO_RE = /^[A-Za-z0-9._~-]+$/;
+
+/**
+ * Returns a predicate for the rendezvous / accept addresses the relay hands out on the control channel:
+ * the gateway only ever dials back to the relay itself. Same scheme as the listener URL, and the
+ * listener's host or, for an Azure Relay host, another host in the relay's servicebus domain (the service
+ * may name a gateway node). Anything else is ignored, so a control message cannot make the gateway
+ * connect to an arbitrary address.
+ * @param {string} listenUrl
+ */
+export function relayAddressCheck(listenUrl) {
+  const base = new URL(listenUrl);
+  const host = base.hostname.toLowerCase();
+  // <namespace>.servicebus.windows.net, or a national cloud's servicebus domain: the part from
+  // ".servicebus." on is the relay's own domain.
+  const at = host.indexOf('.servicebus.');
+  const relayDomain = at > 0 ? host.slice(at) : null;
+  return (address) => {
+    let u;
+    try { u = new URL(String(address)); } catch { return false; }
+    if (u.protocol !== base.protocol || u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    if (h === host && u.port === base.port) return true;
+    return relayDomain !== null && h.endsWith(relayDomain) && h.length > relayDomain.length && u.port === '';
+  };
+}
 
 /** The listener URL for a namespace host and hybrid connection name. */
 export function relayListenUrl(namespace, hybridConnection) {

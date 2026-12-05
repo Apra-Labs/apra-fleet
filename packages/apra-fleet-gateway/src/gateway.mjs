@@ -1,7 +1,7 @@
 // Wires a validated configuration (src/config.mjs) into a running gateway: keys, identity
 // verifier, front, transport.
 import { loadOrCreateKeys } from './keys.mjs';
-import { createOidcVerifier } from './identity/oidc.mjs';
+import { createOidcVerifier, trimTrailingSlashes } from './identity/oidc.mjs';
 import { createFront } from './front.mjs';
 import { createListenTransport } from './transports/listen.mjs';
 import { createAzureRelayTransport } from './transports/azure-relay.mjs';
@@ -19,7 +19,7 @@ export function createGateway(config, { log = (m) => console.log(m), fetchImpl =
 
   async function loginConfig() {
     if (id.loginMode === 'dev') {
-      return { mode: 'dev', idpUrl: id.issuer.replace(/\/+$/, ''), devUsers: id.devUsers || [], loginToken: id.loginToken };
+      return { mode: 'dev', idpUrl: trimTrailingSlashes(id.issuer), devUsers: id.devUsers || [], loginToken: id.loginToken };
     }
     const m = await verifier.metadata();
     const out = {
@@ -105,7 +105,7 @@ export function createSupervisorModeGuard({ url, fetchImpl = fetch, ttlMs = SUPE
   async function probe() {
     let verdict;
     try {
-      const r = await fetchImpl(`${url.replace(/\/+$/, '')}/api/whoami`, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      const r = await fetchImpl(`${trimTrailingSlashes(url)}/api/whoami`, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
       if (r.status === 200) {
         let mode = null;
         try { mode = (await r.json()).mode ?? null; } catch { /* not JSON */ }
