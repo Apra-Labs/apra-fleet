@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseRoleMap } from './roles.mjs';
+import { parseRoleMap, parseRoleAssignments, isDomainName } from './roles.mjs';
+import { clientSecretSource, readClientSecret } from './client-secret.mjs';
 import { resolveIdentity } from './identity/presets/index.mjs';
 import { normalizeOidcConfig } from './identity/oidc.mjs';
 import { isValidPrefix } from './front.mjs';
@@ -21,7 +22,8 @@ const SECTIONS = {
   gateway: new Set(['issuer', 'audience', 'keyDir', 'publicOrigin', 'prefix', 'cookieSecure', 'roleMap', 'sse', 'maxBodyBytes', 'maxInflight']),
   identity: new Set(['preset', 'tenantId', 'apiAppId', 'scope', 'region', 'userPoolId', 'issuer', 'jwksUrl', 'discoveryUrl', 'audience',
     'audienceClaim', 'tokenUse', 'userIdClaim', 'rolesClaim', 'nameClaim', 'emailClaim', 'algorithms', 'clockSkewSeconds', 'clientId',
-    'scopes', 'loginToken', 'prompt', 'allowInsecureIssuer', 'loginMode', 'devUsers']),
+    'scopes', 'loginToken', 'prompt', 'allowInsecureIssuer', 'loginMode', 'devUsers',
+    'hostedDomain', 'roleAssignments', 'domainRoles', 'clientSecretFile']),
   listen: new Set(['type', 'host', 'port', 'public', 'tls']),
   'azure-relay': new Set(['type', 'namespace', 'hybridConnection', 'tokenMode', 'tenant', 'framing', 'urlOverride']),
 };
@@ -84,11 +86,17 @@ export function loadConfig({ file, env = process.env, cwd = process.cwd(), overr
   const abs = path.resolve(cwd, file);
   const base = path.dirname(abs);
   const { raw, applied } = applyEnv(readConfigFile(abs), env, cwd);
-  return resolveConfig(raw, { base, file: abs, envApplied: applied, overrides });
+  return resolveConfig(raw, { base, file: abs, envApplied: applied, overrides, env });
 }
 
-/** Validates a parsed config object. `base` resolves relative paths. Exported for tests. */
-export function resolveConfig(raw, { base, file = '(inline)', envApplied = [], overrides = {} }) {
+// Identity settings that only presets with explicit role assignments (google) understand.
+const ASSIGNMENT_SETTINGS = Object.freeze(['hostedDomain', 'roleAssignments', 'domainRoles', 'clientSecretFile']);
+
+/**
+ * Validates a parsed config object. `base` resolves relative paths. `env` is consulted only for
+ * the client secret of presets that need one (it is checked, never kept). Exported for tests.
+ */
+export function resolveConfig(raw, { base, file = '(inline)', envApplied = [], overrides = {}, env = process.env }) {
   checkKeys(raw, SECTIONS.root, 'config');
   const sup = raw.supervisor ?? {};
   checkKeys(sup, SECTIONS.supervisor, 'supervisor');
@@ -203,12 +211,43 @@ export function resolveConfig(raw, { base, file = '(inline)', envApplied = [], o
   if (identity.allowInsecureIssuer && identity.preset !== 'dev') fail('identity.allowInsecureIssuer is only available with the dev preset (tests only)');
   if (identity.prompt !== undefined && (typeof identity.prompt !== 'string' || !/^[a-z_ ]+$/.test(identity.prompt))) fail('identity.prompt must be a prompt value such as select_account');
 
+  // ---- roles from explicit assignments, server-side code exchange (presets that need them: google)
+  const roleSource = identity.roleSource ?? 'token';
+  let assignments = null;
+  if (roleSource === 'assignments') {
+    if (gw.roleMap !== undefined) fail(`gateway.roleMap has no effect with the ${identity.preset} preset (its tokens carry no roles): assign roles with identity.roleAssignments and identity.domainRoles`);
+    if (identity.hostedDomain !== undefined && !isDomainName(identity.hostedDomain)) {
+      fail('identity.hostedDomain must be a lower-case domain name such as example.com (only accounts of that Google Workspace domain may sign in)');
+    }
+    try {
+      assignments = parseRoleAssignments(identity.roleAssignments, identity.domainRoles, { hostedDomain: identity.hostedDomain });
+    } catch (e) { fail(e.message); }
+  } else if (roleSource === 'token') {
+    for (const k of ASSIGNMENT_SETTINGS) {
+      if (raw.identity[k] !== undefined) fail(`identity.${k} is only available with the google preset (this provider's roles come from its tokens and gateway.roleMap)`);
+    }
+  } else fail('identity.roleSource must be token or assignments');
+  const loginExchange = identity.loginExchange ?? 'browser';
+  if (loginExchange !== 'browser' && loginExchange !== 'server') fail('identity.loginExchange must be browser or server');
+  let secretSource = null;
+  if (loginExchange === 'server') {
+    if (loginToken !== 'id') fail('identity.loginToken must be id with the server-side code exchange');
+    if (identity.clientSecretFile !== undefined && (typeof identity.clientSecretFile !== 'string' || identity.clientSecretFile === '')) {
+      fail('identity.clientSecretFile must be a file name (relative to the folder of the config file); the secret itself never goes in the config file');
+    }
+    secretSource = clientSecretSource({ file: identity.clientSecretFile, base, env });
+    // Checked now so a missing or unprotected secret stops the gateway at start; the value is not kept.
+    try { readClientSecret(secretSource, { env }); } catch (e) { fail(e.message); }
+  }
+
   return {
     file,
     envApplied,
     supervisor: { url: `http://${su.host}`, port: supervisorPort },
     gateway: { issuer, audience, keyDir, publicOrigin: po.origin, prefix, cookieSecure, roleMap, sse, maxBodyBytes, maxInflight },
-    identity: { ...identity, loginToken, scopes, loginMode },
+    identity: roleSource === 'token' && loginExchange === 'browser'
+      ? { ...identity, loginToken, scopes, loginMode }
+      : { ...identity, loginToken, scopes, loginMode, roleSource, assignments, loginExchange, clientSecretSource: secretSource },
     transport,
   };
 }

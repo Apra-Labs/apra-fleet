@@ -66,7 +66,33 @@ export function normalizeOidcConfig(cfg) {
     clockSkewSeconds: skew,
     discoveryUrl: cfg.discoveryUrl || `${trimTrailingSlashes(issuer)}/.well-known/openid-configuration`,
     jwksUrl: cfg.jwksUrl || null,
+    ...extraChecks(cfg),
   };
+}
+
+// Optional checks a preset turns on (Google): other spellings of the issuer the provider uses in
+// tokens, a required email_verified claim, and a hosted-domain restriction. Only present in the
+// normalised settings when set, so the settings of every other provider are unchanged.
+function extraChecks(cfg) {
+  const out = {};
+  if (cfg.issuerAliases !== undefined) {
+    if (!Array.isArray(cfg.issuerAliases) || !cfg.issuerAliases.every((x) => typeof x === 'string' && x !== '')) throw new Error('identity.issuerAliases must be a list of issuer strings');
+    out.issuerAliases = [...cfg.issuerAliases];
+  }
+  if (cfg.requireEmailVerified !== undefined) {
+    if (typeof cfg.requireEmailVerified !== 'boolean') throw new Error('identity.requireEmailVerified must be true or false');
+    out.requireEmailVerified = cfg.requireEmailVerified;
+  }
+  if (cfg.hostedDomain !== undefined) {
+    if (typeof cfg.hostedDomain !== 'string' || cfg.hostedDomain === '') throw new Error('identity.hostedDomain must be a domain name');
+    out.hostedDomain = cfg.hostedDomain;
+  }
+  return out;
+}
+
+/** An error for a token that is genuine but refused by policy; `code` is safe to show the user. */
+export class TokenPolicyError extends Error {
+  constructor(code, message) { super(message); this.name = 'TokenPolicyError'; this.code = code; }
 }
 
 const firstString = (claims, names) => {
@@ -173,16 +199,25 @@ export function createOidcVerifier(rawCfg, { fetchImpl = fetch, now = Date.now, 
    * Verifies a provider token. Returns { claims, user, exp } or throws. The error message never
    * contains the token.
    */
-  async function verify(token) {
+  async function verify(token, { nonce } = {}) {
     if (typeof token !== 'string' || !token) throw new Error('no token');
     const { payload } = await verifyJws(token, { algorithms: cfg.algorithms, resolveKey });
-    if (payload.iss !== cfg.issuer) throw new Error('issuer mismatch');
+    if (payload.iss !== cfg.issuer && !(cfg.issuerAliases && cfg.issuerAliases.includes(payload.iss))) throw new Error('issuer mismatch');
     const aud = payload[cfg.audienceClaim];
     if (!(aud === cfg.audience || (Array.isArray(aud) && aud.includes(cfg.audience)))) throw new Error('audience mismatch');
     if (cfg.tokenUse && payload.token_use !== cfg.tokenUse) throw new Error('token_use mismatch');
     checkTimes(payload, { nowSeconds: Math.floor(now() / 1000), skewSeconds: cfg.clockSkewSeconds });
+    // The nonce of the sign-in that asked for this ID token (server-side code exchange).
+    if (nonce !== undefined && (typeof payload.nonce !== 'string' || payload.nonce !== nonce)) throw new Error('nonce mismatch');
     const user = userFromClaims(payload, cfg);
     if (!user.id) throw new Error('token has no user id claim');
+    if (cfg.requireEmailVerified && (payload.email_verified !== true || !user.email)) {
+      throw new TokenPolicyError('email_not_verified', 'the account has no verified email address');
+    }
+    if (cfg.hostedDomain) {
+      const hd = typeof payload.hd === 'string' ? payload.hd.toLowerCase() : '';
+      if (hd !== cfg.hostedDomain) throw new TokenPolicyError('hosted_domain_mismatch', `the account is not in the domain ${cfg.hostedDomain}`);
+    }
     return { claims: payload, user, exp: payload.exp };
   }
 

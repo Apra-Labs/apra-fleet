@@ -81,6 +81,10 @@ export function isLocalOnly(pathname) {
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const looksLikeJson = (buf) => { try { JSON.parse(buf.toString('utf8')); return true; } catch { return false; } };
 const errCode = (e) => (e && (e.code || e.name)) || 'error';
+// Shapes accepted by the code exchange route (bounded; anything else is a bad request).
+const isCode = (v) => typeof v === 'string' && v.length > 0 && v.length <= 2048 && /^[!-~]+$/.test(v);
+const isVerifier = (v) => typeof v === 'string' && /^[A-Za-z0-9._~-]{43,128}$/.test(v); // RFC 7636
+const isNonce = (v) => typeof v === 'string' && /^[A-Za-z0-9._~-]{16,128}$/.test(v);
 
 /**
  * @param {{
@@ -91,12 +95,18 @@ const errCode = (e) => (e && (e.code || e.name)) || 'error';
  *   upstreamUrl: string, prefix: string, publicOrigin: string,
  *   cookieSecure?: boolean, sse?: 'pass' | 'refuse204', webDir?: string,
  *   maxBodyBytes?: number, maxInflight?: number, log?: (m: string) => void,
+ *   rolesFor?: (user: object, claims: object) => string[],   // default: provider roles through roleMap
+ *   codeExchange?: { exchange: (p: { code: string, codeVerifier: string, nonce: string, redirectUri: string }) => Promise<{ user: object, claims: object, exp?: number }> },
  * }} o
+ *
+ * rolesFor and codeExchange are per-preset capabilities (Google: roles from explicit assignments,
+ * server-side code exchange). Without them the front behaves exactly as before: roles through
+ * roleMap, and no <prefix>/_gateway/exchange route (404).
  */
 export function createFront({
   keys, verifyToken, loginConfig, issuer, audience, roleMap, upstreamUrl, prefix, publicOrigin,
   cookieSecure = true, sse = 'pass', webDir = DEFAULT_WEB_DIR, maxBodyBytes = DEFAULT_MAX_BODY, maxInflight = 64, log = () => {},
-  upstreamGuard = null,
+  upstreamGuard = null, rolesFor = null, codeExchange = null,
 }) {
   if (!isValidPrefix(prefix)) throw new Error(`the published prefix "${prefix}" is not accepted by the supervisor as X-Forwarded-Prefix (^(/[A-Za-z0-9._~-]+)+$, no . or .. segment), and is not empty`);
   if (sse !== 'pass' && sse !== 'refuse204') throw new Error('sse must be pass or refuse204');
@@ -109,6 +119,8 @@ export function createFront({
   const loginPath = `${prefix}${RESERVED_PREFIX}/login`;
   const sessionPath = `${prefix}${RESERVED_PREFIX}/session`;
   const logoutPath = `${prefix}${RESERVED_PREFIX}/logout`;
+  const exchangePath = `${prefix}${RESERVED_PREFIX}/exchange`;
+  const fleetRoles = rolesFor || ((user) => mapRoles(user.roles, roleMap));
   const cookieAttrs = `Path=${prefix}/; HttpOnly; SameSite=Lax${cookieSecure ? '; Secure' : ''}`;
   const webRoot = path.resolve(webDir);
   let inflight = 0;
@@ -151,8 +163,8 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
       const token = bearerToken(headers.authorization);
       if (!token) return null;
       try {
-        const { user, exp } = await verifyToken(token);
-        return { user: { id: user.id, name: user.name, email: user.email }, roles: mapRoles(user.roles, roleMap), via: 'bearer', tokenExp: exp };
+        const { user, exp, claims } = await verifyToken(token);
+        return { user: { id: user.id, name: user.name, email: user.email }, roles: fleetRoles(user, claims || {}), via: 'bearer', tokenExp: exp };
       } catch {
         return null;
       }
@@ -317,9 +329,14 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, HEAD' });
       return json(res, 200, { ok: true });
     }
-    if (route === '/session') {
+    // With the server-side code exchange, sessions come only from /exchange (nonce-bound ID tokens).
+    if (route === '/session' && !codeExchange) {
       if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
       return createSession(req, res);
+    }
+    if (route === '/exchange' && codeExchange) {
+      if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
+      return exchangeCode(req, res);
     }
     if (route === '/logout') {
       if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' }, { allow: 'POST' });
@@ -340,6 +357,11 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
       log(`sign-in refused (no mapped fleet role): sub=${JSON.stringify(auth.user.id)}`);
       return json(res, 403, { error: 'no_access', user: { name: auth.user.name, email: auth.user.email } });
     }
+    issueSession(res, auth);
+  }
+
+  // Signs the session for an authenticated user with at least one fleet role and sets the cookie.
+  function issueSession(res, auth) {
     let s;
     try {
       s = signSession(keys, { issuer, user: auth.user, roles: auth.roles, userTokenExp: auth.tokenExp });
@@ -352,6 +374,42 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
     json(res, 200, { ok: true, user: auth.user, roles: auth.roles, expiresAt: s.exp }, {
       'set-cookie': `${SESSION_COOKIE}=${s.token}; ${cookieAttrs}; Max-Age=${maxAge}`,
     });
+  }
+
+  // POST <prefix>/_gateway/exchange {"code","codeVerifier","nonce"} (server-side code exchange).
+  // Same-origin JSON only (a cross-site form cannot post here); the gateway redeems the code with the
+  // client secret at the configured provider's token endpoint and verifies the ID token. Error
+  // bodies carry a short code only, never provider responses, tokens or the secret.
+  async function exchangeCode(req, res) {
+    if (!sameOrigin(req.headers)) return json(res, 403, { error: 'forbidden', reason: 'cross_origin' });
+    if (String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') return json(res, 415, { error: 'unsupported_media_type' });
+    const body = req.body || Buffer.alloc(0);
+    if (body.length > 8192) return json(res, 413, { error: 'payload_too_large', limit: 8192 });
+    let p;
+    try { p = JSON.parse(body.toString('utf8')); } catch { return json(res, 400, { error: 'bad_request' }); }
+    if (!p || typeof p !== 'object' || !isCode(p.code) || !isVerifier(p.codeVerifier) || !isNonce(p.nonce)) {
+      return json(res, 400, { error: 'bad_request' });
+    }
+    let v;
+    try {
+      v = await codeExchange.exchange({ code: p.code, codeVerifier: p.codeVerifier, nonce: p.nonce, redirectUri: `${origin}${loginPath}` });
+    } catch (e) {
+      const code = typeof e?.code === 'string' && /^[a-z_]{1,40}$/.test(e.code) ? e.code : 'exchange_failed';
+      if (e?.name === 'TokenPolicyError') {
+        log(`sign-in refused (${code})`);
+        return json(res, 403, { error: code });
+      }
+      log(`sign-in failed: code exchange (${code}): ${e?.name === 'ExchangeError' ? e.message : errCode(e)}`);
+      const status = code === 'provider_unavailable' ? 503 : 401;
+      return json(res, status, { error: 'exchange_failed', reason: code });
+    }
+    const user = { id: v.user.id, name: v.user.name, email: v.user.email };
+    const roles = fleetRoles(v.user, v.claims || {});
+    if (roles.length === 0) {
+      log(`sign-in refused (no fleet role assigned): sub=${JSON.stringify(user.id)}`);
+      return json(res, 403, { error: 'no_access', user: { name: user.name, email: user.email } });
+    }
+    issueSession(res, { user, roles, via: 'exchange', tokenExp: v.exp });
   }
 
   function logout(req, res) {
@@ -374,6 +432,7 @@ Ask an administrator to assign you one of the fleet roles (viewer, operator or a
       }
       const body = JSON.stringify({
         ...provider, prefix, loginPath, sessionPath, defaultReturn: `${prefix}/`, redirectUri: `${origin}${loginPath}`,
+        ...(codeExchange ? { exchangePath } : {}),
       });
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       return res.end(head ? undefined : body);

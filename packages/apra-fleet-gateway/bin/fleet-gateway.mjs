@@ -11,6 +11,7 @@ import { loadConfig, ConfigError, supervisorCommand, ENV_OVERRIDES } from '../sr
 import { loadOrCreateKeys } from '../src/keys.mjs';
 import { createOidcVerifier } from '../src/identity/oidc.mjs';
 import { createGateway } from '../src/gateway.mjs';
+import { CLIENT_SECRET_ENV, describeSource } from '../src/client-secret.mjs';
 
 const USAGE = `Usage: fleet-gateway <command> --config <file.json> [options]
 
@@ -32,6 +33,10 @@ Options:
 
 Environment overrides (win over the config file):
 ${Object.entries(ENV_OVERRIDES).map(([k, v]) => `  ${k.padEnd(34)} ${v}`).join('\n')}
+
+OAuth client secret (google preset only; never in the config file):
+  ${CLIENT_SECRET_ENV.padEnd(34)} the secret; without it, the file identity.clientSecretFile
+  ${''.padEnd(34)} (default: client-secret next to the config file, mode 0600)
 
 Docs: README.md, docs/identity-providers.md, docs/transports.md, docs/security.md in this package.`;
 
@@ -140,6 +145,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
         out(`[FAIL] identity provider discovery (${config.identity.issuer}): ${e.message}`);
       }
     }
+    if (config.identity.loginExchange === 'server') {
+      out(`[ OK ] OAuth client secret: ${describeSource(config.identity.clientSecretSource)} (value not shown; the gateway redeems sign-in codes itself)`);
+    }
     try {
       const keys = loadOrCreateKeys(config.gateway.keyDir, { create: false });
       out(`[ OK ] signing key present (kid ${keys.kid}); JWKS ${keys.jwksPath}`);
@@ -153,7 +161,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
   // run
   let gw;
   try {
-    gw = createGateway(config, { log: (m) => out(m) });
+    gw = createGateway(config, { log: (m) => out(m), env });
     await gw.start();
   } catch (e) {
     err(`Error: ${e.message}`);

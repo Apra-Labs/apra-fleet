@@ -9,6 +9,10 @@
 //   4. POST the token once to <prefix>/_gateway/session: the gateway verifies it, sets an HttpOnly
 //      session cookie and does not keep the token;
 //   5. go to the validated return path.
+// Server-side exchange (config.json "exchange": "server", for providers whose token endpoint needs
+// a client secret, such as Google): steps 3-4 become one POST of { code, codeVerifier, nonce } to
+// <prefix>/_gateway/exchange after the `state` check; the gateway redeems the code with the secret,
+// verifies the ID token (nonce included) and sets the session cookie. The page never sees a token.
 // Dev mode (tests only): pick a user of the development identity provider instead of steps 2-3.
 import {
   safeReturn, sameOriginUrl, randomString, pkceChallenge, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken,
@@ -89,6 +93,7 @@ async function completeSignIn(cfg, cb) {
     show('This sign-in response does not belong to a sign-in started here (state mismatch).', { error: true });
     return retry();
   }
+  if (cfg.exchange === 'server') return serverExchange(cfg, cb, pending);
   show('Completing sign-in...');
   let tokens;
   try {
@@ -113,6 +118,48 @@ async function completeSignIn(cfg, cb) {
     clearButtons();
     button('Use another account', () => redirectToProvider({ ...cfg, prompt: 'select_account' }, pending.ret));
   }
+}
+
+// Messages for the refusals the gateway reports after a server-side exchange (short codes only).
+const EXCHANGE_REFUSALS = {
+  email_not_verified: 'This account has no verified email address, so the gateway cannot tell who it is. Verify the address with the provider, or use another account.',
+  hosted_domain_mismatch: 'This account is not in the organisation this fleet supervisor admits. Use an account of that organisation.',
+};
+
+// The gateway redeems the code (it holds the client secret) and sets the session cookie.
+async function serverExchange(cfg, cb, pending) {
+  const anotherAccount = () => button('Use another account', () => redirectToProvider({ ...cfg, prompt: 'select_account' }, pending.ret));
+  show('Completing sign-in...');
+  let r;
+  try {
+    r = await fetch(cfg.exchangePath, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: cb.code, codeVerifier: pending.verifier, nonce: pending.nonce }),
+      credentials: 'same-origin',
+    });
+  } catch (e) {
+    show(`Sign-in did not complete: ${e.message}`, { error: true });
+    return button('Try again', () => redirectToProvider(cfg, pending.ret));
+  }
+  if (r.ok) {
+    window.location.replace(sameOriginUrl(safeReturn(pending.ret, cfg.prefix), window.location.origin));
+    return true;
+  }
+  let body = {};
+  try { body = await r.json(); } catch { /* not JSON */ }
+  if (r.status === 403 && body.error === 'no_access') {
+    const who = body.user?.email || body.user?.name || 'This account';
+    show(`${who} has no access to the fleet supervisor. Ask an administrator to assign you a fleet role (viewer, operator or admin).`, { error: true });
+    return anotherAccount();
+  }
+  if (r.status === 403 && Object.prototype.hasOwnProperty.call(EXCHANGE_REFUSALS, body.error)) {
+    show(EXCHANGE_REFUSALS[body.error], { error: true });
+    return anotherAccount();
+  }
+  const reason = typeof body.reason === 'string' ? body.reason : body.error;
+  show(`Sign-in did not complete (HTTP ${r.status}${reason ? `: ${reason}` : ''}).`, { error: true });
+  return button('Try again', () => redirectToProvider(cfg, pending.ret));
 }
 
 async function devFlow(cfg, ret) {

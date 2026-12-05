@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import WebSocket from 'ws';
+import { CLIENT_SECRET_ENV } from '../client-secret.mjs';
 
 export const BACKOFF_MS = [0, 1000, 2000, 5000, 10000, 30000];
 const CONTROL_LIMIT = 64 * 1024; // responses on the control channel must be <= 64 kB in total
@@ -62,7 +63,10 @@ export function buildAzCommand(tenant) {
 // nothing is interpolated into the command). Resolves with stdout; rejects without including it.
 function runAz(command = AZ_COMMAND) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, { shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    // The az helper gets the gateway's environment minus the OAuth client secret (google preset).
+    const env = { ...process.env };
+    delete env[CLIENT_SECRET_ENV];
+    const child = spawn(command, { shell: true, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });

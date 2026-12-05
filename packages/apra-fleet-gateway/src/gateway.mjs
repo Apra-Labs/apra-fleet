@@ -3,25 +3,49 @@
 import { loadOrCreateKeys } from './keys.mjs';
 import { createOidcVerifier, trimTrailingSlashes } from './identity/oidc.mjs';
 import { createFront } from './front.mjs';
+import { assignRoles } from './roles.mjs';
+import { readClientSecret, describeSource } from './client-secret.mjs';
+import { createCodeExchange } from './identity/code-exchange.mjs';
 import { createListenTransport } from './transports/listen.mjs';
 import { createAzureRelayTransport } from './transports/azure-relay.mjs';
 import { supervisorCommand } from './config.mjs';
 
 /**
  * @param {ReturnType<import('./config.mjs').resolveConfig>} config
- * @param {{ log?: (m: string) => void, fetchImpl?: typeof fetch, webDir?: string }} [deps]
+ * @param {{ log?: (m: string) => void, fetchImpl?: typeof fetch, webDir?: string, env?: NodeJS.ProcessEnv }} [deps]
  */
-export function createGateway(config, { log = (m) => console.log(m), fetchImpl = fetch, webDir } = {}) {
+export function createGateway(config, { log = (m) => console.log(m), fetchImpl = fetch, webDir, env = process.env } = {}) {
   const g = config.gateway;
   const keys = loadOrCreateKeys(g.keyDir);
   const verifier = createOidcVerifier(config.identity, { fetchImpl, log: (m) => log(`[identity] ${m}`) });
   const id = config.identity;
+
+  // Per-preset capabilities (google): roles from explicit assignments, and the server-side code
+  // exchange with the client secret. Every other preset keeps roleMap and the browser-side exchange.
+  const rolesFor = id.roleSource === 'assignments'
+    ? (user, claims) => assignRoles({ email: user.email, hostedDomain: claims.hd }, id.assignments)
+    : null;
+  let codeExchange = null;
+  if (id.loginExchange === 'server') {
+    // Read here (loud failure at start), kept only inside the exchange's closure; never logged.
+    const clientSecret = readClientSecret(id.clientSecretSource, { env });
+    codeExchange = createCodeExchange({
+      verifier, clientId: id.clientId, clientSecret, allowInsecure: id.allowInsecureIssuer === true, fetchImpl,
+      log: (m) => log(`[identity] ${m}`),
+    });
+  }
 
   async function loginConfig() {
     if (id.loginMode === 'dev') {
       return { mode: 'dev', idpUrl: trimTrailingSlashes(id.issuer), devUsers: id.devUsers || [], loginToken: id.loginToken };
     }
     const m = await verifier.metadata();
+    if (codeExchange) {
+      // The browser never calls the token endpoint: the gateway redeems the code (exchangePath).
+      const out = { mode: 'oidc', exchange: 'server', clientId: id.clientId, scopes: id.scopes, loginToken: id.loginToken, authorizationEndpoint: m.authorizationEndpoint };
+      if (id.prompt) out.prompt = id.prompt;
+      return out;
+    }
     const out = {
       mode: 'oidc', clientId: id.clientId, scopes: id.scopes, loginToken: id.loginToken,
       authorizationEndpoint: m.authorizationEndpoint, tokenEndpoint: m.tokenEndpoint,
@@ -38,6 +62,8 @@ export function createGateway(config, { log = (m) => console.log(m), fetchImpl =
 
   const front = createFront({
     upstreamGuard: modeGuard.check,
+    rolesFor,
+    codeExchange,
     keys,
     verifyToken: (t) => verifier.verify(t),
     loginConfig,
@@ -74,6 +100,12 @@ export function createGateway(config, { log = (m) => console.log(m), fetchImpl =
       log(`[gateway] supervisor ${config.supervisor.url}, prefix "${g.prefix}", issuer ${g.issuer}, audience ${g.audience}, identity ${id.preset} (${id.issuer}), sse ${g.sse}`);
       if (!g.cookieSecure) log('[gateway] WARNING: gateway.cookieSecure is false: the session cookie is sent over plain http (tests only)');
       if (id.preset === 'dev') log('[gateway] WARNING: the dev identity preset is for tests only');
+      if (codeExchange) log(`[identity] server-side code exchange; client secret from the ${describeSource(id.clientSecretSource)} (value not shown)`);
+      if (rolesFor) {
+        const n = id.assignments.emails.size;
+        const d = [...id.assignments.domains].map(([k, v]) => `${k}=${v}`).join(', ');
+        log(`[identity] roles from identity.roleAssignments: ${n} address(es)${d ? `; domain roles: ${d}` : ''}${id.hostedDomain ? `; only accounts of ${id.hostedDomain}` : ''}`);
+      }
       if (id.loginMode !== 'dev') {
         // Fetched now so a wrong issuer shows up at start; the gateway keeps running and retries.
         verifier.metadata().then(
