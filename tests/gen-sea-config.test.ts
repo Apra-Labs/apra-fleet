@@ -95,4 +95,27 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
     const config = JSON.parse(readFileSync(configPath, 'utf-8'));
     for (const assetKey of Object.values(seaSection)) expect(config.assets[assetKey]).toBe(path.join(root, assetKey));
   });
+
+  // fleet-gateway: the SEA manifest ships exactly what the dev-mode install ships (both come from the
+  // same allowlist, never from a whole-tree copy), ws rides in the runtime node_modules, and no key,
+  // deployment setting or state file is ever an asset.
+  it('gatewayPackage, fleetGatewaySetupSkill and ws match the dev manifest, and ship nothing secret', async () => {
+    const m = manifest as unknown as Record<string, Record<string, string>>;
+    const { _buildDevManifestForTest } = await import('../src/cli/install.js');
+    const dev = _buildDevManifestForTest(root) as unknown as Record<string, Record<string, string>>;
+    expect(m.gatewayPackage['bin/fleet-gateway.mjs']).toBe('packages/apra-fleet-gateway/bin/fleet-gateway.mjs');
+    expect(m.gatewayPackage).toEqual(dev.gatewayPackage);
+    expect(m.fleetGatewaySetupSkill).toEqual(dev.fleetGatewaySetupSkill);
+    const wsOf = (sec: Record<string, string>) => Object.fromEntries(Object.entries(sec).filter(([k]) => k.startsWith('ws/')));
+    expect(Object.keys(wsOf(m.workflowRuntime))).toContain('ws/package.json');
+    expect(wsOf(m.workflowRuntime)).toEqual(wsOf(dev.workflowRuntime));
+    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { assets: Record<string, string> };
+    const secret = /(^|\/)(keys\/|config\.env$|\.state\.env$|supervisor\.env$)|\.pem$/i;
+    for (const [name, file] of Object.entries(config.assets)) {
+      const n = String(name).replace(/\\/g, '/');
+      if (!n.startsWith('packages/apra-fleet-gateway/')) continue;
+      expect(secret.test(n) || (n.endsWith('/gateway.json') && !n.includes('/examples/')), n).toBe(false);
+      expect(String(file)).toBe(path.join(root, n));
+    }
+  });
 });

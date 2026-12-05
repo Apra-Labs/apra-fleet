@@ -148,6 +148,8 @@ describe('uninstall', () => {
       RETIRED_SKILL_DIR: retiredPmAssetPaths(claudePaths.configDir).skillDir,
       CLI_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-sprint-cli'),
       SUPERVISOR_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-supervisor'),
+      GATEWAY_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-gateway-setup'),
+      GATEWAY_DIR: config.GATEWAY_DIR,
       AGENTS_DIR: claudePaths.agentsDir!,
       FLEET_SKILLS_DIR: claudePaths.fleetSkillsDir,
       NODE_MODULES_DIR: config.NODE_MODULES_DIR,
@@ -418,6 +420,22 @@ describe('uninstall', () => {
     const retired = retiredPmAssetPaths(config.getProviderInstallConfig('agy').configDir);
     expect(rmCalls).not.toContain(retired.workflow);
     expect(rmCalls).not.toContain(retired.skillDir);
+  });
+
+  it('removes the installed fleet-gateway and its setup skill, and keeps the gateway home', async () => {
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) =>
+      (String(p) === config.FLEET_BASE ? ['data', 'gateway-home'] : [])) as any);
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runUninstall(['--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls).toContain(config.GATEWAY_DIR);
+    expect(rmCalls).toContain(path.join(config.getProviderInstallConfig('claude').configDir, 'skills', 'fleet-gateway-setup'));
+    expect(rmCalls).not.toContain(config.GATEWAY_HOME_DIR);
+    const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('
+');
+    expect(out).toContain(`${config.GATEWAY_HOME_DIR}: fleet-gateway settings and signing keys (kept;`);
   });
 
   it('removes PM agent files (agentsDir) for claude PM uninstall', async () => {

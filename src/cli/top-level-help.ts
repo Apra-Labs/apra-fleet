@@ -16,6 +16,7 @@ Usage:
   apra-fleet watch            Stream live member logs (see 'watch --help')
   apra-fleet workflow <name> [args...]  Run an installed workflow (see 'workflow --help')
   apra-fleet workflow --list            List installed workflows
+  apra-fleet gateway <run|keys|check> --config <file>  Run the installed fleet-gateway, the sign-in front for the supervisor (see 'gateway --help')
   apra-fleet install                   Install binary + hooks + statusline + MCP + fleet & PM skills
   apra-fleet install --skill all       Same as bare install (all skills)
   apra-fleet install --skill fleet     Install fleet skill only

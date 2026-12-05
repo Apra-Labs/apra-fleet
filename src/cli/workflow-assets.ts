@@ -13,7 +13,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { NODE_MODULES_DIR, SCHEMAS_DIR, WORKFLOWS_DIR } from './config.js';
+import { NODE_MODULES_DIR, SCHEMAS_DIR, WORKFLOWS_DIR, GATEWAY_DIR } from './config.js';
 
 /** Recognized built-in workflow names installed by `apra-fleet install` and
  *  eligible for workflow.ts's self-heal extraction. */
@@ -179,4 +179,32 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
     path.join(WORKFLOWS_DIR, '.installed.json'),
     JSON.stringify({ version, builtin: builtinNames }, null, 2) + '\n'
   );
+}
+
+export interface ExtractGatewayAssetsOptions {
+  manifest: { gatewayPackage?: Record<string, string> };
+  /** Reads one asset (SEA asset key, or a dev-mode disk-relative path) into a Buffer. */
+  extractAssetBuffer: (key: string) => Buffer;
+  /** Destination (default GATEWAY_DIR, ~/.apra-fleet/gateway); tests pass a temp dir. */
+  destDir?: string;
+  warn?: (msg: string) => void;
+}
+
+/**
+ * Extracts the fleet-gateway package to ~/.apra-fleet/gateway (its own directory, NOT under
+ * workflows/: every workflows/ subdirectory is listed as a runnable workflow). The directory is
+ * replaced wholesale via extractPackageTree; the operator's own files live in the gateway home
+ * (GATEWAY_HOME_DIR), never here. Its runtime dependency (ws) comes from the shared
+ * ~/.apra-fleet/node_modules written by extractWorkflowSubsystemAssets. Returns false (with a
+ * warning) when this build has no gateway assets.
+ */
+export function extractGatewayAssets(opts: ExtractGatewayAssetsOptions): boolean {
+  const warn = opts.warn ?? ((m: string) => console.warn(m));
+  const files = opts.manifest.gatewayPackage;
+  if (!files || Object.keys(files).length === 0) {
+    warn('  [!] This build has no fleet-gateway assets -- skipping the gateway install.');
+    return false;
+  }
+  extractPackageTree(opts.destDir ?? GATEWAY_DIR, files, 'gateway', opts.extractAssetBuffer, warn);
+  return true;
 }
