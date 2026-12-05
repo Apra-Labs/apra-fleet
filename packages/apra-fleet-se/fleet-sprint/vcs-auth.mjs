@@ -18,6 +18,7 @@ import { LLM_AUTH_SELF_HEAL_REMEDY } from './errors.mjs';
 import { resolveVcsPayloadDir, memberPayloadPath, execVcsWithPayload } from './vcs-payload.mjs';
 import { publishPrOverflowComments } from './pr-overflow-comments.mjs';
 import { classifyPrResponseBody, unmappedPrResponseFailure } from './vcs-providers/index.mjs';
+import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog, vcsCredentialExecSelected } from './vcs-credential-use.mjs';
 
 /**
  * Best-effort, GENERIC extraction of an "owner/repo" string from a git remote
@@ -960,7 +961,25 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     // A skipped provision never persisted a vcsProvider, so a member that had
     // none registered (provider detected from its remote) would make
     // resolveProvider() throw here -- use the provider the skip named instead.
-    const { provider } = skippedProvider ? { provider: skippedProvider } : await resolveProvider(member, { fleetApi });
+    //
+    // The credential itself is chosen by the URL the PR targets: the server
+    // resolves it to the member credential git uses for that URL (most
+    // specific matching scope), so a member holding several credentials for
+    // one provider (two orgs on one host, an old provider-named credential
+    // next to an org-scoped one) publishes with the one its pushes use. The
+    // REST dialect follows that URL's provider too; the member's registered
+    // provider is only the default when the URL names none (e.g. a
+    // self-hosted host). `credentialLabel` remains the label-only fallback
+    // when no URL is known.
+    let targetUrl = remoteUrlOverride ? String(remoteUrlOverride).trim() : '';
+    if (!targetUrl) {
+        try {
+            const r = await command('git remote get-url origin', { member_name: member, silent: true, failSoft: true });
+            targetUrl = r && r.ok ? String(r.output || '').trim() : '';
+        } catch { /* no URL: the label fallback below */ }
+    }
+    const urlProvider = targetUrl ? detectVcsProviderFromRemote(targetUrl) : null;
+    const { provider } = urlProvider ? { provider: urlProvider } : skippedProvider ? { provider: skippedProvider } : await resolveProvider(member, { fleetApi });
     const credentialLabel = vcsCredentialLabelForProvider(provider);
     // The provider's own text limits (its descriptor's descriptionMaxLength /
     // commentMaxLength). A caller that passes `body` (or answers
@@ -1054,7 +1073,22 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
         return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: false };
     }
     const payloadPath = () => memberPayloadPath(payloadDirRes.dir).path;
-    const execVcs = (b) => execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, built: b, target: { os, shell }, log, logPrefix });
+    // Every call logs, once, which credential the server used (label, scope,
+    // member-scoped, expiry -- never the token); the last result's
+    // description is quoted in failure messages.
+    let lastHandoff = null;
+    let credentialLogged = false;
+    const execVcs = async (b) => {
+        const res = await execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, url: targetUrl || undefined, built: b, target: { os, shell }, log, logPrefix });
+        const h = (res && res.structuredContent) || null;
+        if (h) lastHandoff = h;
+        if (h && h.ok && !credentialLogged) {
+            credentialLogged = true;
+            log(`${logPrefix}: member '${member}' uses VCS credential ${describeCredentialUse(h, credentialLabel)}${targetUrl ? ` for ${credentialUrlForLog(h, targetUrl)}` : ''}.`);
+        }
+        return res;
+    };
+    const credentialDesc = () => describeCredentialUse(lastHandoff, credentialLabel);
 
     // The provider's own coordinate shape (e.g. Azure DevOps' org/project/repo
     // -- see VCSModule.parseProviderRepoRef()/that provider's parseRepoRef
@@ -1333,6 +1367,15 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
         // non-ok reason that is a COMMAND failure rather than a credential
         // failure, so it degrades the same way a failed command() dispatch
         // did: returned, not thrown.
+        if (handoff.reason === 'no_matching_credential') {
+            // The member holds no credential whose scope covers the PR's
+            // repository URL: nothing could be read, so no PR is possible.
+            // The server's text names the credentials it considered and the
+            // provision_vcs_auth call that adds a matching one.
+            const message = `No VCS credential of member '${member}' applies to ${credentialUrlForLog(handoff, targetUrl)}: ${handoffText || '(no detail)'}`;
+            log(`${logPrefix}: ${message}`);
+            return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: true };
+        }
         if (!handoff.ok && handoff.reason !== 'dispatch_failed') {
             // Out-of-band-only credential (provision skipped) that is absent:
             // the operator has not deployed it yet. Degrade to a skipped PR
@@ -1344,14 +1387,14 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             // credentialAbsent path that closes targets without a PR.
             const transientRead = handoff.reason === 'credential_read_failed' && typeof handoff.exitCode !== 'number';
             if (skippedProvider && transientRead) {
-                const message = `Could not read the '${credentialLabel}' VCS credential on member '${member}' `
+                const message = `Could not read the VCS credential ${credentialDesc()} on member '${member}' `
                     + `(transient read failure, vcs_credential_exec reason: ${handoff.reason}): ${handoffText || '(no detail)'}`;
                 log(`${logPrefix}: ${message}`);
                 return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: false, credentialReadFailed: true };
             }
             if (skippedProvider && ['credential_read_failed', 'credential_empty', 'username_empty'].includes(handoff.reason)) {
-                const message = `No usable '${credentialLabel}' VCS credential is deployed on member '${member}' `
-                    + `(vcs_credential_exec reason: ${handoff.reason})${skippedRemedy()}`;
+                const message = `No usable VCS credential ${credentialDesc()} is deployed on member '${member}' `
+                    + `(vcs_credential_exec reason: ${handoff.reason})${credentialFixSuffix(handoff)}${skippedRemedy()}`;
                 log(`${logPrefix}: ${message}`);
                 // credentialAbsent: no PR was possible at all (nothing is
                 // deployed), as opposed to a deployed credential that failed.
@@ -1360,7 +1403,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             }
             throw new Error(
                 `Failed to read VCS credential token for member '${member}' from the `
-                + `'${credentialLabel}'-labelled credential helper via vcs_credential_exec `
+                + `credential helper ${credentialDesc()} via vcs_credential_exec `
                 + `(reason: ${handoff.reason || '(none)'}): ${handoffText || '(no detail)'}`,
             );
         }
@@ -1425,7 +1468,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             // Nothing to re-provision (the provider skipped it), so a retry
             // would resend the same credential: report it with the remedy.
             const why = await statusHint(parsedResponse);
-            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint}${why.remedy ?? skippedRemedy()}`, authFailure: true };
+            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy()}`, authFailure: true };
         }
 
         // A provider whose duplicate-PR response is unverified declares
@@ -1447,6 +1490,20 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             }
         }
 
+        // The self-heal re-provisions the provider-named label. When the PR's
+        // URL resolves to a DIFFERENT label (a more specific scope the member
+        // also holds), re-provisioning cannot change the credential used, so
+        // say so with the fix for the credential that was used instead of
+        // retrying with the same one.
+        const resolvedOther = !!lastHandoff && lastHandoff.credentialResolvedBy === 'url'
+            && typeof lastHandoff.credentialLabel === 'string' && lastHandoff.credentialLabel !== credentialLabel;
+        if (authFailed && !authHealAttempted && resolvedOther) {
+            const why = await statusHint(parsedResponse);
+            const message = `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]`
+                + ` -- the repository URL resolves to that credential, not to the '${credentialLabel}' credential the sprint provisions, so re-provisioning '${credentialLabel}' would not change it; renew the credential used.${credentialFixSuffix(lastHandoff)}`;
+            log(`${logPrefix}: PR creation for member '${member}' was refused and no self-heal applies: ${message}`);
+            return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: true };
+        }
         if (authFailed && !authHealAttempted) {
             authHealAttempted = true;
             log(`${logPrefix}: PR creation returned an auth-classified failure (HTTP ${status ?? '(unknown)'}) for member '${member}'; re-provisioning a push+pr credential and retrying once (command: ${built.logSafeCommand}): ${errorText}`);
@@ -1459,7 +1516,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
                     // would resend a byte-identical command.
                     log(`${logPrefix}: no PR auth self-heal ran for member '${member}' (provider '${reprov.provider || provider}' skipped re-provisioning); not retrying.`);
                     const why = await statusHint(parsedResponse);
-                    return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint}${why.remedy ?? skippedRemedy()}`, authFailure: true };
+                    return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy()}`, authFailure: true };
                 }
                 // No token re-read here any more: `built.command` still
                 // carries the placeholder, so the retry's own
@@ -1468,13 +1525,13 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
                 // bounded one-shot retry semantics are unchanged.
             } catch (healErr) {
                 log(`${logPrefix}: PR auth self-heal failed for member '${member}'; not retrying further: ${healErr.message}`);
-                return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}`, authFailure: true };
+                return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText} [credential used: ${credentialDesc()}]`, authFailure: true };
             }
             log(`${logPrefix}: PR auth self-heal completed for member '${member}'; retrying PR creation once.`);
             continue;
         }
 
-        return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${(await statusHint(parsedResponse)).hint}`, authFailure: isPrAuthFailure(status, errorText) };
+        return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${(await statusHint(parsedResponse)).hint}${isPrAuthFailure(status, errorText) ? ` [credential used: ${credentialDesc()}]${credentialFixSuffix(lastHandoff)}` : ''}`, authFailure: isPrAuthFailure(status, errorText) };
     }
 }
 
@@ -1801,22 +1858,37 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     const probeVerdicts = new Map();
     /** @type {Set<string>} members whose username WARN was logged this run. */
     const usernameWarned = new Set();
+    // member -> the vcs_credential_exec result of its last REST probe: the
+    // credential the server resolved for the member's origin URL (label,
+    // scope, member-scoped, expiry, fix). The git channel and the username
+    // check probe that same label, so the preflight judges exactly the
+    // credential git and Publish PR use for the URL.
+    /** @type {Map<string, object>} */
+    const resolvedCredentials = new Map();
+    const probedLabel = (member, plan) => {
+        const h = resolvedCredentials.get(member);
+        return h && typeof h.credentialLabel === 'string' && h.credentialLabel ? h.credentialLabel : vcsCredentialLabelForProvider(plan.provider);
+    };
+    const probedCredential = (member, plan) => describeCredentialUse(resolvedCredentials.get(member), vcsCredentialLabelForProvider(plan.provider));
 
     async function planFor(member) {
         if (plans.has(member)) return plans.get(member);
         let plan = { probe: false };
         const record = await readMemberRecord(member, fleetApi);
         if (record) {
-            let provider = typeof record.vcsProvider === 'string' && getVcsProvider(record.vcsProvider) ? record.vcsProvider : null;
-            if (!provider) {
-                // No registered provider: detect it from the member's own
-                // remote with the same anchored auth-host match the
-                // provisioning path's LAYER 2 fallback uses, so an
-                // unregistered local Bitbucket member is never provisioned.
-                const remoteRes = await command('git remote get-url origin', { member_name: member, silent: true, failSoft: true });
-                const remoteUrl = remoteRes && remoteRes.ok ? String(remoteRes.output || '').trim() : '';
-                provider = remoteUrl ? detectVcsProviderFromRemote(remoteUrl) : null;
-            }
+            // The provider of the member's own origin remote decides (the
+            // same anchored auth-host match the provisioning path's LAYER 2
+            // fallback uses, so an unregistered local Bitbucket member is
+            // never provisioned); the registered vcsProvider is only the
+            // default for a remote no known host claims (e.g. self-hosted).
+            let remoteRes = null;
+            try {
+                remoteRes = await command('git remote get-url origin', { member_name: member, silent: true, failSoft: true });
+            } catch { /* unreadable origin: the registered provider below */ }
+            const remoteUrl = remoteRes && remoteRes.ok ? String(remoteRes.output || '').trim() : '';
+            let provider = remoteUrl ? detectVcsProviderFromRemote(remoteUrl) : null;
+            if (provider && !getVcsProvider(provider)) provider = null;
+            if (!provider && typeof record.vcsProvider === 'string' && getVcsProvider(record.vcsProvider)) provider = record.vcsProvider;
             const impl = provider ? getVcsProvider(provider) : null;
             if (impl && impl.authRemedy && impl.authRemedy.serverSideReMintable === false) {
                 plan = {
@@ -1839,12 +1911,14 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     // failed -- a git-only failure says nothing about the PR credential.
     function logProbeFailure(member, plan, why, { remedy = null, noPr = false, failed = ['git'] } = {}) {
         const where = plan.local ? 'local member' : 'member';
-        const label = vcsCredentialLabelForProvider(plan.provider);
+        const label = probedLabel(member, plan);
+        const handoff = resolvedCredentials.get(member);
+        const url = handoff ? credentialUrlForLog(handoff) : '';
         const channels = failed.map((c) => (c === 'pr' ? 'PR (REST API) probe' : `git ls-remote probe through only the fleet-written '${label}' helper (git through the host's own credential chain was not checked)`)).join(' and ');
         const consequence = noPr
             ? ` No PR will be opened this sprint for member '${member}': Publish PR reads this same '${label}' credential (the sprint continues and the skipped PR is reported in its final status).`
             : '';
-        const line = `[Sync] preflight: ERROR ${VCS_CREDENTIAL_PROBE_FAILED}: ${where} '${member}' (provider '${plan.provider}') failed the ${channels} of its existing '${label}' credential: ${why}. ${remedy || plan.impl.authRemedy.hint}${consequence}`;
+        const line = `[Sync] preflight: ERROR ${VCS_CREDENTIAL_PROBE_FAILED}: ${where} '${member}' (provider '${plan.provider}') failed the ${channels} of its existing credential ${probedCredential(member, plan)}${url ? ` for ${url}` : ''}: ${why}.${credentialFixSuffix(handoff)} ${remedy || plan.impl.authRemedy.hint}${consequence}`;
         // ASCII only, whatever git or the member shell printed.
         log(line.replace(/[^\x20-\x7e]+/g, ' '));
     }
@@ -1901,7 +1975,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
             }
             return res && res.ok ? { ok: true, reason: '' } : { ok: false, reason: lastLines(res, 'git ls-remote origin failed') };
         }
-        const label = vcsCredentialLabelForProvider(plan.provider);
+        const label = probedLabel(member, plan);
         const helperMemberId = await labelledHelperMemberId(member, label);
         let built;
         try {
@@ -1931,7 +2005,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     // Returns { ok, reasons: string[], remedy: string|null }. Never throws.
     async function checkPrChannel(member, plan, remedyCtx, remoteUrl) {
         const probe = plan.impl.credentialProbe;
-        const label = vcsCredentialLabelForProvider(plan.provider);
+        let label = vcsCredentialLabelForProvider(plan.provider);
         const { repoRef } = remedyCtx;
         const reasons = [];
         let remedy = null;
@@ -1946,12 +2020,22 @@ export function createVcsAuthPreflightCallback(opts = {}) {
             const built = probe.build({ repoRef, token: '{{vcs_token_inline}}', os: plan.target.os, shell: plan.target.shell });
             let handoff = {};
             try {
-                const execRes = await fleetApi.vcsCredentialExec({ member_name: member, label, command: built.command });
+                // Selected by the origin URL: the server resolves the credential
+                // git uses for it, which is what Publish PR will read too.
+                const execRes = await vcsCredentialExecSelected(fleetApi, { member_name: member, url: remoteUrl, label, command: built.command });
                 handoff = (execRes && execRes.structuredContent) || {};
+                if (handoff.reason === 'no_matching_credential') handoff = { ...handoff, text: resultText(execRes) };
             } catch (err) {
                 handoff = { ok: false, reason: 'dispatch_failed', stderr: err && err.message ? err.message : String(err) };
             }
-            if (!handoff.ok) {
+            resolvedCredentials.set(member, handoff);
+            if (typeof handoff.credentialLabel === 'string' && handoff.credentialLabel) label = handoff.credentialLabel;
+            if (handoff.ok) {
+                log(`[Sync] preflight: member '${member}' REST probe uses VCS credential ${describeCredentialUse(handoff, label)} for ${credentialUrlForLog(handoff, remoteUrl)}.`);
+            }
+            if (handoff.reason === 'no_matching_credential') {
+                reasons.push(`no credential of the member covers its origin ${credentialUrlForLog(handoff, remoteUrl)} (${String(handoff.text || '').replace(/^\[FAIL\]\s*/, '').slice(0, 600) || 'no detail'})`);
+            } else if (!handoff.ok) {
                 reasons.push(`the fleet-written '${label}' credential helper could not be used for the REST probe (vcs_credential_exec reason: ${handoff.reason || 'unknown'})`);
             } else {
                 const parsed = parseVcsCurlOutput(handoff.stdout);
@@ -1988,7 +2072,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     async function checkHelperUsername(member, plan) {
         const probe = plan.impl.credentialProbe;
         if (typeof probe.expectedUsername !== 'string') return null;
-        const label = vcsCredentialLabelForProvider(plan.provider);
+        const label = probedLabel(member, plan);
         const helperMemberId = await labelledHelperMemberId(member, label);
         const read = getSeCommands(plan.target).readCredentialHelperUsername(label, helperMemberId);
         let userRes;
@@ -2023,8 +2107,8 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     async function judgeCredential(member, plan) {
         const probe = plan.impl.credentialProbe;
         const labelled = !!(probe && typeof probe.build === 'function');
-        const git = await checkGitChannel(member, plan, labelled);
         if (!labelled) {
+            const git = await checkGitChannel(member, plan, labelled);
             return { ok: git.ok, failed: git.ok ? [] : ['git'], reasons: git.ok ? [] : [git.reason], remedy: null, prFailed: false, warn: null };
         }
         if (storeNames === undefined) storeNames = await listCredentialStoreNames(fleetApi);
@@ -2039,7 +2123,10 @@ export function createVcsAuthPreflightCallback(opts = {}) {
         const remoteUrl = remoteRes && remoteRes.ok ? String(remoteRes.output || '').trim() : '';
         const repoRef = remoteUrl && typeof plan.impl.parseRepoRef === 'function' ? plan.impl.parseRepoRef(remoteUrl) : null;
         const remedyCtx = { availableSecrets: storeNames, memberName: member, repoRef, local: plan.local, secretName: azdevopsPatSecretName };
+        // The PR channel runs first: its URL-resolved credential is the one
+        // the git channel and the username check then probe.
         const pr = await checkPrChannel(member, plan, remedyCtx, remoteUrl);
+        const git = await checkGitChannel(member, plan, labelled);
         const user = await checkHelperUsername(member, plan);
         const failed = [...(git.ok ? [] : ['git']), ...(pr.ok ? [] : ['pr'])];
         const reasons = [...(git.ok ? [] : [git.reason]), ...pr.reasons];
@@ -2073,9 +2160,8 @@ export function createVcsAuthPreflightCallback(opts = {}) {
             return;
         }
         const restProbe = !!(plan.impl.credentialProbe && typeof plan.impl.credentialProbe.build === 'function');
-        const label = vcsCredentialLabelForProvider(plan.provider);
         log(restProbe
-            ? `[Sync] preflight: probing member '${member}''s existing '${label}' credential (git channel: git ls-remote origin through only the fleet-written '${label}' helper, non-interactive; PR channel: a REST probe through the same credential Publish PR uses) instead of provisioning.`
+            ? `[Sync] preflight: probing member '${member}''s existing credential for its origin URL (PR channel: a REST probe through the credential the server resolves for that URL, the one Publish PR uses; git channel: git ls-remote origin through only that credential's fleet-written helper, non-interactive) instead of provisioning.`
             : `[Sync] preflight: probing member '${member}''s existing '${plan.provider}' credential (git ls-remote origin, non-interactive) instead of provisioning.`);
         const first = await judgeCredential(member, plan);
         logUsernameWarn(member, plan, first.warn);

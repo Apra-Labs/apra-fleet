@@ -680,7 +680,10 @@ const VCS_AUTH_PATH = path.join(__dirname, '../fleet-sprint/vcs-auth.mjs');
 // The Sprint Setup provider-match check (assertPrMemberProviderMatchesRepo)
 // added the sprint origin read on the git-capable member, carrying
 // member_name -- 11.
-const EXPECTED_VCS_AUTH_COMMAND_COUNT = 11;
+// raiseVcsPrForMember's origin read (the PR's repository URL selects the
+// credential when the caller passed no remoteUrlOverride), carrying
+// member_name -- 12.
+const EXPECTED_VCS_AUTH_COMMAND_COUNT = 12;
 
 test('every command() call site in vcs-auth.mjs passes member_name or member_id', () => {
     const { sites, violations } = checkPath(VCS_AUTH_PATH);

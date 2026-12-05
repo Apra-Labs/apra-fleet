@@ -2592,7 +2592,25 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > A legacy entry (deployed by an older release, still in the member's record) is
 > registered too, from its shared legacy file, on a scope that also has a
 > member-scoped helper: the prefix resets that scope's global list, which would
-> otherwise hide it. Order is the provider-named label first, either kind.
+> otherwise hide it. Scope groups go from the least to the most specific scope
+> URL (each group starts with a reset, and git applies every matching
+> credential.<url> entry in order, so the most specific matching scope wins);
+> within one scope, the provider-named label first, then alphabetical, either
+> kind.
+>
+> Choosing a credential by URL: `vcs_credential_exec` takes `url` instead of
+> `label` and picks, server-side, the credential git uses for that URL -- the
+> member's credentials for the URL's provider (github.com, bitbucket.org,
+> dev.azure.com, *.visualstudio.com, or a self-hosted host the member holds a
+> credential scoped to) whose scope covers it, the most specific scope first,
+> then the order above. Git and this resolver share one matcher and one
+> ordering (`src/services/vcs-credential-resolve.ts`), so they cannot pick
+> different credentials. A machine-wide legacy helper is never chosen when the
+> member has its own credential on that host; with no covering credential the
+> call is refused (`no_matching_credential`) naming the provision_vcs_auth
+> call that adds one. The sprint engine (Publish PR, the VCS preflight probe,
+> the CI gate) passes the origin URL it acts on and logs the credential used
+> (label, scope, member-scoped, expiry -- never the token).
 
 #### Upgrading from 0.4.5 or older
 

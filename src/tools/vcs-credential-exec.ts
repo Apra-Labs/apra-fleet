@@ -9,6 +9,8 @@ import { listVcsCredentials } from '../services/vcs-credential-record.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import type { Agent } from '../types.js';
 import { redactSecret, TOKEN_REDACTION } from '../utils/redact-secret.js';
+import { isSafeGitCredentialScope } from '../os/os-commands.js';
+import { resolveVcsCredential, describeVcsCredential, provisionFixFor, parseCredentialUrl, type ResolvedVcsCredential } from '../services/vcs-credential-resolve.js';
 
 /**
  * Server-side VCS credential handoff (apra-fleet-3swo.7.3).
@@ -125,7 +127,17 @@ export const vcsCredentialExecSchema = z.object({
   ),
   label: z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/).optional().describe(
     'Credential label the helper was deployed under by provision_vcs_auth (defaults to the '
-    + 'provider name there, e.g. "github" or "azure-devops"). Omit to use the unlabelled helper.'
+    + 'provider name there, e.g. "github" or "azure-devops"). Mutually exclusive with url. '
+    + 'Omit both to use the unlabelled helper.'
+  ),
+  url: z.string().min(1).max(2048).optional().describe(
+    'The repository URL the command acts on (https, ssh or scp-like git remote form). The server '
+    + 'picks the member credential git would use for it: the member\'s credentials for the URL\'s '
+    + 'provider whose scope URL covers it, the most specific scope first, then the provider-named '
+    + 'label, then alphabetical; a machine-wide legacy helper is never used when the member has its '
+    + 'own credential on that host. Prefer this over label whenever the URL is known. Mutually '
+    + 'exclusive with label; refused with reason no_matching_credential (naming the provision_vcs_auth '
+    + 'call that fixes it) when no credential of the member covers the URL.'
   ),
   timeout_s: z.number().int().positive().max(600).optional().describe(
     'Inactivity timeout in seconds for the credential-requiring command (default: 120). '
@@ -157,7 +169,15 @@ export type VcsCredentialExecReason =
    */
   | 'username_empty'
   /** Dispatching the credential-requiring command threw. */
-  | 'dispatch_failed';
+  | 'dispatch_failed'
+  /** Both label and url were given; they are mutually exclusive. Nothing ran. */
+  | 'invalid_arguments'
+  /**
+   * url was given but no credential of the member covers it (or the URL or
+   * its provider could not be determined). Nothing ran; the text names the
+   * credentials considered and the provision_vcs_auth call that fixes it.
+   */
+  | 'no_matching_credential';
 
 interface VcsCredentialExecFields {
   /** True when the credential-requiring command was dispatched. Read exitCode for its outcome. */
@@ -180,6 +200,28 @@ interface VcsCredentialExecFields {
   tokenRedactions: number;
   /** Credential label used, or null for the unlabelled helper. */
   credentialLabel: string | null;
+  /** Scope URL recorded for the credential used, or null when not recorded. */
+  credentialScopeUrl: string | null;
+  /** Provider recorded for the credential used, or null when not recorded. */
+  credentialProvider: string | null;
+  /** True when the credential used is the member's own helper; false for a legacy shared one; null when unknown. */
+  credentialMemberScoped: boolean | null;
+  /** ISO expiry recorded for the credential used, or null. */
+  credentialExpiresAt: string | null;
+  /**
+   * How the credential was chosen: 'label' (the caller named it), 'url'
+   * (resolved from the URL by scope), 'url-provider-default' (the URL's
+   * provider-named label, because the member records no labelled
+   * credential), or 'default' (neither given: the unlabelled helper).
+   */
+  credentialResolvedBy: 'label' | 'url' | 'url-provider-default' | 'default';
+  /** The url argument without userinfo, or null when not given. */
+  requestedUrl: string | null;
+  /**
+   * The provision_vcs_auth call that would (re)deploy a credential for the
+   * URL, when the credential was chosen by url; null otherwise.
+   */
+  credentialFix: string | null;
   /** Registry id of the resolved member, or null. */
   memberId: string | null;
   /** Friendly name of the resolved member, or null. */
@@ -215,6 +257,13 @@ function execResult(
       stderr: fields.stderr ?? '',
       tokenRedactions: fields.tokenRedactions ?? 0,
       credentialLabel: fields.credentialLabel ?? null,
+      credentialScopeUrl: fields.credentialScopeUrl ?? null,
+      credentialProvider: fields.credentialProvider ?? null,
+      credentialMemberScoped: fields.credentialMemberScoped ?? null,
+      credentialExpiresAt: fields.credentialExpiresAt ?? null,
+      credentialResolvedBy: fields.credentialResolvedBy ?? 'default',
+      requestedUrl: fields.requestedUrl ?? null,
+      credentialFix: fields.credentialFix ?? null,
       memberId: fields.memberId ?? null,
       memberName: fields.memberName ?? null,
     },
@@ -231,7 +280,58 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     });
   }
   const agent = agentOrError as Agent;
-  const who = { memberId: agent.id, memberName: agent.friendlyName, credentialLabel: input.label ?? null };
+  const requestedUrl = input.url !== undefined ? (parseCredentialUrl(input.url)?.display ?? '(unparseable URL)') : null;
+  const base = { memberId: agent.id, memberName: agent.friendlyName, requestedUrl };
+
+  if (input.label !== undefined && input.url !== undefined) {
+    return execResult(
+      '[FAIL] Pass either label or url, not both: url picks the credential git would use for that repository, label names one explicitly.',
+      { ...base, credentialLabel: input.label, reason: 'invalid_arguments' },
+    );
+  }
+
+  // Which credential: named (label), resolved from the URL, or the unlabelled
+  // helper. Only the credential's description is ever kept -- never a token.
+  let label = input.label;
+  let resolvedBy: VcsCredentialExecFields['credentialResolvedBy'] = input.label !== undefined ? 'label' : 'default';
+  let described: ResolvedVcsCredential | null = null;
+  let fix: string | null = null;
+  if (input.url !== undefined) {
+    const r = resolveVcsCredential(agent, input.url);
+    if (!r.ok) {
+      return execResult(
+        `[FAIL] No VCS credential of "${agent.friendlyName}" applies to ${r.url ?? 'the given URL'}: ${r.message}`,
+        { ...base, reason: 'no_matching_credential', credentialProvider: r.provider, credentialResolvedBy: 'url', credentialFix: r.fix },
+      );
+    }
+    label = r.label;
+    resolvedBy = r.via === 'scope' ? 'url' : 'url-provider-default';
+    described = r;
+    const target = parseCredentialUrl(input.url);
+    fix = target
+      ? (r.via === 'scope' && r.scopeUrl && isSafeGitCredentialScope(r.scopeUrl)
+        ?`provision_vcs_auth(member_name="${agent.friendlyName}", provider="${r.provider}", label="${r.label}", scope_url="${r.scopeUrl}", ...)`
+        : provisionFixFor(agent.friendlyName, r.provider, target))
+      : null;
+  } else if (label !== undefined) {
+    const rec = listVcsCredentials(agent).find(e => e.label === label);
+    if (rec) {
+      described = { label, scopeUrl: rec.scopeUrl ?? null, provider: rec.provider, memberScoped: rec.memberScoped === true, expiresAt: rec.expiresAt ?? null };
+    }
+  }
+  const who = {
+    ...base,
+    credentialLabel: label ?? null,
+    credentialScopeUrl: described?.scopeUrl ?? null,
+    credentialProvider: described?.provider ?? null,
+    credentialMemberScoped: described ? described.memberScoped : null,
+    credentialExpiresAt: described?.expiresAt ?? null,
+    credentialResolvedBy: resolvedBy,
+    credentialFix: fix,
+  };
+  const credentialText = described ? describeVcsCredential(described) : `label '${label ?? '(unlabelled)'}' (no record)`;
+  const forUrl = requestedUrl ? ` chosen for ${requestedUrl}` : '';
+  const fixText = fix ? ` Fix: ${fix}` : ' Re-run provision_vcs_auth.';
 
   // Refusing a command with neither placeholder is what keeps this tool a
   // credential handoff rather than a second, unguarded execute_command.
@@ -260,8 +360,8 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     // The member's own per-member helper when the record says it has one;
     // otherwise (a legacy entry, or a label never recorded) the shared
     // per-OS-user file an older release wrote.
-    const recorded = listVcsCredentials(agent).find(e => e.label === input.label);
-    read = cmds.gitCredentialHelperRead(input.label, recorded?.memberScoped ? agent.id : undefined);
+    const recorded = listVcsCredentials(agent).find(e => e.label === label);
+    read = cmds.gitCredentialHelperRead(label, recorded?.memberScoped ? agent.id : undefined);
   } catch (err: any) {
     return execResult(
       `[FAIL] Cannot read a VCS credential on "${agent.friendlyName}" (os=${agentOs} shell=${agentShell ?? 'default'}): ${err.message}`,
@@ -284,7 +384,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     const readRes = await strategy.execCommand(read.command, 15000);
     if (readRes.code !== 0) {
       return execResult(
-        `[FAIL] Failed to read the VCS credential for "${agent.friendlyName}" from '${read.path}' (exit ${readRes.code}).`,
+        `[FAIL] Failed to read the VCS credential for "${agent.friendlyName}" from '${read.path}' (exit ${readRes.code}): ${credentialText}${forUrl}.${fixText}`,
         { ...who, reason: 'credential_read_failed', exitCode: readRes.code },
       );
     }
@@ -300,7 +400,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   }
   if (!token) {
     return execResult(
-      `[FAIL] The VCS credential for "${agent.friendlyName}" was empty or unreadable (expected a 'password=' line from '${read.path}'). Re-run provision_vcs_auth.`,
+      `[FAIL] The VCS credential for "${agent.friendlyName}" was empty or unreadable (expected a 'password=' line from '${read.path}'): ${credentialText}${forUrl}.${fixText}`,
       { ...who, reason: 'credential_empty' },
     );
   }
@@ -347,7 +447,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
 
   // STEP 3 -- dispatch. Only the log-safe form (placeholder still in place) is
   // ever logged; `finalCommand` is never written anywhere.
-  logLine('vcs_credential_exec', `label=${input.label ?? '(default)'} command=${input.command.slice(0, 120)}`, agent);
+  logLine('vcs_credential_exec', `credential=${described ? describeVcsCredential(described) : `label '${label ?? '(default)'}'`} via=${resolvedBy}${requestedUrl ? ` url=${requestedUrl}` : ''} command=${input.command.slice(0, 120)}`, agent);
   let code: number;
   let stdout: string;
   let stderr: string;
@@ -377,7 +477,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   const errRedacted = redactCredentials(stderr);
 
   return execResult(
-    `[OK] Ran credential-requiring command on "${agent.friendlyName}" (exit ${code}).`,
+    `[OK] Ran credential-requiring command on "${agent.friendlyName}" (exit ${code}) with ${credentialText}${forUrl}.`,
     {
       ...who,
       reason: 'ok',
