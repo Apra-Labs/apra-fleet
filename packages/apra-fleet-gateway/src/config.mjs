@@ -3,6 +3,7 @@
 // (explicit configuration, loud failure). See README.md, "Configuration reference".
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseRoleMap } from './roles.mjs';
 import { resolveIdentity } from './identity/presets/index.mjs';
 import { normalizeOidcConfig } from './identity/oidc.mjs';
@@ -217,8 +218,31 @@ export function shQuote(v) {
   return /^[A-Za-z0-9_./:=@,+%-]+$/.test(v) ? v : `'${String(v).replace(/'/g, "'\\''")}'`;
 }
 
+const INSTALLED_SERVE = 'node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs';
+
+/**
+ * How to start the supervisor that this gateway fronts. trusted-front mode exists only in
+ * apra-fleet builds that include it, and an installed copy can be older than the checkout the
+ * gateway runs from. So prefer the supervisor from the same checkout (a sibling package that has
+ * the trusted-front auth module); fall back to the installed path, with a note saying what it needs.
+ * @returns {{ serve: string, note: string|null }}
+ */
+export function defaultSupervisorServe() {
+  const pkgs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const se = path.join(pkgs, 'apra-fleet-se');
+  const serveJs = path.join(se, 'bin', 'serve.mjs');
+  if (fs.existsSync(serveJs) && fs.existsSync(path.join(se, 'src', 'supervisor', 'auth.mjs'))) {
+    return { serve: `node ${shQuote(serveJs)}`, note: null };
+  }
+  return {
+    serve: INSTALLED_SERVE,
+    note: 'the installed supervisor must be an apra-fleet build that includes trusted-front mode '
+      + '(check that its src/supervisor/auth.mjs exists); otherwise run bin/serve.mjs from an apra-fleet checkout that has it',
+  };
+}
+
 /** The supervisor settings that match this gateway, as printable command lines. */
-export function supervisorCommand({ jwksPath, issuer, audience, supervisorPort }) {
+export function supervisorCommand({ jwksPath, issuer, audience, supervisorPort, serve: serveOverride }) {
   const env = [
     'FLEET_SUPERVISOR_AUTH=trusted-front',
     `FLEET_SUPERVISOR_FRONT_JWKS=${shQuote(jwksPath)}`,
@@ -226,12 +250,14 @@ export function supervisorCommand({ jwksPath, issuer, audience, supervisorPort }
   ];
   if (audience !== DEFAULT_AUDIENCE) env.push(`FLEET_SUPERVISOR_FRONT_AUDIENCE=${shQuote(audience)}`);
   const port = supervisorPort !== 8787 ? ` --port ${supervisorPort}` : '';
-  const serve = 'node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs';
+  const chosen = serveOverride ? { serve: serveOverride, note: null } : defaultSupervisorServe();
+  const serve = chosen.serve;
   const dq = (v) => `"${String(v).replace(/"/g, '\\"')}"`;
   const flags = [`--auth trusted-front`, `--front-jwks ${dq(jwksPath)}`, `--front-issuer ${dq(issuer)}`];
   if (audience !== DEFAULT_AUDIENCE) flags.push(`--front-audience ${dq(audience)}`);
   return {
     env: `${env.join(' ')} ${serve}${port} --beads-dir <project>`,
     flags: `${serve}${port} --beads-dir <project> ${flags.join(' ')}`,
+    note: chosen.note,
   };
 }

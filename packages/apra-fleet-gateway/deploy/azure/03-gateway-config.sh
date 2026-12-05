@@ -76,13 +76,26 @@ else
   say "  (dry run: not written)"
 fi
 
+# trusted-front mode exists only in apra-fleet builds that include it, and the installed copy can be
+# older than this checkout: prefer the supervisor from the same checkout when it has trusted-front.
+SE_DIR="$(cd "$(dirname "$0")/../../.." && pwd)/apra-fleet-se"
+if [ -f "$SE_DIR/bin/serve.mjs" ] && [ -f "$SE_DIR/src/supervisor/auth.mjs" ]; then
+  SERVE_JS="$SE_DIR/bin/serve.mjs"
+  command -v cygpath >/dev/null 2>&1 && SERVE_JS="$(cygpath -w "$SERVE_JS")"
+  SERVE="node '$SERVE_JS'"; SERVE_NOTE=""
+else
+  SERVE="node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs"
+  SERVE_NOTE="     (the installed supervisor must be an apra-fleet build with trusted-front mode: its src/supervisor/auth.mjs must exist)"
+fi
+
 step "Start (run these yourself)"
 say "  0) sign in to the isolated Azure CLI profile ON THIS MACHINE, as the user that holds 'Azure Relay Listener':"
 say "       AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' az login --tenant $TENANT_ID"
 say "  1) create the gateway signing key and see the matching supervisor settings:"
 say "       node '$BIN_W' keys --config '$OUT_W'"
 say "  2) start the supervisor in trusted-front mode, on loopback ($SUPERVISOR_URL):"
-say "       FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='$JWKS_W' FLEET_SUPERVISOR_FRONT_ISSUER='$GATEWAY_ISSUER' node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs$PORT_FLAG --beads-dir <project>"
+say "       FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='$JWKS_W' FLEET_SUPERVISOR_FRONT_ISSUER='$GATEWAY_ISSUER' $SERVE$PORT_FLAG --beads-dir <project>"
+[ -n "$SERVE_NOTE" ] && say "$SERVE_NOTE"
 say "     (FLEET_SUPERVISOR_FRONT_AUDIENCE keeps its default, fleet-supervisor, which is also the gateway's default.)"
 say "  3) start the gateway (it dials out to Azure Relay with the isolated profile's login):"
 say "       AZURE_CONFIG_DIR='$AZURE_CONFIG_DIR' node '$BIN_W' run --config '$OUT_W'"

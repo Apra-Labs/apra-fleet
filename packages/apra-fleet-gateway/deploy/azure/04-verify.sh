@@ -20,10 +20,13 @@ banner
 
 BASE="https://$RELAY_HOST/$HYCO_NAME"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# curl may be the native Windows build, which cannot open Git Bash paths such as /tmp/...: give curl
+# the native form of the folder and keep the POSIX form for reading the files back here.
+TMPC="$TMP"; command -v cygpath >/dev/null 2>&1 && TMPC="$(cygpath -m "$TMP")"
 FAILS=0
 
 step "1. Health through the relay"
-HEALTH=(curl -sS -m 20 -o "$TMP/body" -w '%{http_code}' "$BASE/_gateway/healthz")
+HEALTH=(curl -sS -m 20 -o "$TMPC/body" -w '%{http_code}' "$BASE/_gateway/healthz")
 say "  \$ $(fmt_cmd "${HEALTH[@]}")"
 if [ "$APPLY" = 1 ]; then
   CODE="$("${HEALTH[@]}" || echo 000)"
@@ -36,7 +39,7 @@ if [ "$APPLY" = 1 ]; then
 else say "    (dry run: not executed)"; fi
 
 step "2. Anonymous page load is sent to the sign-in page"
-NAV=(curl -sS -m 20 -o /dev/null -D "$TMP/hdr" -H 'Accept: text/html' "$BASE/")
+NAV=(curl -sS -m 20 -o "$TMPC/nav" -D "$TMPC/hdr" -H 'Accept: text/html' "$BASE/")
 say "  \$ $(fmt_cmd "${NAV[@]}")"
 if [ "$APPLY" = 1 ]; then
   if "${NAV[@]}"; then
@@ -48,7 +51,7 @@ if [ "$APPLY" = 1 ]; then
 else say "    (dry run: not executed)"; fi
 
 step "3. The sign-in page is served"
-LOGIN=(curl -sS -m 20 -o "$TMP/login" -w '%{http_code} %{content_type}' "$BASE/_gateway/login")
+LOGIN=(curl -sS -m 20 -o "$TMPC/login" -w '%{http_code} %{content_type}' "$BASE/_gateway/login")
 say "  \$ $(fmt_cmd "${LOGIN[@]}")"
 if [ "$APPLY" = 1 ]; then
   OUTL="$("${LOGIN[@]}" || echo 000)"
@@ -57,7 +60,7 @@ if [ "$APPLY" = 1 ]; then
 else say "    (dry run: not executed)"; fi
 
 step "4. The sign-in configuration is served"
-CFG=(curl -sS -m 20 -o "$TMP/cfg" -w '%{http_code}' "$BASE/_gateway/login/config.json")
+CFG=(curl -sS -m 20 -o "$TMPC/cfg" -w '%{http_code}' "$BASE/_gateway/login/config.json")
 say "  \$ $(fmt_cmd "${CFG[@]}")"
 if [ "$APPLY" = 1 ]; then
   CODE="$("${CFG[@]}" || echo 000)"

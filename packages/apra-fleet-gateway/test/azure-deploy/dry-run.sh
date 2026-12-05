@@ -60,7 +60,8 @@ expect '"preset": "entra"'
 expect '"type": "azure-relay"'
 expect '"hybridConnection": "fleet"'
 expect "FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS="
-expect "FLEET_SUPERVISOR_FRONT_ISSUER='fleet-gateway' node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project>"
+expect "FLEET_SUPERVISOR_FRONT_ISSUER='fleet-gateway' node "
+expect "serve.mjs' --beads-dir <project>"
 expect "/_gateway/healthz"
 expect "Dry run only. Re-run with --apply"
 expect_not "storage blob"

@@ -88,7 +88,9 @@ token from the same profile (start it with `AZURE_CONFIG_DIR` set, as 03 prints)
    isolated profile there too, step 3):
    1. `node bin/fleet-gateway.mjs keys --config deploy/azure/gateway.json` creates the gateway key in
       `deploy/azure/keys/` and prints the supervisor command;
-   2. start the supervisor with it: `FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=<keys>/jwks.json
+   2. start the supervisor with the command 03 printed (it uses the supervisor from this apra-fleet checkout
+      when that has trusted-front mode, otherwise the installed one, which must be a build that includes it), e.g.
+      `FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=<keys>/jwks.json
       FLEET_SUPERVISOR_FRONT_ISSUER=fleet-gateway node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project>`;
    3. start the gateway: `AZURE_CONFIG_DIR=<profile> node bin/fleet-gateway.mjs run --config deploy/azure/gateway.json`.
       Expected log: `[azure-relay] control channel connected`.

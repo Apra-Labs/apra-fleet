@@ -44,7 +44,9 @@ talks to the identity provider; it only checks the gateway's signature with the 
    ```
 
 4. Start the supervisor in `trusted-front` mode with the command that printed (it names the gateway's
-   `jwks.json` and issuer), for example:
+   `jwks.json` and issuer). `keys` prints the supervisor from the same apra-fleet checkout when that
+   supervisor has trusted-front mode; otherwise the installed one, which must be a build that includes it
+   (its `src/supervisor/auth.mjs` exists). For example:
 
    ```bash
    FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=/path/keys/jwks.json \

@@ -63,6 +63,7 @@ export function createGateway(config, { log = (m) => console.log(m), fetchImpl =
       log(`[gateway] public JWKS for the supervisor: ${keys.jwksPath}`);
       const cmd = supervisorCommand({ jwksPath: keys.jwksPath, issuer: g.issuer, audience: g.audience, supervisorPort: config.supervisor.port });
       log(`[gateway] supervisor: ${cmd.env}`);
+      if (cmd.note) log(`[gateway] note: ${cmd.note}`);
       log(`[gateway] supervisor ${config.supervisor.url}, prefix "${g.prefix}", issuer ${g.issuer}, audience ${g.audience}, identity ${id.preset} (${id.issuer}), sse ${g.sse}`);
       if (!g.cookieSecure) log('[gateway] WARNING: gateway.cookieSecure is false: the session cookie is sent over plain http (tests only)');
       if (id.preset === 'dev') log('[gateway] WARNING: the dev identity preset is for tests only');

@@ -47,7 +47,8 @@ describe('fleet-gateway CLI', () => {
     assert.match(a.out, /created a new signing key, kid [\w-]{43}/);
     assert.ok(a.out.includes(`public JWKS for the supervisor: ${jwksPath}`));
     assert.ok(a.out.includes('FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS='));
-    assert.ok(a.out.includes('FLEET_SUPERVISOR_FRONT_ISSUER=gw-test node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs'));
+    assert.ok(a.out.includes('FLEET_SUPERVISOR_FRONT_ISSUER=gw-test node '), a.out);
+    assert.match(a.out, /serve\.mjs'?( --port \d+)? --beads-dir <project>/, a.out);
     assert.ok(a.out.includes('--auth trusted-front --front-jwks'));
     assert.ok(!/PRIVATE KEY/.test(a.out));
     assert.ok(fs.existsSync(jwksPath));

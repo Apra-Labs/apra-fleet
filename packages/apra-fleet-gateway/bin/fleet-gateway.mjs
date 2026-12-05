@@ -85,6 +85,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, ou
     out(`  ${c.env}`);
     out('or with flags (any shell):');
     out(`  ${c.flags}`);
+    if (c.note) out(`note: ${c.note}`);
     return 0;
   }
 

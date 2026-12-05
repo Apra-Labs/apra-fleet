@@ -12,7 +12,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { parseRoleMap, mapRoles } from '../src/roles.mjs';
 import { safeReturn, pkceChallenge, randomString, buildAuthorizeUrl, tokenRequestBody, parseCallback, pickToken } from '../web/login-lib.js';
-import { resolveConfig, loadConfig, supervisorCommand, ConfigError } from '../src/config.mjs';
+import { resolveConfig, loadConfig, supervisorCommand, defaultSupervisorServe, ConfigError } from '../src/config.mjs';
 import { createOidcVerifier, normalizeOidcConfig } from '../src/identity/oidc.mjs';
 import { resolveIdentity } from '../src/identity/presets/index.mjs';
 import { loadOrCreateKeys, signAssertion, signSession, verifySession, SESSION_AUDIENCE } from '../src/keys.mjs';
@@ -220,13 +220,23 @@ describe('configuration', () => {
   });
 
   test('the supervisor command line matches the gateway settings', () => {
-    const a = supervisorCommand({ jwksPath: '/opt/gw/keys/jwks.json', issuer: 'fleet-gateway', audience: 'fleet-supervisor', supervisorPort: 8787 });
+    const a = supervisorCommand({ jwksPath: '/opt/gw/keys/jwks.json', issuer: 'fleet-gateway', audience: 'fleet-supervisor', supervisorPort: 8787, serve: 'node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs' });
     assert.equal(a.env, 'FLEET_SUPERVISOR_AUTH=trusted-front FLEET_SUPERVISOR_FRONT_JWKS=/opt/gw/keys/jwks.json FLEET_SUPERVISOR_FRONT_ISSUER=fleet-gateway node ~/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir <project>');
     assert.match(a.flags, /--auth trusted-front --front-jwks "\/opt\/gw\/keys\/jwks.json" --front-issuer "fleet-gateway"$/);
     const b = supervisorCommand({ jwksPath: 'C:\\Program Files\\gw\\jwks.json', issuer: 'gw-1', audience: 'aud-2', supervisorPort: 9000 });
     assert.match(b.env, /FLEET_SUPERVISOR_FRONT_JWKS='C:\\Program Files\\gw\\jwks.json'/);
     assert.match(b.env, /FLEET_SUPERVISOR_FRONT_AUDIENCE=aud-2 .*--port 9000/);
     assert.match(b.flags, /--front-audience "aud-2"/);
+  });
+
+  test('the default supervisor command uses the supervisor from the same checkout when it has trusted-front mode', () => {
+    const d = defaultSupervisorServe();
+    // This package lives in an apra-fleet checkout whose supervisor has the trusted-front auth module.
+    assert.match(d.serve, /apra-fleet-se.bin.serve\.mjs/);
+    assert.equal(d.note, null);
+    const c = supervisorCommand({ jwksPath: '/k/jwks.json', issuer: 'i', audience: 'fleet-supervisor', supervisorPort: 8787 });
+    assert.ok(c.env.includes(d.serve), c.env);
+    assert.ok(!c.env.includes('~/.apra-fleet'), c.env);
   });
 });
 
