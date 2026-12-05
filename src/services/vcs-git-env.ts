@@ -29,7 +29,6 @@
 import type { Agent } from '../types.js';
 import { getOsCommands } from '../os/index.js';
 import type { GitCredentialHelperRegistration, OsCommands } from '../os/os-commands.js';
-import { isSafeGitCredentialScope } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { listVcsCredentials } from './vcs-credential-record.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -42,10 +41,7 @@ export function vcsGitHelperRegistrations(agent: Agent): GitCredentialHelperRegi
   // registered too when its scope also has a member-scoped helper: the prefix
   // resets that scope's global list, which would otherwise hide it -- e.g. a
   // legacy 'github' push credential behind a newly provisioned 'github-issues'.
-  // A legacy scope recorded before scope validation existed is skipped
-  // rather than allowed to break the whole prefix.
   return gitRegisteredEntries(listVcsCredentials(agent))
-    .filter(e => e.memberScoped || isSafeGitCredentialScope(e.scopeUrl!))
     .sort(compareCredentialOrder)
     .map(e => ({ scopeUrl: e.scopeUrl!, label: e.label!, ...(e.memberScoped ? {} : { legacy: true }) }));
 }

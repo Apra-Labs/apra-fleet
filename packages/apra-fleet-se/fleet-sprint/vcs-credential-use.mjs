@@ -71,18 +71,30 @@ const READ_FAILURE_REASONS = new Set(['credential_read_failed', 'credential_empt
  * credentialResolvedBy field. When such a result is a credential-read
  * failure (nothing was dispatched), the call is repeated once with the
  * fallback label -- the provider-named label every caller used before URL
- * selection -- so a new engine on an old server behaves as before.
+ * selection. The first such result also marks the client, so every later
+ * call through it (including a PR auth self-heal retry) sends the label and a
+ * new engine on an old server behaves as before after at most one call.
  *
  * @param {object} fleetApi
  * @param {{ member_name: string, url?: string, label?: string, command: string }} args
  * @returns {Promise<object>} the vcs_credential_exec result
  */
 export async function vcsCredentialExecSelected(fleetApi, { member_name, url, label, command }) {
-    if (!url) return fleetApi.vcsCredentialExec({ member_name, label, command });
+    if (!url || (label && serversWithoutUrl.has(fleetApi))) return fleetApi.vcsCredentialExec({ member_name, label, command });
     const res = await fleetApi.vcsCredentialExec({ member_name, url, command });
     const h = res && res.structuredContent;
-    if (label && h && h.ok === false && h.credentialResolvedBy === undefined && READ_FAILURE_REASONS.has(h.reason)) {
-        return fleetApi.vcsCredentialExec({ member_name, label, command });
+    if (h && typeof h === 'object' && h.credentialResolvedBy === undefined) {
+        // An older server: remember it, so every later call through this
+        // client (including a PR auth self-heal retry) sends the label.
+        serversWithoutUrl.add(fleetApi);
+        if (label && h.ok === false && READ_FAILURE_REASONS.has(h.reason)) {
+            return fleetApi.vcsCredentialExec({ member_name, label, command });
+        }
     }
     return res;
 }
+
+// Fleet clients whose server answered a url-selected call without
+// credentialResolvedBy (it predates url selection). Weak: a client that is
+// dropped is forgotten.
+const serversWithoutUrl = new WeakSet();

@@ -35,7 +35,7 @@ const PR_URL = 'https://bitbucket.org/acme/widgets/pull-requests/42';
 function fakeBitbucket({ registered = true, registeredAs = 'bitbucket', credential = 'ok', existing = null, postStatus = null } = {}) {
     const staged = createStagedFileRecorder();
     const state = { pr: existing ? { id: 42, ...existing } : null, calls: [], provisionCalls: [], execCommands: [], execLabels: [], staged };
-    const respond = (status, body) => ({ content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${JSON.stringify(body)}\n${status}`, stderr: '' } });
+    const respond = (status, body) => ({ content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${JSON.stringify(body)}\n${status}`, stderr: '', credentialResolvedBy: 'url' } });
     const pull = () => ({ id: state.pr.id, title: state.pr.title, description: state.pr.description, links: { html: { href: PR_URL } } });
     state.exec = (cmd) => {
         state.execCommands.push(cmd);

@@ -484,6 +484,13 @@ function vcsCredentialExecResult(text, fields) {
             stderr: fields.stderr ?? '',
             tokenRedactions: fields.tokenRedactions ?? 0,
             credentialLabel: fields.credentialLabel ?? null,
+            credentialScopeUrl: fields.credentialScopeUrl ?? null,
+            credentialProvider: fields.credentialProvider ?? null,
+            credentialMemberScoped: fields.credentialMemberScoped ?? null,
+            credentialExpiresAt: fields.credentialExpiresAt ?? null,
+            credentialResolvedBy: fields.credentialResolvedBy ?? 'default',
+            requestedUrl: fields.requestedUrl ?? null,
+            credentialFix: fields.credentialFix ?? null,
             memberId: fields.memberId ?? null,
             memberName: fields.memberName ?? null,
         },
@@ -513,7 +520,7 @@ async function mockVcsCredentialExec(toolArgs, executeCommand) {
     const label = toolArgs && (toolArgs.label ?? (toolArgs.url ? mockLabelForUrl(toolArgs.url) : undefined));
     const memberId = (toolArgs && toolArgs.member_id) ?? null;
     const memberName = (toolArgs && toolArgs.member_name) ?? null;
-    const who = { credentialLabel: label ?? null, memberId, memberName };
+    const who = { credentialLabel: label ?? null, memberId, memberName, credentialResolvedBy: toolArgs && toolArgs.url ? 'url' : (toolArgs && toolArgs.label ? 'label' : 'default') };
     const command = (toolArgs && toolArgs.command) || '';
 
     const hasBare = command.includes(VCS_TOKEN_PLACEHOLDER);

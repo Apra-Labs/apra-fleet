@@ -266,7 +266,7 @@ describe('createVcsAuthPreflightCallback', () => {
             // The labelled-credential REST probe answers 200 (only git
             // ls-remote fails below), so the REMOTE member still reaches its
             // one provisioning attempt and the re-probe after it passes.
-            if (name === 'vcs_credential_exec') return { content: [{ text: '[OK]' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: '{"values":[]}\n200', stderr: '' } };
+            if (name === 'vcs_credential_exec') return { content: [{ text: '[OK]' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: '{"values":[]}\n200', stderr: '', credentialResolvedBy: 'url' } };
             return provisionedWithExpiry(farFutureExpiry());
         };
         const bitbucketCommand = async (cmd) => {

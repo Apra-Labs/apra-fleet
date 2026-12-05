@@ -314,7 +314,7 @@ test('placeholder asymmetry: {{vcs_token}} substitutes a shell-quoted token, {{v
 // -----------------------------------------------------------------------
 // Property 2: real-tool field parity.
 // -----------------------------------------------------------------------
-test('real-tool field parity: structuredContent carries exactly the nine fields execResult() emits (src/tools/vcs-credential-exec.ts:147-161)', async () => {
+test('real-tool field parity: structuredContent carries exactly the fields execResult() emits (src/tools/vcs-credential-exec.ts)', async () => {
     const { mockFleetApi } = freshMockFleetApi();
     const callTool = defaultMockCallTool({ executeCommand: mockFleetApi.executeCommand });
 
@@ -325,12 +325,16 @@ test('real-tool field parity: structuredContent carries exactly the nine fields 
         member_name: 'local',
     });
 
-    const EXPECTED_FIELDS = ['ok', 'reason', 'exitCode', 'stdout', 'stderr', 'tokenRedactions', 'credentialLabel', 'memberId', 'memberName'];
+    const EXPECTED_FIELDS = [
+        'ok', 'reason', 'exitCode', 'stdout', 'stderr', 'tokenRedactions', 'credentialLabel', 'memberId', 'memberName',
+        'credentialScopeUrl', 'credentialProvider', 'credentialMemberScoped', 'credentialExpiresAt', 'credentialResolvedBy',
+        'requestedUrl', 'credentialFix',
+    ];
     const actualFields = Object.keys(res.structuredContent);
     assert.deepEqual(
         [...actualFields].sort(),
         [...EXPECTED_FIELDS].sort(),
-        `expected exactly the real tool's nine structuredContent fields (key SET, order-independent), got: ${JSON.stringify(actualFields)}`,
+        `expected exactly the real tool's structuredContent fields (key SET, order-independent), got: ${JSON.stringify(actualFields)}`,
     );
 });
 

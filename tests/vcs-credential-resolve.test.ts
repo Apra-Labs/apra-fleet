@@ -252,11 +252,15 @@ describe('review hardening', () => {
 
   it('two scope strings for one path (trailing slash): the resolver picks exactly what git uses', () => {
     const a = member({
-      zz: { provider: 'github', scopeUrl: 'https://github.com/contoso', memberScoped: true },
-      aa: { provider: 'github', scopeUrl: 'https://github.com/contoso/', memberScoped: true },
+      aa: { provider: 'github', scopeUrl: 'https://github.com/contoso', memberScoped: true },
+      zz: { provider: 'github', scopeUrl: 'https://github.com/contoso/', memberScoped: true },
     });
     const url = 'https://github.com/contoso/app.git';
-    expect(resolveVcsCredential(a, url)).toMatchObject({ ok: true, label: gitChoice(a, url)! });
+    // Git emits 'https://github.com/contoso' before 'https://github.com/contoso/'
+    // (same specificity, string order), so the later group ('zz') wins -- not
+    // the alphabetically first label.
+    expect(gitChoice(a, url)).toBe('zz');
+    expect(resolveVcsCredential(a, url)).toMatchObject({ ok: true, label: 'zz' });
   });
 
   it('a legacy helper excluded for isolation is named as still used by git', () => {

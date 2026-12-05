@@ -9,6 +9,7 @@ import { listVcsCredentials } from '../services/vcs-credential-record.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import type { Agent } from '../types.js';
 import { redactSecret, TOKEN_REDACTION } from '../utils/redact-secret.js';
+import { isSafeGitCredentialScope } from '../os/os-commands.js';
 import { resolveVcsCredential, describeVcsCredential, provisionFixFor, parseCredentialUrl, type ResolvedVcsCredential } from '../services/vcs-credential-resolve.js';
 
 /**
@@ -308,8 +309,8 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     described = r;
     const target = parseCredentialUrl(input.url);
     fix = target
-      ? (r.via === 'scope' && r.scopeUrl
-        ? `provision_vcs_auth(member_name="${agent.friendlyName}", provider="${r.provider}", label="${r.label}", scope_url="${r.scopeUrl}", ...)`
+      ? (r.via === 'scope' && r.scopeUrl && isSafeGitCredentialScope(r.scopeUrl)
+        ?`provision_vcs_auth(member_name="${agent.friendlyName}", provider="${r.provider}", label="${r.label}", scope_url="${r.scopeUrl}", ...)`
         : provisionFixFor(agent.friendlyName, r.provider, target))
       : null;
   } else if (label !== undefined) {

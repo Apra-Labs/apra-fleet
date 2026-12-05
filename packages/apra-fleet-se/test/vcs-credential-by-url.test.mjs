@@ -129,10 +129,22 @@ describe('Publish PR (raiseVcsPrForMember) selects the credential by the PR repo
         assert.ok(api.execCalls.every((c) => c.label === undefined), JSON.stringify(api.execCalls));
     });
 
+    test('an older server that read an unlabelled helper and got a 401: the self-heal retry sends the label', async () => {
+        // No credentialResolvedBy: the server ignored url. Once seen, every
+        // later call through this client sends the provider-named label.
+        const api = fleet((args, n) => (n === 1
+            ? rest(401, { message: 'Bad credentials' })
+            : rest(201, { number: 11, html_url: 'https://github.com/contoso/widgets/pull/11' })));
+        const res = await raiseVcsPrForMember({ fleetApi: api, command, member: 'gh-m', base: 'main', head: 'feat/x', title: 't', body: 'b', logPrefix: 'p' });
+        assert.equal(res.ok, true);
+        assert.equal(api.execCalls[0].url, GH_REMOTE);
+        assert.deepEqual([api.execCalls[1].url, api.execCalls[1].label], [undefined, 'github']);
+    });
+
     test('no credential covers the URL: no PR, authFailure, and the server\'s fix is surfaced', async () => {
         const api = fleet(() => ({
             content: [{ text: '[FAIL] No VCS credential of "gh-m" applies to https://github.com/contoso/widgets.git: ... Fix: provision_vcs_auth(member_name="gh-m", provider="github", label="contoso", scope_url="https://github.com/contoso", ...)' }],
-            structuredContent: { ok: false, reason: 'no_matching_credential', exitCode: null, stdout: '', stderr: '', requestedUrl: 'https://github.com/contoso/widgets.git' },
+            structuredContent: { ok: false, reason: 'no_matching_credential', exitCode: null, stdout: '', stderr: '', requestedUrl: 'https://github.com/contoso/widgets.git', credentialResolvedBy: 'url' },
         }));
         const res = await raiseVcsPrForMember({ fleetApi: api, command, member: 'gh-m', base: 'main', head: 'feat/x', title: 't', body: 'b', logPrefix: 'p' });
         assert.equal(res.ok, false);
