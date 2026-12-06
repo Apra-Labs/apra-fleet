@@ -67,7 +67,8 @@ test('docs: the Google section of setup-azure.md, followed literally, gives a wo
     // Steps 1 and 2 of the guide (the part before the Google section): config.env from the example.
     let r = sh(`mkdir -p ~/.apra-fleet/gateway-home
 cp "$KIT/config.example.env" ~/.apra-fleet/gateway-home/config.env
-sed -i -e 's/^TENANT_ID=.*/TENANT_ID=11111111-1111-1111-1111-111111111111/' -e 's/^SUBSCRIPTION_ID=.*/SUBSCRIPTION_ID=99999999-9999-9999-9999-999999999999/' ~/.apra-fleet/gateway-home/config.env`);
+sed -i.bak -e 's/^TENANT_ID=.*/TENANT_ID=11111111-1111-1111-1111-111111111111/' -e 's/^SUBSCRIPTION_ID=.*/SUBSCRIPTION_ID=99999999-9999-9999-9999-999999999999/' ~/.apra-fleet/gateway-home/config.env
+rm -f ~/.apra-fleet/gateway-home/config.env.bak`);
     assert.equal(r.code, 0, r.out);
 
     const subst = {
