@@ -5176,7 +5176,7 @@ async function runSprintCycle(context) {
     };
     const { finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, verifyCarryOver } = await runFinalReviewPhase({
         phase, log, command, dispatchCtx,
-        args, validated, targetIssues, backlogMember, finalCycleLabel, sprintState,
+        args, validated, targetIssues, requirementsContent, backlogMember, finalCycleLabel, sprintState,
         gitSync,
         deployFailures, integFailures, rejectedNewTasks, verifyEverIds,
         lastDeployFailure,
