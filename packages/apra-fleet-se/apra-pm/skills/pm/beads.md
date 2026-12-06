@@ -86,8 +86,8 @@ machine-readable `reopenIds` / `newTasks` arrays as structured output (see
 `doer-reviewer-loop.md` reviewer template); it never writes feedback.md. The
 orchestrator reads those fields and runs:
 ```
-# for each id in reopenIds:
-bd update <task-id> --status=open --notes="review: <finding from notes section>"
+# for each {id, reason} entry in reopenIds:
+bd update <task-id> --status=open --append-notes="review: <that entry's reason>"
 
 # for each entry in newTasks ({title, description, priority}):
 bd create "<title>" -p <priority> --parent <sprint-id> --assignee <track> --description="<description>"
@@ -111,7 +111,7 @@ durable and visible in the PR.
 
 ## Findings are never lost
 
-A review finding against the reviewed task goes into `reopenIds` in the reviewer's
+A review finding against the reviewed task goes into `reopenIds` (as `{id, reason}`) in the reviewer's
 structured output; the orchestrator runs `bd update --status=open` so the doer picks it
 up next loop. A finding outside the reviewed scope goes into `newTasks`; the
 orchestrator creates it.

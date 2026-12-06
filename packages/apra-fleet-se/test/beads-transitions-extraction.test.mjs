@@ -476,10 +476,10 @@ describe('apra-fleet-3swo.4.7: the engine routes ALL THREE sites through the sha
     });
 
     test('every `bd update ... --status=open` reopen is built inside an applyGuardedReopens call', () => {
-        const total = SOURCES.reduce((n, f) => n + [...f.src.matchAll(/bd update \$\{id\} --status=open/g)].length, 0);
+        const total = SOURCES.reduce((n, f) => n + [...f.src.matchAll(/bd update \$\{id\} --status=open|buildReasonedReopenCommand\(/g)].length, 0);
         assert.ok(total >= 3, 'expected the three sites to still build their own command text');
         for (const { name, src } of SOURCES) {
-            for (const m of src.matchAll(/bd update \$\{id\} --status=open/g)) {
+            for (const m of src.matchAll(/bd update \$\{id\} --status=open|buildReasonedReopenCommand\(/g)) {
                 const preceding = src.slice(0, m.index);
                 const lastGuard = preceding.lastIndexOf('applyGuardedReopens({');
                 const lastAwaitCommand = preceding.lastIndexOf('await command(');

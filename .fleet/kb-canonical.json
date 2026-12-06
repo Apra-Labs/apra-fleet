@@ -646,6 +646,29 @@
       }
     },
     {
+      "id": "1de16fec-33e4-4273-8ffe-d3970bd7d23e",
+      "type": "knowledge",
+      "title": "Reviewer verdict reopenIds are normalized once in dispatchReview to string ids plus reopenReasons",
+      "summary": "Per-round reviewer and Re-Review reopenIds may arrive as bare id strings or {id, reason} objects. runner.js dispatchReview runs normalizeReviewerVerdict (beads-transitions.mjs) on every verdict it returns, so all downstream consumers see string ids with reasons in a parallel reopenReasons map.",
+      "symbols": [
+        "normalizeReviewerVerdict",
+        "parseReviewerReopenEntry",
+        "dispatchReview"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T10:41:12.895Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json": "145a946129a27ee56b25c399f7d239cd08902612",
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "59c5a67952b75de5ca24e6c87b33a83edcfd64e5"
+      }
+    },
+    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
@@ -961,6 +984,26 @@
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
         "packages/apra-fleet-se/test/phase3-dispatch-engine-completeness.test.mjs": "bfe6e7ab9fd2abf16f364b7f640e5a12863e93d2",
         "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
+      }
+    },
+    {
+      "id": "28f5aae0-9b97-48b6-a297-2256c7a31d4e",
+      "type": "knowledge",
+      "title": "Fatal-diagnostics guard logs a broken output pipe once and never publishes it as terminal",
+      "summary": "installFatalDiagnosticsGuard drops repeated EPIPE-on-write / ERR_STREAM_DESTROYED errors after one WARN line, because logging them writes to the same dead stdout and feeds an endless uncaughtException loop. test/fatal-diagnostics-broken-pipe.test.mjs pins it with a unit test and a child process whose stdout reader is closed.",
+      "symbols": [
+        "installFatalDiagnosticsGuard",
+        "isBrokenOutputPipeError"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/fatal-diagnostics.mjs",
+        "packages/apra-fleet-se/test/fatal-diagnostics-broken-pipe.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T03:46:07.535Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/fatal-diagnostics.mjs": "d240b84b0ad3c8d22deb04c6ea7255a304d8261a",
+        "packages/apra-fleet-se/test/fatal-diagnostics-broken-pipe.test.mjs": "e4ac72e7f6d4571f33dc1acf94f437745667b3e3"
       }
     },
     {
@@ -1500,6 +1543,32 @@
       "updated_at": "2026-09-29T06:13:14.033Z"
     },
     {
+      "id": "44c0b561-11a1-4db4-9d1f-c9fa1bcc03c5",
+      "type": "learning",
+      "title": "Reviewer reopen reasons are capped because bead notes feed later reviewer prompts",
+      "summary": "buildReasonedReopenCommand and recordReopenApplied cap the reopen reason at REOPEN_REASON_CAP via sanitizeReopenReason. A bare-string reopen falls back to the blanket verdict notes, and the appended bead note reaches the next round's reviewer prompt through the round's bead list, bypassing PRIOR_REVIEW_FINDINGS_CAP.",
+      "symbols": [
+        "buildReasonedReopenCommand",
+        "recordReopenApplied",
+        "sanitizeReopenReason",
+        "REOPEN_REASON_CAP"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-reviewer-fresh-rounds.test.mjs",
+        "packages/apra-fleet-se/test/reopen-reason-engine.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:06:38.714Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "0caced3619b65578a5e3d0cf744bd98aba286342",
+        "packages/apra-fleet-se/test/mock-sprint-reviewer-fresh-rounds.test.mjs": "fe823a2f3d867fdeb01ec69086bc5893a7d03007",
+        "packages/apra-fleet-se/test/reopen-reason-engine.test.mjs": "df507566aca53de7b727c19047aef3c918eab3c0"
+      }
+    },
+    {
       "id": "44cfb13c-397c-4b93-88b3-5731cb417c65",
       "type": "knowledge",
       "title": "beads-scope wrapCommand only invalidates on a command that RETURNS, not one that throws",
@@ -1535,6 +1604,30 @@
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-10-06T09:57:31.784Z"
+    },
+    {
+      "id": "456d10bd-3fd5-4ef6-98fe-cff735f5912d",
+      "type": "knowledge",
+      "title": "Reviewer reopen notes are shell-safe only because sanitizePrText strips quotes",
+      "summary": "buildReasonedReopenCommand puts the reviewer reason directly inside a double-quoted --append-notes argument. It is safe only because sanitizeReopenReason runs sanitizePrText, whose SAFE_TEXT_RE allowlist excludes double quotes, $, backticks and backslash.",
+      "symbols": [
+        "buildReasonedReopenCommand",
+        "sanitizeReopenReason",
+        "sanitizePrText",
+        "SAFE_TEXT_RE"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs",
+        "packages/apra-fleet-se/fleet-sprint/newtask-text.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T05:06:37.261Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/newtask-text.mjs": "01c449d1120459151ae898df67d4b1bb1e842aef",
+        "packages/apra-fleet-se/fleet-sprint/sprint-report.mjs": "dc700abd10cf5d729f935beff92d3321ed278794"
+      }
     },
     {
       "id": "459915a7-6ad2-455e-b2a9-49fed209c415",
@@ -1771,6 +1864,35 @@
         "src/cli/install.ts": "f2318e7720dda708523636118beb3efc6827a703",
         "src/services/service-manager/windows.ts": "73148adab209e6031f0e0c050fb1f9e45bd3e219",
         "src/services/service-notice.ts": "50ca5f5a7c11291cb3d047f8135abe8fc15a0778"
+      }
+    },
+    {
+      "id": "4da2a339-5ff5-4a26-8b44-2fc106373470",
+      "type": "knowledge",
+      "title": "bd sync commands carry a deterministic per-step sync id the lock probe matches for own holders",
+      "summary": "runDoltStep tags each wrapped bd sync command with FLEET_SPRINT_BD_SYNC_ID=<bdSyncIdFor(member,label,cmd)> as a literal assignment. The lock-holder probe, built with that id, prints OWN<TAB>pid for a holder whose own or ancestor command line (Linux: also environment) contains the id. The id is deterministic so journal replay keys stay stable.",
+      "symbols": [
+        "bdSyncIdFor",
+        "withSyncHeartbeat",
+        "syncIdOf",
+        "buildLockHolderProbe",
+        "parseLockHolderProbe",
+        "probeLockHolders",
+        "awaitSyncAttempt"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/test/dolt-lock-holder-watchdog.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T09:23:40.955Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs": "e4e15b0ecb183a455d55627e55ec695ac75b00f5",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs": "0ddb66e35316d5c4e65d24f60d90592ab29a6e0f",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "473db59a7db683a62d935e1ae7d6d5ecfcd8b339",
+        "packages/apra-fleet-se/test/dolt-lock-holder-watchdog.test.mjs": "8e1437551f92c52166f5ed89f7426055f4a31038"
       }
     },
     {

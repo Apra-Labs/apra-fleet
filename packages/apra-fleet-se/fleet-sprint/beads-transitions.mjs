@@ -37,6 +37,8 @@
 // everything" -- see buildReopenAllowlist() and isDeferredScopeReopen().
 // =============================================================================
 
+import { sanitizePrText } from './sprint-report.mjs';
+
 /**
  * Detects the reviewer contract violation described on
  * `ReviewerContractViolationError`: a `CHANGES_NEEDED` verdict naming nothing
@@ -326,6 +328,139 @@ export function parseBareIdEntry(entry) {
     const id = typeof entry === 'string' ? entry.trim() : '';
     if (!id) return { error: `expected a bead id string -- ${JSON.stringify(entry)}` };
     return { id, reason: '' };
+}
+
+/**
+ * The per-round reviewer's and Re-Review's reopen-entry parser. A reopenIds
+ * entry is either a bead id string (accepted for one release; it takes the
+ * verdict's blanket notes as its reason, empty allowed) or `{id, reason}`
+ * with BOTH fields required and non-empty -- an object missing either is
+ * refused, exactly like parseIdWithReasonEntry.
+ *
+ * @param {unknown} entry
+ * @param {unknown} blanketNotes - the verdict's notes, the reason of a bare-string entry
+ * @returns {{ id: string, reason: string }|{ error: string }}
+ */
+export function parseReviewerReopenEntry(entry, blanketNotes) {
+    if (typeof entry === 'string') {
+        const id = entry.trim();
+        if (!id) return { error: `expected a bead id string -- ${JSON.stringify(entry)}` };
+        return { id, reason: typeof blanketNotes === 'string' ? blanketNotes.trim() : '' };
+    }
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) return parseIdWithReasonEntry(entry);
+    return { error: `expected a bead id string or an {id, reason} entry -- ${JSON.stringify(entry)}` };
+}
+
+/**
+ * Normalize a per-round reviewer or Re-Review verdict ONCE, where it is
+ * received (runner.js dispatchReview), so every downstream consumer sees one
+ * shape:
+ *   - `reopenIds`: the accepted bead ids, as plain strings, in verdict order;
+ *   - `reopenReasons`: id -> reason (first entry wins for a repeated id);
+ *   - `reopenRefused`: the error text of every refused entry (each also
+ *     logged as SKIPPED -- a refused entry is never reopened).
+ * Idempotent: a string id already carrying a reason in `reopenReasons` keeps
+ * it. Returns a NEW object; a non-object verdict is returned unchanged.
+ *
+ * @param {object} verdict
+ * @param {{ log?: (msg: string) => void, logPrefix?: string }} [o]
+ * @returns {object}
+ */
+export function normalizeReviewerVerdict(verdict, o = {}) {
+    if (!verdict || typeof verdict !== 'object') return verdict;
+    const { log = null, logPrefix = 'Reviewer reopenIds' } = o;
+    const raw = Array.isArray(verdict.reopenIds) ? verdict.reopenIds : [];
+    const prior = verdict.reopenReasons && typeof verdict.reopenReasons === 'object' ? verdict.reopenReasons : {};
+    const reopenIds = [];
+    const reopenReasons = {};
+    const reopenRefused = [];
+    for (const entry of raw) {
+        const parsed = parseReviewerReopenEntry(entry, verdict.notes);
+        if (parsed.error) {
+            reopenRefused.push(parsed.error);
+            if (log) log(`${logPrefix}: SKIPPED ${parsed.error}`);
+            continue;
+        }
+        reopenIds.push(parsed.id);
+        if (!Object.prototype.hasOwnProperty.call(reopenReasons, parsed.id)) {
+            const kept = typeof entry === 'string' && Object.prototype.hasOwnProperty.call(prior, parsed.id)
+                && typeof prior[parsed.id] === 'string';
+            reopenReasons[parsed.id] = kept ? prior[parsed.id] : parsed.reason;
+        }
+    }
+    return { ...verdict, reopenIds, reopenReasons, reopenRefused };
+}
+
+/**
+ * The first sentence of `text`: up to the first sentence-ending period, `!` or
+ * `?` followed by whitespace or the end of the text, capped at `max` chars.
+ *
+ * @param {unknown} text
+ * @param {number} [max]
+ * @returns {string}
+ */
+export function firstSentence(text, max = 200) {
+    const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+    const m = /^.*?[.!?](?=\s|$)/.exec(flat);
+    const sentence = m ? m[0] : flat;
+    return sentence.length > max ? `${sentence.slice(0, max - 3)}...` : sentence;
+}
+
+/**
+ * Upper bound on a reopen reason as written to the bead notes and the run's
+ * reopen log. A bare-string reopen entry falls back to the verdict's blanket
+ * notes, which can be arbitrarily long; the bead notes feed later reviewer
+ * prompts (through the round's bead list), so an uncapped reason would bypass
+ * the prior-findings cap and grow the bd command line without bound.
+ */
+export const REOPEN_REASON_CAP = 1000;
+
+/**
+ * Sanitizes a reopen reason for a command-string argument and caps it at
+ * REOPEN_REASON_CAP characters (marking a cut with "[...truncated]").
+ *
+ * @param {unknown} reason
+ * @returns {string}
+ */
+export function sanitizeReopenReason(reason) {
+    const safe = sanitizePrText(reason);
+    return safe.length > REOPEN_REASON_CAP ? `${safe.slice(0, REOPEN_REASON_CAP).trimEnd()} [...truncated]` : safe;
+}
+
+/**
+ * The reopen command for one bead of a per-round reviewer or Re-Review
+ * verdict: reopens the bead and APPENDS (never replaces) its own sanitized,
+ * capped reason to its notes. A reason that sanitizes to empty still reopens
+ * the bead with a generic note -- a reopen is never lost for lack of a reason.
+ *
+ * @param {{ id: string, reason?: string }} entry
+ * @param {{ noteLabel: string, label: string }} site - e.g. { noteLabel: 'Re-Review C2', label: 'per re-review verdict' }
+ * @returns {{ cmd: string, label: string }}
+ */
+export function buildReasonedReopenCommand({ id, reason }, { noteLabel, label }) {
+    const safe = sanitizeReopenReason(reason) || 'no usable reason was recorded by the reviewer';
+    return {
+        cmd: `bd update ${id} --status=open --append-notes "[${noteLabel}] Reopened -- ${safe}"`,
+        label: `Reopen ${id} ${label}`,
+    };
+}
+
+/**
+ * Records one applied reviewer / Re-Review reopen in the run's reopen log
+ * (sprintState.reopenLog) and logs a WARN line naming the bead and the first
+ * sentence of its reason.
+ *
+ * @param {object|undefined} sprintState
+ * @param {{ id: string, reason?: string }} entry
+ * @param {{ site: string, cycle: number, logPrefix: string, log: (msg: string) => void }} o
+ */
+export function recordReopenApplied(sprintState, { id, reason }, { site, cycle, logPrefix, log }) {
+    const safe = sanitizeReopenReason(reason);
+    if (sprintState) {
+        if (!Array.isArray(sprintState.reopenLog)) sprintState.reopenLog = [];
+        sprintState.reopenLog.push({ id, reason: safe, site, cycle });
+    }
+    log(`WARN: ${logPrefix} ${id}: ${firstSentence(safe) || 'no reason recorded'}`);
 }
 
 /**
