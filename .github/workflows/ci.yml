@@ -14,6 +14,9 @@ on:
     branches: [main]
     paths-ignore:
       - '.github/e2e/**'
+  # The main merge queue re-runs the required build-and-test checks on each
+  # queued PR combined with main and the PRs ahead of it.
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -171,8 +174,8 @@ jobs:
       # Ubuntu-only; fetch-depth 0 fetches every branch, so origin/<base_ref>
       # and origin/main are available.
       - name: Check the knowledge bible entries this PR owns against their cited files
-        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
-        run: node scripts/check-kb-bible-drift.mjs --base origin/${{ github.base_ref }} --trunk origin/main
+        if: matrix.os == 'ubuntu-latest' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: node scripts/check-kb-bible-drift.mjs --base origin/${{ github.base_ref || 'main' }} --trunk origin/main
 
       # No PR re-checks main's own entries, so report every drifted bible
       # entry on main after each push: counts + a warning in the log, the
@@ -205,6 +208,8 @@ jobs:
 
   package:
     needs: build-and-test
+    # Already ran on the PR; the merge queue gates only on build-and-test.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -287,6 +292,8 @@ jobs:
 
   build-binary:
     needs: build-and-test
+    # Already ran on the PR; skipping it in the merge queue saves macOS runners.
+    if: github.event_name != 'merge_group'
     strategy:
       fail-fast: false
       matrix:

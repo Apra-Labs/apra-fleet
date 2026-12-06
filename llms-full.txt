@@ -1349,7 +1349,13 @@ scheduled-task creation can be refused ("Access is denied"); install then
 falls back to a per-user HKCU Run entry. That entry starts the server only at
 the next interactive logon and never restarts it, and a server started from
 the SSH session stops when that session ends. `apra-fleet status` shows which
-one you got.
+one you got. The scheduled task itself runs only in an interactive logon of
+that user: on a host reached only over SSH it never runs, so `apra-fleet start`
+(and a client auto-start) waits a few seconds for it, then starts the server
+directly, outside the SSH session's job object so it outlives the session,
+and says so. When the session's job forbids that, the message says the server
+stops with the session. Nothing revives that server; the next start or client
+auto-start launches it again.
 
 `apra-fleet status` also prints a **Supervisor** line, read from the `supervisor.json` heartbeat
 the fleet-sprint supervisor keeps in the data directory: UP (fresh heartbeat, live pid), DOWN (heartbeat
@@ -2978,16 +2984,18 @@ Set these under the App's **Repository permissions**. In the GitHub UI,
 "read" is **Read-only** and "write" is **Read and write**. **Metadata:
 Read-only** is mandatory on every App and is requested by every level.
 
-| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `full` |
-|---|---|---|---|---|---|---|
-| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
-| Contents | Read-only | Read and write | Read and write | Read and write | - | Read and write |
-| Workflows | - | Read and write | Read and write | Read and write | - | Read and write |
-| Pull requests | - | - | Read and write | - | Read and write | Read and write |
-| Actions | - | - | Read and write | Read and write | - | Read and write |
-| Administration | - | - | - | Read and write | - | Read and write |
-| Issues | - | - | - | - | Read and write | Read and write |
-| Discussions | - | - | - | - | Read and write | Read and write |
+| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `security` | `full` |
+|---|---|---|---|---|---|---|---|
+| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
+| Contents | Read-only | Read and write | Read and write | Read and write | - | - | Read and write |
+| Workflows | - | Read and write | Read and write | Read and write | - | - | Read and write |
+| Pull requests | - | - | Read and write | - | Read and write | - | Read and write |
+| Actions | - | - | Read and write | Read and write | - | - | Read and write |
+| Administration | - | - | - | Read and write | - | - | Read and write |
+| Issues | - | - | - | - | Read and write | - | Read and write |
+| Discussions | - | - | - | - | Read and write | - | Read and write |
+| Dependabot alerts (`vulnerability_alerts`) | - | - | - | - | - | Read and write | Read and write |
+| Code scanning alerts (`security_events`) | - | - | - | - | - | Read and write | Read and write |
 
 Source of truth: `mapAccessLevel()` in `src/services/github-app.ts`. If this
 table and that function ever disagree, the function wins -- please file an
@@ -2999,6 +3007,9 @@ Why some of these are there:
 - **Actions** (`push+pr`, `admin`, `full`): lets an agent re-run failed CI jobs
   (`gh run rerun --failed`) on its own PR. Added to `push+pr` in 0.4.3.
 - **Discussions** (`issues`, `full`): the Discussions GraphQL API.
+- **Dependabot alerts, Code scanning alerts** (`security`, `full`): list and
+  dismiss/reopen alerts on the repository's Security tab. Secret scanning
+  alerts are never requested.
 
 ### Which to pick
 
@@ -3008,10 +3019,13 @@ Grant the union of every level you will actually use. Common cases:
   Metadata, Contents, Workflows, Pull requests, Actions. Sprints mint `push`
   for sync and `push+pr` just before raising the PR, so both must succeed.
 - **Plus issue/Discussions triage:** add Issues and Discussions.
+- **Plus security-alert triage:** add Dependabot alerts and Code scanning
+  alerts (the `security` column). `full` requests both too, so an App without
+  them fails `full` mints with a 422.
 - **Everything fleet can request:** the `full` column.
 
 Note: `register_member` / `update_member` accept `git_access` values
-`read | push | admin | issues | full` only. `push+pr` is passed per call to
+`read | push | admin | issues | security | full` only. `push+pr` is passed per call to
 `provision_vcs_auth` (fleet-sprint does this itself).
 
 ## Step 1 -- Create the App
@@ -4041,7 +4055,7 @@ A dispatch can end in two distinct ways:
 **A token or password appeared in command output**
 
 Store the secret with `credential_store_set`, then reference it as
-`{{secret.NAME}}` in `execute_command`. Fleet redacts it to `[REDACTED:NAME]`
+`{{secret.NAME}}` in `execute_command`. Fleet redacts it to `[REDACTED]`
 before the LLM ever sees the output. See
 [docs/features/oob-auth.md](features/oob-auth.md).
 

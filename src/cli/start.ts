@@ -36,6 +36,9 @@ function findProjectRoot(): string {
   throw new Error('Cannot find project root (version.json not found)');
 }
 
+/** How long start waits for a server launched through the service manager to answer. */
+export const SERVICE_START_WAIT_MS = 20_000;
+
 function directSpawn(): void {
   let cmd: string;
   let spawnArgs: string[];
@@ -150,9 +153,11 @@ export async function runStart(_args: string[]): Promise<void> {
   // machine-global service registration -- always direct-spawn instead of
   // calling svcMgr.start(), even when the service manager reports installed.
   // See apra-fleet-eft.51.
+  let viaServiceManager = false;
   if (installed && !isNonDefaultInstance()) {
     try {
       await svcMgr.start();
+      viaServiceManager = true;
       console.log('Server starting via service manager...');
     } catch (err: any) {
       // isInstalled() can report true from a unit file alone even when
@@ -168,7 +173,13 @@ export async function runStart(_args: string[]): Promise<void> {
   }
 
   await new Promise<void>(resolve => setTimeout(resolve, 2000));
-  const result = await checkRunningInstance();
+  let result = await checkRunningInstance();
+  // A service-manager launch can take longer (Windows: a task that cannot run
+  // falls back to a direct launch after a wait): keep checking, bounded.
+  for (let waited = 2000; viaServiceManager && !result.running && waited < SERVICE_START_WAIT_MS; waited += 1000) {
+    await new Promise<void>(resolve => setTimeout(resolve, 1000));
+    result = await checkRunningInstance();
+  }
   if (result.running) {
     console.log(`Server started at ${result.url} pid=${result.pid}`);
   } else {

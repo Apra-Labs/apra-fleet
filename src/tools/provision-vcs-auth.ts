@@ -55,7 +55,8 @@ export const GIT_ACCESS_ACTIONS = {
   'push+pr': 'clone, push, create pull requests, dispatch workflows and re-run CI jobs',
   admin: 'clone, push, change repository settings, dispatch workflows and re-run CI jobs; cannot create pull requests',
   issues: 'manage issues and discussions and create pull requests from existing branches; cannot clone private code, push or dispatch workflows',
-  full: 'clone, push, create pull requests, dispatch workflows, re-run CI jobs, manage issues and discussions, and change repository settings',
+  security: 'read and update Dependabot and code scanning alerts; cannot clone private code or push',
+  full: 'clone, push, create pull requests, dispatch workflows, re-run CI jobs, manage issues and discussions, read and update Dependabot and code scanning alerts, and change repository settings',
 } as const;
 
 /** The GitHub permissions a level requests, read from mapAccessLevel so the text cannot drift from it. */
@@ -125,7 +126,7 @@ export const provisionVcsAuthSchema = z.object({
   // GitHub fields
   github_mode: z.enum(['github-app', 'pat']).optional().describe('GitHub auth mode: github-app (mint via configured app) or pat (personal access token)'),
   token: z.string().optional().describe('Personal access token (GitHub PAT or Azure DevOps PAT). Supports {{secret.NAME}} token -- value is resolved from the credential store before use.'),
-  git_access: z.enum(['read', 'push', 'push+pr', 'admin', 'issues', 'full']).optional().describe(GIT_ACCESS_DESCRIPTION),
+  git_access: z.enum(['read', 'push', 'push+pr', 'admin', 'issues', 'security', 'full']).optional().describe(GIT_ACCESS_DESCRIPTION),
   repos: z.array(z.string()).optional().describe('GitHub App repository list override'),
   gh_login: z.boolean().optional().describe('GitHub only: also log the gh CLI in with the new token. gh keeps ONE login per OS user, so this replaces the token every other process of that user runs gh with (the operator sessions on a local member, other members on the same host user). Default: only for label "github" on a remote member that no other registered member shares; skipped otherwise, and metadata.ghCliAuth says why. true: always log gh in (refresh the host gh on purpose). false: never. A gh login made this way is a snapshot and is not refreshed; for unattended operator automation run gh as `apra-fleet operator-auth exec -- gh ...`. Git and vcs_credential_exec use the per-member, per-label credential either way.'),
 

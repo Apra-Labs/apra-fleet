@@ -196,10 +196,10 @@ export interface VcsCredentialExecResult {
 }
 
 /**
- * Distinct from TOKEN_REDACTION on purpose: a reader of a redacted stream
- * needs to know WHICH half of the basic-auth pair was scrubbed out of it.
+ * Same plain marker as TOKEN_REDACTION on purpose: the marker must not say
+ * which half of the basic-auth pair (or what type of value) was scrubbed.
  */
-const USERNAME_REDACTION = '[REDACTED:vcs_username]';
+const USERNAME_REDACTION = '[REDACTED]';
 
 function execResult(
   text: string,
