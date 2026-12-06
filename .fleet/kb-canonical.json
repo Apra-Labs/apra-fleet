@@ -1653,10 +1653,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-03T21:54:37.700Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "fad2b1172110a3c57caa5b3556e5ab9e719a5bc6",
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "b6242c0701d29f5bdb98ec5b76c9944f515f7175",
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "10832cc5efb1728b889edbdda4a041fbefb8097a",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
         "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs": "eed36718f660ccc2d7b20d74cea97d19bb840fc0",
-        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "d949b554b8c8ad747c2f1539742d5cca95fadadd"
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "5770b5e97634be685b64726cfa9ed347f1c3b3dc"
       }
     },
     {
@@ -2434,7 +2434,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-04T00:47:21.172Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "ea08fa20232e1f22fffb9017a7a2cadbebca83d6",
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "7e1c5ee0c5333046d9e02b80ec94cd9c905434e1",
         "src/cli/fleet-se-guard.ts": "13da8e714cab5e871342dfead84b6a3b43e8921f",
         "src/cli/workflow.ts": "428f36a14ce7f65a6e2318541b574126fe4e6a2f"
       }
@@ -3010,7 +3010,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-04T00:47:20.852Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "cfb65b3d4c136f6a9a2bfa83c16312322032aa74",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs": "06217cba40ec697cc5b32d724e4dd1a955e78c2d",
         "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt": "a1aac5765342b30ba84702799b45a208e3a50dd2",
         "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs": "47afba79726614ffa915c8020f0091c8be936d84"
