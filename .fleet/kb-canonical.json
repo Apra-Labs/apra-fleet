@@ -2544,10 +2544,10 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T08:30:19.934Z",
       "source_file_hashes": {
-        "src/cli/install.ts": "c059c907e0847145268c4ebf2554183e05545e3a",
+        "src/cli/install.ts": "b40b6bfa261c800637cdb3469ed2b883e32b20f7",
         "src/cli/uninstall.ts": "3dfdd9429458fc593700ff5d49b9b018f0d6df5f",
         "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71",
-        "tests/integration/member-host/lib/rollback.mjs": "62bb6f69eecc694d9976765504f80fa4bb01ab9a"
+        "tests/integration/member-host/lib/rollback.mjs": "700f72950180c08ea1e0f8ece4b391dd00db044a"
       }
     },
     {
@@ -4400,9 +4400,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T21:10:39.800Z",
       "source_file_hashes": {
-        "src/cli/install-guard.ts": "bf21b887fcac428afc4214d1c8de2c038ad65e23",
+        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
         "src/os/windows-executable.ts": "492755000786d6a7e2891309d5706b08c831d043",
-        "tests/install-force.test.ts": "f0b5116b00a7c1a9d44b9d2d247e223eb4e87b64"
+        "tests/install-force.test.ts": "476bb937b8a537e8df6ccde39fa7411fd1bf6e32"
       }
     },
     {
@@ -5284,7 +5284,7 @@
       "source_file_hashes": {
         "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
         "src/services/auth-socket.ts": "a3d66d581091265ebca3436a32935c4d23f0f2e0",
-        "src/tools/register-member.ts": "d349f46058a112745253a0e6fd12ae87d1f33fd1"
+        "src/tools/register-member.ts": "ffda0ce52c5c7bd79a38235399992ba585021a11"
       }
     },
     {
