@@ -67,6 +67,9 @@ export const GUARDED_MODULES = [
     // File-based VCS request-body transport: stages bodies with send_files
     // and dispatches the git-exclude / delete commands for them.
     'vcs-payload.mjs',
+    // vcs_credential_exec selected by repository URL (older-server fallback
+    // to the label) and the log-safe "credential used" line.
+    'vcs-credential-use.mjs',
     'abort.mjs',
     'branch-ensure.mjs',
     'prompts.mjs',
