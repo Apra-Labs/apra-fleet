@@ -512,9 +512,8 @@ user's `~/.azure-fleet-gateway`. Step 7 (`03-gateway-config.sh --apply`) wrote s
   schtasks /Create /TN "FleetSupervisor-fleet" /SC ONLOGON /RL LIMITED /TR "\"<home>\supervisors\fleet\start-supervisor.cmd\""
   ```
 
-  Remove with `schtasks /Delete /TN "FleetGateway-fleet" /F`. To run with nobody logged on, see the
-  NSSM option in the fleet-supervisor skill (`~/.claude/skills/fleet-supervisor/SKILL.md` or your
-  agent's skills folder), using these same scripts.
+  Remove with `schtasks /Delete /TN "FleetGateway-fleet" /F`. Both run as your own user, never as a
+  system service.
 - **Linux (systemd user unit):** `~/.config/systemd/user/fleet-gateway-fleet.service`:
 
   ```ini
