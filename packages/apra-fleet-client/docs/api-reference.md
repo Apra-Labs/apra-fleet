@@ -165,7 +165,12 @@ abort support on top of a transport.
   `custom`) and `tool_profile_tools` (the custom `kb_*` names; an unknown
   name is refused with an error naming it, and nothing is written), or with
   `apra-fleet kb profile <full|developer|custom a,b>`. It is a usability
-  control, not a security boundary. `developer` hides tools the PM skills
+  control, not a security boundary. The same `kb_setup` also takes
+  `embedding_model` (`none`, a built-in model name or a custom-model object;
+  semantic search is on by default), or use `apra-fleet kb embedding
+  [none|<name>]`; a running server switches on its next query. While the
+  model downloads or has failed, `kb_session_prime` results carry an
+  `embedding_warning` line (keyword-only meanwhile). `developer` hides tools the PM skills
   `kb-review`, `kb-reconcile` and `knowledge-agent` need; switch back with
   `apra-fleet kb profile full` and reconnect before running them.
 
@@ -429,6 +434,15 @@ and a `hint` that the token cannot be refreshed and how to switch to
 `{{secret.NAME}}`. A sqlite config has no `credential`. The token value and
 any JWT claim other than `exp` never appear.
 
+`kbHealth.embedding` (`FleetStatusKbEmbedding`; compact: a `kb embedding:` or
+`semantic search` line) is the local KB semantic-search model state: `state`
+(`idle` -- loads on first use; `downloading`; `loading`; `ready`; `disabled` --
+`embedding.model` none or `APRA_FLEET_KB_EMBED=off`; `failed` -- a `WARNING:`
+line, retried on a backoff), `modelId` and `revision` (absent when disabled),
+`dims` (when ready), and for `downloading`, `failed` and `disabled` a `reason`
+and a `fix` command (`apra-fleet kb model import <folder>`, `apra-fleet kb
+embedding <name|none>`). Reading it never loads or downloads a model.
+
 #### `memberDetail(options)`
 
 Calls `member_detail` -- detailed status for one member: connectivity,
@@ -442,7 +456,7 @@ session (`session.id`, the current session ID or `null`), work folder
 | `format` | `"compact" \| "json"?` | Output format (default: `"compact"`). |
 | `refresh` | `boolean?` | Re-probe the member's own apra-fleet MCP now and record the new `fleetMcp` status. Without it the recorded status is returned and nothing is probed. |
 
-`fleetMcp` (`{state, reason?, version?, checkedAt, detail?, unverified?, fleetInstalledAt?, installFailure?, beads?, port?, portSource?, replacedFullInstall?, manualInstall?, sameCoreFallback?}` or `null`) is the last recorded status of the member's own apra-fleet MCP server; `fleetInstalledAt` is the ISO 8601 time this fleet's own install last succeeded on the member (absent if it never did). `installFailure` (`{reason, detail?}`) is set when a requested upgrade failed before the member was touched and the older install stayed in use (also named in `detail`; `fleetMcpFix` then carries the upgrade fix even when `available`). `fleetMcpFix` (`string` or `null`) is a one-line operator fix, present when `fleetMcp` is `unavailable` or `unverified` and `null` when the member's KB/code tools are usable; the text output prints it as a `fleetMcp fix:` line. `beads` (`{state: "missing"|"broken"|"version-mismatch", detail, fix}`) is present only when the bd CLI is not usable on a remote member (neither on its PATH nor in `<home>/.apra-fleet/bin`), or runs but is off the pinned major.minor (`version-mismatch`, `E-BD-VERSION-MISMATCH`; re-probed on every refresh); it is independent of `state`, and the text output prints it as `bd=` and `bd fix:` lines. `port` is the remote member install's port from its member-install marker (`portSource` `"marker"`, or `"default"` when the install recorded none). `replacedFullInstall` (`{previousVersion, removed, backupPath}`) is set by the probe that replaced a full install with a member install (`fleet_install` `"replace-full"`): the replaced version, what was removed or moved, and the timestamped backup directory on the member. `manualInstall` (`string`) is set when a requested apra-fleet install/upgrade on the member did not happen (any install reason, e.g. `no-matching-release`): the OS-correct manual steps (anonymous release download URL, SHA-256 check against the release SHA256SUMS, member-mode install, then `update_member`). `sameCoreFallback` (`{tag, wantedBuild, why}`) is set when no release carries the exact orchestrator build and the member had no apra-fleet or an older core, so the signed stable release of the same core was installed instead (a NOTICE in the register/update result); never across cores.
+`modelTiers` (object or `null`) is the member's `model_tiers` as declared -- the tiers it serves; `null` = every tier (also on each `listMembers` json member). `fleetMcp` (`{state, reason?, version?, checkedAt, detail?, unverified?, fleetInstalledAt?, installFailure?, beads?, port?, portSource?, replacedFullInstall?, manualInstall?, sameCoreFallback?}` or `null`) is the last recorded status of the member's own apra-fleet MCP server; `fleetInstalledAt` is the ISO 8601 time this fleet's own install last succeeded on the member (absent if it never did). `installFailure` (`{reason, detail?}`) is set when a requested upgrade failed before the member was touched and the older install stayed in use (also named in `detail`; `fleetMcpFix` then carries the upgrade fix even when `available`). `fleetMcpFix` (`string` or `null`) is a one-line operator fix, present when `fleetMcp` is `unavailable` or `unverified` and `null` when the member's KB/code tools are usable; the text output prints it as a `fleetMcp fix:` line. `beads` (`{state: "missing"|"broken"|"version-mismatch", detail, fix}`) is present only when the bd CLI is not usable on a remote member (neither on its PATH nor in `<home>/.apra-fleet/bin`), or runs but is off the pinned major.minor (`version-mismatch`, `E-BD-VERSION-MISMATCH`; re-probed on every refresh); it is independent of `state`, and the text output prints it as `bd=` and `bd fix:` lines. `port` is the remote member install's port from its member-install marker (`portSource` `"marker"`, or `"default"` when the install recorded none). `replacedFullInstall` (`{previousVersion, removed, backupPath}`) is set by the probe that replaced a full install with a member install (`fleet_install` `"replace-full"`): the replaced version, what was removed or moved, and the timestamped backup directory on the member. `manualInstall` (`string`) is set when a requested apra-fleet install/upgrade on the member did not happen (any install reason, e.g. `no-matching-release`): the OS-correct manual steps (anonymous release download URL, SHA-256 check against the release SHA256SUMS, member-mode install, then `update_member`). `sameCoreFallback` (`{tag, wantedBuild, why}`) is set when no release carries the exact orchestrator build and the member had no apra-fleet or an older core, so the signed stable release of the same core was installed instead (a NOTICE in the register/update result); never across cores.
 
 `llm_cli.auth` is the same credential label `list_members` reports as
 `llm_auth` (`none`, or `+`-joined `api-key` / `oauth-token` / `oauth-login`, in
@@ -525,7 +539,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `model_cheap` | `string?` | Custom cheap model choice from configured curated list. |
 | `model_standard` | `string?` | Custom standard model choice from configured curated list. |
 | `model_premium` | `string?` | Custom premium model choice from configured curated list. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Omit or pass `false` for interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Optional group label (max 64 chars). Used to group members in fleet status output. |
 | `tags` | `string[]?` | Optional list of free-form labels (max 10 tags, each max 64 chars). Used for filtering and grouping. |
@@ -567,7 +581,7 @@ error naming the key (the member is not updated) -- they are no longer silently 
 | `model_cheap` | `string?` | Change custom cheap model. |
 | `model_standard` | `string?` | Change custom standard model. |
 | `model_premium` | `string?` | Change custom premium model. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Pass `false` to reset to interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Group label for this member. Pass empty string to clear. |
 | `tags` | `string[]?` | Free-form labels for this member (max 10 tags, each max 64 chars). Empty array clears all tags; non-empty array replaces existing tags. |
@@ -903,14 +917,19 @@ serves. Takes no fields; the removed scope keys (`repo_path`, `repo`,
 anything is sent. Read-only.
 
 Result JSON (`KbCapabilitiesResult`): `{contract: string, routes: string[],
-branch_aware: boolean, query_filters?: string[]}`, the shape of the KB server's
+branch_aware: boolean, query_filters?: string[], semantic?: boolean}`, the shape of the KB server's
 `GET /api/kb/capabilities` body. Over an http KB provider it is the server's
 body passed through as sent (unknown route names and extra fields kept; a
-`query_filters` that is not an array of strings is dropped); a
+`query_filters` that is not an array of strings, or a `semantic` that is not a
+boolean, is dropped); a
 server that does not serve the route yields the default set (`capture`,
 `query`, `promote`, `context`, `prime`, `invalidate`, `feedback`, `list` --
-no `demote` or `withdraw`). Over a local SQLite KB it is the set the sample
-kb-server answers. Both answers also carry fleet's own
+no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
+same answer the sample kb-server gives, with `semantic: true` (hybrid keyword plus
+embedding recall) while embedding is on in the fleet server and `false` when it
+is off (`APRA_FLEET_KB_EMBED=off` or `embedding.model` `none`); whether the
+model is ready right now is reported by `fleet_status`. A server without `semantic` answers `kb_query` keyword-only:
+the client sends the same request either way. Both answers also carry fleet's own
 `fleet_build: {version: string, bible_rules: number}` -- the build of the
 fleet server answering (not of the KB server) and the revision of the bible
 format and `kb_bible_commit` rules it implements; a caller about to run

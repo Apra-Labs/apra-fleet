@@ -94,7 +94,7 @@ Registers a new machine as a fleet member. This is the entry point for every mem
 | `work_folder` | string | yes | Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. `/home/bella/repo` or `C:\Users\bella\repo`) -- `~` and relative paths are rejected |
 | `llm_provider` | `"claude"` \| `"codex"` \| `"copilot"` \| `"agy"` \| `"opencode"` \| `"none"` | no | Default: `"claude"`. `"none"` is a plain command executor: `execute_prompt` is rejected for such members, use `execute_command` |
 | `model_cheap` / `model_standard` / `model_premium` | string | no | Pick a model per tier from the curated lists in `src/cli/config.ts` |
-| `model_tiers` | object | no | Free-form per-tier model map (`{cheap, standard, premium}`), e.g. `"ollama/qwen3-coder:30b"`. A single model fills all tiers |
+| `model_tiers` | object | no | Free-form per-tier model map (`{cheap, standard, premium}`), e.g. `"ollama/qwen3-coder:30b"`. The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. A direct dispatch of another tier runs the nearest served tier (round down first, then up). For a partial map the result adds a `Serves: <tiers>` line. Stored as declared |
 | `unattended` | `"false"` \| `"auto"` \| `"dangerous"` | no | Permission mode for unattended execution. Default interactive (`"false"`) |
 | `category` | string | no | Group label used to group devices in status output (max 64 chars) |
 | `tags` | string[] | no | Free-form labels, max 10 tags of max 64 chars each. Used by `list_members` filtering and `compose_permissions` |
@@ -149,6 +149,8 @@ Lists all registered fleet members with their details.
 Reads the registry and formats every member into a display block showing: ID, type (local/remote), host (remote only), OS, LLM provider, folder, auth type (remote only), session ID, created date, and last used date.
 
 **Output:** Formatted list. Shows "No members registered" if the fleet is empty.
+
+`"json"` also carries `modelTiers` per member: its `model_tiers` as declared (the tiers it serves), or `null` (every tier). fleet-sprint reads it at launch for tier routing.
 
 ### `update_member`
 
@@ -308,6 +310,7 @@ Runs an LLM prompt on a member. This is the primary tool for doing actual work a
 | `sprint_id` | string | no | Identity of the sprint issuing the dispatch, compared against the server-side member reservation instead of the `APRA_FLEET_SPRINT_ID` env var |
 | `expected_context_tokens` | number | no | Estimated tokens this dispatch adds to the session's context. Checked against remaining headroom before the LLM is invoked; too little headroom rejects with `insufficient_context_headroom` and no spawn |
 | `context_size` | `"S"` \| `"M"` \| `"L"` | no | Size-bucket shorthand for `expected_context_tokens`, mapped via `contextAdmission.sizeBucketTokens` in `config.json`. Ignored when `expected_context_tokens` is set |
+| `kb_off` | boolean | no | Knowledge-bank-off dispatch, for a sprint launched with `kb=off` (fleet-sprint passes it then). The dispatched session is denied every `kb_*` tool where the provider CLI has a per-dispatch deny flag (claude `--disallowedTools`). On the dispatching server, for exactly the duration of the call, member sessions opened for the member (not engine-origin ones; local members only, since a remote member's session uses its own server) list no `kb_*` tools, and a `kb_*` call from one is refused with `E-KB-OFF` naming the sprint (`sprint_id`). A remote member on a provider without a deny flag is not gated: the server logs a WARN. Cleared when the call ends, however it ends. The marker is per member, not per session: any other non-engine session on that member, such as an operator's interactive session, is affected too |
 
 **Provider-specific behavior:**
 
@@ -695,4 +698,5 @@ Assembles a multi-section report covering:
 - **Token Usage:** Accumulated lifetime token totals.
 - **Code intelligence** (`codeIntel`): `{ provider, available, cause?, remedy? }` for local members. `available: false` names the cause and remedy, e.g. `npx` or `node` not found on the apra-fleet service PATH (reinstall the service so it records node/npx, or add them to the PATH) or provider `none`. `null` for remote members, whose code tools run on their own host. Compact format adds a `codeIntel=` line (plus cause and fix lines when unavailable).
 - **Registry facts** (`"json"` format): the member's recorded VCS provider (`vcsProvider`), repo origin URL (`repo_remote_url`), and git access level (`gitAccess`, from `register_member`/`update_member`'s `git_access`). `member_detail` is the only MCP surface exposing these, and fleet-sprint -- which keeps no registry of its own -- reads them from here to scope credentials and to warn before a push its credential level cannot carry (e.g. a `.github/workflows/**` change on a level without GitHub's `workflows` permission).
+- **Model tiers** (`"json"` format, `modelTiers`): the member's `model_tiers` as declared -- the tiers it serves -- or `null` (every tier).
 - **Permission config paths** (`"json"` format, `permissionConfigPaths`): the file(s) the member's LLM provider composes with `compose_permissions` (work-folder-relative, or home-anchored `~/...`), straight from the provider adapter -- e.g. `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex; `[]` when the provider cannot name them yet. Reported even for an offline member. fleet-sprint's member preflight probes these before any dispatch and re-composes a config lost to a re-clone or `git clean -xdf`.

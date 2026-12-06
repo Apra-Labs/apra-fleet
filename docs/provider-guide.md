@@ -52,7 +52,9 @@ provider and base URL in `opencode.json`; see
 
 Because OpenCode members can run any model, model tiers (cheap / standard /
 premium) are set per member at registration via `model_tiers` in
-`register_member`. A single-model entry fills all three tiers.
+`register_member`. The tiers you list are the tiers the member serves:
+a one-entry map serves only that tier. A member without `model_tiers`
+serves every tier.
 
 **Registering a member from a shell.** `apra-fleet register-member --name
 <name> --path <folder> [options]` is a shell-drivable equivalent of the

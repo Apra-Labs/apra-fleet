@@ -40,9 +40,10 @@ import type { Agent } from '../src/types.js';
 const HOST_OS: 'windows' | 'macos' | 'linux' =
   process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
 const FAKE_AGY = path.resolve(__dirname, 'fixtures', 'fake-agy.cjs');
-function fakeAgy(opts: { mode?: string; argsFile?: string } = {}): { file: string; args: string[] } {
+function fakeAgy(opts: { mode?: string; argsFile?: string; accept?: string[] } = {}): { file: string; args: string[] } {
   const args = [FAKE_AGY, '--fake-home', fakeHome];
   if (opts.mode) args.push('--fake-mode', opts.mode);
+  if (opts.accept) args.push('--fake-accept-models', opts.accept.join(','));
   if (opts.argsFile) args.push('--fake-args-file', opts.argsFile);
   return { file: AGY_NODE_SELF, args };
 }
@@ -183,7 +184,7 @@ describe('member-side scripts use no shell-variable expansion', () => {
   });
 
   it('passes --new-project, --log-file and a no-tools prompt to agy', () => {
-    const script = buildAgyNewProjectScript({ workFolder: 'C:\\w', model: 'gemini-3.8-flash-low' });
+    const script = buildAgyNewProjectScript({ workFolder: 'C:\\w', model: 'gemini-4-hydrogen-medium' });
     expect(script).toContain('"--new-project"');
     expect(script).toContain('"--log-file"');
     expect(script).toContain('"--output-format","json"');
@@ -239,6 +240,37 @@ describe('provisionAgyProject -- real script runs', { timeout: 60000 }, () => {
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'two' }))).rejects.toThrow(/found 2/);
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'mismatch' }))).rejects.toThrow(/unconfirmed/);
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'fail' }))).rejects.toThrow(/agy exited 3/);
+  });
+
+  it('runs on the model_tiers the member was given (the resulting member), not the default', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-4-neon-low', standard: 'gemini-4-neon-high' } });
+    const argsFile = path.join(makeScratch('fleet-agy-args-'), 'args.jsonl');
+    await provisionAgyProject(agent, undefined, fakeAgy({ argsFile, accept: ['gemini-4-neon-low'] }));
+    const argv = JSON.parse(fs.readFileSync(argsFile, 'utf-8').trim().split('\n')[0]);
+    expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-4-neon-low');
+  });
+
+  it('retries once on the first model `agy models` lists when agy refuses the model, leaving one project and a warning', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-3.8-flash-low' } });
+    const argsFile = path.join(makeScratch('fleet-agy-args-'), 'args.jsonl');
+    const ensured = await ensureAgyProject(agent, { persist: false, agyCommand: fakeAgy({ argsFile, accept: ['gemini-4-neon-high'] }) });
+    expect(isValidAgyProjectId(ensured.projectId)).toBe(true);
+    // the refused run's project file is removed; only the retry's remains
+    expect(listProjects(fakeHome)).toEqual([`${ensured.projectId}.json`]);
+    const runs = fs.readFileSync(argsFile, 'utf-8').trim().split('\n').map(l => JSON.parse(l))
+      .filter((a: string[]) => a.includes('--new-project'))
+      .map((a: string[]) => a[a.indexOf('--model') + 1]);
+    expect(runs).toEqual(['gemini-3.8-flash-low', 'gemini-4-neon-high']);
+    expect(ensured.modelWarning).toContain('"gemini-3.8-flash-low"');
+    expect(ensured.modelWarning).toContain('"gemini-4-neon-high"');
+    expect(ensured.modelWarning).toContain('model_tiers');
+  });
+
+  it('fails naming the models agy lists when the fallback is refused too, leaving no project', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-3.8-flash-low' } });
+    await expect(provisionAgyProject(agent, undefined, fakeAgy({ accept: ['nothing-listed'] })))
+      .rejects.toThrow(/does not accept model "gemini-3\.8-flash-low", nor the fallback "gemini-4-neon-high".*gemini-4-neon-xhigh/);
+    expect(listProjects(fakeHome)).toEqual([]);
   });
 
   it('never spawns the real agy under the test suite when no stand-in is set', async () => {

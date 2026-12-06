@@ -64,6 +64,7 @@ import { syncBefore as doltSyncBefore, preflightBeadsHealthGate } from './dolt-s
 import { recoverFlattenedClone, restoreLeftoverFlattenBackup, resolveRecoveryShell, longPathHint } from './beads-flatten-recovery.mjs';
 import { classifyFailure, commandBinary } from './vcs-module.mjs';
 import { fleetDoltVersionCommand } from './dolt-settle.mjs';
+import { FILE_PROBE_PRESENT } from './se-posix.mjs';
 import { BEADS_PACKAGE, BEADS_VERSION, DOLT_VERSION, TOOL_VERSION_PROBES, checkPinnedVersion, majorMinor, parseVersionLine, bdConflictedPullAffected, bdConflictedPullWarningText } from './tool-version-pin.mjs';
 
 // Short: three cheap local reads per member. A member that cannot answer
@@ -797,6 +798,105 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
     }
     if (failure) throw failure;
     return issued;
+}
+
+// ---------------------------------------------------------------------------
+// One-time is_blocked repair per member beads clone.
+//
+// bd's migration 0059 (first in bd 1.3.0) recomputes the stored is_blocked
+// flag with a query that, on the embedded engine and dolt < 2.4.0, spreads
+// blockedness across every dependency type. Beads that are not blocked are
+// marked blocked and silently drop out of `bd ready`; no 1.3.x release
+// repairs the stored flag. Upstream's 1.3.2+ upgrade note: run
+// `bd recompute-blocked` once per workspace whose store crossed 0059 under
+// bd >= 1.3.0 (including any workspace first created by 1.2.x or earlier).
+// It is idempotent and changes nothing on an unaffected store.
+//
+// So once every member is set up and pulled, each beads-reading member runs
+// it once, and a marker file in its work folder (kept out of commits through
+// git info/exclude) records that so later launches skip it. A failure is a
+// loud warning, never fatal, and leaves no marker: the next launch retries.
+// The corrected rows are a local dolt commit that the member's next D-push
+// carries to the shared remote.
+// ---------------------------------------------------------------------------
+
+export const BEADS_RECOMPUTE_BLOCKED_COMMAND = 'bd recompute-blocked --json';
+// Versioned so a later repair of the same kind can use a new marker.
+export const BEADS_RECOMPUTE_BLOCKED_MARKER = '.beads/fleet-recompute-blocked-v1.done';
+const RECOMPUTE_LABEL = 'beads-recompute-blocked';
+
+/**
+ * Runs `bd recompute-blocked` once per member clone (see the section above).
+ * Never throws for a member-side failure; returns a per-member outcome:
+ * 'already' (marker present), 'ran' (repaired, marker written), 'unmarked'
+ * (repaired, marker could not be written: it re-runs next launch),
+ * 'failed' (bd refused or failed), 'skipped' (no shell for the member).
+ *
+ * @param {{ command: Function, members: string[], memberShell: (member: string) => Promise<object>, log?: Function, timeoutS?: number }} opts
+ * @returns {Promise<Record<string, { status: string, rowsCorrected?: number|null }>>}
+ */
+export async function ensureBlockedRecomputed({ command, members, memberShell, log = () => {}, timeoutS = BEADS_SETUP_TIMEOUT_S }) {
+    if (typeof command !== 'function') {
+        throw new TypeError('ensureBlockedRecomputed({ command }): command must be a function');
+    }
+    const list = (Array.isArray(members) ? members : []).filter((m, i, arr) => typeof m === 'string' && m && arr.indexOf(m) === i);
+    const outcome = {};
+    for (const member of list) {
+        const run = async (cmd) => {
+            let res;
+            try {
+                res = await command(cmd, { member_name: member, silent: true, failSoft: true, label: RECOMPUTE_LABEL, timeout_s: timeoutS });
+            } catch (err) {
+                res = { ok: false, output: '', error: err && err.message ? err.message : String(err) };
+            }
+            const error = failureOf(res);
+            return { ok: error === null, output: outputOf(res), error };
+        };
+        let shell = null;
+        try {
+            shell = typeof memberShell === 'function' ? await memberShell(member) : null;
+        } catch (err) {
+            log(`[beads-identity] could not resolve the shell of member '${member}': ${err && err.message ? err.message : err}`);
+        }
+        if (!shell || typeof shell.fileExistsProbe !== 'function' || typeof shell.ensureFile !== 'function' || typeof shell.ensureGitExcluded !== 'function') {
+            log(`${BEADS_IDENTITY_WARNING_PREFIX}member '${member}': no command could be built for its shell, so the one-time '${BEADS_RECOMPUTE_BLOCKED_COMMAND}' repair was not run. ` +
+                `To fix: run '${BEADS_RECOMPUTE_BLOCKED_COMMAND}' in that member's workFolder.`);
+            outcome[member] = { status: 'skipped' };
+            continue;
+        }
+
+        const probe = await run(shell.fileExistsProbe(BEADS_RECOMPUTE_BLOCKED_MARKER));
+        if (probe.ok && String(probe.output).split(/\r?\n/).map((l) => l.trim()).includes(FILE_PROBE_PRESENT)) {
+            outcome[member] = { status: 'already' };
+            continue;
+        }
+
+        const r = await run(BEADS_RECOMPUTE_BLOCKED_COMMAND);
+        if (!r.ok) {
+            log(`${BEADS_IDENTITY_WARNING_PREFIX}member '${member}': the one-time '${BEADS_RECOMPUTE_BLOCKED_COMMAND}' repair failed (${summarizeRaw(r.error || r.output)}). ` +
+                "Until it runs, beads a bd 1.3 schema migration wrongly marked blocked stay missing from 'bd ready' on that member; the next launch retries it. " +
+                `To fix now: run '${BEADS_RECOMPUTE_BLOCKED_COMMAND}' in that member's workFolder (it needs a clean dolt working set).`);
+            outcome[member] = { status: 'failed' };
+            continue;
+        }
+        const parsed = parseFirstJson(r.output);
+        const rows = parsed && Number.isFinite(Number(parsed.rows_corrected)) ? Number(parsed.rows_corrected) : null;
+        log(`[beads-identity] member '${member}': one-time '${BEADS_RECOMPUTE_BLOCKED_COMMAND}' repair ran, rows corrected: ${rows === null ? 'unknown' : rows}` +
+            (parsed && parsed.maintained_by ? ` (maintained by ${parsed.maintained_by})` : '') + '.');
+
+        // Exclude first, then create: the marker is never visible to `git add -A`.
+        const prefixRes = await run(BEADS_TREE_COMMANDS.prefix);
+        const rootPrefix = prefixRes.ok ? String(prefixRes.output || '').split(/\r?\n/).map((l) => l.trim()).find((l) => /^[A-Za-z0-9._/-]*\/$/.test(l) && !l.split('/').includes('..')) || '' : null;
+        const excluded = rootPrefix === null ? { ok: false, error: summarizeRaw(prefixRes.error || prefixRes.output) } : await run(shell.ensureGitExcluded(`${rootPrefix}${BEADS_RECOMPUTE_BLOCKED_MARKER}`));
+        const marked = excluded.ok ? await run(shell.ensureFile(BEADS_RECOMPUTE_BLOCKED_MARKER)) : excluded;
+        if (!marked.ok) {
+            log(`${BEADS_IDENTITY_WARNING_PREFIX}member '${member}': could not record the one-time repair in '${BEADS_RECOMPUTE_BLOCKED_MARKER}' (${summarizeRaw(marked.error || marked.output)}); it runs again next launch (harmless, it is idempotent).`);
+            outcome[member] = { status: 'unmarked', rowsCorrected: rows };
+            continue;
+        }
+        outcome[member] = { status: 'ran', rowsCorrected: rows };
+    }
+    return outcome;
 }
 
 function assertMatches(member, expected, actual, cmp) {

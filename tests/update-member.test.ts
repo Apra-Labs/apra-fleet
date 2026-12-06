@@ -600,3 +600,62 @@ describe('updateMember -- vcs_provider (explicit override)', () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe('updateMember -- agy model_tiers checked against `agy models`', () => {
+  const AGY_MODELS = [
+    'gemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+  ].join('\n');
+
+  beforeEach(() => {
+    backupAndResetRegistry();
+    mockExecCommand.mockReset();
+    mockTestConnection.mockReset();
+    mockTestConnection.mockResolvedValue({ ok: false, error: 'not reachable in this test' });
+  });
+  afterEach(() => restoreRegistry());
+
+  it('warns (and still saves) when a tier names a model agy does not list', async () => {
+    const agent = makeTestAgent({ llmProvider: 'agy', os: 'linux' });
+    addAgent(agent);
+    mockExecCommand.mockImplementation(async (cmd: string) =>
+      /agy models/.test(cmd) ? { stdout: AGY_MODELS, stderr: '', code: 0 } : { stdout: '', stderr: '', code: 0 });
+
+    const out = await updateMember({ member_id: agent.id, model_tiers: { cheap: 'gemini-3.8-flash-low', standard: 'gemini-4-neon-high' } } as any);
+
+    expect(out).toContain('cheap="gemini-3.8-flash-low"');
+    expect(out).toContain('gemini-4-neon-xhigh');
+    expect(out).not.toContain('standard="gemini-4-neon-high"');
+    expect(getAllAgents().find(a => a.id === agent.id)?.modelTiers?.cheap).toBe('gemini-3.8-flash-low');
+  });
+
+  it('builds the listing for a Windows PowerShell member with the PowerShell wrapper', async () => {
+    const agent = makeTestAgent({ llmProvider: 'agy', os: 'windows' });
+    addAgent(agent);
+    mockExecCommand.mockResolvedValue({ stdout: AGY_MODELS, stderr: '', code: 0 });
+    await updateMember({ member_id: agent.id, model_tiers: { standard: 'gemini-4-neon-high' } } as any);
+    const listCall = mockExecCommand.mock.calls.find(c => c[0].includes('agy models'));
+    expect(listCall?.[0]).toContain('$env:Path');
+    expect(listCall?.[0]).not.toContain('export PATH');
+  });
+
+  it('warns that the tiers were saved unchecked when `agy models` cannot run', async () => {
+    const agent = makeTestAgent({ llmProvider: 'agy', os: 'linux' });
+    addAgent(agent);
+    mockExecCommand.mockRejectedValue(new Error('connection refused'));
+
+    const out = await updateMember({ member_id: agent.id, model_tiers: { standard: 'gemini-4-neon-high' } } as any);
+
+    expect(out).toContain('saved without checking');
+    expect(getAllAgents().find(a => a.id === agent.id)?.modelTiers?.standard).toBe('gemini-4-neon-high');
+  });
+
+  it('does not run a model listing for a claude member', async () => {
+    const agent = makeTestAgent({ llmProvider: 'claude', os: 'linux' });
+    addAgent(agent);
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    await updateMember({ member_id: agent.id, model_tiers: { standard: 'sonnet' } } as any);
+    expect(mockExecCommand.mock.calls.some(c => c[0].includes(' models'))).toBe(false);
+  });
+});

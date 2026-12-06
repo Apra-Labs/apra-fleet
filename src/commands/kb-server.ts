@@ -1,9 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import { runWithUsageCounting } from '../services/knowledge/kb-usage-counting.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { FLEET_DIR } from '../paths.js';
-import { createKbProviders } from '../services/knowledge/kb-providers.js';
+import { createKbProviders, kbEmbedderSource } from '../services/knowledge/kb-providers.js';
 import { KB_CONFIG_PATH } from '../services/knowledge/kb-config.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { validateFilePaths, isAbsoluteOrTraversing } from '../services/knowledge/path-validation.js';
@@ -12,7 +13,7 @@ import { validateAuthor } from '../tools/kb-feedback.js';
 import { KbCaptureRejected } from '../services/knowledge/types.js';
 import { requireSqliteProject } from '../services/knowledge/require-sqlite-project.js';
 import { CitedFilterError } from '../services/knowledge/cited-filter.js';
-import { KB_LOCAL_CAPABILITIES } from '../services/knowledge/kb-local-capabilities.js';
+import { KB_LOCAL_CAPABILITIES, localKbCapabilities } from '../services/knowledge/kb-local-capabilities.js';
 import type { KBEntry, KBEntryInput, Confidence } from '../services/knowledge/types.js';
 
 // my-beads-db-0cd.15 (reopened): startKbServer is an exported library function
@@ -38,10 +39,16 @@ export const KB_PROJECT_HEADER = 'x-kb-project';
 
 /**
  * What GET /api/kb/capabilities answers: every contract route (the server
- * always serves a local SQLite KB). The same object kb_capabilities returns
- * for a SQLite project KB (KB_LOCAL_CAPABILITIES), so the two cannot drift.
+ * always serves a local SQLite KB): localKbCapabilities, the answer
+ * kb_capabilities returns for a SQLite project KB, so routes, filters and
+ * `semantic` cannot drift. `semantic` is true only while the served provider
+ * has an embedder attached and embedding is not disabled (false when it is off
+ * for this process, e.g. APRA_FLEET_KB_EMBED=off, or embedding.model is none),
+ * so the server never advertises a ranking it cannot do.
  */
 export const KB_SERVER_CAPABILITIES = KB_LOCAL_CAPABILITIES;
+
+export const kbServerCapabilities = localKbCapabilities;
 
 /** A demote refusal's taxonomy code at the start of SqliteProvider.demote's message (answered 422). */
 const DEMOTE_REFUSAL_CODE = /^(E-DEMOTE-[A-Z-]+):/;
@@ -234,8 +241,15 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // createKbProviders() defaults to, so capture behaves identically with
     // and without --db.
     const overrideProvider = new SqliteProvider(dbPath, process.cwd());
+    // The same embedder wiring as the config-selected provider.
+    overrideProvider.attachEmbedder(kbEmbedderSource());
     await overrideProvider.init();
+    // The project provider createKbProviders() built for this call is replaced
+    // here and nothing else holds it (that call does not cache it), so close its
+    // sqlite handle rather than leave the file locked.
+    const replaced = providers.project as unknown as { close?: () => void };
     (providers as any).project = overrideProvider;
+    if (!(replaced instanceof HttpKbProvider)) { try { replaced.close?.(); } catch { /* already closed */ } }
     ownedProvider = overrideProvider;
   }
   // Always a SqliteProvider here: an http config is refused above unless --db
@@ -290,7 +304,8 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // Lists every contract route, and keeps one KB per project
     // with no per-branch truth (X-Repository-Branch is not used).
     if (pathname === '/api/kb/capabilities' && method === 'GET') {
-      return jsonResponse(res, 200, KB_SERVER_CAPABILITIES);
+      // Read per request: embedding.model can change while the server runs.
+      return jsonResponse(res, 200, kbServerCapabilities(provider));
     }
 
     try {
@@ -344,12 +359,17 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
           ? { files: files ?? undefined, symbols: symbols ?? undefined }
           : undefined;
 
+        // count_usage=false: an engine read, not counted as usage (spec 4.6) --
+        // use_count/last_accessed are left alone. Absent or any other value:
+        // counted, as before.
+        const countUsage = url.searchParams.get('count_usage') !== 'false';
+
         let result;
         try {
-          result = await provider.query({
+          result = await runWithUsageCounting(countUsage, () => provider.query({
             query, type, tag, limit, l1_only, confidence, exclude_disputed, include_stale, include_superseded,
             flagged_only, fts_terms: fts_terms ?? undefined, ids: ids ?? undefined, cited,
-          });
+          }));
         } catch (err) {
           if (err instanceof CitedFilterError) {
             return jsonResponse(res, 400, { error: err.message, code: 'BAD_REQUEST' });
@@ -545,11 +565,13 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       // POST /api/kb/prime
       if (pathname === '/api/kb/prime' && method === 'POST') {
         const body = await readBody(req);
-        const opts = JSON.parse(body);
+        // count_usage: false in the body is an engine read, not counted as
+        // usage (spec 4.6); it is not a prime option and is not passed on.
+        const { count_usage: countUsageField, ...opts } = JSON.parse(body);
 
         if (opts.session_files?.length) validateFilePaths(opts.session_files);
 
-        const result = await provider.prime(opts);
+        const result = await runWithUsageCounting(countUsageField !== false, () => provider.prime(opts));
         return jsonResponse(res, 200, result as unknown as Record<string, unknown>);
       }
 

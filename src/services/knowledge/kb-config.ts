@@ -44,6 +44,8 @@ export interface KbConfigFile {
   token_ref?: string;
   request_timeout_ms?: number;
   bible?: { autoCommit?: boolean };
+  /** embedding.model: a built-in profile name, a custom-model object, or 'none' (see embedding/profiles.ts). */
+  embedding?: { model?: unknown };
   /**
    * Install-wide KB tool profile for FULL sessions (src/services/kb-tool-profile.ts):
    * "full" (default when absent), "developer", or "custom" with the kb_* names
@@ -56,6 +58,52 @@ export interface KbConfigFile {
 }
 
 export const KB_CONFIG_PATH = path.join(FLEET_DIR, 'knowledge', 'config.json');
+
+/**
+ * The raw embedding.model value from the KB config, resolved to a profile or
+ * the disabled state by resolveEmbeddingModel (embedding/profiles.ts). Kept
+ * apart from readKbConfigFromDisk (which throws on a broken http config) so a
+ * bad file can never break embedding resolution, and a bad embedding key can
+ * never break the provider path. Never throws: an absent file or key returns
+ * undefined (the default profile); an unreadable file or a non-object
+ * "embedding" logs a warning and also returns undefined. The warning never
+ * quotes the file (a JSON parser's message can repeat part of it, including
+ * the encrypted token).
+ */
+export function readEmbeddingModelSetting(): unknown {
+  const checked = readEmbeddingModelSettingChecked();
+  if (checked.ok) return checked.raw;
+  logWarn('kb_config', `${checked.reason}; using the default embedding model`);
+  return undefined;
+}
+
+/**
+ * Like readEmbeddingModelSetting, but tells an unusable file apart from an
+ * absent value: { ok: true, raw } for an absent file or key (raw undefined:
+ * the default model) or a present value; { ok: false, reason } when the file
+ * cannot be read or parsed, is not a JSON object, or "embedding" is not an
+ * object. A re-read on a config change can use it to keep the current model
+ * when the file is caught mid-write or broken by hand, instead of silently
+ * switching to the default. Never throws, never logs, never quotes the file.
+ */
+export function readEmbeddingModelSettingChecked(): { ok: true; raw: unknown } | { ok: false; reason: string } {
+  if (!fs.existsSync(KB_CONFIG_PATH)) return { ok: true, raw: undefined };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(KB_CONFIG_PATH, 'utf-8'));
+  } catch {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} cannot be read or is not valid JSON` };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} is not a JSON object` };
+  }
+  const embedding = (parsed as KbConfigFile).embedding;
+  if (embedding === undefined) return { ok: true, raw: undefined };
+  if (embedding === null || typeof embedding !== 'object' || Array.isArray(embedding)) {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} has "embedding" that is not an object` };
+  }
+  return { ok: true, raw: (embedding as { model?: unknown }).model };
+}
 
 /**
  * The KB config file cannot be read or parsed, as opposed to holding a bad

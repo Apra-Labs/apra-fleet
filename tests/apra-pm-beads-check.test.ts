@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 // @ts-expect-error -- plain build-free .mjs installer, no type declarations
-import { checkBeads, checkBeadsVersion } from '../packages/apra-fleet-se/apra-pm/install.mjs';
+import { checkBeads, checkBeadsVersion, reportInstallCompletion } from '../packages/apra-fleet-se/apra-pm/install.mjs';
 import { BEADS_PACKAGE, BEADS_VERSION } from '../src/cli/beads-pin.js';
 
 // The pm installer's beads step (checkBeads): auto-install when bd is missing,
@@ -71,5 +71,42 @@ describe('apra-pm installer: bd version check', () => {
   it('checkBeadsVersion compares major.minor against the package pin', () => {
     expect(checkBeadsVersion('bd version 1.3.9', BEADS_PACKAGE).ok).toBe(true);
     expect(checkBeadsVersion('bd version 1.4.0', BEADS_PACKAGE)).toMatchObject({ ok: false, found: '1.4.0', expected: BEADS_VERSION });
+  });
+});
+
+// The installer's completion path: checkBeads' code feeds reportInstallCompletion,
+// exactly as main() does. A mismatch must not print 'pm installed.'.
+describe('apra-pm installer: completion after the bd check', () => {
+  function complete(bdStdout: string) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const exit: number[] = [];
+    const beadsExit = checkBeads({
+      spawnSync: () => ({ status: 0, stdout: bdStdout }),
+      log: (m: string) => out.push(m),
+      error: (m: string) => err.push(m),
+      hostname: () => 'pm-test-host',
+    });
+    const ok = reportInstallCompletion(beadsExit, {
+      log: (m: string) => out.push(m),
+      error: (m: string) => err.push(m),
+      setExitCode: (c: number) => exit.push(c),
+    });
+    return { ok, exit, out: out.join(' | '), err: err.join(' | ') };
+  }
+
+  it('a different major.minor: no "pm installed.", names the npm install command, exit code 1', () => {
+    const r = complete('bd version 1.4.0 (abc)');
+    expect(r.ok).toBe(false);
+    expect(r.out).not.toContain('pm installed.');
+    expect(r.err).toContain(`npm install -g ${BEADS_PACKAGE}`);
+    expect(r.exit).toEqual([1]);
+  });
+
+  it('the matching bd: prints "pm installed." and leaves the exit code alone', () => {
+    const r = complete(`bd version ${BEADS_VERSION} (abc)`);
+    expect(r.ok).toBe(true);
+    expect(r.out).toContain('pm installed.');
+    expect(r.exit).toEqual([]);
   });
 });

@@ -49,6 +49,7 @@ import { resolveRoleMap } from '../../bin/cli.mjs';
 import { resolveBacklogRoleAlias, ROLE_BACKLOG, ROLE_BACKLOG_ALIAS } from '../../fleet-sprint/backlog-role.mjs';
 import { normalizeRole } from '../../fleet-sprint/contracts.mjs';
 import { resolveTierPolicy, parseTierOverrides, DEFAULT_TIER_POLICY } from '../../fleet-sprint/tier-policy.mjs';
+import { launchTierRefusals } from '../../fleet-sprint/tier-eligibility.mjs';
 import { isDeterministicTerminalReason, HISTORY_EVENTS } from './history.mjs';
 import { defaultHasTerminalState } from './watchdog.mjs';
 import { terminalInfoFromState, terminalInfoFromHistory } from './pr-not-opened.mjs';
@@ -641,7 +642,7 @@ export function defaultBuildVersion() {
 const LAUNCH_FIELDS = new Set([
     'issue', 'target_issue', 'branch', 'base', 'base_branch', 'members', 'goal',
     'maxCycles', 'allowMissingMembers', 'requirementsFile', 'roleMap', 'budget',
-    'phases', 'kbDemotionLoop', 'tierPolicy', 'tierOverrides', 'decisionNotify',
+    'phases', 'kbDemotionLoop', 'kb', 'tierPolicy', 'tierOverrides', 'decisionNotify',
     'overrideRelaunchGate',
 ]);
 // Known sprint/CLI arguments the launch API deliberately does not accept.
@@ -814,6 +815,16 @@ export function createSprintController(deps = {}) {
             }
             kbDemotionLoop = body.kbDemotionLoop;
         }
+        // kb (optional): the KB switch for this sprint, "on" (the engine
+        // default) or "off" -- the same values as the CLI's --kb. Anything else
+        // is a 400 before any spawn; omitted means no flag (engine default).
+        let kb;
+        if (body.kb !== undefined) {
+            if (body.kb !== 'on' && body.kb !== 'off') {
+                throw new ApiError(400, `kb must be "on" or "off", got ${JSON.stringify(body.kb)}`, 'kb');
+            }
+            kb = body.kb;
+        }
         // tierPolicy (optional preset, default balanced) and tierOverrides
         // (object or JSON string): validated with the engine's own
         // resolveTierPolicy so a bad value is a 400 naming the field before
@@ -827,7 +838,7 @@ export function createSprintController(deps = {}) {
         try { resolveTierPolicy(body.tierPolicy, tierOverrides); }
         catch (err) { throw new ApiError(400, err.message, 'tierOverrides'); }
         const tierPolicy = body.tierPolicy ?? DEFAULT_TIER_POLICY;
-        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, decisionNotify };
+        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify };
     }
 
     // -- GET /api/members : list_members + live-reservation overlay -----------
@@ -868,7 +879,7 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
-        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, decisionNotify } = validateLaunchRequest(body);
+        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify } = validateLaunchRequest(body);
         // An '@file' roleMap is a CLI-only convenience: over HTTP it would make
         // the supervisor read an arbitrary server-side path named by the request
         // body, and the alias warning could not be computed from it. Reject it.
@@ -1024,6 +1035,34 @@ export function createSprintController(deps = {}) {
             }
         }
 
+        // tierFallback=fail: refuse a launch this supervisor can already see is
+        // impossible -- a fixed role whose member does not declare the tier
+        // the policy pins it to. 400 on tierOverrides, like a bad override
+        // value. Same role -> member rule as the engine. Doer tiers need the
+        // plan, so the engine checks them after planning. An unread member
+        // list is not checked here: the engine refuses that launch itself.
+        if (membersListRaw !== undefined && !fleetMembersUnavailableReason(membersListRaw)) {
+            const tierRoleMap = pinnedBacklogName && !(roleMap && Array.isArray(roleMap[ROLE_BACKLOG]) && roleMap[ROLE_BACKLOG].length > 0)
+                ? { ...(roleMap && typeof roleMap === 'object' ? roleMap : {}), [ROLE_BACKLOG]: [pinnedBacklogName] }
+                : roleMap;
+            const { unserved, served } = launchTierRefusals({
+                policy: resolveTierPolicy(tierPolicy, tierOverrides),
+                members,
+                roleMap: tierRoleMap,
+                membersList: membersListRaw,
+            });
+            if (unserved.length > 0) {
+                const parts = unserved.map(({ role, tier, members: on }) =>
+                    `role '${role}' runs at tier '${tier}', which ${on.map((m) => `member '${m}' (serves ${served(m).join(', ')})`).join(', ')} does not serve`);
+                throw new ApiError(
+                    400,
+                    `[Arg Contract] tierOverrides.tierFallback is "fail" and ${parts.join('; ')}. ` +
+                    'Add the tier to that member\'s model_tiers, assign a member that serves it to the role, or use tierFallback "up" or "down".',
+                    'tierOverrides',
+                );
+            }
+        }
+
         // Unpushed-beads preflight: a launch while the supervisor's beads clone
         // holds changes the Dolt remote lacks makes the target member plan from
         // stale scope. Definitely unpushed -> 409 with the remedy; inconclusive
@@ -1092,6 +1131,7 @@ export function createSprintController(deps = {}) {
             ...(beadsSizeWarning ? { logPreamble: [`WARNING: ${beadsSizeWarning}`] } : {}),
             skipRegression,
             kbDemotionLoop,
+            kb,
             tierPolicy,
             tierOverrides: tierOverrides === undefined ? undefined : JSON.stringify(tierOverrides),
             decisionNotify,

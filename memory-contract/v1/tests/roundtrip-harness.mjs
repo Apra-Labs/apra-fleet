@@ -325,14 +325,16 @@ function assertNoForeignEntry(parsed) {
 }
 
 // kb_capabilities: the GET /api/kb/capabilities shape of fleet's local
-// implementation, which is also exactly what the sample kb-server answers --
-// so the SQLite answer and the http pass-through of that server's body must
-// both equal it (demote and withdraw among the routes).
+// implementation, which is also what the sample kb-server answers -- so the
+// SQLite answer and the http pass-through of that server's body must both
+// equal it (demote and withdraw among the routes). semantic is false in both:
+// embedding is off in the process that runs this harness.
 const LOCAL_KB_CAPABILITIES = {
   contract: 'v1',
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
   branch_aware: false,
   query_filters: ['files', 'symbols'],
+  semantic: false,
 };
 // Both answers also carry fleet's own fleet_build ({version, bible_rules}),
 // checked for shape and then left out of the comparison (version is volatile).
@@ -459,6 +461,7 @@ function assertDirectiveQuarantined(parsed, ctx) {
 export const SCENARIO = [
   // -- PASS 1: happy path per tool ------------------------------------------
   { tool: 'kb_setup', case: 'happy' },
+  { tool: 'kb_setup', case: 'embedding-model' },
   { tool: 'kb_capture', case: 'happy', captureId: 'FOO' },
   { tool: 'kb_capture', case: 'happy-context-cache' },
   { tool: 'kb_context', case: 'happy' },
@@ -1082,6 +1085,7 @@ function assertProviderIdentity(provider) {
  */
 export const FIXTURES_OUTSIDE_SCENARIO = new Map([
   ['kb_feedback/refusal-unreachable', 'needs an unreachable HTTP KB server; tests/knowledge/kb-feedback-http.test.ts compares it with the real tool error'],
+  ['kb_query/refusal-kb-off', 'needs a KB-off dispatch running on the member for that one call; tests/member-kb-off-scope.test.ts compares it with the real refusal'],
 ]);
 
 function coverageFailures(rosterTools) {

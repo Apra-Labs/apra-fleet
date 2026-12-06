@@ -91,6 +91,10 @@ verify against.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, read the injected
@@ -128,6 +132,12 @@ silently.
    `agents/schemas/doer-output.json`) -- the engine records it. Do not write to the KB
    yourself. If a KB entry you relied on proves wrong in practice, say so in your final
    `notes`, naming the entry and what was wrong.
+   Also report, in the optional `kb_used` and `kb_wrong` fields of your structured output,
+   which entries mattered: `kb_used` lists the ids of entries that actually shaped your
+   work (not every entry you glanced at), and `kb_wrong` lists `{id, reason}` for an
+   entry you found wrong or stale in practice, with what is false and how you know. Copy
+   ids verbatim; omit either field when empty. They are telemetry for the engine; you
+   never act on an entry's status yourself.
 4. BEFORE editing a symbol or file, call `code_impact` on it (or
    `code_context`/`code_graph` for its callers/callees) once per changed file or symbol,
    not per edit, and use the result to scope the change and its tests; test, doc and

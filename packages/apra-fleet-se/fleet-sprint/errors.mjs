@@ -763,6 +763,13 @@ export class DoltBinaryUnavailableError extends WorkflowError {
 export const SECRET_DELIVERY_UNAVAILABLE_REASON = 'secret_delivery_unavailable';
 export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or clear its stored credentials (provision_llm_auth with clear_stored_credentials) and provide the credential on the member itself';
 
+// The member's LLM CLI refused the model and the server's own one-shot
+// fallback (the first model the CLI lists) found nothing it accepts.
+// Deterministic -- the model setting does not change between attempts -- so
+// a retry would only repeat the refusal. Fixed by correcting the member's
+// model_tiers.
+export const INVALID_MODEL_DISPATCH_REASON = 'invalid_model';
+
 const NON_RETRYABLE_DISPATCH_RE = /authentication failed|failed to authenticate|oauth session expired|could not be refreshed|not logged in|workspace not trusted|has not been trusted/i;
 
 /**
@@ -776,7 +783,8 @@ export function isNonRetryableDispatchError(err) {
     const reason = err?.details?.reason;
     if (reason === 'auth' || reason === 'workspace_not_trusted'
         || reason === 'preflight_auth_missing' || reason === 'preflight_auth_expired'
-        || reason === SECRET_DELIVERY_UNAVAILABLE_REASON) return true;
+        || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
+        || reason === INVALID_MODEL_DISPATCH_REASON) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
 }
 

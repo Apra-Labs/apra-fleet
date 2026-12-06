@@ -64,6 +64,13 @@
  *   defaults, overridable via config.json's contextAdmission.sizeBucketTokens). Ignored when
  *   expected_context_tokens is also set. Matches src/tools/execute-prompt.ts's context_size field
  *   exactly (enum 'S'|'M'|'L', optional).
+ * @property {boolean} [kb_off] - Knowledge-bank-off dispatch (default false), for a sprint
+ *   launched with the knowledge bank off: the dispatched session is denied every kb_* tool where
+ *   the provider CLI has a per-dispatch deny flag (claude); on the dispatching server, for exactly
+ *   the duration of the call, member sessions opened for the member (local members only) list no
+ *   kb_* tools and a kb_* call from one is refused with E-KB-OFF naming the sprint (sprint_id). A
+ *   remote member on a provider without a deny flag is not gated (WARN). Cleared when the call ends. Matches
+ *   src/tools/execute-prompt.ts's kb_off field exactly (boolean, optional).
  * @property {number} [timeoutMs] - Client-side request timeout override (ms). Not sent to
  *   the server; consumed locally by McpClient.request(). When omitted, a default is derived
  *   from max_total_s/timeout_s (see deriveTimeoutMs in this file).
@@ -140,7 +147,10 @@
  *   'provider_none' (member has llm_provider none; use execute_command; no LLM call) |
  *   'agent_file_not_found' (the named `agent` file is missing on the member; no LLM call) |
  *   'interactive_failed' (interactive-session delivery failed, the session died, or the wait
- *   timed out; `dispatched:false` only when delivery itself failed) | ...
+ *   timed out; `dispatched:false` only when delivery itself failed) |
+ *   'invalid_model' (the provider CLI refused the model, and no fallback was found or the
+ *   fallback was refused too; carries requestedModel, fallbackModel when one was tried, and
+ *   availableModels) | ...
  *   Early rejections that invoked no LLM carry `dispatched: false`.
  * @property {PermissionDenied} [permissionDenied] - Present when `reason === 'permission_denied'`:
  *   the member CLI refused tool calls (AGY headless mode auto-denies them and exits 0; Claude
@@ -154,12 +164,22 @@
  *   overloaded, ...) or a non-strict Claude failure whose turn carried refusals: the typed
  *   reason wins.
  * @property {'cheap'|'standard'|'premium'|null} [resolved_tier] - The tier that actually ran:
- *   the requested tier keyword ('standard' when `model` was omitted), or the fallback tier when
- *   the member's model_tiers lacks the requested one (a premium request on a member without a
- *   premium model reports 'standard'). null when the caller passed a literal model id. Present
+ *   the requested tier keyword ('standard' when `model` was omitted), or, when the member's
+ *   model_tiers lacks the requested one, the nearest tier it serves -- rounding down first, then
+ *   up (a premium request on a {cheap, standard} member reports 'standard'; a cheap request on a
+ *   {premium} member reports 'premium'). null when the caller passed a literal model id. Present
  *   on every result that got as far as model resolution (success and later failures).
  * @property {string} [resolved_model] - The concrete model string actually passed to the
- *   provider (the model of resolved_tier).
+ *   provider (the model of resolved_tier), or the fallback that ran (see modelFallback).
+ * @property {{requestedModel: string, fallbackModel: string, message: string}} [modelFallback] -
+ *   Present when the provider CLI refused the requested model and the dispatch was retried once
+ *   on the first model the CLI lists: names both models and the setting to fix (the member's
+ *   model_tiers, or the defaults). A warning on whatever result follows.
+ * @property {string} [requestedModel] - On an 'invalid_model' failure: the refused model.
+ * @property {string} [fallbackModel] - On an 'invalid_model' failure: the fallback also refused.
+ * @property {string[]} [availableModels] - On an 'invalid_model' failure: the models the CLI accepts.
+ * @property {string[]} [warnings] - Warnings raised while preparing the dispatch (e.g. the member's
+ *   agent project re-created on a fallback model). Also in the text as [WARN] lines.
  * @property {PermissionDenied} [permissionWarning] - Present on a SUCCESSFUL dispatch whose
  *   session refused tool calls without failing it: a healable:false refusal (never grant it),
  *   or any Claude refusal when `fail_on_permission_denial` was not set. A logged warning.
@@ -365,6 +385,19 @@
  */
 
 /**
+ * Local KB semantic-search (embedding model) state, `kbHealth.embedding` in
+ * fleet_status json output (one compact `kb embedding:` / `semantic search`
+ * line in compact output). Reading it never loads or downloads a model.
+ * @typedef {Object} FleetStatusKbEmbedding
+ * @property {"idle" | "downloading" | "loading" | "ready" | "disabled" | "failed"} state - idle: loads on first use; downloading/loading: in progress (keyword and anchor search serve meanwhile); ready: hybrid recall on; disabled: embedding.model none or APRA_FLEET_KB_EMBED=off; failed: download or load failed, retried on a backoff
+ * @property {string} [modelId] - Model id of the active profile (absent when disabled)
+ * @property {string} [revision] - Pinned model revision (absent when disabled)
+ * @property {number} [dims] - Vector dimensions (state "ready")
+ * @property {string} [reason] - downloading, failed and disabled: why
+ * @property {string} [fix] - downloading, failed and disabled: the command that changes it (apra-fleet kb model import <folder>, apra-fleet kb embedding <name|none>)
+ */
+
+/**
  * @typedef {Object} SendFilesOptions
  * @property {string[]} local_paths - Array of local file paths to upload
  * @property {string} [dest_subdir] - Destination subdirectory relative to work_folder on the member
@@ -412,10 +445,10 @@
  * @property {number} [cloud_idle_timeout_min] - Minutes of inactivity before auto-stop (default: 30)
  * @property {string} [cloud_activity_command] - Custom shell command for workload detection. Must output "busy" or "idle" on stdout.
  * @property {"claude" | "codex" | "copilot" | "agy" | "opencode" | "none"} [llm_provider] - LLM provider for this member (default: "claude")
- * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
- * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
- * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. A single model fills all tiers.
+ * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Custom cheap model choice from a curated list
+ * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Custom standard model choice from a curated list
+ * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Custom premium model choice from a curated list
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Code-intelligence provider for this member (default: fleet-wide config)
  * @property {string} [category] - Optional group label
  * @property {string[]} [tags] - Optional list of free-form labels
@@ -448,10 +481,10 @@
  * @property {number} [cloud_idle_timeout_min] - Minutes of inactivity before auto-stop
  * @property {string} [cloud_activity_command] - Custom shell command for workload detection. Must output "busy" or "idle". Pass empty string to clear.
  * @property {"claude" | "codex" | "copilot" | "agy" | "opencode"} [llm_provider] - Change the LLM provider
- * @property {"gpt-oss-120b" | "gpt-120" | "gemini-3.8-flash-low" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
- * @property {"gemini-3.8-flash-high" | "gemini-3.8-flash-medium" | "gemini-3.1-pro-low" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
- * @property {"sonnet" | "opus" | "gemini-3.1-pro-high" | "claude-opus-4-6-thinking" | "gpt-oss-120b"} [model_premium] - Change custom premium model
- * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. A single model fills all tiers.
+ * @property {"gpt-oss-120b" | "gpt-120" | "gemini-4-hydrogen-medium" | "haiku" | "gpt-5.4-mini"} [model_cheap] - Change custom cheap model
+ * @property {"gemini-4-neon-high" | "gemini-4-neon-medium" | "gpt-oss-120b" | "gpt-120" | "sonnet" | "gpt-5.4"} [model_standard] - Change custom standard model
+ * @property {"sonnet" | "opus" | "gemini-4-neon-xhigh" | "claude-opus-5-5-high" | "gpt-oss-120b"} [model_premium] - Change custom premium model
+ * @property {{cheap?: string, standard?: string, premium?: string}} [model_tiers] - Per-member model tier map with free-form model IDs. The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). For a partial map the result text adds a "Serves: <tiers>" line.
  * @property {"codebase-memory" | "gitnexus" | "none"} [code_intel_provider] - Change the code-intelligence provider for this member
  * @property {string} [category] - Group label
  * @property {string[]} [tags] - Free-form labels
@@ -524,6 +557,8 @@
  * @property {Object} connectivity - Connectivity check result (status, latencyMs, auth, keyPath, or error)
  * @property {boolean} [offline] - Set when the member could not be reached
  * @property {string} llmProvider - LLM provider for this member (default: "claude")
+ * @property {{cheap?: string, standard?: string, premium?: string}|null} [modelTiers] - The member's model_tiers as
+ *   declared: the keys present are the tiers it serves (fleet-sprint routes by them). null = no map, every tier.
  * @property {string|null} [agyProjectId] - agy members only: id of the member's own agy project
  *   (~/.gemini/config/projects/<id>.json), passed as `--project <id>` on every dispatch; null until
  *   provisioned (compose_permissions/execute_prompt provision it on first use)
@@ -933,13 +968,19 @@
  * @property {string} contract - Contract version the KB serves, e.g. "v1".
  * @property {string[]} routes - Route names the KB serves. Over an http KB this is the
  *   server's own GET /api/kb/capabilities body passed through as sent (unknown route
- *   names and extra fields kept; a query_filters that is not an array of strings is
- *   dropped); a server without the route yields the default set
+ *   names and extra fields kept; a query_filters that is not an array of strings, or a
+ *   semantic that is not a boolean, is dropped); a server without the route yields the default set
  *   (capture, query, promote, context, prime, invalidate, feedback, list -- no demote
  *   or withdraw). Over a local SQLite KB it is the set the sample kb-server answers.
  * @property {boolean} branch_aware - Whether the KB is branch aware.
  * @property {string[]} [query_filters] - Optional kb_query filters the KB honours
  *   (files, symbols); absent when the server does not list any.
+ * @property {boolean} [semantic] - True when the KB ranks kb_query with semantic
+ *   (embedding) recall as well as keywords; a local SQLite KB answers true while embedding is
+ *   on in the fleet server and false when it is off (APRA_FLEET_KB_EMBED=off or
+ *   embedding.model none), as the sample kb-server does. Absent (read
+ *   it as false) when a server does not report it: such a server answers kb_query
+ *   keyword-only and the call never fails because of it.
  * @property {{version: string, bible_rules: number}} [fleet_build] - The answering
  *   fleet server's own build (not the KB server's): its version string and the
  *   integer revision of the bible format / kb_bible_commit rules it implements.
@@ -1436,7 +1477,9 @@ export class ApraFleet {
     /**
      * List all fleet members and their current status. Each member's llm_auth is "N/A" (local and
      * relay members), "offline", or the credential label member_detail reports as llm_cli.auth
-     * ("none", or "+"-joined "api-key" / "oauth-token" / "oauth-login").
+     * ("none", or "+"-joined "api-key" / "oauth-token" / "oauth-login"). With format "json" each
+     * member also carries modelTiers: its model_tiers as declared (the tiers it serves), or null
+     * (every tier).
      * @param {ListMembersOptions} [options]
      */
     async listMembers(options = {}) {
@@ -1446,8 +1489,10 @@ export class ApraFleet {
     /**
      * Get status of all fleet members. With format "json" the result's
      * kbHealth.credential is a {@link FleetStatusKbCredential} when the KB
-     * config selects the http provider, and kbHealth.toolProfileWarning is a
-     * string when the configured KB tool profile is invalid.
+     * config selects the http provider, kbHealth.toolProfileWarning is a
+     * string when the configured KB tool profile is invalid, and
+     * kbHealth.embedding is a {@link FleetStatusKbEmbedding}: the local KB
+     * semantic-search model state.
      * @param {FleetStatusOptions} [options]
      */
     async fleetStatus(options = {}) {
@@ -1748,7 +1793,7 @@ export class ApraFleet {
 
     /**
      * Report what the calling session's project KB serves: {contract, routes,
-     * branch_aware, query_filters?} (KbCapabilitiesResult), the shape of the KB
+     * branch_aware, query_filters?, semantic?} (KbCapabilitiesResult), the shape of the KB
      * server's GET /api/kb/capabilities body. Over an http KB it is that body
      * passed through; a server without the route yields the documented default
      * set. Read-only. Extract with parseToolJson(). The removed scope keys are

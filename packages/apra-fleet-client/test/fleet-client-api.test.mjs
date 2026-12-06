@@ -71,6 +71,17 @@ describe('ApraFleet', () => {
         assert.deepStrictEqual(calledArgs, options);
     });
 
+    // The server's execute_prompt schema carries kb_off (boolean) for a sprint
+    // launched with the knowledge bank off; the passthrough forwards it.
+    test('executePrompt forwards kb_off when supplied', async () => {
+        let calledArgs;
+        const fleet = new ApraFleet({ async callTool(name, args) { calledArgs = args; return { status: 'success' }; } });
+        const options = { prompt: 'Hello world', kb_off: true, sprint_id: 'feat/x' };
+        await fleet.executePrompt(options);
+        assert.strictEqual(calledArgs.kb_off, true);
+        assert.deepStrictEqual(calledArgs, options);
+    });
+
     test('executePrompt omits expected_context_tokens/context_size entirely when not supplied', async () => {
         let calledArgs;
         const mockClient = {

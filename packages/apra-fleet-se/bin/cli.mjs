@@ -190,6 +190,9 @@ export function buildOptionsSpec() {
         // Reviewer KB demotion loop switch: on (default) or off. Forwarded as the
         // runner's kb_demotion_loop arg, which rejects any other value loudly.
         'kb-demotion-loop': { type: 'string' },
+        // KB switch for this sprint ('on' default, 'off'); forwarded verbatim, the
+        // runner's kb arg rejects any other value loudly.
+        kb: { type: 'string' },
         'tier-policy': { type: 'string' },
         'tier-overrides': { type: 'string' },
         // --ci-gate is DELIBERATELY NOT WIRED (2026-10-01): the runner's
@@ -254,6 +257,9 @@ Options:
                                 uses legacy shared-workspace mode (all members on the same HEAD).
       --skip-regression        Skip the once-per-sprint regression pass. Logged, and stated in the
                                 sprint analysis and the PR body. Integration tests still run.
+      --kb <on|off>            KB switch for this sprint (default: on). 'off' skips the KNOWLEDGE BANK
+                               block, priming, KB reads and writes and bible commits, and strips the
+                               KB steps from role prompts; the log says so. Any other value fails.
       --kb-demotion-loop <on|off>
                                Reviewer KB demotion loop (default: on). 'off' offers the reviewer no
                                demotion candidates and issues no kb_demote; the log says so. Any
@@ -396,7 +402,7 @@ export async function resolveRoleMapWithWarnings(rawValue, deps = {}) {
  * }} opts
  * @returns {object}
  */
-export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, ciGate, decisionNotify }) {
+export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, ciGate, decisionNotify }) {
     const args = {
         target_issues: targetIssues,
         members,
@@ -430,6 +436,7 @@ export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goa
     if (skipRegression === true) args.skip_regression = true;
     // Forwarded verbatim when set; validateArgs rejects anything but on/off.
     if (kbDemotionLoop !== undefined) args.kb_demotion_loop = kbDemotionLoop;
+    if (kb !== undefined) args.kb = kb;
     // Forwarded verbatim; validateArgs resolves and rejects invalid values.
     if (tierPolicy !== undefined) args.tier_policy = tierPolicy;
     if (tierOverrides !== undefined) args.tier_overrides = tierOverrides;
@@ -1357,6 +1364,7 @@ async function main() {
                 decisionNotify: (values['decision-notify'] || process.env.FLEET_SPRINT_DECISION_NOTIFY || '').trim() || undefined,
                 skipRegression: Boolean(values['skip-regression']),
                 kbDemotionLoop: values['kb-demotion-loop'],
+                kb: values.kb,
                 tierPolicy: values['tier-policy'],
                 tierOverrides: values['tier-overrides'],
                 // ciGate: values['ci-gate'],  -- not wired (apra-fleet-dv8i)

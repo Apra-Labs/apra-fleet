@@ -448,6 +448,11 @@ export const GUARDED_MODULES = [
     // Per-dispatch kb_* and code_* accounting: reads session_stats through the
     // injected memberCall around each dispatch. No command() or agent() site.
     'dispatch-accounting.mjs',
+    // KB usage telemetry (kb_used / kb_wrong vetting, [kb-usage] line, per-entry
+    // counts): pure and in-memory, no command() or agent() site.
+    'kb-usage.mjs',
+    // KB-off switch helpers (stub injection, schema kb_* stripping): pure, no command() or agent() site.
+    'kb-off.mjs',
     // NEEDS-DECISION recording: member_name-bearing command() sites (the
     // decision bead create and the work-bead note, each staged through
     // stageCommandBodyMemberSide), no agent(), no push of its own (callers
@@ -463,6 +468,12 @@ export const GUARDED_MODULES = [
     // Tier policy presets and resolution (pure): no command() or agent()
     // site, no I/O; runner.js reads the resolved tiers.
     'tier-policy.mjs',
+    // Tier eligibility and tierFallback (pure): no command() or agent() site;
+    // runner.js does the one list_members read and passes the result in.
+    'tier-eligibility.mjs',
+    // Role -> member resolution (pure), shared by runner.js and the
+    // supervisor launch preflight: no command() or agent() site.
+    'role-members.mjs',
     // The premium-cap gate: counting is pure, every bd read, dispatch and
     // decision write is an injected runner.js seam -- no command() or agent()
     // site of its own.

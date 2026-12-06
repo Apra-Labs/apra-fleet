@@ -503,6 +503,8 @@ export const SECTION_PRIORITY = Object.freeze({
     abortClosedWork: 93,
     abortLastReview: 92,
     notes: 80,
+    // The sprint KB report (buildKbUsageSection): just below the notes.
+    kbUsage: 79,
     extra: 50,
 });
 
@@ -624,8 +626,9 @@ const KB_UNREADABLE_MAX_NAMES = 3;
  * degrades step by step, keeping every id as long as the ids alone fit: the
  * per-id lines become one ids-only line, the counts line drops the refused
  * detail, and only then do the id lists end early with "+K more (run log)"
- * -- the withdrawn ids first, the no-verdict ids last. The header's counts
- * and the "could not be read" line stay in every form. Returns null when
+ * -- the withdrawn ids first, the no-verdict ids last. The header's counts,
+ * the "could not be read" line and the capture lint WARN line (captures the
+ * lint refused, by rule) stay in every form. Returns null when
  * there is nothing to report.
  * @param {object|null} report
  * @returns {{ id: string, priority: number, heading: string, text: string, placement: string, fit: Function, hardClip: Function }|null}
@@ -641,8 +644,10 @@ export function buildKbChangesSection(report) {
     const refused = report.refused || [];
     const unreadable = report.unreadable || [];
     const notPushed = new Set(report.notPushed || []);
-    if (withdrawn.length === 0 && notRecorded.length === 0 && noVerdict.length === 0
-        && !(report.kept || report.restored) && refused.length === 0 && unreadable.length === 0) return null;
+    const lintRefusals = Object.entries(report.captureRefusals || {}).filter(([, n]) => Number(n) > 0);
+    const demotionWork = withdrawn.length > 0 || notRecorded.length > 0 || noVerdict.length > 0
+        || !!(report.kept || report.restored) || refused.length > 0 || unreadable.length > 0;
+    if (!demotionWork && lintRefusals.length === 0) return null;
     const carriedLabel = (w) => {
         if (w.restoreNotPushed) return ' (carried from an earlier run; held this run; restore not in a pushed bible commit)';
         return w.kept
@@ -660,6 +665,9 @@ export function buildKbChangesSection(report) {
         + (carriedKept > 0 ? `; ${carriedKept} carried from an earlier run, held but not restored` : '');
     const unreadableLine = unreadable.length > 0
         ? `**Branch tombstones could not be read** (${clip(unreadable.slice(0, KB_UNREADABLE_MAX_NAMES).map((u) => [u.member, u.repo].filter(Boolean).join(': ') || 'the KB report failed').join('; '), 160)}${unreadable.length > KB_UNREADABLE_MAX_NAMES ? `; +${unreadable.length - KB_UNREADABLE_MAX_NAMES} more` : ''}) -- a withdrawal an earlier run committed to this branch is not listed here and still applies on merge (run log).`
+        : '';
+    const lintLine = lintRefusals.length > 0
+        ? `WARN: ${lintRefusals.reduce((a, [, n]) => a + Number(n), 0)} KB capture(s) refused by the capture lint (${clip(lintRefusals.map(([rule, n]) => `${rule} ${n}`).join(', '), 120)}; run log).`
         : '';
     // The first k of `ids` (rendered by `show`), then "+K more (run log)" for the rest.
     const idList = (ids, k, show = id8) => {
@@ -691,7 +699,8 @@ export function buildKbChangesSection(report) {
         if (noVerdict.length > 0) {
             parts.push(`**No verdict (${noVerdict.length}):** ${idList(noVerdict, nvIds)} -- still CONFIRMED, not re-checked at HEAD.`);
         }
-        parts.push(fullCounts ? countsFull : countsShort);
+        if (lintLine) parts.push(lintLine);
+        if (demotionWork) parts.push(fullCounts ? countsFull : countsShort);
         return parts.join('\n');
     };
     // Every form, richest first; the last is the floor.
@@ -719,6 +728,109 @@ export function buildKbChangesSection(report) {
         heading: 'KB changes on merge',
         text: full,
         placement: 'after-merge-assessment',
+        fit: fitTo,
+        hardClip: fitTo,
+    };
+}
+
+/** Max entries each KB report list names before "+K more (run log)". */
+export const KB_USAGE_MAX_ENTRIES = 15;
+
+/**
+ * The "KB usage" section for buildSprintPrBody's `sections` hook: what the
+ * sprint's doers and reviewers reported using and finding wrong
+ * (kb-usage.mjs), and how many kb_* queries each role made. Registered just
+ * below the notes (SECTION_PRIORITY.kbUsage).
+ *
+ * report: {
+ *   used:  [{ id, count }],
+ *   wrong: [{ id, count, reasons: string[], offered: boolean|null, verdict: string|null }],
+ *   roles: [{ role, dispatches, queries }],
+ * }
+ * `offered` says whether the final review was offered the entry (null: unknown)
+ * and `verdict` its verdict when known ('demote', 'holds' or 'none').
+ *
+ * Returns null when nothing was used, reported wrong or queried, so no empty
+ * heading is rendered. Under budget pressure the section degrades step by
+ * step, keeping every per-entry count while prose goes first: the reasons are
+ * clipped, then dropped; only then do the id lists end early with "+K more
+ * (run log)". The query counts line stays in every form.
+ * @param {object|null} report
+ * @returns {{ id: string, priority: number, heading: string, text: string, fit: Function, hardClip: Function }|null}
+ */
+export function buildKbUsageSection(report) {
+    if (!report || typeof report !== 'object') return null;
+    const used = Array.isArray(report.used) ? report.used.filter((u) => u && u.id) : [];
+    const wrong = Array.isArray(report.wrong) ? report.wrong.filter((w) => w && w.id) : [];
+    const roles = (Array.isArray(report.roles) ? report.roles : [])
+        .filter((r) => r && r.role && Number.isInteger(r.queries) && r.queries > 0);
+    // KB-off baseline audit (kb-usage.mjs buildKbUsageReport): stated whenever
+    // a dispatch made kb_* calls or could not be counted, never dropped.
+    const audit = report.kbOff && typeof report.kbOff === 'object' ? report.kbOff : null;
+    const contaminated = audit && Array.isArray(audit.contaminated) ? audit.contaminated.filter((c) => c && Number.isInteger(c.kb)) : [];
+    const unverified = audit && Number.isInteger(audit.unverified) ? audit.unverified : 0;
+    const kbOffParts = [];
+    if (contaminated.length > 0) {
+        kbOffParts.push(`**KB-off baseline contaminated:** ${contaminated.length} dispatch(es) made kb_* calls: `
+            + contaminated.slice(0, KB_USAGE_MAX_ENTRIES).map((c) => `${inline(c.member)} ${inline(c.role || '-')} x${c.kb}`).join(', ')
+            + (contaminated.length > KB_USAGE_MAX_ENTRIES ? `, +${contaminated.length - KB_USAGE_MAX_ENTRIES} more (run log)` : ''));
+    }
+    if (unverified > 0) kbOffParts.push(`**KB-off baseline unverified:** ${unverified} dispatch(es) whose kb_* calls could not be counted (run log).`);
+    if (used.length === 0 && wrong.length === 0 && roles.length === 0 && kbOffParts.length === 0) return null;
+    const clip = (t, n) => { const x = inline(t); return x.length > n ? `${x.slice(0, n - 3)}...` : x; };
+    const id8 = (id) => String(id).slice(0, 8);
+    const usedPart = (u) => `${id8(u.id)} x${u.count || 1}`;
+    const status = (w) => {
+        if (w.offered === false) return 'not offered to the final review';
+        if (w.offered === true) {
+            const v = w.verdict === 'demote' ? 'demote' : (w.verdict === 'holds' ? 'holds' : 'no verdict');
+            return `offered to the final review: ${v}`;
+        }
+        return '';
+    };
+    const totalQueries = roles.reduce((n, r) => n + r.queries, 0);
+    const queriesLine = roles.length > 0
+        ? `**kb_* queries (${totalQueries}):** ${roles.map((r) => `${inline(r.role)} ${r.queries}`).join(', ')}`
+        : '';
+    const more = (total, shown) => (total > shown ? [`+${total - shown} more (run log)`] : []);
+    // reasonMax: per-entry reason clip (0 = none); k: entries named per list.
+    const build = ({ reasonMax, ku, kw }) => {
+        const parts = [...kbOffParts];
+        if (used.length > 0) {
+            parts.push(`**Entries used (${used.length}):** ${[...used.slice(0, ku).map(usedPart), ...more(used.length, ku)].join(', ')}`);
+        }
+        if (wrong.length > 0) {
+            parts.push(`**Reported wrong (${wrong.length}):**`);
+            for (const w of wrong.slice(0, kw)) {
+                const st = status(w);
+                const reason = reasonMax > 0 && Array.isArray(w.reasons) && w.reasons.length > 0 ? ` -- "${clip(w.reasons[0], reasonMax)}"` : '';
+                parts.push(`- ${id8(w.id)} x${w.count || 1}${st ? ` (${st})` : ''}${reason}`);
+            }
+            if (wrong.length > kw) parts.push(`- +${wrong.length - kw} more (run log)`);
+        }
+        if (queriesLine) parts.push(queriesLine);
+        return parts.join('\n');
+    };
+    function* forms() {
+        const U = Math.min(used.length, KB_USAGE_MAX_ENTRIES);
+        const W = Math.min(wrong.length, KB_USAGE_MAX_ENTRIES);
+        for (const reasonMax of [120, 60, 30, 0]) yield build({ reasonMax, ku: U, kw: W });
+        for (let k = Math.max(U, W) - 1; k >= 0; k--) yield build({ reasonMax: 0, ku: Math.min(U, k), kw: Math.min(W, k) });
+    }
+    const fitTo = (_text, max) => {
+        let last = '';
+        for (const t of forms()) {
+            if (t.length <= max) return t;
+            last = t;
+        }
+        return last;
+    };
+    return {
+        id: 'kb-usage',
+        priority: SECTION_PRIORITY.kbUsage,
+        heading: 'KB usage',
+        text: forms().next().value,
+        placement: 'tail',
         fit: fitTo,
         hardClip: fitTo,
     };

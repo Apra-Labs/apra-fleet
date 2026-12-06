@@ -1,0 +1,13 @@
+{
+  "tool": "kb_query",
+  "case": "refusal-kb-off",
+  "kind": "refusal",
+  "request": {
+    "query": "exampleFn"
+  },
+  "error": {
+    "message": "E-KB-OFF: kb_query refused -- the knowledge bank is OFF for the sprint running on this member, which was launched with kb=off. kb_* tools are not served to its member sessions; continue without the knowledge bank.",
+    "thrown": true
+  },
+  "expected_error_code": "E-KB-OFF"
+}

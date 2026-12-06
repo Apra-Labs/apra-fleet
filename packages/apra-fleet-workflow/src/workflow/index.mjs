@@ -393,6 +393,9 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   throw, the pre-existing behavior). Each poll is a cheap re-dispatch attempt (the
  *   server rejects busy calls in milliseconds with no side effects).
  * @property {number} [busyPollMs] - Poll interval (ms) for the busy-wait above. Default 15s.
+ * @property {boolean} [kb_off] - Pass-through to execute_prompt's kb_off: the dispatch runs
+ *   with the knowledge bank off (its member sessions list no kb_* tools and a kb_* call is
+ *   refused for the duration of the call). Omitted = unchanged behavior.
  * @property {string} [sprint_id] - Opaque sprint identity to pass straight through to
  *   execute_prompt's server-side reservation check (apra-fleet-eft.29.1). Callers that
  *   also reserve members via member_reservation (e.g. fleet-sprint's
@@ -1280,6 +1283,8 @@ export class FleetWorkflow extends EventEmitter {
                 agent: opts.agentType,
                 // apra-fleet-eft.29.1: pass-through opt-in, see AgentOptions.sprint_id above.
                 sprint_id: opts.sprint_id,
+                // Knowledge-bank-off dispatch, see AgentOptions.kb_off.
+                kb_off: opts.kb_off,
                 // F10: default to a self-contained (non-resumed) session for
                 // the INITIAL dispatch of a workflow-authored prompt. See
                 // AgentOptions.resume above and apra-fleet-unw.3. The
@@ -1373,6 +1378,17 @@ export class FleetWorkflow extends EventEmitter {
                 // rule). The reply is complete; this is a warning only.
                 if (structured && !structured.isError && structured.permissionWarning && typeof structured.permissionWarning.hint === 'string') {
                     console.error(`[Agent Permission Warning] member '${opts.member_name || opts.member_id}': ${structured.permissionWarning.hint}`);
+                }
+                // The member CLI refused the requested model and the dispatch ran
+                // on a fallback model (on success, or before a later typed failure).
+                if (structured && structured.modelFallback && typeof structured.modelFallback.message === 'string') {
+                    console.error(`[Agent Model Fallback] member '${opts.member_name || opts.member_id}': ${structured.modelFallback.message}`);
+                }
+                // Other warnings the server raised while preparing the dispatch.
+                if (structured && Array.isArray(structured.warnings)) {
+                    for (const w of structured.warnings) {
+                        if (typeof w === 'string' && w) console.error(`[Agent Warning] member '${opts.member_name || opts.member_id}': ${w}`);
+                    }
                 }
 
                 // apra-fleet-unw.4: never fabricate usage. If the fleet result

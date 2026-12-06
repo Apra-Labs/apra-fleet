@@ -102,7 +102,7 @@ describe('HttpKbProvider capabilities', () => {
       'GET /api/kb/capabilities', 'GET /api/kb/query', 'GET /api/kb/query', 'GET /api/kb/context',
     ]);
     expect(await provider.capabilities()).toEqual({
-      contract: 'v1', routes: ['capture', 'query', 'promote', 'context'], branch_aware: false,
+      contract: 'v1', routes: ['capture', 'query', 'promote', 'context'], branch_aware: false, semantic: false,
     });
   });
 
@@ -373,10 +373,10 @@ describe('sprint engine over HttpKbProvider: a rate-limited capture stays queued
     const logs: string[] = [];
     const kb = engine(logs);
 
-    const out = await kb.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second')] });
+    const out = await kb.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim')] });
     expect(out.captured).toBe(0);
     expect(kb.pendingCount(REPO)).toBe(2);
-    expect(logs.some(l => l.startsWith('[kb-work] WARN: KB server unreachable during kb_capture for "first"') && /HTTP 429/.test(l)), JSON.stringify(logs)).toBe(true);
+    expect(logs.some(l => l.startsWith('[kb-work] WARN: KB server unreachable during kb_capture for "first claim"') && /HTTP 429/.test(l)), JSON.stringify(logs)).toBe(true);
     expect(logs.some(l => /non-fatal/.test(l))).toBe(false);
 
     answers.set('/api/kb/capture', { status: 201, body: { id: 'srv-1', audn_decision: 'add' } });
