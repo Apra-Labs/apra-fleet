@@ -8,7 +8,7 @@ import { FLEET_DIR } from '../paths.js';
 import { readInstallConfig } from './config.js';
 import { isSea, isNpmGlobalInstall, fleetSeGuardEnabled, currentFleetSeProbes } from './install.js';
 import { selfInvocationLines, hasMemberInstallMarker } from './install-guard.js';
-import { detectRunningFleetSe, fleetSeRefusalText, IGNORE_RUNNING_SPRINTS_FLAG } from './fleet-se-guard.js';
+import { detectRunningFleetSe, fleetSeRefusalText, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG } from './fleet-se-guard.js';
 import { showPendingServiceNotice } from '../services/service-notice.js';
 import { memberInstallArgs } from '../services/member-fleet-install.js';
 import type { LlmProvider } from '../types.js';
@@ -152,7 +152,9 @@ export async function runUpdate(): Promise<void> {
     // nobody would see it: refuse here, in the console, first.
     if (fleetSeGuardEnabled()) {
       let found: Awaited<ReturnType<typeof detectRunningFleetSe>> | null = null;
-      try { found = await detectRunningFleetSe(currentFleetSeProbes()); } catch (err) {
+      // Scoped to the same target the spawned installer checks, so update
+      // refuses exactly when that installer would.
+      try { found = await detectRunningFleetSe(currentFleetSeProbes(), installFleetSeTarget()); } catch (err) {
         console.warn(`WARNING: could not check for a running fleet-sprint supervisor or sprint (${(err as Error).message}). If one is running, stop it before upgrading.`);
       }
       for (const w of found?.warnings ?? []) console.warn(`WARNING: ${w}`);

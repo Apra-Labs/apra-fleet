@@ -467,7 +467,10 @@ was still running when you upgraded (for example with
 server, and the first launch fails with `409 member overlap rejects launch:
 sprint '<id or branch>' already claims [...]`. Clear each member listed there
 from your agent with the fleet MCP tool `member_reservation`
-`{member_name: "<member>", action: "force_release"}`, then launch again.
+`{member_name: "<member>", action: "force_release"}`, then launch again. If the
+409 names a sprint that this supervisor's own ledger holds, the fleet tool
+cannot clear it (it answers "not reserved"); use the supervisor route
+`POST /api/reservations/<sprintId>/force-release` (admin role) instead.
 
 Launching a sprint is one POST:
 
