@@ -32,7 +32,7 @@ import {
 import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { resolveProvider, capabilities as vcsCapabilities } from './vcs-module.mjs';
 import { raiseVcsPrForMember, PR_SKIPPED_NO_MCP_CLIENT } from './vcs-auth.mjs';
-import { buildSprintPrBody, buildKbChangesSection, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
+import { buildSprintPrBody, buildKbChangesSection, buildSprintPrTitle, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
 import {
     findDoltDivergedCause, runGitStep, sanitizePrText, stageCommandBodyMemberSide, SAFE_TEXT_RE,
 } from './runner.js';
@@ -511,7 +511,7 @@ export function buildAbortWorkSections(details) {
  * exactly as the PASS/FAIL body does.
  * @returns {Promise<{ prUrl: string|null, reason: string, pushed: boolean, commitCount: number }>}
  */
-export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null }) {
+export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null, sprintName }) {
     // Built up-front (not just at the PR-creation step further down) so the
     // SAME ApraFleet client can also resolve `member`'s VCS provider
     // (apra-fleet-417.7) for the runGitStep calls below -- avoids
@@ -620,7 +620,7 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
         return { prUrl: null, reason: 'non-hosted-remote', pushed: true, commitCount };
     }
 
-    const prTitle = `fleet-sprint [ABORTED]: ${branch}`;
+    const prTitle = buildSprintPrTitle({ verdict: 'ABORTED', branch, name: sprintName });
     // The error's code/message/details can originate from agent output, and
     // this text is embedded in a VCSModule-built PR body -- same sanitization
     // rationale as the PASS/FAIL Publish PR step.

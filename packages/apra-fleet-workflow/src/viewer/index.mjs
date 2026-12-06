@@ -831,6 +831,11 @@ const HTML_TEMPLATE = (dashboardExtensions, opts = {}) => {
         // into the sentence), safe to assign directly here.
         const runTitleEl = document.getElementById('run-title');
         if (runTitleEl) runTitleEl.innerHTML = buildRunTitle(state);
+        // A named run (state.args.name, a workflow's optional run name)
+        // names the browser tab too, so several open runs are told apart.
+        if (state.args && typeof state.args.name === 'string' && state.args.name.trim()) {
+            document.title = state.args.name.trim() + ' - ' + (state.workflowName || 'Workflow Dashboard');
+        }
 
         const ind = document.getElementById('status-indicator');
         if (state.status === 'running') { ind.innerHTML = '<div class="status-live-indicator"><div class="led"></div> LIVE</div>'; }

@@ -44,7 +44,8 @@ import { fileURLToPath } from 'node:url';
 
 import { readJsonBody, sendJson } from './server.mjs';
 import { validateDecisionNotify } from '../../fleet-sprint/decision-notify.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateGoal, validateMaxCycles, validateBudget } from '../../fleet-sprint/runner.js';
+import { validateIssueId, validateBranchName, validateBranchPair, validateGoal, validateMaxCycles, validateBudget, validateSprintName } from '../../fleet-sprint/runner.js';
+import { defaultSprintName } from './sprint-name.mjs';
 import { resolveRoleMap } from '../../bin/cli.mjs';
 import { resolveBacklogRoleAlias, ROLE_BACKLOG, ROLE_BACKLOG_ALIAS } from '../../fleet-sprint/backlog-role.mjs';
 import { normalizeRole } from '../../fleet-sprint/contracts.mjs';
@@ -622,6 +623,10 @@ export function defaultBuildVersion() {
  *     Releases one member's fleet-server reservation, conditional on its
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
  *     proves dead; absent -> no server-side reservation is ever released.
+ *   beadTitles?: (ids: string[]) => Promise<Record<string, string>|Map<string, string>>|Record<string, string>|Map<string, string>,
+ *     Looks up the root beads' titles for the default sprint name (used
+ *     only when the launch body has no `name`). Absent, or failing, the
+ *     default name is built from the bead ids instead -- never a refusal.
  * }} deps
  */
 // Every top-level key POST /api/sprints accepts (incl. aliases issue/target_issue,
@@ -630,7 +635,7 @@ const LAUNCH_FIELDS = new Set([
     'issue', 'target_issue', 'branch', 'base', 'base_branch', 'members', 'goal',
     'maxCycles', 'allowMissingMembers', 'requirementsFile', 'roleMap', 'budget',
     'phases', 'kbDemotionLoop', 'kb', 'tierPolicy', 'tierOverrides', 'decisionNotify',
-    'overrideRelaunchGate',
+    'overrideRelaunchGate', 'name',
 ]);
 // Known sprint/CLI arguments the launch API deliberately does not accept.
 const CLI_ONLY_LAUNCH_FIELDS = new Set(['azdevops_pat_secret_name']);
@@ -663,6 +668,22 @@ export function createSprintController(deps = {}) {
     // one member's fleet-server reservation, conditional on `holder`. Absent ->
     // launch never releases a server-side reservation.
     const releaseMemberReservation = typeof deps.releaseMemberReservation === 'function' ? deps.releaseMemberReservation : null;
+    const beadTitles = typeof deps.beadTitles === 'function' ? deps.beadTitles : null;
+    // The default sprint name (sprint-name.mjs defaultSprintName) for a launch
+    // whose body has no `name`: the root beads' titles when they can be read,
+    // else their ids. Best effort -- a lookup failure never refuses a launch.
+    const defaultNameFor = async (issueIds) => {
+        let titles = null;
+        if (beadTitles) {
+            try { titles = await beadTitles(issueIds); } catch { titles = null; }
+        }
+        const titleOf = (id) => {
+            if (!titles) return '';
+            const t = titles instanceof Map ? titles.get(id) : titles[id];
+            return typeof t === 'string' ? t : '';
+        };
+        return defaultSprintName(issueIds.map((id) => ({ id, title: titleOf(id) }))) || null;
+    };
     const beadsSummaryForLaunch = () => {
         if (!beadsIdentity || typeof beadsIdentity.get !== 'function') return null;
         try {
@@ -825,7 +846,14 @@ export function createSprintController(deps = {}) {
         try { resolveTierPolicy(body.tierPolicy, tierOverrides); }
         catch (err) { throw new ApiError(400, err.message, 'tierOverrides'); }
         const tierPolicy = body.tierPolicy ?? DEFAULT_TIER_POLICY;
-        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify };
+        // name (optional): the human-readable sprint name -- trimmed, printable
+        // ASCII, at most SPRINT_NAME_MAX_LENGTH characters (the same validator
+        // as the CLI's --sprint-name). Blank or omitted -> undefined, and
+        // launch() generates a default from the root beads.
+        let name;
+        try { name = validateSprintName(body.name); }
+        catch (err) { throw new ApiError(400, err.message, 'name'); }
+        return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, name };
     }
 
     // -- GET /api/members : list_members + live-reservation overlay -----------
@@ -866,7 +894,7 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
-        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify } = validateLaunchRequest(body);
+        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, name: requestedName } = validateLaunchRequest(body);
         // An '@file' roleMap is a CLI-only convenience: over HTTP it would make
         // the supervisor read an arbitrary server-side path named by the request
         // body, and the alias warning could not be computed from it. Reject it.
@@ -1100,6 +1128,10 @@ export function createSprintController(deps = {}) {
         // agree on one identity for this launch instead of the child falling
         // back to reusing the (relaunch-shared) branch name.
         const sprintId = generateSprintId(issue);
+        // The sprint's human-readable name: the request's, else a default
+        // from the root beads (after every guard above, so a refused launch
+        // never pays for the title lookup).
+        const name = requestedName ?? await defaultNameFor(issueIds);
 
         // Forward the per-request goal straight into the child argv (buildSprintArgv
         // pushes `--goal <goal>` when goal !== undefined).
@@ -1122,6 +1154,7 @@ export function createSprintController(deps = {}) {
             tierPolicy,
             tierOverrides: tierOverrides === undefined ? undefined : JSON.stringify(tierOverrides),
             decisionNotify,
+            ...(name ? { sprintName: name } : {}),
         };
         let spawned;
         try {
@@ -1180,10 +1213,13 @@ export function createSprintController(deps = {}) {
             beads: beadsSummaryForLaunch(),
             // docs/supervisor-auth.md audit: the caller who launched it.
             ...(opts && opts.actor ? { launchedBy: opts.actor } : {}),
+            // The human-readable name (absent on entries that predate it).
+            ...(name ? { name } : {}),
         });
 
         return {
             sprintId,
+            name: name ?? null,
             pid: spawned.pid,
             port: spawned.port,
             logPath: spawned.logPath,
@@ -1369,7 +1405,8 @@ export function createSprintController(deps = {}) {
         if (latest) {
             // Lift the FINISHED event's resultStatus + warnings (e.g. PR skipped
             // for auth failure) so they stay visible after the reservation release.
-            const fin = history.forSprint(id).filter((e) => e.event === HISTORY_EVENTS.FINISHED).pop();
+            const events = history.forSprint(id);
+            const fin = events.filter((e) => e.event === HISTORY_EVENTS.FINISHED).pop();
             const warnings = fin && Array.isArray(fin.warnings) ? fin.warnings : [];
             // The persisted terminal state outlives the ledger release: read it
             // by run id (the sprint id) for analysis + result.
@@ -1378,8 +1415,8 @@ export function createSprintController(deps = {}) {
             return {
                 // Known only from history: no run summary; status is the
                 // latest history event's name.
-                ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null }),
-                sprintId: id, live: false, history: history.forSprint(id), latest,
+                ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
+                sprintId: id, live: false, history: events, latest,
                 ...terminalAnalysisFields(persisted),
                 ...(fin && fin.resultStatus ? { resultStatus: fin.resultStatus } : {}),
                 ...(warnings.length > 0 ? { warnings } : {}),
