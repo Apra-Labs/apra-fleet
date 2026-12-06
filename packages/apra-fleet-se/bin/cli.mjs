@@ -778,6 +778,46 @@ export function wirePauseReservations({ workflow, releaseForPause, reReserve, lo
     });
 }
 
+/**
+ * Tail of a failed sprint run (the reservation is already released by the
+ * caller). A failure after the sprint started work keeps the dashboard up for
+ * a bounded grace window so the FAILED state stays inspectable (xbu.4). A
+ * failure the runner marked `sprintInitFailure` (thrown before the first
+ * sprint phase: argument validation, preflight, member/beads set-up, the
+ * launch beads-health gate) has nothing to inspect, and lingering would hold
+ * the supervisor's ledger reservation (released only when the child exits)
+ * for the whole window and 409 a relaunch -- so it exits at once.
+ * `exit`, `proc` and `graceMs` are injectable for tests.
+ */
+export async function finishFailedSprint({
+    err, server, closeTransport = async () => {}, viewerPort,
+    graceMs = failureGraceMs(), exit = (code) => process.exit(code), proc = process,
+    out = console,
+} = {}) {
+    out.error('Sprint failed:', err);
+    proc.exitCode = 1;
+    const initFailure = Boolean(err && typeof err === 'object' && err.sprintInitFailure === true);
+    if (initFailure && graceMs > 0) {
+        out.log('Sprint FAILED during init (before the first sprint phase): skipping the failure grace window so the supervisor can release its reservation and a relaunch is accepted.');
+    } else if (graceMs > 0) {
+        out.log(
+            `Sprint FAILED. Dashboard remains live at http://127.0.0.1:${viewerPort} for ` +
+            `${Math.round(graceMs / 1000)}s so you can inspect the final state -- press Ctrl-C to exit sooner.`
+        );
+        await new Promise((resolve) => {
+            const timer = setTimeout(resolve, graceMs);
+            timer.unref?.();
+            proc.once('SIGINT', () => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+    }
+    server.close();
+    await closeTransport();
+    exit(proc.exitCode || 1);
+}
+
 async function main() {
     const { values } = parseCliArgs(process.argv.slice(2));
 
@@ -1347,36 +1387,7 @@ async function main() {
     } catch (err) {
         process.removeListener('SIGINT', onSigint);
         await releaseReservationOnce();
-        // apra-fleet-xbu.4: a caught sprint-level failure (Planner retries
-        // exhausted, a StalledSprintError, pre-sprint validation, etc.) used
-        // to tear the dashboard server down in the same tick as the error --
-        // the one moment an operator most needs to see the FAILED state and
-        // read why, the dashboard became unreachable. This is a legitimate,
-        // fully-handled outcome, not a crash: the dashboard has no reason to
-        // die with it. Keep the server up for a bounded grace window so
-        // `http://localhost:<port>` stays inspectable, then exit -- SIGINT
-        // (Ctrl-C) or the grace window elapsing both end it; this is not an
-        // indefinite hang.
-        console.error('Sprint failed:', err);
-        process.exitCode = 1;
-        const graceMs = failureGraceMs();
-        if (graceMs > 0) {
-            console.log(
-                `Sprint FAILED. Dashboard remains live at http://127.0.0.1:${viewerPort} for ` +
-                `${Math.round(graceMs / 1000)}s so you can inspect the final state -- press Ctrl-C to exit sooner.`
-            );
-            await new Promise((resolve) => {
-                const timer = setTimeout(resolve, graceMs);
-                timer.unref?.();
-                process.once('SIGINT', () => {
-                    clearTimeout(timer);
-                    resolve();
-                });
-            });
-        }
-        server.close();
-        await closeFleetTransport();
-        process.exit(process.exitCode || 1);
+        await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort });
     }
 }
 
