@@ -435,7 +435,7 @@
  * @property {"password" | "key"} [auth_type] - Authentication method
  * @property {string} [password] - SSH password
  * @property {string} [key_path] - Path to SSH private key
- * @property {"read" | "push" | "admin" | "issues" | "full"} [git_access] - Git access level for this member
+ * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
  * @property {"github" | "bitbucket" | "azure-devops" | "none"} [vcs_provider] - VCS provider this member pushes to and opens pull requests against. Omit to auto-detect it from the member's git "origin" remote; "none" declares the member deliberately has no VCS provider.
  * @property {"aws"} [cloud_provider] - Cloud provider. When set, cloud_instance_id and key_path are required.
@@ -473,7 +473,7 @@
  * @property {string} [password] - New SSH password
  * @property {boolean} [rotate_password] - Trigger out-of-band password re-entry for a member already using password auth. Ignored if auth_type is not password.
  * @property {string} [key_path] - New SSH private key path
- * @property {"read" | "push" | "admin" | "issues" | "full"} [git_access] - Git access level for this member
+ * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
  * @property {string} [icon] - Override the auto-assigned emoji icon. Use named aliases (e.g. blue-circle, green-square) or a raw emoji.
  * @property {string} [cloud_region] - AWS region for the cloud instance
@@ -544,7 +544,7 @@
  *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
- * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "full"} [gitAccess] - Git access level
+ * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [gitAccess] - Git access level
  *   this member's VCS credentials are minted at (register_member/update_member's git_access). Absent
  *   when the member was registered without an explicit level. Consumers that need to know whether a
  *   minted token carries a given permission (e.g. GitHub's 'workflows', required to push any
@@ -807,7 +807,7 @@
  *   configured app) or pat (personal access token)
  * @property {string} [token] - Personal access token (GitHub PAT or Azure DevOps PAT).
  *   Supports {{secret.NAME}} token -- resolved from the credential store server-side before use.
- * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "full"} [git_access] - GitHub App mode
+ * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [git_access] - GitHub App mode
  *   only: what the token may do. Use "push+pr" to create pull requests and dispatch workflows (see
  *   docs/api-reference.md for every level). GitHub App access
  *   level override

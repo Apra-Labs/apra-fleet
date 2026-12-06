@@ -230,7 +230,7 @@ export const DEFAULT_SYNC_GIT_ACCESS = 'push';
 
 // GitHub App access levels that request the 'workflows' permission -- mirrors
 // src/services/github-app.ts's mapAccessLevel() table (apra-fleet-2wdc.1):
-// push, push+pr, admin and full carry it; read and issues do not. Duplicated
+// push, push+pr, admin and full carry it; read, issues and security do not. Duplicated
 // here, not imported, because fleet-sprint is the GENERIC engine
 // (docs/generic-engine-boundary.md) and a sprint run can target ANY fleet
 // server, not necessarily one built from this same checkout.
