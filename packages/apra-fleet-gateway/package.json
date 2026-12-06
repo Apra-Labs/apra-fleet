@@ -1,0 +1,27 @@
+{
+  "name": "@apralabs/apra-fleet-gateway",
+  "version": "0.1.0",
+  "description": "Identity-aware gateway in front of the fleet supervisor: OpenID Connect sign-in, session cookie, signed per-request identity assertions; direct listener or Azure Relay reverse tunnel",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "fleet-gateway": "./bin/fleet-gateway.mjs"
+  },
+  "exports": {
+    ".": "./src/gateway.mjs",
+    "./config": "./src/config.mjs",
+    "./front": "./src/front.mjs",
+    "./keys": "./src/keys.mjs"
+  },
+  "scripts": {
+    "test": "node ../../scripts/with-test-sandbox.mjs node --test --test-timeout=120000 test/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "author": "Apra Labs",
+  "license": "Apache-2.0"
+}
