@@ -26,8 +26,9 @@ checkout rather than against a registered fleet member).
 ## Caveat: a conflicted pull can drop links (bd below 1.4.0)
 
 On bd versions below 1.4.0 (including the supported 1.3.x pin; the fixed
-version is taken from the project's operational note and is unverified against
-the beads release notes, so treat every version below it as affected), a plain
+version is upstream PR #7944, issue #7811, first shipped in 1.4.0-rc.1; the
+loss is reproduced on bd 1.3.0 AND 1.3.4 and fixed only from 1.4.0, so the
+post-conflicted-pull link check below stays required on the 1.3.x pin), a plain
 `bd dolt pull` that hits a merge conflict auto-resolves and commits only the
 tables it resolved. Tables that merged cleanly -- notably `dependencies` --
 keep the LOCAL copy, so the next push silently reverts links other clones

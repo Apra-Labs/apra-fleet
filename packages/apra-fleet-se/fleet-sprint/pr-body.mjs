@@ -626,8 +626,9 @@ const KB_UNREADABLE_MAX_NAMES = 3;
  * degrades step by step, keeping every id as long as the ids alone fit: the
  * per-id lines become one ids-only line, the counts line drops the refused
  * detail, and only then do the id lists end early with "+K more (run log)"
- * -- the withdrawn ids first, the no-verdict ids last. The header's counts
- * and the "could not be read" line stay in every form. Returns null when
+ * -- the withdrawn ids first, the no-verdict ids last. The header's counts,
+ * the "could not be read" line and the capture lint WARN line (captures the
+ * lint refused, by rule) stay in every form. Returns null when
  * there is nothing to report.
  * @param {object|null} report
  * @returns {{ id: string, priority: number, heading: string, text: string, placement: string, fit: Function, hardClip: Function }|null}
@@ -643,8 +644,10 @@ export function buildKbChangesSection(report) {
     const refused = report.refused || [];
     const unreadable = report.unreadable || [];
     const notPushed = new Set(report.notPushed || []);
-    if (withdrawn.length === 0 && notRecorded.length === 0 && noVerdict.length === 0
-        && !(report.kept || report.restored) && refused.length === 0 && unreadable.length === 0) return null;
+    const lintRefusals = Object.entries(report.captureRefusals || {}).filter(([, n]) => Number(n) > 0);
+    const demotionWork = withdrawn.length > 0 || notRecorded.length > 0 || noVerdict.length > 0
+        || !!(report.kept || report.restored) || refused.length > 0 || unreadable.length > 0;
+    if (!demotionWork && lintRefusals.length === 0) return null;
     const carriedLabel = (w) => {
         if (w.restoreNotPushed) return ' (carried from an earlier run; held this run; restore not in a pushed bible commit)';
         return w.kept
@@ -662,6 +665,9 @@ export function buildKbChangesSection(report) {
         + (carriedKept > 0 ? `; ${carriedKept} carried from an earlier run, held but not restored` : '');
     const unreadableLine = unreadable.length > 0
         ? `**Branch tombstones could not be read** (${clip(unreadable.slice(0, KB_UNREADABLE_MAX_NAMES).map((u) => [u.member, u.repo].filter(Boolean).join(': ') || 'the KB report failed').join('; '), 160)}${unreadable.length > KB_UNREADABLE_MAX_NAMES ? `; +${unreadable.length - KB_UNREADABLE_MAX_NAMES} more` : ''}) -- a withdrawal an earlier run committed to this branch is not listed here and still applies on merge (run log).`
+        : '';
+    const lintLine = lintRefusals.length > 0
+        ? `WARN: ${lintRefusals.reduce((a, [, n]) => a + Number(n), 0)} KB capture(s) refused by the capture lint (${clip(lintRefusals.map(([rule, n]) => `${rule} ${n}`).join(', '), 120)}; run log).`
         : '';
     // The first k of `ids` (rendered by `show`), then "+K more (run log)" for the rest.
     const idList = (ids, k, show = id8) => {
@@ -693,7 +699,8 @@ export function buildKbChangesSection(report) {
         if (noVerdict.length > 0) {
             parts.push(`**No verdict (${noVerdict.length}):** ${idList(noVerdict, nvIds)} -- still CONFIRMED, not re-checked at HEAD.`);
         }
-        parts.push(fullCounts ? countsFull : countsShort);
+        if (lintLine) parts.push(lintLine);
+        if (demotionWork) parts.push(fullCounts ? countsFull : countsShort);
         return parts.join('\n');
     };
     // Every form, richest first; the last is the floor.

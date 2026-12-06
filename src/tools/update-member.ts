@@ -12,6 +12,8 @@ import { invalidatePreflightCache } from '../services/preflight-check.js';
 import type { Agent } from '../types.js';
 import { CURATED_CHEAP_MODELS, CURATED_STANDARD_MODELS, CURATED_PREMIUM_MODELS } from '../cli/config.js';
 import { validateOpenCodeModelTiers } from '../utils/opencode-model-validation.js';
+import { validateProviderModelTiers } from '../services/provider-models.js';
+import { getProvider } from '../providers/index.js';
 import { provisionAgents, remoteAgentsDir } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows, invalidateProjectAgentShadowCache } from '../services/agent-shadow.js';
 import { getStrategy } from '../services/strategy.js';
@@ -209,6 +211,18 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
           updates.modelTiers as { cheap?: string; standard?: string; premium?: string },
         );
         warnings.push(...tierWarnings);
+      } else {
+        // Providers whose CLI lists its models (agy), run over the member's
+        // current connection (later fields of this update are not applied yet).
+        const provider = getProvider(effectiveProvider);
+        if (provider.listModelsArgs) {
+          const { warnings: tierWarnings } = await validateProviderModelTiers(
+            { ...existing, ...updates } as Agent,
+            provider,
+            updates.modelTiers as { cheap?: string; standard?: string; premium?: string },
+          );
+          warnings.push(...tierWarnings);
+        }
       }
     }
   }
@@ -272,6 +286,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     try {
       const ensured = await ensureAgyProject(preview, { persist: false });
       updates.agyProjectId = ensured.projectId;
+      if (ensured.modelWarning) warnings.push(ensured.modelWarning);
     } catch (e: any) {
       return `ERROR: could not create the agy project for "${existing.friendlyName}": ${e?.message ?? String(e)}\nMember was NOT updated.`;
     }

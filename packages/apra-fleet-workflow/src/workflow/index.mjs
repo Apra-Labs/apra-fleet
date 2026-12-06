@@ -1379,6 +1379,17 @@ export class FleetWorkflow extends EventEmitter {
                 if (structured && !structured.isError && structured.permissionWarning && typeof structured.permissionWarning.hint === 'string') {
                     console.error(`[Agent Permission Warning] member '${opts.member_name || opts.member_id}': ${structured.permissionWarning.hint}`);
                 }
+                // The member CLI refused the requested model and the dispatch ran
+                // on a fallback model (on success, or before a later typed failure).
+                if (structured && structured.modelFallback && typeof structured.modelFallback.message === 'string') {
+                    console.error(`[Agent Model Fallback] member '${opts.member_name || opts.member_id}': ${structured.modelFallback.message}`);
+                }
+                // Other warnings the server raised while preparing the dispatch.
+                if (structured && Array.isArray(structured.warnings)) {
+                    for (const w of structured.warnings) {
+                        if (typeof w === 'string' && w) console.error(`[Agent Warning] member '${opts.member_name || opts.member_id}': ${w}`);
+                    }
+                }
 
                 // apra-fleet-unw.4: never fabricate usage. If the fleet result
                 // didn't report real token usage, both usage and cost are

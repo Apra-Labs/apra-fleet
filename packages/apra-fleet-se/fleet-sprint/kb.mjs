@@ -139,6 +139,211 @@ export const KB_PROMOTER_ROLES = Object.freeze(new Set([ROLE_REVIEWER]));
 export const KB_MIN_PROMOTE_REASON = 20;
 export const KB_CAPTURE_TYPES = Object.freeze(['knowledge', 'learning', 'runbook']);
 
+// Capture lint length bounds (characters): title 8-160, summary 20-500, content
+// 40-2000. Counted in code points; toward the minimums a character of a script
+// written without spaces counts twice (see kbTextLen). Measured on real entries: at these caps 2 of 609 titles and 1 of 609
+// summaries are over. The doer, reviewer and harvester output schemas state these
+// bounds and the other rules in the kb_captures item description
+// (test/kb-capture-rubric-schema.test.mjs keeps them in step).
+export const KB_MIN_CAPTURE_TITLE = 8;
+export const KB_MAX_CAPTURE_TITLE = 160;
+export const KB_MIN_CAPTURE_SUMMARY = 20;
+export const KB_MAX_CAPTURE_SUMMARY = 500;
+export const KB_MIN_CAPTURE_CONTENT = 40;
+export const KB_MAX_CAPTURE_CONTENT = 2000;
+// Content must add at least this many normalised characters beyond the
+// summary, or it only repeats the summary.
+export const KB_MIN_CONTENT_EXTRA = 40;
+// Near-duplicate content: at least this share of its distinct words is in the
+// summary AND it brings fewer than this many new words. Real entries with added
+// content stay under 0.4 overlap, so the gap is wide.
+export const KB_REPEAT_MIN_OVERLAP = 0.7;
+export const KB_REPEAT_MAX_NEW_WORDS = 12;
+// The word-overlap test needs at least this many words on each side: shorter
+// text, or a script written without spaces, has too few words to compare.
+export const KB_REPEAT_MIN_WORDS = 5;
+
+// A double-brace placeholder token ({{<word>.<KEY>}}), built generically so no
+// particular placeholder prefix is spelled out here. Code spans and fenced
+// blocks are not judged (template syntax quoted as code is documentation).
+const KB_PLACEHOLDER_RE = new RegExp('(?<!\\$)\\{\\{\\s*[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z0-9_]+\\s*\\}\\}');
+// A raw credential: a provider token shape, a JWT, a PEM private-key header, or a
+// random-looking (digit or mixed case) Bearer/Basic value. Mirrors
+// BIBLE_SECRET_SHAPES in the server's bible export.
+const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})|\b[Bb]earer\s+(?=[A-Za-z0-9._~+\/=-]*(?:[0-9]|[A-Z][A-Za-z0-9._~+\/=-]*[a-z]|[a-z][A-Za-z0-9._~+\/=-]*[A-Z]))[A-Za-z0-9._~+\/=-]{20,}|\bBasic\s+(?=[A-Za-z0-9+\/]*(?:[0-9]|[A-Z][A-Za-z0-9+\/]*[a-z]|[a-z][A-Za-z0-9+\/]*[A-Z]))[A-Za-z0-9+\/]{20,}={0,2}(?![A-Za-z0-9._~+\/=-])|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+// First-person narrative words as whole words, lowercase or Title case only: an
+// all-caps US, ME or WE is a name. A path, flag or dotted name (us-east-1, my.cnf,
+// C:\Users\me) is not a word here, nor is a unit after a number (50 us) or a
+// flag's value (--assign-to me).
+// Title case counts only where a sentence starts (start of text, after . ! ? :
+// or a line break, or after an opening bracket): mid-sentence "Me" is a name.
+// The lookahead in front of that lookbehind keeps the scan linear: without it
+// the lookbehind runs at every position and rescans each whitespace run.
+export const KB_FIRST_PERSON_RE = /(?<![\w/\\.-])(?<!\d[)\]]?\s)(?<!--[\w-]+[ =])(?:me|my|we|our|us|(?=Me|My|We|Our|Us)(?<=(?:^|[.!?:]\s+|\n[ \t]*(?:[-*>+][ \t]+)?|[(\[]))(?:Me|My|We|Our|Us))(?![\w/\\-]|\.\w)/;
+// The pronoun I, except as a numeral after a noun that takes one (Phase I).
+const KB_FIRST_PERSON_I_RE = /(?<![\w/\\.-])(?<!\b(?:Phase|Type|Tier|Part|Stage|Class|Level|Step|Section|Chapter|Volume|Gen|Rev|Series|Group|Category|Mark|Appendix|Annex|Option|Figure|Table|Article|Exhibit|Act|Book|Round|Grade|Schedule|Title)\s)I(?![\w/\\-]|\.\w)/;
+// Source-like file extensions for the line-reference rule; the second list
+// holds the ones that are also country TLDs.
+const KB_SRC_EXT = '[cmt]?[jt]sx?|rb|go|java|kts?|scala|c|h|cpp|cxx|hpp|hh|cs|fs|swift|m|php|lua|bash|zsh|ps1|psm1|bat|cmd|sql|vue|svelte|html?|s?css|less|jsonc?|ya?ml|toml|ini|xml|txt|gradle|cmake|proto|graphql|dart|exs?|erl|hs|clj|r|jl|zig';
+const KB_TLD_EXT = 'cc|md|mk|ml|mm|pl|py|rs|sh|tf';
+// Product names spelled like a .js file (Node.js:18 is a version, not a line).
+const KB_JS_PRODUCTS = 'Node|Next|Nuxt|Vue|Deno|Express|Ember|Three|Chart|Alpine|Solid|Nest';
+// A line-number reference: a path:digits token, or "line N" unless it is "line
+// N of/in <a name with no source extension>" ("line 1 of the CSV"). A path:digits token
+// names a source-like extension, with a separator (src/a.ts:42, C:\src\a.cs:7)
+// or as a bare file name (kb.mjs:130, a.test.ts:12). A hostname:port
+// (registry.npmjs.org:443) or a URL authority (https://host.dev:8080) is not
+// one. Extensions that are also
+// country TLDs (.pl, .sh, .md ...) count only as name.ext, so
+// api.example.pl:443 is a host, and never on a well-known port.
+// Known false negative: a one-label file of that kind on a well-known port
+// (a.py:22) has the same shape as a host (example.py:22) and is not flagged.
+const KB_LINE_REF_RE = new RegExp([
+    `(?<![\\w.\\/\\\\:-])(?:[A-Za-z]:)?(?:[\\w.-]*[\\/\\\\])+[\\w.-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT}):\\d+`,
+    `(?<![\\w.\\/\\\\:-])(?!(?:${KB_JS_PRODUCTS})\\.js:)[\\w-]+(?:\\.[\\w-]+)*\\.(?:${KB_SRC_EXT}):\\d+`,
+    `(?<![\\w.\\/\\\\:-])[\\w-]+\\.(?:${KB_TLD_EXT}):(?!(?:22|80|443|8080|8443)\\b)\\d+`,
+    `\\bline\\s+\\d+\\b(?!\\s+(?:of|in)\\s+(?:the\\s+)?(?![\\w.\\/\\\\-]*\\.(?:${KB_SRC_EXT}|${KB_TLD_EXT})\\b)[\\w-])`,
+].join('|'), 'i');
+// Typographic punctuation a model emits on any target, folded to its ASCII
+// form before the lint and the write. Other non-ASCII text (letters in any
+// script, symbols) is kept.
+const KB_TYPOGRAPHIC = [
+    [/[\u2010-\u2013\u2212]/g, '-'],
+    [/[\u2014\u2015]/g, '--'],
+    [/[\u2018\u2019\u201A\u201B\u2032]/g, "'"],
+    [/[\u201C\u201D\u201E\u201F\u2033]/g, '"'],
+    [/\u2026/g, '...'],
+    [/[\u00A0\u2007\u202F]/g, ' '],
+    [/\u2192/g, '->'],
+    [/\u2190/g, '<-'],
+    [/\u21D2/g, '=>'],
+];
+// Control characters (tab, LF and CR excepted), bidi embedding, override and
+// isolate controls, and invisible operators: text that reads differently from
+// what it stores. Refused.
+const KB_HIDDEN_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2060-\u2064\u2066-\u2069]/;
+// Invisible characters natural-language text carries routinely (soft hyphen,
+// direction marks, zero-width space, Mongolian vowel separator, byte-order
+// mark, deprecated format and annotation characters): removed outside code,
+// not refused. The zero-width joiner and non-joiner are kept (some scripts
+// need them).
+const KB_STRIP_CHAR_RE = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u206A-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+// Fenced blocks (``` or ~~~) and backticked spans, in one left-to-right scan:
+// the code the lint does not judge and the fold does not touch.
+const KB_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g;
+// Scripts written without spaces between words.
+const KB_UNSPACED_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+// Suffix of a field cut to its maximum length.
+export const KB_TRUNCATED_MARKER = ' [truncated]';
+
+// Lower case, letters (any script), marks and digits only, single spaces.
+function kbNormText(s) {
+    return String(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+}
+
+// Length toward the minimums: code points, with a character of a script
+// written without spaces counted twice (a 7-character Chinese title is whole).
+function kbTextLen(s) {
+    let n = 0;
+    for (const ch of String(s)) n += KB_UNSPACED_RE.test(ch) ? 2 : 1;
+    return n;
+}
+
+// Fold typographic punctuation and remove KB_STRIP_CHAR_RE characters, outside
+// code only: code spans and fenced blocks are kept byte for byte.
+function kbFoldTypographic(s) {
+    const str = String(s);
+    const fold = (t) => {
+        let out = t.replace(KB_STRIP_CHAR_RE, '');
+        for (const [re, to] of KB_TYPOGRAPHIC) out = out.replace(re, to);
+        return out;
+    };
+    let out = '';
+    let at = 0;
+    for (const m of str.matchAll(KB_CODE_RE)) {
+        out += fold(str.slice(at, m.index)) + m[0];
+        at = m.index + m[0].length;
+    }
+    return out + fold(str.slice(at));
+}
+
+// Cut to `max` code points (never splitting a surrogate pair), marker included.
+function kbTruncate(s, max) {
+    const cps = Array.from(s);
+    return cps.length > max ? `${cps.slice(0, max - KB_TRUNCATED_MARKER.length).join('').trimEnd()}${KB_TRUNCATED_MARKER}` : s;
+}
+
+// Text with fenced blocks (``` or ~~~) and backticked spans removed.
+function kbWithoutCode(s) {
+    return String(s).replace(KB_CODE_RE, ' ');
+}
+
+// Text with code and quoted spans removed: a quoted error message is not the
+// writer's own voice. A double-quoted span may run over single line breaks,
+// never a blank line (each line matches one way only: no backtracking blowup). A single quote opens a span only when no letter precedes
+// it and closes one only when no letter follows it (apostrophes are not quotes).
+function kbWithoutQuoted(s) {
+    return kbWithoutCode(s).replace(/"[^"\n]*(?:\n[^\S\n]*[^"\s][^"\n]*)*"/g, ' ').replace(/(?<![\w'])'[^'\n]*'(?![\w'])/g, ' ');
+}
+
+// True when content only repeats the summary: equal, the summary plus a few
+// characters, or nearly the same words (edited, reordered, or a prefix).
+function kbRepeatsSummary(summary, content) {
+    const ns = kbNormText(summary);
+    const nc = kbNormText(content);
+    if (nc === ns || (nc.includes(ns) && kbTextLen(nc) - kbTextLen(ns) < KB_MIN_CONTENT_EXTRA)) return true;
+    const summaryWords = new Set(ns.split(' '));
+    const contentWords = new Set(nc.split(' '));
+    if (summaryWords.size < KB_REPEAT_MIN_WORDS || contentWords.size < KB_REPEAT_MIN_WORDS) return false;
+    const newWords = [...contentWords].filter((w) => !summaryWords.has(w)).length;
+    return newWords < KB_REPEAT_MAX_NEW_WORDS && (contentWords.size - newWords) / contentWords.size >= KB_REPEAT_MIN_OVERLAP;
+}
+
+// Fold typographic punctuation and strip routine invisible characters outside
+// code (kbFoldTypographic). Returns { title, summary, content } (content
+// trimmed) -- the text the lint judges, whole -- and `cut`: the same fields
+// cut to their maximums (ending with KB_TRUNCATED_MARKER), the text written,
+// with `truncated` naming the fields cut.
+function kbPrepareCapture(c) {
+    const truncated = [];
+    const cutTo = (field, s, max) => {
+        const out = kbTruncate(s, max);
+        if (out !== s) truncated.push(field);
+        return out;
+    };
+    const p = {
+        title: kbFoldTypographic(c.title),
+        summary: kbFoldTypographic(c.summary),
+        content: kbFoldTypographic(c.content).trim(),
+    };
+    p.cut = {
+        title: cutTo('title', p.title, KB_MAX_CAPTURE_TITLE),
+        summary: cutTo('summary', p.summary, KB_MAX_CAPTURE_SUMMARY),
+        content: cutTo('content', p.content, KB_MAX_CAPTURE_CONTENT),
+    };
+    p.truncated = truncated;
+    return p;
+}
+
+// Lint one prepared capture (see kbPrepareCapture). Returns null when it
+// passes, or { rule, text } (text: "rule <name>: <detail>") for the first rule
+// it fails.
+function lintKbCapture(p, symbols) {
+    const fail = (rule, detail) => ({ rule, text: `rule ${rule}: ${detail}` });
+    const all = [p.title, p.summary, p.content];
+    if (all.some((s) => KB_HIDDEN_CHAR_RE.test(s))) return fail('hidden-character', 'control, bidi or invisible formatting character');
+    if (kbTextLen(p.title) < KB_MIN_CAPTURE_TITLE) return fail('length', `title under ${KB_MIN_CAPTURE_TITLE} chars`);
+    if (kbTextLen(p.summary) < KB_MIN_CAPTURE_SUMMARY) return fail('length', `summary under ${KB_MIN_CAPTURE_SUMMARY} chars`);
+    if (p.content.length > 0 && kbTextLen(p.content) < KB_MIN_CAPTURE_CONTENT) return fail('length', `content under ${KB_MIN_CAPTURE_CONTENT} chars`);
+    if (all.some((s) => KB_PLACEHOLDER_RE.test(kbWithoutCode(s)))) return fail('placeholder', 'double-brace placeholder token');
+    if (all.some((s) => KB_SECRET_RE.test(s))) return fail('secret', 'token-shaped credential');
+    if (all.map(kbWithoutQuoted).some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return fail('first-person', 'narrative first-person word');
+    const named = Array.isArray(symbols) && symbols.some((s) => typeof s === 'string' && s.trim().length > 0);
+    if (!named && all.some((s) => KB_LINE_REF_RE.test(s))) return fail('line-number-only', 'line reference with no symbol named');
+    if (p.content.length > 0 && kbRepeatsSummary(p.summary, p.content)) return fail('content-repeats-summary', 'content repeats the summary');
+    return null;
+}
+
 /**
  * True when an MCP tool result represents a tool-level failure. The MCP client
  * resolves such results instead of throwing (apra-fleet-23c), so callers that
@@ -154,6 +359,9 @@ export function vetKbWork(role, result) {
     const promotions = [];
     const refused = [];
     const demotions = [];
+    // Rule names of the captures the lint refused, and the captures it cut.
+    const lintRefused = [];
+    const truncated = [];
 
     const rawCaptures = (result && Array.isArray(result.kb_captures)) ? result.kb_captures : [];
     for (const c of rawCaptures) {
@@ -176,11 +384,19 @@ export function vetKbWork(role, result) {
             refused.push(`${role}: capture "${c.title}" has no content`);
             continue;
         }
+        const p = kbPrepareCapture(c);
+        const lint = lintKbCapture(p, c.symbols);
+        if (lint) {
+            refused.push(`${role}: capture "${c.title}" refused -- ${lint.text}`);
+            lintRefused.push(lint.rule);
+            continue;
+        }
+        if (p.truncated.length > 0) truncated.push(`${role}: capture "${p.cut.title}" ${p.truncated.join(', ')} cut to the maximum length`);
         captures.push({
             type: c.type,
-            title: c.title,
-            summary: c.summary,
-            content: c.content,
+            title: p.cut.title,
+            summary: p.cut.summary,
+            content: p.cut.content,
             source_files: c.source_files,
             symbols: Array.isArray(c.symbols) ? c.symbols : [],
         });
@@ -289,6 +505,8 @@ export function vetKbWork(role, result) {
         discards: discards.filter((d) => !conflicted.has(d.id)),
         demotions: demotions.filter((d) => !conflicted.has(d.id)),
         refused,
+        lintRefused,
+        truncated,
     };
 }
 
@@ -813,6 +1031,15 @@ export function createKbWorkClient(opts = {}) {
      * earlier (a no-op for any other id). Not yet in a pushed bible commit.
      */
     const restoresPending = new Map();
+    /**
+     * repo -> ids kb_bible_commit restored in a LOCAL commit on the maintainer
+     * whose G-push did not land (they stay in restoresPending). A branch push
+     * from that checkout later (the publish push) can still land the commit:
+     * settlePublishedRestores() then clears them.
+     */
+    const localRestores = new Map();
+    /** Capture lint rule -> captures it refused this sprint (the PR body KB section). */
+    const captureLintRefusals = new Map();
     /** Ids withdrawn this sprint (queued or committed): excluded from every later knowledge block. */
     const withdrawnIds = new Set();
     /** repo -> (id -> rounds in a row kb_bible_commit skipped it with a retryable reason). */
@@ -1224,6 +1451,8 @@ export function createKbWorkClient(opts = {}) {
     async function bibleAttempt(target, repo, load, { resetToRemoteTip = false } = {}) {
         const maintainer = target.member;
         if (!(await bibleOnSprintBranch(maintainer, repo, load))) return { ok: false, stage: 'branch check', error: 'the maintainer is not on the sprint branch', branchBlocked: true };
+        // A reset drops the local commit that held an earlier restore.
+        if (resetToRemoteTip) localRestores.delete(repo);
         try {
             await gPull(maintainer, resetToRemoteTip ? { resetToRemoteTip: true } : {});
         } catch (err) {
@@ -1253,6 +1482,9 @@ export function createKbWorkClient(opts = {}) {
         }
         if (isToolError(res)) return { ok: false, stage: 'kb_bible_commit', error: toolErrorText(res) };
         const result = parseResult(res) || {};
+        const restoredLocally = Array.isArray(result.restored) ? result.restored.filter((id) => typeof id === 'string') : [];
+        if (restoredLocally.length > 0) localRestores.set(repo, new Set(restoredLocally));
+        else localRestores.delete(repo);
         // The tool skipped the entry merge (the project KB is remote and has
         // no bible entries to commit). With no withdrawal or restore in the
         // call nothing was written, so there is nothing to check or push.
@@ -1291,6 +1523,7 @@ export function createKbWorkClient(opts = {}) {
         } catch (err) {
             return { ok: false, stage: 'G-push', error: errText(err) };
         }
+        localRestores.delete(repo);
         return { ok: true, result, pushed: true, bibleSkipped };
     }
 
@@ -1587,7 +1820,7 @@ export function createKbWorkClient(opts = {}) {
                     if (typeof abortRebase === 'function' && !outcome.branchBlocked && (await bibleOnSprintBranch(maintainer, repo, batch))) {
                         try { await abortRebase(maintainer); } catch { /* best-effort */ }
                     }
-                    try { if ((await bibleOnSprintBranch(maintainer, repo, batch)) && (await resetIsSafe(maintainer, repo))) await gPull(maintainer, { resetToRemoteTip: true }); } catch (err) {
+                    try { if ((await bibleOnSprintBranch(maintainer, repo, batch)) && (await resetIsSafe(maintainer, repo))) { localRestores.delete(repo); await gPull(maintainer, { resetToRemoteTip: true }); } } catch (err) {
                         log(`[kb-work] WARN: could not reset maintainer '${maintainer}' onto the remote tip after the failed bible commit: ${errText(err)}`);
                     }
                 }
@@ -1821,6 +2054,9 @@ export function createKbWorkClient(opts = {}) {
                 if (!res || res.ok !== true) {
                     readFailed((res && res.error) || 'the read failed');
                 } else {
+                    // A later successful read settles what an earlier failed
+                    // one left unknown: the flag describes the latest read.
+                    detailFor(recordFor(target.repo)).branchReadFailed = false;
                     earlier = (Array.isArray(res.rows) ? res.rows : [])
                         .filter((e) => isDemotableCandidate(e))
                         .map((e) => ({ ...e, withdrawn_on_branch: true }));
@@ -1930,6 +2166,52 @@ export function createKbWorkClient(opts = {}) {
         return offered;
     }
 
+    /**
+     * After the sprint branch was pushed from a maintainer checkout (the
+     * publish push), settle the restores that sat in a local bible commit
+     * whose own push had failed: when origin now holds the checkout's bible
+     * and the branch bible no longer carries the id's tombstone, the restore
+     * landed, so the PR body must not list the id as withdrawn. A probe or
+     * branch read that cannot answer, an unpushed commit, or a tombstone
+     * still on the branch leaves the id queued and listed (the safe
+     * direction). A reset onto the remote tip drops the local commit, so it
+     * clears the repo's local restores. Never throws.
+     * @returns {Promise<string[]>} the ids settled
+     */
+    async function settlePublishedRestores() {
+        const settled = [];
+        for (const [repo, ids] of [...localRestores]) {
+            const sel = selector();
+            const target = sel && typeof sel.getKbMaintainer === 'function' ? sel.getKbMaintainer(repo) : null;
+            if (!target || !target.member) continue;
+            const where = await bibleOnOrigin(target.member);
+            if (where.unpushed !== false) continue;
+            // And the branch bible must no longer carry the tombstone: a read
+            // that fails or still lists the id leaves it listed.
+            if (!branchWithdrawals || typeof branchWithdrawals.read !== 'function') continue;
+            let still;
+            try {
+                const res = await branchWithdrawals.read(target.member);
+                if (!res || res.ok !== true) continue;
+                still = new Set((Array.isArray(res.rows) ? res.rows : []).map((r) => r && r.id));
+            } catch { continue; }
+            const rec = offeringRecord.get(repo);
+            const det = rec ? detailFor(rec) : null;
+            const pendingRestores = restoresPending.get(repo);
+            const here = [...ids].filter((id) => !still.has(id));
+            for (const id of here) {
+                if (det) det.restoredDone.add(id);
+                if (pendingRestores) pendingRestores.delete(id);
+                ids.delete(id);
+                settled.push(id);
+            }
+            if (pendingRestores && pendingRestores.size === 0) restoresPending.delete(repo);
+            if (ids.size === 0) localRestores.delete(repo);
+            if (here.length > 0) log(`[kb-work] the branch push landed the bible commit holding the restore(s) for ${repo} on maintainer '${target.member}': ${here.join(', ')}`);
+        }
+        return settled;
+    }
+
     /** This run's offering record as the PR body report (see kbChangesReport), or null. */
     function buildKbChangesReport() {
         const out = { withdrawn: [], notRecorded: [], noVerdict: [], kept: 0, restored: 0, refused: [], notPushed: [] };
@@ -1952,6 +2234,10 @@ export function createKbWorkClient(opts = {}) {
                 else if (v.startsWith('refused:')) out.refused.push({ id, reason: v.slice('refused:'.length) });
             }
             for (const id of rec.offered) if (!rec.verdicts.has(id)) out.noVerdict.push(id);
+        }
+        if (captureLintRefusals.size > 0) {
+            any = true;
+            out.captureRefusals = Object.fromEntries(captureLintRefusals);
         }
         return any ? out : null;
     }
@@ -2608,13 +2894,23 @@ export function createKbWorkClient(opts = {}) {
          * repository, merged: { withdrawn: [{id, title, note}], notRecorded:
          * [{id, title, note}], noVerdict: id[], kept: n, restored: n, refused:
          * [{id, reason}], notPushed: id[] }, or null when nothing was ever
-         * offered. `notPushed` lists withdrawals still not in a pushed bible
+         * offered and no capture was refused. `notPushed` lists withdrawals still not in a pushed bible
          * commit; `notRecorded` lists demotions kb_bible_commit answered
          * without admitting (they stay CONFIRMED); `restored` counts the ids
          * kb_bible_commit reported restored, not the holds that asked for it.
+         * `captureRefusals` ({ rule: n }, present when any) counts the
+         * captures the capture lint refused this sprint.
          */
         kbChangesReport() {
             return buildKbChangesReport();
+        },
+        /**
+         * Call after the sprint branch push at publish, before the PR body is
+         * built: settles restores that the push landed (see settlePublishedRestores).
+         * @returns {Promise<string[]>}
+         */
+        branchPublished() {
+            return settlePublishedRestores();
         },
         /**
          * The PR body's "KB changes on merge" report, at publish and at
@@ -3010,6 +3306,8 @@ export function createKbWorkClient(opts = {}) {
             }
 
             for (const r of refused) log(`[kb-work] refused -- ${r}`);
+            for (const t of vetted.truncated) log(`[kb-work] truncated -- ${t}`);
+            for (const rule of vetted.lintRefused) captureLintRefusals.set(rule, (captureLintRefusals.get(rule) || 0) + 1);
             // Log every promotion with its stated evidence BEFORE attempting it.
             // This log is the audit trail the bible never had.
             for (const p of promotions) log(`[kb-work] promote ${p.id} (${role}): ${p.reason}`);

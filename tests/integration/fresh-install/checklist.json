@@ -25,7 +25,7 @@
         { "id": "B03", "title": "npm available", "expect": { "exit": 0 } },
         { "id": "B04", "title": "default install", "expect": { "exit": 0, "keyline": "installed successfully" },
           "envLimited": [ { "platforms": ["linux"], "drivers": ["docker"], "keyline": "systemd", "note": "no systemd user manager in the container" } ] },
-        { "id": "B05", "title": "bd 1.3.0 installed", "expect": { "exit": 0, "keyline": "1\\.3\\.0" } },
+        { "id": "B05", "title": "bd 1.3.4 installed", "expect": { "exit": 0, "keyline": "bd version 1\\.3\\.4" } },
         { "id": "B06", "title": "server service registered and running", "expect": { "exit": 0, "keyline": "Running|active" } },
         { "id": "B07", "title": "supervisor service (if this build installs one)", "expect": { "exit": 0, "keyline": "Running|active" } },
         { "id": "B08", "title": "GET /health 200 on candidate version", "expect": { "exit": 200, "observed": "^${expectVersion}$" } },

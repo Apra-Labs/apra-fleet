@@ -143,12 +143,17 @@ export function buildAgyNewProjectScript(opts: NewProjectScriptOptions): string 
   const args = [
     ...leadArgs,
     '--add-dir', opts.workFolder,
-    '--model', opts.model,
+    '--model', '__MODEL__',
     '--output-format', 'json',
     '--log-file', '__LOG_FILE__',
     '--new-project',
     '-p', AGY_NEW_PROJECT_PROMPT,
   ];
+  const spawnFile = file === AGY_NODE_SELF ? 'process.execPath' : `resolveCmd(${JSON.stringify(file)})`;
+  // When agy refuses the model ("invalid model selection") it has already
+  // created and logged a project file. The script then removes that file,
+  // reads `agy models` (best model first), and retries ONCE on the first
+  // model listed, so the hub sees a single new project either way.
   return `const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -166,14 +171,42 @@ const pathKey = Object.keys(env).find(function (k) { return k.toUpperCase() === 
 const extra = [path.join(home, '.local', 'bin')];
 if (process.platform === 'win32' && env.LOCALAPPDATA) extra.push(path.join(env.LOCALAPPDATA, 'agy', 'bin'));
 env[pathKey] = extra.join(path.delimiter) + path.delimiter + (env[pathKey] || '');
-const args = ${JSON.stringify(args)}.map(function (a) { return a === '__LOG_FILE__' ? logFile : a; });
 if (process.platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
 ${MEMBER_RESOLVE_CMD_JS}
-let r;
-try {
-  r = cp.spawnSync(${file === AGY_NODE_SELF ? 'process.execPath' : `resolveCmd(${JSON.stringify(file)})`}, args, { cwd: ${JSON.stringify(opts.workFolder)}, env: env, encoding: 'utf8', timeout: ${NEW_PROJECT_SPAWN_TIMEOUT_MS}, windowsHide: true });
-} catch (e) {
-  r = { status: null, error: e, stderr: '' };
+function spawnAgy(argv) {
+  try {
+    return cp.spawnSync(${spawnFile}, argv, { cwd: ${JSON.stringify(opts.workFolder)}, env: env, encoding: 'utf8', timeout: ${NEW_PROJECT_SPAWN_TIMEOUT_MS}, windowsHide: true });
+  } catch (e) {
+    return { status: null, error: e, stdout: '', stderr: '' };
+  }
+}
+function runNewProject(model) {
+  return spawnAgy(${JSON.stringify(args)}.map(function (a) { return a === '__LOG_FILE__' ? logFile : (a === '__MODEL__' ? model : a); }));
+}
+function isInvalidModel(res) {
+  return res.status !== 0 && /invalid model selection \\(--model /.test(String(res.stderr || '') + String(res.stdout || ''));
+}
+const requestedModel = ${JSON.stringify(opts.model)};
+let fallbackModel;
+let availableModels;
+function removeRefusedProject() {
+  list().filter(function (f) { return !before.has(f); }).forEach(function (f) { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} });
+  try { fs.unlinkSync(logFile); } catch (e) {}
+}
+let r = runNewProject(requestedModel);
+if (isInvalidModel(r)) {
+  removeRefusedProject();
+  const listed = spawnAgy(${JSON.stringify([...leadArgs, 'models'])});
+  availableModels = [];
+  String(listed.stdout || '').split(/\\r?\\n/).forEach(function (l) {
+    const m = l.trim().match(/^([a-z0-9]+(?:[._-][a-z0-9]+)+)(\\s+\\S.*)?$/);
+    if (m) availableModels.push(m[1]);
+  });
+  if (availableModels.length && availableModels[0] !== requestedModel) {
+    fallbackModel = availableModels[0];
+    r = runNewProject(fallbackModel);
+    if (isInvalidModel(r)) removeRefusedProject();
+  }
 }
 const created = list().filter(function (f) { return !before.has(f); }).map(function (f) { return f.slice(0, -5); });
 const logIds = [];
@@ -190,6 +223,10 @@ console.log(${JSON.stringify(NEW_PROJECT_MARKER)} + JSON.stringify({
   status: r.status,
   spawnError: r.error ? String(r.error.message || r.error) : undefined,
   stderrTail: String(r.stderr || '').slice(-400),
+  requestedModel: requestedModel,
+  fallbackModel: fallbackModel,
+  availableModels: availableModels,
+  invalidModel: isInvalidModel(r),
 }));`;
 }
 
@@ -267,10 +304,34 @@ export function parseAgyProjectProbe(result: SSHExecResult): AgyProjectState {
  * Anything else throws with the evidence.
  */
 export function parseAgyNewProjectResult(result: SSHExecResult): string {
+  return parseAgyNewProjectOutcome(result).projectId;
+}
+
+export interface AgyNewProjectOutcome {
+  projectId: string;
+  /** Set when agy refused the requested model and the project was created
+   *  with the first model `agy models` lists instead. */
+  modelFallback?: { requestedModel: string; fallbackModel: string };
+}
+
+/** parseAgyNewProjectResult, plus which model the project was created with
+ *  when agy refused the requested one. A refusal that no fallback cured throws,
+ *  naming the models agy accepts. */
+export function parseAgyNewProjectOutcome(result: SSHExecResult): AgyNewProjectOutcome {
   const parsed = extractMarkedJson(result.stdout ?? '', NEW_PROJECT_MARKER);
   if (!parsed) {
     const detail = (result.stderr || result.stdout || '').trim().slice(0, 300);
     throw new AgyProjectError(`agy --new-project could not be run on the member (exit ${result.code})${detail ? `: ${detail}` : ''}`);
+  }
+  const requestedModel = typeof parsed.requestedModel === 'string' ? parsed.requestedModel : '';
+  const fallbackModel = typeof parsed.fallbackModel === 'string' ? parsed.fallbackModel : undefined;
+  if (parsed.invalidModel === true) {
+    const available: string[] = Array.isArray(parsed.availableModels) ? parsed.availableModels.filter((m: unknown) => typeof m === 'string') : [];
+    throw new AgyProjectError(
+      `agy does not accept model "${requestedModel}"${fallbackModel ? `, nor the fallback "${fallbackModel}"` : ''}` +
+      `${available.length ? `; models agy lists: ${available.join(', ')}` : '; "agy models" listed no model to fall back to'}. ` +
+      'Set model_tiers to models agy lists.',
+    );
   }
   const created: string[] = Array.isArray(parsed.created) ? parsed.created.filter((c: unknown) => typeof c === 'string') : [];
   const logIds: string[] = Array.isArray(parsed.logIds) ? parsed.logIds.filter((c: unknown) => typeof c === 'string') : [];
@@ -296,7 +357,23 @@ export function parseAgyNewProjectResult(result: SSHExecResult): string {
   if (parsed.spawnError || parsed.status !== 0) {
     throw new AgyProjectError(`agy --new-project created "${id}.json" but did not complete.${agyFailure}`);
   }
-  return id;
+  return fallbackModel
+    ? { projectId: id, modelFallback: { requestedModel, fallbackModel } }
+    : { projectId: id };
+}
+
+/** The model `agy --new-project` runs its one turn on: the member's cheap
+ *  tier, resolved the way execute_prompt resolves it (model_tiers, then
+ *  model_cheap, then the config override, then the provider default). The
+ *  agent passed in is the RESULTING member, so model_tiers given in the same
+ *  register_member/update_member call apply. */
+export function agyProjectModel(agent: Agent): string {
+  const tiers = agent.modelTiers;
+  if (tiers) {
+    const fromTiers = tiers.cheap ?? tiers.standard ?? tiers.premium;
+    if (fromTiers) return fromTiers;
+  }
+  return agent.modelCheap || getModelOverride('agy', 'cheap') || AGY_MODEL_FOR_TIER.cheap;
 }
 
 
@@ -368,6 +445,14 @@ export async function provisionAgyProject(
   exec: AgyExecFn = defaultExec(agent),
   agyCommand: { file: string; args: string[] } | undefined = agyCommandOverride,
 ): Promise<string> {
+  return (await provisionAgyProjectOutcome(agent, exec, agyCommand)).projectId;
+}
+
+async function provisionAgyProjectOutcome(
+  agent: Agent,
+  exec: AgyExecFn,
+  agyCommand: { file: string; args: string[] } | undefined,
+): Promise<AgyNewProjectOutcome> {
   if (!agent.workFolder) throw new AgyProjectError('member has no work folder');
   // Under the test suite (NODE_ENV=test, set by tests/setup.ts) never spawn
   // the real agy: it would create projects in the developer's real
@@ -376,7 +461,7 @@ export async function provisionAgyProject(
   if (!agyCommand && process.env.NODE_ENV === 'test') {
     agyCommand = { file: AGY_NODE_SELF, args: ['-e', 'process.exit(97)', '--'] };
   }
-  const model = getModelOverride('agy', 'cheap') ?? AGY_MODEL_FOR_TIER.cheap;
+  const model = agyProjectModel(agent);
   // Stored auth env vars reach agy through the staged env file the command
   // loads (inherited by node, then by the agy spawn) -- never embedded in the
   // script text, which is part of the member command line for the whole run.
@@ -390,7 +475,11 @@ export async function provisionAgyProject(
   return withMachineLock(agent, async () => {
     const staged = await stageAuthEnv(agent);
     try {
-      return parseAgyNewProjectResult(await exec(staged.prefix + cmd, NEW_PROJECT_EXEC_TIMEOUT_MS));
+      const outcome = parseAgyNewProjectOutcome(await exec(staged.prefix + cmd, NEW_PROJECT_EXEC_TIMEOUT_MS));
+      if (outcome.modelFallback) {
+        logWarn('agy_project', agyProjectFallbackWarning(agent, outcome.modelFallback), agent);
+      }
+      return outcome;
     } catch (err) {
       if (staged.path) await removeMemberSecretFile(agent, staged.path);
       throw err;
@@ -398,10 +487,19 @@ export async function provisionAgyProject(
   });
 }
 
+/** The warning for a project created on a fallback model. */
+export function agyProjectFallbackWarning(agent: Agent, f: { requestedModel: string; fallbackModel: string }): string {
+  return `agy does not accept model "${f.requestedModel}" on "${agent.friendlyName}"; its agy project was created with "${f.fallbackModel}" (the first model "agy models" lists) instead. `
+    + `Update ${agent.modelTiers ? 'the member\'s model_tiers' : 'the member\'s model_tiers (it has none, so the tier defaults chose this model)'} with update_member, or dispatches on that tier fall back the same way.`;
+}
+
 export interface EnsureAgyProjectResult {
   projectId: string;
   /** Set when a project was created by this call, with the reason. */
   provisioned?: 'no_project_id' | 'missing' | 'corrupt' | 'id_mismatch' | 'invalid_project_id';
+  /** Set when agy refused the member's model and the project was created
+   *  with the first model `agy models` lists: the warning to surface. */
+  modelWarning?: string;
 }
 
 export interface EnsureAgyProjectOptions {
@@ -442,11 +540,16 @@ export async function ensureAgyProject(agent: Agent, options: EnsureAgyProjectOp
   if (reason !== 'no_project_id') {
     logWarn('agy_project', `agy project "${current}" for "${agent.friendlyName}" is ${reason} -- creating a new project`, agent);
   }
-  const projectId = await provisionAgyProject(agent, exec, options.agyCommand ?? agyCommandOverride);
+  const outcome = await provisionAgyProjectOutcome(agent, exec, options.agyCommand ?? agyCommandOverride);
+  const projectId = outcome.projectId;
   agent.agyProjectId = projectId;
   if (options.persist !== false) {
     updateAgent(agent.id, { agyProjectId: projectId });
   }
   logLine('agy_project', `created agy project ${projectId} for "${agent.friendlyName}" (${reason})`, agent);
-  return { projectId, provisioned: reason };
+  return {
+    projectId,
+    provisioned: reason,
+    ...(outcome.modelFallback ? { modelWarning: agyProjectFallbackWarning(agent, outcome.modelFallback) } : {}),
+  };
 }

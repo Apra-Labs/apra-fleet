@@ -8,6 +8,8 @@
 //   --fake-home <dir>       home whose projects dir is used (required)
 //   --fake-mode <mode>      ok (default) | two | none | mismatch | fail
 //   --fake-args-file <f>    append the agy argv to this file as one JSON line
+//   --fake-accept-models <a,b>  refuse any other --model, as agy does
+// `models` as the first agy argument prints a model listing.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -24,6 +26,16 @@ const argAfter = (flag) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 if (fake['--fake-args-file']) fs.appendFileSync(fake['--fake-args-file'], JSON.stringify(args) + '\n');
+
+// `agy models`: slug and display name, best model first.
+if (args[0] === 'models') {
+  process.stdout.write([
+    'gemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+    'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+  ].join('\n') + '\n');
+  process.exit(0);
+}
 
 const home = fake['--fake-home'];
 const mode = fake['--fake-mode'] || 'ok';
@@ -53,6 +65,14 @@ if (logFile) {
     return 'I0926 02:06:18.454415       1 project.go:77] project: created project "' + name + '" (id=' + logged + ') at ' + m.file;
   });
   fs.writeFileSync(logFile, lines.join('\n') + '\n');
+}
+// --fake-accept-models a,b: like agy, a --model outside the list still
+// creates and logs the project, then fails the turn with the refusal.
+const accepted = fake['--fake-accept-models'];
+const model = argAfter('--model');
+if (accepted && !accepted.split(',').includes(model)) {
+  process.stderr.write('error: invalid model selection (--model "' + model + '" --effort ""): model ' + model + ' is not recognized as a known model or custom model in settings\nAvailable models:\n  Gemini 4 Neon (High)\n');
+  process.exit(1);
 }
 process.stdout.write(JSON.stringify({ conversation_id: crypto.randomUUID(), status: 'SUCCESS', response: 'OK\n' }) + '\n');
 process.exit(mode === 'fail' ? 3 : 0);
