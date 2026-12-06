@@ -29,10 +29,18 @@ describe('get_member_model_pricing', () => {
   it('agy member with no override returns provider default pricing', async () => {
     addAgent(makeTestAgent({ id: 'm-agy', friendlyName: 'agy-member', llmProvider: 'agy' }));
     const result = JSON.parse(await getMemberModelPricing({ member_id: 'm-agy' }));
-    expect(result.pricing.cheap.model).toBe('gemini-3.8-flash-low');
-    expect(result.pricing.standard.model).toBe('gemini-3.8-flash-high');
-    expect(result.pricing.premium.model).toBe('gemini-3.1-pro-high');
+    expect(result.pricing.cheap.model).toBe('gemini-4-hydrogen-medium');
+    expect(result.pricing.standard.model).toBe('gemini-4-neon-high');
+    expect(result.pricing.premium.model).toBe('gemini-4-neon-xhigh');
     expect(result.pricing.premium.promptPrice).toBeGreaterThan(0);
+  });
+
+  it('prices the curated agy-hosted Claude id at its Anthropic list price', async () => {
+    addAgent(makeTestAgent({ id: 'm-agy-opus', friendlyName: 'agy-opus', llmProvider: 'agy', modelTiers: { premium: 'claude-opus-5-5-high', standard: 'gemini-4-neon-medium', cheap: 'gemini-4-hydrogen-medium' } }));
+    const result = JSON.parse(await getMemberModelPricing({ member_id: 'm-agy-opus' }));
+    expect(result.pricing.premium).toEqual({ model: 'claude-opus-5-5-high', promptPrice: 4.00, completionPrice: 20.00, cacheReadPrice: 0.20, cacheWritePrice: 8 });
+    expect(result.pricing.standard).not.toBeNull();
+    expect(result.pricing.cheap).not.toBeNull();
   });
 
   it('codex member with no override returns provider default pricing', async () => {
