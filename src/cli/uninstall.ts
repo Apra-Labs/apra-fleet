@@ -23,6 +23,8 @@ import {
   NODE_MODULES_DIR,
   SCHEMAS_DIR,
   WORKFLOWS_DIR,
+  GATEWAY_DIR,
+  GATEWAY_HOME_DIR,
   getProviderInstallConfig,
   readConfig,
   writeConfig,
@@ -210,7 +212,7 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   let anythingRemoved = false;
   let keptUserWorkflows: string[] = [];
 
-  if (!fs.existsSync(WORKFLOWS_DIR) && !fs.existsSync(NODE_MODULES_DIR) && !fs.existsSync(SCHEMAS_DIR)) {
+  if (!fs.existsSync(WORKFLOWS_DIR) && !fs.existsSync(NODE_MODULES_DIR) && !fs.existsSync(SCHEMAS_DIR) && !fs.existsSync(GATEWAY_DIR)) {
     return { anythingRemoved: false, keptUserWorkflows };
   }
 
@@ -225,6 +227,14 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   if (fs.existsSync(SCHEMAS_DIR)) {
     console.log(`  - Removing workflow schemas: ${SCHEMAS_DIR}`);
     if (!dryRun) fs.rmSync(SCHEMAS_DIR, { recursive: true, force: true });
+    anythingRemoved = true;
+  }
+
+  // The installed fleet-gateway package (it runs on the runtime removed above). The operator's
+  // files in GATEWAY_HOME_DIR (config, Entra ids, signing keys) are kept -- see printKeptSection.
+  if (fs.existsSync(GATEWAY_DIR)) {
+    console.log(`  - Removing fleet-gateway: ${GATEWAY_DIR}`);
+    if (!dryRun) fs.rmSync(GATEWAY_DIR, { recursive: true, force: true });
     anythingRemoved = true;
   }
 
@@ -282,7 +292,7 @@ function printKeptSection(
 ): void {
   const plannedRemovals = new Set<string>();
   if (dryRun) {
-    for (const p of [BIN_DIR, HOOKS_DIR, SCRIPTS_DIR, NODE_MODULES_DIR, SCHEMAS_DIR]) plannedRemovals.add(path.basename(p));
+    for (const p of [BIN_DIR, HOOKS_DIR, SCRIPTS_DIR, NODE_MODULES_DIR, SCHEMAS_DIR, GATEWAY_DIR]) plannedRemovals.add(path.basename(p));
     if (claudeModPlanned) plannedRemovals.add(path.basename(claudePluginsDir()));
     if (keptUserWorkflows.length === 0) plannedRemovals.add(path.basename(WORKFLOWS_DIR));
   }
@@ -306,6 +316,8 @@ function printKeptSection(
       reason = 'registry, logs and credentials (kept so a reinstall keeps your fleet)';
     } else if (name === 'fleet.key') {
       reason = 'JWT signing key -- lives OUTSIDE data/, so back it up separately from data/';
+    } else if (name === path.basename(GATEWAY_HOME_DIR)) {
+      reason = 'fleet-gateway settings and signing keys (kept; delete by hand after tearing the deployment down)';
     } else if (name === path.basename(WORKFLOWS_DIR) && keptUserWorkflows.length > 0) {
       reason = `user-authored workflows: ${keptUserWorkflows.join(', ')}`;
     } else {
@@ -691,6 +703,13 @@ Options:
       if (fs.existsSync(supervisorSkillDir)) {
         console.log(`  - Removing fleet-supervisor skill: ${supervisorSkillDir}`);
         if (!dryRun) fs.rmSync(supervisorSkillDir, { recursive: true, force: true });
+        anythingRemoved = true;
+      }
+      // fleet-gateway-setup skill -- same provider-agnostic install/removal.
+      const gatewaySkillDir = path.join(paths.configDir, 'skills', 'fleet-gateway-setup');
+      if (fs.existsSync(gatewaySkillDir)) {
+        console.log(`  - Removing fleet-gateway-setup skill: ${gatewaySkillDir}`);
+        if (!dryRun) fs.rmSync(gatewaySkillDir, { recursive: true, force: true });
         anythingRemoved = true;
       }
     }

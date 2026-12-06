@@ -7,7 +7,7 @@
  * 2. dist/sea-config.json   — Node.js SEA configuration
  */
 
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, statSync, lstatSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -112,6 +112,91 @@ const fleetSupervisorSkill = collectFiles(
   'packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor'
 );
 
+// fleet-gateway-setup skill -- drives an agent through the fleet-gateway Azure
+// deploy kit. Ships with the gateway package, same provider-agnostic rationale.
+const fleetGatewaySetupSkill = collectFiles(
+  join(root, 'packages', 'apra-fleet-gateway', 'skills', 'fleet-gateway-setup'),
+  'packages/apra-fleet-gateway/skills/fleet-gateway-setup',
+  'packages/apra-fleet-gateway/skills/fleet-gateway-setup'
+);
+if (!fleetGatewaySetupSkill['SKILL.md']) {
+  console.error('Error: packages/apra-fleet-gateway/skills/fleet-gateway-setup/SKILL.md is missing.');
+  process.exit(1);
+}
+
+// fleet-gateway package, installed to ~/.apra-fleet/gateway. SECURITY: shipped from an explicit
+// ALLOWLIST, never as a whole tree -- a checkout that ran the deploy kit can hold a live private
+// signing key and deployment files (keys/, config.env, .state.env, gateway.json). GATEWAY_SHIP_ALLOWLIST,
+// isGatewaySecretPath and collectGatewayShipFiles mirror src/cli/install.ts EXACTLY (dev-mode
+// buildDevManifest uses those; parity is tested) -- keep them in lockstep.
+const GATEWAY_PACKAGE_BASE = 'packages/apra-fleet-gateway';
+const GATEWAY_SHIP_ALLOWLIST = [
+  'package.json',
+  'README.md',
+  'bin/',
+  'src/',
+  'web/',
+  'deploy/azure/*.sh',
+  'deploy/azure/*.mjs',
+  'deploy/azure/infra/',
+  'deploy/azure/config.example.env',
+  'deploy/azure/README.md',
+  'examples/*.json',
+  'docs/setup-azure.md',
+  'docs/identity-providers.md',
+  'docs/transports.md',
+  'docs/security.md',
+];
+function isGatewaySecretPath(relPath) {
+  const parts = relPath.replace(/\\/g, '/').split('/');
+  const base = parts[parts.length - 1];
+  if (parts.slice(0, -1).some((d) => d === 'keys' || d === 'node_modules' || d.startsWith('.'))) return true;
+  if (base.startsWith('.')) return true;
+  if (/\.(pem|key|pfx|p12|crt|cer)$/i.test(base)) return true;
+  return base === 'config.env' || base === 'gateway.json' || base === 'supervisor.env';
+}
+function collectGatewayShipFiles() {
+  const pkgDir = join(root, ...GATEWAY_PACKAGE_BASE.split('/'));
+  const found = [];
+  if (!existsSync(join(pkgDir, 'package.json'))) return {};
+  const walk = (rel) => {
+    const dir = join(pkgDir, ...rel.split('/'));
+    if (!existsSync(dir)) return;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const childRel = `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(childRel);
+      else if (e.isFile()) found.push(childRel);
+    }
+  };
+  for (const entry of GATEWAY_SHIP_ALLOWLIST) {
+    if (entry.endsWith('/')) {
+      walk(entry.slice(0, -1));
+    } else if (entry.includes('*')) {
+      const slash = entry.lastIndexOf('/');
+      const rel = entry.slice(0, slash);
+      const ext = entry.slice(slash + 2);
+      const dir = join(pkgDir, ...rel.split('/'));
+      if (!existsSync(dir)) continue;
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.isFile() && e.name.endsWith(ext)) found.push(`${rel}/${e.name}`);
+      }
+    } else {
+      const p = join(pkgDir, ...entry.split('/'));
+      if (existsSync(p) && lstatSync(p).isFile()) found.push(entry);
+    }
+  }
+  const out = {};
+  for (const rel of [...new Set(found)].sort()) {
+    if (!isGatewaySecretPath(rel)) out[rel] = `${GATEWAY_PACKAGE_BASE}/${rel}`;
+  }
+  return out;
+}
+const gatewayPackage = collectGatewayShipFiles();
+if (!gatewayPackage['bin/fleet-gateway.mjs']) {
+  console.error('Error: packages/apra-fleet-gateway/bin/fleet-gateway.mjs is missing (fleet-gateway package).');
+  process.exit(1);
+}
+
 // fleet-status Claude Code mod (plugins/claude-code/fleet-status): runtime
 // files only, keyed '<plugin>/<path in plugin>'. claudeModRuntimeFile mirrors
 // isClaudeModRuntimeFile in src/cli/claude-mod.ts EXACTLY (dev-mode
@@ -175,7 +260,22 @@ const workflowRuntime = {
   // workspace node_modules was still resolvable next to dist/. undici has no
   // runtime dependencies of its own, so the single tree suffices.
   ...collectPackageTree(join(root, 'node_modules', 'undici'), 'undici'),
+  // ws: the fleet-gateway's only runtime dependency (no dependencies of its own). The installed
+  // gateway (~/.apra-fleet/gateway) resolves it from ~/.apra-fleet/node_modules.
+  ...collectPackageTree(join(root, 'node_modules', 'ws'), 'ws'),
 };
+if (!existsSync(join(root, 'node_modules', 'ws', 'package.json'))) {
+  console.error('Error: node_modules/ws is missing (required by the fleet-gateway runtime). Run: npm install');
+  process.exit(1);
+}
+// Same drift guard for the gateway: every dependency it declares must ship in the runtime tree.
+const gatewayPkg = JSON.parse(readFileSync(join(root, 'packages', 'apra-fleet-gateway', 'package.json'), 'utf-8'));
+for (const dep of Object.keys(gatewayPkg.dependencies ?? {})) {
+  if (!Object.keys(workflowRuntime).some((assetName) => assetName.startsWith(`${dep}/`))) {
+    console.error(`Error: @apralabs/apra-fleet-gateway depends on '${dep}' but gen-sea-config.mjs does not ship it in the workflow runtime tree.`);
+    process.exit(1);
+  }
+}
 
 // Guard against this list silently drifting from apra-fleet-client's real
 // dependency set again: every dependency the client package declares must be
@@ -237,6 +337,8 @@ const manifest = {
   fleetSprintCliSkill,
   fleetSupervisorSkill,
   claudePlugins,
+  gatewayPackage,
+  fleetGatewaySetupSkill,
 };
 
 writeFileSync(join(distDir, 'sea-manifest.json'), JSON.stringify(manifest, null, 2));
@@ -252,6 +354,8 @@ console.log(`  Built-in workflows: ${Object.keys(builtinWorkflows).length} files
 console.log(`  Skill (fleet-sprint-cli): ${Object.keys(fleetSprintCliSkill).length} files`);
 console.log(`  Skill (fleet-supervisor): ${Object.keys(fleetSupervisorSkill).length} files`);
 console.log(`  Claude plugins (fleet-status mod): ${Object.keys(claudePlugins).length} files`);
+console.log(`  fleet-gateway package: ${Object.keys(gatewayPackage).length} files`);
+console.log(`  Skill (fleet-gateway-setup): ${Object.keys(fleetGatewaySetupSkill).length} files`);
 
 // Build SEA config with assets
 const assets = {};
@@ -304,6 +408,14 @@ for (const [, relPath] of Object.entries(fleetSupervisorSkill)) {
 }
 // Add fleet-status Claude Code mod files
 for (const [, relPath] of Object.entries(claudePlugins)) {
+  assets[relPath] = join(root, relPath);
+}
+
+// Add fleet-gateway package and setup skill files
+for (const [, relPath] of Object.entries(gatewayPackage)) {
+  assets[relPath] = join(root, relPath);
+}
+for (const [, relPath] of Object.entries(fleetGatewaySetupSkill)) {
   assets[relPath] = join(root, relPath);
 }
 
