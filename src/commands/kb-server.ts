@@ -244,7 +244,12 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     // The same embedder wiring as the config-selected provider.
     overrideProvider.attachEmbedder(kbEmbedderSource());
     await overrideProvider.init();
+    // The project provider createKbProviders() built for this call is replaced
+    // here and nothing else holds it (that call does not cache it), so close its
+    // sqlite handle rather than leave the file locked.
+    const replaced = providers.project as unknown as { close?: () => void };
     (providers as any).project = overrideProvider;
+    if (!(replaced instanceof HttpKbProvider)) { try { replaced.close?.(); } catch { /* already closed */ } }
     ownedProvider = overrideProvider;
   }
   // Always a SqliteProvider here: an http config is refused above unless --db

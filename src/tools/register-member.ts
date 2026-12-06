@@ -22,6 +22,7 @@ import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.j
 import { CURATED_CHEAP_MODELS, CURATED_STANDARD_MODELS, CURATED_PREMIUM_MODELS } from '../cli/config.js';
 import { writeAgyWorkspaceOverlays } from '../cli/install.js';
 import { validateOpenCodeModelTiers } from '../utils/opencode-model-validation.js';
+import { validateProviderModelTiers } from '../services/provider-models.js';
 import { checkRunningInstance } from '../services/singleton.js';
 import { provisionAgents, type ProvisionResult } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows } from '../services/agent-shadow.js';
@@ -519,7 +520,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // runs after mkdirCheck.
     if (connResult.ok && providerName === 'agy') {
       try {
-        await ensureAgyProject(tempAgent, { persist: false });
+        const ensured = await ensureAgyProject(tempAgent, { persist: false });
+        if (ensured.modelWarning) warnings.push(ensured.modelWarning);
       } catch (e: any) {
         return `ERROR: could not create the agy project for "${input.friendly_name}": ${e?.message ?? String(e)}\nMember was NOT registered.`;
       }
@@ -549,8 +551,17 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       const { warnings: tierWarnings } = await validateOpenCodeModelTiers(tempAgent, normalizedModelTiers);
       warnings.push(...tierWarnings);
     }
+    // Providers whose CLI lists its models (agy): same check, and a member
+    // that cannot run the listing still registers, with a warning.
+    if (!skipSshOps && provider.listModelsArgs && normalizedModelTiers) {
+      const { warnings: tierWarnings } = await validateProviderModelTiers(tempAgent, provider, normalizedModelTiers);
+      warnings.push(...tierWarnings);
+    }
   } else {
     tempAgent.os = detectedOS;
+    if (normalizedModelTiers && getProvider(input.llm_provider ?? 'claude').listModelsArgs) {
+      warnings.push('model_tiers were saved without checking against the CLI\'s model list: the member is not reachable yet. Run update_member with model_tiers once it is.');
+    }
     if (isCloud && (input.llm_provider ?? 'claude') !== 'none') {
       warnings.push(`${input.llm_provider ?? 'claude'} CLI and auth not verified — run provision_llm_auth after the instance starts.`);
       warnings.push('Agent files not provisioned -- run update_member after the instance starts.');

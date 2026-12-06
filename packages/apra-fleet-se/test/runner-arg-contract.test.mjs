@@ -13,6 +13,7 @@ import {
 import { resolveRoleMapWithWarnings, buildRunnerArgs } from '../bin/cli.mjs';
 import { defaultMockCallTool, MOCK_MEMBER_WORK_FOLDER, isVcsPayloadStagingCommand, withStagedBody } from './helpers/mock-sprint-harness.mjs';
 import { synthesizeToolVersion } from './helpers/bd-replay.mjs';
+import { BEADS_RECOMPUTE_BLOCKED_COMMAND, BEADS_RECOMPUTE_BLOCKED_MARKER } from '../fleet-sprint/beads-identity-check.mjs';
 
 // Unit + mock-level tests for apra-fleet-unw.14: the CLI->runner argument
 // contract (validateArgs/validateIssueId/validateBranchName), and proof
@@ -48,7 +49,8 @@ function orchestratorBdDispatches(dispatchLog) {
     const isSyncBracket = (d) => d && (d.command.startsWith('bd dolt') || d.command.startsWith('bd config get sync.remote'));
     const bd = dispatchLog.filter((d) => d.command.startsWith('bd '));
     return bd.filter((d, i) => {
-        if (isSyncBracket(d) || d.command.startsWith('bd where') || d.command === 'bd --version') return false;
+        // The one-time is_blocked repair also runs on every beads-reading member.
+        if (isSyncBracket(d) || d.command.startsWith('bd where') || d.command === 'bd --version' || d.command === BEADS_RECOMPUTE_BLOCKED_COMMAND) return false;
         if (d.command === 'bd list --all --limit 0 --json --brief') {
             const sameMember = (j) => (bd[j] && bd[j].member_name === d.member_name ? bd[j] : null);
             if (isSyncBracket(sameMember(i - 1)) || isSyncBracket(sameMember(i + 1))) return false;
@@ -657,13 +659,16 @@ describe('runner.js mock-level execution', () => {
         // run before its first beads D-pull) resolves the repo with one more
         // `git remote get-url origin`; it is not a branch-ensure git command.
         const PREFLIGHT_PROBE = 'git remote get-url origin';
-        const firstGitIdx = spy.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE);
+        // The one-time is_blocked repair after the gate: marker probe, bd
+        // recompute-blocked, root-prefix probe, marker exclude and write.
+        const isRecompute = (c) => c === BEADS_RECOMPUTE_BLOCKED_COMMAND || c === 'git rev-parse --show-prefix' || c.includes(BEADS_RECOMPUTE_BLOCKED_MARKER);
+        const firstGitIdx = spy.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE && !isRecompute(c));
         assert.ok(firstGitIdx >= 0, 'expected at least one git command in the log');
         // The gate lists the work folder for a beads recovery backup an
         // interrupted flattened-remote recovery left behind.
         const LEFTOVER_PROBE = "ls -1A -- '.'";
         for (const pre of spy.commandLog.slice(identityEnd, firstGitIdx)) {
-            if (pre === PREFLIGHT_PROBE || pre === LEFTOVER_PROBE) continue;
+            if (pre === PREFLIGHT_PROBE || pre === LEFTOVER_PROBE || isRecompute(pre)) continue;
             assert.match(
                 pre,
                 /^bd /,
