@@ -48,6 +48,16 @@ See sub-documents for detailed usage:
 - `beads.md`  -  Beads persistent task DB: commands, backlog ops, session recovery patterns
 - `beads-conflict-resolution.md`  -  manual dolt SQL recovery when `bd dolt pull`/`push` reports a real merge conflict
 
+## KB Semantic Search
+
+`kb_query` ranks with keywords plus embeddings and is on by default; the model
+downloads in the background on first use (keyword results serve meanwhile).
+If `kb_session_prime` returns an `embedding_warning`, or `fleet_status` shows a
+`kb embedding` line that is downloading, failed or off, results are keyword-only
+for now: run the fix command the line names (`apra-fleet kb embedding <name>`,
+`apra-fleet kb model import <folder>`). `kb_setup` `embedding_model` (`none`, a
+built-in name or a custom-model object) changes it with no restart.
+
 ## Beads  -  Persistent Task Tracking
 
 Beads (`bd` CLI) is installed automatically by `apra-fleet install`. It gives fleet users a persistent, dependency-aware task database that survives across sessions, branches, and members.

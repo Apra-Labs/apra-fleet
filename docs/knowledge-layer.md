@@ -1115,6 +1115,100 @@ valid names, and nothing is written.
 
 ---
 
+### 6. Semantic search (on by default)
+
+`kb_query` on the local SQLite KB ranks with hybrid recall: the keyword hits
+are fused with the entries whose stored embedding vectors are closest to the
+query, and the top keyword hits are always kept (a keyword guard), so semantic
+search only adds results, it never hides an exact match. It is on by default
+with the default built-in model, `snowflake-arctic-embed-xs` (about 23 MB).
+Nothing is set up by you: the first time the server needs the model it
+downloads it in the background (keyword and anchor search serve meanwhile) and
+verifies it against a pinned sha256 before loading it in a worker thread.
+
+- **Download sources.** The apra-fleet GitHub release of the running build is
+  tried first (override or switch off with `APRA_FLEET_MODEL_RELEASE_URL`;
+  `off` disables it), then the Hugging Face hub. The model is stored under
+  `<fleet dir>/models`. The server log has one line when a download starts
+  (sources tried, files, destination) and one when it finishes (bytes, the
+  source that served it, sha256 verified). A failure reason names each source
+  with its underlying error (for example `connect ECONNREFUSED <proxy
+  host:port>` behind an unreachable proxy) and any local model file that failed
+  its sha256 check. A failed download is retried on a backoff (60 s, doubling,
+  capped at 15 minutes), never left failed for the life of the process.
+- **Slow hosts.** Background embedding has no total time limit: a batch,
+  however large or long queued, runs while the embed worker keeps finishing
+  texts (each is cut to the model's token limit). A worker that finishes no
+  text for 5 minutes is treated as hung: it is stopped, the state is `failed`,
+  and the load is retried on the same backoff; keyword and anchor search serve
+  meanwhile. A model load that takes over 5 minutes fails the same way.
+- **Offline hosts.** On a machine that reaches neither source, fetch the model
+  files elsewhere and install them with
+  `apra-fleet kb model import <folder | archive.tar | archive.tar.gz>` (every
+  file is checked against its pinned sha256; nothing is placed on a mismatch).
+  A running server picks the imported model up on its next KB search with no
+  restart (it notices the model folder changed and retries at once instead of
+  waiting out the backoff).
+- **Opting out.** `apra-fleet kb embedding none` (or `kb_setup` with
+  `embedding_model: "none"`) turns semantic search off: `kb_query` is keyword
+  and anchor only and no model is loaded or downloaded. `apra-fleet kb
+  embedding <name>` selects another built-in model (`bge-small-en-v1.5`,
+  `snowflake-arctic-embed-s`, `snowflake-arctic-embed-xs`), `kb_setup
+  embedding_model` also takes a custom-model object (`{id, revision}` pinned to
+  a full commit sha, or `{path}` for a local folder), and `apra-fleet kb
+  embedding` with no argument shows the current value. The setting is stored as
+  `embedding.model` in `knowledge/config.json`, every other key of the file is
+  kept, a malformed value or an unreadable file is refused with the file left
+  byte-identical, and `kb_setup` and the CLI validate with the same resolver
+  the server reads the config with.
+- **Live switching.** A running server notices a changed config file (one stat
+  of mtime, size and inode per KB search, no parse while unchanged) and
+  switches embedder on its next query with no restart, whichever process wrote
+  it. The new embedder is installed before the old one is retired, and vectors
+  are stored per model, so a switch never mixes models; entries are re-embedded
+  in the background. A value that no longer resolves keeps the current model
+  and logs one warning.
+- **Reporting.** `fleet_status` shows the state in the KB section: `idle`
+  (loads on first use), `downloading`, `loading`, `ready`, `disabled` (set to
+  `none`) or `failed`. `downloading`, `failed` and `disabled` also name the
+  reason and the fix command (`apra-fleet kb embedding <name>`, `apra-fleet kb
+  model import <folder>`); `failed` is a `WARNING:` line. `kb_session_prime`
+  adds one `embedding_warning` line while the model is downloading or failed,
+  so an agent knows results are keyword-only for now; it is absent when ready,
+  and when search is deliberately off. Reporting never loads or downloads
+  anything and never fails either tool. `apra-fleet kb embed-check
+  [--model-dir <folder>]` embeds one text and prints one JSON line, to check
+  that semantic search works on a host.
+- **Which processes embed.** Only a long-lived server -- the fleet server
+  (`apra-fleet run`, http or stdio) and `apra-fleet kb-server` -- attaches the
+  embedder to its KB providers, declared at its entry point. Every short-lived
+  CLI process (`apra-fleet kb import`, run by the post-merge git hook, and the
+  other `kb` verbs) is keyword-only: it never loads or downloads a model,
+  starts the embed worker or claims a vector index rebuild, so a `git pull`
+  costs no model work. Entries it writes are queued and embedded by the next
+  server that opens the KB. `kb embed-check` and `kb model import` are explicit
+  model commands and work from the CLI.
+- **Sandboxes and CI.** `APRA_FLEET_KB_EMBED=off` in the environment attaches
+  no embedder to the KB providers of that process (the test suite sets it).
+  `fleet_status` reports the embedding state as disabled under it (no
+  loading or downloading) and `kb_session_prime` adds no embedding warning.
+- **Remote http KB.** The embedder is attached to the local SQLite KB only. Over
+  the http provider fleet sends the same `kb_query` request as ever, so a server
+  without semantic support answers keyword-only and the call never fails because
+  of it; the server's `semantic` field in `kb_capabilities` says whether it
+  ranks semantically (the local SQLite answer is `semantic: true`;
+  `apra-fleet kb-server` answers `semantic: false` when it runs with no
+  embedder attached, e.g. under `APRA_FLEET_KB_EMBED=off`).
+- **First use and re-embedding.** On a KB with entries but no vectors for the
+  active model (entries written with no embedder attached, or after a model switch)
+  the server downloads the model once (about 23 MB) and re-embeds the existing
+  entries in the background. Hosts that must not download set `apra-fleet kb
+  embedding none` before the first KB call, or import the model offline;
+  `apra-fleet kb embedding none` also silences the warning on an air-gapped
+  host that would otherwise keep retrying.
+
+---
+
 ## Usage Guide
 
 ### Session prime workflow
@@ -1620,14 +1714,18 @@ withdrawals (`kb_bible_commit` `withdrawals`) or filtered `kb_query` before
 trying them.
 
 - **http KB**: the server's `GET /api/kb/capabilities` body is returned
-  unchanged (`{contract, routes, branch_aware, query_filters?}`), except
-  that a `query_filters` that is not an array of strings is dropped (the
-  server honours no filter). It is
+  unchanged (`{contract, routes, branch_aware, query_filters?, semantic?}`),
+  except that a `query_filters` that is not an array of strings, or a
+  `semantic` that is not a boolean, is dropped (the server honours no filter;
+  a server without `semantic` answers `kb_query` keyword-only). It is
   fetched fresh and not cached; the normalized view used internally to gate
   routes is a separate, cached read of the same endpoint.
-- **SQLite KB**: a fixed local answer (`KB_LOCAL_CAPABILITIES`) that includes
-  `demote` and `withdraw`. The sample kb-server imports this same constant, so
-  the local answer and the reference server answer cannot drift apart.
+- **SQLite KB**: the local answer (`localKbCapabilities`) that includes
+  `demote` and `withdraw`, with `semantic: true` while embedding is on and
+  `false` when it is off (`APRA_FLEET_KB_EMBED=off` or `embedding.model`
+  `none`); whether the model is ready is reported by `fleet_status`, not here.
+  The sample kb-server answers with the same function, so the local answer and
+  the reference server answer cannot drift apart.
 - **Any other provider**: a loud error, never a guessed answer.
 - **`fleet_build`**: both answers also carry `{version, bible_rules}` -- the
   answering fleet server's own version string and the integer revision of the

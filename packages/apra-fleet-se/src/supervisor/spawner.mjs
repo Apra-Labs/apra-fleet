@@ -207,7 +207,7 @@ export async function allocateFreePort(opts = {}) {
  *   goal?: string, maxCycles?: number|string, allowMissingMembers?: boolean,
  *   requirementsFile?: string, roleMap?: object|string, budget?: number|string,
  *   viewerPort: number, serviceUrl?: string, runId?: string, expectBeads?: string,
- *   extraArgs?: string[], skipRegression?: boolean, kbDemotionLoop?: 'on'|'off',
+ *   extraArgs?: string[], skipRegression?: boolean, kbDemotionLoop?: 'on'|'off', kb?: 'on'|'off',
  *   tierPolicy?: string, tierOverrides?: string|object,
  *   decisionNotify?: string|object,
  * }} opts
@@ -215,7 +215,7 @@ export async function allocateFreePort(opts = {}) {
  */
 export function buildSprintArgv(opts = {}) {
     const { issue, members, branch, base, goal, maxCycles, allowMissingMembers,
-        requirementsFile, roleMap, budget, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, tierPolicy, tierOverrides, decisionNotify } = opts;
+        requirementsFile, roleMap, budget, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify } = opts;
 
     if (!issue || !members || !branch || !base) {
         throw new Error('buildSprintArgv requires issue, members, branch, and base');
@@ -241,6 +241,7 @@ export function buildSprintArgv(opts = {}) {
     if (budget !== undefined) args.push('--budget', String(budget));
     if (skipRegression === true) args.push('--skip-regression');
     if (kbDemotionLoop !== undefined) args.push('--kb-demotion-loop', kbDemotionLoop);
+    if (kb !== undefined) args.push('--kb', kb);
     if (tierPolicy !== undefined) args.push('--tier-policy', tierPolicy);
     if (tierOverrides !== undefined) args.push('--tier-overrides', typeof tierOverrides === 'string' ? tierOverrides : JSON.stringify(tierOverrides));
     if (decisionNotify !== undefined) args.push('--decision-notify', typeof decisionNotify === 'string' ? decisionNotify : JSON.stringify(decisionNotify));

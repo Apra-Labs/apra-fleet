@@ -106,7 +106,7 @@ server's response as is; while the server is unreachable the tool fails with
 `capabilitiesBody` (X-12) backs the read-only `kb_capabilities` tool: what the
 calling session's project KB serves, in the shape of the
 `GET /api/kb/capabilities` body `{contract, routes, branch_aware,
-query_filters?}` (section 2.9.1). It takes no argument besides the removed
+query_filters?, semantic?}` (section 2.9.1). It takes no argument besides the removed
 scope keys (refused with `E-SCOPE-KEY-REMOVED` like every `kb_*` tool), never
 mutates anything and never bumps `use_count`.
 
@@ -115,19 +115,23 @@ mutates anything and never bumps `use_count`.
   and returns the server's body UNCHANGED (plus `fleet_build`, below): route names fleet does not call
   and extra fields are kept, unlike the normalized view fleet keeps for route
   gating. The one exception: a `query_filters` that is not an array of
-  strings is dropped (the server honours no filter, section 2.9.1), so the
-  answer never claims a filter the server did not validly list. A server without the route (404 or 501, or a body with none of
+  strings is dropped (the server honours no filter, section 2.9.1), and so is
+  a `semantic` that is not a boolean (read as false), so the
+  answer never claims a filter or capability the server did not validly list. A server without the route (404 or 501, or a body with none of
   `contract`/`routes`/`branch_aware`) yields the default set of section 2.9.1
   (every route except `demote` and `withdraw`, `branch_aware` false, no
-  `query_filters`). Errors map exactly as the capabilities read does: a body
+  `query_filters`, `semantic` false). Errors map exactly as the capabilities read does: a body
   carrying some but not all of the fields, well typed, is
   `E-KB-HTTP-UNSUPPORTED`; a 5xx or 429 is `E-KB-HTTP-UNREACHABLE`; a 401
   (`E-KB-HTTP-AUTH`) and a 409 `PROJECT_MISMATCH`
   (`E-KB-HTTP-PROJECT-MISMATCH`) pass through as on any route.
 - Under a SQLite KB it answers from the local implementation:
   `contract` `"v1"`, every route (`demote` and `withdraw` included),
-  `branch_aware` false, `query_filters` `["files", "symbols"]` -- the same
-  value fleet's `kb-server` answers on `GET /api/kb/capabilities`.
+  `branch_aware` false, `query_filters` `["files", "symbols"]`, `semantic`
+  true while embedding is on in the answering fleet server and false when it
+  is off (`APRA_FLEET_KB_EMBED=off`, or the embedding model set to `none`) --
+  the same value fleet's `kb-server` answers on `GET /api/kb/capabilities`,
+  decided by one shared rule.
 - It is served to every member session (the base member allowlist, no
   kb_maintainer grant needed, section 2.5a) and to FULL sessions subject to
   the install-wide KB tool profile (`full` and a `custom` list naming it serve
@@ -474,6 +478,20 @@ The grant is an unauthenticated loopback URL parameter, like `?member=` and
 not a security boundary against a local process (which can open a FULL
 session). The round-trip harness runs session A as the kb_maintainer session
 and records `kb_setup` and `kb_export` in `FULL_A`.
+
+**Knowledge-bank-off dispatches.** While an `execute_prompt` call with
+`kb_off: true` runs on a member, the server that received it MUST serve no
+`kb_*` tool to a non-engine member session it opens for that member, and MUST
+refuse a `kb_*` call from such a session opened earlier with `E-KB-OFF`
+(before any KB is resolved; nothing is read or changed). Engine-origin
+sessions are unaffected. The state is held by that server only, so it covers
+the sessions that server answers (local members); a remote member's session
+connects to the member's own server, and there the dispatch is gated by the
+provider CLI's per-dispatch tool deny flag where one exists. The state ends
+with the dispatch. Test hook: the `kb_query` `refusal-kb-off` fixture, which
+the replay scenario leaves out (it needs a KB-off dispatch running for that
+one call); `tests/member-kb-off-scope.test.ts` compares it with the real
+refusal.
 
 ### 2.6 Bible provenance (target base branch) and entry-level commits
 
@@ -909,7 +927,23 @@ server without it, with it not an array of strings (fleet then treats the
 field as absent), or not listing a filter, honours none (unknown names are
 ignored), and fleet never sends it a filter it does not list -- such a
 `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter, because a
-server that ignored an unknown parameter would answer unfiltered. Fleet's
+server that ignored an unknown parameter would answer unfiltered. A read
+the engine makes is sent with `count_usage=false` (`GET /api/kb/query`) or
+`count_usage: false` (`POST /api/kb/prime` body) so the server does not count
+it as usage (section 4.6, "Usage counting").
+
+It may also carry the optional boolean `semantic`: true when the server ranks
+`kb_query` with semantic (embedding) recall as well as keywords. The field is
+additive and informational: absence or a non-boolean value means false, and
+fleet sends the same `kb_query` request either way (no new request field), so
+a server without it answers keyword-only and a `kb_query` never fails because
+of semantic search. Hybrid ranking is a ranking detail of
+the SQLite provider (keyword and embedding results fused, with a keyword
+guard): it changes neither the request nor the response shape of `kb_query`.
+Whether a SQLite KB's model is ready right now is not part of this body; it is
+reported by `fleet_status` and, while the model downloads or has failed, by an
+`embedding_warning` line on `kb_session_prime`. Fleet never attaches a local
+embedder to an http provider. Fleet's
 client:
 
 - reads it once per connection, and again after a connection error or a
@@ -974,7 +1008,10 @@ that tells an unknown entry from a missing route.
 
 Fleet's `kb-server` always serves a local SQLite KB: it serves, and its
 capabilities list, every route above, `demote` and `withdraw` included, it
-reports `branch_aware: false`, and it lists `query_filters: ["files", "symbols"]`.
+reports `branch_aware: false`, it lists `query_filters: ["files", "symbols"]`,
+and it reports `semantic: true` while it has an embedder attached that is not
+disabled (`false` when it runs with embedding off, e.g. under
+`APRA_FLEET_KB_EMBED=off`, or when the embedding model is set to `none`).
 It is the reference implementation of these routes; the http fixtures under
 `fixtures/` and the route fixtures under `route-fixtures/` are recorded against
 it.
@@ -1256,6 +1293,15 @@ config. The profile decides which `kb_*` tools a FULL (non-member) session is
 served when it registers its tools; it MUST NOT change a MEMBER session's tool
 list, and an unknown `custom` tool name MUST be refused with nothing written.
 It is a usability control, not a security boundary.
+
+`kb_setup` MAY also set the embedding model for KB semantic search
+(`embedding_model`: `"none"`, a built-in model name or a custom-model object)
+in that global config (`embedding.model`). Semantic search is on by default
+with the default built-in model when the key is absent. A malformed value MUST
+be refused with the config file byte-identical, the other keys of the file are
+kept, and the running server switches model on its next query without a
+restart. The setting applies to the local SQLite KB only: a remote http KB
+server ranks on its own.
 
 **THE PROOF.** `src/services/knowledge/kb-self.ts` owns the resolution:
 `resolveSelfAnchor()` reads the session member id (`getSessionMemberId()`,
@@ -1817,6 +1863,41 @@ sent. Fleet re-applies the filter to every answer not produced by its own
 SQLite store, so a server that ignored it still cannot widen the result.
 Test hook: `tests/knowledge/kb-query-cited-filter.test.ts` and the `kb_query`
 `happy-files-filter` and `http-files-filter` fixtures.
+
+**Usage counting.** A read that returns entries (`kb_query`, the
+`kb_session_prime` neighbour query and its delivery `touch`, and the
+`code_context` KB enrichment) bumps the returned entries' `use_count` and
+stamps their `last_accessed` ONLY when an agent session made it. A read made
+by the sprint engine for its own bookkeeping -- candidate reads for promotion
+or demotion, bible re-checks, the knowledge block it fetches to inject into a
+prompt -- MUST NOT bump them, so `kb_stats` `retrieval.entries_retrieved`,
+`retrieval.total_uses` and `retrieval.hit_rate` (all derived from
+`use_count`) count agent reads only. The server decides by caller kind, never
+by a tool argument: every engine KB call reaches the fleet server through an
+engine-origin member session (`origin=engine` on the member MCP URL, opened by
+the engine's member channel and the `apra-fleet call` verb), and every call
+on such a session runs with usage counting off
+(`src/services/knowledge/kb-usage-counting.ts`, applied in the tool wrapper
+of `src/services/tool-registry.ts`). An agent member session and a FULL
+session are counted. Under the http provider the store is the KB server, so
+an uncounted read carries `count_usage=false` as a query parameter on `GET
+/api/kb/query` and `count_usage: false` in the `POST /api/kb/prime` body (it
+is not a prime option); a server MUST then leave `use_count` and
+`last_accessed` unchanged for that read, and MUST count a read without the
+field as before. The field is additive and needs no capabilities entry:
+every server MUST accept it on both routes (a request carrying it is never
+refused for it), and a server that does not count usage ignores it, which
+only over-counts engine reads and never changes what the read returns.
+Fleet's client tolerates a server that breaks this MUST: an uncounted read
+answered with HTTP 400 is retried once without the field (that read is then
+counted), and the client logs one WARN per server naming the refusal.
+Engine reads do not stamp `last_accessed`, so time-based decay that keys on
+it counts agent reads only: an INFERRED entry citing no source file that only
+the engine reads drops to UNVERIFIED once the window passes without a
+promotion. The reference server (`src/commands/kb-server.ts`) honours
+it. Test hook: `tests/knowledge/kb-usage-counting.test.ts` (store and tool
+wrapper) and `tests/knowledge/kb-usage-counting-http.test.ts` (the http
+path against the reference server).
 
 **THE TEST HOOK.** The selector guard and both response shapes are checked
 by the round-trip harness at the request/happy-path level

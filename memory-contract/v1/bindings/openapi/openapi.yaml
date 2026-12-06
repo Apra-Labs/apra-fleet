@@ -212,6 +212,11 @@
       "status": 500
     },
     {
+      "type": "https://github.com/Apra-Labs/apra-fleet/blob/main/memory-contract/v1/taxonomy.json#E-KB-OFF",
+      "title": "A kb_* call arrived from a non-engine MEMBER session of a member that has a knowledge-bank-off dispatch running (execute_prompt kb_off: true, for a sprint launched with the knowledge bank off). The server answering the session holds the KB-off state for exactly that dispatch, so it covers sessions it serves itself (local members); a remote member's session uses its own server. Nothing is read or changed.",
+      "status": 500
+    },
+    {
       "type": "https://github.com/Apra-Labs/apra-fleet/blob/main/memory-contract/v1/taxonomy.json#E-MEMBER-VIEW-REMOTE",
       "title": "A remote MEMBER session's checkout bible could not be read from the member host (unreachable member, or the read command failed). The member view never falls back to the per-repo DB, so the call fails loudly.",
       "status": 500

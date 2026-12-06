@@ -411,6 +411,7 @@ paths:
                 target_issue: { type: string, description: "alias of issue" }
                 base_branch: { type: string, description: "alias of base" }
                 kbDemotionLoop: { type: string, enum: ["on", "off"] }
+                kb: { type: string, enum: ["on", "off"] }
                 decisionNotify:
                   description: decision-notify config (object or JSON string); see supervisor-api.md
                   oneOf: [ { type: object }, { type: string } ]
@@ -491,8 +492,14 @@ paths:
                     that role's tier; doerDefault is the tier of a doer
                     dispatch whose beads declare none; doerCeiling caps
                     escalation; premiumCapPct (integer 0..100, or null for no
-                    cap) replaces the preset's cap. Unknown keys or bad values
-                    -> 400 (field tierOverrides) before any spawn. Forwarded as
+                    cap) replaces the preset's cap; tierFallback (up | down |
+                    fail, default up) decides where a tier no member of a
+                    role serves runs. Unknown keys or bad values
+                    -> 400 (field tierOverrides) before any spawn. With
+                    tierFallback fail, a fixed role whose assigned member's
+                    declared model_tiers lack the role's tier is also a 400
+                    (field tierOverrides) naming the role and tier; doer tiers
+                    are checked by the engine after planning. Forwarded as
                     --tier-overrides. See docs/fleet-sprint-tier-policy.md.
                   type: object
                   additionalProperties: false
@@ -509,6 +516,7 @@ paths:
                     streakAssignment: { type: string, enum: [cheap, standard, premium] }
                     doerDefault: { type: string, enum: [cheap, standard, premium] }
                     doerCeiling: { type: string, enum: [cheap, standard, premium] }
+                    tierFallback: { type: string, enum: [up, down, fail] }
                     premiumCapPct:
                       type: integer
                       nullable: true

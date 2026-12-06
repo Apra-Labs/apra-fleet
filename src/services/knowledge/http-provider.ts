@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { usageCounted } from './kb-usage-counting.js';
 import type { SqliteProvider } from './sqlite-provider.js';
 import type {
   MemoryProvider,
@@ -23,6 +24,7 @@ import type {
 } from './types.js';
 
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './kb-config.js';
+import { logWarn } from '../../utils/log-helpers.js';
 import { isAbsoluteOrTraversing } from './path-validation.js';
 import { CITED_FILTER_FIELDS, hasCitedFilter, normalizeCitedFilter, type CitedFilterField } from './cited-filter.js';
 import { lookupServerSecret, lookupLiveSecret, type CredentialMeta, type LiveSecretRecord } from '../credential-store.js';
@@ -47,6 +49,10 @@ export { DEFAULT_REQUEST_TIMEOUT_MS };
 // Most entries one owner-tag lookup reads back. An owned entry beyond it is
 // reported not-found (a refusal, never a wrong promote).
 const OWNED_LOOKUP_LIMIT = 1000;
+
+// Servers already warned about refusing count_usage (one WARN per server URL
+// per process, not one per read).
+const countUsageRefusedWarned = new Set<string>();
 
 /**
  * Optional settings for HttpKbProvider. An options object rather than more
@@ -505,6 +511,14 @@ export interface KbServerCapabilities {
    * any; a server that does not list a filter is never sent it.
    */
   query_filters?: CitedFilterField[];
+  /**
+   * True when the server ranks kb_query with semantic (embedding) recall. The
+   * wire field is an optional top-level boolean (spec 2.9.1); absence or a
+   * non-boolean value reads as false here. Informational only: fleet sends
+   * the same kb_query request either way, so a server without it answers
+   * keyword-only as it always has.
+   */
+  semantic: boolean;
 }
 
 /**
@@ -516,6 +530,7 @@ export const KB_DEFAULT_CAPABILITIES: Readonly<KbServerCapabilities> = Object.fr
   contract: 'v1',
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list'] as KbRoute[],
   branch_aware: false,
+  semantic: false,
 });
 
 function defaultCapabilities(): KbServerCapabilities {
@@ -851,7 +866,7 @@ export class HttpKbProvider implements MemoryProvider {
   /**
    * GET /api/kb/capabilities exactly as the server answered it (kb_capabilities):
    * the validated body, unknown route names, query_filters and extra fields
-   * included (a query_filters that is not an array of strings is dropped),
+   * included (a query_filters that is not an array of strings, or a semantic that is not a boolean, is dropped),
    * never the normalized view capabilities() keeps for route gating. Same error semantics as that read: a server without the route
    * (404/501, or a body carrying none of contract/routes/branch_aware) yields
    * KB_DEFAULT_CAPABILITIES, a partially-typed body is E-KB-HTTP-UNSUPPORTED,
@@ -902,8 +917,14 @@ export class HttpKbProvider implements MemoryProvider {
     // strings. Such a field is dropped, so neither kb_capabilities nor route
     // gating reports a filter the server never validly listed; a well-formed
     // body is returned as the same object (byte-for-byte pass-through).
-    if ('query_filters' in caps && !isStringArray((caps as { query_filters?: unknown }).query_filters)) {
-      const { query_filters: _malformed, ...rest } = caps as Record<string, unknown>;
+    // semantic is additive the same way: a non-boolean value is dropped (read
+    // as false), never reported as a claim the server did not validly make.
+    const malformedFilters = 'query_filters' in caps && !isStringArray((caps as { query_filters?: unknown }).query_filters);
+    const malformedSemantic = 'semantic' in caps && typeof (caps as { semantic?: unknown }).semantic !== 'boolean';
+    if (malformedFilters || malformedSemantic) {
+      const rest = { ...(caps as Record<string, unknown>) };
+      if (malformedFilters) delete rest.query_filters;
+      if (malformedSemantic) delete rest.semantic;
       return rest;
     }
     return caps as Record<string, unknown>;
@@ -915,7 +936,12 @@ export class HttpKbProvider implements MemoryProvider {
     const caps = body as unknown as KbServerCapabilities;
     // Unknown route names are ignored: a newer server may list routes this client does not call.
     const routes = (caps.routes as string[]).filter((r): r is KbRoute => KNOWN_ROUTES.includes(r));
-    const read: KbServerCapabilities = { contract: caps.contract, routes, branch_aware: caps.branch_aware };
+    const read: KbServerCapabilities = {
+      contract: caps.contract,
+      routes,
+      branch_aware: caps.branch_aware,
+      semantic: (caps as { semantic?: unknown }).semantic === true,
+    };
     // query_filters is additive: absent, or not an array of strings (dropped by
     // fetchCapabilitiesBody), means the server honours no optional kb_query
     // filter. Unknown names are ignored.
@@ -1072,6 +1098,27 @@ export class HttpKbProvider implements MemoryProvider {
     return err;
   }
 
+  /**
+   * One read that should carry count_usage=false when `uncounted` (spec 4.6).
+   * Every server MUST accept the field; a server that still answers HTTP 400
+   * to it is retried once without it (the read is then counted) and WARNed
+   * about once per server, so the engine read is not lost.
+   */
+  private async uncountedRead<T>(uncounted: boolean, send: (withCountUsage: boolean) => Promise<T>): Promise<T> {
+    if (!uncounted) return send(false);
+    try {
+      return await send(true);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'HTTP_400') throw err;
+      const result = await send(false);
+      if (!countUsageRefusedWarned.has(this.baseUrl)) {
+        countUsageRefusedWarned.add(this.baseUrl);
+        logWarn('kb-http', `the KB server at ${this.displayUrl} answered HTTP 400 to a read carrying count_usage (memory-contract v1 spec 4.6 requires every server to accept it); engine reads are retried without it and counted as usage on this server.`);
+      }
+      return result;
+    }
+  }
+
   async capture(input: KBEntryInput): Promise<{ id: string; audn_decision: AudnDecision }> {
     return this.writeRequest('capture', '/api/kb/capture', input);
   }
@@ -1098,6 +1145,9 @@ export class HttpKbProvider implements MemoryProvider {
     // from an owner-tagged read.
     const tag = opts.tag ?? opts.owner_tag;
     if (tag) params.tag = tag;
+    // An engine read (usage counting off, kb-usage-counting.ts) asks the server
+    // not to count it (spec 4.6); an agent read sends nothing.
+    const uncounted = !usageCounted();
     // The cited filter (files / symbols) is sent only to a server whose
     // capabilities list it in query_filters: a server that does not would
     // ignore the unknown parameter and answer unfiltered, so the filter is
@@ -1129,7 +1179,9 @@ export class HttpKbProvider implements MemoryProvider {
       if (cited.symbols.length) params.symbols = JSON.stringify(cited.symbols);
     }
 
-    const result = await this.readRequest<KBResult>('query', 'GET', '/api/kb/query', undefined, params);
+    const result = await this.uncountedRead(uncounted, send => this.readRequest<KBResult>(
+      'query', 'GET', '/api/kb/query', undefined, send ? { ...params, count_usage: 'false' } : params,
+    ));
     return opts.owner_tag ? this.keepOwned(result, opts.owner_tag, opts.tag) : result;
   }
 
@@ -1205,8 +1257,11 @@ export class HttpKbProvider implements MemoryProvider {
   async prime(opts: PrimeOptions): Promise<PrimedContext> {
     // owner_tag is internal (never part of the contract body); it is applied
     // to the server's answer here instead.
-    const { owner_tag: ownerTag, ...body } = opts;
-    const primed = await this.readRequest<PrimedContext>('prime', 'POST', '/api/kb/prime', body);
+    const { owner_tag: ownerTag, ...rest } = opts;
+    // An engine read asks the server not to count it (spec 4.6).
+    const primed = await this.uncountedRead(!usageCounted(), send => this.readRequest<PrimedContext>(
+      'prime', 'POST', '/api/kb/prime', send ? { ...rest, count_usage: false } : rest,
+    ));
     if (!ownerTag) return primed;
     const owned = await this.ownedIds(ownerTag);
     return {

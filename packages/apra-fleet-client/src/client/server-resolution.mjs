@@ -436,7 +436,9 @@ export function withFleetAccessSecret(options = {}, env = process.env) {
  *
  * `deps.origin === 'engine'` adds `origin=engine` to the URL: the session is
  * the ENGINE acting as the member (memberCall, `apra-fleet call`), and the
- * server excludes its kb_/code_ calls from the member's session_stats counts.
+ * server excludes its kb_/code_ calls from the member's session_stats counts,
+ * and its KB reads bump no use_count/last_accessed (so kb_stats hit_rate
+ * counts agent-session reads only; memory-contract v1 spec 4.6).
  * Only those engine paths set it; any other origin value is refused.
  *
  * The server accepts a `?member=` session only with its install's member

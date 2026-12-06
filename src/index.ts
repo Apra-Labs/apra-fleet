@@ -91,6 +91,8 @@ Usage:
 } else if (arg === 'kb-server') {
   import('./commands/kb-server.js')
     .then(async m => {
+      // A long-lived KB server embeds its entries like the fleet server.
+      (await import('./services/knowledge/kb-process-role.js')).setKbProcessRole('server');
       const opts = m.parseKbServerArgs(process.argv.slice(3));
       if (opts.error) {
         console.error(`apra-fleet kb-server: ${opts.error}
@@ -157,6 +159,27 @@ ${m.KB_SERVER_USAGE}`);
     import('./cli/kb-merge-driver.js')
       .then(m => process.exit(m.runKbMergeDriver(process.argv.slice(4))))
       .catch(err => { logError('cli', `kb merge-driver failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'model') {
+    // Offline model install: verify a folder or archive against the built-in
+    // profile's pinned sha256 and place it where the model store looks.
+    import('./cli/kb-model-import.js')
+      .then(m => m.runKbModel(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb model failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'embedding') {
+    // Show/set the KB embedding model (none turns semantic search off). The
+    // developer KB tool profile hides kb_setup, so the CLI is always a way to
+    // change it; a running server re-reads the changed config on its next search.
+    import('./cli/kb-embedding.js')
+      .then(m => m.runKbEmbedding(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb embedding failed: ${err.message}`); process.exit(1); });
+  } else if (subCmd === 'embed-check') {
+    // Diagnostic: embed one text through the KB embed worker (SEA-safe check).
+    import('./cli/kb-embed-check.js')
+      .then(m => m.runKbEmbedCheck(process.argv.slice(4)))
+      .then(code => process.exit(code))
+      .catch(err => { logError('cli', `kb embed-check failed: ${err.message}`); process.exit(1); });
   } else if (subCmd === 'import') {
     // T2.2 (F4, D3): post-merge entry point for absorbing a merged bible into
     // the local KB. Thin wrapper over the same kbImport the MCP tool uses.
@@ -300,6 +323,8 @@ function reconcileStartupBusy(): void {
 }
 
 async function startStdioServer() {
+  // The long-lived server is the only process that embeds KB entries.
+  (await import('./services/knowledge/kb-process-role.js')).setKbProcessRole('server');
   const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
 
@@ -390,6 +415,8 @@ async function startStdioServer() {
 }
 
 async function startHttpServer() {
+  // The long-lived server is the only process that embeds KB entries.
+  (await import('./services/knowledge/kb-process-role.js')).setKbProcessRole('server');
   // GitHub #585 recovery: a service launch (logon, the Windows task's repeating
   // revive trigger) that keeps failing backs off instead of retrying -- and
   // writing a new fleet-<pid>.log -- every interval. See service-start-guard.ts.
@@ -551,6 +578,11 @@ async function startHttpServer() {
     try { await cleanupAuthSocket(); } catch {}
     try { closeAllConnections(); } catch {}
     try { stallDetector.stop(); } catch {}
+    // KB embed worker: terminated (bounded wait), never a hang on stop.
+    try {
+      const { shutdownEmbedder } = await import('./services/knowledge/embedding/embedder.js');
+      await shutdownEmbedder();
+    } catch {}
     process.exit(0);
   }
 

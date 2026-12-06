@@ -23,6 +23,7 @@ import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.j
 import { CURATED_CHEAP_MODELS, CURATED_STANDARD_MODELS, CURATED_PREMIUM_MODELS } from '../cli/config.js';
 import { writeAgyWorkspaceOverlays } from '../cli/install.js';
 import { validateOpenCodeModelTiers } from '../utils/opencode-model-validation.js';
+import { validateProviderModelTiers } from '../services/provider-models.js';
 import { checkRunningInstance } from '../services/singleton.js';
 import { provisionAgents, type ProvisionResult } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows } from '../services/agent-shadow.js';
@@ -33,6 +34,7 @@ import { getMemberHomeDir } from '../services/member-home.js';
 import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetInstallWarning } from '../services/member-fleet-install.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { detectVcsProviderFromRemoteUrl } from '../utils/vcs-provider-detect.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const registerMemberSchema = z.object({
   friendly_name: z.string()
@@ -76,7 +78,7 @@ export const registerMemberSchema = z.object({
     cheap: z.string().optional(),
     standard: z.string().optional(),
     premium: z.string().optional(),
-  }).optional().describe('Per-member model tier map. Keys: cheap, standard, premium. Values: model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. At least one model recommended for opencode members.'),
+  }).optional().describe('Per-member model tier map. Keys: cheap, standard, premium. Values: model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). At least one model recommended for opencode members.'),
   code_intel_provider: z.enum(['codebase-memory', 'gitnexus', 'none']).optional().describe('Code-intelligence provider for this member (default: fleet-wide config).'),
   unreservable: z.boolean().optional().describe('Mark this member as never exclusively reservable, so it can be shared by more than one sprint at once (e.g. a member filling fleet-sprint\'s shared "backlog" role). reserve/release/force_release become no-op successes and overlap guards skip it. Default: false.'),
   fleet_install: z.enum(['auto', 'skip', 'replace-full']).optional().default('auto').describe('Whether registration installs/updates apra-fleet on the member so it has its own fleet server (default "auto": probe the member, install or upgrade when missing/older, self-register it, write its per-folder apra-fleet MCP entry, verify a MEMBER session; local members only get the MEMBER-session probe; an install without the member-install marker, i.e. a full install, is never touched). "replace-full" does what "auto" does and explicitly opts in to REPLACING such a full install with a member install (backup of data and fleet.key, uninstall, member install, self-register); refused with no destructive command when the marker probe fails. "skip" performs no install and reports the probe result only. Registration succeeds either way; the result reports the recoverable fleetMcp status (re-probe with member_detail refresh:true). A requested install/upgrade that cannot happen (no release for this build, checksum or download failure, unsupported platform, full install present, ...) adds a WARNING naming the consequence, the exact reason and OS-correct manual install steps (also in fleetMcp.manualInstall).'),
@@ -283,15 +285,9 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     if (values.length === 0) {
       return '[-] model_tiers was provided but contains no models. Supply at least one model. Member was NOT registered.';
     }
-    if (values.length === 1) {
-      normalizedModelTiers = { cheap: values[0], standard: values[0], premium: values[0] };
-    } else {
-      normalizedModelTiers = { ...input.model_tiers };
-      const fallback = input.model_tiers.standard ?? input.model_tiers.cheap ?? values[0];
-      if (!normalizedModelTiers.cheap) normalizedModelTiers.cheap = fallback;
-      if (!normalizedModelTiers.standard) normalizedModelTiers.standard = fallback;
-      if (!normalizedModelTiers.premium) normalizedModelTiers.premium = normalizedModelTiers.standard;
-    }
+    // Stored as declared: the keys present are the tiers this member serves
+    // (fleet-sprint routes by them). Never fill missing tiers here.
+    normalizedModelTiers = { ...input.model_tiers };
   } else if ((input.llm_provider ?? 'claude') === 'opencode') {
     warnings.push('No model_tiers provided for opencode member -- adapter defaults will be used. Consider setting model_tiers for correct model resolution.');
   }
@@ -531,7 +527,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // runs after mkdirCheck.
     if (connResult.ok && providerName === 'agy') {
       try {
-        await ensureAgyProject(tempAgent, { persist: false });
+        const ensured = await ensureAgyProject(tempAgent, { persist: false });
+        if (ensured.modelWarning) warnings.push(ensured.modelWarning);
       } catch (e: any) {
         return `ERROR: could not create the agy project for "${input.friendly_name}": ${e?.message ?? String(e)}\nMember was NOT registered.`;
       }
@@ -561,8 +558,17 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       const { warnings: tierWarnings } = await validateOpenCodeModelTiers(tempAgent, normalizedModelTiers);
       warnings.push(...tierWarnings);
     }
+    // Providers whose CLI lists its models (agy): same check, and a member
+    // that cannot run the listing still registers, with a warning.
+    if (!skipSshOps && provider.listModelsArgs && normalizedModelTiers) {
+      const { warnings: tierWarnings } = await validateProviderModelTiers(tempAgent, provider, normalizedModelTiers);
+      warnings.push(...tierWarnings);
+    }
   } else {
     tempAgent.os = detectedOS;
+    if (normalizedModelTiers && getProvider(input.llm_provider ?? 'claude').listModelsArgs) {
+      warnings.push('model_tiers were saved without checking against the CLI\'s model list: the member is not reachable yet. Run update_member with model_tiers once it is.');
+    }
     if (isCloud && (input.llm_provider ?? 'claude') !== 'none') {
       warnings.push(`${input.llm_provider ?? 'claude'} CLI and auth not verified — run provision_llm_auth after the instance starts.`);
       warnings.push('Agent files not provisioned -- run update_member after the instance starts.');
@@ -769,6 +775,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   if (tempAgent.modelTiers) {
     const mt = tempAgent.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (claudeVersion) {
     result += `  CLI:     ${claudeVersion}\n`;

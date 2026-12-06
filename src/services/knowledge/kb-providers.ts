@@ -10,6 +10,44 @@ import { resolveRepositoryIdentity } from './repository-header.js';
 import type { MemoryProvider } from './types.js';
 import { FLEET_DIR } from '../../paths.js';
 import { logWarn } from '../../utils/log-helpers.js';
+import { getEmbedder, getEmbeddingState } from './embedding/embedder.js';
+import type { EmbedderState } from './embedding/embedder.js';
+import type { EmbedderSource } from './embedding/embed-queue.js';
+import { kbProcessRole } from './kb-process-role.js';
+
+/**
+ * Where this host's local (sqlite) KB providers get their embedder for
+ * hybrid recall and background embedding of captures: the process embedder
+ * (embedding.model in the KB config picks the model, or 'none'; the default
+ * built-in model is used when unset), but only in a process whose entry point
+ * declared the 'server' role (kb-process-role.ts). A short-lived CLI process
+ * (the post-merge `kb import` hook, other `kb` verbs) gets null: keyword-only,
+ * no model load, no download, no embed worker and no vector rebuild claim.
+ * The environment can still turn embedding off for a server with
+ * APRA_FLEET_KB_EMBED=off (keyword and anchor search are unaffected): the
+ * switch exists for sandboxes and air-gapped CI that must never attempt a
+ * model download; the test suite sets it (tests/setup.ts) and attaches fakes
+ * where it needs vectors. Never attached to HttpKbProvider: a remote KB server
+ * ranks on its own. Read when a provider is built.
+ */
+export function kbEmbedderSource(): EmbedderSource | null {
+  if (kbEmbeddingOffByEnv() || kbProcessRole() !== 'server') return null;
+  return getEmbedder;
+}
+
+/**
+ * True when this process has embedding switched off by the environment
+ * (APRA_FLEET_KB_EMBED=off). The one decision shared by provider wiring,
+ * fleet_status and kb_session_prime, so they cannot disagree.
+ */
+export function kbEmbeddingOffByEnv(): boolean {
+  return process.env.APRA_FLEET_KB_EMBED === 'off';
+}
+
+/** The embedder state to report: disabled when the environment turns embedding off, else the process embedder's. Never loads a model. */
+export function kbReportedEmbeddingState(): EmbedderState {
+  return kbEmbeddingOffByEnv() ? { state: 'disabled' } : getEmbeddingState();
+}
 
 export interface KbProviders {
   // Widened from SqliteProvider so a config-selected HttpKbProvider can be
@@ -41,6 +79,9 @@ function getGlobalProvider(): Promise<SqliteProvider> {
       const globalDir = path.join(FLEET_DIR, 'knowledge', 'global');
       fs.mkdirSync(globalDir, { recursive: true });
       const provider = new SqliteProvider(path.join(globalDir, 'kb.sqlite'));
+      // Lazy: nothing loads until the first queued entry is embedded or a
+      // query needs a vector, off the request path.
+      provider.attachEmbedder(kbEmbedderSource());
       await provider.init();
       return provider;
     })();
@@ -65,6 +106,7 @@ async function createBaseProvidersForSlug(slug: string, repoPath: string): Promi
   const projectDir = path.join(FLEET_DIR, 'knowledge', slug);
   fs.mkdirSync(projectDir, { recursive: true });
   const projectSqlite = new SqliteProvider(path.join(projectDir, 'kb.sqlite'), repoPath);
+  projectSqlite.attachEmbedder(kbEmbedderSource());
   await projectSqlite.init();
   const global = await getGlobalProvider();
   return { projectSqlite, global };
@@ -379,6 +421,26 @@ export async function getKbProviders(cwd?: string, remoteUrl?: string): Promise<
   _selections.set(key, selection);
   evictOnReject(_selections, key, selection, selection.providers);
   return selection.providers;
+}
+
+/**
+ * Close every SQLite handle this module cached (each per-slug project provider
+ * and the shared global one), then reset the caches. resetKbProviders alone
+ * only disposes HTTP providers and drops the maps, leaving the sqlite files
+ * open -- which keeps them locked on Windows, so a caller that deletes the data
+ * directory afterwards (a scratch folder) needs this instead. Never throws.
+ */
+export async function closeKbProviders(): Promise<void> {
+  const pending: Array<Promise<KbBaseProviders> | Promise<SqliteProvider>> = [..._baseProviders.values()];
+  if (_globalProvider) pending.push(_globalProvider);
+  for (const p of pending) {
+    try {
+      const resolved = await p;
+      const providers: Array<{ close(): void }> = 'projectSqlite' in resolved ? [resolved.projectSqlite] : [resolved];
+      for (const q of providers) q.close();
+    } catch { /* a build that failed holds nothing open */ }
+  }
+  resetKbProviders();
 }
 
 export function resetKbProviders(): void {

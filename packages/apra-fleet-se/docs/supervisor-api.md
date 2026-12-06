@@ -112,7 +112,7 @@ short-circuits before anything downstream runs:
    top-level keys are checked against one explicit allowlist (`issue`,
    `target_issue`, `branch`, `base`, `base_branch`, `members`, `goal`,
    `maxCycles`, `allowMissingMembers`, `requirementsFile`, `roleMap`, `budget`,
-   `phases`, `kbDemotionLoop`, `tierPolicy`, `tierOverrides`, `decisionNotify`,
+   `phases`, `kbDemotionLoop`, `kb`, `tierPolicy`, `tierOverrides`, `decisionNotify`,
    `overrideRelaunchGate`); any other key -> `400` naming it (field = the key).
    A known sprint/CLI argument the API does not take (e.g.
    `azdevops_pat_secret_name`) gets a message saying the launch API does not

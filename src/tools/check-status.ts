@@ -24,6 +24,9 @@ import { checkVersionMismatch, type VersionMismatch } from '../services/version-
 import { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { listKbScopes, knowledgeRootDir, GLOBAL_KB_SCOPE, type KbScopeLocation } from '../services/knowledge/kb-scopes.js';
 import { resolveProjectSlug } from '../services/knowledge/project-slug.js';
+import type { EmbedderState } from '../services/knowledge/embedding/embedder.js';
+import { kbReportedEmbeddingState, kbEmbeddingOffByEnv } from '../services/knowledge/kb-providers.js';
+import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
 import { readKbConfigFromDisk, kbToolProfileWarning, type KbConfigResult } from '../services/knowledge/kb-config.js';
 import { getKbHttpAuthState } from '../services/knowledge/kb-http-auth-state.js';
 import { listLiveSecrets, lookupServerSecret, lookupServerSecretMeta, lookupLiveSecret } from '../services/credential-store.js';
@@ -539,6 +542,14 @@ export interface KbHealth {
   projectProvider: 'sqlite' | 'http';
   /** The remote KB credential; present only when the KB config selects the http provider. */
   credential?: KbHttpCredentialHealth;
+  /**
+   * The local embedding model on this host (KB config embedding.model):
+   * idle (configured, loads on first use), downloading, loading, ready (with
+   * dims), disabled ('none' or APRA_FLEET_KB_EMBED=off), or failed with the reason. downloading, failed
+   * and disabled also carry the reason and the fix command. Semantic search is
+   * off unless ready; keyword and anchor search never depend on it.
+   */
+  embedding?: EmbedderState & { reason?: string; fix?: string };
   /** Present only when the configured KB tool profile is invalid: names the bad value and what to do. */
   toolProfileWarning?: string;
   /** Every project scope found on disk (including `default`, the non-git scope), sorted by slug. */
@@ -653,6 +664,17 @@ function safeCredentialHealth(config: KbConfigResult): KbHttpCredentialHealth | 
   }
 }
 
+/** The embedding state, never loading a model; undefined only if reading it failed unexpectedly. */
+function safeEmbeddingState(): (EmbedderState & { reason?: string; fix?: string }) | undefined {
+  try {
+    const state = kbReportedEmbeddingState();
+    const notice = embeddingNotice(state, kbEmbeddingOffByEnv());
+    return notice ? { ...state, reason: notice.reason, fix: notice.fix } : state;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface KbHealthOptions {
   /** Knowledge root to enumerate; defaults to FLEET_DIR/knowledge. */
   knowledgeDir?: string;
@@ -701,10 +723,12 @@ export async function kbHealthSummary(opts: KbHealthOptions = {}): Promise<KbHea
     const config = readKbConfigOrSqlite();
     const projectProvider = config.provider === 'http' ? 'http' : 'sqlite';
     const credential = safeCredentialHealth(config);
+    const embedding = safeEmbeddingState();
     const toolProfileWarning = kbToolProfileWarning();
     return {
       projectProvider,
       ...(credential ? { credential } : {}),
+      ...(embedding ? { embedding } : {}),
       ...(toolProfileWarning ? { toolProfileWarning } : {}),
       scopes,
       global,
@@ -820,11 +844,28 @@ export function liveSecretsCompactLines(list: LiveSecretHealth[]): string {
   }).join('');
 }
 
+/** Render the one compact line for the local embedding model. */
+export function kbEmbeddingCompactLine(e: EmbedderState): string {
+  const notice = embeddingNotice(e, kbEmbeddingOffByEnv());
+  if (notice) return notice.line;
+  switch (e.state) {
+    case 'ready':
+      return `kb embedding: ${e.modelId}@${e.revision} ready (${e.dims} dims)`;
+    case 'loading':
+      return `kb embedding: ${e.modelId}@${e.revision} loading`;
+    case 'idle':
+      return `kb embedding: ${e.modelId}@${e.revision} not loaded yet (downloads and loads on first use)`;
+    default:
+      return '';
+  }
+}
+
 export function kbHealthCompactLines(health: KbHealth): string {
   const credentialLine = health.credential ? `\n  ${kbCredentialCompactLine(health.credential)}` : '';
+  const embeddingLine = health.embedding ? `\n  ${kbEmbeddingCompactLine(health.embedding)}` : '';
   const toolProfileLine = health.toolProfileWarning ? `\n  ${health.toolProfileWarning}` : '';
   if (health.scopes.length === 0 && !health.global && health.errors.length === 0) {
-    return 'kb: no knowledge bases found yet (none captured on this server)' + credentialLine + toolProfileLine;
+    return 'kb: no knowledge bases found yet (none captured on this server)' + credentialLine + embeddingLine + toolProfileLine;
   }
   const nonEmpty = health.scopes.filter(s => s.totals.total > 0);
   const empty = health.scopes.filter(s => s.totals.total === 0).map(s => s.scope);
@@ -839,6 +880,7 @@ export function kbHealthCompactLines(health: KbHealth): string {
   for (const e of health.errors) lines.push(`  kb[${e.scope}]: unreadable (${e.error})`);
   if (empty.length > 0) lines.push(`  kb: empty scope(s): ${empty.join(', ')}`);
   if (health.credential) lines.push(`  ${kbCredentialCompactLine(health.credential)}`);
+  if (health.embedding) lines.push(`  ${kbEmbeddingCompactLine(health.embedding)}`);
   return lines.join('\n') + toolProfileLine;
 }
 
@@ -865,8 +907,10 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
     // A KB tool profile matters without members too, so a bad one is reported
     // here; otherwise this short form stays as it is, with no KB section.
     const toolProfileWarning = kbToolProfileWarning();
+    // An embedding model that is downloading, failed or off is shown here too.
+    const embeddingLine = embeddingNotice(safeEmbeddingState(), kbEmbeddingOffByEnv())?.line;
     if (format === 'json') {
-      const kbHealth = toolProfileWarning ? await kbHealthSummary() : null;
+      const kbHealth = toolProfileWarning || embeddingLine ? await kbHealthSummary() : null;
       return JSON.stringify({
         version: serverVersion, summary: { total: 0, online: 0, offline: 0 }, members: [],
         ...(kbHealth ? { kbHealth } : {}),
@@ -874,7 +918,7 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
       });
     }
     const noMembers = 'No members registered. Use register_member to add one.';
-    return (toolProfileWarning ? `${noMembers}\n${toolProfileWarning}` : noMembers) +
+    return [noMembers, embeddingLine, toolProfileWarning].filter((l): l is string => !!l).join('\n') +
       (liveSecrets.length > 0 ? `\n${liveSecretsCompactLines(liveSecrets)}` : '');
   }
 

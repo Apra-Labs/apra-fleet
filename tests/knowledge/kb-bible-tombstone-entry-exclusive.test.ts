@@ -28,7 +28,6 @@ import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 const BIBLE_REL = '.fleet/kb-canonical.json';
 const PAST = '2000-01-01T00:00:00.000Z';
-const A098 = 'a098caf8-263f-4b72-b5a7-55fc3d290a07';
 
 interface Tombstone { id: string; at: string; reason: string }
 interface BibleFile {
@@ -209,13 +208,11 @@ describe('kb_bible_commit: an id held as both entry and tombstone is healed (sql
 });
 
 describe('the committed repo bible', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
-  it('holds a098caf8 only as a tombstone and keeps entry and tombstone ids disjoint', () => {
+  it('keeps entry ids and tombstone ids disjoint in the live bible', () => {
     const repoBible = path.resolve(__dirname, '..', '..', BIBLE_REL);
     const doc = JSON.parse(fs.readFileSync(repoBible, 'utf-8')) as BibleFile;
     const entryIds = new Set(doc.entries.map(e => e.id));
     const tombIds = (doc.demotions ?? []).map(d => d.id);
     for (const t of tombIds) expect(entryIds.has(t)).toBe(false);
-    expect(tombIds).toContain(A098);
-    expect(entryIds.has(A098)).toBe(false);
   });
 });

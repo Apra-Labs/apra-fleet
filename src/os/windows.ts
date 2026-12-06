@@ -276,6 +276,9 @@ export class WindowsCommands implements OsCommands {
     if (model) {
       argList += ` ${provider.modelFlag(escapeWindowsArg(model))}`;
     }
+    if (opts.deniedTools?.length && provider.deniedToolsFlag) {
+      argList += ` ${provider.deniedToolsFlag(opts.deniedTools)}`;
+    }
     // Per-session member MCP config, quoted by the provider for PowerShell.
     // Appended LAST: Claude's --mcp-config is variadic.
     if (opts.mcpConfigPath && provider.mcpConfigFlag) {

@@ -242,10 +242,10 @@ describe('sprint engine over HttpKbProvider: a literal-token 401 write stays que
     });
 
     accepted = 'NOT_A_REAL_KEY-some-other-token';
-    const out = await kb.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second')] });
+    const out = await kb.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim')] });
     expect(out.captured).toBe(0);
     expect(kb.pendingCount(REPO)).toBe(2);
-    expect(logs.some(l => l.startsWith('[kb-work] WARN: KB server token refused during kb_capture for "first"')), JSON.stringify(logs)).toBe(true);
+    expect(logs.some(l => l.startsWith('[kb-work] WARN: KB server token refused during kb_capture for "first claim"')), JSON.stringify(logs)).toBe(true);
     expect(logs.some(l => /non-fatal/.test(l)), JSON.stringify(logs)).toBe(false);
 
     accepted = TOKEN;

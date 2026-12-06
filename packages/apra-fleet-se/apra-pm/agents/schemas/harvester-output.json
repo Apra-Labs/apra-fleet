@@ -25,6 +25,7 @@
       "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
       "items": {
         "type": "object",
+        "description": "Capture quality rules. The engine refuses a capture that breaks any of them and records nothing for it; the rest of the output is unaffected. No control characters, bidi controls or invisible operators (U+2060-2064); other invisible formatting characters are removed. Lengths in characters, a character of a script written without spaces (Chinese, Japanese, Thai) counting twice toward the minimums: title 8-160, summary 20-500, content 40-2000; longer text is cut. No first-person narrative words (me, my, we, our, us, I) outside quoted or backticked text. A file:line or 'line N' (or 'line N of <file>') reference needs at least one name in symbols. No double-brace placeholder tokens outside code and no credentials or token-shaped secrets. Content must add detail beyond the summary, not repeat it.",
         "required": [
           "type",
           "title",
@@ -43,16 +44,16 @@
           },
           "title": {
             "type": "string",
-            "minLength": 8
+            "minLength": 4
           },
           "summary": {
             "type": "string",
-            "minLength": 20
+            "minLength": 10
           },
           "content": {
             "type": "string",
             "description": "Full detail of the entry. REQUIRED -- kbCaptureSchema declares content as z.string().min(1), so a capture without it is rejected at the MCP boundary and persists nothing.",
-            "minLength": 40
+            "minLength": 20
           },
           "source_files": {
             "type": "array",

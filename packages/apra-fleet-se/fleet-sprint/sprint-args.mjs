@@ -104,6 +104,11 @@ const KNOWN_ARG_KEYS = new Set([
     // Off: the reviewer is offered no demotion candidates and no kb_demote is
     // issued. Any other value is rejected loudly (never a silent fallback).
     'kb_demotion_loop',
+    // KB switch for this sprint: 'on' (default when absent) or 'off'. Off: the
+    // engine skips KNOWLEDGE BANK injection, priming, candidate reads, KB
+    // writes and bible commits, and strips the KB steps from the role prompts
+    // it sends. Any other value is rejected loudly.
+    'kb',
     'tier_policy',
     'tier_overrides',
     // Multi-streak worklist dispatch mode when a develop round has more ready
@@ -536,6 +541,12 @@ export function validateArgs(args) {
         throw new Error(`[Arg Contract] Invalid kb_demotion_loop ${JSON.stringify(kbDemotionLoop)}: must be 'on' (default) or 'off'.`);
     }
 
+    // --- kb (optional, default 'on') -----------------------------------------
+    const kb = args.kb === undefined ? 'on' : args.kb;
+    if (kb !== 'on' && kb !== 'off') {
+        throw new Error(`[Arg Contract] Invalid kb ${JSON.stringify(kb)}: must be 'on' (default) or 'off'.`);
+    }
+
     // --- tier_policy / tier_overrides (optional, default balanced) -----------
     // Validated by resolveTierPolicy; the resolved policy is exposed as
     // tierPolicy. tier_overrides is an object or a JSON string of one.
@@ -624,6 +635,7 @@ export function validateArgs(args) {
         resumeModelSwitch,
         skipRegression,
         kbDemotionLoop,
+        kb,
         tierPolicy,
         tierOverrides,
         worklistEffortBudget: args.worklist_effort_budget,

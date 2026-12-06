@@ -25,6 +25,8 @@
 // DISPATCH_TOOL_CALLS_STATE_NAMESPACE.
 // =============================================================================
 
+import { kbOffDispatchWarning } from './kb-off.mjs';
+
 /** The value recorded for a count the engine could not establish. */
 export const UNKNOWN_COUNT = 'unknown';
 
@@ -154,6 +156,8 @@ export function createDispatchAccounting(deps = {}) {
         log = () => {},
         readTimeoutMs = SNAPSHOT_READ_TIMEOUT_MS,
         now = () => new Date().toISOString(),
+        // KB-off sprint: every record is checked for kb_* calls (kbOffDispatchWarning).
+        kbOff = false,
     } = deps;
     const store = Array.isArray(deps.store) ? deps.store : [];
     let seq = 0;
@@ -199,10 +203,21 @@ export function createDispatchAccounting(deps = {}) {
      * second WARN names the event tier.escalation_unavailable: the redo ran,
      * but not at the escalated tier. The workflow prices the dispatch at the
      * resolved tier.
+     *
+     * effectiveTier is the tier the dispatch actually asked the member for
+     * after tier eligibility (tier-eligibility.mjs tierFallback); when it
+     * differs from the requested tier the line carries effective_tier= and
+     * the record a `fallback` ("premium->standard"). The mismatch WARN then
+     * compares the resolved tier with the EFFECTIVE tier, so a planned
+     * fallback is not also counted as a mismatch.
      */
-    function tierRecord({ index, memberName, role, requestedTier, tierContext, resolved, failed = false }) {
+    function tierRecord({ index, memberName, role, requestedTier, effectiveTier, tierContext, resolved, failed = false }) {
         const ctx = tierContext && typeof tierContext === 'object' ? tierContext : {};
         const requested = typeof requestedTier === 'string' && requestedTier ? requestedTier : null;
+        const effective = typeof effectiveTier === 'string' && effectiveTier ? effectiveTier : requested;
+        // A dispatch naming no tier runs at the member default (standard).
+        const moved = typeof effectiveTier === 'string' && effectiveTier !== '' && effectiveTier !== requested;
+        const fallback = moved ? `${requested || 'standard'}->${effective}` : null;
         const resolvedTier = resolved && typeof resolved.resolved_tier === 'string' ? resolved.resolved_tier : null;
         const resolvedModel = resolved && typeof resolved.resolved_model === 'string' ? resolved.resolved_model : null;
         const beadIds = Array.isArray(ctx.beadIds) ? ctx.beadIds.map(String) : [];
@@ -212,20 +227,21 @@ export function createDispatchAccounting(deps = {}) {
             : [];
         // A tier name is only comparable to a tier name; a literal model id as
         // the request is not a tier request.
-        const tierRequested = requested === 'cheap' || requested === 'standard' || requested === 'premium';
+        const tierRequested = effective === 'cheap' || effective === 'standard' || effective === 'premium';
         let mismatch = null;
         // A dispatch that threw never produced a result, so a missing
         // resolved_tier is expected there and is not a mismatch.
         const dispatchFailed = failed === true && resolvedTier === null;
         if (dispatchFailed) mismatch = null;
         else if (tierRequested && resolvedTier === null) mismatch = 'no-resolved-tier';
-        else if (tierRequested && resolvedTier !== requested) mismatch = 'tier-differs';
+        else if (tierRequested && resolvedTier !== effective) mismatch = 'tier-differs';
         const who = memberName ? String(memberName) : '(unknown member)';
         const parts = [
             `role=${role || '(none)'}`,
             `member=${who}`,
             `beads=${beadIds.length ? beadIds.join(',') : '-'}`,
             `requested_tier=${requested || '-'}`,
+            ...(fallback ? [`effective_tier=${effective}`] : []),
             `resolved_tier=${resolvedTier || '-'}`,
             `resolved_model=${resolvedModel || '-'}`,
         ];
@@ -236,9 +252,11 @@ export function createDispatchAccounting(deps = {}) {
         log(`[tier] dispatch ${index}: ${parts.join(' ')}`);
         if (mismatch) {
             const got = resolvedTier === null ? 'the result carries no resolved_tier' : "it resolved to '" + resolvedTier + "'";
-            log(`[tier] WARN: dispatch ${index} to member '${who}' requested tier '${requested}' but ${got} (requested=${requested}, resolved=${resolvedTier || 'none'}).`);
+            log(`[tier] WARN: dispatch ${index} to member '${who}' requested tier '${effective}' but ${got} (requested=${effective}, resolved=${resolvedTier || 'none'}).`);
         }
-        const escalationUnavailable = mismatch === 'tier-differs' && escalations.length > 0
+        // An escalated redo that ran below its escalated tier -- because the
+        // member resolved it lower, or tier eligibility routed it lower.
+        const escalationUnavailable = escalations.length > 0 && !dispatchFailed && requested
             && TIER_ORDER.indexOf(resolvedTier) >= 0 && TIER_ORDER.indexOf(resolvedTier) < TIER_ORDER.indexOf(requested);
         if (escalationUnavailable) {
             log(`[tier] WARN tier.escalation_unavailable: dispatch ${index} redoes escalated bead(s) ` +
@@ -246,7 +264,7 @@ export function createDispatchAccounting(deps = {}) {
                 `and ran it at '${resolvedTier}' (${resolvedModel || 'unknown model'}). The escalation did not take effect; ` +
                 `register a ${requested} model on the member (model_tiers) for escalation to work.`);
         }
-        return { requested, resolved: resolvedTier, resolvedModel, beadIds, tierReasons, escalations, mismatch, escalationUnavailable };
+        return { requested, effective, fallback, resolved: resolvedTier, resolvedModel, beadIds, tierReasons, escalations, mismatch, escalationUnavailable };
     }
 
     function resolveRecord(memberName) {
@@ -267,7 +285,7 @@ export function createDispatchAccounting(deps = {}) {
          * snapshots and record the per-dispatch counts. `fn`'s result or
          * error passes through unchanged.
          */
-        async around({ memberName, role, label, requestedTier, tierContext, resolved } = {}, fn) {
+        async around({ memberName, role, label, requestedTier, effectiveTier, tierContext, resolved } = {}, fn) {
             const index = ++seq;
             const startedAt = now();
             const record = memberName ? resolveRecord(memberName) : null;
@@ -293,7 +311,7 @@ export function createDispatchAccounting(deps = {}) {
                     if (toolsReason) delta.reason = toolsReason;
                 }
                 const tier = tierRecord({
-                    index, memberName, role, requestedTier, tierContext,
+                    index, memberName, role, requestedTier, effectiveTier, tierContext,
                     resolved: typeof resolved === 'function' ? resolved() : null,
                     failed: threw,
                 });
@@ -309,6 +327,10 @@ export function createDispatchAccounting(deps = {}) {
                     reason: delta.reason,
                     tier,
                 });
+                if (kbOff) {
+                    const warning = kbOffDispatchWarning(store[store.length - 1]);
+                    if (warning) log(warning);
+                }
                 publish();
             }
         },
@@ -349,6 +371,8 @@ export function tierCounts(records) {
     let escalations = 0;
     let mismatches = 0;
     let escalationUnavailable = 0;
+    // "requested->effective" -> count, for dispatches tier eligibility moved.
+    const fallbacks = {};
     for (const r of Array.isArray(records) ? records : []) {
         const t = r && r.tier;
         if (!t) continue;
@@ -358,8 +382,9 @@ export function tierCounts(records) {
         if (Array.isArray(t.escalations)) escalations += t.escalations.length;
         if (t.mismatch) mismatches++;
         if (t.escalationUnavailable) escalationUnavailable++;
+        if (t.fallback) fallbacks[t.fallback] = (fallbacks[t.fallback] || 0) + 1;
     }
-    return { perTier, escalations, mismatches, escalationUnavailable };
+    return { perTier, escalations, mismatches, escalationUnavailable, fallbacks };
 }
 
 /** Text lines for the sprint summary's tier section. Pure. */
@@ -372,6 +397,10 @@ export function formatTierSummary(records) {
         `- Tier mismatches (resolved tier differs from the request, or none reported): ${c.mismatches}.`,
         ...(c.escalationUnavailable
             ? [`- Escalated redos that ran below their escalated tier (tier.escalation_unavailable): ${c.escalationUnavailable}.`]
+            : []),
+        // Only when tier eligibility moved a dispatch (tierFallback).
+        ...(Object.keys(c.fallbacks).length > 0
+            ? [`- Tier fallbacks: ${Object.entries(c.fallbacks).map(([k, n]) => `${k} ${n}`).join(', ')}.`]
             : []),
     ];
 }

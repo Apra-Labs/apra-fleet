@@ -44,13 +44,16 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
+import { beginMemberKbOff, kbOffDeniedToolNames } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
-import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal } from '../providers/provider.js';
+import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal, InvalidModelRejection } from '../providers/provider.js';
 import { isMaxTurnsResponse } from '../providers/provider.js';
+import { listProviderModels, forgetProviderModels, pickFallbackModel, describeAvailableModels } from '../services/provider-models.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
+import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
 import { queryMemberToolErrors, defaultMemberErrorQueryDeps, type MemberErrorQueryDeps, type ToolErrorsReport } from '../services/member-error-query.js';
 
@@ -96,7 +99,7 @@ export interface ExecutePromptStructured {
     // substitutions, provider none, named agent file missing, and interactive-
     // session delivery/timeout/death failures (interactive_failed: the prompt may
     // have been delivered, so it carries no dispatched:false).
-    | 'secret_in_prompt' | 'invalid_arguments' | 'substitution_failed' | 'provider_none' | 'agent_file_not_found' | 'interactive_failed';
+    | 'secret_in_prompt' | 'invalid_arguments' | 'substitution_failed' | 'provider_none' | 'agent_file_not_found' | 'interactive_failed' | 'invalid_model';
   // The LLM's actual reply text on success. Callers that dispatch execute_prompt
   // via an MCP client only ever see structuredContent (the content array is
   // dropped when structuredContent is also present) -- this field exists so the
@@ -161,13 +164,32 @@ export interface ExecutePromptStructured {
   toolErrors?: ToolErrorsReport;
   /** The tier that actually ran (cheap|standard|premium): the member's model_tiers
    *  key that supplied resolved_model. Equals the requested tier keyword ('standard'
-   *  when model omitted) unless the member lacks that tier and fell back to another,
-   *  in which case it names the fallback tier. null when the caller passed a literal
+   *  when model omitted) unless the member lacks that tier, in which case it names
+   *  the nearest tier the member serves (round down first, then up). null when the caller passed a literal
    *  model id. Present on every result that got as far as model resolution. */
   resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
-  /** Concrete model string actually passed to the provider. */
+  /** Concrete model string actually passed to the provider -- after a model
+   *  fallback (see modelFallback), the fallback that ran. */
   resolved_model?: string;
+  /** Present when the provider CLI refused the requested model and the
+   *  dispatch was retried once on the first model the CLI lists: names both
+   *  and says which setting to fix. A warning on whatever result follows. */
+  modelFallback?: ModelFallbackWarning;
+  /** Present on an 'invalid_model' failure: the refused model, the fallback
+   *  tried (when one was), and the models the CLI accepts. */
+  requestedModel?: string;
+  fallbackModel?: string;
+  availableModels?: string[];
+  /** Warnings raised while preparing the dispatch (e.g. the member's agent
+   *  project re-created on a fallback model). Also in the text as [WARN]. */
+  warnings?: string[];
   [key: string]: unknown;
+}
+
+export interface ModelFallbackWarning {
+  requestedModel: string;
+  fallbackModel: string;
+  message: string;
 }
 
 /** Failure classes that win over a permission denial carried in the same
@@ -246,6 +268,17 @@ export const executePromptSchema = z.object({
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
     'is also set.'
+  ),
+  kb_off: z.boolean().optional().describe(
+    'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
+    'true = the dispatched session is denied every kb_* tool where the provider CLI has a per-dispatch ' +
+    'deny flag (claude), whichever server the session connects to. On THIS server, for exactly the duration ' +
+    'of this call, member sessions opened for this member (not engine-origin ones) list no kb_* tools and a ' +
+    'kb_* call from one is refused with E-KB-OFF naming the KB-off sprint (sprint_id when given); this ' +
+    'covers local members only, since the session of a remote member uses its own server. A remote member on a ' +
+    'provider without a deny flag is not gated: a WARN is logged. The state is cleared when this call ends, ' +
+    'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
+    'Omitted/false = unchanged behavior.'
   ),
 }).strict();
 
@@ -416,23 +449,21 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
   }
 }
 
-type ModelTier = 'cheap' | 'standard' | 'premium';
-const MODEL_TIERS: readonly ModelTier[] = ['cheap', 'standard', 'premium'];
-
 /**
  * The model a tier request resolves to on a member, and the tier that model
- * actually belongs to. A member whose model_tiers lacks the requested tier
- * falls back to standard, then cheap, then its first configured model; `tier`
- * then names the fallback (null when that first model sits under a key that
- * is not a tier name), so a caller can see the request was not honoured.
+ * actually belongs to. The tiers a member serves are the keys of its
+ * model_tiers; a request for a tier it does not serve resolves to the NEAREST
+ * served tier, rounding down first, then up (nearestServedTier) -- never a
+ * refusal, so direct calls outside sprints keep working. `tier` names the
+ * tier that runs, so a caller can see the request was not honoured.
  */
 export function resolveTierForMember(agent: Agent, tier: string, provider: ProviderAdapter): { tier: ModelTier | null; model: string } {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
     const t = tier as keyof typeof memberTiers;
     if (memberTiers[t]) return { tier: tier as ModelTier, model: memberTiers[t] as string };
-    if (memberTiers.standard) return { tier: 'standard', model: memberTiers.standard };
-    if (memberTiers.cheap) return { tier: 'cheap', model: memberTiers.cheap };
+    const nearest = (MODEL_TIERS as readonly string[]).includes(tier) ? nearestServedTier(memberTiers, tier as ModelTier) : null;
+    if (nearest) return { tier: nearest, model: memberTiers[nearest] as string };
     const first = Object.entries(memberTiers).find(([, v]) => Boolean(v));
     const key = first ? first[0] : null;
     return {
@@ -806,7 +837,15 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
 }
 
 /** Output-only: the tier that actually ran and the concrete model passed to the provider. */
-interface PromptResolution { resolved_tier?: 'cheap' | 'standard' | 'premium' | null; resolved_model?: string }
+interface PromptResolution {
+  resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
+  resolved_model?: string;
+  /** Set when the CLI refused the requested model and the dispatch ran on a fallback. */
+  model_fallback?: ModelFallbackWarning;
+  /** Warnings raised while preparing the dispatch (e.g. member setup redone
+   *  on a fallback model), surfaced on whatever result follows. */
+  warnings?: string[];
+}
 
 /**
  * The concrete model id a dispatch ran on (after tier mapping) is stamped onto
@@ -820,11 +859,16 @@ async function executePromptResolved(input: ExecutePromptInput, extra: any, trac
   const resolution: PromptResolution = {};
   const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
   let result: string | ExecutePromptResult;
+  // kb_off: mark the member KB-off for exactly this call (released in the
+  // finally, however the call ends).
+  const releaseKbOff = beginKbOffForDispatch(input);
   try {
     result = await executePromptImpl(input, extra, tap, resolution, track);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
+  } finally {
+    releaseKbOff?.();
   }
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
@@ -839,6 +883,22 @@ async function executePromptResolved(input: ExecutePromptInput, extra: any, trac
       },
     };
   }
+  if (typeof result === 'object' && result !== null && resolution.warnings?.length) {
+    result = {
+      ...result,
+      text: `${result.text}${resolution.warnings.map(w => `
+
+[WARN] ${w}`).join('')}`,
+      structuredContent: { ...(result.structuredContent ?? {}), warnings: [...resolution.warnings] },
+    };
+  }
+  if (typeof result === 'object' && result !== null && resolution.model_fallback) {
+    result = {
+      ...result,
+      text: `${result.text}\n\n[WARN] ${resolution.model_fallback.message}`,
+      structuredContent: { ...(result.structuredContent ?? {}), modelFallback: resolution.model_fallback },
+    };
+  }
   if (tap.model && result && typeof result === 'object' && result.structuredContent
       && result.structuredContent.model === undefined) {
     // Prefer the id the provider itself reported; fall back to the id/alias
@@ -848,6 +908,14 @@ async function executePromptResolved(input: ExecutePromptInput, extra: any, trac
     return { ...result, structuredContent: { ...result.structuredContent, model, modelSource } };
   }
   return result;
+}
+
+/** Begin the member's KB-off hold for a kb_off dispatch; undefined when none applies. */
+function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefined {
+  if (input.kb_off !== true) return undefined;
+  const agentOrError = resolveMember(input.member_id, input.member_name);
+  if (typeof agentOrError === 'string') return undefined;
+  return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
 async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution, track: DispatchTrack): Promise<string | ExecutePromptResult> {
@@ -1235,7 +1303,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   let agyProjectId: string | undefined;
   if (agent.llmProvider === 'agy') {
     try {
-      agyProjectId = (await ensureAgyProject(agent)).projectId;
+      const ensured = await ensureAgyProject(agent);
+      agyProjectId = ensured.projectId;
+      if (ensured.modelWarning) (resolution.warnings ??= []).push(ensured.modelWarning);
     } catch (e: any) {
       inFlightAgents.delete(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
@@ -1514,7 +1584,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     fork: forkDescriptor,
     projectId: agyProjectId,
     ...(sessionMcpPath ? { mcpConfigPath: sessionMcpPath } : {}),
+    // kb_off: the provider CLI denies the kb_* tools to the session, whichever
+    // server answers it (a remote member's own server never sees the hold).
+    ...(input.kb_off === true && provider.deniedToolsFlag ? { deniedTools: kbOffDeniedToolNames() } : {}),
   };
+  if (input.kb_off === true && !provider.deniedToolsFlag && agent.agentType !== 'local') {
+    scope.warn(`kb_off: provider ${provider.name} cannot deny tools per dispatch; this remote member's session still lists the kb_* tools (its kb_* calls show in session_stats)`);
+  }
 
   // apra-fleet issue #390: session log paths live on the MEMBER's machine, under
   // the MEMBER's home directory, joined with the MEMBER's OS convention. Before
@@ -2000,7 +2076,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       });
       recordSessionUsage(p.sessionId ?? expectedSid, p.usage);
       if (budgetScope) {
-        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
       }
     }
     return {
@@ -2055,7 +2131,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         tokenUsage: { input: prev.input + p.usage.input_tokens, output: prev.output + p.usage.output_tokens },
       });
       recordSessionUsage(p.sessionId ?? mintedId, p.usage);
-      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
     }
   };
   // Every provider.parseResponse in the dispatch path goes through this, so
@@ -2152,6 +2228,89 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     let parsed = parseDispatch(result);
     if (parsed.usage) _epUsage = parsed.usage;
     {
+      const usageLimitResult = checkUsageLimit(result, parsed);
+      if (usageLimitResult) return usageLimitResult;
+    }
+
+    // The provider CLI refused the model before running any turn (a provider
+    // whose refusal would otherwise parse as a reply implements
+    // detectInvalidModel). Retry ONCE on the first model the CLI lists, in the
+    // same session (no turn ran, so nothing is lost), and report the swap
+    // loudly; never hand the refusal back as a success. Checked before the
+    // stale-session/overload retries so they never repeat the refused model.
+    const rejection = provider.detectInvalidModel?.(result, parsed) ?? null;
+    if (rejection) {
+      const rejectedModel = resolvedModel;
+      const fixHint = resolution.resolved_tier === null
+        ? 'the model passed to execute_prompt, or the member\'s model_tiers with update_member'
+        : agent.modelTiers
+          ? 'the member\'s model_tiers with update_member'
+          : 'the member\'s model_tiers with update_member (it has none, so the server\'s tier defaults or config overrides chose this model)';
+      // The listing shares the call's time budget: skipped once it is spent,
+      // and never allowed to outlast what remains of it.
+      const listBudget = retryBudget();
+      const catalog = listBudget.exhausted
+        ? null
+        : await listProviderModels(agent, provider, undefined, { cache: true, timeoutMs: listBudget.maxTotalMs });
+      const fallback = pickFallbackModel(rejectedModel, rejection, catalog);
+      const invalidModelFailure = (exitCode: number, why: string, lastRejection: InvalidModelRejection, tried?: string): ExecutePromptResult => {
+        const available = describeAvailableModels(lastRejection, catalog);
+        _epExitCode = exitCode;
+        _epError = `invalid model: ${rejectedModel}`;
+        logWarn('execute_prompt', `"${agent.friendlyName}": the ${provider.name} CLI rejected model "${rejectedModel}"${tried ? ` and the fallback "${tried}"` : ''} -- ${why}`, agent);
+        return {
+          text: `[FAIL] execute_prompt on "${agent.friendlyName}": the ${provider.name} CLI does not accept model "${rejectedModel}"${tried ? `, nor the fallback "${tried}"` : ''} (${why}). Update ${fixHint}.\n`
+            + (available.length ? `Valid models:\n${available.map(m => `  - ${m}`).join('\n')}\n` : '')
+            + `${provider.name} said: ${lastRejection.message}`,
+          structuredContent: {
+            isError: true,
+            reason: 'invalid_model',
+            requestedModel: rejectedModel,
+            ...(tried ? { fallbackModel: tried } : {}),
+            availableModels: available,
+          },
+        };
+      };
+      if (listBudget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
+      if (!fallback) {
+        const listCmd = provider.listModelsArgs ? provider.cliCommand(provider.listModelsArgs()) : 'the model listing';
+        return invalidModelFailure(result.code, catalog ? 'no other model is listed' : `"${listCmd}" could not be run to find another`, rejection);
+      }
+      const budget = retryBudget();
+      if (budget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
+      scope.info(`[${rejectedModel}] retrying -- model rejected by the CLI, falling back to ${fallback}`);
+      await tryKillPid(agent, strategy, cmds);
+      promptOpts.model = fallback;
+      resolvedModel = fallback;
+      parseCtx.model = fallback;
+      // Stamped BEFORE the retry runs: a typed failure that ends it (the
+      // max_total_s ceiling killing the retry) still names the fallback as the
+      // model that ran and carries the warning. Undone if the fallback is
+      // refused too, since then it never ran.
+      const refusedResolvedModel = resolution.resolved_model;
+      const refusedTapModel = tap.model;
+      resolution.resolved_model = fallback;
+      tap.model = fallback;
+      resolution.model_fallback = {
+        requestedModel: rejectedModel,
+        fallbackModel: fallback,
+        message: `Model "${rejectedModel}" is not accepted by the ${provider.name} CLI on "${agent.friendlyName}"; this dispatch ran on "${fallback}" (the first model the CLI lists) instead. Update ${fixHint}.`,
+      };
+      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), budget.timeoutMs, budget.maxTotalMs);
+      parsed = parseDispatch(result);
+      if (parsed.usage) _epUsage = parsed.usage;
+      const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
+      if (retryRejection) {
+        resolution.resolved_model = refusedResolvedModel;
+        tap.model = refusedTapModel;
+        delete resolution.model_fallback;
+        forgetProviderModels(agent, provider);
+        return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
+      }
+      // The fallback ran: every result from here on (success, or a later
+      // typed failure) names it as the model that ran and carries the warning
+      // (stamped by executePrompt from `resolution`).
+      logWarn('execute_prompt', resolution.model_fallback.message, agent);
       const usageLimitResult = checkUsageLimit(result, parsed);
       if (usageLimitResult) return usageLimitResult;
     }
@@ -2472,7 +2631,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // band, and nothing happens at all when no budget is configured.
     let budgetUsage: BudgetUsageBlock | undefined;
     if (budgetScope && parsed.usage) {
-      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage });
+      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage, model: resolution.model_fallback?.fallbackModel });
       if (postBudget?.warned) budgetUsage = postBudget.block;
     }
 

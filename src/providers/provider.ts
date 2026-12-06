@@ -191,6 +191,10 @@ export interface PromptOptions {
    *  `--mcp-config <file>`), already written by the caller. Ignored by
    *  providers without {@link ProviderAdapter.mcpConfigFlag}. */
   mcpConfigPath?: string;
+  /** Tool names the dispatched session must not be given (Claude:
+   *  `--disallowedTools`). Ignored by providers without
+   *  {@link ProviderAdapter.deniedToolsFlag}; the caller checks for it. */
+  deniedTools?: string[];
 }
 
 /**
@@ -465,6 +469,24 @@ export function suggestedGrantForDenial(item: PermissionDenialItem): string | un
 }
 
 /** Context parseResponse may use; providers that do not need it ignore it. */
+/** One model a provider CLI accepts: the id passed to its model flag, and the
+ *  human-readable name the CLI prints next to it, when it prints one. */
+export interface ModelCatalogEntry {
+  id: string;
+  displayName?: string;
+}
+
+/** A provider CLI's refusal of the requested model (see detectInvalidModel). */
+export interface InvalidModelRejection {
+  /** The model the CLI says it rejected, when the message names it. */
+  requestedModel?: string;
+  /** The model names the rejection lists as available, in the CLI's order
+   *  (these may be display names, not ids). */
+  availableNames: string[];
+  /** The rejection text, trimmed. */
+  message: string;
+}
+
 export interface ParseResponseContext {
   /** The member's OS (e.g. agy's permission-denial hint differs on Windows). */
   agentOs?: 'linux' | 'macos' | 'windows';
@@ -600,6 +622,10 @@ export interface ProviderAdapter {
    *  version and writes the option only at or above this, logging a WARN
    *  otherwise. Optional: providers without one never get the option. */
   mcpAlwaysLoadMinVersion?(): string;
+  /** The CLI flag that removes `names` from the dispatched session's tools.
+   *  Same placement rule as mcpConfigFlag (after every positional argument).
+   *  Optional: a provider without one cannot deny a tool per dispatch. */
+  deniedToolsFlag?(names: string[]): string;
 
   // Permission bypass flag
   skipPermissionsFlag(): string;
@@ -703,6 +729,20 @@ export interface ProviderAdapter {
   modelTiers(): Record<'cheap' | 'standard' | 'premium', string>;
   modelForTier(tier: 'cheap' | 'standard' | 'premium'): string;
   modelFlag(model: string): string;
+
+  /** Arguments of the CLI subcommand that lists the models this CLI accepts
+   *  (run through OsCommands.agentCommand, so the member's OS and shell decide
+   *  the wrapper). Omitted by providers whose CLI has no such listing. */
+  listModelsArgs?(): string;
+  /** Parses the output of the listModelsArgs() command into the model catalog,
+   *  in the order the CLI printed it. Present whenever listModelsArgs is. */
+  parseModelList?(output: string): ModelCatalogEntry[];
+  /** Recognises the CLI's "unknown model" rejection in a dispatch result, which
+   *  may otherwise parse as a successful reply. Returns null for any other
+   *  result. execute_prompt answers a rejection by retrying once with the first
+   *  model of the catalog, or by failing with reason 'invalid_model'. Omitted
+   *  by providers whose rejection already fails the dispatch. */
+  detectInvalidModel?(result: SSHExecResult, parsed: ParsedResponse): InvalidModelRejection | null;
 
   // Agent directory resolution
   /** Returns the project-relative and home-relative paths for an agent file.

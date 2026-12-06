@@ -30,6 +30,9 @@ const ROWS = [
     { reason: 'preflight_offline', nonRetryable: false, auth: false, infra: true },
     { reason: 'preflight_auth_missing', nonRetryable: true, auth: true, infra: false },
     { reason: 'preflight_auth_expired', nonRetryable: true, auth: true, infra: false },
+    // Not a preflight code: the CLI refused the model (and its fallback).
+    // Retrying repeats the refusal, and provision_llm_auth cannot fix it.
+    { reason: 'invalid_model', nonRetryable: true, auth: false, infra: false },
 ];
 
 describe('errors.mjs -- preflight_* reason classification', () => {

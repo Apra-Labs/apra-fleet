@@ -1230,8 +1230,9 @@ describe('kb_capture supersedes needs the kb_maintainer grant to retire a CONFIR
 // tests (the plain session neither lists nor can call it).
 describe('kb_capabilities in member sessions', KB_GIT_SUITE, () => {
   const fx = useKbMemberRepo();
-  // Every answer also carries the answering fleet server's own build.
-  const expected = { ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), fleet_build: fleetBuild() };
+  // Every answer also carries the answering fleet server's own build. Embedding
+  // is off in this process (APRA_FLEET_KB_EMBED=off), so semantic is false.
+  const expected = { ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), semantic: false, fleet_build: fleetBuild() };
 
   it('a member session without the kb_maintainer grant lists and calls kb_capabilities', async () => {
     const handle = await startServer();

@@ -75,6 +75,9 @@
                 "type": "string"
               }
             },
+            "semantic": {
+              "type": "boolean"
+            },
             "fleet_build": {
               "type": "object",
               "properties": {

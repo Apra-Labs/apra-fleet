@@ -59,6 +59,8 @@ import { resultText, toolErrorText } from './mcp-result.mjs';
 import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMemberKind } from './member-target.mjs';
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
+import { KB_USAGE_ROLES, recordKbUsage, buildKbUsageReport } from './kb-usage.mjs';
+import { createKbOffInjection, withoutKbSchemaFields, withKbOffNotice, KB_OFF_LOG_LINE } from './kb-off.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -102,9 +104,10 @@ import {
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget } from './sprint-args.mjs';
-import { verifyBeadsIdentity, createBeadsIdentityProber, BEADS_READING_ROLES } from './beads-identity-check.mjs';
+import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
+import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
@@ -157,7 +160,7 @@ import { runPlanPhase } from './phases/plan.mjs';
 // already incremented; see each module's header for where its boundary is
 // drawn and why the loop control around it stayed here.
 import { runReplanPhase } from './phases/replan.mjs';
-import { runDevelopPhase } from './phases/develop.mjs';
+import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 // apra-fleet-3swo.6.5: the next two phase() boundaries -- the per-round Review
 // and the per-cycle Deploy. Review still runs inside the Develop/Review round
 // loop (so it too takes `devRounds` already incremented) and hands back the
@@ -339,6 +342,7 @@ import {
 } from './verify-block.mjs';
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
+import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, formatDoerTierRefusal, TierEligibilityError } from './tier-eligibility.mjs';
 import { holdTierEscalations } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
@@ -630,6 +634,12 @@ async function gitRefPathCmd(memberShell, memberName, gitCommand) {
     return (await memberShell(memberName)).gitRefPathCommand(gitCommand);
 }
 
+// The member record ({id, name, type}) a member-init record resolved, or null.
+function memberInitRecord(records, name) {
+    const r = Array.isArray(records) ? records.find((x) => x && x.member === name) : null;
+    return r && typeof r.memberId === 'string' && r.memberId ? { id: r.memberId, name, type: r.type || undefined } : null;
+}
+
 // Factory for kbWork.demotionCandidates()'s branchWithdrawals callback: the
 // entries an EARLIER final review on this sprint branch withdrew, so a
 // relaunched sprint's final review can hold (restore) one. A withdrawal is a
@@ -743,6 +753,35 @@ function createBaseBibleIds({ command, bibleFile = '.fleet/kb-canonical.json', m
     };
 }
 export { createBaseBibleIds };
+
+// Factory for kbWork's bibleEntriesById callback: the entries the sprint
+// branch's committed bible (`git show HEAD:<bible>` on the maintainer, which
+// the candidate read has just fast-forwarded) carries for the given ids, as
+// candidate rows. A bible entry is CONFIRMED by definition. No bible on the
+// branch: no rows; an unreadable one: ok:false.
+function createBibleEntriesById({ command, bibleFile = '.fleet/kb-canonical.json', memberShell }) {
+    return async (memberName, ids) => {
+        const want = new Set(Array.isArray(ids) ? ids : []);
+        const cmd = await gitRefPathCmd(memberShell, memberName, `git show HEAD:${bibleFile}`);
+        const res = await command(cmd, { member_name: memberName, silent: true, failSoft: true });
+        if (!res || !res.ok) {
+            const ls = await command(`git ls-tree --name-only HEAD -- ${bibleFile}`, { member_name: memberName, silent: true, failSoft: true });
+            if (ls && ls.ok && String(ls.output || '').trim() === '') return { ok: true, rows: [] };
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}' failed${failedCommandDetail(res)}` };
+        }
+        let doc;
+        try {
+            doc = JSON.parse(String(res.output || ''));
+        } catch {
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}': not a readable bible` };
+        }
+        const rows = (doc && Array.isArray(doc.entries) ? doc.entries : [])
+            .filter((e) => e && typeof e.id === 'string' && want.has(e.id))
+            .map((e) => ({ ...e, confidence: typeof e.confidence === 'string' ? e.confidence : 'CONFIRMED' }));
+        return { ok: true, rows };
+    };
+}
+export { createBibleEntriesById };
 
 // The PR body's "KB changes on merge" report at publish and at abort:
 // kbWork.kbChangesOnMerge() (this run's verdicts plus the withdrawn tombstones
@@ -1264,7 +1303,10 @@ async function runSprintCycle(context) {
     // from the reservation's OWNING sprint, even when it dispatches through a
     // shared fleet HTTP singleton with no per-sprint identity of its own. One
     // wrapper covers every call site in this file; an explicit `sprint_id` in an
-    // individual call's opts wins via the spread order.
+    // individual call's opts wins via the spread order. In a KB-off sprint
+    // (launch option kb=off) every dispatch also carries kb_off: true, so the
+    // fleet server serves the dispatched member sessions no kb_* tool for the
+    // duration of the dispatch (src/services/kb-off-members.ts).
     //
     // KB audit follow-up: this wrapper is also where the KNOWLEDGE BANK block
     // reaches the roles whose prompt builders do not place it themselves.
@@ -1298,6 +1340,15 @@ async function runSprintCycle(context) {
     // Assigned once kbPriming exists (below); until then (no dispatch can run
     // before it) a pass-through.
     let dispatchAccounting = { around: (_info, fn) => fn() };
+    // Launch-time tier routing (tier-eligibility.mjs), built once the role ->
+    // member mapping is resolved below. Until then (no dispatch runs before
+    // it) and when no assigned member declares model_tiers, every request
+    // passes through unchanged.
+    let tierRouting = null;
+    // Doer-tier WARNs already logged (checked once per cycle after planning).
+    const loggedDoerTierWarnings = new Set();
+    // Unserved-dispatch WARNs already logged (tierFallback=fail only).
+    const loggedUnservedDispatchWarnings = new Set();
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -1316,8 +1367,12 @@ async function runSprintCycle(context) {
         // tier_context is engine-internal (bead ids, tierReason, escalations
         // for the tier log line); it never reaches the workflow agent.
         const { tier_context: tierContext, ...optsRest } = opts;
-        opts = optsRest;
-        let finalPrompt = prompt;
+        // KB-off sprint: every dispatch carries execute_prompt kb_off: true
+        // (an explicit kb_off in a call site's opts wins).
+        // Its prompts also open with the KB-off notice the role agent
+        // definitions gate their knowledge-bank steps on.
+        opts = validated.kb === 'off' ? { kb_off: true, ...optsRest } : optsRest;
+        let finalPrompt = withKbOffNotice(validated.kb === 'off', prompt);
         if (opts.agentType && KB_BLOCK_ROLES.has(opts.agentType)
             && !KB_SELF_INJECTING_ROLES.has(opts.agentType) && opts.member_name) {
             // Only planner and plan-reviewer reach here (KB_BLOCK_ROLES minus
@@ -1335,7 +1390,7 @@ async function runSprintCycle(context) {
                     captureChannel,
                 })
                 : kbKnowledgeBlock(kbPriming.knowledgeOf(opts.member_name), { captureChannel });
-            if (block) finalPrompt = prompt + '\n\n' + block;
+            if (block) finalPrompt = finalPrompt + '\n\n' + block;
         }
         return withKbDispatchLifecycle(opts.member_name, async () => {
             try {
@@ -1346,12 +1401,34 @@ async function runSprintCycle(context) {
                 // resolved_model for the per-dispatch tier log line.
                 let resolvedTierInfo = null;
                 opts.onResolvedTier = (r) => { resolvedTierInfo = r; };
+                // Tier eligibility: the dispatch asks the member for the tier
+                // it serves under tierFallback; the [tier] line shows both.
+                // A dispatch naming no tier runs at the member default,
+                // standard, so that is the tier checked.
+                const requestedTier = opts.model;
+                let effectiveTier = requestedTier;
+                if (tierRouting && tierRouting.active && opts.member_name) {
+                    const checkedTier = requestedTier === undefined ? 'standard' : requestedTier;
+                    const eff = tierRouting.effectiveTier(opts.member_name, checkedTier);
+                    if (requestedTier === undefined ? eff !== 'standard' : eff !== requestedTier) {
+                        effectiveTier = eff;
+                        opts = { ...opts, model: eff };
+                    }
+                    // Under fail: loud (once per role+member+tier) when a
+                    // dispatch the routing checks did not cover runs unserved.
+                    const unservedWarn = tierRouting.unservedDispatchWarning(opts.member_name, checkedTier, opts.agentType);
+                    if (unservedWarn && !loggedUnservedDispatchWarnings.has(unservedWarn)) {
+                        loggedUnservedDispatchWarnings.add(unservedWarn);
+                        log(unservedWarn);
+                    }
+                }
                 return await dispatchAccounting.around(
                     {
                         memberName: opts.member_name,
                         role: opts.agentType,
                         label: opts.label,
-                        requestedTier: opts.model,
+                        requestedTier,
+                        effectiveTier,
                         tierContext,
                         resolved: () => resolvedTierInfo,
                     },
@@ -1467,6 +1544,7 @@ async function runSprintCycle(context) {
     const sprintState = createSprintState({
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
         log,
+        publishState: typeof publishState === 'function' ? publishState : undefined,
     });
     // One-step tier escalations (tier-escalation.mjs), held on the run
     // context like the tier policy so a resume never escalates a bead twice.
@@ -1752,7 +1830,14 @@ async function runSprintCycle(context) {
     // constructs nothing extra.
     let memberCaller = context.memberCall ?? null;
     const canMemberCall = !!memberCaller || !!(args && typeof args.callTool === 'function');
-    const kbMemberCall = canMemberCall
+    // KB switch for this sprint (launch option kb). Off: every KB client below
+    // is built without a member channel, so it is inert -- no kb_* call, no
+    // priming, no candidate read, no KB write, no bible commit -- the injection
+    // is a stub that adds no block, and the role output schemas lose their kb_*
+    // fields. Non-KB member calls (code index, session stats) are unaffected.
+    const kbOff = validated.kb === 'off';
+    if (kbOff) log(KB_OFF_LOG_LINE);
+    const memberCallFn = canMemberCall
         ? (member, tool, toolArgs, callOpts) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             // callOpts carries the kb_maintainer grant (kb.mjs passes it only
@@ -1762,6 +1847,7 @@ async function runSprintCycle(context) {
                 : memberCaller.memberCall(member, tool, toolArgs, callOpts);
         }
         : undefined;
+    const kbMemberCall = kbOff ? undefined : memberCallFn;
     // One beads-identity prober per run, shared by kb_maintainer selection
     // (which reads each member's origin remote from it) and the beads identity
     // precondition below: each member's probes run once, never twice.
@@ -1796,17 +1882,19 @@ async function runSprintCycle(context) {
     // context (context.memberInit) and in the published viewer state. The
     // KNOWLEDGE BANK injection does not read them: it is on for every member.
     // context.memberInitProbe is the test seam.
-    const kbListTools = canMemberCall
+    const memberToolsList = canMemberCall
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             if (typeof memberCaller.listTools !== 'function') throw new Error('member session channel has no listTools');
             return memberCaller.listTools(member);
         }
         : undefined;
+    // The KB clients' listTools: absent when the KB is off.
+    const kbListTools = kbOff ? undefined : memberToolsList;
     // The member-call --kb-maintainer capability verdict (cached per member on
     // the same memberCaller the KB writes use): member-init warns about a
     // remote kb_maintainer whose install cannot open the grant.
-    const kbMaintainerCapability = canMemberCall
+    const kbMaintainerCapability = canMemberCall && !kbOff
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             return typeof memberCaller.kbMaintainerCapability === 'function' ? memberCaller.kbMaintainerCapability(member) : 'inconclusive';
@@ -1816,8 +1904,9 @@ async function runSprintCycle(context) {
         members: physicalMembers,
         roleMap: validated.roleMap,
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
-        memberCall: kbMemberCall,
-        listTools: kbListTools,
+        memberCall: memberCallFn,
+        kbOff,
+        listTools: memberToolsList,
         fleetApi: sprintState.fleetApi,
         kbMaintainers: () => context.kbMaintainers,
         kbMaintainerCapability,
@@ -1862,12 +1951,16 @@ async function runSprintCycle(context) {
     // reads themselves are not counted); records land in sprint state and
     // are published to the viewer. context.dispatchAccounting is a test seam.
     dispatchAccounting = context.dispatchAccounting ?? createDispatchAccounting({
-        memberCall: kbMemberCall,
-        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null),
+        memberCall: memberCallFn,
+        // KB-off: priming is inert and resolves no member, so the record comes
+        // from member-init (its member_detail id), or every count is unknown.
+        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null)
+            ?? (kbOff ? memberInitRecord(sprintState.memberInit, name) : null),
         getMemberInit: (name) => sprintState.memberInit.find((r) => r && r.member === name) || null,
         store: sprintState.dispatchToolCalls,
         publishState,
         log,
+        kbOff,
     });
 
     // The role output schemas are shared with apra-pm, so every role dispatched
@@ -1916,12 +2009,16 @@ async function runSprintCycle(context) {
         maintainers: () => context.kbMaintainers,
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
+        // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
+        // final review's demotion block, never demoted by the engine itself.
+        reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
         // routes must then include `withdraw`).
         listTools: kbListTools,
         branchWithdrawals,
         baseBibleIds: context.baseBibleIds ?? createBaseBibleIds({ command, memberShell: bibleReadShell }),
+        bibleEntriesById: context.bibleEntriesById ?? createBibleEntriesById({ command, memberShell: bibleReadShell }),
         // D6 in-sprint ping-pong guard (promotionCandidates): re-hash a
         // candidate's cited files on demand to tell "basis unchanged since
         // the demotion" from "basis moved on" -- see createCurrentFileHashes.
@@ -1961,7 +2058,7 @@ async function runSprintCycle(context) {
     if (typeof validated.goal === 'string' && validated.goal.trim() && !isPriorityTierToken(validated.goal.trim())) {
         kbSprintContext.goals = [validated.goal.trim()];
     }
-    kbInjection = context.kbInjection ?? createKbInjection({
+    kbInjection = context.kbInjection ?? (kbOff ? createKbOffInjection() : createKbInjection({
         kbWork,
         // Deploy targets: the file paths named in the runbook the role follows
         // (deploy.md for the deployer, the playbooks for the test runners).
@@ -1981,7 +2078,7 @@ async function runSprintCycle(context) {
             return String(res.output || '').split('\n').map((l) => l.trim()).filter(Boolean);
         },
         log,
-    });
+    }));
     // Dispatch lifecycle for the KB write queue: a member is busy from the
     // moment its dispatch bracket opens until it closes, and writes queued for
     // a repository it maintains are applied when it goes idle. Both hooks are
@@ -1990,77 +2087,11 @@ async function runSprintCycle(context) {
         started: (memberName) => (typeof kbWork.dispatchStarted === 'function' ? kbWork.dispatchStarted(memberName) : undefined),
         ended: (memberName) => (typeof kbWork.dispatchEnded === 'function' ? kbWork.dispatchEnded(memberName) : undefined),
     };
-    // A member named in ANY roleMap value is a "specialist" for whatever
-    // role(s) named it -- e.g. a member pinned to roleMap.reviewer has been
-    // deliberately reserved for review. Without this, a role the caller left
-    // UNMAPPED falls back to raw array position (physicalMembers[0], or "all
-    // members" for doer/reviewer), which can silently hand that specialist's
-    // dedicated machine an unrelated role (or vice versa) purely because of
-    // where it happens to sit in `members` -- not because anyone intended it.
-    // Members named in NO roleMap value ("generalists") are therefore the
-    // correct default pool for any unmapped role: they are, by construction,
-    // the members nobody has already committed to something specific.
-    // If every member is a specialist (no generalists exist), there is no
-    // safer pool to prefer, so this degrades to the original physicalMembers
-    // fallback -- unchanged behavior in that case, and also unchanged
-    // whenever roleMap is absent entirely (every member is a generalist).
-    const roleMapSpecialists = new Set();
-    if (validated.roleMap) {
-        for (const [role, list] of Object.entries(validated.roleMap)) {
-            // kb_maintainer is not a dispatched role: naming a member as its
-            // repository's KB maintainer must not take it out of the
-            // generalist pool for unmapped roles.
-            if (role === ROLE_KB_MAINTAINER) continue;
-            if (Array.isArray(list)) for (const m of list) roleMapSpecialists.add(m);
-        }
-    }
-    // apra-fleet: roleMap.backlog members are excluded from BOTH the
-    // generalist pool and its degenerate physicalMembers fallback -- not just
-    // from the generalist filter -- because the orchestrator role may be a
-    // shared/unreservable, git-less member (docs/design-orchestrator-
-    // worktree-model-v2.md). Without this, the "every member is a specialist"
-    // degradation re-selects the orchestrator for OTHER unmapped roles
-    // (harvester/planner/deployer/etc.), silently undoing the branchEnsureMembers
-    // removal and every probeFileExists/publishGitMember fix elsewhere in this
-    // file: those call getMemberForRole()/getMembersForRole() for roles that
-    // still expect a real git checkout.
-    const backlogRoleMapMembers = new Set(
-        (validated.roleMap && Array.isArray(validated.roleMap[ROLE_BACKLOG]))
-            ? validated.roleMap[ROLE_BACKLOG]
-            : []
-    );
-    const unmappedRoleFallbackPool = (() => {
-        const eligible = physicalMembers.filter((m) => !backlogRoleMapMembers.has(m));
-        const generalists = eligible.filter((m) => !roleMapSpecialists.has(m));
-        if (generalists.length > 0) return generalists;
-        if (eligible.length > 0) return eligible;
-        // Every physical member IS the mapped orchestrator (e.g. a single-member
-        // launch that role-maps the same member as both a dispatch role and
-        // orchestrator): there is no other member to fall back to, so this
-        // degrades to the original physicalMembers behavior rather than
-        // resolving to an empty pool.
-        return physicalMembers;
-    })();
-
-    const getMemberForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role] && validated.roleMap[role].length > 0) {
-            return validated.roleMap[role][0];
-        }
-        return unmappedRoleFallbackPool[0];
-    };
-
-    const getMembersForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role]) {
-            return validated.roleMap[role];
-        }
-        // Role keys MUST be the canonical lowercase contracts.ROLES strings
-        // (ROLE_DOER/ROLE_REVIEWER), which is exactly what every call site
-        // passes -- a capitalized literal here would silently never match.
-        if (role === ROLE_DOER || role === ROLE_REVIEWER) {
-            return unmappedRoleFallbackPool; // generalists act as Doers/Reviewers by default
-        }
-        return [unmappedRoleFallbackPool[0]];
-    };
+    // Role -> member resolution (role-members.mjs), shared with the
+    // supervisor's launch preflight so both agree on who serves a role.
+    const {
+        backlogRoleMapMembers, getMemberForRole, getMembersForRole,
+    } = createRoleMemberResolver({ members: physicalMembers, roleMap: validated.roleMap });
 
     // Uses the canonical ROLE_BACKLOG constant, not a literal -- see its
     // doc comment for why 'orchestrator' is an application-level pseudo-role
@@ -2077,6 +2108,51 @@ async function runSprintCycle(context) {
     // Deprecated-alias warnings (deprecated orchestrator key -> backlog),
     // collected by validateArgs() and/or forwarded by bin/cli.mjs.
     for (const w of (validated.roleMapWarnings || [])) log(`[role-map] WARNING: ${w}`);
+
+    // Tier eligibility, decided once here from each member's DECLARED
+    // model_tiers (never from load): which tiers each role's members serve
+    // and where an unserved tier runs under tierFallback. A WARN per role+tier
+    // fallback; tierFallback=fail refuses the launch before any dispatch.
+    // `context.memberModelTiers` (a Map) is the test seam; otherwise one
+    // list_members read through the fleet connection.
+    {
+        let memberTiers = context.memberModelTiers instanceof Map ? context.memberModelTiers : null;
+        if (!memberTiers && args && typeof args.callTool === 'function') {
+            let parsed;
+            try {
+                parsed = parseMemberModelTiers(await args.callTool('list_members', { format: 'json' }));
+            } catch (err) {
+                parsed = { ok: false, error: err && err.message ? err.message : String(err) };
+            }
+            if (parsed.ok) memberTiers = parsed.tiers;
+            else if (tierPolicy.tierFallback === 'fail') {
+                // fail promises no tier runs unserved; unread tiers cannot keep it.
+                const message = `[tier-routing] launch refused (tierFallback=fail): could not read member tiers (${parsed.error}). ` +
+                    'Fix the fleet connection, or relaunch with tierOverrides {"tierFallback": "up"} (or "down") to run without tier routing.';
+                log(message);
+                throw new TierEligibilityError(message);
+            } else {
+                // Loud, and kept for the sprint summary.
+                sprintState.tierRoutingDisabled = parsed.error;
+                log(`[tier-routing] WARN: tier routing disabled: could not read member tiers (${parsed.error}); every member is treated as serving every tier this run.`);
+            }
+        }
+        const routing = buildTierRouting({
+            policy: tierPolicy,
+            membersForRole: (role) => (role === ROLE_DOER ? getMembersForRole(ROLE_DOER) : [getMemberForRole(role)]),
+            memberTiers,
+        });
+        if (routing.unserved.length > 0) {
+            const message = formatUnservedRefusal(routing.unserved);
+            log(message);
+            throw new TierEligibilityError(message, { unserved: routing.unserved });
+        }
+        for (const w of routing.warnings) log(w);
+        tierRouting = routing;
+        // Escalation only raises a bead to a tier some doer serves
+        // (tier-escalation.mjs servedTiers).
+        sprintState.doerServedTiers = routing.doerServedTiers();
+    }
 
     // Beads identity precondition: prove which .beads every member's bd
     // resolves to BEFORE the first mutating bd command (the earliest bd
@@ -2349,7 +2425,7 @@ async function runSprintCycle(context) {
             REGRESSION_TEST_MAX_TOTAL_S,
             ...usageLimitBudgets,
         },
-        schemas: {
+        schemas: withoutKbSchemaFields(kbOff, {
             planReviewerVerdict,
             streakAssignment,
             harvesterReport,
@@ -2359,7 +2435,7 @@ async function runSprintCycle(context) {
             finalVerdict,
             reviewerVerdict,
             doerReport,
-        },
+        }),
         isNoMutationDispatchFailure,
         invalidateAllBeadsCache,
         // The named steps role-policies.mjs records for a row, implemented
@@ -2372,11 +2448,17 @@ async function runSprintCycle(context) {
             // role and the engine hands back the member it dispatched, so this
             // one implementation serves the harvester, the doer, the per-round
             // reviewer and the final review alike.
-            'kb-apply': async ({ policy, value, member }) => {
+            'kb-apply': async ({ policy, value, member, opts }) => {
                 // `member` is the member the engine dispatched: it names the
                 // repository the writes belong to, and kbWork routes them to
                 // that repository's kb_maintainer.
                 await kbWork.apply(policy.agentType, member, value);
+                // One [kb-usage] line per doer/reviewer dispatch, and the
+                // per-entry counts behind it (kb-usage.mjs). Telemetry only:
+                // it never fails the dispatch and never calls a KB write.
+                if (KB_USAGE_ROLES.has(policy.agentType)) {
+                    recordKbUsage({ sprintState, policy, value, member, opts });
+                }
             },
             // deploy.md's active-sprints gate stops for a FOREIGN reservation,
             // so a deployer prompt that does not state this sprint's OWN
@@ -2799,6 +2881,8 @@ async function runSprintCycle(context) {
         //     cannot be repaired in place. Once the budget is spent the caller
         //     gets a ReviewerContractViolationError, never a fabricated verdict.
         const reviewOutcome = await dispatchRole(dispatchCtx, 'reviewer', {
+            // The beads under review, for the per-dispatch [kb-usage] line.
+            usageBeadIds: Array.isArray(beadIds) ? beadIds : [],
             prompt: buildReviewerPrompt({
                 beadIds,
                 acceptanceCriteriaJson,
@@ -2956,6 +3040,12 @@ async function runSprintCycle(context) {
     // launch is refused when the clone holds unpushed work
     // (beads-flatten-recovery.mjs). Commands built per member OS/shell.
     await gitSync.syncBeadsBefore(backlogMember, { readinessGate: true, flattenRecovery: memberSeCommands, settle: buildSettleCallback(backlogMember, { command, log, shell: preflightSettleShell }) });
+
+    // One-time is_blocked repair on every beads-reading clone, now that all of
+    // them are set up and pulled: a bd 1.3 schema migration can mark unblocked
+    // beads blocked, hiding them from `bd ready`. Marker-recorded per clone,
+    // a failure only warns (see ensureBlockedRecomputed).
+    await (context.ensureBlockedRecomputed ?? ensureBlockedRecomputed)({ command, members: beadsSetupMembers, memberShell: memberSeCommands, log });
 
     // =======================
     // 0. Git Setup: ensure the sprint branch exists off base_branch
@@ -4054,6 +4144,44 @@ async function runSprintCycle(context) {
         });
 
         // =======================
+        // 1c. Doer tier eligibility (tier-eligibility.mjs)
+        // =======================
+        // Run before EVERY Develop round (the plan, reviewer newTasks and
+        // re-plans can change the open beads): check the tiers the open task
+        // beads run at against the doers' declared tiers. Under up/down a
+        // WARN once per tier in use that falls back; under fail the sprint
+        // stops there, before that round's doer dispatch, naming each tier,
+        // its beads and the doers' tiers.
+        const checkPlannedDoerTiers = async () => {
+            if (!tierRouting || !tierRouting.active) return;
+            const [scopeAll, parentIds, liveLeafIds] = await Promise.all([
+                bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
+            ]);
+            const targets = new Set(targetIssues);
+            // The tier each bead runs at, by Develop's own lane/segment rule
+            // (a [test] bead rides its lane's tier).
+            const planned = plannedDoerTiers({
+                beads: scopeAll
+                    .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
+                    .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task'),
+                tierPolicy,
+                escalations: sprintState.tierEscalations,
+                normalizeTierToken,
+            });
+            const doerCheck = tierRouting.checkDoerTiers(planned);
+            if (doerCheck.unserved.length > 0) {
+                const message = formatDoerTierRefusal(doerCheck.unserved, tierRouting.doerServedSummary());
+                log(message);
+                throw new TierEligibilityError(message, { unserved: doerCheck.unserved });
+            }
+            for (const w of doerCheck.warnings) {
+                if (loggedDoerTierWarnings.has(w)) continue;
+                loggedDoerTierWarnings.add(w);
+                log(w);
+            }
+        };
+
+        // =======================
         // 2. Execution Prep
         // =======================
         // `bd list --ready --json` does not guarantee a stable ordering: it
@@ -4319,6 +4447,7 @@ async function runSprintCycle(context) {
             // below reads: this round's per-streak attribution and the stable
             // (title, id) sort key that keeps Review's evidence command and
             // reviewer prompt free of doer-completion-order drift.
+            await checkPlannedDoerTiers();
             const { streakOutcomes, readyTitleById } = await runDevelopPhase({
                 phase, log, command, parallel, dispatchCtx,
                 cycle, validated, args, backlogMember,
@@ -4332,6 +4461,7 @@ async function runSprintCycle(context) {
                 normalizeTierToken,
                 kbQueryTerms,
                 tierPolicy,
+                tierRouting,
             });
             for (const o of streakOutcomes) {
                 for (const id of (o.beadIds || [])) workedOnBeadIds.add(id);
@@ -5169,6 +5299,7 @@ async function runSprintCycle(context) {
         integTestRunnerSpend, integTestRunnerDispatchCount,
         finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, regressionResult, regressionSkippedBy,
         dispatchToolCalls: sprintState.dispatchToolCalls,
+        tierRoutingDisabled: sprintState.tierRoutingDisabled || null,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbWork,
@@ -5201,7 +5332,16 @@ async function runSprintCycle(context) {
         finalVerdictResult, costAnalysis,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
-        kbChanges: await kbChangesForPrBody(kbWork, log),
+        // Resolved by the phase after its branch push: that push can land a
+        // bible commit holding a restore, which must not read as withdrawn.
+        kbChanges: async () => {
+            if (kbWork && typeof kbWork.branchPublished === 'function') {
+                try { await kbWork.branchPublished(); } catch (err) { log(`[kb-work] WARN: settling restores after the branch push failed (non-fatal): ${err && err.message ? err.message : String(err)}`); }
+            }
+            return kbChangesForPrBody(kbWork, log);
+        },
+        kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

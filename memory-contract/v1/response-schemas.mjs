@@ -136,6 +136,11 @@ const KB_RESPONSE_BODIES = {
     fresh_summaries: z.array(z.unknown()),
     recommended_code_calls: z.array(z.unknown()),
     token_estimate: z.number(),
+    // One line naming the local embedding model's state, reason and fix
+    // command, present only when semantic search is downloading or failed
+    // (results are keyword-only meanwhile); absent when ready, loading,
+    // deliberately off, or under an http KB provider.
+    embedding_warning: z.string().optional(),
   }),
   // F-8: kb_query returns one of two mutually exclusive shapes, keyed by
   // whether the request set flagged_only. related_claims is ABSENT (not
@@ -402,6 +407,9 @@ const KB_RESPONSE_BODIES = {
     routes: z.array(z.string()),
     branch_aware: z.boolean(),
     query_filters: z.array(z.string()).optional(),
+    // True when the KB ranks kb_query with semantic (embedding) recall. A
+    // server without it answers keyword-only; a non-boolean value is dropped.
+    semantic: z.boolean().optional(),
     // The answering fleet server's build (section 2.2): its version string
     // and the bible rules revision it implements.
     fleet_build: z.object({
