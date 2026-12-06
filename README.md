@@ -270,8 +270,11 @@ reader cannot parse, always falls back to the local SQLite provider -- see
 [Client-side provider selection](docs/knowledge-layer-design.md#client-side-provider-selection)
 for the exact selection rule and its fallback-construction invariant.
 `--token {{secret.NAME}}` stores a reference to a refreshable fleet secret instead of a token, so an
-expiring server token can be rotated with `apra-fleet secret --set NAME --persist -y` and no restart (see
-[Named credentials](docs/knowledge-layer.md#named-credentials-and-refreshers)).
+expiring server token can be rotated with `apra-fleet secret --set NAME` and no restart (see
+[Named credentials](docs/knowledge-layer.md#named-credentials-and-refreshers)). NAME can also be a
+live secret registered with `apra-fleet secret --live NAME ...`, whose script the
+fleet server runs to mint and cache the token itself (see
+[Live secrets](docs/knowledge-layer.md#live-secrets)).
 `--request_timeout_ms <ms>` (1000-120000, default 5000) sets the socket idle
 timeout for each request to the remote KB server. It is not a per-request
 deadline: a call can wait up to about twice the value when it first reads
@@ -407,7 +410,7 @@ Secrets are entered out-of-band into a credential store and referenced as
 `{{secret.NAME}}` -- resolved server-side at execution, never visible to
 any LLM or log; see [docs/secret-variables.md](docs/secret-variables.md).
 Credentials scope to members, expire on TTL, and can carry
-a network egress policy (allow / deny / confirm). Every member runs with
+a network egress policy (allow / deny). Every member runs with
 composed, provider-native permission files -- allow-listed tools, not
 god-mode. VCS access is provisioned and revocable per member, across GitHub,
 Bitbucket, and Azure DevOps -- host differences (URL shape, PR REST dialect,
@@ -442,10 +445,10 @@ Store email secrets via the CLI:
 
 ```bash
 # SendGrid API key
-apra-fleet secret --set sendgrid_api_key --persist
+apra-fleet secret --set sendgrid_api_key
 
 # SMTP password
-apra-fleet secret --set smtp_password --persist
+apra-fleet secret --set smtp_password
 ```
 
 Or via the MCP tool (the path an LLM agent uses):

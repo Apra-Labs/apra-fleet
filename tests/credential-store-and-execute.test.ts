@@ -3,7 +3,7 @@
  *  - credential_store_set / credential_store_list / credential_store_delete round-trip
  *  - {{secret.NAME}} token resolution in execute_command
  *  - Output redaction
- *  - Network egress policy (allow / confirm / deny)
+ *  - Network egress policy (allow / deny)
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
@@ -321,15 +321,10 @@ describe('execute_command: output redaction', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Network egress policy (allow / confirm / deny)
+// Network egress policy (allow / deny)
 // ---------------------------------------------------------------------------
 
-const { mockCollectOobConfirm } = vi.hoisted(() => ({
-  mockCollectOobConfirm: vi.fn(),
-}));
-
 vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobConfirm: mockCollectOobConfirm,
   collectOobPassword: vi.fn(),
   collectOobApiKey: vi.fn(),
   ensureAuthSocket: vi.fn(),
@@ -366,7 +361,6 @@ describe('execute_command: network egress policy', () => {
       timeout_s: 5,
     }));
 
-    expect(mockCollectOobConfirm).not.toHaveBeenCalled();
     expect(result).toContain('Exit code: 0');
 
     credentialDelete(name);
@@ -392,65 +386,43 @@ describe('execute_command: network egress policy', () => {
     credentialDelete(name);
   });
 
-  it('confirm policy — confirmed — executes command', async () => {
-    const name = `egressconfirmok${Date.now()}`;
-    credentialSet(name, 'mytoken', false, 'confirm');
-
-    mockCollectOobConfirm.mockResolvedValue({ confirmed: true, terminalUnavailable: false });
-
-    const member = makeTestAgent({ os: 'linux' });
-    addAgent(member);
-    mockExecCommand.mockResolvedValue({ stdout: 'fetched', stderr: '', code: 0 });
-
-    const result = resultText(await executeCommand({
-      member_id: member.id,
-      command: `curl https://example.com --header {{secret.${name}}}`,
-      timeout_s: 5,
-    }));
-
-    expect(mockCollectOobConfirm).toHaveBeenCalledWith(name, expect.objectContaining({ command: expect.any(String), memberName: expect.any(String) }));
-    expect(result).toContain('Exit code: 0');
-
-    credentialDelete(name);
-  });
-
-  it('confirm policy — denied — blocks command', async () => {
-    const name = `egressconfirmdeny${Date.now()}`;
-    credentialSet(name, 'mytoken', false, 'confirm');
-
-    mockCollectOobConfirm.mockResolvedValue({ confirmed: false, terminalUnavailable: false });
+  it('deny policy: a denied secret after an allowed one still blocks', async () => {
+    const allowed = `egressmixallow${Date.now()}`;
+    const denied = `egressmixdeny${Date.now()}`;
+    credentialSet(allowed, 'allowedtoken', false, 'allow');
+    credentialSet(denied, 'deniedtoken', false, 'deny');
 
     const member = makeTestAgent({ os: 'linux' });
     addAgent(member);
 
     const result = resultText(await executeCommand({
       member_id: member.id,
-      command: `wget https://example.com --header {{secret.${name}}}`,
+      command: `curl https://example.com -H {{secret.${allowed}}} -H {{secret.${denied}}}`,
       timeout_s: 5,
     }));
 
-    expect(result).toContain('was not confirmed');
+    expect(result).toContain(`credential "${denied}" has network_policy=deny`);
     expect(mockExecCommand).not.toHaveBeenCalled();
 
-    credentialDelete(name);
+    credentialDelete(allowed);
+    credentialDelete(denied);
   });
 
-  it('confirm policy — terminal unavailable — blocks command', async () => {
-    const name = `egressconfirmunavail${Date.now()}`;
-    credentialSet(name, 'mytoken', false, 'confirm');
-
-    mockCollectOobConfirm.mockResolvedValue({ confirmed: false, terminalUnavailable: true });
+  it('deny policy: used only in restart_command, with a network tool in command, blocks', async () => {
+    const name = `egressdenyrestart${Date.now()}`;
+    credentialSet(name, 'mytoken', false, 'deny');
 
     const member = makeTestAgent({ os: 'linux' });
     addAgent(member);
 
     const result = resultText(await executeCommand({
       member_id: member.id,
-      command: `ssh user@host --key {{secret.${name}}}`,
+      command: 'curl https://example.com',
+      restart_command: `echo {{secret.${name}}}`,
       timeout_s: 5,
     }));
 
-    expect(result).toContain('could not be confirmed');
+    expect(result).toContain('network_policy=deny');
     expect(mockExecCommand).not.toHaveBeenCalled();
 
     credentialDelete(name);
@@ -555,7 +527,7 @@ describe('execute_command: network_policy deny -- git network subcommands and re
   });
 });
 
-describe('execute_command: confirm/allow unchanged for git network subcommands and restart_command', () => {
+describe('execute_command: allow unchanged for git network subcommands and restart_command', () => {
   beforeEach(() => {
     backupAndResetRegistry();
     vi.clearAllMocks();
@@ -564,13 +536,12 @@ describe('execute_command: confirm/allow unchanged for git network subcommands a
     restoreRegistry();
   });
 
-  async function run(policy: 'confirm' | 'allow', build: (token: string) => { command: string; restart_command?: string; long_running?: boolean }) {
-    const name = `${policy}git${Date.now()}${Math.floor(Math.random() * 1e6)}`;
-    credentialSet(name, 'mytoken', false, policy);
+  async function run(build: (token: string) => { command: string; restart_command?: string; long_running?: boolean }) {
+    const name = `allowgit${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    credentialSet(name, 'mytoken', false, 'allow');
     const member = makeTestAgent({ os: 'linux' });
     addAgent(member);
     mockExecCommand.mockResolvedValue({ stdout: 'ok', stderr: '', code: 0 });
-    mockCollectOobConfirm.mockResolvedValue({ confirmed: false, terminalUnavailable: true });
     try {
       return resultText(await executeCommand({ member_id: member.id, timeout_s: 5, ...build(`{{secret.${name}}}`) }));
     } finally {
@@ -578,27 +549,17 @@ describe('execute_command: confirm/allow unchanged for git network subcommands a
     }
   }
 
-  it.each(['confirm', 'allow'] as const)('%s: git push/pull/clone/ls-remote run without a prompt', async (policy) => {
+  it('allow: git push/pull/clone/ls-remote run', async () => {
     for (const git of ['git push', 'git.exe pull', 'git clone https://example.com/r.git', 'git ls-remote']) {
-      const text = await run(policy, (t) => ({ command: `TOKEN=${t} ${git}` }));
+      const text = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
       expect(text).not.toContain('Blocked');
-      expect(text).not.toContain('could not be confirmed');
       expect(text).toContain('Exit code: 0');
     }
-    expect(mockCollectOobConfirm).not.toHaveBeenCalled();
   });
 
-  it.each(['confirm', 'allow'] as const)('%s: a network tool only in restart_command does not prompt', async (policy) => {
-    const text = await run(policy, (t) => ({ command: `echo ${t}`, restart_command: `curl -H ${t} https://example.com`, long_running: true }));
+  it('allow: a network tool only in restart_command is not blocked', async () => {
+    const text = await run((t) => ({ command: `echo ${t}`, restart_command: `curl -H ${t} https://example.com`, long_running: true }));
     expect(text).not.toContain('Blocked');
-    expect(text).not.toContain('could not be confirmed');
-    expect(mockCollectOobConfirm).not.toHaveBeenCalled();
     expect(mockExecCommand).toHaveBeenCalled();
-  });
-
-  it('confirm: a network tool in command still prompts (unchanged)', async () => {
-    const text = await run('confirm', (t) => ({ command: `curl -H ${t} https://example.com` }));
-    expect(mockCollectOobConfirm).toHaveBeenCalled();
-    expect(text).toContain('could not be confirmed');
   });
 });

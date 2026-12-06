@@ -122,7 +122,7 @@ describe('OOB submit refused by the pending request validator', () => {
 
     // A later persist=true submit for the same request is accepted.
     const ok = submitPassword(NAME, 'new-value', true);
-    expect(ok).toEqual({ ok: true });
+    expect(ok).toEqual({ ok: true, stored: false });
     expect(decryptPassword(await waiting)).toBe('new-value');
   });
 
@@ -143,7 +143,7 @@ describe('OOB submit refused by the pending request validator', () => {
 
   // macOS launches through osascript and records no terminal pid to kill.
   it.skipIf(process.platform === 'darwin')('via the socket and a launched terminal: refused submit is acked ok:false and the terminal is not killed; persist=true then resolves', async () => {
-    const collecting = collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, waitTimeoutMs: 10_000 });
+    const collecting = collectOobApiKey(NAME, 'register_member', { validator, waitTimeoutMs: 10_000 });
     // Wait for the request to be registered and the (fake) terminal launched.
     for (let i = 0; i < 200 && mockSpawn.mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
     expect(mockSpawn).toHaveBeenCalled();
@@ -170,11 +170,20 @@ describe('OOB submit refused by the pending request validator', () => {
     expect(fakePidKilled(killSpy)).toBe(true);
   });
 
+  it('the ack tells the CLI whether the waiting request stores the value, and whether in the delivered tier', () => {
+    createPendingAuth(NAME, { storesSecret: true, tierFromDelivery: true });
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: true, tierFromDelivery: true });
+    createPendingAuth(NAME, { storesSecret: true });
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: true });
+    createPendingAuth(NAME);
+    expect(submitPassword(NAME, 'v', false)).toEqual({ ok: true, stored: false });
+  });
+
   it('a pending request without a validator accepts a session-tier submit as before', async () => {
     createPendingAuth(NAME);
     const waiting = waitForPassword(NAME, 5000);
     const res = submitPassword(NAME, 'new-value', false);
-    expect(res).toEqual({ ok: true });
+    expect(res).toEqual({ ok: true, stored: false });
     expect(decryptPassword(await waiting)).toBe('new-value');
   });
 
@@ -190,7 +199,7 @@ describe('OOB submit refused by the pending request validator', () => {
       return 'launched';
     };
 
-    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 10_000 });
+    const result = await collectOobApiKey(NAME, 'register_member', { validator, launchFn, waitTimeoutMs: 10_000 });
 
     expect(ack?.ok).toBe(false);
     expect(ack?.reason).toBe('refused');
@@ -209,7 +218,7 @@ describe('OOB submit refused by the pending request validator', () => {
       return 'launched';
     };
 
-    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 200 });
+    const result = await collectOobApiKey(NAME, 'register_member', { validator, launchFn, waitTimeoutMs: 200 });
 
     expect(result.refused).toBe(true);
     expect(result.fallback).toContain('was NOT stored');
@@ -219,7 +228,7 @@ describe('OOB submit refused by the pending request validator', () => {
 
   it('a wait timeout with no refusal still reports timed out', async () => {
     const launchFn = () => 'launched';
-    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 100 });
+    const result = await collectOobApiKey(NAME, 'register_member', { validator, launchFn, waitTimeoutMs: 100 });
     expect(result.refused).toBeUndefined();
     expect(result.fallback).toContain('timed out');
   });
@@ -230,7 +239,7 @@ describe('OOB submit refused by the pending request validator', () => {
       return 'launched';
     };
 
-    const result = await collectOobApiKey(NAME, 'register_member', { askPersist: true, validator, launchFn, waitTimeoutMs: 10_000 });
+    const result = await collectOobApiKey(NAME, 'register_member', { validator, launchFn, waitTimeoutMs: 10_000 });
 
     expect(result.password).toBeUndefined();
     expect(result.refused).toBeUndefined();

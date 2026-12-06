@@ -10,8 +10,8 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
-import { credentialResolve, registerTaskCredentials } from '../services/credential-store.js';
-import { collectOobConfirm } from '../services/auth-socket.js';
+import { lookupLiveSecret, lookupServerSecretMeta, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
+import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
 import { tryKillPid } from '../utils/pid-helpers.js';
@@ -19,7 +19,7 @@ import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
+import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
 import type { Agent } from '../types.js';
 
 export function resolveTilde(p: string): string {
@@ -62,9 +62,7 @@ const GIT_NETWORK_RE = new RegExp(
 
 /**
  * True when a resolved command string invokes a network tool or a git network
- * subcommand. Used for network_policy=deny only; confirm keeps the narrower
- * NETWORK_TOOL_RE check on `command` alone, so users on the default confirm
- * policy get no new prompts (or unattended blocks) after upgrading.
+ * subcommand. Used for network_policy=deny.
  */
 function usesNetworkTool(cmd: string | undefined): boolean {
   return !!cmd && (NETWORK_TOOL_RE.test(cmd) || GIT_NETWORK_RE.test(cmd));
@@ -86,7 +84,9 @@ function capForLog(text: string, maxLines = 50, maxChars = 4000): string {
 interface ResolvedCredential {
   name: string;
   plaintext: string;
-  network_policy: 'allow' | 'confirm' | 'deny';
+  network_policy: NetworkPolicy;
+  /** Set for a live secret: the minted token's expires_at. */
+  liveExpiresAt?: string;
 }
 
 /**
@@ -117,13 +117,17 @@ async function resolveSecretTokens(
   const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
 
   for (const name of tokenNames) {
-    const entry = credentialResolve(name, callingMember);
+    const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) {
       return { error: `Credential "${name}" not found. Run credential_store_set first.` };
     }
     if ('denied' in entry) return { error: entry.denied };
     if ('expired' in entry) return { error: entry.expired };
-    credentials.push({ name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy });
+    if ('failed' in entry) return { error: entry.failed };
+    credentials.push({
+      name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy,
+      ...(entry.meta.kind === 'live' && entry.meta.expiresAt ? { liveExpiresAt: entry.meta.expiresAt } : {}),
+    });
   }
 
   // Substitute tokens with shell-escaped values, chosen by the member's actual
@@ -145,6 +149,22 @@ async function resolveSecretTokens(
 
   const legacyWarning = legacyNames.length > 0 ? legacyTokenWarning(legacyNames) : undefined;
   return { resolved, credentials, legacyWarning };
+}
+
+/**
+ * Add `more` to `into` for redaction. Keyed by name and value, because a live
+ * secret can resolve to a different token in command and restart_command when
+ * it refreshes between the two, and every token sent must be redacted.
+ */
+export function mergeCredentials(into: ResolvedCredential[], more: ResolvedCredential[]): void {
+  for (const cred of more) {
+    if (!into.some(c => c.name === cred.name && c.plaintext === cred.plaintext)) into.push(cred);
+  }
+}
+
+/** The refusal when a deny policy stops `name` going out in a network command. */
+function egressDenied(name: string): string {
+  return `[FAIL] Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`;
 }
 
 /**
@@ -298,6 +318,24 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
   }
 
+  // -- Deny policy before any mint, so a refused command never runs a live secret's script --
+  // Static and live alike. Placeholders are stripped first: a secret's name is not a network tool.
+  if (usesNetworkTool(redactSecretTokens(input.command)) || usesNetworkTool(input.restart_command && redactSecretTokens(input.restart_command))) {
+    const referenced = findSecretTokens(`${input.command}\n${input.restart_command ?? ''}`).map((t) => t.name);
+    for (const name of new Set(referenced)) {
+      const live = lookupLiveSecret(name);
+      // A member it is not shared with gets that refusal from the resolve below.
+      if (live) {
+        if (liveSecretAllowsMember(live, agent.friendlyName) && live.network_policy === 'deny') return egressDenied(name);
+        continue;
+      }
+      const stat = lookupServerSecretMeta(name);
+      if (stat.status === 'ok' && stat.meta.network_policy === 'deny' && (stat.meta.allowedMembers === '*' || stat.meta.allowedMembers.includes(agent.friendlyName))) {
+        return egressDenied(name);
+      }
+    }
+  }
+
   // -- Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens --
   const tokenResult = await resolveSecretTokens(input.command, agentOs, agent.friendlyName, agentShell);
   if ('error' in tokenResult) return `❌ ${tokenResult.error}`;
@@ -313,39 +351,19 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     if ('error' in restartTokenResult) return `❌ ${restartTokenResult.error}`;
     resolvedRestartCommand = restartTokenResult.resolved;
     if (restartTokenResult.legacyWarning) legacyWarnings.push(restartTokenResult.legacyWarning);
-    // Merge any additional credentials from restart_command (de-dup by name)
-    for (const cred of restartTokenResult.credentials) {
-      if (!credentials.find(c => c.name === cred.name)) {
-        credentials.push(cred);
-      }
-    }
+    mergeCredentials(credentials, restartTokenResult.credentials);
   }
 
   if (legacyWarnings.length > 0) {
     logWarn('execute_command', legacyWarnings.join('; '), agent);
   }
 
-  // -- Network egress check for credentials with confirm/deny policy --
-  // deny: command and restart_command (same credentials) are checked for network
-  // tools AND git network subcommands. confirm: only `command` against
-  // NETWORK_TOOL_RE, unchanged, so default-policy users see no new prompts.
-  const denyMatch = usesNetworkTool(resolvedCommand) || usesNetworkTool(resolvedRestartCommand);
-  const confirmMatch = NETWORK_TOOL_RE.test(resolvedCommand);
-  if (credentials.length > 0 && denyMatch) {
-    for (const cred of credentials) {
-      if (cred.network_policy === 'deny') {
-        return `❌ Blocked: credential "${cred.name}" has network_policy=deny and the command or restart_command contains a network tool.`;
-      }
-      if (cred.network_policy === 'confirm' && confirmMatch) {
-        const { confirmed, terminalUnavailable } = await collectOobConfirm(cred.name, { command: input.command, memberName: agent.friendlyName });
-        if (!confirmed) {
-          const reason = terminalUnavailable
-            ? 'could not be confirmed (terminal unavailable)'
-            : 'was not confirmed';
-          return `❌ Network egress for credential "${cred.name}" ${reason}. Command not executed.`;
-        }
-      }
-    }
+  // -- Network egress check for credentials with a deny policy --
+  // command and restart_command (same credentials) are checked for network
+  // tools AND git network subcommands.
+  if (usesNetworkTool(resolvedCommand) || usesNetworkTool(resolvedRestartCommand)) {
+    const denied = credentials.find((cred) => cred.network_policy === 'deny');
+    if (denied) return egressDenied(denied.name);
   }
 
   const rawFolder = input.run_from ?? agent.workFolder;

@@ -36,7 +36,6 @@ vi.mock('../src/services/cloud/lifecycle.js', () => ({
 }));
 
 vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobConfirm: vi.fn(),
   collectOobPassword: vi.fn(),
   collectOobApiKey: vi.fn(),
   ensureAuthSocket: vi.fn(),
@@ -141,6 +140,14 @@ describe('credentialResolve: TTL enforcement', () => {
     }
     // Entry is kept (not purged): a second resolve is still expired
     expect('expired' in credentialResolve(name)!).toBe(true);
+    credentialDelete(name);
+  });
+
+  it.each([true, false])('an expired secret not shared with the member is denied, not expired (persistent: %s)', (persist) => {
+    const name = `ttl_scoped_${persist}_${Date.now()}`;
+    credentialSet(name, 'secret', persist, 'allow', ['alpha'], -1);
+    const result = credentialResolve(name, 'beta');
+    expect(result && 'denied' in result).toBe(true);
     credentialDelete(name);
   });
 

@@ -266,11 +266,10 @@ is sent only when the KB server lists the field in `query_filters` of
 `GET /api/kb/capabilities` (fleet's `kb-server` lists `files` and `symbols`);
 otherwise `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter
 before anything is sent, and fleet re-applies the filter to whatever a server
-answers. A request naming neither field gets the same result as before.
+answers. A request naming neither field is not filtered by file or symbol.
 
-**`kb_list` also accepts the legacy single-tier string.** Before the redesign
-`kb_list`'s `confidence` was one tier as a string (`"INFERRED"`); it is now a
-list. Both forms are accepted: a string is read as the one-element list, so
+**`kb_list` also accepts a single-tier string.** `kb_list`'s `confidence` is a
+list, and one tier as a string (`"INFERRED"`) is accepted too: a string is read as the one-element list, so
 `{ confidence: "INFERRED" }` and `{ confidence: ["INFERRED"] }` return the
 same result (and, being an explicit tier, both opt out of the dispute filter).
 
@@ -349,7 +348,7 @@ exist.
 A member session sees a reduced tool list. The allowlist lives in one
 dependency-free module (`src/services/member-tool-allowlist.ts`) and is an
 explicit list (`MEMBER_BASE_TOOLS`), not a `kb_`/`code_` prefix rule: every
-`code_*` tool, `version`, `report_status`, `session_stats`, and the `kb_*`
+`code_*` tool, `version`, `report_status`, `session_stats`, `query_errors`, and the `kb_*`
 tools that do not mint CONFIRMED or administer the KB. A newly registered
 `kb_`/`code_` tool is NOT member-visible until it is added there on purpose.
 Enforcement is deny-by-omission: the tool registry's proxy simply does not
@@ -579,8 +578,8 @@ is deliberately narrow:
   the default (ON). A *malformed* config degrades to OFF -- "I could not read
   your settings" must not be the moment the tool starts committing for you.
 - **Shrink guard:** the auto-commit is skipped (the file is still written) when an export would shrink the bible, unless `bible.autoCommit` is explicitly true. Because
-  project-scope export is additive and never drops entries, the guard can now
-  only trigger for `scope='global'`, which is unchanged.
+  project-scope export is additive and never drops entries, the guard can
+  only trigger for `scope='global'`.
 - **No push.** The commit rides the branch's existing push flow; `kb_export`
   never pushes.
 
@@ -707,7 +706,7 @@ the token as a fleet secret and give `kb_setup` the placeholder instead of the
 value. The value of `token` is exactly the placeholder:
 
 ```
-apra-fleet secret --set KB_TOKEN --persist -y      # the secret must exist first
+apra-fleet secret --set KB_TOKEN      # the secret must exist first
 kb_setup with provider=http, remote=https://<host>, token={{secret.KB_TOKEN}}
 ```
 
@@ -715,28 +714,38 @@ The config then stores only the reference (`token_ref`), never a token. The
 secret is looked up on every request, so a refreshed value is used by the next
 KB call with no restart of the fleet server or any provider.
 
-Secrets are per host today: each host that runs the fleet server needs the
-secret and a refresher. With fleet.apralabs.com, all members of a fleet share
+Secrets are per host: each host that runs the fleet server needs the secret.
+A remote member can get its copy, and its KB config, from the orchestrator with
+[`provision_kb_auth`](#remote-members-provision_kb_auth); otherwise it needs its
+own refresher. With fleet.apralabs.com, all members of a fleet will share
 secrets through the cloud workspace.
 
-**Per-host refreshers.** `apra-fleet secret --set NAME --persist -y` reads the
-new value from stdin, so a refresher is a token command piped into it. Azure
-example:
+**Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
+new value from stdin, so a refresher is a token command piped into it. Here
+`<token-command>` is your identity provider's CLI command that prints one
+access token on stdout:
 
 ```bash
-az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y
+<token-command> | apra-fleet secret --set KB_TOKEN -y
 ```
 
 Run it on a schedule shorter than the token lifetime (for a 60 minute token,
 every 30 minutes or less), so one failed run still leaves a valid token.
 
-- Linux cron: `*/30 * * * * az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y`
+- Linux cron: `*/30 * * * * <token-command> | apra-fleet secret --set KB_TOKEN -y`
   (or a systemd timer with `OnUnitActiveSec=30min` running the same command).
 - Windows Task Scheduler: a task running every 30 minutes with action
   `powershell.exe` and arguments
-  `-NoProfile -Command "az account get-access-token --resource <app-id-uri> --query accessToken -o tsv | apra-fleet secret --set KB_TOKEN --persist -y"`.
+  `-NoProfile -Command "<token-command> | apra-fleet secret --set KB_TOKEN -y"`.
 - macOS: a launchd agent with `StartInterval` 1800 running the same command
   through `/bin/sh -c`.
+
+**Policy.** The secret's own `deny` and `allowedMembers` apply on every KB call, as
+[Who can use a secret](secret-variables.md#who-can-use-a-secret-deny-and-allowedmembers)
+says. A refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowed`,
+and no request is sent. Nothing is queued: the caller retries once the policy
+allows it. `kb_setup` refuses a
+`deny` secret.
 
 **Failure behaviour.** When the secret is missing, expired or unreadable, or
 the server answers 401 twice (the request, then one retry after re-reading the
@@ -747,12 +756,191 @@ are still served from the checkout bible. After a refresh nothing needs
 restarting.
 
 **fleet_status.** With the http provider, `fleet_status` shows a
-`kb credential:` line: `secret NAME | resolves: ok|missing|expired|unreadable |
+`kb credential:` line: `secret NAME | resolves: ok|missing|expired|unreadable|denied |
 last written | token expiry (JWT exp, or none) | last ok call | last rejected
 call`. `unreadable` means the credential store could not be read or the value
-could not be decrypted.
+could not be decrypted. `denied` means its network policy is deny.
 For a literal token the line says it cannot be refreshed without re-running
 `kb_setup`, and gives the commands to switch to a named secret.
+
+#### Live secrets
+
+Instead of a static secret kept fresh by a scheduled refresher, the named
+credential can be a **live secret**: a script you register mints the token, and the
+orchestrator's fleet server caches it in memory, never in a file. Everything about
+live secrets themselves (the helper forms, script types, contract, bindings,
+refresh and examples) is in [Live secrets](secret-variables.md#live-secrets). This
+section covers what is particular to the KB.
+
+```bash
+apra-fleet secret --live KB_TOKEN --inline '<script with {{secret.R}}>'
+kb_setup with provider=http, remote=https://<host>, token={{secret.KB_TOKEN}}
+```
+
+**Failure behaviour.** A failed run reaches the KB as `E-KB-HTTP-AUTH` (reason
+`live-secret-failed`). No request is sent and nothing is queued: the caller
+repeats the call once the script works. On HTTP 401 from the KB server the rejected
+token is dropped from the cache, a new one is minted and the request is retried
+once. A second 401 raises `E-KB-HTTP-AUTH` (reason `rejected`), drops that token too and
+starts a KB cool-down (10 s, doubling per consecutive rejected mint, up to 5 minutes):
+a KB call inside it raises `rejected` at once, with no request and no mint. Other uses
+of the live secret mint as usual. Registering it again ends the cool-down.
+
+**fleet_status.** When the KB config names a live secret, the `kb credential:` line
+reads `live secret NAME | resolves: <state> | last minted | token expiry`, then any
+failure, then the `last ok call` / `last rejected call` times. `resolves: denied`
+means its network policy is deny.
+
+**Walkthrough.** On the orchestrator, with the identity provider's CLI logged in
+as the fleet server's OS user:
+
+1. Register it. The test runs once: `apra-fleet secret --live KB_TOKEN --inline '...'`
+   (see the [inline examples](secret-variables.md#examples-inline-helpers)) prints `OK: expires <time>`.
+2. Point the orchestrator's KB at it: `kb_setup provider=http
+   remote=https://<host> token={{secret.KB_TOKEN}}`.
+3. Check it: `fleet_status` shows `live secret KB_TOKEN | script: ... | state: not run`.
+   After the first KB call it shows `state: ok` with the last minted time and the
+   expiry.
+4. Give each member the token: `provision_kb_auth member_name=<member>
+   secret=KB_TOKEN remote=https://<host>`. The result names the member, the secret,
+   the expiry and the verification, never the token.
+
+##### Remote members: provision_kb_auth
+
+`provision_kb_auth` gives a member the token from a secret on the orchestrator,
+static or live. The secret's `deny` and `allowedMembers` are applied on the
+orchestrator before anything is minted or sent.
+
+- **Local member:** it shares the orchestrator's fleet server and KB config, so its
+  KB calls already use the secret. Nothing is pushed and the config is not changed:
+  the call checks that the config names this remote and `{{secret.NAME}}`, and is
+  refused (`kb-not-configured` or `kb-other-remote`) if not. `verified` here means
+  the secret resolved on the orchestrator; no KB call is made.
+- **Relay member:** refused (`relay-unsupported`) before anything is minted: a relay
+  has no way to receive a file without a command line.
+- **Remote member:** it runs its own fleet server, reached over SSH. The call
+  1. needs a member install with the `kb-setup` verb and `secret --set
+     --expires-at`, checked against its version before anything is minted
+     (`install-too-old` or `not-member-install` otherwise, naming the
+     `update_member` remedy); a dev build's `_<hash>` suffix is ignored. A dev
+     build with the right version but without those flags is refused when the
+     push fails (`install-too-old`), after the token was minted;
+     with `keep_member_kb=true`, it also runs `apra-fleet kb-setup ... --check`
+     (writes nothing) and refuses a member whose KB config names another remote,
+     names this remote with its own token source, uses its local store or cannot
+     be read (`member-kb-other-remote`, `member-kb-other-token`,
+     `member-kb-local-store`, `member-kb-unreadable`), before anything is
+     minted; an install without `--check` is `install-too-old`. Step 4 then
+     runs with `--keep`, so a config changed after the check is refused by the
+     write itself, never overwritten (the pushed secret stays, unused);
+  2. resolves the secret on the orchestrator, minting if needed;
+  3. stores the token on the member as an ordinary static secret through
+     `apra-fleet secret --set NAME --persist --expires-at <time> --allow --members '*' -y`:
+     its expiry (in UTC), policy `allow` and all members, whatever was stored under
+     that name on the member before. The value is staged in an owner-only file over
+     SFTP (`secret-file-unavailable` if SFTP is off, the connection drops, or the member home cannot be written), piped in and removed in the
+     same command, never on a command line;
+  4. runs `apra-fleet kb-setup --remote <url> --token-ref NAME --project-dir <work folder>`
+     on the member, which points its KB at the secret unless it already does, and
+     makes one KB call for the work folder's project (`X-KB-Project`). It
+     refuses a missing, expired or `deny` secret as `kb_setup` does. Member sessions
+     never get `kb_setup` itself. If it had to write the config, the result's
+     `memberChange` says what was there before: none, the local store, another
+     remote, or another token source;
+  5. reports that KB call as the verification: `verified` (the server answered
+     with success), or failed with `rejected`, `unreachable` or `unverified`.
+
+  After step 3 the member holds the secret, and after step 4 its KB config names
+  this remote and secret. Neither is rolled back when a later step fails: if
+  kb-setup fails (`kb-setup-failed`, with the stored copy's `expiresAt`), the
+  secret stays and the config is as it was; if verification fails, the secret and
+  the new config both stay, and the previous config is not restored.
+
+The member's copy expires with the token and is not renewed by itself. The
+result's `refreshAt` says when to push again: `expiresAt` minus T, with T from
+`liveSecrets` in the orchestrator's `config.json` (see
+[When a token is minted](secret-variables.md#when-a-token-is-minted)) and the
+lifetime counted from the call, so a live secret mints a new token by then;
+null when the token has no expiry. After the KB server refuses a token
+(`E-KB-HTTP-AUTH` reason `rejected` on the member), pass `reason=rejected`, so a
+live secret mints a new token instead of pushing the refused one again. On a
+remote member the `E-KB-HTTP-AUTH` remediation says this renewal comes from the
+orchestrator.
+
+###### Keeping it fresh during a sprint
+
+fleet-sprint does the renewal for its own dispatches when the orchestrator's KB
+config selects the http provider with a `{{secret.NAME}}` token. It reads that
+config once per run, straight from `<data dir>/knowledge/config.json` on the
+orchestrator (no tool call, no member probe); a literal token, a local store, or
+a config it cannot read (logged once) turns this off for the run. Plain `execute_prompt` from another
+session is not covered. Log lines start with `[kb-auth]`.
+
+- **Which members:** a remote member with no KB config, or one already naming
+  this remote and secret. Every call passes `keep_member_kb=true`, so a member
+  whose KB config names another remote, names this remote with its own token
+  source, uses its local store or cannot be read is never rewired, token source
+  included. Such a member, and one refused as `install-too-old`,
+  `not-member-install` or `relay-unsupported`, is skipped for the run (no push,
+  timer or heal), with one log line naming why.
+- **Remote member, dispatch starts:** `provision_kb_auth` runs when the member's
+  recorded `refreshAt` has passed, or nothing is recorded yet. It runs before the
+  dispatch's watchdog starts, so it never uses up the dispatch's budget.
+- **Remote member, dispatch running:** a timer at `refreshAt` runs it again; the
+  member's fleet server reads the new copy on its next KB call. A push that
+  fails, or a live secret that returns the same expiry (its refresh failed or is
+  backing off), is logged and tried again a minute later. A static secret that
+  returns the same expiry (nobody rotated it) is not pushed again for that
+  member in the run, with one log line. If the dispatch-start push failed there
+  is no timer; the next dispatch start tries again. A heal moves the timer to the
+  new token's `refreshAt`. Delays beyond what a timer can hold (about 24 days)
+  are capped, and an early wake-up only re-arms. The timer stops when the
+  member's last dispatch ends.
+- **Dispatch ends with `E-KB-HTTP-AUTH` in `toolErrors`** (see
+  [execute_prompt](mcp-tools.md#execute_prompt)): `provision_kb_auth` runs, with
+  `reason=rejected` on a remote member whose error had reason `rejected`; for a
+  local member it is one resolve on the orchestrator. On success the same
+  session is resumed once with a note that KB auth is restored and the agent
+  should redo the KB lookups it needed; a provider that returned no session id
+  gets the prompt again with that note instead. If that resume itself fails (an
+  expired session, a busy member), the dispatch's first answer is kept, with one
+  log line. On a failed heal there is no resume, and one error is logged per
+  member per run. Heals on one member run one at a time. A dispatch the watchdog
+  already gave up on is neither healed nor resumed when it settles later. For a role whose dispatch has a
+  client watchdog, the heal and the resume run under a fresh budget of their own
+  (the role's `max_total_s` plus the watchdog grace, restarted once when the heal
+  begins), so a dispatch that ended near its budget is not killed during them;
+  the whole call is bounded by twice that budget. The resume itself also carries
+  the role's own `max_total_s` to the member. A dispatch that failed outright is healed but not resumed: its retry
+  follows. `toolErrors` that could not be read (`available: false`) cause no
+  heal.
+- **Recorded `refreshAt`** lives in the sprint process. After a sprint restart
+  nothing is recorded, so the first dispatch on each remote member pushes again.
+  Two sprints on one member get the same cached token, so a second push is
+  harmless.
+- **Orchestrator down:** nothing renews; the member fails with
+  `E-KB-HTTP-AUTH` reason `expired` once its copy expires.
+
+**Headless and SSH failure modes.** The script runs non-interactively, in the
+fleet server's environment. Fleet does not fix that environment; every problem
+below surfaces as `E-KB-HTTP-AUTH` reason `live-secret-failed` (usually
+`exit code 1`, since the CLI's own message goes to the discarded stderr), and as
+`state: failed` with the cause in `fleet_status`. Run the script by hand, as the
+same user and in the same kind of session, to see the CLI's message.
+
+- **No CLI login state.** A login CLI usually keeps its login per OS user. If
+  the user the fleet server runs as never logged in (or the refresh token
+  expired or was revoked), the CLI fails. Log in as that user, or use a
+  non-interactive login such as a service account or a managed identity. A
+  script that waits for an interactive login is killed after 30 seconds.
+- **Windows: DPAPI errors under key-based SSH logon.** A CLI that encrypts its
+  token cache with DPAPI fails in a session started by SSH public-key
+  authentication, because the user's DPAPI keys are not available there, even
+  when the same user works in an interactive desktop. Run the fleet server from
+  a session where DPAPI works (an interactive logon, or a password-based logon
+  such as a scheduled task that stores the password), or turn off the CLI's
+  cache encryption, if it has that option, and accept a plaintext token cache
+  on that host.
 
 **Test and stand-in servers.** `kb-server --token-file <path>` reads the server
 token from a file (instead of `--generate-token`; the two cannot be combined)
@@ -1147,7 +1335,8 @@ With a named secret the config holds a reference instead of a ciphertext:
 ```
 
 Write it with `kb_setup ... token={{secret.KB_TOKEN}}`; see
-[Named credentials and refreshers](#named-credentials-and-refreshers).
+[Named credentials and refreshers](#named-credentials-and-refreshers). The
+same `token_ref` can name a [live secret](#live-secrets).
 
 #### MemoryProvider operations
 
@@ -1182,7 +1371,7 @@ The provider holds no local store at all.
 | discard | unsupported | Throws E-KB-HTTP-UNSUPPORTED (id-level discard not supported). Use kb_invalidate with files instead. |
 | getLinked | local | No remote route: returns no linked entries. |
 | prime | remote | Retrieves primed context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). `kb_session_prime` does not cold-seed from the checkout bible under http. |
-| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as `kb-server` from v0.4.4) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
+| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
 | feedback | remote | POST /api/kb/feedback with `{id, reason, role}`; returns the server response unchanged. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
 | demote | remote (optional route) | POST /api/kb/demote with `{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`, sent by id only when `GET /api/kb/capabilities` lists `demote`; otherwise (or on a 404/501 from the route) `E-KB-HTTP-UNSUPPORTED` naming the route, and nothing is changed. The server enforces which ids the caller may demote; a 404 whose body code says the entry is unknown rejects as `Entry not found: <id>`. A MEMBER `kb_query` `own_scope` read (which exists to find what may be demoted) is refused the same way when the server does not list `demote`. |
 | sync | unsupported | Returns {synced: false} (no remote sync over http). |
@@ -1242,7 +1431,7 @@ Design notes:
 
 #### Promote and member recall under HTTP
 
-- `kb_promote` stays gated to the `kb_maintainer` grant but no longer needs a
+- `kb_promote` is gated to the `kb_maintainer` grant and does not need a
   SQLite project: under http it calls the provider's `promote` directly, by
   id, with no list lookup first (a KB server need not implement the optional
   `GET /api/kb/list` route). Fleet does not check the member's owner tag for it: the
@@ -1274,10 +1463,9 @@ Design notes:
   one project and answers any other (or a missing header) with 409 naming
   both slugs, surfaced as `E-KB-HTTP-PROJECT-MISMATCH`, never as a fallback
   to the local store.
-- Upgrade `kb-server` and its clients together. A v0.4.4 client sends no
-  `X-KB-Project` header, so a current `kb-server` answers it with 409
-  `E-KB-HTTP-PROJECT-MISMATCH` on every call; a current client against an older
-  server that lacks `GET /api/kb/list` gets `E-KB-HTTP-UNSUPPORTED` from kb_list.
+- Upgrade `kb-server` and its clients together. A client that sends no
+  `X-KB-Project` header gets 409 `E-KB-HTTP-PROJECT-MISMATCH` from `kb-server`
+  on every call; a client against a server that lacks `GET /api/kb/list` gets `E-KB-HTTP-UNSUPPORTED` from kb_list.
 - Invariant: no write is queued and nothing falls back to a local store,
   since the server is the source of truth. A malformed or non-JSON error body still surfaces as
   a thrown error rather than a silent success.
@@ -1313,10 +1501,12 @@ kb_setup with provider='http', remote='<server-url>', token='<bearer-token>'
    token. That includes every member host: a member's kb tools run on its own
    host and read that host's config, so a member host without it keeps using
    SQLite. The tool encrypts the token into the fleet config at
-   `~/.apra-fleet/data/knowledge/config.json`. `kb_setup` is MCP-only: there is
-   no `kb-setup` CLI command.
+   `~/.apra-fleet/data/knowledge/config.json`. On a member host the CLI form
+   `apra-fleet kb-setup --remote <url> --token-ref <name> [--project-dir <repo>]`
+   does the same with a named secret, and checks it for the project of
+   `--project-dir` (default: the current folder). provision_kb_auth runs it for you.
 
-3. The repo on that fleet install whose project the server serves now reads
+3. The repo on that fleet install whose project the server serves reads
    and writes its KB to the central server. To switch back to local SQLite, call `kb_setup` with
    `provider='sqlite'`.
 
@@ -1488,20 +1678,33 @@ node dist/index.js kb-server --generate-token
 ```
 
 Then restart `kb-server` (it reads the token only at start; the command above
-no longer restarts it) and re-run `kb_setup` on each client with the new token.
+does not restart it) and re-run `kb_setup` on each client with the new token.
 
 **Named secret** (`token={{secret.NAME}}`): the error is `E-KB-HTTP-AUTH` and
-names the secret and the reason (`missing`, `expired`, `unreadable` or
-`rejected`). Refresh the secret on this host; no restart is needed:
+names the secret and the reason (`missing`, `expired`, `unreadable`, `rejected`,
+`policy-deny` or `member-not-allowed`). For the last two an operator changes the
+policy: `apra-fleet secret --update NAME --allow` or `--members <list>`. Otherwise
+refresh the secret on this host; no restart is needed:
 ```bash
-apra-fleet secret --set NAME --persist -y
+apra-fleet secret --set NAME
 ```
+On a remote member whose secret came from `provision_kb_auth`, renew it from the
+orchestrator instead (see [Remote members](#remote-members-provision_kb_auth)).
 Check `fleet_status` for the `kb credential:` line (resolves, last written,
 last ok/rejected call). If it shows `resolves: ok` and a `last rejected call`
 time later than the `last ok call` time (or the error reason is `rejected`),
 the secret exists but the server no longer accepts its value, so the refresher
 is stale or the server token was rotated. `resolves: unreadable` means the
 credential store itself could not be read or decrypted. See [Named credentials](#named-credentials-and-refreshers).
+
+**Live secret** (NAME registered with `apra-fleet secret --live`): the error
+names it. Reason `live-secret-failed` means the script failed or is inside its
+retry backoff; `fleet_status` shows the cause and the next run time. Run the
+script by hand as the fleet server's user, fix what it reports (for a CLI login,
+see [Headless and SSH failure modes](#live-secrets)), then wait for the backoff or
+register it again to retry at once. Reason `rejected` means a freshly minted
+token was still refused with 401: the script is minting for the wrong resource
+or tenant, or the server's expectations changed.
 
 ## Discovering KB capabilities (`kb_capabilities`)
 

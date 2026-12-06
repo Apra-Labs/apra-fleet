@@ -163,8 +163,27 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(mockCollectOobApiKey).toHaveBeenCalledWith(
       'MyLinPass',
       'register_member',
-      expect.objectContaining({ askPersist: true }),
+      expect.objectContaining({ storesSecret: true, tierFromDelivery: true }),
     );
+    expect(mockCollectOobApiKey.mock.calls[0][2]).not.toHaveProperty('askPersist');
+  });
+
+  it('a delivery that names no tier (e.g. the browser form) stores the credential persistently, policy deny', async () => {
+    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('default-value') });
+    const result = await registerMember({
+      friendly_name: 'default-tier-test',
+      member_type: 'remote',
+      host: '192.168.1.103',
+      username: 'akhil',
+      work_folder: '/home/testuser/git/test-default-tier',
+      auth_type: 'password',
+      password: '{{secret.DefaultTierCred}}',
+    });
+    expect(result).toContain('Member registered successfully');
+    const stored = credentialResolve('DefaultTierCred') as any;
+    expect(stored.meta.scope).toBe('persistent');
+    expect(stored.meta.network_policy).toBe('deny');
+    credentialDelete('DefaultTierCred');
   });
 
   it('resolves an existing credential via legacy {{secure.NAME}} spelling and warns', async () => {
@@ -187,7 +206,7 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(result).toContain('secret.SessionCred');
   });
 
-  it('stores credential as persistent when user confirms', async () => {
+  it('stores credential as persistent when the delivery says persist', async () => {
     const encPw = encryptPassword('persist-value');
     mockCollectOobApiKey.mockResolvedValueOnce({ password: encPw, persist: true });
 
@@ -209,7 +228,7 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect((stored as any).meta.scope).toBe('persistent');
   });
 
-  it('stores credential as session-only when user declines persist', async () => {
+  it('stores credential as session-only when the delivery says --persist:false', async () => {
     const encPw = encryptPassword('session-value');
     mockCollectOobApiKey.mockResolvedValueOnce({ password: encPw, persist: false });
 

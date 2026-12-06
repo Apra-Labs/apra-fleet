@@ -29,7 +29,10 @@ import { kbReportedEmbeddingState, kbEmbeddingOffByEnv } from '../services/knowl
 import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
 import { readKbConfigFromDisk, kbToolProfileWarning, type KbConfigResult } from '../services/knowledge/kb-config.js';
 import { getKbHttpAuthState } from '../services/knowledge/kb-http-auth-state.js';
-import { lookupServerSecret, lookupServerSecretMeta } from '../services/credential-store.js';
+import { listLiveSecrets, lookupServerSecret, lookupServerSecretMeta, lookupLiveSecret } from '../services/credential-store.js';
+import { jwtExpiry } from '../utils/jwt-expiry.js';
+import { getLiveTokenStatus, type LiveTokenState } from '../services/live-secret-cache.js';
+import { formatSecretToken } from '../services/secret-token.js';
 import { gitExecutable } from '../os/git-executable.js';
 
 export const fleetStatusSchema = z.object({
@@ -490,9 +493,10 @@ export type KbHttpCredentialHealth =
      * Metadata lookup: ok, missing, or expired (an expired record is kept, never
      * deleted here). unreadable: the credential store could not be read, or the
      * secret's value could not be decrypted; every KB call then fails with
-     * E-KB-HTTP-AUTH reason unreadable.
+     * E-KB-HTTP-AUTH reason unreadable. denied: its network_policy is deny; every
+     * KB call then fails with reason policy-deny.
      */
-    resolves: 'ok' | 'missing' | 'expired' | 'unreadable';
+    resolves: 'ok' | 'missing' | 'expired' | 'unreadable' | 'denied';
     /** The secret record's created_at; null when the secret is missing or the store is unreadable. */
     lastWritten: string | null;
     /** exp of a JWT secret value, decoded locally, as ISO time; null for a non-JWT value or an unresolved secret. */
@@ -500,6 +504,24 @@ export type KbHttpCredentialHealth =
     /** Last KB call this process had accepted by the remote server; null when none yet. */
     lastSuccessfulCall: string | null;
     /** Last KB call the remote server rejected with HTTP 401; null when none yet. */
+    lastRejectedCall: string | null;
+  }
+  | {
+    kind: 'live';
+    url: string;
+    /** The live secret's name (the token_ref's NAME). Its script is in the liveSecrets list. */
+    secretName: string;
+    /** This process's state for the live secret (live-secret-cache.ts LiveTokenState), or denied: its network_policy is deny. */
+    resolves: LiveTokenState | 'denied';
+    /** When the script last returned a token in this process; null when never. */
+    lastMinted: string | null;
+    /** exp of the cached token when it is a JWT, decoded locally; null otherwise. */
+    tokenExpiry: string | null;
+    /** resolves failed: the runner's leak-free reason; null otherwise. */
+    lastFailure: string | null;
+    /** Inside the retry backoff: when the script may run again; null otherwise. */
+    retryAfter: string | null;
+    lastSuccessfulCall: string | null;
     lastRejectedCall: string | null;
   }
   | {
@@ -513,7 +535,7 @@ export type KbHttpCredentialHealth =
 
 export const KB_LITERAL_TOKEN_HINT =
   'literal token stored in the KB config: it cannot be refreshed without re-running kb_setup. ' +
-  'To use a refreshable fleet secret: apra-fleet secret --set NAME --persist -y, then kb_setup token {{secret.NAME}}';
+  'To use a refreshable fleet secret: apra-fleet secret --set NAME, then kb_setup token {{secret.NAME}}';
 
 export interface KbHealth {
   /** Which provider the KB config selects for project scopes. With `http`, the local scopes below are the offline fallback copies. */
@@ -578,27 +600,8 @@ function readKbConfigOrSqlite(): KbConfigResult {
   }
 }
 
-const BASE64URL_SEGMENT = /^[A-Za-z0-9_-]+={0,2}$/;
-
-/**
- * exp of a JWT, as an ISO time, decoded locally; null for anything that is not
- * three base64url segments whose middle one is a JSON object with a numeric
- * exp. Nothing else is read from the token.
- */
-export function jwtExpiry(token: string): string | null {
-  const parts = token.split('.');
-  if (parts.length !== 3 || !parts.every(p => BASE64URL_SEGMENT.test(p))) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as unknown;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    const exp = (payload as { exp?: unknown }).exp;
-    if (typeof exp !== 'number' || !Number.isFinite(exp)) return null;
-    const at = new Date(exp * 1000);
-    return Number.isNaN(at.getTime()) ? null : at.toISOString();
-  } catch {
-    return null;
-  }
-}
+// Shared with the live secret cache, which decodes exp when it stores a token.
+export { jwtExpiry };
 
 /** The credential block for an http KB config; undefined for any other provider. */
 export function kbHttpCredentialHealth(config: KbConfigResult): KbHttpCredentialHealth | undefined {
@@ -615,6 +618,16 @@ export function kbHttpCredentialHealth(config: KbConfigResult): KbHttpCredential
   // hidden; the error text is dropped because it can quote ciphertext.
   let meta: ReturnType<typeof lookupServerSecretMeta>;
   try {
+    const live = lookupLiveSecret(secretName);
+    if (live) {
+      const status = getLiveTokenStatus(secretName, live);
+      return {
+        kind: 'live', url: config.url, secretName,
+        resolves: live.network_policy === 'deny' ? 'denied' : status.state, lastMinted: status.lastMintedAt, tokenExpiry: status.tokenExpiry,
+        lastFailure: status.lastFailureReason, retryAfter: status.retryAfter,
+        lastSuccessfulCall, lastRejectedCall,
+      };
+    }
     meta = lookupServerSecretMeta(secretName);
   } catch {
     return { ...block, resolves: 'unreadable', lastWritten: null, tokenExpiry: null };
@@ -630,7 +643,8 @@ export function kbHttpCredentialHealth(config: KbConfigResult): KbHttpCredential
     }
     if (found.status === 'ok') tokenExpiry = jwtExpiry(found.value);
   }
-  return { ...block, resolves: meta.status, lastWritten, tokenExpiry };
+  const denied = meta.status === 'ok' && meta.meta.network_policy === 'deny';
+  return { ...block, resolves: denied ? 'denied' : meta.status, lastWritten, tokenExpiry };
 }
 
 function safeCredentialHealth(config: KbConfigResult): KbHttpCredentialHealth | undefined {
@@ -762,8 +776,72 @@ export function kbHealthCompactLine(health: KbScopeStats, label?: string): strin
 export function kbCredentialCompactLine(c: KbHttpCredentialHealth): string {
   const calls = `last ok call: ${c.lastSuccessfulCall ?? 'never'} | last rejected call: ${c.lastRejectedCall ?? 'never'}`;
   if (c.kind === 'literal') return `kb credential: ${c.hint} | ${calls}`;
+  if (c.kind === 'live') {
+    const failure = c.lastFailure ? ` | last failure: ${c.lastFailure}` : '';
+    const retry = c.retryAfter ? ` | next run after: ${c.retryAfter}` : '';
+    return `kb credential: live secret ${c.secretName} | resolves: ${c.resolves} ` +
+      `| last minted: ${c.lastMinted ?? 'never'} | token expiry: ${c.tokenExpiry ?? 'none'}${failure}${retry} | ${calls}`;
+  }
   return `kb credential: secret ${c.secretName} | resolves: ${c.resolves} | last written: ${c.lastWritten ?? 'never'} ` +
     `| token expiry: ${c.tokenExpiry ?? 'none'} | ${calls}`;
+}
+
+/**
+ * One registered live secret as fleet_status shows it. Never a token or a bound
+ * value: script text keeps its placeholders and bindings name the secrets only.
+ */
+export interface LiveSecretHealth {
+  name: string;
+  /** The inline script, with placeholders; absent for a script file. */
+  script?: string;
+  /** The script file's absolute path; absent for an inline script. */
+  path?: string;
+  args?: string[];
+  /** Each binding as ENV_VAR={{secret.NAME}}. */
+  bindings: string[];
+  state: LiveTokenState;
+  lastMinted: string | null;
+  /** The cached token's expires_at; null when none is cached. */
+  expiresAt: string | null;
+  /** Why the last mint failed (fixed text, never output); null unless state is failed. */
+  lastFailure: string | null;
+  /** Inside the retry backoff: when the script may run again; null otherwise. */
+  retryAfter: string | null;
+}
+
+/** Every live secret on this host. Never throws: an unreadable store gives an empty list. */
+export function liveSecretsHealth(): LiveSecretHealth[] {
+  try {
+    return listLiveSecrets().map((rec) => {
+      const status = getLiveTokenStatus(rec.name, rec);
+      return {
+        name: rec.name,
+        ...(rec.inline !== undefined ? { script: rec.inline } : { path: rec.program, args: rec.args ?? [] }),
+        bindings: rec.bindings.map((b) => `${b.env}=${formatSecretToken(b.secret)}`),
+        state: status.state,
+        lastMinted: status.lastMintedAt,
+        expiresAt: status.expiresAt,
+        lastFailure: status.lastFailureReason,
+        retryAfter: status.retryAfter,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Render one compact line per live secret; empty when there are none. */
+export function liveSecretsCompactLines(list: LiveSecretHealth[]): string {
+  return list.map((s) => {
+    const source = s.script !== undefined
+      ? `script: ${s.script.replace(/\s*[\r\n]+\s*/g, ' ')}`
+      : `path: ${[s.path, ...(s.args ?? [])].join(' ')}`;
+    const bindings = s.bindings.length > 0 ? ` | bindings: ${s.bindings.join(' ')}` : '';
+    const failure = s.lastFailure ? ` | last failure: ${s.lastFailure}` : '';
+    const retry = s.retryAfter ? ` | next run after: ${s.retryAfter}` : '';
+    return `live secret ${s.name} | ${source}${bindings} | state: ${s.state} ` +
+      `| last minted: ${s.lastMinted ?? 'never'} | expires: ${s.expiresAt ?? 'none'}${failure}${retry}\n`;
+  }).join('');
 }
 
 /** Render the one compact line for the local embedding model. */
@@ -823,6 +901,8 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
   const format = input?.format ?? 'compact';
   const agents = getAllAgents();
 
+  const liveSecrets = liveSecretsHealth();
+
   if (agents.length === 0) {
     // A KB tool profile matters without members too, so a bad one is reported
     // here; otherwise this short form stays as it is, with no KB section.
@@ -831,10 +911,15 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
     const embeddingLine = embeddingNotice(safeEmbeddingState(), kbEmbeddingOffByEnv())?.line;
     if (format === 'json') {
       const kbHealth = toolProfileWarning || embeddingLine ? await kbHealthSummary() : null;
-      return JSON.stringify({ version: serverVersion, summary: { total: 0, online: 0, offline: 0 }, members: [], ...(kbHealth ? { kbHealth } : {}) });
+      return JSON.stringify({
+        version: serverVersion, summary: { total: 0, online: 0, offline: 0 }, members: [],
+        ...(kbHealth ? { kbHealth } : {}),
+        ...(liveSecrets.length > 0 ? { liveSecrets } : {}),
+      });
     }
     const noMembers = 'No members registered. Use register_member to add one.';
-    return [noMembers, embeddingLine, toolProfileWarning].filter((l): l is string => !!l).join('\n');
+    return [noMembers, embeddingLine, toolProfileWarning].filter((l): l is string => !!l).join('\n') +
+      (liveSecrets.length > 0 ? `\n${liveSecretsCompactLines(liveSecrets)}` : '');
   }
 
   // Query all members in parallel
@@ -951,6 +1036,7 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
       codeIntelligence,
     };
     if (kbHealth) payload.kbHealth = kbHealth;
+    if (liveSecrets.length > 0) payload.liveSecrets = liveSecrets;
     if (versionMismatch) payload.versionMismatch = versionMismatch;
     if (logFile) payload.logFile = logFile;
     if (updateNotice) {
@@ -1007,6 +1093,7 @@ export async function fleetStatus(input?: FleetStatusInput): Promise<string> {
   }
   t += codeIntelligenceCompactLine(codeIntelligence) + '\n';
   if (kbHealth) t += kbHealthCompactLines(kbHealth) + '\n';
+  t += liveSecretsCompactLines(liveSecrets);
   if (versionMismatch) t += versionMismatchCompactLine(versionMismatch) + '\n';
   return t;
 }

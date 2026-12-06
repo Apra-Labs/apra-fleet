@@ -47,7 +47,7 @@ export const REGISTERED_TOOL_NAMES: readonly string[] = Object.freeze([
   'register_member', 'list_members', 'get_member_model_pricing', 'remove_member',
   'update_member', 'dolt_push_mutex', 'child_id_allocator', 'member_reservation',
   'send_files', 'receive_files', 'execute_prompt', 'execute_command',
-  'provision_llm_auth', 'setup_ssh_key', 'setup_git_app', 'provision_vcs_auth',
+  'provision_llm_auth', 'setup_ssh_key', 'setup_git_app', 'provision_vcs_auth', 'provision_kb_auth',
   'revoke_vcs_auth', 'vcs_credential_exec', 'fleet_status', 'fleet_snapshot', 'member_detail',
   'update_llm_cli', 'shutdown_server', 'version', 'session_stats', 'compose_permissions',
   'cloud_control', 'monitor_task', 'stop_prompt', 'credential_store_set',
@@ -59,6 +59,7 @@ export const REGISTERED_TOOL_NAMES: readonly string[] = Object.freeze([
   'kb_list', 'kb_harvest', 'kb_promote', 'kb_demote', 'kb_freshness_sweep', 'kb_import',
   'kb_resolve_contradiction', 'kb_reconcile_prefilter', 'kb_setup', 'kb_export',
   'kb_stats', 'kb_feedback', 'kb_bible_commit', 'kb_capabilities',
+  'query_errors',
 ]);
 
 /**
@@ -79,6 +80,9 @@ export const MEMBER_BASE_TOOLS: readonly string[] = Object.freeze([
   'kb_capture', 'kb_invalidate', 'kb_context', 'kb_session_prime', 'kb_query',
   'kb_list', 'kb_harvest', 'kb_freshness_sweep', 'kb_import',
   'kb_stats', 'kb_feedback', 'kb_bible_commit', 'kb_capabilities',
+  // query_errors: so the orchestrator can read a remote member's own
+  // registry through `apra-fleet call` (a member session reads only itself).
+  'query_errors',
 ]);
 
 /**
