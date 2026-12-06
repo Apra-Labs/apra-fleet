@@ -1,4 +1,4 @@
-import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, ComposePermissionOptions, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
+import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, ComposePermissionOptions, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS, ModelCatalogEntry, InvalidModelRejection } from './provider.js';
 import { joinForOS, resolveHomeDir, defaultUsageLimitSignal, suggestedGrantsForDenial } from './provider.js';
 import type { LlmProvider, SSHExecResult, Agent } from '../types.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
@@ -42,12 +42,70 @@ import os from 'node:os';
  * rounds in a row, with no code ever written. Slugs are preferred over display
  * names precisely because they are the stable identifier, and keeping ONE map
  * removes the drift that caused this.
+ *
+ * agy's catalog still changes under us, so a stale slug is not fatal:
+ * detectInvalidModel lets execute_prompt retry once on the first model `agy
+ * models` lists (agy lists its best model first) and say so loudly, and
+ * register_member/update_member check model_tiers against `agy models`.
  */
 export const AGY_MODEL_FOR_TIER: Record<'cheap'|'standard'|'premium', string> = {
-  cheap:    'gemini-3.8-flash-low',
-  standard: 'gemini-3.8-flash-high',
-  premium:  'gemini-3.1-pro-high',
+  cheap:    'gemini-4-hydrogen-medium',
+  standard: 'gemini-4-neon-high',
+  premium:  'gemini-4-neon-xhigh',
 };
+
+/**
+ * Parses `agy models` output: one model per line, slug first, then the display
+ * name after whitespace (agy prints a tab), best model first. Lines whose first column is not
+ * a lowercase slug (headers, banners) or that has no separator (a bare word) are skipped.
+ */
+export function parseAgyModelList(output: string): ModelCatalogEntry[] {
+  const entries: ModelCatalogEntry[] = [];
+  for (const rawLine of stripAnsi(output).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const m = line.match(/^([a-z0-9]+(?:[._-][a-z0-9]+)+)(?:\s+(\S.*))?$/);
+    if (!m) continue;
+    entries.push(m[2] ? { id: m[1], displayName: m[2].trim() } : { id: m[1] });
+  }
+  return entries;
+}
+
+const AGY_INVALID_MODEL_RE = /^\s*(?:error:\s*)?invalid model selection \(--model "([^"]*)"[^\n]*?\):[^\n]*not recognized as a known model/;
+
+/**
+ * Recognises agy's unknown-model rejection, e.g.
+ *   invalid model selection (--model "X" --effort ""): model X is not recognized
+ *   as a known model or custom model in settings
+ *   Available models:
+ *     Gemini 4 Neon (High)
+ *     ...
+ * The text must START with the rejection, so a reply that merely quotes it is
+ * not mistaken for one. The available list carries display names, not slugs.
+ */
+export function detectAgyInvalidModelText(text: string): InvalidModelRejection | null {
+  const clean = stripAnsi(text).replace(/\r/g, '');
+  const m = clean.match(AGY_INVALID_MODEL_RE);
+  if (!m) return null;
+  const availableNames: string[] = [];
+  const lines = clean.split('\n');
+  const start = lines.findIndex(l => /^\s*Available models:\s*$/.test(l));
+  let endLine = lines.length;
+  if (start !== -1) {
+    endLine = start + 1;
+    for (; endLine < lines.length; endLine++) {
+      const t = lines[endLine].trim();
+      if (!t || /^FLEET_[A-Z_]+/.test(t) || t.startsWith('{')) break;
+      availableNames.push(t);
+    }
+  } else {
+    endLine = 1;
+  }
+  return {
+    requestedModel: m[1] || undefined,
+    availableNames,
+    message: lines.slice(0, endLine).join('\n').trim(),
+  };
+}
 
 // Paths to the fleet-installed agy helper scripts on the member machine.
 // Unix (bash): uses $HOME; Windows (PowerShell): uses $env:USERPROFILE.
@@ -357,12 +415,7 @@ export class AgyProvider implements ProviderAdapter {
 
     // Fallback: ANSI-strip stdout (covers cases where transcript is missing or incomplete)
     console.error('[agy] warning: transcript markers not found -- falling back to raw ANSI-stripped output');
-    const stripped = stripAnsi(raw)
-      .replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '')
-      .replace(/^FLEET_PID:\d+\r?\n/m, '')
-      .replace(/^FLEET_SESSION_ID:[^\r\n]+\r?\n/m, '')
-      .replace(/\r/g, '')
-      .trim();
+    const stripped = agyOwnOutput(raw);
     return {
       result: stripped,
       sessionId: extractedSessionId,
@@ -432,6 +485,29 @@ export class AgyProvider implements ProviderAdapter {
 
   modelFlag(model: string): string {
     return '';
+  }
+
+  listModelsArgs(): string {
+    return 'models';
+  }
+
+  parseModelList(output: string): ModelCatalogEntry[] {
+    return parseAgyModelList(output);
+  }
+
+  /** agy prints the rejection and exits before any model turn; the trailing
+   *  transcript reader then exits 0, so the run parses as a plain-text
+   *  "success" (or, from a JSON envelope, an ERROR whose text is the same
+   *  rejection). A run that used tokens is a real reply, never a rejection. */
+  detectInvalidModel(result: SSHExecResult, parsed: ParsedResponse): InvalidModelRejection | null {
+    const used = (parsed.usage?.input_tokens ?? 0) + (parsed.usage?.output_tokens ?? 0);
+    if (used > 0) return null;
+    // parsed.result can be a transcript turn rather than what agy printed: a
+    // resumed run whose stdout has no JSON envelope parses to the PREVIOUS
+    // turn from the transcript. So agy's own stdout is checked too.
+    return detectAgyInvalidModelText(parsed.result ?? '')
+      ?? detectAgyInvalidModelText(agyOwnOutput(result.stdout ?? ''))
+      ?? detectAgyInvalidModelText(result.stderr ?? '');
   }
 
   agentDirectories(agentName: string): { project: string; home: string } {
@@ -671,6 +747,18 @@ const AGY_TRANSCRIPT_DENIAL_RES = [
   /user denied permission for ([a-z_]+)\(([^)]*)\)/,
 ];
 const SHELL_CHAIN_RE = /[|;`]|&&|\$\(/;
+
+/** What agy itself printed on stdout: the wrapper's FLEET_PID line, the
+ *  transcript reader's FLEET_SESSION_ID line and transcript block removed,
+ *  ANSI codes and carriage returns stripped. */
+function agyOwnOutput(raw: string): string {
+  return stripAnsi(raw)
+    .replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '')
+    .replace(/^FLEET_PID:\d+\r?\n/m, '')
+    .replace(/^FLEET_SESSION_ID:[^\r\n]+\r?\n/m, '')
+    .replace(/\r/g, '')
+    .trim();
+}
 
 function stripTranscript(text: string): string {
   return text.replace(/FLEET_TRANSCRIPT_START[\s\S]*?FLEET_TRANSCRIPT_END/g, '');

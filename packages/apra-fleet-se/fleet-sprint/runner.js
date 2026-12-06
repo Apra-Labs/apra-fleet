@@ -5317,7 +5317,14 @@ async function runSprintCycle(context) {
         finalVerdictResult, costAnalysis,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
-        kbChanges: await kbChangesForPrBody(kbWork, log),
+        // Resolved by the phase after its branch push: that push can land a
+        // bible commit holding a restore, which must not read as withdrawn.
+        kbChanges: async () => {
+            if (kbWork && typeof kbWork.branchPublished === 'function') {
+                try { await kbWork.branchPublished(); } catch (err) { log(`[kb-work] WARN: settling restores after the branch push failed (non-fatal): ${err && err.message ? err.message : String(err)}`); }
+            }
+            return kbChangesForPrBody(kbWork, log);
+        },
         reopenLog: sprintState.reopenLog,
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
             { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),

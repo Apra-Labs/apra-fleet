@@ -175,7 +175,8 @@ export async function runPublishPrPhase({
     // shape: { published, degradations }). Injectable for tests.
     flushBeadsSync = () => DoltSync.flush(),
     // kbWork.kbChangesOnMerge() -- the final review's demotion outcome plus
-    // the withdrawn tombstones the branch carries, or null.
+    // the withdrawn tombstones the branch carries, or null; or a function
+    // returning it (resolved after the branch push, before the body is built).
     kbChanges = null,
     // sprintState.reopenLog: the reviewer / Re-Review reopens applied this run.
     reopenLog = [],
@@ -353,7 +354,10 @@ export async function runPublishPrPhase({
         // with a pointer to them. The latest build is kept so the full notes
         // can always be written to the run log as well.
         let lastBody = null;
-        const kbChangesSection = buildKbChangesSection(kbChanges);
+        // A function is resolved HERE, after the branch push above, so the
+        // report reflects what that push landed (a restore committed locally).
+        const kbChangesResolved = typeof kbChanges === 'function' ? await kbChanges() : kbChanges;
+        const kbChangesSection = buildKbChangesSection(kbChangesResolved);
         const kbUsageSection = buildKbUsageSection(kbUsage);
         const buildBody = (previousBody = '', limits = {}) => (lastBody = buildSprintPrBody({
             verdict: finalVerdictLabel,

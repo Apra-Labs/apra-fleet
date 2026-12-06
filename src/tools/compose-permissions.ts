@@ -1141,6 +1141,7 @@ export async function composePermissions(input: ComposePermissionsInput): Promis
       const ensured = await ensureAgyProject(agent);
       if (ensured.provisioned) {
         agyNote = `\n  AGY project: ${ensured.projectId} (created: ${ensured.provisioned.replace(/_/g, ' ')})`;
+        if (ensured.modelWarning) agyNote += `\n  [WARN] ${ensured.modelWarning}`;
       }
     } catch (e: any) {
       return `[FAIL] Failed to provision the agy project for "${agent.friendlyName}": ${e?.message ?? String(e)}. No permissions were written.`;

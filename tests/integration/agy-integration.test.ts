@@ -69,9 +69,9 @@ describe('AGY Integration Suite (agy-integration-tests)', () => {
       // as its entire response, which the engine surfaces as unparseable
       // structured output. The cheap tier is what doers run on, so a stale
       // cheap slug silently costs a sprint every line of code it would write.
-      expect(provider.modelForTier('cheap')).toBe('gemini-3.8-flash-low');
-      expect(provider.modelForTier('standard')).toBe('gemini-3.8-flash-high');
-      expect(provider.modelForTier('premium')).toBe('gemini-3.1-pro-high');
+      expect(provider.modelForTier('cheap')).toBe('gemini-4-hydrogen-medium');
+      expect(provider.modelForTier('standard')).toBe('gemini-4-neon-high');
+      expect(provider.modelForTier('premium')).toBe('gemini-4-neon-xhigh');
     });
 
     it('dispatches the SAME model id it reports for a tier (the two catalogs cannot drift)', () => {

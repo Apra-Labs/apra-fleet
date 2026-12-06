@@ -23,24 +23,24 @@ export const WORKFLOWS_DIR = path.join(FLEET_BASE, 'workflows');
 // current generation automatically, so they never go stale as Anthropic
 // ships new models. Other providers' CLIs don't share this alias support,
 // so their entries stay pinned to literal model IDs.
-// The gemini-*/claude-*-thinking entries are AGY's (Antigravity's) own model
-// ids, not the removed gemini provider's -- AGY is built on Google's Gemini
-// stack and inherits its model catalog. They are the STABLE slug ids `agy
-// models` prints, and must stay in step with AGY_MODEL_FOR_TIER in
-// src/providers/agy.ts: a slug AGY does not recognize is not a soft fallback,
-// it fails the dispatch outright with "invalid model selection".
+// The gemini-* and claude-opus-5-5-* entries are AGY's (Antigravity's) own
+// model ids, not the removed gemini provider's -- AGY is built on Google's
+// Gemini stack and inherits its model catalog. They are the STABLE slug ids
+// `agy models` prints, and must stay in step with AGY_MODEL_FOR_TIER in
+// src/providers/agy.ts: AGY refuses a slug it does not recognize ("invalid
+// model selection"), and execute_prompt then falls back to the first model
+// `agy models` lists, with a warning.
 export const CURATED_CHEAP_MODELS = [
   'gpt-oss-120b',
   'gpt-120',
-  'gemini-3.8-flash-low',
+  'gemini-4-hydrogen-medium',
   'haiku',
   'gpt-5.4-mini',
 ] as const;
 
 export const CURATED_STANDARD_MODELS = [
-  'gemini-3.8-flash-high',
-  'gemini-3.8-flash-medium',
-  'gemini-3.1-pro-low',
+  'gemini-4-neon-high',
+  'gemini-4-neon-medium',
   'gpt-oss-120b',
   'gpt-120',
   'sonnet',
@@ -50,8 +50,8 @@ export const CURATED_STANDARD_MODELS = [
 export const CURATED_PREMIUM_MODELS = [
   'sonnet',
   'opus',
-  'gemini-3.1-pro-high',
-  'claude-opus-4-6-thinking',
+  'gemini-4-neon-xhigh',
+  'claude-opus-5-5-high',
   'gpt-oss-120b',
 ] as const;
 
@@ -59,7 +59,7 @@ export const PROVIDER_STANDARD_MODELS: Record<string, string> = {
   claude: 'sonnet',
   codex: 'gpt-5.4',
   copilot: 'claude-sonnet-4-5',
-  agy: 'gemini-3.8-flash-high',
+  agy: 'gemini-4-neon-high',
   opencode: 'ollama/qwen3-coder:30b',
 };
 
