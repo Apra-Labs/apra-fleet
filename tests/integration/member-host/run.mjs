@@ -28,7 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DISPOSABLE_FLAG, disposableRefusal } from './lib/opt-in.mjs';
 import {
-  QUOTE_LED_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
+  QUOTE_LED_CASES, LONG_COMMAND_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
   CHECK_BIN, NODE_PATH_COMMAND, SUPERVISOR_COPY_DIR, detachedLaunchCommand, launchedPid, standInSprintCommandLine,
   sprintLockCommand, sprintStopCommand, fleetSeCheckCommand, waitSupervisorUpCommand, supervisorStopCommand,
   parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
@@ -266,10 +266,10 @@ async function realRun(o) {
     try {
       log(`pass ${pass}`);
       if (pass === 'Q') {
-        for (const c of QUOTE_LED_CASES) {
+        for (const c of [...QUOTE_LED_CASES, ...LONG_COMMAND_CASES]) {
           const r = await exec(c.command, 60);
           const v = verifyEcho(c, r.stdout);
-          rec('Q', `q-${c.id}`, c.command, r.exitCode, v.ok ? 'MATCH' : 'MISMATCH', `expected ${JSON.stringify(v.expected)} got ${JSON.stringify(v.got)}${r.failure ? ` (${r.failure})` : ''}`);
+          rec('Q', `q-${c.id}`, c.label ?? c.command, r.exitCode, v.ok ? 'MATCH' : 'MISMATCH', `expected ${JSON.stringify(v.expected)} got ${JSON.stringify(v.got)}${r.failure ? ` (${r.failure})` : ''}${v.ok ? '' : ` [stderr] ${tail(r.stderr)}`}`);
         }
       } else if (pass === 'RF') {
         if (!baseline.tag || !baseline.asset) throw new Error('no usable release baseline');
