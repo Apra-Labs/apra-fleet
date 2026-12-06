@@ -65,7 +65,7 @@ function credentialExec(state, args, recording) {
     assert.ok(substituted.includes(SENTINEL), `no token placeholder in a credential-requiring command: ${args.command}`);
     return {
         content: [{ text: '[OK] Ran credential-requiring command (exit 0).' }],
-        structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: recording.replaceAll(SENTINEL, '[REDACTED:vcs_token]'), stderr: '' },
+        structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: recording.replaceAll(SENTINEL, '[REDACTED]'), stderr: '' },
     };
 }
 

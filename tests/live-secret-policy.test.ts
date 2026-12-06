@@ -162,6 +162,6 @@ describe('redaction with a token that changed between command and restart_comman
 
     expect(out).not.toContain('tok-before-refresh');
     expect(out).not.toContain('tok-after-refresh');
-    expect(out).toContain(`[REDACTED:${name}]`);
+    expect(out).toContain('[REDACTED]');
   });
 });

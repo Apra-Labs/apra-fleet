@@ -81,7 +81,7 @@ describe('execute_command with a live secret', () => {
     const n = register('ok', script);
     const out = await run(`echo before {{secret.${n}}} after`);
     expect(out).toContain('before');
-    expect(out).toContain(`[REDACTED:${n}]`);
+    expect(out).toContain('[REDACTED]');
     expect(out).not.toContain(TOKEN_CANARY);
     expect(script.runs()).toBe(1);
   });
@@ -139,7 +139,7 @@ describe('execute_command with a live secret', () => {
     names.push(n);
     credentialSet(n, VALUE_CANARY, true, 'allow');
     const out = await run(`echo {{secret.${n}}}`);
-    expect(out).toContain(`[REDACTED:${n}]`);
+    expect(out).toContain('[REDACTED]');
     expect(out).not.toContain(VALUE_CANARY);
   });
 

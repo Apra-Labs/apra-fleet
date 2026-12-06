@@ -96,7 +96,7 @@ Registers a new machine as a fleet member. This is the entry point for every mem
 | `unattended` | `"false"` \| `"auto"` \| `"dangerous"` | no | Permission mode for unattended execution. Default interactive (`"false"`) |
 | `category` | string | no | Group label used to group devices in status output (max 64 chars) |
 | `tags` | string[] | no | Free-form labels, max 10 tags of max 64 chars each. Used by `list_members` filtering and `compose_permissions` |
-| `git_access` | `"read"` \| `"push"` \| `"admin"` \| `"issues"` \| `"full"` | no | Git access level for this member |
+| `git_access` | `"read"` \| `"push"` \| `"admin"` \| `"issues"` \| `"security"` \| `"full"` | no | Git access level for this member |
 | `git_repos` | string[] | no | Repositories this member may access (e.g. `["Apra-Labs/ApraPipes"]`) |
 | `vcs_provider` | `"github"` \| `"bitbucket"` \| `"azure-devops"` \| `"none"` | no | VCS provider this member pushes to and opens PRs against. Omit to auto-detect it from the member's git `origin` remote (see step 8b below); pass `"none"` to declare the member deliberately has no VCS provider and suppress the warning |
 | `code_intel_provider` | `"codebase-memory"` \| `"gitnexus"` \| `"none"` | no | Code-intelligence provider. Defaults to the fleet-wide config |

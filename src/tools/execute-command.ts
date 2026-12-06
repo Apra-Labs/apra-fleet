@@ -168,13 +168,14 @@ function egressDenied(name: string): string {
 }
 
 /**
- * Replace occurrences of credential plaintext values in output with [REDACTED:NAME].
+ * Replace occurrences of credential plaintext values in output with [REDACTED] (never the secret name).
  */
 function redactOutput(output: string, credentials: ResolvedCredential[]): string {
   let redacted = output;
-  for (const cred of credentials) {
+  // Longest value first: masking a shorter secret that prefixes a longer one would leak the rest.
+  for (const cred of [...credentials].sort((a, b) => b.plaintext.length - a.plaintext.length)) {
     if (cred.plaintext.length > 0) {
-      redacted = redacted.replaceAll(cred.plaintext, `[REDACTED:${cred.name}]`);
+      redacted = redacted.replaceAll(cred.plaintext, `[REDACTED]`);
     }
   }
   return redacted;

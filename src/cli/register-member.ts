@@ -46,7 +46,7 @@ Remote members:
   --key-path <path>        Path to SSH private key
 
 Git access:
-  --git-access <level>     read|push|admin|issues|full
+  --git-access <level>     read|push|admin|issues|security|full
   --git-repos <a,b>        Comma-separated repos (e.g. "Apra-Labs/ApraPipes")
   --vcs-provider <p>       github|bitbucket|azure-devops|none. Omit to auto-detect
                            from the member's git "origin" remote; "none" declares
