@@ -27,6 +27,29 @@ export function installerAssetName(platform: string, arch: string): string | nul
   return INSTALLER_ASSETS[`${platform}/${arch}`] ?? null;
 }
 
+export interface UpdateInstallGroup { llms: string[]; skill: string; workflowsMode: 'all' | 'none' }
+
+/**
+ * Recorded providers grouped by (skill, workflowsMode), in install-config
+ * order, so one install run refreshes every provider of a group. The first
+ * group holds the first recorded provider. No providers -> install defaults.
+ * workflowsMode is optional for backward compatibility -- configs written
+ * before the workflow subsystem existed lack it; default to 'all' so those
+ * installs get workflows on the first update, same as a fresh install.
+ */
+export function groupProvidersForUpdate(
+  providers: Record<string, { skill: string; workflowsMode?: 'all' | 'none' }>,
+): UpdateInstallGroup[] {
+  const groups: UpdateInstallGroup[] = [];
+  for (const [llm, p] of Object.entries(providers)) {
+    const workflowsMode = p.workflowsMode ?? 'all';
+    const g = groups.find(x => x.skill === p.skill && x.workflowsMode === workflowsMode);
+    if (g) g.llms.push(llm);
+    else groups.push({ llms: [llm], skill: p.skill, workflowsMode });
+  }
+  return groups.length > 0 ? groups : [{ llms: ['claude'], skill: 'all', workflowsMode: 'all' }];
+}
+
 export async function runUpdate(): Promise<void> {
   // Guidance the previous (detached) install could not show.
   showPendingServiceNotice();
@@ -115,30 +138,24 @@ export async function runUpdate(): Promise<void> {
     const config = readInstallConfig();
     const providers = Object.keys(config.providers);
 
-    let targetLlm = 'claude';
-    let targetSkill = 'all';
-    // workflowsMode is optional for backward compatibility -- install-config.json
-    // files written before the workflow subsystem existed won't have this field;
-    // default to 'all' so those installs get workflows on the first update after
-    // upgrading, same as a fresh install (see config.ts MultiProviderInstallConfig).
-    let targetWorkflowsMode: 'all' | 'none' = 'all';
-
     const configPath = path.join(FLEET_DIR, 'install-config.json');
-    if (providers.length > 0) {
-      targetLlm = providers[0];
-      targetSkill = config.providers[targetLlm].skill;
-      targetWorkflowsMode = config.providers[targetLlm].workflowsMode ?? 'all';
-    } else if (!fs.existsSync(configPath)) {
-      console.warn(`Warning: install-config.json missing, using defaults.`);
-    } else {
-      console.warn(`Warning: Could not parse install-config.json, using defaults.`);
+    if (providers.length === 0) {
+      console.warn(fs.existsSync(configPath)
+        ? `Warning: Could not parse install-config.json, using defaults.`
+        : `Warning: install-config.json missing, using defaults.`);
     }
+    const [group, ...otherGroups] = groupProvidersForUpdate(config.providers);
+    const targetLlm = group.llms[0];
 
     // --force so the spawned installer stops the running server before
     // replacing the binary; without it the running-process guard aborts.
     // --workflows threads the persisted workflowsMode back in so a prior
     // `--workflows none` choice survives an update instead of silently
     // reverting to the `all` default on re-install (apra-fleet-7pm.10).
+    // Every recorded provider sharing the first provider's modes is refreshed
+    // by the same run. Only one installer may run (it replaces the binary this
+    // process runs from), so providers with other modes are named loudly with
+    // the command that refreshes them.
     //
     // A fleet member host (member-install marker in the data dir) is upgraded
     // with a member install: a full install there would refuse
@@ -146,7 +163,7 @@ export async function runUpdate(): Promise<void> {
     const memberHost = hasMemberInstallMarker();
     const args = memberHost
       ? memberInstallArgs(targetLlm as LlmProvider)
-      : ['install', '--force', '--llm', targetLlm, '--skill', targetSkill, '--workflows', targetWorkflowsMode];
+      : ['install', '--force', ...group.llms.flatMap(l => ['--llm', l]), '--skill', group.skill, '--workflows', group.workflowsMode];
     if (memberHost) console.log('This host is a fleet member host: updating it with install --member --force.');
     // The detached installer refuses while fleet-sprint work is running, but
     // nobody would see it: refuse here, in the console, first.
@@ -165,6 +182,16 @@ export async function runUpdate(): Promise<void> {
         }));
         process.exitCode = 1;
         return;
+      }
+    }
+    if (!memberHost) {
+      for (const g of otherGroups) {
+        const plural = g.llms.length > 1;
+        console.warn(`WARNING: ${g.llms.join(', ')} ${plural ? 'were' : 'was'} installed with different --skill/--workflows modes and ${plural ? 'are' : 'is'} not refreshed by this update. Once it finishes, run:`);
+        const refresh = ['install', '--force', ...g.llms.flatMap(l => ['--llm', l]), '--skill', g.skill, '--workflows', g.workflowsMode];
+        for (const line of selfInvocationLines({ platform: process.platform, execPath: process.execPath, sea: true, args: refresh })) {
+          console.warn(`  ${line}`);
+        }
       }
     }
     const installer = spawn(tmpPath, args, { detached: true, stdio: 'ignore', windowsHide: true });

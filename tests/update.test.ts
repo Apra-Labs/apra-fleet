@@ -306,6 +306,63 @@ describe('runUpdate (T6)', () => {
     );
   });
 
+  const mockRelease = () => vi.mocked(fetch).mockImplementation(async (url: any) => {
+    if (url.toString().includes('releases/latest')) {
+      return {
+        ok: true,
+        json: async () => ({
+          tag_name: 'v99.9.9',
+          assets: [{ name: `apra-fleet-installer-linux-x64`, browser_download_url: 'http://foo' }]
+        }),
+      } as any;
+    }
+    return { ok: true, body: { pipeTo: async () => {} } } as any;
+  });
+
+  it('several recorded providers with the same modes -- one install refreshes all of them', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
+      providers: {
+        claude: { skill: 'all', workflowsMode: 'all', installedAt: '2026-01-01T00:00:00.000Z' },
+        agy: { skill: 'all', workflowsMode: 'all', installedAt: '2026-01-01T00:00:00.000Z' },
+      },
+    }));
+    mockRelease();
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+
+    await runUpdate();
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      expect.anything(),
+      ['install', '--force', '--llm', 'claude', '--llm', 'agy', '--skill', 'all', '--workflows', 'all'],
+      expect.anything()
+    );
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('not refreshed'));
+  });
+
+  it('recorded providers with different modes -- one installer, the others named with their refresh command', async () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
+      providers: {
+        claude: { skill: 'all', workflowsMode: 'all', installedAt: '2026-01-01T00:00:00.000Z' },
+        agy: { skill: 'fleet', workflowsMode: 'none', installedAt: '2026-01-01T00:00:00.000Z' },
+        codex: { skill: 'all', installedAt: '2026-01-01T00:00:00.000Z' },
+      },
+    }));
+    mockRelease();
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+
+    await runUpdate();
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledWith(
+      expect.anything(),
+      ['install', '--force', '--llm', 'claude', '--llm', 'codex', '--skill', 'all', '--workflows', 'all'],
+      expect.anything()
+    );
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('agy was installed with different'));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/^ {2}\S.* install --force --llm agy --skill fleet --workflows none$/));
+  });
+
   it('install-config.json with workflowsMode field absent (older format) -- defaults to --workflows all', async () => {
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
       providers: {
