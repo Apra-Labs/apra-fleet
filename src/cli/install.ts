@@ -36,7 +36,7 @@ import {
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
-import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
+import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
@@ -1699,7 +1699,7 @@ Options:
       && (isSea() || isNpmGlobalInstall()) && fleetSeGuardEnabled()) {
     let found: Awaited<ReturnType<typeof detectRunningFleetSe>> | null = null;
     try {
-      found = await detectRunningFleetSe(fleetSeProbes);
+      found = await detectRunningFleetSe(fleetSeProbes, installFleetSeTarget());
     } catch (err) {
       console.warn(`WARNING: could not check for a running fleet-sprint supervisor or sprint (${(err as Error).message}). If one is running, stop it before upgrading.`);
     }

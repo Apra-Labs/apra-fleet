@@ -59,7 +59,7 @@ import {
     normalizeRemoteUrl,
     hasBeadsDatabase,
 } from './beads-identity.mjs';
-import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS, VCS_FAILURE_KINDS, DoltUnrelatedHistoryError } from './errors.mjs';
+import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS, VCS_FAILURE_KINDS, DoltUnrelatedHistoryError, BeadsFlattenRecoveryRefusedError, BeadsFlattenRecoveryFailedError } from './errors.mjs';
 import { syncBefore as doltSyncBefore, preflightBeadsHealthGate } from './dolt-sync.mjs';
 import { recoverFlattenedClone, restoreLeftoverFlattenBackup, resolveRecoveryShell, longPathHint } from './beads-flatten-recovery.mjs';
 import { classifyFailure, commandBinary } from './vcs-module.mjs';
@@ -446,7 +446,20 @@ export const BEADS_SETUP_COMMANDS = Object.freeze({
     plan: 'bd bootstrap --dry-run --json',
     bootstrap: 'bd bootstrap --yes',
     remoteList: 'bd dolt remote list --json',
-    addOrigin: (url) => `bd dolt remote add origin ${url}`,
+    // `--allow-git-origin` is bd's consent guard override: without it bd
+    // refuses a dolt remote whose URL matches the git origin ('matches the git
+    // origin'), which is the standard layout (beads on refs/dolt/data of the
+    // project's own origin). It is passed ONLY when the URL added is the
+    // sprint's expected beads remote (the operator's own sync.remote, already
+    // consented to via --expect-beads), compared with normalizeRemoteUrl
+    // (strips git+); any other URL is added without it and so stays refused.
+    // `bd bootstrap --yes` (no-database path) does not go through this guard:
+    // it clones from sync.remote and is not a `dolt remote add` (checked with
+    // the real pinned bd in beads-member-setup-git-origin-real-bd.test.mjs).
+    addOrigin: (url, expectedUrl) => {
+        const allow = typeof expectedUrl === 'string' && expectedUrl !== '' && normalizeRemoteUrl(url) === normalizeRemoteUrl(expectedUrl);
+        return `bd dolt remote add origin${allow ? ' --allow-git-origin' : ''} ${url}`;
+    },
     // The pull itself is NOT a command here: every dolt pull/push goes
     // through ./dolt-sync.mjs (DoltSync.syncBefore), which also brings its
     // transient-retry ladder and the reactive VCS-auth self-heal.
@@ -686,7 +699,7 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
                 { step: 'remote-list', url, origin: origin.url });
         }
         if (!origin) {
-            const addCmd = BEADS_SETUP_COMMANDS.addOrigin(url);
+            const addCmd = BEADS_SETUP_COMMANDS.addOrigin(url, url); // url IS the expected identity's syncRemote
             const add = await run(addCmd);
             if (!add.ok) {
                 throw setupFailed(member, `could not add the dolt remote 'origin' ('${addCmd}' -> ${summarizeRaw(add.error || add.output)})`, setupFix(url), { step: 'remote-add', url });
@@ -699,8 +712,16 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
         // must be real.
         let pulled = null;
         let pullError = '';
+        // A pull that stops on merge conflicts behind a pruned+flattened
+        // remote is checked by DoltSync (doltPullBefore) with these
+        // primitives: re-bootstrapped on positive prune evidence and no
+        // local-only work, refused (thrown) on evidence plus local work,
+        // otherwise left as it was (the conflict then fails the set-up below,
+        // as before -- no settle runs here).
+        const conflictShell = await resolveRecoveryShell(member, shell);
         try {
             pulled = await (pullBeads || doltSyncBefore)(member, {
+                ...(conflictShell ? { flattenConflictRecovery: conflictShell } : {}),
                 // DoltSync names the member on every command it issues.
                 command,
                 log,
@@ -710,11 +731,14 @@ export async function setupMemberBeads({ command, member, url, hasDb, memberShel
                 remoteTipFingerprint: false,
             });
         } catch (err) {
+            // The merge-conflict recovery above refused or failed: its typed
+            // error already names the member, the clone state and the fix.
+            if (err instanceof BeadsFlattenRecoveryRefusedError || err instanceof BeadsFlattenRecoveryFailedError) throw err;
             // A database whose history the remote does not share (the remote
             // was flattened or rewritten): re-bootstrap it from the remote,
             // keeping a backup -- refused (and thrown, clone untouched) when
             // it holds local-only work. See beads-flatten-recovery.mjs.
-            const recoveryShell = err instanceof DoltUnrelatedHistoryError ? await resolveRecoveryShell(member, shell) : null;
+            const recoveryShell = err instanceof DoltUnrelatedHistoryError ? conflictShell : null;
             if (recoveryShell) {
                 await recoverFlattenedClone({ command, member, shell: recoveryShell, log, timeoutS, doltOutput: err.doltOutput });
                 return issued;

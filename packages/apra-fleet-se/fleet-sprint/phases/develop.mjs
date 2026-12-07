@@ -1057,6 +1057,7 @@ export async function runDevelopPhase({
                 const basePrompt = buildDoerPrompt({
                     beadIds: actualBeadIds,
                     branch: validated.branch,
+                    baseBranch: validated.baseBranch,
                     feedback: feedbackForStreak || null,
                     kbKnowledge: kbInjection ? undefined : kbPriming.knowledgeOf(doerMember),
                     kbBlock: doerKbBlock,

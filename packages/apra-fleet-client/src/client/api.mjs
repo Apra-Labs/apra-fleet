@@ -674,8 +674,15 @@
  *   helper prints no username= line, the call fails with reason "username_empty" and dispatches
  *   nothing.
  * @property {string} [label] - Credential label provision_vcs_auth deployed the helper under
- *   (it defaults to the provider name there, e.g. "github" or "azure-devops"). Omit for the
- *   unlabelled helper.
+ *   (it defaults to the provider name there, e.g. "github" or "azure-devops"). Mutually
+ *   exclusive with url. Omit both for the unlabelled helper.
+ * @property {string} [url] - The repository URL the command acts on (https, ssh or scp-like
+ *   git remote form). The server picks the member credential git would use for it: the
+ *   member's credentials for the URL's provider whose scope covers it, most specific scope
+ *   first, then the provider-named label, then alphabetical; a machine-wide legacy helper is
+ *   never used when the member has its own credential on that host. Mutually exclusive with
+ *   label (both -> reason "invalid_arguments"); no covering credential -> reason
+ *   "no_matching_credential", whose text names the provision_vcs_auth call that fixes it.
  * @property {number} [timeout_s] - Inactivity timeout in seconds for the command (default: 120).
  *   On expiry the command's remote process tree is killed and the result is reason
  *   'dispatch_failed' with a "Command timed out" message.
@@ -687,7 +694,7 @@
  *   exitCode for the command's own outcome.
  * @property {"ok" | "member_not_found" | "placeholder_missing" | "unsupported_member_os" |
  *   "credential_read_failed" | "credential_empty" | "username_empty" |
- *   "dispatch_failed"} reason - Machine-readable
+ *   "dispatch_failed" | "invalid_arguments" | "no_matching_credential"} reason - Machine-readable
  *   outcome code. Branch on this, never on the text.
  * @property {number|null} exitCode - Exit code of the dispatched command, null if it never ran.
  * @property {string} stdout - Command stdout, with every occurrence of the credential redacted.
@@ -696,6 +703,17 @@
  *   of stdout+stderr -- the token, plus the helper git username when the command substituted one. Each is replaced by the plain marker [REDACTED]; no secret name or type label appears.
  *   Normally 0; nonzero means the command echoed its own credential back.
  * @property {string|null} credentialLabel - Credential label used, or null for the unlabelled helper.
+ * @property {string|null} credentialScopeUrl - Scope URL recorded for the credential used, or null.
+ * @property {string|null} credentialProvider - Provider recorded for the credential used, or null.
+ * @property {boolean|null} credentialMemberScoped - True for the member's own helper, false for a
+ *   legacy shared one, null when unknown.
+ * @property {string|null} credentialExpiresAt - ISO expiry recorded for the credential used, or null.
+ * @property {"label" | "url" | "url-provider-default" | "default"} credentialResolvedBy - How the
+ *   credential was chosen: named by label, resolved from url by scope, the URL provider's
+ *   provider-named label (the member records no labelled credential), or the unlabelled helper.
+ * @property {string|null} requestedUrl - The url argument without userinfo, or null.
+ * @property {string|null} credentialFix - The provision_vcs_auth call that would (re)deploy a
+ *   credential for the URL when chosen by url; null otherwise.
  * @property {string|null} memberId - Registry id of the resolved member, or null.
  * @property {string|null} memberName - Friendly name of the resolved member, or null.
  *
