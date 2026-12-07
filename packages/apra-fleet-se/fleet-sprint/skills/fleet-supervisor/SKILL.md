@@ -9,6 +9,11 @@ Sprints are started, checked, and killed through the supervisor's HTTP API.
 Default port: **8787**. Never invoke `apra-fleet workflow fleet-sprint` or
 `bin/cli.mjs` directly -- always go through this API.
 
+Remote access to the dashboard, with sign-in and roles, is fleet-gateway
+(the `fleet-gateway-setup` skill). A supervisor behind it runs in
+`trusted-front` mode: start it with the settings the gateway prints, never in
+the default mode, or the gateway's roles are not enforced.
+
 ## 0. Start the supervisor (if not already running)
 
 Check first: `curl -s -m 5 http://localhost:8787/api/sprints`. Connection

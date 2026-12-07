@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Single source of truth for `npm test`: runs vitest plus every workspace
 // package's own test suite (apra-fleet-client, apra-fleet-workflow,
-// apra-fleet-se) and apra-pm (not an npm workspace) unconditionally, each
+// apra-fleet-se, apra-fleet-gateway) and apra-pm (not an npm workspace) unconditionally, each
 // exactly once -- unlike `vitest run && npm test --workspace=...`, a failure
 // (including a flaky, unrelated one) in one suite no longer silently skips
 // the rest. CI's "Run tests" step is just `npm test`; do not add separate
@@ -52,6 +52,7 @@ const defaultSuites = [
     { name: 'apra-fleet-client', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-client'] },
     { name: 'apra-fleet-workflow', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-workflow'] },
     { name: 'apra-fleet-se', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-se'] },
+    { name: 'apra-fleet-gateway', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-gateway'] },
     // packages/apra-fleet-se/apra-pm is NOT an npm workspace, so it is
     // otherwise unreached by any --workspace(s) invocation above.
     { name: 'apra-pm', cmd: npmCmd, args: ['test', '--prefix', 'packages/apra-fleet-se/apra-pm'] },

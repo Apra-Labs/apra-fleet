@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sign in - fleet supervisor</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.5; }
+      button { font: inherit; padding: 0.4rem 0.9rem; margin: 0.2rem 0.4rem 0.2rem 0; cursor: pointer; }
+      .error { color: #b00020; }
+    </style>
+  </head>
+  <body>
+    <main id="login" aria-live="polite">
+      <h1>Sign in</h1>
+      <p id="status">Loading...</p>
+      <div id="actions"></div>
+    </main>
+    <noscript>This sign-in page needs JavaScript.</noscript>
+    <script type="module" src="./login.js"></script>
+  </body>
+</html>
