@@ -98,6 +98,13 @@ export function getOrCreateMemberAccessSecret(filePath: string = memberAccessSec
   return secret;
 }
 
+/** Constant-time equality of two secrets (length mismatch returns false without comparing). */
+export function secretsEqual(presented: string, expected: string): boolean {
+  const a = Buffer.from(presented, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 /** Constant-time comparison of a presented header value with the expected secret. */
 export function memberAccessSecretMatches(presented: string | string[] | undefined, expected: string | null): boolean {
   if (!expected || typeof presented !== 'string') return false;
