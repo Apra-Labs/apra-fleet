@@ -108,9 +108,7 @@ export function secretsEqual(presented: string, expected: string): boolean {
 /** Constant-time comparison of a presented header value with the expected secret. */
 export function memberAccessSecretMatches(presented: string | string[] | undefined, expected: string | null): boolean {
   if (!expected || typeof presented !== 'string') return false;
-  const a = Buffer.from(presented.trim(), 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return secretsEqual(presented.trim(), expected);
 }
 
 /**
