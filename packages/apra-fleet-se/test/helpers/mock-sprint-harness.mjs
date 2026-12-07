@@ -444,12 +444,12 @@ function mockEscapeShellArg(s) {
     return `'${mockEscapeShellArgInner(s)}'`;
 }
 
-const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED:vcs_token]';
-// Distinct marker for the username half, mirroring
-// src/tools/vcs-credential-exec.ts's USERNAME_REDACTION -- a reader of a
-// redacted stream needs to know WHICH half of the basic-auth pair was
-// scrubbed out of it.
-const VCS_USERNAME_EXEC_REDACTION = '[REDACTED:vcs_username]';
+const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED]';
+// Same plain marker for the username half, mirroring
+// src/tools/vcs-credential-exec.ts USERNAME_REDACTION: the marker must
+// not reveal which value or type was
+// scrubbed out.
+const VCS_USERNAME_EXEC_REDACTION = '[REDACTED]';
 
 /** Replace every occurrence of `secret` in `output`, and report how many. */
 function redactVcsCredentialToken(output, secret) {
@@ -458,7 +458,7 @@ function redactVcsCredentialToken(output, secret) {
     return { text: parts.join(VCS_CREDENTIAL_EXEC_REDACTION), count: parts.length - 1 };
 }
 
-/** Same shape as redactVcsCredentialToken, under the username's own marker. */
+/** Same shape as redactVcsCredentialToken, under the same plain marker. */
 function redactVcsCredentialUsername(output, secret) {
     if (!secret) return { text: output, count: 0 };
     const parts = output.split(secret);
@@ -484,6 +484,13 @@ function vcsCredentialExecResult(text, fields) {
             stderr: fields.stderr ?? '',
             tokenRedactions: fields.tokenRedactions ?? 0,
             credentialLabel: fields.credentialLabel ?? null,
+            credentialScopeUrl: fields.credentialScopeUrl ?? null,
+            credentialProvider: fields.credentialProvider ?? null,
+            credentialMemberScoped: fields.credentialMemberScoped ?? null,
+            credentialExpiresAt: fields.credentialExpiresAt ?? null,
+            credentialResolvedBy: fields.credentialResolvedBy ?? 'default',
+            requestedUrl: fields.requestedUrl ?? null,
+            credentialFix: fields.credentialFix ?? null,
             memberId: fields.memberId ?? null,
             memberName: fields.memberName ?? null,
         },
@@ -498,11 +505,22 @@ const VCS_TOKEN_INLINE_PLACEHOLDER = '{{vcs_token_inline}}';
 const VCS_USERNAME_PLACEHOLDER = '{{vcs_username}}';
 const VCS_USERNAME_INLINE_PLACEHOLDER = '{{vcs_username_inline}}';
 
+// A url-selected call (the server resolves the member credential git uses for
+// that URL) resolves here as a member holding only provider-named credentials
+// would: the provider of the URL's host names the label.
+function mockLabelForUrl(url) {
+    const host = (/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/i.exec(String(url)) || /^(?:[^@/]+@)?([^:/]+):/.exec(String(url)) || [])[1] || '';
+    if (/(^|\.)github\.com$/i.test(host)) return 'github';
+    if (/(^|\.)bitbucket\.org$/i.test(host)) return 'bitbucket';
+    if (/^(?:ssh\.)?dev\.azure\.com$|\.visualstudio\.com$/i.test(host)) return 'azure-devops';
+    return undefined;
+}
+
 async function mockVcsCredentialExec(toolArgs, executeCommand) {
-    const label = toolArgs && toolArgs.label;
+    const label = toolArgs && (toolArgs.label ?? (toolArgs.url ? mockLabelForUrl(toolArgs.url) : undefined));
     const memberId = (toolArgs && toolArgs.member_id) ?? null;
     const memberName = (toolArgs && toolArgs.member_name) ?? null;
-    const who = { credentialLabel: label ?? null, memberId, memberName };
+    const who = { credentialLabel: label ?? null, memberId, memberName, credentialResolvedBy: toolArgs && toolArgs.url ? 'url' : (toolArgs && toolArgs.label ? 'label' : 'default') };
     const command = (toolArgs && toolArgs.command) || '';
 
     const hasBare = command.includes(VCS_TOKEN_PLACEHOLDER);

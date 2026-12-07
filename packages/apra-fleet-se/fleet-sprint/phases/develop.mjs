@@ -516,15 +516,21 @@ export async function runDevelopPhase({
             const closedNow = new Set(streakIds.filter((id) => !unclosedIds.includes(id)));
             scopeBeads = (await bdListScoped('')).map((b) => (b && closedNow.has(b.id) ? { ...b, status: 'closed' } : b));
         }
+        // A request decision-binding.mjs returns to the doer (an engine-routing
+        // question, or a re-ask of an answered decision) is not set aside: the
+        // bead stays open with the feedback in its notes, and its next doer
+        // dispatch carries the binding operator decisions block.
+        let returned = false;
         await gitSync.withOpenSyncBracket(() => recordPendingDecision({
             sprintState, decision,
             raisedBy: `doer on member '${doerMember}'`,
             cycle, round: devRounds, command, member: backlogMember, scopeBeads, log,
+            onRejected: () => { returned = true; },
         }));
         // The engine just mutated beads (decision bead, note) in its own
         // clone: D-push so the operator and every member see them.
         await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
-        return true;
+        return !returned;
     };
 
     // Records a doer streak that returned VERIFY (nothing left to code) while
@@ -1057,6 +1063,7 @@ export async function runDevelopPhase({
                 const basePrompt = buildDoerPrompt({
                     beadIds: actualBeadIds,
                     branch: validated.branch,
+                    baseBranch: validated.baseBranch,
                     feedback: feedbackForStreak || null,
                     kbKnowledge: kbInjection ? undefined : kbPriming.knowledgeOf(doerMember),
                     kbBlock: doerKbBlock,

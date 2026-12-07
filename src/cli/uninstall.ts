@@ -23,6 +23,8 @@ import {
   NODE_MODULES_DIR,
   SCHEMAS_DIR,
   WORKFLOWS_DIR,
+  GATEWAY_DIR,
+  GATEWAY_HOME_DIR,
   getProviderInstallConfig,
   readConfig,
   writeConfig,
@@ -210,7 +212,7 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   let anythingRemoved = false;
   let keptUserWorkflows: string[] = [];
 
-  if (!fs.existsSync(WORKFLOWS_DIR) && !fs.existsSync(NODE_MODULES_DIR) && !fs.existsSync(SCHEMAS_DIR)) {
+  if (!fs.existsSync(WORKFLOWS_DIR) && !fs.existsSync(NODE_MODULES_DIR) && !fs.existsSync(SCHEMAS_DIR) && !fs.existsSync(GATEWAY_DIR)) {
     return { anythingRemoved: false, keptUserWorkflows };
   }
 
@@ -225,6 +227,14 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   if (fs.existsSync(SCHEMAS_DIR)) {
     console.log(`  - Removing workflow schemas: ${SCHEMAS_DIR}`);
     if (!dryRun) fs.rmSync(SCHEMAS_DIR, { recursive: true, force: true });
+    anythingRemoved = true;
+  }
+
+  // The installed fleet-gateway package (it runs on the runtime removed above). The operator's
+  // files in GATEWAY_HOME_DIR (config, Entra ids, signing keys) are kept -- see printKeptSection.
+  if (fs.existsSync(GATEWAY_DIR)) {
+    console.log(`  - Removing fleet-gateway: ${GATEWAY_DIR}`);
+    if (!dryRun) fs.rmSync(GATEWAY_DIR, { recursive: true, force: true });
     anythingRemoved = true;
   }
 
@@ -279,10 +289,13 @@ function printKeptSection(
   keptUserWorkflows: string[],
   keptSupervisorRegs: SupervisorRegistration[],
   claudeModPlanned: boolean,
+  reportedElsewhere: string[] = [],
 ): void {
-  const plannedRemovals = new Set<string>();
+  // Names reported once already (bin/ when its deferred removal is pending or
+  // failed) are never repeated under Kept.
+  const plannedRemovals = new Set<string>(reportedElsewhere);
   if (dryRun) {
-    for (const p of [BIN_DIR, HOOKS_DIR, SCRIPTS_DIR, NODE_MODULES_DIR, SCHEMAS_DIR]) plannedRemovals.add(path.basename(p));
+    for (const p of [BIN_DIR, HOOKS_DIR, SCRIPTS_DIR, NODE_MODULES_DIR, SCHEMAS_DIR, GATEWAY_DIR]) plannedRemovals.add(path.basename(p));
     if (claudeModPlanned) plannedRemovals.add(path.basename(claudePluginsDir()));
     if (keptUserWorkflows.length === 0) plannedRemovals.add(path.basename(WORKFLOWS_DIR));
   }
@@ -306,6 +319,8 @@ function printKeptSection(
       reason = 'registry, logs and credentials (kept so a reinstall keeps your fleet)';
     } else if (name === 'fleet.key') {
       reason = 'JWT signing key -- lives OUTSIDE data/, so back it up separately from data/';
+    } else if (name === path.basename(GATEWAY_HOME_DIR)) {
+      reason = 'fleet-gateway settings and signing keys (kept; delete by hand after tearing the deployment down)';
     } else if (name === path.basename(WORKFLOWS_DIR) && keptUserWorkflows.length > 0) {
       reason = `user-authored workflows: ${keptUserWorkflows.join(', ')}`;
     } else {
@@ -329,8 +344,13 @@ function printKeptSection(
 export interface UninstallDeps {
   /** Remove one path (recursive, forced). Default: fs.rmSync. */
   remove?: (p: string) => void;
-  /** Launch a command detached and hidden. Default: child_process.spawn + unref. */
-  spawnDetached?: (cmd: string, args: string[]) => void;
+  /**
+   * Start the deferred removal of the moved-aside exe, then of the (empty)
+   * bin dir, once target.pid exits, and confirm it began (marker file written
+   * at target.markerPath). Returns started:false (with detail) when it did not
+   * start; may also throw. Default: launchDeferredDelete.
+   */
+  startDeferredDelete?: (target: DeferredDeleteTarget) => DeferredDeleteResult;
   /** Pause between removal retries. Default: a short synchronous wait. */
   sleep?: (ms: number) => void;
   /** Host platform. Default: process.platform. */
@@ -352,11 +372,6 @@ const LOCK_RETRY_MS = 500;
 
 function defaultRemove(p: string): void {
   fs.rmSync(p, { recursive: true, force: true });
-}
-
-function defaultSpawnDetached(cmd: string, args: string[]): void {
-  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
 }
 
 function defaultSleep(ms: number): void {
@@ -414,15 +429,172 @@ function errCode(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | undefined)?.code;
 }
 
-/** PowerShell that waits for this PID to exit, then removes dir (retrying briefly). */
-function deferredDeleteScript(pid: number, dir: string): string {
-  const q = dir.replace(/'/g, "''");
+export interface DeferredDeleteResult {
+  started: boolean;
+  detail?: string;
+  /**
+   * Set when the process started, but not through WMI: why WMI was not used.
+   * The fallback is a detached child, which a session that kills its
+   * processes on exit (some SSH servers) may end before it deletes.
+   */
+  fallbackReason?: string;
+}
+
+const DEFERRED_START_WAIT_MS = 10000;
+const DEFERRED_START_POLL_MS = 100;
+
+/**
+ * What the deferred delete may remove. `exePath` is the running exe AFTER it
+ * was renamed to a unique name inside `binDir`, so a reinstall that writes a
+ * fresh apra-fleet.exe into the same bin/ never shares its path (a same-version
+ * reinstall copies the exe with copyFileSync, which keeps size AND last-write
+ * time, so size+time alone could not tell the two apart). `size` and
+ * `lastWriteFileTime` (Windows FILETIME, 100ns since 1601 UTC) are the moved
+ * file's identity, captured before the launch.
+ */
+export interface DeferredDeleteTarget {
+  pid: number;
+  binDir: string;
+  exePath: string;
+  size: bigint;
+  lastWriteFileTime: bigint;
+  markerPath: string;
+}
+
+/** Unix-epoch nanoseconds -> Windows FILETIME (what PowerShell's ToFileTimeUtc() returns). */
+export function unixNsToFileTime(ns: bigint): bigint {
+  return ns / 100n + 116444736000000000n;
+}
+
+/**
+ * PowerShell that first writes the start marker (proof it really runs), then
+ * waits for this PID to exit. It deletes ONLY target.exePath, and only while
+ * its size and last-write time still match; then it removes bin/
+ * NON-recursively and only while bin/ is empty. A reinstall chained right
+ * after the uninstaller (`uninstall && install --force`) therefore survives:
+ * none of its files is deleted and a non-empty bin/ is left alone. Finally the
+ * marker is removed (a launcher that saw it has already consumed it).
+ */
+export function deferredDeleteScript(t: DeferredDeleteTarget): string {
+  const q = (v: string): string => v.replace(/'/g, "''");
   return [
-    `try { Wait-Process -Id ${pid} -ErrorAction SilentlyContinue } catch {}`,
+    `Set-Content -LiteralPath '${q(t.markerPath)}' -Value 'started'`,
+    `try { Wait-Process -Id ${t.pid} -ErrorAction SilentlyContinue } catch {}`,
+    `$exe = '${q(t.exePath)}'`,
+    `$bin = '${q(t.binDir)}'`,
     `for ($i = 0; $i -lt 30; $i++) {`,
-    `  try { Remove-Item -LiteralPath '${q}' -Recurse -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
+    `  $f = Get-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue`,
+    `  if (-not $f) { break }`,
+    `  if ($f.Length -ne ${t.size} -or $f.LastWriteTimeUtc.ToFileTimeUtc() -ne ${t.lastWriteFileTime}) { break }`,
+    `  try { Remove-Item -LiteralPath $exe -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }`,
     `}`,
+    `for ($i = 0; $i -lt 10; $i++) {`,
+    `  if (-not (Test-Path -LiteralPath $bin)) { break }`,
+    `  if (@(Get-ChildItem -LiteralPath $bin -Force -ErrorAction SilentlyContinue).Count -gt 0) { break }`,
+    `  try { [System.IO.Directory]::Delete($bin, $false); break } catch { Start-Sleep -Seconds 1 }`,
+    `}`,
+    `Remove-Item -LiteralPath '${q(t.markerPath)}' -Force -ErrorAction SilentlyContinue`,
   ].join('\n');
+}
+
+function encodePs(script: string): string {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+function deferredDeleteArgs(target: DeferredDeleteTarget): string[] {
+  return ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encodePs(deferredDeleteScript(target))];
+}
+
+/**
+ * The PowerShell launcher launchDeferredDelete runs first: it creates the
+ * deferred delete process through WMI. Any failure (WMI access denied -- the
+ * case for a non-admin key-auth SSH user -- or a non-zero ReturnValue) prints
+ * one plain line on stderr and exits 1.
+ */
+export function deferredDeleteLauncherScript(target: DeferredDeleteTarget): string {
+  const ps = windowsExecutable('powershell.exe');
+  const q = (v: string): string => v.replace(/'/g, "''");
+  const commandLine = `"${ps}" ${deferredDeleteArgs(target).join(' ')}`;
+  return [
+    `try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(commandLine)}' } -ErrorAction Stop }`,
+    `catch { [Console]::Error.WriteLine("Win32_Process.Create: $($_.Exception.Message)"); exit 1 }`,
+    `if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine("Win32_Process.Create failed with code $($r.ReturnValue)"); exit 1 }`,
+  ].join('\n');
+}
+
+/** A short, single-line reason from a failed launcher (its stderr, never the encoded command line). */
+function launcherFailure(e: unknown): string {
+  const err = e as { stderr?: Buffer | string; status?: number | null; message?: string } | undefined;
+  const stderr = String(err?.stderr ?? '').replace(/\s+/g, ' ').trim();
+  if (stderr) return stderr.slice(0, 300);
+  if (err && typeof err.status === 'number') return `the WMI launcher exited ${err.status}`;
+  return String(err?.message ?? e).split('\n')[0].slice(0, 300);
+}
+
+function waitForMarker(markerPath: string): boolean {
+  for (let waited = 0; waited <= DEFERRED_START_WAIT_MS; waited += DEFERRED_START_POLL_MS) {
+    if (fs.existsSync(markerPath)) {
+      try { fs.unlinkSync(markerPath); } catch { /* best effort */ }
+      return true;
+    }
+    defaultSleep(DEFERRED_START_POLL_MS);
+  }
+  return false;
+}
+
+export interface DeferredLaunchers {
+  /** Start the deferred delete through WMI; throws on failure. */
+  wmi: (target: DeferredDeleteTarget) => void;
+  /** Start it as a detached child; throws on failure. */
+  detached: (target: DeferredDeleteTarget) => void;
+}
+
+export const defaultDeferredLaunchers: DeferredLaunchers = {
+  wmi: (target) => {
+    execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(deferredDeleteLauncherScript(target))],
+      { stdio: 'pipe', windowsHide: true, timeout: 30000 });
+  },
+  detached: (target) => {
+    // Through `cmd /c start`: a powershell.exe spawned directly with
+    // detached:true (DETACHED_PROCESS, no console) exits 0 without running
+    // its -EncodedCommand; `start` gives it its own (minimized) console. The
+    // arguments are plain (paths without spaces, base64), so verbatim is safe.
+    const ps = windowsExecutable('powershell.exe');
+    const line = `/d /s /c "start "" /min "${ps}" ${deferredDeleteArgs(target).join(' ')}"`;
+    const child = spawn(windowsExecutable('cmd.exe'), [line], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+    child.unref();
+  },
+};
+
+/**
+ * Start the deferred delete and wait a bounded time for its start marker.
+ * Windows only. Removes the marker once seen.
+ *
+ * First through WMI (Win32_Process.Create), which -- like execute_command's
+ * long_running tasks -- creates the process outside the caller's job object,
+ * so it survives the caller's session ending. WMI is Access denied for a
+ * non-admin user reached over key-auth SSH, so when WMI fails (or its process
+ * never confirms) a detached child is started instead and the WMI reason is
+ * returned as fallbackReason. That child outlives this process; a session that
+ * kills its processes on exit may end it early, which leaves only the
+ * moved-aside exe behind (a reinstall clears it).
+ */
+export function launchDeferredDelete(target: DeferredDeleteTarget, launchers: DeferredLaunchers = defaultDeferredLaunchers): DeferredDeleteResult {
+  let wmiReason: string;
+  try {
+    launchers.wmi(target);
+    if (waitForMarker(target.markerPath)) return { started: true };
+    wmiReason = `the WMI-started process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s`;
+  } catch (e) {
+    wmiReason = launcherFailure(e);
+  }
+  try {
+    launchers.detached(target);
+  } catch (e) {
+    return { started: false, detail: `WMI: ${wmiReason}; detached start: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (waitForMarker(target.markerPath)) return { started: true, fallbackReason: wmiReason };
+  return { started: false, detail: `WMI: ${wmiReason}; the detached process did not confirm it started within ${DEFERRED_START_WAIT_MS / 1000}s` };
 }
 
 /**
@@ -700,6 +872,13 @@ Options:
         if (!dryRun) fs.rmSync(supervisorSkillDir, { recursive: true, force: true });
         anythingRemoved = true;
       }
+      // fleet-gateway-setup skill -- same provider-agnostic install/removal.
+      const gatewaySkillDir = path.join(paths.configDir, 'skills', 'fleet-gateway-setup');
+      if (fs.existsSync(gatewaySkillDir)) {
+        console.log(`  - Removing fleet-gateway-setup skill: ${gatewaySkillDir}`);
+        if (!dryRun) fs.rmSync(gatewaySkillDir, { recursive: true, force: true });
+        anythingRemoved = true;
+      }
     }
     if (skillMode === 'all' || skillMode === 'fleet') {
       if (fs.existsSync(paths.fleetSkillsDir)) {
@@ -735,7 +914,8 @@ Options:
   }
 
   const removalFailures: RemovalFailure[] = [];
-  let deferredDelete: { dir: string; command: string } | null = null;
+  let deferredDelete: { dir: string; file: string; command: string; fallbackReason?: string } | null = null;
+  let binDeferred: { dir: string; command: string } | null = null;
   if (!dryRun && isFullUninstall) {
     const remove = deps.remove ?? defaultRemove;
     const sleep = deps.sleep ?? defaultSleep;
@@ -786,20 +966,50 @@ Options:
       && removalFailures.every(f => sameWin32Path(f.path, process.execPath) && (errCode(f.error) === 'EPERM' || errCode(f.error) === 'EBUSY'));
     if (lockedExeOnly) {
       const manual = `Remove-Item -LiteralPath '${BIN_DIR.replace(/'/g, "''")}' -Recurse -Force`;
+      binDeferred = { dir: BIN_DIR, command: manual };
+      const markerPath = path.join(os.tmpdir(), `apra-fleet-uninstall-${process.pid}-${Date.now()}.started`);
+      let failure: unknown = null;
+      let movedTo: string | null = null;
       try {
-        const encoded = Buffer.from(deferredDeleteScript(process.pid, BIN_DIR), 'utf16le').toString('base64');
-        (deps.spawnDetached ?? defaultSpawnDetached)(windowsExecutable('powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded]);
-        deferredDelete = { dir: BIN_DIR, command: manual };
-        removalFailures.length = 0;
+        // Move the running exe aside first (a running exe can be renamed, not
+        // deleted): a reinstall chained after this uninstall then writes its
+        // own apra-fleet.exe, which the deferred delete never touches.
+        const pending = path.join(BIN_DIR, `${path.basename(process.execPath)}.${process.pid}-${Date.now()}.uninstalling`);
+        fs.renameSync(process.execPath, pending);
+        movedTo = pending;
+        const st = fs.statSync(pending, { bigint: true });
+        const res = (deps.startDeferredDelete ?? launchDeferredDelete)({
+          pid: process.pid, binDir: BIN_DIR, exePath: pending,
+          size: st.size, lastWriteFileTime: unixNsToFileTime(st.mtimeNs), markerPath,
+        });
+        if (res.started) {
+          // The hint names only the moved-aside file: after a chained
+          // reinstall bin/ is legitimately there and must not be wiped.
+          deferredDelete = { dir: BIN_DIR, file: pending, command: `Remove-Item -LiteralPath '${pending.replace(/'/g, "''")}' -Force`, fallbackReason: res.fallbackReason };
+          removalFailures.length = 0;
+        } else {
+          failure = new Error(res.detail ?? 'the deferred delete process did not start');
+        }
       } catch (e) {
-        removalFailures.push({ path: 'deferred-delete', error: e });
+        failure = e;
+      }
+      if (failure) {
+        // Nothing will delete the moved-aside exe: put it back, so a failed
+        // uninstall never leaves the install without its apra-fleet.exe.
+        if (movedTo) {
+          try { fs.renameSync(movedTo, process.execPath); } catch (e) {
+            failure = new Error(`${failure instanceof Error ? failure.message : String(failure)}; the executable stays at ${movedTo} (moving it back failed: ${e instanceof Error ? e.message : String(e)})`);
+          }
+        }
+        removalFailures.length = 0;
+        removalFailures.push({ path: BIN_DIR, error: new Error(`NOT removed: ${failure instanceof Error ? failure.message : String(failure)}`) });
       }
     }
   }
 
   if (isFullUninstall) {
-    printKeptSection(dryRun, keptUserWorkflows, supervisorCleanup.kept, claudeModPlanned);
+    printKeptSection(dryRun, keptUserWorkflows, supervisorCleanup.kept, claudeModPlanned,
+      binDeferred ? [path.basename(BIN_DIR)] : []);
   }
 
   // One final status line: "Uninstall complete." only when nothing failed;
@@ -816,8 +1026,9 @@ Options:
 
   if (deferredDelete) {
     console.log(`\nThe running executable (${process.execPath}) cannot be deleted while it runs.`);
-    console.log(`  A background process will remove ${deferredDelete.dir} once this command exits.`);
-    console.log('  If it is still there later, remove it manually with:');
+    console.log(`  It was moved aside to ${deferredDelete.file}; a background process will delete that file once this command exits, then remove ${deferredDelete.dir} if it is empty.`);
+    if (deferredDelete.fallbackReason) console.log(`  (Started as a detached process: WMI was not available -- ${deferredDelete.fallbackReason}. A session that ends its processes on exit may stop it early; a reinstall removes the leftover file.)`);
+    console.log('  If that file is still there later, delete it with:');
     console.log(`    ${deferredDelete.command}`);
   }
 
@@ -832,6 +1043,10 @@ Options:
       console.error('\nUninstall incomplete: the following path(s) could not be removed:');
       for (const f of removalFailures) {
         console.error(`  - ${f.path}: ${f.error instanceof Error ? f.error.message : String(f.error)}`);
+      }
+      if (binDeferred && removalFailures.some(f => f.path === binDeferred!.dir)) {
+        console.error('  Remove it manually with:');
+        console.error(`    ${binDeferred.command}`);
       }
     }
     process.exit(1);

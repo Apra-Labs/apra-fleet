@@ -60,12 +60,12 @@ const API_TOKEN_403 = [
  *  inline placeholder (so a leak would be visible), answers the recording,
  *  and redacts the token from what it returns -- like the real tool. */
 function credentialExec(state, args, recording) {
-    state.execs.push({ label: args.label, command: args.command });
+    state.execs.push({ label: args.label, url: args.url, command: args.command });
     const substituted = args.command.replaceAll('{{vcs_token_inline}}', SENTINEL);
     assert.ok(substituted.includes(SENTINEL), `no token placeholder in a credential-requiring command: ${args.command}`);
     return {
         content: [{ text: '[OK] Ran credential-requiring command (exit 0).' }],
-        structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: recording.replaceAll(SENTINEL, '[REDACTED:vcs_token]'), stderr: '' },
+        structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: recording.replaceAll(SENTINEL, '[REDACTED]'), stderr: '' },
     };
 }
 
@@ -172,7 +172,8 @@ describe('incident replay through the real sprint cycle', () => {
             assert.equal(state.provisions.length, 0, `no provision_vcs_auth for a local member: ${JSON.stringify(state.provisions)}`);
             const probeExecs = state.execs.filter((e) => /pullrequests\?pagelen=1/.test(e.command));
             assert.equal(probeExecs.length, 1, 'the labelled credential is REST-probed once per run');
-            assert.equal(probeExecs[0].label, 'bitbucket');
+            assert.equal(probeExecs[0].label, undefined, 'selected by URL, not by a provider-derived label');
+            assert.ok(probeExecs[0].url, 'the origin URL selects the credential');
             assert.equal(state.memberCommands.filter((c) => c.includes('ls-remote origin HEAD') && c.includes('credential.helper=!')).length, 1);
             assert.equal(state.memberCommands.filter(isUsernameRead).length, 1);
 

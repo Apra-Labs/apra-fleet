@@ -526,7 +526,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `auth_type` | `"password" \| "key"?` | SSH authentication method. |
 | `password` | `string?` | SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
 | `key_path` | `string?` | Path to SSH private key file. |
-| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "full"?` | Git access level for this member. |
+| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
 | `vcs_provider` | `"github" \| "bitbucket" \| "azure-devops" \| "none"?` | VCS provider this member pushes to / opens PRs against. Omit to auto-detect from the member's git `origin` remote (registration warns loudly if detection fails); `"none"` declares the member deliberately has no VCS provider. |
 | `cloud_provider` | `"aws"?` | Cloud provider name (e.g. "aws"). When set, `cloud_instance_id` and `key_path` are required. |
@@ -570,7 +570,7 @@ error naming the key (the member is not updated) -- they are no longer silently 
 | `password` | `string?` | New SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
 | `rotate_password` | `boolean?` | Trigger secure out-of-band password re-entry for a member already using password auth. Ignored if `auth_type` is not password. |
 | `key_path` | `string?` | New SSH private key path. Used for both regular SSH connections and cloud instance lifecycle. |
-| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "full"?` | Git access level for this member. |
+| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
 | `icon` | `string?` | Override the auto-assigned emoji icon. Use named aliases (blue-circle, green-square, red-circle, etc.) or pass raw emoji. |
 | `cloud_region` | `string?` | New AWS region for the cloud instance. |
@@ -626,7 +626,8 @@ applies to GitHub App mode only and decides which of these the token may do:
 - `push+pr` (write: contents, pull_requests, workflows, actions; read: metadata): clone, push, create pull requests, dispatch workflows and re-run CI jobs.
 - `admin` (write: contents, administration, actions, workflows; read: metadata): clone, push, change repository settings, dispatch workflows and re-run CI jobs; cannot create pull requests.
 - `issues` (write: issues, pull_requests, discussions; read: metadata): manage issues and discussions and create pull requests from existing branches; cannot clone private code, push or dispatch workflows.
-- `full` (write: contents, administration, issues, pull_requests, actions, discussions, workflows; read: metadata): all of the above.
+- `security` (write: vulnerability_alerts, security_events; read: metadata): read and update Dependabot and code scanning alerts; cannot clone private code or push.
+- `full` (write: contents, administration, issues, pull_requests, actions, discussions, workflows, vulnerability_alerts, security_events; read: metadata): all of the above.
 
 `provider`
 (`"github" | "bitbucket" | "azure-devops"`) is required; the rest are

@@ -1,0 +1,7 @@
+# Local files of a deployment: identifiers (config.env, .state.env, gateway.json) and the
+# gateway private signing key (keys/). Never commit them.
+deploy/azure/config.env
+deploy/azure/.state.env
+deploy/azure/gateway.json
+keys/
+node_modules/

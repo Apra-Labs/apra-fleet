@@ -602,7 +602,11 @@ const DOLT_SYNC_PATH = path.join(__dirname, '../fleet-sprint/dolt-sync.mjs');
 // became a thin wrapper over the transport-agnostic readUnpushedWith(runBd),
 // so its two reads (`bd vc status --json`, `bd diff ...`) now share ONE
 // command() call site inside the wrapper -- still member_name: member.
-const EXPECTED_DOLT_SYNC_COMMAND_COUNT = 7;
+// 7 -> 8 (in-sync prune+flatten check): readKeptClosedBeads() reads the same
+// `bd vc status --json` / `bd diff ...` pair through its own wrapper over
+// readBranchDiffWith() at the launch gate and member set-up -- passes
+// member_name: member.
+const EXPECTED_DOLT_SYNC_COMMAND_COUNT = 8;
 
 test('every command() call site in dolt-sync.mjs passes member_name or member_id', () => {
     const { sites, violations } = checkPath(DOLT_SYNC_PATH);
@@ -680,7 +684,10 @@ const VCS_AUTH_PATH = path.join(__dirname, '../fleet-sprint/vcs-auth.mjs');
 // The Sprint Setup provider-match check (assertPrMemberProviderMatchesRepo)
 // added the sprint origin read on the git-capable member, carrying
 // member_name -- 11.
-const EXPECTED_VCS_AUTH_COMMAND_COUNT = 11;
+// raiseVcsPrForMember's origin read (the PR's repository URL selects the
+// credential when the caller passed no remoteUrlOverride), carrying
+// member_name -- 12.
+const EXPECTED_VCS_AUTH_COMMAND_COUNT = 12;
 
 test('every command() call site in vcs-auth.mjs passes member_name or member_id', () => {
     const { sites, violations } = checkPath(VCS_AUTH_PATH);

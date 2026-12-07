@@ -4,9 +4,10 @@ import { spawn, spawnSync } from 'node:child_process';
 
 // apra-fleet-oomh.14 -- regression guard for the single-entry-point invariant
 // the sibling impl task (apra-fleet-oomh.9, streak ci-test-entrypoint) relies
-// on: root `npm test` (scripts/run-all-tests.mjs) must enumerate ALL FIVE
+// on: root `npm test` (scripts/run-all-tests.mjs) must enumerate ALL SIX
 // suites (a vitest run, the @apralabs/apra-fleet-client,
-// @apralabs/apra-fleet-workflow and @apralabs/apra-fleet-se workspaces, and
+// @apralabs/apra-fleet-workflow, @apralabs/apra-fleet-se and
+// @apralabs/apra-fleet-gateway workspaces, and
 // the packages/apra-fleet-se/apra-pm prefix path) and must not short-circuit
 // the remaining suites when an earlier one fails.
 //
@@ -102,17 +103,18 @@ describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', ()
     vi.restoreAllMocks();
   });
 
-  it('enumerates exactly the vitest, apra-fleet-client, apra-fleet-workflow, apra-fleet-se, and apra-pm suites with their real argv', async () => {
+  it('enumerates exactly the vitest, apra-fleet-client, apra-fleet-workflow, apra-fleet-se, apra-fleet-gateway, and apra-pm suites with their real argv', async () => {
     vi.mocked(spawn).mockImplementation(() => createMockChildProcess(0));
 
     await runScript();
 
     const byName = extractSuiteRuns(logSpy);
-    expect(byName.size).toBe(5);
+    expect(byName.size).toBe(6);
     expect(byName.get('vitest')).toEqual([npmCmd, 'exec', '--', 'vitest', 'run']);
     expect(byName.get('apra-fleet-client')).toEqual([npmCmd, 'test', '--workspace=@apralabs/apra-fleet-client']);
     expect(byName.get('apra-fleet-workflow')).toEqual([npmCmd, 'test', '--workspace=@apralabs/apra-fleet-workflow']);
     expect(byName.get('apra-fleet-se')).toEqual([npmCmd, 'test', '--workspace=@apralabs/apra-fleet-se']);
+    expect(byName.get('apra-fleet-gateway')).toEqual([npmCmd, 'test', '--workspace=@apralabs/apra-fleet-gateway']);
     expect(byName.get('apra-pm')).toEqual([npmCmd, 'test', '--prefix', 'packages/apra-fleet-se/apra-pm']);
   });
 
@@ -123,8 +125,8 @@ describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', ()
 
     const { exitSpy } = await runScript();
 
-    // All five suites still ran -- the first failure did not skip the rest.
-    expect(vi.mocked(spawn).mock.calls).toHaveLength(5);
+    // All six suites still ran -- the first failure did not skip the rest.
+    expect(vi.mocked(spawn).mock.calls).toHaveLength(6);
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
@@ -133,7 +135,7 @@ describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', ()
 
     const { exitSpy } = await runScript();
 
-    expect(vi.mocked(spawn).mock.calls).toHaveLength(5);
+    expect(vi.mocked(spawn).mock.calls).toHaveLength(6);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

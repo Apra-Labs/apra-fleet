@@ -4,7 +4,7 @@
 // baseline logic) and the checklist the shared verdict logic evaluates.
 // Unit-tested by tests/member-host-harness.test.ts; runnable on any OS.
 import { baselineAsset, baselineStaleness, newestBaselineTag } from '../../fresh-install/lib/baseline.mjs';
-import { QUOTE_LED_CASES } from './commands.mjs';
+import { QUOTE_LED_CASES, LONG_COMMAND_CASES } from './commands.mjs';
 
 /** The install guard's refusal (the release binary's `install`, RBS). */
 export const REFUSAL_CODE = 'E-FLEET-SE-RUNNING';
@@ -25,6 +25,27 @@ export const REPLACE_REFUSAL_REASON = 'fleet-se-running';
 export const KNOWN_GAP_MEMBER_SERVER = 'KNOWN-GAP (member server needs an interactive logon on Windows; tracked for v0.4.7)';
 /** The first core version expected to fix the gap: from it on the gap is a plain FAIL. */
 export const KNOWN_GAP_FIXED_IN = [0, 4, 7];
+/** rf-outlives-session keyline: the server started over a closed SSH connection still runs. */
+export const SERVER_SURVIVED = 'SURVIVED';
+
+/**
+ * rf-outlives-session keyline. SURVIVED only when the start over the separate
+ * SSH connection exited 0, launched a NEW server ("Server started at ...
+ * pid=N", never "already running"), said it outlives the session (the
+ * breakaway fallback note), and `apra-fleet status` from a later session
+ * reports that same pid running. START-FAILED: the start failed or did not
+ * start a server; NOT-DETACHED: no outlives note; SERVER-GONE: status does
+ * not show pid N running.
+ */
+export function outlivesKeyline(startExit, startText, statusText) {
+  const start = String(startText ?? '');
+  const pid = /Server started at \S+ pid=(\d+)/.exec(start)?.[1];
+  if (startExit !== 0 || !pid) return 'START-FAILED';
+  if (!/It outlives this session/.test(start)) return 'NOT-DETACHED';
+  const status = String(statusText ?? '');
+  return /State:\s+running/.test(status) && new RegExp(`PID:\\s+${pid}\\b`).test(status) ? SERVER_SURVIVED : 'SERVER-GONE';
+}
+
 /** rf-tools keyline when the member's server could not be auto-started (the known gap's signature). */
 export const SERVER_NOT_STARTED = 'SERVER-NOT-STARTED';
 /** rf-tools keyline when the gap's signature came with a crash in the named server log (never excused). */
@@ -167,10 +188,10 @@ export const KNOWN_GAP_TASK_NOT_RUN = 'SKIPPED (the Task Scheduler task could no
  */
 export const PASSES = Object.freeze([
   {
-    id: 'Q', title: 'quote-led commands reach the member intact',
-    expected: 'each command is echoed back with the exact argv',
+    id: 'Q', title: 'quote-led and long commands reach the member intact',
+    expected: 'each quote-led command is echoed back with the exact argv; each long command (~6KB, ~12KB) reports the exact length and sha256 of its quoted string',
     refusalKeepsState: false,
-    steps: QUOTE_LED_CASES.map(c => ({ id: `q-${c.id}`, title: c.title, expect: { exit: 0, keyline: '^MATCH$' } })),
+    steps: [...QUOTE_LED_CASES, ...LONG_COMMAND_CASES].map(c => ({ id: `q-${c.id}`, title: c.title, expect: { exit: 0, keyline: '^MATCH$' } })),
   },
   {
     id: 'RF', title: 'replace-full from the latest release (no supervisor)',
@@ -184,6 +205,10 @@ export const PASSES = Object.freeze([
       {
         id: 'rf-tools', title: 'member tool list: kb_ and code_ present, execute_/register_/credential_ absent', expect: { exit: 0, keyline: '^TOOLS-OK$' },
         envLimited: [{ platforms: ['windows'], keyline: `^${SERVER_NOT_STARTED}$`, note: KNOWN_GAP_MEMBER_SERVER }],
+      },
+      {
+        id: 'rf-outlives-session', title: 'apra-fleet stop + start over a separate SSH connection that then closes; a later session sees the server running (status, no auto-start)',
+        expect: { exit: 0, keyline: `^${SERVER_SURVIVED}$` },
       },
     ],
   },

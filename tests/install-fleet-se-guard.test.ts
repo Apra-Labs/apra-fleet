@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { runInstall, _setSeaOverride, _setManifestOverride, _setFleetSeProbes, _resetFleetSeProbes, _setLiveServerProbe } from '../src/cli/install.js';
 import { processCommandLine } from '../src/utils/process-utils.js';
-import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, INSTALLED_SERVE_SCRIPT, type FleetSeProbes } from '../src/cli/fleet-se-guard.js';
+import { detectRunningFleetSe, installFleetSeTarget, fleetSeRefusalText, fleetSeRerunArgs, INSTALLED_SERVE_SCRIPT, type FleetSeProbes } from '../src/cli/fleet-se-guard.js';
 
 // Upgrading under a running fleet-sprint supervisor/sprint breaks them with
 // HTTP 401 (old process, no member access secret). install must refuse before
@@ -44,7 +44,7 @@ function fakeProbes(o: {
       return o.locks && name in o.locks ? o.locks[name] : ENOENT();
     },
     isPidAlive: (pid: number) => alive.has(pid),
-    commandLine: (pid: number) => (pid in cmd ? cmd[pid] : 'node /home/u/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs --branch b'),
+    commandLine: (pid: number) => (pid in cmd ? cmd[pid] : 'node /mock/home/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs --branch b'),
     getJson: async (url: string) => {
       const m = url.match(/:(\d+)\/api\/(health|sprints)$/);
       if (!m) return null;
@@ -157,6 +157,113 @@ describe('detectRunningFleetSe', () => {
     const p = fakeProbes();
     p.readDir = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
     await expect(detectRunningFleetSe(p)).rejects.toThrow('EACCES');
+  });
+});
+
+describe('detectRunningFleetSe scoped to the install target', () => {
+  const TARGET = { roots: ['/inst/B/workflows', '/inst/B/bin'] };
+  const A_SERVE = 'node /inst/A/workflows/fleet-sprint/bin/serve.mjs';
+  const A_SPRINT = 'node /inst/A/workflows/fleet-sprint/bin/cli.mjs --branch b';
+  const B_SERVE = 'node /inst/B/workflows/fleet-sprint/bin/serve.mjs';
+  const world = (cmd: Record<number, string | null>) => fakeProbes({
+    locks: { 'x.lock': '700' },
+    alive: [500, 700],
+    cmd,
+    health: { 8787: SUPERVISOR_HEALTH },
+    sprints: { 8787: { sprints: [{ sprintId: 'sprint-1', childPid: 700 }] } },
+  });
+
+  it('a supervisor and sprint running from another install are not of the target', async () => {
+    const r = await detectRunningFleetSe(world({ 500: A_SERVE, 700: A_SPRINT }), TARGET);
+    expect(r.supervisor).toBeNull();
+    expect(r.sprints).toEqual([]);
+  });
+
+  it('a supervisor and sprint running from the target own install are refused as today', async () => {
+    const r = await detectRunningFleetSe(world({ 500: B_SERVE, 700: 'node /inst/B/workflows/fleet-sprint/bin/cli.mjs' }), TARGET);
+    expect(r.supervisor).toEqual({ pid: 500, port: 8787 });
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), sprintId: 'sprint-1' }]);
+  });
+
+  it('an SEA run from the target prefix counts; a sibling dir with the same name prefix is not the target', async () => {
+    const t = { roots: ['/inst/B/bin'] };
+    const lockOnly = (c: string) => fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } });
+    const r1 = await detectRunningFleetSe(lockOnly('/inst/B/bin/apra-fleet workflow fleet-sprint'), t);
+    expect(r1.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock') }]);
+    // Not attributed to the target (B/binary is not B/bin), but an in-process
+    // run cannot be attributed elsewhere either: refused as unverified.
+    const r2 = await detectRunningFleetSe(lockOnly('/inst/B/binary/apra-fleet workflow fleet-sprint'), t);
+    expect(r2.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    // A script path in the sibling dir is another install's code: skipped.
+    const r3 = await detectRunningFleetSe(lockOnly('node /inst/B/binary/fleet-sprint/bin/cli.mjs'), t);
+    expect(r3.sprints).toEqual([]);
+  });
+
+  it('a POSIX npm-global shim or a SEA copied outside the prefix running an in-process sprint is refused as unverified', async () => {
+    for (const c of [
+      'node /usr/local/bin/apra-fleet workflow fleet-sprint --branch b',
+      'node /home/u/.nvm/versions/node/v22.16.0/bin/apra-fleet workflow fleet-sprint',
+      '/home/u/Downloads/apra-fleet workflow fleet-sprint',
+      '/inst/A/bin/apra-fleet workflow fleet-sprint',
+    ]) {
+      const r = await detectRunningFleetSe(fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } }), TARGET);
+      expect(r.sprints, c).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    }
+  });
+
+  it('an unreadable command line of a live lock pid or of the supervisor pid still refuses (unverified)', async () => {
+    const r = await detectRunningFleetSe(world({ 500: null, 700: null }), TARGET);
+    expect(r.supervisor).toEqual({ pid: 500, port: 8787, unverified: true });
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), sprintId: 'sprint-1' }]);
+    const r2 = await detectRunningFleetSe(fakeProbes({ locks: { 'a.lock': '111' }, alive: [111], cmd: { 111: null } }), TARGET);
+    expect(r2.sprints).toEqual([{ pid: 111, lockFile: path.join(LOCK_DIR, 'a.lock'), unverified: true }]);
+  });
+
+  it('an in-process sprint from a bare PATH command (no install path) is refused as unverified, not skipped', async () => {
+    const r = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: 'apra-fleet workflow fleet-sprint --branch b' },
+    }), TARGET);
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+  });
+
+  it('an npm-global in-process sprint (node_modules entry point shared by every HOME) is refused as unverified', async () => {
+    const r = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700],
+      cmd: { 700: 'node /usr/lib/node_modules/apra-fleet/dist/index.js workflow fleet-sprint --branch b' },
+    }), TARGET);
+    expect(r.sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock'), unverified: true, unattributed: true }]);
+    const w = await detectRunningFleetSe(fakeProbes({
+      locks: { 'x.lock': '700' }, alive: [700],
+      cmd: { 700: '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\apra-fleet\\dist\\index.js" workflow fleet-sprint' },
+    }), TARGET);
+    expect(w.sprints.map(s => s.unattributed)).toEqual([true]);
+  });
+
+  it('a supervisor whose command line names no install path is refused as unverified', async () => {
+    const r = await detectRunningFleetSe(world({ 500: 'node serve.mjs', 700: A_SPRINT }), TARGET);
+    expect(r.supervisor).toEqual({ pid: 500, port: 8787, unverified: true });
+  });
+
+  it('a quoted Windows path to another install is attributed to it; a quoted path under the target is refused', async () => {
+    const t = { roots: ['C:\\Users\\b\\.apra-fleet\\workflows', 'C:\\Users\\b\\.apra-fleet\\bin'] };
+    const other = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\.apra-fleet\\workflows\\fleet-sprint\\bin\\cli.mjs" --branch b';
+    const mine = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\b\\.apra-fleet\\workflows\\fleet-sprint\\bin\\cli.mjs" --branch b';
+    const probe = (c: string) => fakeProbes({ locks: { 'x.lock': '700' }, alive: [700], cmd: { 700: c } });
+    expect((await detectRunningFleetSe(probe(other), t)).sprints).toEqual([]);
+    expect((await detectRunningFleetSe(probe(mine), t)).sprints).toEqual([{ pid: 700, lockFile: path.join(LOCK_DIR, 'x.lock') }]);
+  });
+
+  it('the refusal text explains an unattributed sprint and offers the override', () => {
+    const text = fleetSeRefusalText({ supervisor: null, sprints: [{ pid: 700, lockFile: '/locks/x.lock', unverified: true, unattributed: true }] },
+      { platform: 'linux', rerunLines: ['apra-fleet install'], ignoreLines: ['apra-fleet install --ignore-running-sprints'] });
+    expect(text).toContain('pid 700 is a fleet-sprint run whose command line names no install path');
+    expect(text).not.toContain('could not be read');
+  });
+
+  it('the default install target is the user workflow dir and binary prefix', () => {
+    expect(installFleetSeTarget().roots).toEqual([
+      path.join('/mock/home', '.apra-fleet', 'workflows'), path.join('/mock/home', '.apra-fleet', 'bin'),
+    ]);
   });
 });
 
@@ -380,5 +487,42 @@ describe('runInstall running fleet-sprint guard', () => {
     await runInstall(['--member']).catch(() => {});
     expect(getJson).not.toHaveBeenCalled();
     expect(errors()).not.toContain('E-FLEET-SE-RUNNING');
+  });
+
+  describe('isolated install while another install supervisor and sprint run', () => {
+    const otherInstall = () => fakeProbes({
+      locks: { 'x.lock': '700' },
+      alive: [500, 700],
+      cmd: {
+        500: 'node /other/install-A/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs',
+        700: 'node /other/install-A/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs --branch b',
+      },
+      health: { 8787: SUPERVISOR_HEALTH },
+      sprints: { 8787: { sprints: [{ sprintId: 'sprint-1', childPid: 700 }] } },
+    });
+
+    it('install into B proceeds past the guard (no E-FLEET-SE-RUNNING)', async () => {
+      _setFleetSeProbes(otherInstall());
+      await runInstall([]).catch(() => {});
+      expect(errors()).not.toContain('E-FLEET-SE-RUNNING');
+      expect(exitSpy).not.toHaveBeenCalledWith(1);
+    });
+
+    it('install into A (the install those processes run from) is refused, naming supervisor and sprint', async () => {
+      _setFleetSeProbes(fakeProbes({
+        locks: { 'x.lock': '700' },
+        alive: [500, 700],
+        cmd: {
+          500: 'node /mock/home/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs',
+          700: 'node /mock/home/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs --branch b',
+        },
+        health: { 8787: SUPERVISOR_HEALTH },
+        sprints: { 8787: { sprints: [{ sprintId: 'sprint-1', childPid: 700 }] } },
+      }));
+      await expect(runInstall([])).rejects.toThrow('process.exit(1)');
+      expect(errors()).toContain('E-FLEET-SE-RUNNING');
+      expect(errors()).toContain('fleet-sprint supervisor: pid 500');
+      expect(errors()).toContain('sprint sprint-1: pid 700');
+    });
   });
 });

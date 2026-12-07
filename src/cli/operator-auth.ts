@@ -44,7 +44,7 @@ export const DEFAULT_OPERATOR_ACCESS = 'push+pr';
 /** A cached token is reused until it is this close to its expiry. */
 export const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
-const ACCESS_LEVELS = ['read', 'push', 'push+pr', 'admin', 'issues', 'full'] as const;
+const ACCESS_LEVELS = ['read', 'push', 'push+pr', 'admin', 'issues', 'security', 'full'] as const;
 const LABEL_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 

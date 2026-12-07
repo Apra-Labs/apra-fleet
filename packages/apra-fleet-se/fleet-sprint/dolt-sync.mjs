@@ -85,7 +85,7 @@
  * ASCII only.
  */
 
-import { DoltDivergedError, DoltSyncError, DoltUnrelatedHistoryError, DoltWindowsSpawnLimitError, DoltLockHeldError, DoltPushRaceError, DoltSyncTimeLimitError, UnpublishedSchemaMigrationsError, DOLT_CREDENTIAL_REMEDY, BEADS_FLATTEN_RECOVERY_REFUSED_CODE } from './errors.mjs';
+import { DoltDivergedError, DoltSyncError, DoltUnrelatedHistoryError, DoltWindowsSpawnLimitError, DoltLockHeldError, DoltPushRaceError, DoltSyncTimeLimitError, UnpublishedSchemaMigrationsError, DOLT_CREDENTIAL_REMEDY, BEADS_FLATTEN_RECOVERY_REFUSED_CODE, VCS_FAILURE_KINDS } from './errors.mjs';
 import { bdSyncCommandFor, normalizeMemberTarget, UNRESOLVED_MEMBER_TARGET, withSyncHeartbeat, stripSyncHeartbeat } from './bd-sync-command.mjs';
 import { buildLockHolderProbe, parseLockHolderProbe, describeLockProcess } from './beads-lock-probe.mjs';
 import { classifyFailure, toDoltVerdict, commandBinary } from './vcs-module.mjs';
@@ -1223,7 +1223,10 @@ async function runDoltStep({ command, member, cmd, label, log, maxTransientRetri
         // limit after the retry budget is flagged so the caller throws the
         // typed DoltWindowsSpawnLimitError instead of a generic sync failure.
         const spawnLimit = kind === 'transient' && WINDOWS_SPAWN_LIMIT_RE.test(String(rawError || ''));
-        return { ok: false, output: res ? res.output : '', error, kind, selfHealed: authHealAttempted, ...(spawnLimit ? { spawnLimit: true } : {}) };
+        // `vcsKind` is the neutral kind behind the verdict, for the one caller
+        // that branches on a refinement the verdict collapses (doltPullBefore:
+        // MERGE_CONFLICT under 'diverged').
+        return { ok: false, output: res ? res.output : '', error, kind, vcsKind: classified.kind, selfHealed: authHealAttempted, ...(spawnLimit ? { spawnLimit: true } : {}) };
     }
 }
 
@@ -1759,6 +1762,41 @@ export function parseBdDiffPending(output) {
     return null;
 }
 
+/** `bd diff` row kinds the pinned bd emits (`bd diff <from> <to> --json`). */
+const BD_DIFF_KNOWN_TYPES = new Set(['added', 'modified', 'removed']);
+
+/**
+ * Parse `bd diff remotes/origin/<branch> <branch> --json` for the in-sync
+ * prune+flatten suspicion: does the clone hold a CLOSED bead the
+ * remote-tracking branch lacks (an `added` row whose NewValue.status is
+ * `closed`)? That is exactly what a pruned row an in-sync clone kept looks
+ * like; an ordinary unpushed edit is a `modified` row and a new local bead an
+ * open `added` row, neither of which can be a pruned row. A row bd may emit in
+ * another shape (no DiffType, an unknown DiffType, an `added` row with no
+ * readable status) counts as a suspicion, so an unfamiliar answer still runs
+ * the (evidence-gated) comparison rather than silently skipping it.
+ * @param {string|null|undefined} output
+ * @returns {boolean|null} true = suspect, false = no closed row the remote lacks, null = unreadable
+ */
+export function parseBdDiffKeptClosed(output) {
+    const text = String(output == null ? '' : output).trim();
+    if (/^No changes between /m.test(text)) return false;
+    let rows;
+    try {
+        rows = JSON.parse(text);
+    } catch {
+        return null;
+    }
+    if (!Array.isArray(rows)) return null;
+    return rows.some((row) => {
+        const type = row && typeof row.DiffType === 'string' ? row.DiffType : null;
+        if (!type || !BD_DIFF_KNOWN_TYPES.has(type)) return true;
+        if (type !== 'added') return false;
+        const status = row.NewValue && typeof row.NewValue.status === 'string' ? row.NewValue.status : null;
+        return status === null || status === 'closed';
+    });
+}
+
 /** Branch names bd may report that are safe to put in a command string on
  *  any member shell (no whitespace, quotes or shell metacharacters). */
 const SAFE_DOLT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
@@ -1775,6 +1813,18 @@ const SAFE_DOLT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
  * @returns {Promise<{ pending: boolean|null, why?: string }>}
  */
 export async function readUnpushedWith(runBd) {
+    const diff = await readBranchDiffWith(runBd);
+    if (diff.output === null) return { pending: null, why: diff.why };
+    const pending = parseBdDiffPending(diff.output);
+    return pending === null ? { pending: null, why: 'bd diff output was not recognized' } : { pending };
+}
+
+/**
+ * `bd diff remotes/origin/<branch> <branch> --json` for the clone's current
+ * branch. Never throws.
+ * @returns {Promise<{ output: string|null, why?: string }>}
+ */
+async function readBranchDiffWith(runBd) {
     let branch = null;
     try {
         const res = await runBd('bd vc status --json', 'branch read');
@@ -1783,16 +1833,15 @@ export async function readUnpushedWith(runBd) {
             if (parsed && typeof parsed.branch === 'string') branch = parsed.branch;
         }
     } catch { /* unknown branch -> inconclusive below */ }
-    if (!branch || !SAFE_DOLT_BRANCH_RE.test(branch)) return { pending: null, why: 'could not read the clone\'s Dolt branch' };
+    if (!branch || !SAFE_DOLT_BRANCH_RE.test(branch)) return { output: null, why: 'could not read the clone\'s Dolt branch' };
     let res;
     try {
         res = await runBd(`bd diff remotes/origin/${branch} ${branch} --json`, 'unpushed-change read');
     } catch (err) {
-        return { pending: null, why: `bd diff threw: ${(err && err.message) || err}` };
+        return { output: null, why: `bd diff threw: ${(err && err.message) || err}` };
     }
-    if (!res || res.ok === false) return { pending: null, why: `bd diff failed: ${res ? res.error : 'no result'}` };
-    const pending = parseBdDiffPending(typeof res === 'object' ? res.output : res);
-    return pending === null ? { pending: null, why: 'bd diff output was not recognized' } : { pending };
+    if (!res || res.ok === false) return { output: null, why: `bd diff failed: ${res ? res.error : 'no result'}` };
+    return { output: String((typeof res === 'object' ? res.output : res) ?? '') };
 }
 
 async function readUnpushedDoltChanges(member, { command }) {
@@ -1800,6 +1849,21 @@ async function readUnpushedDoltChanges(member, { command }) {
         member_name: member, silent: true, failSoft: true,
         label: `D-push landed check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
     }));
+}
+
+/**
+ * In-sync prune+flatten suspicion after a successful launch/member-set-up
+ * pull: does the clone hold a closed bead its remote-tracking branch lacks?
+ * @returns {Promise<{ suspect: boolean|null, why?: string }>}
+ */
+async function readKeptClosedBeads(member, { command }) {
+    const diff = await readBranchDiffWith((cmd, what) => command(cmd, {
+        member_name: member, silent: true, failSoft: true,
+        label: `in-sync prune+flatten check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
+    }));
+    if (diff.output === null) return { suspect: null, why: diff.why };
+    const suspect = parseBdDiffKeptClosed(diff.output);
+    return suspect === null ? { suspect: null, why: 'bd diff output was not recognized' } : { suspect };
 }
 
 /**
@@ -1845,7 +1909,7 @@ export async function doltPullBefore(member, opts = {}) {
     // `maxTransientRetries` is deliberately NOT defaulted here: runDoltStep()
     // must see whether the caller passed it (an explicit value caps both
     // retry ladders; undefined selects each ladder's own default).
-    const { command, log = () => {}, maxTransientRetries, checkSyncRemoteConfigured, skipPull = false, onAuthFailure, sleep, backoffBaseMs, timeoutS, maxTotalS, settle, remoteTipFingerprint = true, spawnOutageBudgetMs, now, memberTarget, lockProbeAfterMs, lockProbeTimer, onAbandonedAttempt } = opts;
+    const { command, log = () => {}, maxTransientRetries, checkSyncRemoteConfigured, skipPull = false, onAuthFailure, sleep, backoffBaseMs, timeoutS, maxTotalS, settle, remoteTipFingerprint = true, spawnOutageBudgetMs, now, memberTarget, lockProbeAfterMs, lockProbeTimer, onAbandonedAttempt, flattenConflictRecovery } = opts;
     if (typeof command !== 'function') {
         throw new Error("doltPullBefore requires an injected command() in opts");
     }
@@ -1920,6 +1984,25 @@ export async function doltPullBefore(member, opts = {}) {
             // recorded fingerprint so the next D-pull is unconditionally real
             // rather than skipped against a stale SHA.
             clearLastSyncedTip(member);
+            // ORDER: flattened-remote check FIRST, settle second. A clone
+            // behind a pruned+flattened remote fails its pull with an ordinary
+            // merge-conflict sentence (vcs-providers/dolt.mjs MERGE_CONFLICT);
+            // settle would merge against the flattened root and republish the
+            // rows the prune deleted. So when the caller opted in (the launch
+            // beads-health gate and the member beads set-up only -- never a
+            // mid-sprint dispatch bracket), the recovery runs before settle:
+            // it re-bootstraps only on positive flatten evidence with no
+            // local-only work, refuses (throws) on evidence plus local work,
+            // and otherwise puts the clone back so this ordinary conflict
+            // continues to settle exactly as before.
+            if (flattenConflictRecovery && pull.vcsKind === VCS_FAILURE_KINDS.MERGE_CONFLICT) {
+                const rec = await recoverFlattenedClone({
+                    command, member, shell: flattenConflictRecovery, log, doltOutput: pull.error,
+                    requireFlattenEvidence: true,
+                });
+                if (rec.recovered) return { ok: true, member, recovered: true, backup: rec.backup, totalIssues: rec.totalIssues };
+                log(`[Dolt] D-pull for member '${member}': no sign of a flattened remote (${rec.reason}); the clone was left as it was, treating this as an ordinary conflict.`);
+            }
             const settled = await attemptSettle({ settle, member, operation: 'D-pull', error: diverged, log });
             if (settled) {
                 // settle ends with its own `bd dolt pull` + `bd dolt push`, so
@@ -1980,6 +2063,39 @@ export async function doltPullBefore(member, opts = {}) {
     // doltPushAfter's `verifyLinks`). A pull skipped above merged nothing and
     // owes neither.
     if (!membersOwingLinkVerify.has(member)) membersOwingLinkVerify.set(member, 'after an earlier beads pull merged remote changes');
+
+    // IN-SYNC CLONE AFTER PRUNE + FLATTEN: a clone that was in sync with the
+    // remote before the maintenance does NOT fail its pull (flatten keeps the
+    // root commit, so the merge succeeds with exit 0) -- it silently keeps the
+    // rows the prune deleted, and its next push republishes them. Only at the
+    // opted-in callers (launch gate, member set-up). Cheap pre-check: a clone
+    // that holds nothing the remote-tracking branch lacks (a plain
+    // fast-forward) cannot be carrying republishable rows, and neither can one
+    // whose only differences are edits (`modified` rows) or new open beads: a
+    // pruned row is a CLOSED bead the clone holds and the remote-tracking
+    // branch lacks (an `added` row with status closed). So the bootstrap
+    // comparison runs only on a POSITIVE suspicion (parseBdDiffKeptClosed).
+    // An unreadable diff is logged and skipped: a speculative re-bootstrap of
+    // every healthy member whose diff cannot be read would be destructive,
+    // and any failure in it would abort the launch. The comparison itself
+    // requires positive prune evidence, so an ordinary merge leaves the clone
+    // untouched; evidence plus local-only work throws
+    // BeadsFlattenRecoveryRefusedError before any push.
+    if (flattenConflictRecovery) {
+        const kept = await readKeptClosedBeads(member, { command });
+        if (kept.suspect === null) {
+            log(`[Dolt] D-pull for member '${member}': could not tell whether the clone holds closed beads the remote lacks after its pull (${kept.why || 'unknown'}) -- skipping the in-sync prune+flatten check`);
+        } else if (kept.suspect === true) {
+            const rec = await recoverFlattenedClone({
+                command, member, shell: flattenConflictRecovery, log,
+                requireFlattenEvidence: true, syncedPull: true,
+            });
+            if (rec.recovered) {
+                clearLastSyncedTip(member);
+                return { ok: true, member, recovered: true, backup: rec.backup, totalIssues: rec.totalIssues };
+            }
+        }
+    }
 
     return { ok: true, member };
 }
@@ -2089,6 +2205,16 @@ async function recoverUnrelatedHistory(member, { command, log, shell, cause }) {
  * BeadsFlattenRecoveryRefusedError is thrown. Without it the
  * DoltUnrelatedHistoryError propagates unchanged.
  *
+ * PRUNED + FLATTENED REMOTE: a clone behind a remote the maintenance playbook
+ * pruned and flattened fails its pull with an ordinary merge-conflict
+ * sentence, not "no common ancestor" (vcs-providers/dolt.mjs MERGE_CONFLICT).
+ * With `opts.flattenRecovery` the gate also passes the resolved primitives to
+ * doltPullBefore as `flattenConflictRecovery`, which runs the recovery with
+ * requireFlattenEvidence BEFORE settle: re-bootstrapped (`recovered: true`)
+ * only on positive prune evidence and no local-only work; refused on
+ * evidence plus local work; otherwise the clone is put back and settle, then
+ * the DoltDivergedError below, run as before.
+ *
  * @param {string} member
  * @param {{ command: Function, log?: Function, maxTransientRetries?: number, checkSyncRemoteConfigured?: Function, flattenRecovery?: object|Function }} opts
  * @returns {Promise<{ ok: true, member: string, skipped?: true, recovered?: true, backup?: string, reason?: 'no-remote'|'empty-remote'|'already-fresh'|'remote-unchanged' }>}
@@ -2107,9 +2233,12 @@ export async function preflightBeadsHealthGate(member, opts = {}) {
         const leftover = await restoreLeftoverFlattenBackup({ command, member, shell: recoveryShell, log });
         if (leftover.restored) clearLastSyncedTip(member);
     }
+    // A merge-conflicted pull is checked for a pruned+flattened remote inside
+    // doltPullBefore, BEFORE its settle runs (see the ORDER note there).
+    const pullOpts = recoveryShell ? { ...opts, flattenConflictRecovery: recoveryShell } : opts;
     try {
         try {
-            return await doltPullBefore(member, opts);
+            return await doltPullBefore(member, pullOpts);
         } catch (firstErr) {
             if (recoveryShell && firstErr instanceof DoltUnrelatedHistoryError) {
                 return await recoverUnrelatedHistory(member, { command, log, shell: recoveryShell, cause: firstErr });

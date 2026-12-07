@@ -435,7 +435,7 @@
  * @property {"password" | "key"} [auth_type] - Authentication method
  * @property {string} [password] - SSH password
  * @property {string} [key_path] - Path to SSH private key
- * @property {"read" | "push" | "admin" | "issues" | "full"} [git_access] - Git access level for this member
+ * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
  * @property {"github" | "bitbucket" | "azure-devops" | "none"} [vcs_provider] - VCS provider this member pushes to and opens pull requests against. Omit to auto-detect it from the member's git "origin" remote; "none" declares the member deliberately has no VCS provider.
  * @property {"aws"} [cloud_provider] - Cloud provider. When set, cloud_instance_id and key_path are required.
@@ -473,7 +473,7 @@
  * @property {string} [password] - New SSH password
  * @property {boolean} [rotate_password] - Trigger out-of-band password re-entry for a member already using password auth. Ignored if auth_type is not password.
  * @property {string} [key_path] - New SSH private key path
- * @property {"read" | "push" | "admin" | "issues" | "full"} [git_access] - Git access level for this member
+ * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
  * @property {string} [icon] - Override the auto-assigned emoji icon. Use named aliases (e.g. blue-circle, green-square) or a raw emoji.
  * @property {string} [cloud_region] - AWS region for the cloud instance
@@ -544,7 +544,7 @@
  *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
- * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "full"} [gitAccess] - Git access level
+ * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [gitAccess] - Git access level
  *   this member's VCS credentials are minted at (register_member/update_member's git_access). Absent
  *   when the member was registered without an explicit level. Consumers that need to know whether a
  *   minted token carries a given permission (e.g. GitHub's 'workflows', required to push any
@@ -674,8 +674,15 @@
  *   helper prints no username= line, the call fails with reason "username_empty" and dispatches
  *   nothing.
  * @property {string} [label] - Credential label provision_vcs_auth deployed the helper under
- *   (it defaults to the provider name there, e.g. "github" or "azure-devops"). Omit for the
- *   unlabelled helper.
+ *   (it defaults to the provider name there, e.g. "github" or "azure-devops"). Mutually
+ *   exclusive with url. Omit both for the unlabelled helper.
+ * @property {string} [url] - The repository URL the command acts on (https, ssh or scp-like
+ *   git remote form). The server picks the member credential git would use for it: the
+ *   member's credentials for the URL's provider whose scope covers it, most specific scope
+ *   first, then the provider-named label, then alphabetical; a machine-wide legacy helper is
+ *   never used when the member has its own credential on that host. Mutually exclusive with
+ *   label (both -> reason "invalid_arguments"); no covering credential -> reason
+ *   "no_matching_credential", whose text names the provision_vcs_auth call that fixes it.
  * @property {number} [timeout_s] - Inactivity timeout in seconds for the command (default: 120).
  *   On expiry the command's remote process tree is killed and the result is reason
  *   'dispatch_failed' with a "Command timed out" message.
@@ -687,15 +694,26 @@
  *   exitCode for the command's own outcome.
  * @property {"ok" | "member_not_found" | "placeholder_missing" | "unsupported_member_os" |
  *   "credential_read_failed" | "credential_empty" | "username_empty" |
- *   "dispatch_failed"} reason - Machine-readable
+ *   "dispatch_failed" | "invalid_arguments" | "no_matching_credential"} reason - Machine-readable
  *   outcome code. Branch on this, never on the text.
  * @property {number|null} exitCode - Exit code of the dispatched command, null if it never ran.
  * @property {string} stdout - Command stdout, with every occurrence of the credential redacted.
  * @property {string} stderr - Command stderr, with every occurrence of the credential redacted.
  * @property {number} tokenRedactions - How many times credential material had to be redacted out
- *   of stdout+stderr -- the token, plus the helper git username when the command substituted one.
+ *   of stdout+stderr -- the token, plus the helper git username when the command substituted one. Each is replaced by the plain marker [REDACTED]; no secret name or type label appears.
  *   Normally 0; nonzero means the command echoed its own credential back.
  * @property {string|null} credentialLabel - Credential label used, or null for the unlabelled helper.
+ * @property {string|null} credentialScopeUrl - Scope URL recorded for the credential used, or null.
+ * @property {string|null} credentialProvider - Provider recorded for the credential used, or null.
+ * @property {boolean|null} credentialMemberScoped - True for the member's own helper, false for a
+ *   legacy shared one, null when unknown.
+ * @property {string|null} credentialExpiresAt - ISO expiry recorded for the credential used, or null.
+ * @property {"label" | "url" | "url-provider-default" | "default"} credentialResolvedBy - How the
+ *   credential was chosen: named by label, resolved from url by scope, the URL provider's
+ *   provider-named label (the member records no labelled credential), or the unlabelled helper.
+ * @property {string|null} requestedUrl - The url argument without userinfo, or null.
+ * @property {string|null} credentialFix - The provision_vcs_auth call that would (re)deploy a
+ *   credential for the URL when chosen by url; null otherwise.
  * @property {string|null} memberId - Registry id of the resolved member, or null.
  * @property {string|null} memberName - Friendly name of the resolved member, or null.
  *
@@ -807,7 +825,7 @@
  *   configured app) or pat (personal access token)
  * @property {string} [token] - Personal access token (GitHub PAT or Azure DevOps PAT).
  *   Supports {{secret.NAME}} token -- resolved from the credential store server-side before use.
- * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "full"} [git_access] - GitHub App mode
+ * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [git_access] - GitHub App mode
  *   only: what the token may do. Use "push+pr" to create pull requests and dispatch workflows (see
  *   docs/api-reference.md for every level). GitHub App access
  *   level override

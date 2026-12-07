@@ -34,6 +34,13 @@ import { WorkflowError } from '@apralabs/apra-fleet-workflow';
 //                         conflicted state. Never retried blindly -- under the
 //                         single-writer stance this is proof the invariant is
 //                         already broken.
+//   MERGE_CONFLICT        A REFINEMENT of DIVERGED (dolt provider only): a
+//                         pull's merge stopped on row conflicts and was
+//                         aborted, nothing changed. Collapses to the same
+//                         'diverged' verdict everywhere (toDoltVerdict); only
+//                         the launch/member-setup D-pull branches on it, to
+//                         try the flattened-remote recovery before settle
+//                         (see vcs-providers/dolt.mjs).
 //   TRANSIENT             A network / server / lock blip. The ONLY kind for
 //                         which `retryable` is true.
 //   NO_REMOTE             No remote is configured at all -- there is nothing
@@ -72,6 +79,7 @@ export const VCS_FAILURE_KINDS = Object.freeze({
     AUTH_EXPIRED: 'AUTH_EXPIRED',
     AUTH_DENIED: 'AUTH_DENIED',
     DIVERGED: 'DIVERGED',
+    MERGE_CONFLICT: 'MERGE_CONFLICT',
     TRANSIENT: 'TRANSIENT',
     NO_REMOTE: 'NO_REMOTE',
     EMPTY_REMOTE: 'EMPTY_REMOTE',

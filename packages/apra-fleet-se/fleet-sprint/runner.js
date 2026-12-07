@@ -348,6 +348,9 @@ import { holdTierEscalations } from './tier-escalation.mjs';
 // decision it raises when two scoped re-plans leave the plan over the cap.
 import { runPremiumCapGate, holdPremiumCapBaseline } from './tier-cap.mjs';
 import { recordPendingDecision, allRemainingWorkOperatorGated, collectPendingDecisions } from './decisions.mjs';
+import {
+    withOperatorDecisions, markDecisionsDelivered, refreshDecisionLineage, reopenClosedDecisionSubjects, decisionReopenCommand,
+} from './decision-binding.mjs';
 // The dispatch-outcome classification surface: isTerminalSprintFailure,
 // isNoMutationDispatchFailure and withDispatchWatchdog. Extracted out of
 // runner.js (apra-fleet-3swo.6.15); imported only to be re-exported below,
@@ -2335,6 +2338,12 @@ async function runSprintCycle(context) {
         })
         : null;
     if (decisionWait) sprintState.recordDecisionAnswer = decisionWait.recordDecisionAnswer;
+    // A duplicate request merged into a pending decision re-publishes the
+    // decisions namespace so the banner lists it (decisions.mjs).
+    if (decisionWait) sprintState.republishDecisions = () => decisionWait.publish();
+    // The sprint roots: an answer on one never counts as already settling a
+    // question on a bead below it (decision-binding.mjs reasksDecision).
+    sprintState.decisionRootIds = new Set((targetIssues || []).map(String));
     // Operator notification (message + email, once per decision, never fatal).
     // Targets are resolved ONCE here at launch (default message target: the
     // operator's orchestrating session); a channel with no target is logged
@@ -2371,6 +2380,14 @@ async function runSprintCycle(context) {
     // can be consumed by an engine rather than by a scanner.
     const dispatchCtx = {
         agent,
+        // Operator decisions are binding on every later role
+        // (decision-binding.mjs): dispatchRole appends the 'Operator
+        // decisions' block to a decision-aware role's prompt when a decision
+        // touches its scope; with no decision the prompt is unchanged.
+        decorateRolePrompt: (role, prompt, { beadIds } = {}) => withOperatorDecisions(prompt, { sprintState, role, beadIds }),
+        // A dispatch that carried the answers and succeeded settles its beads
+        // against them (decision-binding.mjs markDecisionsDelivered).
+        onDecisionsDelivered: (role, { beadIds } = {}) => markDecisionsDelivered(sprintState, role, beadIds),
         withGitSync,
         withDispatchWatchdog,
         log,
@@ -3944,7 +3961,35 @@ async function runSprintCycle(context) {
         // every cycle (no persisted list); classification itself counts as
         // sprint progress (see the stall-detector high-water-mark change
         // below), which is the actual fix for tonight's false-stall bug.
+        // Operator decisions answered this run (decision-binding.mjs): a
+        // closed subject or in-scope ancestor no successful dispatch carried
+        // the answer to is reopened (once per decision, through the same
+        // goal-scope guard as every verdict reopen) so the rework the answer
+        // may require is plannable, instead of deadlocking behind it.
+        if (sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0) {
+            const decisionSnapshot = await fetchAllBeadsShared();
+            refreshDecisionLineage(sprintState, decisionSnapshot);
+            const decisionScopeIds = new Set(beadsScope.scopedFromSnapshot(decisionSnapshot).map((b) => String(b.id)));
+            const reopenedForDecisions = await gitSync.withOpenSyncBracket(() => reopenClosedDecisionSubjects({
+                sprintState, beads: decisionSnapshot, scopeIds: decisionScopeIds, command, member: backlogMember, log,
+                reopen: (entries) => applyGuardedReopens({
+                    entries, bdListScoped, goalMax, goal: validated.goal, log, command,
+                    member: backlogMember,
+                    workedOnIds: workedOnBeadIds,
+                    logPrefix: 'Operator decision reopen',
+                    parseEntry: parseIdWithReasonEntry,
+                    buildReopenCommand: decisionReopenCommand,
+                    onReopened: ({ id, reason }) => log(`Operator decision reopen: reopened ${id} -- ${reason}`),
+                    onEntryError: ({ id }, err) => log(`Operator decision reopen FAILED (non-fatal) for '${id}': ${err.message}`),
+                }),
+            }));
+            if (reopenedForDecisions.length > 0) {
+                await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                invalidateAllBeadsCache();
+            }
+        }
         const routeBeads = await fetchAllBeadsShared();
+        refreshDecisionLineage(sprintState, routeBeads);
         const { verifyIds: verifySetThisCycle, ineligible: routeIneligible } = classifyVerifySet(routeBeads, targetIssues);
         for (const id of verifySetThisCycle) verifyEverIds.add(id);
         // Rule 4 (any open child holds a parent out of verify) is kept, but a
@@ -3968,6 +4013,10 @@ async function runSprintCycle(context) {
         // (and the beads they block) are dispatchable again this cycle. No bd
         // call at all unless a doer streak of this run failed.
         await reclaimInRunOrphanedClaims({ reasonTag: `Cycle ${cycle} in-run reclaim` });
+
+        // From here the sprint has started work: a failure is no longer an
+        // init failure (see markInitFailure / main()).
+        context.sprintWorkStarted = true;
 
         // =======================
         // 1. Planning Loop
@@ -4049,6 +4098,14 @@ async function runSprintCycle(context) {
         }
         pendingRejectedNewTasks = planOutcome.pendingRejectedNewTasks;
         const { planCapDeferredIds, lastVerdict, planningRounds } = planOutcome;
+        // Beads the planner just created (rework tasks especially) join the
+        // lineage of the operator decisions they fall under, so their doer and
+        // reviewer dispatches carry the binding answer (decision-binding.mjs).
+        if ((sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0)
+            || (sprintState.pendingDecisions instanceof Map && sprintState.pendingDecisions.size > 0)) {
+            invalidateAllBeadsCache();
+            refreshDecisionLineage(sprintState, await fetchAllBeadsShared());
+        }
         for (const id of planCapDeferredIds) planCapDeferredEverIds.add(id);
 
         // =======================
@@ -5176,7 +5233,7 @@ async function runSprintCycle(context) {
     };
     const { finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, verifyCarryOver } = await runFinalReviewPhase({
         phase, log, command, dispatchCtx,
-        args, validated, targetIssues, backlogMember, finalCycleLabel, sprintState,
+        args, validated, targetIssues, requirementsContent, backlogMember, finalCycleLabel, sprintState,
         gitSync,
         deployFailures, integFailures, rejectedNewTasks, verifyEverIds,
         lastDeployFailure,
@@ -5404,6 +5461,19 @@ async function runSprintCycle(context) {
 // A non-terminal error (isTerminalSprintFailure() === false: CancelledError
 // from a cooperative /stop, or an untyped Error/TypeError -- a real bug) is
 // re-thrown immediately with no finalizeAbort()/history-record side effects.
+/**
+ * Marks an error thrown before the sprint started work (argument validation,
+ * lock, preflight, member/beads set-up, the launch beads-health gate) so the
+ * CLI can exit at once instead of lingering for its failure grace window.
+ * Best-effort: a frozen or non-object error is left unmarked.
+ */
+export function markInitFailure(err) {
+    if (err && typeof err === 'object') {
+        try { err.sprintInitFailure = true; } catch { /* unmarkable: keeps the grace window */ }
+    }
+    return err;
+}
+
 export async function main(context) {
     const { command, log = () => {}, publishState, phase: rawPhase, args } = context;
 
@@ -5414,8 +5484,14 @@ export async function main(context) {
     // the same shared git branch/beads DB. validateArgs() is pure, so
     // running it here ahead of runSprintCycle()'s own call changes nothing
     // for invalid args except failing one call frame higher.
-    const validatedForLock = validateArgs(args);
-    const sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    let validatedForLock;
+    let sprintLock;
+    try {
+        validatedForLock = validateArgs(args);
+        sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    } catch (err) {
+        throw markInitFailure(err);
+    }
 
     // apra-fleet-5d5.1: the SAME reactive git/dolt credential self-heal
     // callback runSprintCycle wires into every withGitSync bracket (see its
@@ -5454,6 +5530,7 @@ export async function main(context) {
     try {
         return await runSprintCycle(runContext);
     } catch (err) {
+        if (!runContext.sprintWorkStarted) markInitFailure(err);
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {

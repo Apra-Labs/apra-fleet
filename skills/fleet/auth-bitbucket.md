@@ -64,7 +64,7 @@ reference it bare, never inside your own quotes. The example above is for a
 POSIX shell; on a PowerShell member use
 `curl.exe -sf -H ('Authorization: Bearer ' + {{secret.bitbucket_api_token}}) https://api.bitbucket.org/2.0/repositories/workspace/repo`.
 
-The token is resolved server-side and redacted in output (`[REDACTED:bitbucket_api_token]`) - it never appears in the LLM conversation or command logs.
+The token is resolved server-side and redacted in output (`[REDACTED]`) - it never appears in the LLM conversation or command logs.
 
 ## Upgrading from 0.4.4
 

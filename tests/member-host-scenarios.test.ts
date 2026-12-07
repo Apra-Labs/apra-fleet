@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   PASS_IDS, PASSES, REFUSAL_CODE, REPLACE_REFUSAL_REASON, buildChecklist, compareSnapshots, planPasses, resolveBaseline,
   KNOWN_GAP_MEMBER_SERVER, SERVER_NOT_STARTED, SERVER_CRASHED, toolListKeyline, namedServerLog, serverLogCrashed, predatesGapFix, taskRunState,
+  outlivesKeyline, SERVER_SURVIVED,
 } from './integration/member-host/lib/scenarios.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -184,6 +185,20 @@ describe('verdict mapping (PASS / FAIL / INCONCLUSIVE)', () => {
     const ok = buildReport({ passIds: ['RF'], recordsByPass: { RF: okRecords('RF') }, startedAt: 's', finishedAt: 'f' });
     expect(ok.knownGaps).toEqual([]);
     expect(ok.markdown).not.toMatch(/KNOWN-GAP/);
+  });
+});
+
+describe('rf-outlives-session classification', () => {
+  const started = 'Server starting via service manager...\nThe task did not run. Started the server directly instead. It outlives this session, but nothing revives it\nServer started at http://127.0.0.1:7523/mcp pid=12\n';
+  const running = (pid: number) => `apra-fleet status\n  State:    running\n  PID:      ${pid}\n`;
+  it('SURVIVED only for a newly started, detached server whose pid a later status shows running', () => {
+    expect(outlivesKeyline(0, started, running(12))).toBe(SERVER_SURVIVED);
+    expect(outlivesKeyline(0, started, running(123))).toBe('SERVER-GONE');
+    expect(outlivesKeyline(0, started, 'apra-fleet status\n  State:    stopped\n')).toBe('SERVER-GONE');
+    expect(outlivesKeyline(0, 'Server already running at http://127.0.0.1:7523/mcp pid=12\n', running(12))).toBe('START-FAILED');
+    expect(outlivesKeyline(0, started.replace('It outlives this session', 'It stops when this session ends'), running(12))).toBe('NOT-DETACHED');
+    expect(outlivesKeyline(1, started, running(12))).toBe('START-FAILED');
+    expect(outlivesKeyline('ERR spawn ssh ENOENT', '', '')).toBe('START-FAILED');
   });
 });
 
@@ -421,13 +436,23 @@ describe('rollback (RB / RBS)', () => {
     expect(restoreChecks({ preReplace: null, post: snap({ fleetKeySha256: '' }), releaseVersion: 'v0.4.5' }).key.keyline).toBe('MISMATCH');
   });
 
-  it('fleet.key absent before replace and absent after rollback is a MATCH; any other absence mix is a MISMATCH', () => {
-    const key = (pre: string, post: string) => restoreChecks({ preReplace: snap({ fleetKeySha256: pre }), post: snap({ fleetKeySha256: post }), releaseVersion: 'v0.4.5' }).key.keyline;
-    expect(key('', '')).toBe('MATCH');
-    expect(key('', 'k2')).toBe('MISMATCH');
+  it('fleet.key present before replace must come back unchanged; absent before, the rollback itself must leave the key as it found it', () => {
+    const key = (pre: string, post: string, atRollback?: string) => restoreChecks({
+      preReplace: snap({ fleetKeySha256: pre }), post: snap({ fleetKeySha256: post }), releaseVersion: 'v0.4.5',
+      preRollback: atRollback === undefined ? undefined : snap({ fleetKeySha256: atRollback }),
+    }).key.keyline;
     expect(key('k1', '')).toBe('MISMATCH');
     expect(key('k1', 'k2')).toBe('MISMATCH');
     expect(key('k1', 'k1')).toBe('MATCH');
+    // Absent before replace-full: a key the candidate created is kept, unchanged by the rollback.
+    expect(key('', 'k2', 'k2')).toBe('MATCH');
+    expect(key('', '', '')).toBe('MATCH');
+    expect(key('', 'k2', '')).toBe('MISMATCH'); // the rollback planted a key
+    expect(key('', 'k3', 'k2')).toBe('MISMATCH'); // the rollback rotated it
+    expect(key('', '', 'k2')).toBe('MISMATCH'); // the rollback removed it
+    // No snapshot before the rollback: only absent after matches.
+    expect(key('', '')).toBe('MATCH');
+    expect(key('', 'k2')).toBe('MISMATCH');
   });
 
   it('RB and RBS both check version, data and key; RBS proves the refusal changed nothing first', () => {
