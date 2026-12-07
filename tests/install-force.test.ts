@@ -2,7 +2,7 @@
  * Tests for --force flag, busy-server prompt, and unknown flag rejection (#96).
  * Uses _setSeaOverride to simulate SEA mode so the process-detection guard fires.
  */
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, type MockInstance } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
@@ -76,6 +76,18 @@ function bridgeWindowsToolsToExecSync(): void {
     return execSync([name, ...(args ?? [])].join(' '), opts);
   }) as any);
 }
+
+// The fixtures use fixed "other server" pids (5678, 4321, 9999). The product
+// never lists or signals its own pid, so a real worker pid equal to one of them
+// (seen on a macOS runner) drops it and fails ~30 tests. Pin this process's pid
+// to a value no fixture uses (forks pool: this file has its own process).
+const realPidDescriptor = Object.getOwnPropertyDescriptor(process, 'pid')!;
+beforeAll(() => {
+  Object.defineProperty(process, 'pid', { ...realPidDescriptor, value: 424242 });
+});
+afterAll(() => {
+  Object.defineProperty(process, 'pid', realPidDescriptor);
+});
 
 beforeEach(() => {
   bridgeWindowsToolsToExecSync();
