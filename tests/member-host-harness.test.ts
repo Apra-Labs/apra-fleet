@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DISPOSABLE_FLAG, DISPOSABLE_PS_SWITCH, disposableRefusal } from './integration/member-host/lib/opt-in.mjs';
-import { QUOTE_LED_CASES, verifyEcho, gitBashPath, memberWorkFolder } from './integration/member-host/lib/commands.mjs';
+import { QUOTE_LED_CASES, LONG_COMMAND_CASES, longCommand, verifyEcho, gitBashPath, memberWorkFolder } from './integration/member-host/lib/commands.mjs';
+import { PASSES } from './integration/member-host/lib/scenarios.mjs';
+import { GITBASH_INLINE_COMMAND_MAX_BYTES } from '../src/services/gitbash-command-delivery.js';
 import { spawnSync } from 'node:child_process';
 import { assertInside, isInside, resolveSandbox, sandboxEnv, ORCHESTRATOR_PORT } from './integration/member-host/lib/sandbox.mjs';
 import { toolResult, execOutcome } from './integration/member-host/lib/mcp-result.mjs';
@@ -149,6 +151,57 @@ describe('member-host quote-led command cases', () => {
       expect(wrapped).not.toContain("'");
       const b64 = /echo ([A-Za-z0-9+/=]+) \|/.exec(wrapped)![1];
       expect(Buffer.from(b64, 'base64').toString('utf8')).toBe(c.command);
+    }
+  });
+});
+
+describe('member-host long command cases', () => {
+  const byId = (id: string) => LONG_COMMAND_CASES.find((c: { id: string }) => c.id === id)!;
+
+  it('has a ~6KB and a ~12KB case, ASCII only', () => {
+    expect(byId('long-6kb').command.length).toBe(6 * 1024);
+    expect(byId('long-12kb').command.length).toBe(12 * 1024);
+    for (const c of LONG_COMMAND_CASES) expect(/^[ -~]*$/.test(c.command), c.id).toBe(true);
+  });
+
+  it('the 12KB case holds one double-quoted string that opens before and closes after byte 8192', () => {
+    const { command, quoteOpen, quoteClose } = longCommand(12 * 1024);
+    expect(command[quoteOpen]).toBe('"');
+    expect(command[quoteClose]).toBe('"');
+    expect(quoteOpen).toBeLessThan(8192);
+    expect(quoteClose).toBeGreaterThan(8192);
+    // Nothing inside the quotes that bash would expand or end the string on.
+    expect(/["$`\\]/.test(command.slice(quoteOpen + 1, quoteClose))).toBe(false);
+  });
+
+  it('both cases, once base64 + eval wrapped, exceed the inline limit, so they take the stdin route', () => {
+    for (const c of LONG_COMMAND_CASES) {
+      expect(Buffer.byteLength(wrapPosixEncoded(c.command), 'utf8'), c.id).toBeGreaterThan(GITBASH_INLINE_COMMAND_MAX_BYTES);
+    }
+  });
+
+  it('expected is "<length> <sha256>"; verifyEcho rejects a truncated payload', () => {
+    for (const c of LONG_COMMAND_CASES) {
+      expect(c.expected).toMatch(/^\d+ [0-9a-f]{64}$/);
+      expect(verifyEcho(c, `${c.expected}\r\n`).ok).toBe(true);
+      // A payload cut short reports another length and hash.
+      expect(verifyEcho(c, `${Number(c.expected.split(' ')[0]) - 1} ${c.expected.split(' ')[1]}`).ok).toBe(false);
+      expect(verifyEcho(c, '').ok).toBe(false);
+      expect(c.label).not.toContain(c.command.slice(0, 40));
+    }
+  });
+
+  it('are required steps of the Q pass', () => {
+    const q = PASSES.find((p: { id: string }) => p.id === 'Q')!;
+    const ids = q.steps.map((s: { id: string }) => s.id);
+    expect(ids).toEqual(expect.arrayContaining(['q-long-6kb', 'q-long-12kb']));
+  });
+
+  const bash = (() => { const r = spawnSync('bash', ['-c', 'command -v sha256sum'], { encoding: 'utf8' }); return !r.error && r.status === 0; })();
+  it.skipIf(!bash)('real bash prints exactly the expected line for each case', () => {
+    for (const c of LONG_COMMAND_CASES) {
+      const r = spawnSync('bash', ['-s'], { input: c.command, encoding: 'utf8' });
+      expect(verifyEcho(c, r.stdout).ok, `${c.id}: ${r.stdout} ${r.stderr}`).toBe(true);
     }
   });
 });
