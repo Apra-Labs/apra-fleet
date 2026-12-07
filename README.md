@@ -118,7 +118,7 @@ double-click it (installation is the default action):
 ```bash
 npm install -g @apralabs/apra-fleet
 apra-fleet install           # installs for Claude Code (default)
-apra-fleet install --llm agy # or --llm opencode / codex / copilot
+apra-fleet install --llm agy # or --llm opencode / codex / copilot; repeat --llm for several
 apra-fleet start             # npm install registers no OS service: start the server (again after reboot)
 ```
 

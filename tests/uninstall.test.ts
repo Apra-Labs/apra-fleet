@@ -234,6 +234,23 @@ describe('uninstall', () => {
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Cleaning up Antigravity...'));
   });
 
+  it('refuses several --llm providers instead of silently using the first', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prevExit = process.exitCode;
+    try {
+      for (const argv of [['--llm', 'claude', '--llm', 'agy', '--yes'], ['--llm=claude,agy', '--yes']]) {
+        process.exitCode = undefined;
+        await runUninstall(argv);
+        expect(process.exitCode).toBe(1);
+      }
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('uninstall takes one --llm provider'));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Cleaning up'));
+    } finally {
+      process.exitCode = prevExit;
+    }
+  });
+
   it('cleans up settings keys', async () => {
     const mockSettings = {
       mcpServers: { 'apra-fleet': {} },
