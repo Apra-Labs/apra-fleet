@@ -297,7 +297,7 @@ test('mock sprint: a doer NEEDS-DECISION sets the bead aside at once, files a hu
         assert.equal(entry.decisionBeadId, rec.decisionBeadId);
         assert.equal(paused.setAside.find((e) => e.id === dep).kind, 'dependent');
         assert.equal(paused.pending[0].question, QUESTION, 'the published pending decision carries the whole question');
-        check(!scenario.dispatched.some((d) => d.agent === 'doer' && d.prompt.includes(rec.decisionBeadId)), 'the decision bead is never dispatched as work');
+        check(!scenario.dispatched.some((d) => d.agent === 'doer' && d.prompt.split('OPERATOR DECISIONS')[0].includes(rec.decisionBeadId)), 'the decision bead is never dispatched as work');
     });
 });
 

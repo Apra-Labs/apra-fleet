@@ -57,6 +57,7 @@
 import { dispatchRole } from '../dispatch-role.mjs';
 import { buildPlannerPrompt, buildPlanReviewerPrompt } from '../prompts.mjs';
 import { applyPlannerDecision, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings } from '../decisions.mjs';
+import { decisionReworkLift } from '../decision-binding.mjs';
 
 /**
  * Runs the in-cycle scoped Replan phase for ONE develop round.
@@ -184,6 +185,12 @@ export async function runReplanPhase({
     // resumed develop round) must see those mutations, not the
     // pre-replan snapshot taken when this phase() started. The
     // engine runs it only on success, exactly as this ladder did.
+    // The same operator-decision rework lift as this cycle's Plan phase
+    // (idempotent within a cycle), so a scoped replan does not tell the
+    // planner a lifted bead is excluded.
+    const decisionRework = decisionReworkLift(sprintState, verifySetThisCycle, cycle);
+    const reworkLiftIds = new Set(decisionRework.liftIds);
+    const verifyExcludedForReplan = (verifySetThisCycle || []).filter((id) => !reworkLiftIds.has(id));
     const scopedPlannerOutcome = await dispatchRole(dispatchCtx, 'scoped-replan-planner', {
         prompt: buildPlannerPrompt({
             isDeltaCycle: true,
@@ -199,7 +206,8 @@ export async function runReplanPhase({
             // main Plan phase, so a pending rejected newTask must
             // resurface here too.
             rejectedNewTasksToResubmit: pendingRejectedNewTasks,
-            verifyExcluded: verifySetThisCycle,
+            verifyExcluded: verifyExcludedForReplan,
+            decisionRework: decisionRework.entries,
             premiumCapPct,
             premiumCapReplan: capReplan,
         }),
@@ -236,7 +244,7 @@ export async function runReplanPhase({
         // approval, and never an abort, the same discipline as the
         // main plan loop.
         const scopedReviewOutcome = await dispatchRole(dispatchCtx, 'scoped-replan-plan-reviewer', {
-            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifySetThisCycle, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
+            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifyExcludedForReplan, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan, decisionRework: decisionRework.entries, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
             label: 'Scoped Replan Review',
             roleLabel: 'Scoped Replan Review',
         });

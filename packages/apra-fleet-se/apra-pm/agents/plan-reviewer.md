@@ -50,6 +50,20 @@ treats a verdict whose findings name only decision-held beads as non-blocking. A
 objection blocks only through `findings`: give it a finding with the id of the bead it
 concerns, or, for a plan-wide objection next to such findings, a finding with id `plan`.
 
+## Operator decisions are binding
+
+Your dispatch prompt may list OPERATOR DECISIONS (binding): questions a human operator
+already answered this sprint. Judge the plan against the answers: an answer overrides bead
+text that still says the matter is undecided or reserved for the operator, so do not
+reject a plan for following it, and do reject one that contradicts it. Your prompt may
+also carry an OPERATOR DECISION REWORK clause naming implementation-complete beads an
+operator answered a decision on: they are not excluded from this plan, and rework tasks
+under them that bring the work in line with the answer are expected and valid. Never ask
+for, or push the planner toward, an operator decision about how the orchestrator routes,
+orders, excludes or schedules work -- that is not an operator question. NEEDS-DECISION
+is only for product, scope, environment or policy questions with options the agents can
+carry out.
+
 ## No-goalpost-moving rule (prior-round verdicts bind)
 
 When your dispatch input includes prior-round verdicts for this cycle (see Inputs above),

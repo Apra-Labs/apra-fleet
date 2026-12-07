@@ -719,6 +719,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // pre-claim scope.
     // The tier the main dispatch of this role was priced at (see runDispatch).
     let pricedTier;
+    // The bead scope whose operator decisions were appended to a dispatched
+    // prompt (ctx.decorateRolePrompt); reported to ctx.onDecisionsDelivered
+    // only when the dispatch succeeds.
+    let decisionDeliveryScope;
     const runDispatch = (dispatch, defaultPrompt, defaultLabel, attemptOpts, extra = {}) => {
         const invoke = async () => {
             // In-bracket pre-dispatch steps, then the caller's own preparation.
@@ -782,6 +786,18 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // APPENDED, never prepended: callers and the transport identify a
             // prompt by its opening text.
             let dispatchedPrompt = prepared.prompt ?? defaultPrompt;
+            // Operator decisions (decision-binding.mjs): the runner injects
+            // ctx.decorateRolePrompt, which appends the binding "Operator
+            // decisions" block for a decision-aware role when a decision
+            // touches this dispatch's beads (bead-scoped roles) or the sprint
+            // (sprint-wide roles). No decision: the prompt is unchanged.
+            if (typeof ctx.decorateRolePrompt === 'function' && typeof dispatchedPrompt === 'string') {
+                const scoped = Array.isArray(opts.usageBeadIds) && opts.usageBeadIds.length > 0
+                    ? opts.usageBeadIds
+                    : (options.tier_context && Array.isArray(options.tier_context.beadIds) ? options.tier_context.beadIds : null);
+                dispatchedPrompt = ctx.decorateRolePrompt(roleName, dispatchedPrompt, { beadIds: scoped });
+                decisionDeliveryScope = scoped;
+            }
             if (receivesLongRunWait(dispatch.agentType) && typeof options.timeout_s === 'number' && typeof dispatchedPrompt === 'string') {
                 const notice = longRunWaitNotice(options.timeout_s);
                 if (notice) dispatchedPrompt = `${dispatchedPrompt}\n\n${notice}`;
@@ -1557,6 +1573,9 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
         validation = verdictOfCandidate.result;
     }
 
+    if (decisionDeliveryScope !== undefined && typeof ctx.onDecisionsDelivered === 'function') {
+        ctx.onDecisionsDelivered(roleName, { beadIds: decisionDeliveryScope });
+    }
     return {
         ok: true,
         value,
