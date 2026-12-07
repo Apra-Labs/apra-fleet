@@ -12,12 +12,12 @@
  *
  * lock= is last on the line: the path runs to the end of the line (it may hold spaces).
  */
-import { detectRunningFleetSe } from './fleet-se-guard.js';
+import { detectRunningFleetSe, installFleetSeTarget, realFleetSeProbes } from './fleet-se-guard.js';
 
 export async function runFleetSeCheck(): Promise<void> {
   let found: Awaited<ReturnType<typeof detectRunningFleetSe>>;
   try {
-    found = await detectRunningFleetSe();
+    found = await detectRunningFleetSe(realFleetSeProbes, installFleetSeTarget());
   } catch (err) {
     console.log(`FLEET_SE_CHECK error ${(err as Error).message}`);
     return;

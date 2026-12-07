@@ -479,8 +479,17 @@ only use it once you know why the prior run died.
   such sprint): a sprint died uncleanly (crash, or an upgrade with
   `--ignore-running-sprints`) and left its members reserved on the fleet
   server. Clear each listed member with the fleet MCP tool
-  `member_reservation {member_name: "<member>", action: "force_release"}`
-  (no supervisor HTTP route does this), then relaunch.
+  `member_reservation {member_name: "<member>", action: "force_release"}`,
+  then relaunch.
+- **Supervisor-held reservation** (`409 member overlap rejects launch:
+  sprint '<id>' already claims [...]` and `GET /api/sprints` DOES list that
+  sprint, or its child is dead and the ledger still holds it): the hold is
+  in this supervisor's own ledger, which the fleet `member_reservation`
+  tool cannot clear (it answers "not reserved"). Use the supervisor route
+  `POST /api/reservations/<sprintId>/force-release` (admin role; send
+  `Content-Type: application/json`), with the sprint id URL-encoded, then
+  relaunch. A sprint that failed during init exits at once and the watchdog
+  releases it within one poll, so this is only needed for a wedged child.
 
 ## Member layout: isolate deploy/test roles from dev roles
 

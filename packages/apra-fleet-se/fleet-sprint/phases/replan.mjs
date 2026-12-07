@@ -198,6 +198,7 @@ export async function runReplanPhase({
             goal: validated.goal,
             requirementsFile: validated.requirementsFile,
             requirementsContent,
+            baseBranch: validated.baseBranch,
             feedback: null,
             replanScope: replanScopeIds,
             replanFindings,
@@ -243,7 +244,7 @@ export async function runReplanPhase({
         // approval, and never an abort, the same discipline as the
         // main plan loop.
         const scopedReviewOutcome = await dispatchRole(dispatchCtx, 'scoped-replan-plan-reviewer', {
-            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifyExcludedForReplan, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan, decisionRework: decisionRework.entries }),
+            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifyExcludedForReplan, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan, decisionRework: decisionRework.entries, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
             label: 'Scoped Replan Review',
             roleLabel: 'Scoped Replan Review',
         });

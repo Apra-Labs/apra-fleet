@@ -113,12 +113,66 @@ export function premiumCapReplanReviewClause(r) {
 }
 
 /**
+ * The repository's standing requirements file: a well-known name at the repo
+ * root, the same convention as deploy.md and the test playbooks. Its sections
+ * fill the "Project requirements" step of the planner, plan-reviewer, doer and
+ * reviewer role contracts (apra-pm/agents/*.md). The project owns the content;
+ * the role contracts own how it is used, so the output contracts never change.
+ */
+export const PROJECT_REQUIREMENTS_FILE = 'requirements.md';
+
+/**
+ * The dispatch line that tells a judging or implementing role where to read
+ * the project requirements: from the BASE branch, so a sprint can never change
+ * the requirements it is judged against. Only the dispatch knows the base
+ * branch, which is why this lives in the prompt and not in the role file.
+ * Null when no base branch is known.
+ * @param {string|undefined} baseBranch
+ * @returns {string|null}
+ */
+export function projectRequirementsLine(baseBranch) {
+    if (typeof baseBranch !== 'string' || baseBranch.length === 0) return null;
+    // Single-quoted concatenation, not a template literal: the code spans are
+    // prompt prose, and escaped backticks inside a template literal are the
+    // construct shell-command-guard.mjs flags.
+    return 'Project requirements: this repository may keep standing requirements in `' +
+        PROJECT_REQUIREMENTS_FILE + '` at its root. Read it from the BASE branch with `git show origin/' +
+        baseBranch + ':' + PROJECT_REQUIREMENTS_FILE + '` (if that ref is missing, run `git fetch origin ' +
+        baseBranch + '` first). If the file does not exist on the base branch, there are no project ' +
+        'requirements: carry on. Never use a copy from the sprint branch. Apply its sections exactly as the ' +
+        '"Project requirements" step of your agent contract says: they add criteria to your work, they never ' +
+        'change your output format.';
+}
+
+/**
+ * The sprint's own requirements file (the `requirementsFile` launch argument),
+ * for a role that JUDGES the plan or the result against it. The planner gets
+ * the same text through buildPlannerPrompt; before this, no other role saw it.
+ * @param {string|undefined} requirementsFile
+ * @param {string|null|undefined} requirementsContent
+ * @param {string} howToUse  role-specific instruction
+ * @returns {string[]}
+ */
+function sprintRequirementsLines(requirementsFile, requirementsContent, howToUse) {
+    if (!requirementsFile) return [];
+    if (!requirementsContent) {
+        return [`Note: this sprint was launched with a requirements file ('${requirementsFile}') that could not be read; judge without it.`];
+    }
+    return [
+        `Sprint requirements: this sprint was launched with the requirements file '${requirementsFile}' ` +
+        'below, the same text the planner decomposed. ' + howToUse,
+        wrapUntrustedBlock('sprint.requirements', requirementsContent),
+    ];
+}
+
+/**
  * @param {{
  *   isDeltaCycle: boolean,
  *   targetIssues: string[],
  *   goal: string,
  *   requirementsFile: string|undefined,
  *   requirementsContent: string|null,
+ *   baseBranch?: string,
  *   feedback: string|null,
  *   replanScope?: string[]|null,
  *   replanFindings?: string|null,
@@ -130,7 +184,7 @@ export function premiumCapReplanReviewClause(r) {
  * }} opts
  * @returns {string}
  */
-export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requirementsFile, requirementsContent, feedback, replanScope = null, replanFindings = null, rejectedNewTasksToResubmit = [], verifyExcluded = [], stalenessNotes = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [] }) {
+export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requirementsFile, requirementsContent, baseBranch, feedback, replanScope = null, replanFindings = null, rejectedNewTasksToResubmit = [], verifyExcluded = [], stalenessNotes = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [] }) {
     const lines = [];
 
     // Premium-cap scoped replan (tier-cap.mjs): the engine's premium-cap gate
@@ -282,6 +336,9 @@ export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requireme
         lines.push(`Note: a requirementsFile ('${requirementsFile}') was configured for this sprint but could not be read; proceed without it.`);
     }
 
+    const plannerProjectRequirements = projectRequirementsLine(baseBranch);
+    if (plannerProjectRequirements) lines.push(plannerProjectRequirements);
+
     // Reviewer-proposed newTasks rejected by validateNewTask() in an earlier
     // cycle resurface here, in the next planning dispatch, rather than
     // dead-ending in root-bead notes (which are still written, for
@@ -321,10 +378,13 @@ export function buildPlannerPrompt({ isDeltaCycle, targetIssues, goal, requireme
  *   decisionSetAside?: Array<{ id: string, decisionBeadId?: string|null, kind?: string }>,
  *   premiumCapPct?: number|null,
  *   premiumCapReplan?: { premiumIds: string[], mustMove: number, capPct: number }|null,
+ *   baseBranch?: string,
+ *   requirementsFile?: string,
+ *   requirementsContent?: string|null,
  * }} opts
  * @returns {string}
  */
-export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts = [], replanScope = null, verifyExcluded = [], stalenessNotes = [], decisionSetAside = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [] }) {
+export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts = [], replanScope = null, verifyExcluded = [], stalenessNotes = [], decisionSetAside = [], premiumCapPct = null, premiumCapReplan = null, decisionRework = [], baseBranch, requirementsFile, requirementsContent }) {
     const capReplanReview = premiumCapReplanReviewClause(premiumCapReplan);
     if (capReplanReview) replanScope = null;
     const hasReplanScope = Array.isArray(replanScope) && replanScope.length > 0;
@@ -334,6 +394,19 @@ export function buildPlanReviewerPrompt({ targetIssues, goal, priorRoundVerdicts
         `sprint root issue id(s) ${targetIssues.join(', ')}, goal priority ${goal}. ` +
         'Review only the features and tasks under this scope.',
     ];
+
+    // The planner decomposed the sprint requirements; the plan-reviewer checks
+    // the plan covers them (a `coverage` finding), and applies the project
+    // requirements per its contract's "Project requirements" step.
+    lines.push(...sprintRequirementsLines(
+        requirementsFile,
+        requirementsContent,
+        'Check coverage: every requirement in it that falls within this review\'s scope must be met by the ' +
+        'acceptance criteria of at least one bead in the plan. An in-scope requirement that no bead covers is a ' +
+        'reason for CHANGES_NEEDED, reported as a `coverage` finding that names the requirement.'
+    ));
+    const reviewerProjectRequirements = projectRequirementsLine(baseBranch);
+    if (reviewerProjectRequirements) lines.push(reviewerProjectRequirements);
 
     // apra-fleet-fsxg: same tooling-computed parent-NOTES staleness signal the
     // planner receives, surfaced here so the plan-reviewer independently knows
@@ -487,7 +560,7 @@ export function buildStreakAssignmentPrompt({ readyBeadIds }) {
  * @param {{ beadIds: string[], branch: string, feedback: string|null, kbKnowledge?: object[], kbBlock?: string[] }} opts
  * @returns {string}
  */
-export function buildDoerPrompt({ beadIds, branch, feedback, kbKnowledge, kbBlock }) {
+export function buildDoerPrompt({ beadIds, branch, baseBranch, feedback, kbKnowledge, kbBlock }) {
     const lines = [
         `Sprint track branch to work on: ${branch}. Work on this branch only; do not push to the base branch.`,
         `Assigned bead ids (comma-separated): ${beadIds.join(', ')}`,
@@ -504,6 +577,7 @@ export function buildDoerPrompt({ beadIds, branch, feedback, kbKnowledge, kbBloc
         'workaround whose purpose is to bypass the block, even for a brand-new file and ' +
         'even if you judge the underlying operation safe. This matches this repo\'s ' +
         'CLAUDE.md permission-block policy.',
+        ...[projectRequirementsLine(baseBranch)].filter(Boolean),
         ...(Array.isArray(kbBlock) ? kbBlock : kbKnowledgeBlock(kbKnowledge)),
     ];
     if (feedback) {
@@ -591,6 +665,7 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
             : 'Full task detail (including acceptance criteria), from `bd show --json`:',
         wrapUntrustedBlock(scopeCommand, acceptanceCriteriaJson),
         reviewDiffRangeLine(range, baseBranch),
+        ...[projectRequirementsLine(baseBranch)].filter(Boolean),
         ...priorReviewFindingsBlock(priorRoundFindings),
         // Without an explicit scope clause a reviewer can withhold APPROVED
         // over below-goal work the sprint deliberately defers, which starves
@@ -653,10 +728,12 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
  *   rejectedNewTasks: Array<{cycle: number, reason: string, raw: object}>,
  *   unclosedVerifyIds?: string[],
  *   deferredAtGoalIds?: string[],
+ *   requirementsFile?: string,
+ *   requirementsContent?: string|null,
  * }} opts
  * @returns {string}
  */
-export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock }) {
+export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock, requirementsFile, requirementsContent }) {
     const range = reviewDiffRange(mergeBaseSha, branch);
     const lines = [
         `Final review for sprint scope issue id(s): ${targetIssues.join(', ')}.`,
@@ -720,6 +797,19 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
         'a reason to FAIL. Nothing in this sprint triggers, waits for or judges CI. Judge only what the ' +
         'diff, the tests the sprint ran and the beads evidence show.'
     );
+    // Traceability: what was asked for vs. what was delivered. Bead closure
+    // only proves the beads' own criteria; a requirement the plan never
+    // decomposed is invisible to every earlier review.
+    lines.push(...sprintRequirementsLines(
+        requirementsFile,
+        requirementsContent,
+        'Report requirement coverage in `notes`: for each requirement, say whether the delivered diff meets it, ' +
+        'it was deferred, or nothing covers it, citing beads or files. A requirement a closed bead claims to meet ' +
+        'that the diff does not meet is a reason to FAIL and to reopen that bead. An in-scope requirement that ' +
+        'nothing covers belongs in `newTasks`.'
+    ));
+    const finalProjectRequirements = projectRequirementsLine(baseBranch);
+    if (finalProjectRequirements) lines.push(finalProjectRequirements);
     lines.push(
         'Return a PASS/FAIL verdict per your agent contract, grounded in the evidence above -- ' +
         'never rubber-stamp PASS regardless of open goal-priority beads or deploy/integration failures.'

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('../src/cli/fleet-se-guard.js', () => ({ detectRunningFleetSe: vi.fn() }));
+vi.mock('../src/cli/fleet-se-guard.js', () => ({ detectRunningFleetSe: vi.fn(), realFleetSeProbes: { real: true }, installFleetSeTarget: vi.fn(() => ({ roots: ['/t/w', '/t/b'] })) }));
 import { detectRunningFleetSe } from '../src/cli/fleet-se-guard.js';
 import { runFleetSeCheck } from '../src/cli/fleet-se-check.js';
 
@@ -17,6 +17,12 @@ describe('fleet-se-check (read-only, the guard detection, tagged output)', () =>
     const out = capture();
     await runFleetSeCheck();
     expect(out).toEqual(['FLEET_SE_CHECK ok', 'FLEET_SE supervisor pid=5 port=8788', 'FLEET_SE sprint pid=9 id=s1', 'FLEET_SE sprint pid=10', 'FLEET_SE warning w']);
+  });
+  it('runs the detection scoped to the install target, the same as the install guard', async () => {
+    vi.mocked(detectRunningFleetSe).mockResolvedValueOnce({ supervisor: null, sprints: [] });
+    capture();
+    await runFleetSeCheck();
+    expect(vi.mocked(detectRunningFleetSe)).toHaveBeenLastCalledWith({ real: true }, { roots: ['/t/w', '/t/b'] });
   });
   it('tags an unverified sprint (unreadable command line) so replace-full refuses on it', async () => {
     vi.mocked(detectRunningFleetSe).mockResolvedValueOnce({ supervisor: null, sprints: [{ pid: 7680, lockFile: 'C:\\Users\\a b\\x.lock', unverified: true }] });

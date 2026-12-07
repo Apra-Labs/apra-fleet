@@ -32,14 +32,14 @@ import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInsta
 import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
 import {
-  classifyRunningServer, relevantServerPids, getInstallDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
+  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
-import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
+import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
-import { isPidAlive } from '../utils/process-utils.js';
+import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
@@ -1047,13 +1047,26 @@ export function apraFleetPids(): string[] {
   try {
     const currentPid = process.pid.toString();
     if (process.platform === 'win32') {
-      const out = execSync('tasklist /FI "IMAGENAME eq apra-fleet.exe" /NH /FO CSV', { encoding: 'utf-8', stdio: 'pipe', windowsHide: true });
-      // Each CSV line: "apra-fleet.exe","<PID>","..." - exclude the current installer process
-      return out.split('\n')
-        .map(line => line.match(/"apra-fleet\.exe","(\d+)"/))
-        .filter((match): match is RegExpMatchArray => match !== null)
-        .map(match => match[1])
-        .filter(pid => pid !== currentPid);
+      let listed: string[];
+      try {
+        const out = execSync('tasklist /FI "IMAGENAME eq apra-fleet.exe" /NH /FO CSV', { encoding: 'utf-8', stdio: 'pipe', windowsHide: true });
+        // Each CSV line: "apra-fleet.exe","<PID>","..."
+        listed = out.split('\n')
+          .map(line => line.match(/"apra-fleet\.exe","(\d+)"/))
+          .filter((match): match is RegExpMatchArray => match !== null)
+          .map(match => match[1]);
+      } catch {
+        // tasklist failed (seen for a key-auth SSH user): ask Get-Process.
+        listed = (getProcessApraFleet() ?? []).map(p => String(p.pid));
+      }
+      // The server recorded live for this data dir counts even when neither
+      // lister sees it -- unless that pid is known NOT to be apra-fleet (a
+      // stale server.json whose pid was reused). Exclude this process.
+      const live = liveInstancePidForDataDir();
+      if (live !== null && live !== process.pid && !listed.includes(String(live)) && isApraFleetProcess(live) !== false) {
+        listed.push(String(live));
+      }
+      return listed.filter(pid => pid !== currentPid);
     } else {
       // -x = exact name match; the installer itself may be named apra-fleet,
       // so the current PID is excluded.
@@ -1577,7 +1590,7 @@ Options:
       && (isSea() || isNpmGlobalInstall()) && fleetSeGuardEnabled()) {
     let found: Awaited<ReturnType<typeof detectRunningFleetSe>> | null = null;
     try {
-      found = await detectRunningFleetSe(fleetSeProbes);
+      found = await detectRunningFleetSe(fleetSeProbes, installFleetSeTarget());
     } catch (err) {
       console.warn(`WARNING: could not check for a running fleet-sprint supervisor or sprint (${(err as Error).message}). If one is running, stop it before upgrading.`);
     }

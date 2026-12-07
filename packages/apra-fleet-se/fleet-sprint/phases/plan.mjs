@@ -201,6 +201,7 @@ export async function runPlanPhase({
             goal: validated.goal,
             requirementsFile: validated.requirementsFile,
             requirementsContent,
+            baseBranch: validated.baseBranch,
             feedback: plannerFeedbackForRound,
             rejectedNewTasksToResubmit: pendingRejectedNewTasks,
             verifyExcluded: verifyExcludedForPlan,
@@ -439,7 +440,7 @@ export async function runPlanPhase({
         // stamps that marker from the policy row; the notes below are the
         // per-error-class text this call site still owns.
         const planReviewOutcome = await dispatchRole(dispatchCtx, 'plan-reviewer', {
-            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, priorRoundVerdicts: priorPlanRoundVerdicts, verifyExcluded: verifyExcludedForPlan, stalenessNotes: parentNotesStalenessNotes, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, decisionRework: decisionRework.entries }),
+            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, priorRoundVerdicts: priorPlanRoundVerdicts, verifyExcluded: verifyExcludedForPlan, stalenessNotes: parentNotesStalenessNotes, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, decisionRework: decisionRework.entries, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
             resumePrompt: 'Continue your plan review exactly where you left off in this same session -- do not restart or re-read the DAG from scratch. Finish the remaining criteria and return your final verdict now.',
             roleLabel: 'Plan Reviewer',
             resumeLabel: `Plan Review (resume, max_turns=${secondaryMaxTurns('plan-reviewer')})`,

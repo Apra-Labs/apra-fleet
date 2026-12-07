@@ -620,6 +620,20 @@ describe('api -- apra-fleet-eft.5.2 member-axis overlap check (default beforeLau
         );
     });
 
+    test('a ledger-held 409 names the supervisor force-release route with the sprint id URL-encoded; serverOnly text unchanged', async () => {
+        const guard = defaultMemberOverlapGuard({ list: () => [{ sprintId: 'feat/a b', members: ['alice'] }] });
+        await assert.rejects(
+            () => guard({ members: ['alice'] }),
+            (err) => err instanceof ApiError && err.status === 409
+                && err.message.includes('POST /api/reservations/feat%2Fa%20b/force-release')
+                && err.message.includes('admin role')
+                && err.message.includes('does not clear a supervisor-ledger hold'),
+        );
+        const serverOnly = formatMemberConflict([{ sprintId: 'h1', members: ['m1'], serverOnly: true }]);
+        assert.ok(serverOnly.includes('member_reservation {"member_name":"m1","action":"force_release"}'));
+        assert.ok(!serverOnly.includes('supervisor-ledger hold'));
+    });
+
     test('defaultMemberOverlapGuard: no overlap resolves without throwing', async () => {
         const ledgerStub = { list: () => [{ sprintId: 's1', members: ['alice'] }] };
         const guard = defaultMemberOverlapGuard(ledgerStub);
