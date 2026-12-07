@@ -284,6 +284,24 @@ describe('install --force (#96)', () => {
     exitSpy.mockRestore();
   });
 
+  it('win32: clears apra-fleet.exe.<pid>-<ms>.uninstalling leftovers of a deferred uninstall delete, nothing else', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    mockServerNotRunning();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const leftover = 'apra-fleet.exe.4321-1700000000000.uninstalling';
+    vi.mocked(fs.readdirSync).mockImplementation(((p: any) => (
+      /[\\/]bin$/.test(String(p)) ? [leftover, 'apra-fleet.exe', 'dolt.exe', 'notes.uninstalling'] : []
+    )) as any);
+    vi.mocked(fs.unlinkSync).mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+
+    await expect(runInstall(['--skill', 'none'])).resolves.toBeUndefined();
+    const unlinked = vi.mocked(fs.unlinkSync).mock.calls.map(c => String(c[0]));
+    expect(unlinked.some(p => p.endsWith(leftover))).toBe(true);
+    expect(unlinked.some(p => /apra-fleet\.exe$|dolt\.exe$|notes\.uninstalling$/.test(p))).toBe(false);
+    exitSpy.mockRestore();
+  });
+
   it('server running, --force — kills server and completes install (Windows)', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     const killCalls: string[] = [];

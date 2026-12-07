@@ -3560,6 +3560,30 @@
       "updated_at": "2026-09-30T23:07:12.100Z"
     },
     {
+      "id": "96ddadc7-93e6-4293-a9a1-d068739e01bc",
+      "type": "knowledge",
+      "title": "Windows uninstall claims deferred bin removal only after a start-marker handshake",
+      "summary": "runUninstall moves the running exe aside and reports a background delete only when launchDeferredDelete returns started:true: it starts the deferred-delete PowerShell through WMI Win32_Process.Create, falling back to a detached cmd /c start child, and a start counts only once a JS-chosen start-marker file appears (polled for up to 10s each). The deferred script deletes only the moved-aside exe (while its size and write time match), then bin/ only if empty. A throw or started:false moves the exe back, reports bin/ as NOT removed, prints the manual Remove-Item command and exits 1.",
+      "symbols": [
+        "launchDeferredDelete",
+        "deferredDeleteScript",
+        "runUninstall",
+        "printKeptSection"
+      ],
+      "source_files": [
+        "src/cli/uninstall.ts",
+        "tests/uninstall.test.ts",
+        "tests/uninstall-deferred-delete-real.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T14:46:26.101Z",
+      "source_file_hashes": {
+        "src/cli/uninstall.ts": "e2174704a5e40ed8f546f5a424cbb89c63510896",
+        "tests/uninstall-deferred-delete-real.test.ts": "568abd33fbdedac1a05f6575a6dc3f16d9c771a1",
+        "tests/uninstall.test.ts": "8f6ad0435ee3c11b0bb43cd8e61527de329276ca"
+      }
+    },
+    {
       "id": "976bb7cc-ec9b-400f-88c6-69cdab551bb3",
       "type": "knowledge",
       "title": "bd --db <dir> leaves <dir>.gate.lock beside the directory (embedded mode)",
@@ -4502,6 +4526,30 @@
         "packages/apra-fleet-se/fleet-sprint/se-posix.mjs": "3b0407042969cd9dfddf1b23e8f028c0ee8d8372",
         "packages/apra-fleet-se/fleet-sprint/se-windows.mjs": "6b272877e84518facef106420b4316360f892781",
         "packages/apra-fleet-se/test/vcs-preflight-credential-by-function.test.mjs": "3dca7d49e81f9f198125665adced44dc65f3999a"
+      }
+    },
+    {
+      "id": "bfa6c813-acc1-48aa-8d60-1ce818b0bb86",
+      "type": "learning",
+      "title": "Git Bash cannot source /dev/stdin when stdin is a Windows pipe; use eval \"$(cat)\"",
+      "summary": "Under Git for Windows bash (msys 5.2.37), '. /dev/stdin' and '. /proc/self/fd/0' fail with 'No such file or directory' when stdin is a Windows pipe. 'eval \"$(cat)\"' reads the whole payload to EOF and runs it in the same bash process. Remote oversized Git Bash commands are delivered this way over the SSH channel stdin.",
+      "symbols": [
+        "remoteExecDelivery",
+        "GITBASH_STDIN_EVAL_COMMAND",
+        "GITBASH_INLINE_COMMAND_MAX_BYTES",
+        "execCommand"
+      ],
+      "source_files": [
+        "src/services/gitbash-command-delivery.ts",
+        "src/services/ssh.ts",
+        "tests/ssh-gitbash-stdin-delivery.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T13:46:54.295Z",
+      "source_file_hashes": {
+        "src/services/gitbash-command-delivery.ts": "377ea6b4da55d73fefa3d7d90f31d5d21ac6b65b",
+        "src/services/ssh.ts": "11eaeb236357a5c30ddc98cfef0438e9ffff831e",
+        "tests/ssh-gitbash-stdin-delivery.test.ts": "f83bed4e9232bb854e391c60af7f846562df70d8"
       }
     },
     {
