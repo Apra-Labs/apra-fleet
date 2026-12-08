@@ -17,6 +17,9 @@
 //     'Ensure Sprint Branch'). The workflow core stays free of fleet-sprint
 //     vocabulary: it only ever publishes the title. The supervisor is
 //     fleet-sprint's own service, so knowing that title grammar belongs here.
+//   * name is the launch's human-readable sprint name (ledger entry, else
+//     the latest history event that carries one); null for a sprint launched
+//     before names existed.
 //   * maxCycles and the PR source/target branches come from the ledger
 //     reservation (the launch's maxCycles, branch and base). maxCycles is
 //     null when the launch did not set it (the engine then applies its own
@@ -25,7 +28,7 @@
 
 /** Every top-level summary field, in documented order. */
 export const SPRINT_SUMMARY_FIELDS = Object.freeze([
-    'sprintId', 'live', 'status', 'phase', 'phaseKind', 'cycle', 'maxCycles', 'round',
+    'sprintId', 'name', 'live', 'status', 'phase', 'phaseKind', 'cycle', 'maxCycles', 'round',
     'startedAt', 'elapsedMs', 'durationMs', 'cost', 'tokens', 'pause',
     'prSourceBranch', 'prTargetBranch',
 ]);
@@ -83,12 +86,13 @@ const str = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
 /**
  * Builds the stable top-level summary. Every field in SPRINT_SUMMARY_FIELDS is
  * always present (null when unknown).
- * @param {{ sprintId: string, live: boolean, runSummary?: object|null, reservation?: object|null, status?: string|null }} input
+ * @param {{ sprintId: string, live: boolean, runSummary?: object|null, reservation?: object|null, status?: string|null, name?: string|null }} input
  *   `status` overrides the run summary's status (used for a sprint known only
- *   from history).
+ *   from history); `name` is the fallback sprint name when the reservation
+ *   carries none (a sprint known only from history).
  * @returns {object}
  */
-export function buildSprintSummary({ sprintId, live, runSummary = null, reservation = null, status = null }) {
+export function buildSprintSummary({ sprintId, live, runSummary = null, reservation = null, status = null, name = null }) {
     const s = runSummary && typeof runSummary === 'object' ? runSummary : {};
     const phase = str(s.phase);
     const { phaseKind, cycle, round } = parsePhaseTitle(phase);
@@ -97,6 +101,7 @@ export function buildSprintSummary({ sprintId, live, runSummary = null, reservat
     const pause = s.pause && typeof s.pause === 'object' ? s.pause : null;
     return {
         sprintId,
+        name: str(r.name) ?? str(name),
         live: Boolean(live),
         status: status ?? str(s.status),
         phase,

@@ -17,7 +17,7 @@ import {
 } from '@apralabs/apra-fleet-client/server-resolution';
 import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fleet-sprint/viewer-extensions.mjs';
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
+import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
 import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
@@ -195,6 +195,10 @@ export function buildOptionsSpec() {
         kb: { type: 'string' },
         'tier-policy': { type: 'string' },
         'tier-overrides': { type: 'string' },
+        // Optional human-readable sprint name: the viewer's run title and the
+        // PR title use it. Forwarded as the runner's sprint_name arg, which
+        // rejects an over-long or non-printable value loudly.
+        'sprint-name': { type: 'string' },
         // --ci-gate is DELIBERATELY NOT WIRED (2026-10-01): the runner's
         // ci_gate arg is disabled until the CI-as-quality-resource epic
         // (apra-fleet-dv8i) designs the flow -- see fleet-sprint/sprint-args.mjs.
@@ -267,6 +271,9 @@ Options:
       --tier-policy <balanced|economy|quality>
                                Model tier policy preset (default: balanced). Invalid values are rejected.
       --tier-overrides <json>  JSON object of policy overrides, e.g. '{"premiumCapPct":5}'. Optional.
+      --sprint-name <name>     Human-readable sprint name (printable ASCII, no braces, at most 80 characters).
+                               Optional; shown in the live viewer's title and used in the PR
+                               title as 'fleet-sprint [VERDICT]: <name> (<branch>)'.
   -h, --help                   Show this help message.
 `.trim();
 
@@ -402,7 +409,7 @@ export async function resolveRoleMapWithWarnings(rawValue, deps = {}) {
  * }} opts
  * @returns {object}
  */
-export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, ciGate, decisionNotify }) {
+export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goal, maxCycles, requirementsFile, roleMap, roleMapWarnings, budget, dispatchTimeoutS, usageLimitMaxWaitS, usageLimitMaxReprobes, serviceUrl, runId, expectBeads, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, ciGate, decisionNotify, sprintName }) {
     const args = {
         target_issues: targetIssues,
         members,
@@ -444,6 +451,8 @@ export function buildRunnerArgs({ targetIssues, members, branch, baseBranch, goa
     // validateArgs() parses it (validateExpectBeads) and rejects bad JSON.
     if (expectBeads !== undefined) args.expect_beads = expectBeads;
     if (decisionNotify !== undefined) args.decision_notify = decisionNotify;
+    // Only forwarded when set, so an unnamed launch's runner args are unchanged.
+    if (sprintName !== undefined) args.sprint_name = sprintName;
     // --ci-gate is not wired (apra-fleet-dv8i); ci_gate is never forwarded.
     // if (ciGate !== undefined) args.ci_gate = ciGate;
     return args;
@@ -848,6 +857,7 @@ async function main() {
     const branchName = values.branch;
     const baseBranch = values.base;
     const goal = values.goal;
+    let sprintName;
     const maxCycles = values['max-cycles'] !== undefined ? Number(values['max-cycles']) : 5;
     const allowMissingMembers = Boolean(values['allow-missing-members']);
     const requirementsFile = values['requirements-file'];
@@ -886,6 +896,7 @@ async function main() {
         validateBranchName(branchName, 'branch');
         validateBranchName(baseBranch, 'base');
         validateBranchPair(branchName, baseBranch);
+        sprintName = validateSprintName(values['sprint-name']);
         ({ roleMap, warnings: roleMapWarnings } = await resolveRoleMapWithWarnings(values['role-map']));
         for (const w of roleMapWarnings) console.warn(`Warning: ${w}`);
     } catch (err) {
@@ -1221,7 +1232,9 @@ async function main() {
         // workflow name for a fleet-sprint run. Purely additive -- the core
         // viewer's state.args stays optional/null for any other workflow
         // that doesn't pass launchArgs, and no existing state key changes.
-        launchArgs: { members: validMembers, targetIssues, goal },
+        // `name` (the launch's --sprint-name) is read by buildRunTitle() too;
+        // absent when the launch has no name.
+        launchArgs: { members: validMembers, targetIssues, goal, ...(sprintName ? { name: sprintName } : {}) },
     }) });
 
     // apra-fleet-unw2.16, N14 (e): the viewer port was hardcoded with no
@@ -1367,6 +1380,7 @@ async function main() {
                 kb: values.kb,
                 tierPolicy: values['tier-policy'],
                 tierOverrides: values['tier-overrides'],
+                sprintName,
                 // ciGate: values['ci-gate'],  -- not wired (apra-fleet-dv8i)
             }),
             // apra-fleet-eft.75.1: wires this already-connected mcpClient
