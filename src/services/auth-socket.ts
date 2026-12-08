@@ -398,6 +398,9 @@ export interface OobCollectResult {
   refused?: true;
 }
 
+/** Resolved by collectOobInput's cancellation promise when no terminal could be opened. */
+const FALLBACK_SIGNAL: unique symbol = Symbol('oob-fallback');
+
 type OobLaunchFn = (
   name: string,
   extraArgs: string[] | undefined,
@@ -460,7 +463,12 @@ async function collectOobInput(
   try {
     const passwordPromise = waitForPassword(memberName, waitTimeoutMs);
 
-    const cancellationPromise = new Promise<{ fallback: string } | null>((resolve, reject) => {
+    // The no-terminal fallback text is kept OUT of the race below: the race
+    // only reports that a fallback happened (FALLBACK_SIGNAL), so the value
+    // returned to the tool is never derived from the race that also carries
+    // the delivered password.
+    let manualFallback: string | null = null;
+    const cancellationPromise = new Promise<typeof FALLBACK_SIGNAL | null>((resolve, reject) => {
       const result = launch(memberName, extraArgs, (exitCode) => {
         if (exitCode !== 0) {
           reject(new Error('cancelled'));
@@ -485,9 +493,8 @@ async function collectOobInput(
           }
         }
         const manualMsg = result.slice('fallback:'.length);
-        resolve({
-          fallback: `${manualMsg}\n\nThen call ${toolName} again with {{secret.NAME}} in place of the missing ${inputType}.`,
-        });
+        manualFallback = `${manualMsg}\n\nThen call ${toolName} again with {{secret.NAME}} in place of the missing ${inputType}.`;
+        resolve(FALLBACK_SIGNAL);
       }
     });
 
@@ -518,7 +525,7 @@ async function collectOobInput(
     }
 
     // Handle the fallback case from the cancellation promise
-    if (typeof raceResult === 'object' && raceResult?.fallback) {
+    if (raceResult === FALLBACK_SIGNAL && manualFallback !== null) {
       // Clean up stale state so a retry can launch a fresh terminal.
       // Without this, hasPendingAuth() returns true on the next call,
       // the re-entrant path skips launchAuthTerminal, and the call hangs.
@@ -529,7 +536,7 @@ async function collectOobInput(
       }
       pendingRequests.delete(memberName);
       webUi.close?.();
-      return raceResult;
+      return { fallback: manualFallback };
     }
 
     const { persist } = pendingRequests.get(memberName) ?? {};
