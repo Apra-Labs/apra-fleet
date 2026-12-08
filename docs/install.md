@@ -277,8 +277,26 @@ The `install` subcommand is also accepted and does the same thing:
 `--llm` decides which provider's configuration the installer writes to. The MCP
 server registration, hooks, statusline, permissions, and skills all go into that
 provider's config directory -- for example `~/.gemini/antigravity-cli/` for
-Antigravity -- instead of `~/.claude/`. To support more than one provider on the
-same machine, run `install` once per provider.
+Antigravity -- instead of `~/.claude/`.
+
+To set up several providers on one machine, repeat `--llm` or give a comma
+list:
+
+```bash
+apra-fleet install --llm claude --llm agy
+apra-fleet install --llm=claude,agy
+```
+
+The binary, server, data dir, auto-start, workflow runtime, Dolt and Beads are
+installed once. MCP registration, settings (hooks, statusline, default model),
+skills, PM agents and permissions are written for each provider listed.
+Duplicates are ignored. Every provider is checked first: an unsupported one
+stops the install before anything is written. The summary lists what was
+configured per provider. Installing later with a single `--llm` leaves the other
+providers' configuration in place (their existing http registrations are
+refreshed with the access secret, never removed). With `--member`, each
+provider is recorded and, as for a single provider, no client configuration is
+written.
 
 `--llm` combines with `--skill`, e.g. `apra-fleet install --llm agy --skill
 pm`. Supported values: `claude` (default), `agy`, `codex`, `copilot`,
@@ -720,8 +738,11 @@ apra-fleet update
 
 This checks the latest GitHub release, downloads the installer for your
 platform, and re-runs it automatically. The server restarts with the new
-binary. If you are already on the latest version it reports so and exits. Full
-detail: [docs/features/update.md](features/update.md).
+binary. If you are already on the latest version it reports so and exits.
+Every provider recorded in `install-config.json` is refreshed in that one run
+when they share the same `--skill` and `--workflows` modes; a provider
+installed with other modes is named, with the `apra-fleet install` command
+that refreshes it. Full detail: [docs/features/update.md](features/update.md).
 
 ### Stopping a running server before an overwrite install
 

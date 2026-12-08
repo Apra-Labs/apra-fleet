@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { LoggingMessageNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -385,6 +386,18 @@ describe('(g) /shutdown requires the local admin key', () => {
     handles.push(handle);
     const status = await postShutdownRaw(handle.port, 'Bearer not-the-real-key');
     expect(status).toBe(401);
+  });
+
+  it('compares the bearer token in constant time', async () => {
+    const handle = await createHttpTransport({ registerTools: noop, preferredPort: 0 });
+    handles.push(handle);
+    const spy = vi.spyOn(crypto, 'timingSafeEqual');
+    try {
+      expect(await postShutdownRaw(handle.port, `Bearer ${'x'.repeat(getOrCreateKey().length)}`)).toBe(401);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('accepts requests bearing the local admin key', async () => {

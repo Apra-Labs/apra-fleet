@@ -484,6 +484,13 @@ function vcsCredentialExecResult(text, fields) {
             stderr: fields.stderr ?? '',
             tokenRedactions: fields.tokenRedactions ?? 0,
             credentialLabel: fields.credentialLabel ?? null,
+            credentialScopeUrl: fields.credentialScopeUrl ?? null,
+            credentialProvider: fields.credentialProvider ?? null,
+            credentialMemberScoped: fields.credentialMemberScoped ?? null,
+            credentialExpiresAt: fields.credentialExpiresAt ?? null,
+            credentialResolvedBy: fields.credentialResolvedBy ?? 'default',
+            requestedUrl: fields.requestedUrl ?? null,
+            credentialFix: fields.credentialFix ?? null,
             memberId: fields.memberId ?? null,
             memberName: fields.memberName ?? null,
         },
@@ -498,11 +505,22 @@ const VCS_TOKEN_INLINE_PLACEHOLDER = '{{vcs_token_inline}}';
 const VCS_USERNAME_PLACEHOLDER = '{{vcs_username}}';
 const VCS_USERNAME_INLINE_PLACEHOLDER = '{{vcs_username_inline}}';
 
+// A url-selected call (the server resolves the member credential git uses for
+// that URL) resolves here as a member holding only provider-named credentials
+// would: the provider of the URL's host names the label.
+function mockLabelForUrl(url) {
+    const host = (/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/i.exec(String(url)) || /^(?:[^@/]+@)?([^:/]+):/.exec(String(url)) || [])[1] || '';
+    if (/(^|\.)github\.com$/i.test(host)) return 'github';
+    if (/(^|\.)bitbucket\.org$/i.test(host)) return 'bitbucket';
+    if (/^(?:ssh\.)?dev\.azure\.com$|\.visualstudio\.com$/i.test(host)) return 'azure-devops';
+    return undefined;
+}
+
 async function mockVcsCredentialExec(toolArgs, executeCommand) {
-    const label = toolArgs && toolArgs.label;
+    const label = toolArgs && (toolArgs.label ?? (toolArgs.url ? mockLabelForUrl(toolArgs.url) : undefined));
     const memberId = (toolArgs && toolArgs.member_id) ?? null;
     const memberName = (toolArgs && toolArgs.member_name) ?? null;
-    const who = { credentialLabel: label ?? null, memberId, memberName };
+    const who = { credentialLabel: label ?? null, memberId, memberName, credentialResolvedBy: toolArgs && toolArgs.url ? 'url' : (toolArgs && toolArgs.label ? 'label' : 'default') };
     const command = (toolArgs && toolArgs.command) || '';
 
     const hasBare = command.includes(VCS_TOKEN_PLACEHOLDER);

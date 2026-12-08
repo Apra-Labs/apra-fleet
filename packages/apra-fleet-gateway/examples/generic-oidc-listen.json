@@ -1,0 +1,23 @@
+{
+  "$comment": "Any OpenID Connect provider, configured with the generic settings (no preset). Loopback listener; publish it with a TLS-terminating reverse proxy. Replace every <placeholder>.",
+  "supervisor": { "url": "http://127.0.0.1:8787" },
+  "gateway": {
+    "keyDir": "keys",
+    "publicOrigin": "https://<gateway-host>",
+    "prefix": "/fleet",
+    "roleMap": { "fleet-admins": "admin", "fleet-operators": "operator", "fleet-viewers": "viewer" }
+  },
+  "identity": {
+    "issuer": "<issuer-url>",
+    "audience": "<api-audience>",
+    "audienceClaim": "aud",
+    "userIdClaim": ["sub"],
+    "rolesClaim": "groups",
+    "nameClaim": ["name"],
+    "emailClaim": ["email", "preferred_username"],
+    "clientId": "<client-id>",
+    "scopes": "openid profile email",
+    "loginToken": "access"
+  },
+  "transport": { "type": "listen", "host": "127.0.0.1", "port": 8790 }
+}

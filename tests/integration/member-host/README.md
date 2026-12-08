@@ -21,7 +21,8 @@ rollback paths from the latest release, on a disposable Windows VM.
   scenario plan, verdict + report). Unit tests: `tests/member-host-harness.test.ts`,
   `tests/member-host-scenarios.test.ts`.
 
-Passes: Q (quote-led commands), RF (replace-full), RB (rollback), RFS
+Passes: Q (quote-led commands, plus ~6KB and ~12KB commands that must arrive
+intact over the Git Bash stdin delivery), RF (replace-full), RB (rollback), RFS
 (replace-full refuses while a sprint runs, reason fleet-se-running, changing
 nothing; with only the idle supervisor left it stops it itself and replaces),
 RBS (the rollback's reinstall, run alone over the member install: bare, a

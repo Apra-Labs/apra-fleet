@@ -475,4 +475,14 @@ describe('ApraFleet', () => {
         await fleet.codeStatus();
         assert.deepStrictEqual(calls, [['code_reindex', {}], ['code_status', {}]]);
     });
+
+    test('vcsCredentialExec forwards url (the server picks the credential for that repository) unchanged', async () => {
+        let calledName, calledArgs;
+        const fleet = new ApraFleet({ async callTool(name, args) { calledName = name; calledArgs = args; return { structuredContent: { ok: true, credentialLabel: 'orga', credentialResolvedBy: 'url' } }; } });
+        const options = { member_name: 'm-1', url: 'https://dev.azure.com/orga/proj/_git/repo', command: 'curl {{vcs_token}}' };
+        const res = await fleet.vcsCredentialExec(options);
+        assert.strictEqual(calledName, 'vcs_credential_exec');
+        assert.deepStrictEqual(calledArgs, options);
+        assert.strictEqual(res.structuredContent.credentialResolvedBy, 'url');
+    });
 });

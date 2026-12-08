@@ -454,10 +454,13 @@ for (const [mode, body] of [
         assert.equal(result.ok, false);
         assert.equal(result.authFailure, true);
         assert.equal(result.prUrl, null);
+        // The status plus the provider body's own `message` field, then the
+        // credential the call used (this stub server reports no
+        // credentialResolvedBy, so the engine selected by the provider label).
         assert.equal(
             result.error,
-            `HTTP 403: ${body.message}`,
-            'the reported error is the status plus the provider body\'s own `message` field',
+            `HTTP 403: ${body.message} [credential used: label 'github']`,
+            'the reported error is the status plus the provider body\'s own `message` field, then the credential used',
         );
         assert.equal(stub.requests.length, 2, 'bounded one-shot self-heal: the attempt plus exactly one retry');
     });

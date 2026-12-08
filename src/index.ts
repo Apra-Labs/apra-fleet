@@ -213,6 +213,14 @@ ${m.KB_SERVER_USAGE}`);
     .then(m => m.runWorkflow(process.argv.slice(3)))
     .then(code => { if (code !== 0) process.exit(code); })
     .catch(err => { logError('cli', `Workflow failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'gateway') {
+  // fleet-gateway (identity-aware front for the supervisor): imports the installed
+  // ~/.apra-fleet/gateway/bin/fleet-gateway.mjs and calls its main() with the args after 'gateway'.
+  // 'run' resolves null and keeps the process alive.
+  import('./cli/gateway.js')
+    .then(m => m.runGateway(process.argv.slice(3)))
+    .then(code => { if (code !== null) process.exitCode = code; })
+    .catch(err => { logError('cli', `Gateway failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'run' || arg === '--stdio' || arg === '--transport') {
   // Start MCP server -- invoked by LLM providers via their MCP config, or manually.
   // 'run' takes optional --transport http|stdio (default http); bare --stdio /

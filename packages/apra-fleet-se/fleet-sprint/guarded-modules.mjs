@@ -67,6 +67,9 @@ export const GUARDED_MODULES = [
     // File-based VCS request-body transport: stages bodies with send_files
     // and dispatches the git-exclude / delete commands for them.
     'vcs-payload.mjs',
+    // vcs_credential_exec selected by repository URL (older-server fallback
+    // to the label) and the log-safe "credential used" line.
+    'vcs-credential-use.mjs',
     'abort.mjs',
     'branch-ensure.mjs',
     'prompts.mjs',
@@ -466,6 +469,10 @@ export const GUARDED_MODULES = [
     // decision-bead poll reads, bd human respond, the work-bead note), no
     // agent(); its beads pull/push go through injected gitSync callbacks.
     'decision-wait.mjs',
+    // Operator decision binding/screening: one member_name-bearing command()
+    // site (reopening a closed decision subject, inside the caller's sync
+    // bracket), no agent(), no push of its own.
+    'decision-binding.mjs',
     // Operator notification for a pending decision: no command() or agent()
     // site (sends through the injected fleet client), zero baseline.
     'decision-notify.mjs',

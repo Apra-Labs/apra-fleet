@@ -2,7 +2,7 @@
  * Tests for --force flag, busy-server prompt, and unknown flag rejection (#96).
  * Uses _setSeaOverride to simulate SEA mode so the process-detection guard fires.
  */
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, type MockInstance } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
@@ -76,6 +76,18 @@ function bridgeWindowsToolsToExecSync(): void {
     return execSync([name, ...(args ?? [])].join(' '), opts);
   }) as any);
 }
+
+// The fixtures use fixed "other server" pids (5678, 4321, 9999). The product
+// never lists or signals its own pid, so a real worker pid equal to one of them
+// (seen on a macOS runner) drops it and fails ~30 tests. Pin this process's pid
+// to a value no fixture uses (forks pool: this file has its own process).
+const realPidDescriptor = Object.getOwnPropertyDescriptor(process, 'pid')!;
+beforeAll(() => {
+  Object.defineProperty(process, 'pid', { ...realPidDescriptor, value: 424242 });
+});
+afterAll(() => {
+  Object.defineProperty(process, 'pid', realPidDescriptor);
+});
 
 beforeEach(() => {
   bridgeWindowsToolsToExecSync();
@@ -281,6 +293,24 @@ describe('install --force (#96)', () => {
     expect(cmds.some(c => c.startsWith('pkill'))).toBe(false);
     expect(exitSpy).not.toHaveBeenCalled();
 
+    exitSpy.mockRestore();
+  });
+
+  it('win32: clears apra-fleet.exe.<pid>-<ms>.uninstalling leftovers of a deferred uninstall delete, nothing else', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    mockServerNotRunning();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const leftover = 'apra-fleet.exe.4321-1700000000000.uninstalling';
+    vi.mocked(fs.readdirSync).mockImplementation(((p: any) => (
+      /[\\/]bin$/.test(String(p)) ? [leftover, 'apra-fleet.exe', 'dolt.exe', 'notes.uninstalling'] : []
+    )) as any);
+    vi.mocked(fs.unlinkSync).mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+
+    await expect(runInstall(['--skill', 'none'])).resolves.toBeUndefined();
+    const unlinked = vi.mocked(fs.unlinkSync).mock.calls.map(c => String(c[0]));
+    expect(unlinked.some(p => p.endsWith(leftover))).toBe(true);
+    expect(unlinked.some(p => /apra-fleet\.exe$|dolt\.exe$|notes\.uninstalling$/.test(p))).toBe(false);
     exitSpy.mockRestore();
   });
 

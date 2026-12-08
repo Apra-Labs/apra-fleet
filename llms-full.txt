@@ -121,7 +121,7 @@ double-click it (installation is the default action):
 ```bash
 npm install -g @apralabs/apra-fleet
 apra-fleet install           # installs for Claude Code (default)
-apra-fleet install --llm agy # or --llm opencode / codex / copilot
+apra-fleet install --llm agy # or --llm opencode / codex / copilot; repeat --llm for several
 apra-fleet start             # npm install registers no OS service: start the server (again after reboot)
 ```
 
@@ -216,6 +216,7 @@ flowchart LR
 - **Members**: real machines running provider CLIs. Composes provider-native permissions before every dispatch; unattended modes are scoped, never blanket.
 - **Workflow engine**: runs workflow programs with phases, retries, turn budgets, resumable sessions, per-activity persistent state, and a cooperative pause/resume gate any workflow can hook into.
 - **Supervisor**: always-on layer -- launch, pause/resume, & stop sprints over HTTP, member reservation ledger, crash watchdog (including a live "paused" state and base-branch-drift indicator), run history, and a supervisor-owned LLM-less backlog member that every launch is pinned to. The dashboard and backlog read a cached, tip-checked beads view and show when it was last refreshed ("Beads as of"); launch always forces a fresh beads check and answers 503, without reserving members or starting a sprint, when beads cannot be verified.
+- **Gateway**: publishes a supervisor's dashboard to remote users behind sign-in (Microsoft Entra ID or any OpenID Connect provider), with viewer / operator / admin roles, directly or through Azure Relay with no inbound port. [Set up on Azure](packages/apra-fleet-gateway/docs/setup-azure.md), or ask your agent to "set up my fleet gateway".
 
 ## Knowledge Layer
 
@@ -585,6 +586,7 @@ third-party verticals.
 | fleet-sprint internals (cycle loop, stall detection, budget, topology) | [packages/apra-fleet-se/docs/architecture.md](packages/apra-fleet-se/docs/architecture.md) |
 | fleet-sprint agent role contracts | [packages/apra-fleet-se/docs/role-contracts.md](packages/apra-fleet-se/docs/role-contracts.md) |
 | fleet-supervisor skill (start/stop/restart/auto-start-on-boot, `serve.mjs --detach`, `apra-fleet status` Supervisor line, sprint launch via HTTP API) | [packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md](packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md) |
+| fleet-gateway: remote sign-in to the supervisor dashboard (Entra ID / OpenID Connect, Azure Relay), roles, adding supervisors, running as a service | [packages/apra-fleet-gateway/docs/setup-azure.md](packages/apra-fleet-gateway/docs/setup-azure.md), [packages/apra-fleet-gateway/README.md](packages/apra-fleet-gateway/README.md) |
 | Engine resilience (operator-blocked planning, supervisor detach-by-default, LLM auth heal, unpushed-beads launch refusal) | [docs/engine-resilience-operator-blocks-and-supervisor.md](docs/engine-resilience-operator-blocks-and-supervisor.md) |
 | Scoped in-cycle replan findings threading, and the wrapper-injection role KB contract | [docs/scoped-replan-and-planner-kb-contract.md](docs/scoped-replan-and-planner-kb-contract.md) |
 | MCP client SDK overview (transports, `ApraFleet` API) | [packages/apra-fleet-client/docs/overview.md](packages/apra-fleet-client/docs/overview.md) |
@@ -1431,8 +1433,26 @@ The `install` subcommand is also accepted and does the same thing:
 `--llm` decides which provider's configuration the installer writes to. The MCP
 server registration, hooks, statusline, permissions, and skills all go into that
 provider's config directory -- for example `~/.gemini/antigravity-cli/` for
-Antigravity -- instead of `~/.claude/`. To support more than one provider on the
-same machine, run `install` once per provider.
+Antigravity -- instead of `~/.claude/`.
+
+To set up several providers on one machine, repeat `--llm` or give a comma
+list:
+
+```bash
+apra-fleet install --llm claude --llm agy
+apra-fleet install --llm=claude,agy
+```
+
+The binary, server, data dir, auto-start, workflow runtime, Dolt and Beads are
+installed once. MCP registration, settings (hooks, statusline, default model),
+skills, PM agents and permissions are written for each provider listed.
+Duplicates are ignored. Every provider is checked first: an unsupported one
+stops the install before anything is written. The summary lists what was
+configured per provider. Installing later with a single `--llm` leaves the other
+providers' configuration in place (their existing http registrations are
+refreshed with the access secret, never removed). With `--member`, each
+provider is recorded and, as for a single provider, no client configuration is
+written.
 
 `--llm` combines with `--skill`, e.g. `apra-fleet install --llm agy --skill
 pm`. Supported values: `claude` (default), `agy`, `codex`, `copilot`,
@@ -1874,8 +1894,11 @@ apra-fleet update
 
 This checks the latest GitHub release, downloads the installer for your
 platform, and re-runs it automatically. The server restarts with the new
-binary. If you are already on the latest version it reports so and exits. Full
-detail: [docs/features/update.md](features/update.md).
+binary. If you are already on the latest version it reports so and exits.
+Every provider recorded in `install-config.json` is refreshed in that one run
+when they share the same `--skill` and `--workflows` modes; a provider
+installed with other modes is named, with the `apra-fleet install` command
+that refreshes it. Full detail: [docs/features/update.md](features/update.md).
 
 ### Stopping a running server before an overwrite install
 
@@ -2017,7 +2040,7 @@ needed.
 6. Spawns the installer detached, then exits with status 0:
 
    ```
-   <installer> install --force --llm <provider> --skill <skill> --workflows <mode>
+   <installer> install --force --llm <provider> [--llm <provider> ...] --skill <skill> --workflows <mode>
    ```
 
    `--force` makes the installer stop the running apra-fleet server before
@@ -2028,9 +2051,13 @@ Any unexpected error is caught and printed as `Error: Update failed -- <message>
 
 ## install-config.json
 
-`update` reads `~/.apra-fleet/data/install-config.json` and uses the first
-provider entry to recover the `--llm` provider, its `--skill` set, and its
-persisted `workflowsMode` (`all` or `none`), so the update preserves the
+`update` reads `~/.apra-fleet/data/install-config.json` and recovers each
+recorded provider's `--skill` set and persisted `workflowsMode` (`all` or
+`none`). The first provider and every other provider with the same modes go
+into the one installer run (`--llm a --llm b ...`). Only one installer can run
+(it replaces the binary), so a provider recorded with different modes is
+printed as a warning together with the `apra-fleet install --force --llm ...`
+command that refreshes it. This preserves the
 original install configuration -- including refreshing built-in workflow
 assets to the new version while leaving any user-authored workflows on disk
 untouched. `workflowsMode` is optional for backward compatibility: an
@@ -2580,7 +2607,25 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > A legacy entry (deployed by an older release, still in the member's record) is
 > registered too, from its shared legacy file, on a scope that also has a
 > member-scoped helper: the prefix resets that scope's global list, which would
-> otherwise hide it. Order is the provider-named label first, either kind.
+> otherwise hide it. Scope groups go from the least to the most specific scope
+> URL (each group starts with a reset, and git applies every matching
+> credential.<url> entry in order, so the most specific matching scope wins);
+> within one scope, the provider-named label first, then alphabetical, either
+> kind.
+>
+> Choosing a credential by URL: `vcs_credential_exec` takes `url` instead of
+> `label` and picks, server-side, the credential git uses for that URL -- the
+> member's credentials for the URL's provider (github.com, bitbucket.org,
+> dev.azure.com, *.visualstudio.com, or a self-hosted host the member holds a
+> credential scoped to) whose scope covers it, the most specific scope first,
+> then the order above. Git and this resolver share one matcher and one
+> ordering (`src/services/vcs-credential-resolve.ts`), so they cannot pick
+> different credentials. A machine-wide legacy helper is never chosen when the
+> member has its own credential on that host; with no covering credential the
+> call is refused (`no_matching_credential`) naming the provision_vcs_auth
+> call that adds one. The sprint engine (Publish PR, the VCS preflight probe,
+> the CI gate) passes the origin URL it acts on and logs the credential used
+> (label, scope, member-scoped, expiry -- never the token).
 
 #### Upgrading from 0.4.5 or older
 
@@ -3758,6 +3803,45 @@ Sprint launch also pulls every non-backlog member that already has a beads DB,
 through the same health gate and recovery. A diverged clone is settled there
 exactly as at its first dispatch pull; only a divergence settle cannot resolve
 stops the launch.
+
+#### Prune + flatten: conflicted and in-sync clones
+
+A remote that was pruned (old closed beads removed) and then flattened leaves a
+clone in one of two states. A clone that is behind pulls into a MERGE_CONFLICT,
+a narrow refinement of diverged: it still maps to the `diverged` verdict, so
+settle and push-reconcile behave as before. A clone that is already in sync
+keeps the rows the remote pruned, and pushing it would republish them. Recovery
+opts in explicitly (`flattenConflictRecovery`), and only the launch health gate
+and member beads setup do so. It decides on structural prune evidence (rows the
+remote no longer holds) and rolls back to the original clone when there is
+none. The in-sync check runs only when `bd diff` shows a closed row the remote
+lacks; a clone holding an unpushed, locally closed new bead therefore pays a
+full bootstrap comparison and a rollback at every launch until it is pushed
+(safe, but minutes against real bd).
+
+Known gap: the supervisor's backlog clone is pulled by the beads view with no
+flatten recovery and no settle. A backlog clone behind a flattened remote
+fails that pull (merge conflict or unrelated history), and `POST /api/sprints`
+answers 503 (cannot verify issue-scope overlap) before the sprint child, and
+its recovering health gate, exists. Member clones and CLI launches recover as
+designed. The backlog clone needs the manual recovery in the beads maintenance
+playbook (`packages/apra-fleet-se/docs/beads-maintenance-playbook.md`).
+
+Related launch/setup behaviour:
+
+- Member beads setup adds the expected remote with `--allow-git-origin` only
+  when the URL, with any `git+` prefix stripped, equals the expected git
+  origin; any other git-origin URL stays refused.
+- The supervisor's beads size probe falls back to the `.beads` config when the
+  startup `sync.remote` is empty, so the size reading survives a restart.
+- An init failure (before sprint work starts) skips the reservation grace
+  window so the supervisor releases the member at once. A member held by the
+  ledger answers 409 naming `POST /api/reservations/<id>/force-release`.
+- The install/update running-sprint guard is scoped to the install target:
+  each command line is attributed to the target roots, and in-process or
+  unreadable command lines fail closed. A target process started through a
+  symlinked, 8.3 short or case-differing path is not attributed and so is
+  skipped (known gap).
 
 Windows members: dolt keeps a git cache of the remote deep inside `.beads`,
 so with a long workFolder `bd bootstrap` (setup and recovery) can fail on the

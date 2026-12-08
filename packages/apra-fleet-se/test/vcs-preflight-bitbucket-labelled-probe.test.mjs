@@ -102,7 +102,8 @@ describe('labelled credential REST probe (local member)', () => {
         assert.ok(h.logs.some((l) => /credential probe already failed this run/.test(l)), 'the failed verdict is cached');
         const execs = h.tools.filter((t) => t.name === 'vcs_credential_exec');
         assert.equal(execs.length, 1, 'probed once per run');
-        assert.equal(execs[0].args.label, 'bitbucket', 'the provider label Publish PR reads');
+        assert.equal(execs[0].args.url, BB_REMOTE, 'the origin URL selects the credential Publish PR reads');
+        assert.equal(execs[0].args.label, undefined);
         assert.match(execs[0].args.command, /^curl -sS -X GET [\s\S]* -D - 'https:\/\/api\.bitbucket\.org\/2\.0\/repositories\/acme\/widgets\/pullrequests\?pagelen=1'$/);
     });
 
@@ -215,7 +216,8 @@ describe('Azure DevOps member: the same two channels, no username judgement', ()
         await h.ensure('ado-local');
         const execs = h.tools.filter((t) => t.name === 'vcs_credential_exec');
         assert.equal(execs.length, 1);
-        assert.equal(execs[0].args.label, 'azure-devops');
+        assert.ok(execs[0].args.url, 'selected by the origin URL');
+        assert.equal(execs[0].args.label, undefined);
         assert.match(execs[0].args.command, /\/_apis\/git\/repositories\/example-repo\?api-version=7\.1'$/);
         assert.ok(h.commands.some((c) => c.includes('ls-remote origin HEAD') && c.includes('.fleet-git-credential-azure-devops')), h.commands.join('\n'));
         assert.ok(!h.commands.some((c) => c.includes('username=')), h.commands.join('\n'));
@@ -288,7 +290,8 @@ describe('an unparsable origin carrying an embedded credential', () => {
     // be masked before it reaches the ERROR line.
     for (const remote of [
         `https://x-token-auth:${SENTINEL}@bitbucket.org/acme`,
-        `https://user:${SENTINEL}@github.com/acme/widgets.git`,
+        // A host no provider claims: the registered provider (bitbucket) stays the default.
+        `https://user:${SENTINEL}@git.example.com/acme/widgets.git`,
     ]) {
         test(`the ERROR line quotes the origin with its userinfo masked (${remote.replace(SENTINEL, '<token>')})`, async () => {
             const h = makeHarness({ record: LOCAL, remote });

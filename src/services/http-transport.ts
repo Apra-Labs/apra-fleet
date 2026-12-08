@@ -13,7 +13,7 @@ import { DEFAULT_HOST, resolveServerPort } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { logLine, shortSid } from '../utils/log-helpers.js';
 import { recordShutdown } from './server-lifecycle.js';
-import { getOrCreateMemberAccessSecret, memberAccessSecretMatches, memberAccessSecretPath, readMemberAccessSecret, MEMBER_SECRET_HEADER } from './member-access-secret.js';
+import { getOrCreateMemberAccessSecret, memberAccessSecretMatches, secretsEqual, memberAccessSecretPath, readMemberAccessSecret, MEMBER_SECRET_HEADER } from './member-access-secret.js';
 
 interface Session {
   server: McpServer;
@@ -365,7 +365,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
       // caller can read a file only the same OS user can read, matching this
       // server's existing 127.0.0.1-only trust boundary. See apra-fleet-2xs.11.
       const rawToken = extractBearer(req);
-      if (rawToken === null || rawToken !== getOrCreateKey()) {
+      if (rawToken === null || !secretsEqual(rawToken, getOrCreateKey())) {
         logLine('session', 'unauthorized /shutdown attempt rejected');
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'unauthorized' }));

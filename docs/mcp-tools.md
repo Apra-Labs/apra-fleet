@@ -417,6 +417,8 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 A local Windows Git Bash member receives any command longer than 4KB through an owner-only temp file that bash sources, not as one `bash -c` argument (Git Bash corrupts single arguments above about 8KB). The file is deleted when the command ends.
 
+A remote Windows Git Bash member (reached over SSH) gets the same size protection by a different route: a command over 4096 UTF-8 bytes is not sent as the exec request. The exec request is the short fixed string `eval "$(cat)"`, and the full command is written to the exec channel's stdin, which is then ended. Nothing is written to the remote disk and resolved secrets never appear in the exec string. This applies to the main command and its kill exec only; short commands, tail streaming and auth probes keep the plain exec. Members that are not Windows Git Bash are unchanged. The logic lives in `src/services/gitbash-command-delivery.ts`; its payload behaviour is covered by tests against a real local Git Bash; the SSH transport path itself is covered by mocked-channel tests.
+
 **Security warning:** This tool executes **raw shell commands** on the target machine with full privileges of the user.
 
 **When to use `execute_command` vs `execute_prompt`:**
@@ -538,6 +540,18 @@ touch it. To use a different access level or repo set without changing
 anyone's gh or git identity, provision it under its own `label` (for example
 `github-issues` with `git_access: "issues"`) and use that token per call
 through `vcs_credential_exec` with the same `label`.
+
+**Several credentials per provider (`vcs_credential_exec` `url`):** when the
+repository URL is known, pass `url` instead of `label`: the server picks the
+credential git would use for that URL (the member's credentials for the URL's
+provider whose scope covers it, most specific scope first, then the
+provider-named label, then alphabetical). Two Azure DevOps organisations on
+dev.azure.com, or a code remote and a beads remote on different providers,
+each get their own credential. The result names the credential used
+(`credentialLabel`, `credentialScopeUrl`, `credentialMemberScoped`,
+`credentialExpiresAt`); no covering credential is refused with reason
+`no_matching_credential` and the provision_vcs_auth call that fixes it.
+`label` and `url` are mutually exclusive.
 
 **Global git config:** the helper is not registered in the global git config;
 fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper

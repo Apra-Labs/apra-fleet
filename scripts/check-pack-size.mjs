@@ -35,10 +35,12 @@ import { gunzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 // Measured on the comment-stripped package (scripts/pack-stripped.mjs): about
-// 6.07 MB unpacked (9.53 MB unstripped; clean dist/ without SEA artifacts).
+// 6.07 MB unpacked (9.53 MB unstripped; clean dist/ without SEA artifacts),
+// then 6.52 MB once fleet-gateway (its runtime, Azure deploy kit, setup docs
+// and setup skill, about 0.28 MB) became part of the package.
 // The threshold sits just above the stripped size, so a regression that stops
 // stripping (or ships stale SEA artifacts) fails the guard.
-export const DEFAULT_THRESHOLD_BYTES = 6500000;
+export const DEFAULT_THRESHOLD_BYTES = 6900000;
 
 /**
  * Sum of regular-file sizes inside a gzipped tar (what npm reports as

@@ -118,7 +118,7 @@ double-click it (installation is the default action):
 ```bash
 npm install -g @apralabs/apra-fleet
 apra-fleet install           # installs for Claude Code (default)
-apra-fleet install --llm agy # or --llm opencode / codex / copilot
+apra-fleet install --llm agy # or --llm opencode / codex / copilot; repeat --llm for several
 apra-fleet start             # npm install registers no OS service: start the server (again after reboot)
 ```
 
@@ -213,6 +213,7 @@ flowchart LR
 - **Members**: real machines running provider CLIs. Composes provider-native permissions before every dispatch; unattended modes are scoped, never blanket.
 - **Workflow engine**: runs workflow programs with phases, retries, turn budgets, resumable sessions, per-activity persistent state, and a cooperative pause/resume gate any workflow can hook into.
 - **Supervisor**: always-on layer -- launch, pause/resume, & stop sprints over HTTP, member reservation ledger, crash watchdog (including a live "paused" state and base-branch-drift indicator), run history, and a supervisor-owned LLM-less backlog member that every launch is pinned to. The dashboard and backlog read a cached, tip-checked beads view and show when it was last refreshed ("Beads as of"); launch always forces a fresh beads check and answers 503, without reserving members or starting a sprint, when beads cannot be verified.
+- **Gateway**: publishes a supervisor's dashboard to remote users behind sign-in (Microsoft Entra ID or any OpenID Connect provider), with viewer / operator / admin roles, directly or through Azure Relay with no inbound port. [Set up on Azure](packages/apra-fleet-gateway/docs/setup-azure.md), or ask your agent to "set up my fleet gateway".
 
 ## Knowledge Layer
 
@@ -582,6 +583,7 @@ third-party verticals.
 | fleet-sprint internals (cycle loop, stall detection, budget, topology) | [packages/apra-fleet-se/docs/architecture.md](packages/apra-fleet-se/docs/architecture.md) |
 | fleet-sprint agent role contracts | [packages/apra-fleet-se/docs/role-contracts.md](packages/apra-fleet-se/docs/role-contracts.md) |
 | fleet-supervisor skill (start/stop/restart/auto-start-on-boot, `serve.mjs --detach`, `apra-fleet status` Supervisor line, sprint launch via HTTP API) | [packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md](packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md) |
+| fleet-gateway: remote sign-in to the supervisor dashboard (Entra ID / OpenID Connect, Azure Relay), roles, adding supervisors, running as a service | [packages/apra-fleet-gateway/docs/setup-azure.md](packages/apra-fleet-gateway/docs/setup-azure.md), [packages/apra-fleet-gateway/README.md](packages/apra-fleet-gateway/README.md) |
 | Engine resilience (operator-blocked planning, supervisor detach-by-default, LLM auth heal, unpushed-beads launch refusal) | [docs/engine-resilience-operator-blocks-and-supervisor.md](docs/engine-resilience-operator-blocks-and-supervisor.md) |
 | Scoped in-cycle replan findings threading, and the wrapper-injection role KB contract | [docs/scoped-replan-and-planner-kb-contract.md](docs/scoped-replan-and-planner-kb-contract.md) |
 | MCP client SDK overview (transports, `ApraFleet` API) | [packages/apra-fleet-client/docs/overview.md](packages/apra-fleet-client/docs/overview.md) |
