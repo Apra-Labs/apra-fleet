@@ -210,7 +210,7 @@ async function phaseCandidate(o, rec) {
     await ctx.connect();
     const h = await ctx.health();
     rec.add('J0', 'J0.sandbox', 'sandboxed candidate server is up, isolated', 'health answers with the sandbox pid; HOME/USERPROFILE/APPDATA/LOCALAPPDATA/TEMP inside the sandbox',
-      !!h && String(h.pid) === v.MCP_PID, { version: h?.version, pid: h?.pid, port: v.APRA_FLEET_PORT, root: v.SANDBOX_ROOT, env: pickEnv(sbx.sandboxEnv(v)) });
+      !!h && String(h.pid) === v.MCP_PID && Object.values(isolation(v)).every(Boolean), { version: h?.version, pid: h?.pid, port: v.APRA_FLEET_PORT, root: v.SANDBOX_ROOT, isolated: isolation(v) });
     ctx.shells = await registerMembers(ctx);
     if (!ctx.shells.length) throw new Error('no member could run commands');
     for (const j of [j1Persistent, j2Expiry, j3Substitution, j4Redaction, j5Deny, j6Members, j7UpdateDelete, j11RegisterMember, j10Actionable]) {
@@ -224,9 +224,16 @@ async function phaseCandidate(o, rec) {
   }
 }
 
-function pickEnv(env) {
+/** Which profile locations the sandbox env moves inside the sandbox root
+ *  (booleans only: the env itself is never logged). */
+function isolation(v) {
+  const env = sbx.sandboxEnv(v);
   const out = {};
-  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'USERNAME', 'SESSIONNAME', 'APRA_FLEET_DATA_DIR', 'APRA_FLEET_PORT']) out[k] = env[k] ?? '(unset)';
+  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'APRA_FLEET_DATA_DIR']) out[k] = String(env[k] ?? '').startsWith(v.SANDBOX_ROOT);
+  if (process.platform === 'win32') {
+    out.ownAuthPipe = env.USERNAME !== process.env.USERNAME;
+    out.headlessOrSimulated = env.SESSIONNAME === undefined || v.SIMULATE_DESKTOP === '1';
+  }
   return out;
 }
 
