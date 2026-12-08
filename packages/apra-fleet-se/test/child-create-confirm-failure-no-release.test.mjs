@@ -61,7 +61,7 @@ function makeStoreEmulatingCommand({ linkShouldFail = () => false } = {}) {
             await fs.writeFile(filePath, content, 'utf-8');
             return filePath;
         }
-        const showMatch = cmd.match(/^bd show (\S+) --json$/);
+        const showMatch = cmd.match(/^bd list --all --limit 0 --json --id (\S+)$/);
         if (showMatch) {
             const existing = store.get(showMatch[1]);
             return JSON.stringify(existing ? [existing] : []);

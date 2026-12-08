@@ -109,6 +109,7 @@ import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './bac
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
 import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
+import { checkBeadsPrefix } from './beads-prefix.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
     buildReviewerPrompt, buildFinalVerdictPrompt, buildHarvesterPrompt,
@@ -3232,6 +3233,19 @@ async function runSprintCycle(context) {
             );
         }
     }
+
+    // The beads database's configured issue prefix must match the targets'
+    // ids, or bd refuses every follow-up child created under them (the
+    // review's findings then land in notes, silently). Repairs the one safe,
+    // config-only case; warns on anything else. Never throws.
+    // `context.checkBeadsPrefix` is the test seam.
+    await (context.checkBeadsPrefix ?? checkBeadsPrefix)({
+        command,
+        member: backlogMember,
+        targetIds: targetIssues,
+        log,
+        pushBeads: () => gitSync.syncBeadsAfter(backlogMember, { pushBeads: true }),
+    });
 
     // readyLeafBeads(), not raw bdListScoped('--ready --json'): bd's own
     // `--ready` reports a decomposed childful target (e.g. this sprint's own
