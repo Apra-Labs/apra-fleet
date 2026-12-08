@@ -1691,8 +1691,9 @@ async function runSprintCycle(context) {
     // resumes once, a dispatch whose toolErrors show E-KB-HTTP-AUTH. Read by
     // the agent() wrapper above, which no dispatch reaches before this line.
     // Same precedence shape: context.kbAuthKeeper, else args.callTool, else
-    // none (dispatches run as before).
-    kbAuthKeeper = context.kbAuthKeeper ?? (
+    // none (dispatches run as before). A sprint with KB off gets no keeper at
+    // all: no token is minted or pushed to any member.
+    kbAuthKeeper = validated.kb === 'off' ? null : context.kbAuthKeeper ?? (
         (args && typeof args.callTool === 'function')
             ? createKbAuthKeeper({ callTool: args.callTool, log })
             : null

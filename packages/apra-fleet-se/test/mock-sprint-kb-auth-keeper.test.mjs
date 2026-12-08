@@ -119,3 +119,36 @@ test('mock sprint: the runner hands dispatch-role\'s watchdog lease to the keepe
         assert.equal(provisions.length, r.dispatched.length, `pushes ${provisions.length} for ${r.dispatched.length} dispatches`);
     }));
 });
+
+// A sprint with KB off starts no keeper: even with an orchestrator KB that
+// takes its token from a secret, no member gets provision_kb_auth (nothing is
+// minted or pushed) and a dispatch whose toolErrors show a rejected KB token
+// is not healed or resumed.
+test('mock sprint: with KB off the keeper never mints or pushes a KB token', { timeout: scaledTimeout(180000) }, async () => {
+    await withScenarioMarkers('kb auth keeper kb off', () => withOrchestratorKb(async () => {
+        const provisions = [];
+        const callToolFactory = keeperCallTools((args) => {
+            provisions.push(args);
+            return { content: [{ type: 'text', text: '[OK]' }], structuredContent: { ok: true, secretKind: 'live' } };
+        });
+        const doerHandler = async ({ opts, tempDir, runCmd }) => {
+            const match = opts.prompt.match(/Assigned bead ids \(comma-separated\):\s*(.+)/);
+            const ids = match ? match[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
+            for (const id of ids) await runCmd(`bd close ${id}`, tempDir);
+            return {
+                content: [{ text: JSON.stringify({ status: 'VERIFY', closedIds: ids, notes: 'done' }) }],
+                structuredContent: { toolErrors: { available: true, sinceSeconds: 30, total: 1, entries: [{ tool: 'kb_query', code: 'E-KB-HTTP-AUTH', reason: 'rejected', origin: 'session' }] } },
+            };
+        };
+        const r = await runDevelopLoopScenario('kbauthoff', {
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: no KB token with KB off' }],
+            maxCycles: 1,
+            kb: 'off',
+            callToolFactory,
+            doerHandler,
+        });
+        assert.ok(r.dispatched.length > 0, 'the sprint dispatched');
+        assert.deepEqual(provisions, [], 'no provision_kb_auth call with KB off');
+    }));
+});
