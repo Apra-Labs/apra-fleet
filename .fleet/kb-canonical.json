@@ -120,6 +120,29 @@
       }
     },
     {
+      "id": "089d131b-e5ee-4bd7-88b5-39964ec7ce46",
+      "type": "learning",
+      "title": "remoteBytes null on /api/health after restart is expected when local store is ok",
+      "summary": "probeBeadsSize reads the remote size cache only when the local Dolt store is over the warning level. After a beads maintenance re-bootstrap the local store drops below the threshold, so a restarted supervisor reports remoteBytes null even with a fresh cache entry; this is by design, not a cache bug.",
+      "symbols": [
+        "probeBeadsSize",
+        "createBeadsSizeMonitor",
+        "probeBeadsIdentity"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/src/supervisor/beads-size.mjs",
+        "packages/apra-fleet-se/src/supervisor/beads-identity.mjs",
+        "packages/apra-fleet-se/bin/serve.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T08:13:00.332Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/bin/serve.mjs": "05229f63ce965ecf71b77c4a6a051cfb5555d18f",
+        "packages/apra-fleet-se/src/supervisor/beads-identity.mjs": "8eed5d450a4836e1f338061249a519216330fe82",
+        "packages/apra-fleet-se/src/supervisor/beads-size.mjs": "f9d044d275c02e72ce38b258f5e24ad5a3edcb78"
+      }
+    },
+    {
       "id": "0908c35d-f0cb-4032-87c6-9dfd30bbc306",
       "type": "learning",
       "title": "Node's npx.cmd is not npm cmd-shim shaped; resolveWindowsCommand runs it under absolute cmd.exe",
@@ -1703,6 +1726,33 @@
       }
     },
     {
+      "id": "468be5be-d939-4935-8eca-9fedcc606b36",
+      "type": "knowledge",
+      "title": "Launch/member-setup D-pull runs the flatten recovery before settle on MERGE_CONFLICT",
+      "summary": "doltPullBefore's diverged branch runs recoverFlattenedClone(requireFlattenEvidence) before attemptSettle only when opts.flattenConflictRecovery is set, which only preflightBeadsHealthGate and setupMemberBeads do. Mid-sprint D-pulls never re-bootstrap. With no prune evidence the clone is rolled back and settle runs as before.",
+      "symbols": [
+        "doltPullBefore",
+        "preflightBeadsHealthGate",
+        "setupMemberBeads",
+        "runDoltStep",
+        "toDoltVerdict"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-03T21:54:37.700Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "10832cc5efb1728b889edbdda4a041fbefb8097a",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs": "eed36718f660ccc2d7b20d74cea97d19bb840fc0",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "5770b5e97634be685b64726cfa9ed347f1c3b3dc"
+      }
+    },
+    {
       "id": "4694fdaf-0c7f-4ad3-90b2-85615da53a92",
       "type": "knowledge",
       "title": "The harness vcs_credential_exec simulator records into commandLog but never into the workflow activityLog",
@@ -2488,6 +2538,30 @@
       }
     },
     {
+      "id": "68279683-9d9e-4176-8063-ff920849aecd",
+      "type": "knowledge",
+      "title": "apra-fleet workflow runs fleet-sprint in-process: no script path in the OS command line",
+      "summary": "src/cli/workflow.ts imports the workflow entry in-process and rewrites process.argv, so a sprint started with 'apra-fleet workflow fleet-sprint' shows only the apra-fleet binary or npm dist/index.js in its OS command line, never cli.mjs under WORKFLOWS_DIR. Command-line based ownership checks must not assume a script path is present.",
+      "symbols": [
+        "runWorkflow",
+        "commandLineRunsUnderTarget",
+        "isFleetSprintCommandLine",
+        "detectRunningFleetSe"
+      ],
+      "source_files": [
+        "src/cli/workflow.ts",
+        "src/cli/fleet-se-guard.ts",
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T00:47:21.172Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "7e1c5ee0c5333046d9e02b80ec94cd9c905434e1",
+        "src/cli/fleet-se-guard.ts": "13da8e714cab5e871342dfead84b6a3b43e8921f",
+        "src/cli/workflow.ts": "428f36a14ce7f65a6e2318541b574126fe4e6a2f"
+      }
+    },
+    {
       "id": "686dfe22-5326-404b-a658-22ed83e96fa6",
       "type": "knowledge",
       "title": "LLM auth label is shared by list_members and member_detail via llm-auth-label.ts",
@@ -2789,6 +2863,30 @@
       }
     },
     {
+      "id": "782ee7cd-2bf2-4dd3-a434-05ab598cb30b",
+      "type": "learning",
+      "title": "Post-pull in-sync flatten check must not treat an unreadable bd diff as ahead",
+      "summary": "doltPullBefore's post-pull in-sync check (flattenConflictRecovery callers) ran recoverFlattenedClone whenever readUnpushedDoltChanges returned pending !== false. pending:null (diff unreadable) then re-bootstrapped healthy members at every launch, and any failure in that speculative recovery aborted the launch; 28 apra-fleet-se tests failed.",
+      "symbols": [
+        "doltPullBefore",
+        "readUnpushedDoltChanges",
+        "readUnpushedWith",
+        "recoverFlattenedClone"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs",
+        "packages/apra-fleet-se/test/beads-launch-pull.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T05:48:34.554Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/test/beads-launch-pull.test.mjs": "02371d0074e0cb6b68a8d050638d96c25d659e63"
+      }
+    },
+    {
       "id": "78f14fd2-717c-4201-9897-fb638379f393",
       "type": "knowledge",
       "title": "Supervisor sprint-row progress is pulled from each child's GET /state?summary=1, never recomputed",
@@ -3013,6 +3111,31 @@
       "source_file_hashes": {
         "src/services/credential-store.ts": "4711c3cef82c5b64941d60eeaa90154e49e1dc86",
         "src/tools/register-member.ts": "d424e13d2a449d94e511941286eb5fce4c78848d"
+      }
+    },
+    {
+      "id": "80baa084-38d1-46ff-9a3f-0244e83b3c4e",
+      "type": "knowledge",
+      "title": "After prune+flatten, a clone behind the remote fails pull with a merge-conflict sentence, not no-common-ancestor",
+      "summary": "On the pinned bd 1.3.0, bd flatten keeps the root commit, so after prune+flatten+reset-data on one clone, another clone's merge base becomes that root. A clone behind the remote fails pull with 'merge conflicts in child_counters, issues require operator resolution'; an in-sync clone merges with exit 0 and keeps the pruned rows.",
+      "symbols": [
+        "recoverFlattenedClone",
+        "doltPullBefore",
+        "classifyDoltFailure"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T00:47:20.852Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
+        "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs": "06217cba40ec697cc5b32d724e4dd1a955e78c2d",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt": "a1aac5765342b30ba84702799b45a208e3a50dd2",
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs": "47afba79726614ffa915c8020f0091c8be936d84"
       }
     },
     {
@@ -3559,6 +3682,30 @@
       "updated_at": "2026-09-30T23:07:12.100Z"
     },
     {
+      "id": "96ddadc7-93e6-4293-a9a1-d068739e01bc",
+      "type": "knowledge",
+      "title": "Windows uninstall claims deferred bin removal only after a start-marker handshake",
+      "summary": "runUninstall moves the running exe aside and reports a background delete only when launchDeferredDelete returns started:true: it starts the deferred-delete PowerShell through WMI Win32_Process.Create, falling back to a detached cmd /c start child, and a start counts only once a JS-chosen start-marker file appears (polled for up to 10s each). The deferred script deletes only the moved-aside exe (while its size and write time match), then bin/ only if empty. A throw or started:false moves the exe back, reports bin/ as NOT removed, prints the manual Remove-Item command and exits 1.",
+      "symbols": [
+        "launchDeferredDelete",
+        "deferredDeleteScript",
+        "runUninstall",
+        "printKeptSection"
+      ],
+      "source_files": [
+        "src/cli/uninstall.ts",
+        "tests/uninstall.test.ts",
+        "tests/uninstall-deferred-delete-real.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T14:46:26.101Z",
+      "source_file_hashes": {
+        "src/cli/uninstall.ts": "e2174704a5e40ed8f546f5a424cbb89c63510896",
+        "tests/uninstall-deferred-delete-real.test.ts": "568abd33fbdedac1a05f6575a6dc3f16d9c771a1",
+        "tests/uninstall.test.ts": "8f6ad0435ee3c11b0bb43cd8e61527de329276ca"
+      }
+    },
+    {
       "id": "976bb7cc-ec9b-400f-88c6-69cdab551bb3",
       "type": "knowledge",
       "title": "bd --db <dir> leaves <dir>.gate.lock beside the directory (embedded mode)",
@@ -3741,6 +3888,23 @@
       "source_file_hashes": {
         "packages/apra-fleet-client/src/client/auto-start.mjs": "e47491504eac8e4ff2fde01aebd2ed9b9f7ef632",
         "packages/apra-fleet-client/test/auto-start-console-close.test.mjs": "88b954f89bf85bf4250c3726475e6da05074949e"
+      }
+    },
+    {
+      "id": "9d9bb4bb-2266-4748-8e52-faf720c42443",
+      "type": "learning",
+      "title": "A timed-out apra-fleet-se npm test reports only files that sorted before the kill",
+      "summary": "On a Windows box the bounded apra-fleet-se npm test (20 min) can be killed while beads-flatten-recovery-real-bd.test.mjs is running, because each of its tests takes 250-290 s. Results print in file order, so every later file is killed without a report. Seeing no FAIL lines in a killed run does not mean the suite passed.",
+      "symbols": [],
+      "source_files": [
+        "packages/apra-fleet-se/scripts/run-tests.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T08:13:00.030Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/scripts/run-tests.mjs": "b8d3ac9bf216bae3f643a138c6bfdf675a85c420",
+        "packages/apra-fleet-se/test/beads-flatten-recovery-real-bd.test.mjs": "5ad33a430d53b43548fa81ed386fedc3e2a3bed1"
       }
     },
     {
@@ -4487,6 +4651,30 @@
       }
     },
     {
+      "id": "bfa6c813-acc1-48aa-8d60-1ce818b0bb86",
+      "type": "learning",
+      "title": "Git Bash cannot source /dev/stdin when stdin is a Windows pipe; use eval \"$(cat)\"",
+      "summary": "Under Git for Windows bash (msys 5.2.37), '. /dev/stdin' and '. /proc/self/fd/0' fail with 'No such file or directory' when stdin is a Windows pipe. 'eval \"$(cat)\"' reads the whole payload to EOF and runs it in the same bash process. Remote oversized Git Bash commands are delivered this way over the SSH channel stdin.",
+      "symbols": [
+        "remoteExecDelivery",
+        "GITBASH_STDIN_EVAL_COMMAND",
+        "GITBASH_INLINE_COMMAND_MAX_BYTES",
+        "execCommand"
+      ],
+      "source_files": [
+        "src/services/gitbash-command-delivery.ts",
+        "src/services/ssh.ts",
+        "tests/ssh-gitbash-stdin-delivery.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T13:46:54.295Z",
+      "source_file_hashes": {
+        "src/services/gitbash-command-delivery.ts": "377ea6b4da55d73fefa3d7d90f31d5d21ac6b65b",
+        "src/services/ssh.ts": "11eaeb236357a5c30ddc98cfef0438e9ffff831e",
+        "tests/ssh-gitbash-stdin-delivery.test.ts": "f83bed4e9232bb854e391c60af7f846562df70d8"
+      }
+    },
+    {
       "id": "bfcfe1fe-571d-4f3a-a0ce-04fedcd7a088",
       "type": "learning",
       "title": "APRA_TEST_SUITES_JSON narrowing leaks into run-all-tests-suite-enumeration test",
@@ -4795,6 +4983,31 @@
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-09-25T22:26:40.205Z"
+    },
+    {
+      "id": "d343ae30-446d-40ae-a26a-5c2c0b74d7e1",
+      "type": "knowledge",
+      "title": "In-sync prune+flatten check triggers only on a closed 'added' bd diff row",
+      "summary": "doltPullBefore with flattenConflictRecovery runs the in-sync recovery after a successful pull only when parseBdDiffKeptClosed finds an 'added' row with status closed (or an unrecognised row) in bd diff remotes/origin/<branch> <branch> --json. Modified-only diffs and new open beads skip it; an unreadable diff is logged and skipped.",
+      "symbols": [
+        "parseBdDiffKeptClosed",
+        "readKeptClosedBeads",
+        "readBranchDiffWith",
+        "readUnpushedWith",
+        "doltPullBefore"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-terminal-beads-sync.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-04T05:44:04.588Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/test/beads-flatten-conflict-recovery.test.mjs": "5770b5e97634be685b64726cfa9ed347f1c3b3dc",
+        "packages/apra-fleet-se/test/mock-sprint-terminal-beads-sync.test.mjs": "ca1b67a87f518f57818cec3e8306c0fc1e9cc6d5"
+      }
     },
     {
       "id": "d3e704fd-d1ee-49d5-aca9-c9eea9c03cb4",

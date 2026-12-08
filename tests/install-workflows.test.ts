@@ -800,3 +800,73 @@ describe('package.json "files" ships every module the supervisor (bin/serve.mjs)
     expect(missing, `not covered by package.json "files": ${missing.join(', ')}`).toEqual([]);
   });
 });
+
+// fleet-gateway: the package is extracted to ~/.apra-fleet/gateway (its own directory, not under
+// workflows/) together with the workflow runtime, and the fleet-gateway-setup skill is installed for
+// every provider like fleet-supervisor. Older manifests without the sections still install.
+describe('runInstall fleet-gateway package and setup skill', () => {
+  const GATEWAY_DIR = path.join(mockHome, '.apra-fleet', 'gateway');
+  const GATEWAY_MANIFEST = {
+    ...NEW_MANIFEST,
+    gatewayPackage: {
+      'package.json': 'packages/apra-fleet-gateway/package.json',
+      'bin/fleet-gateway.mjs': 'packages/apra-fleet-gateway/bin/fleet-gateway.mjs',
+    },
+    fleetGatewaySetupSkill: {
+      'SKILL.md': 'packages/apra-fleet-gateway/skills/fleet-gateway-setup/SKILL.md',
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(os.homedir).mockReturnValue(mockHome);
+    makeFsMock();
+    _setSeaOverride(false);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    _setSeaOverride(null);
+    _setManifestOverride(null);
+  });
+
+  it('extracts the gateway to ~/.apra-fleet/gateway (extract-to-temp-then-rename), not under workflows/', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall(['--skill', 'none']);
+    const renameCalls = vi.mocked(fs.renameSync).mock.calls;
+    const gw = renameCalls.find(c => c[1] === GATEWAY_DIR);
+    expect(gw).toBeDefined();
+    expect((gw![0] as string).startsWith(`${GATEWAY_DIR}.tmp-`)).toBe(true);
+    expect(renameCalls.some(c => String(c[1]).startsWith(path.join(WORKFLOWS_DIR, 'gateway')))).toBe(false);
+    const writes = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
+    expect(writes.some(p => p.startsWith(`${GATEWAY_DIR}.tmp-`) && p.endsWith(path.join('bin', 'fleet-gateway.mjs')))).toBe(true);
+    // The gateway home (operator settings and keys) is never touched by an install.
+    const touched = [...writes, ...vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString())];
+    expect(touched.some(p => p.startsWith(path.join(mockHome, '.apra-fleet', 'gateway-home')))).toBe(false);
+  });
+
+  it('installs the fleet-gateway-setup skill into <configDir>/skills for the provider', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall([]);
+    const writes = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
+    expect(writes).toContain(path.join(mockHome, '.claude', 'skills', 'fleet-gateway-setup', 'SKILL.md'));
+  });
+
+  it('--workflows none installs no gateway package', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall(['--skill', 'none', '--workflows', 'none']);
+    expect(vi.mocked(fs.renameSync).mock.calls.some(c => c[1] === GATEWAY_DIR)).toBe(false);
+  });
+
+  it('an older manifest without the gateway sections still installs, with a warning', async () => {
+    _setManifestOverride(NEW_MANIFEST as any);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await runInstall([]);
+    expect(vi.mocked(fs.renameSync).mock.calls.some(c => c[1] === GATEWAY_DIR)).toBe(false);
+    const warnings = warn.mock.calls.map(c => c.join(' ')).join('\n');
+    expect(warnings).toContain('no fleet-gateway assets');
+    expect(warnings).toContain('fleet-gateway-setup skill not in this build');
+  });
+});

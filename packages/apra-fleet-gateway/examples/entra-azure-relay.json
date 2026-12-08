@@ -1,0 +1,21 @@
+{
+  "$comment": "Microsoft Entra ID sign-in, reachable from the internet through Azure Relay. Replace every <placeholder>. deploy/azure/03-gateway-config.sh writes this file for you.",
+  "supervisor": { "url": "http://127.0.0.1:8787" },
+  "gateway": {
+    "keyDir": "keys",
+    "roleMap": { "fleet.admin": "admin", "fleet.operator": "operator", "fleet.viewer": "viewer" }
+  },
+  "identity": {
+    "preset": "entra",
+    "tenantId": "<tenant-id>",
+    "apiAppId": "<api-app-id>",
+    "clientId": "<spa-app-id>"
+  },
+  "transport": {
+    "type": "azure-relay",
+    "namespace": "<relay-namespace>.servicebus.windows.net",
+    "hybridConnection": "<hybrid-connection>",
+    "tokenMode": "azcli",
+    "tenant": "<tenant-id>"
+  }
+}

@@ -185,9 +185,22 @@ function unreservableMemberNamesFromList(raw) {
 export function formatMemberConflict(conflicts) {
     const parts = conflicts.map((c) => {
         const head = `sprint '${c.sprintId}' already claims [${c.members.join(', ')}]`;
-        return c.serverOnly ? `${head} (${serverOnlyHolderRecovery(c.sprintId, c.members)})` : head;
+        return `${head} (${c.serverOnly ? serverOnlyHolderRecovery(c.sprintId, c.members) : ledgerHolderRecovery(c.sprintId)})`;
     });
     return `member overlap rejects launch: ${parts.join('; ')}`;
+}
+
+/**
+ * Recovery text for a holder in this supervisor's own ledger. The fleet
+ * member_reservation tool cannot clear such a hold (it answers "not
+ * reserved"); only the supervisor's admin route does.
+ * @param {string} sprintId
+ * @returns {string}
+ */
+export function ledgerHolderRecovery(sprintId) {
+    return `held in this supervisor's ledger; if that sprint is gone or wedged, release it with ` +
+        `POST /api/reservations/${encodeURIComponent(sprintId)}/force-release (admin role) -- ` +
+        `the fleet member_reservation tool does not clear a supervisor-ledger hold`;
 }
 
 /**

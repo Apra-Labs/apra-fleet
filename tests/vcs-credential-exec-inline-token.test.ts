@@ -200,7 +200,7 @@ describe('vcs_credential_exec: inline token substitution (apra-fleet-3swo.7.17)'
       expect(dispatched).toBe(`curl -H Authorization:Bearer-${expectedBare} https://api.example.com`);
 
       // The pre-existing redaction-on-echo behaviour still holds too.
-      expect(result.structuredContent.stdout).toContain('[REDACTED:vcs_token]');
+      expect(result.structuredContent.stdout).toContain('[REDACTED]');
       expect(result.structuredContent.stdout).not.toContain(token);
     });
   });

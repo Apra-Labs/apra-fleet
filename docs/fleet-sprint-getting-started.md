@@ -381,6 +381,48 @@ folder to find stashed work.
 
 Future direction: [projects declaring their environment needs](https://github.com/Apra-Labs/apra-fleet/discussions/770).
 
+### 2.7 Optional: write `requirements.md` -- standing rules every role applies
+
+**`requirements.md`** (repo root) holds the rules your project wants every sprint
+to meet, under three well-known sections. Each section is optional, and so is the
+file. You own what the sections say; the role contracts own how each role uses
+them, so a section can add criteria but never changes what a role returns to the
+engine.
+
+| Section | Planner | Plan reviewer | Doer | Reviewer and final review |
+| --- | --- | --- | --- | --- |
+| `## Security` | writes acceptance criteria that make each applicable requirement checkable, including a test that the unsafe case is rejected | rejects a task that falls under a requirement but has no criterion for it | implements to it | reopens a bead (final review: FAIL or reopen) when a change breaks it |
+| `## Quality bar` | uses its wording in criteria | -- | implements to it | blocks only on what it calls blocking; anything it calls a preference is a note, never a reopen |
+| `## Constraints` | orders and groups tasks so each constraint holds | rejects a plan that breaks one | stops with NEEDS-DECISION rather than break one | -- |
+
+Every role reads the file from the **base branch** (`git show
+origin/<base>:requirements.md`), never from the sprint branch, so a sprint cannot
+change the rules it is judged against; the reviewer calls out any change a sprint
+makes to the file as a policy change for a human. Other sections are background.
+A starting point:
+
+```markdown
+# Requirements
+
+## Security
+- Every endpoint that changes data requires an authenticated caller; tests prove
+  that an unauthenticated or expired-token call is rejected.
+- No secrets in code, configuration or logs.
+
+## Quality bar
+- Blocking: a failing test, a changed behaviour without a test, a breaking change
+  to a public interface.
+- Preference (note only): naming, formatting, refactoring beyond the task.
+
+## Constraints
+- Components whose test suites depend on each other change in the same lane.
+- Public interfaces stay backward compatible within a major version.
+```
+
+This is the standing counterpart of the per-sprint requirements file
+(`requirementsFile` on the launch request, Section 5): `requirements.md` says what
+every change must meet; the requirements file says what this sprint must deliver.
+
 ---
 
 ## 3. How do I run it
@@ -430,7 +472,10 @@ was still running when you upgraded (for example with
 server, and the first launch fails with `409 member overlap rejects launch:
 sprint '<id or branch>' already claims [...]`. Clear each member listed there
 from your agent with the fleet MCP tool `member_reservation`
-`{member_name: "<member>", action: "force_release"}`, then launch again.
+`{member_name: "<member>", action: "force_release"}`, then launch again. If the
+409 names a sprint that this supervisor's own ledger holds, the fleet tool
+cannot clear it (it answers "not reserved"); use the supervisor route
+`POST /api/reservations/<sprintId>/force-release` (admin role) instead.
 
 Launching a sprint is one POST:
 
@@ -556,10 +601,14 @@ ordered by reach:
    real cross-role channel that exists.
 2. **The requirements file (`requirementsFile` on the launch request).** The one
    explicit per-sprint channel: the engine reads the file and pastes its content
-   verbatim into the **planner's** prompt. Use it for sprint-specific technical
-   direction that should shape decomposition. Honest limit: it reaches the planner
-   (and is readable by the harvester), not the doer -- direction that implementers
-   must follow needs mechanism 1 or 3. The file is read on the supervisor's
+   verbatim into the **planner's** prompt, and also gives it to the **plan
+   reviewer**, which rejects a plan that leaves an in-scope requirement uncovered,
+   and to the **final review**, which reports each requirement as met, deferred or
+   not covered. Use it for sprint-specific technical direction that should shape
+   decomposition. Honest limit: the doer and the per-round reviewer see it only
+   through the bead acceptance criteria the planner derives from it -- standing
+   rules that implementers must follow belong in `requirements.md` (Section 2.7)
+   or mechanism 1 or 3. The file is read on the supervisor's
    machine by the sprint process, which runs from the supervisor's project
    folder: a relative path resolves there, and a file that is not found is
    only a warning in the run log (the planner runs without it). Use an
@@ -589,10 +638,11 @@ ordered by reach:
    are not injected until they are promoted (the reviewer may be shown INFERRED
    entries as promotion candidates to verify, never as facts).
 
-> **Rule of thumb:** durable cross-cutting conventions -> `bd remember` under an
-> `+all+` or `+<role>+` key (and `CLAUDE.md` as belt-and-suspenders); sprint-scoped
-> direction -> the requirements file; per-work-item constraints -> bead acceptance
-> criteria.
+> **Rule of thumb:** standing security, quality and ordering rules every change must
+> meet -> `requirements.md` (Section 2.7), reviewed in your own pull requests;
+> durable cross-cutting conventions -> `bd remember` under an `+all+` or `+<role>+`
+> key (and `CLAUDE.md` as belt-and-suspenders); sprint-scoped direction -> the
+> requirements file; per-work-item constraints -> bead acceptance criteria.
 
 ---
 

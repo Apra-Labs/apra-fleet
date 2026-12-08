@@ -498,6 +498,13 @@ const FALLBACK_decisionRequest = {
             },
         },
         recommendation: { type: 'string', minLength: 1 },
+        // Optional (decision-binding.mjs): the kind of question (an 'engine'
+        // question is returned to the role, never filed), a pending decision
+        // this request duplicates (merged into it), and what is new when it
+        // re-raises a subject the operator already answered.
+        category: { type: 'string', enum: ['product', 'scope', 'environment', 'policy', 'engine'] },
+        sameAs: { type: 'string', minLength: 1 },
+        newInformation: { type: 'string', minLength: 1 },
     },
     required: ['beadId', 'question', 'options', 'recommendation'],
 };

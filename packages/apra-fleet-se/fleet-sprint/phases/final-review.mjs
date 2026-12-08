@@ -124,6 +124,9 @@ export async function runFinalReviewPhase({
     args,
     validated,
     targetIssues,
+    // The sprint's requirements file content (runner.js reads it once, up
+    // front), for the requirement-coverage check in the final verdict prompt.
+    requirementsContent = null,
     backlogMember,
     finalCycleLabel,
     sprintState,
@@ -390,6 +393,8 @@ export async function runFinalReviewPhase({
             branch: validated.branch,
             baseBranch: validated.baseBranch,
             mergeBaseSha: finalMergeBaseSha,
+            requirementsFile: validated.requirementsFile,
+            requirementsContent,
             goal: validated.goal,
             cyclesRun: finalCycleLabel,
             closedCount: finalClosedCount,

@@ -30,7 +30,7 @@
     },
     "decision": {
       "type": "object",
-      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret or an unmet prerequisite (BLOCKED), and not for an ordinary failure.",
+      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret or an unmet prerequisite (BLOCKED), and not for an ordinary failure. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
       "required": [
         "beadId",
         "question",
@@ -74,6 +74,27 @@
           "type": "string",
           "minLength": 1,
           "description": "The option id you recommend, followed by why."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "product",
+            "scope",
+            "environment",
+            "policy",
+            "engine"
+          ],
+          "description": "Optional. What kind of question this is: product, scope, environment or policy (a choice a human operator must own). \"engine\" marks a question about how the orchestrator should route, order, schedule or exclude work: the orchestrator never files such a request -- it returns it to you -- so resolve engine matters yourself or report them in your notes as an engine issue."
+        },
+        "sameAs": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional. The decision id (or decision bead id) of a PENDING operator decision your dispatch prompt lists that asks the same subject. When it is pending on the same bead lineage (the same bead, its parent/epic or children, or a sibling under the same parent), the orchestrator attaches this request to it instead of asking the operator twice; one answer then settles both."
+        },
+        "newInformation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional; required to re-raise a subject the operator already answered. When your dispatch prompt lists an OPERATOR DECISION (binding) on this bead, its parent/epic or its children, a request without this field is returned to you unfiled with the binding answer. Fill it only when the question is genuinely different or you found facts that make the earlier answer not apply, and say exactly what is new; the operator then sees both the earlier answer and this text."
         }
       }
     },

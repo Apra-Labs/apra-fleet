@@ -46,7 +46,7 @@ needed.
 6. Spawns the installer detached, then exits with status 0:
 
    ```
-   <installer> install --force --llm <provider> --skill <skill> --workflows <mode>
+   <installer> install --force --llm <provider> [--llm <provider> ...] --skill <skill> --workflows <mode>
    ```
 
    `--force` makes the installer stop the running apra-fleet server before
@@ -57,9 +57,13 @@ Any unexpected error is caught and printed as `Error: Update failed -- <message>
 
 ## install-config.json
 
-`update` reads `~/.apra-fleet/data/install-config.json` and uses the first
-provider entry to recover the `--llm` provider, its `--skill` set, and its
-persisted `workflowsMode` (`all` or `none`), so the update preserves the
+`update` reads `~/.apra-fleet/data/install-config.json` and recovers each
+recorded provider's `--skill` set and persisted `workflowsMode` (`all` or
+`none`). The first provider and every other provider with the same modes go
+into the one installer run (`--llm a --llm b ...`). Only one installer can run
+(it replaces the binary), so a provider recorded with different modes is
+printed as a warning together with the `apra-fleet install --force --llm ...`
+command that refreshes it. This preserves the
 original install configuration -- including refreshing built-in workflow
 assets to the new version while leaving any user-authored workflows on disk
 untouched. `workflowsMode` is optional for backward compatibility: an

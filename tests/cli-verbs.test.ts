@@ -49,7 +49,7 @@ vi.mock('node:child_process');
 // ---------------------------------------------------------------------------
 // Imports of subjects under test (after mocks so mocks apply)
 // ---------------------------------------------------------------------------
-import { runStart } from '../src/cli/start.js';
+import { runStart, SERVICE_START_WAIT_MS } from '../src/cli/start.js';
 import { runStop } from '../src/cli/stop.js';
 import { runRestart } from '../src/cli/restart.js';
 import { runStatus } from '../src/cli/status.js';
@@ -195,6 +195,34 @@ describe('runStart', () => {
       await vi.advanceTimersByTimeAsync(2001);
       await p;
       expect(mockSvcMgr.start).toHaveBeenCalled();
+    } finally {
+      if (savedDataDir !== undefined) process.env.APRA_FLEET_DATA_DIR = savedDataDir;
+    }
+  });
+
+  it('service-manager launch: keeps checking past 2 s, bounded by SERVICE_START_WAIT_MS', async () => {
+    const savedDataDir = process.env.APRA_FLEET_DATA_DIR;
+    delete process.env.APRA_FLEET_DATA_DIR;
+    try {
+      mockSvcMgr.isInstalled.mockResolvedValue(true);
+      mockCheckRunning.mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED)
+        .mockResolvedValueOnce(RUNNING);
+      vi.useFakeTimers();
+      const p = runStart([]);
+      await vi.advanceTimersByTimeAsync(4001);
+      await p;
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Server started'));
+      expect(exitSpy).not.toHaveBeenCalledWith(1);
+
+      vi.clearAllMocks();
+      mockSvcMgr.isInstalled.mockResolvedValue(true);
+      mockCheckRunning.mockResolvedValue(STOPPED);
+      const q = runStart([]);
+      await vi.advanceTimersByTimeAsync(SERVICE_START_WAIT_MS - 1001);
+      expect(exitSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      await q;
+      expect(exitSpy).toHaveBeenCalledWith(1);
     } finally {
       if (savedDataDir !== undefined) process.env.APRA_FLEET_DATA_DIR = savedDataDir;
     }
