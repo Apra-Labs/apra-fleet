@@ -70,19 +70,46 @@ export async function enableWindowsLongPaths(sb) {
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
 }
 
-/** Run `cmd` for real in `cwd`; resolves { ok, stdout, stderr } (never rejects). */
+/** Run `cmd` for real in `cwd`; resolves { ok, stdout, stderr, code, signal, killed } (never rejects). */
 export function run(cmd, cwd, env) {
     return new Promise((resolve) => {
         exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
+            resolve({
+                ok: !err,
+                stdout: stdout || '',
+                stderr: stderr || '',
+                err,
+                code: err ? (err.code ?? null) : 0,
+                signal: err ? (err.signal ?? null) : null,
+                killed: err ? Boolean(err.killed) : false,
+            });
         });
     });
 }
 
+const CREATE_ID = /^[A-Za-z][\w-]*-[0-9a-z]+(\.[0-9a-z]+)*$/;
+
 export async function runOrThrow(sb, cmd, cwd) {
     const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
+    if (r.ok) return r.stdout.trim();
+    // Observed on a loaded Windows runner: `bd create --silent` printed the new
+    // id and left no stderr, yet the wrapper saw a failure. The write is the
+    // contract, so when the id is on stdout verify the issue really exists
+    // (read-only `bd show`) instead of failing the whole scenario on a
+    // post-write exit status; any other failure still throws, with exit detail.
+    if (/^bd create\b/.test(cmd)) {
+        const id = r.stdout.trim().split(/\s+/).pop();
+        if (id && CREATE_ID.test(id)) {
+            const chk = await run(`bd show ${id} --json`, cwd, sb.env);
+            if (chk.ok) {
+                console.warn(`[real-bd-link-sandbox] '${cmd}' reported failure (code=${r.code} signal=${r.signal} killed=${r.killed}) but ${id} exists; stderr: ${r.stderr.trim() || '(empty)'}`);
+                return r.stdout.trim();
+            }
+        }
+    }
+    throw new Error(`sandbox setup: '${cmd}' failed in ${cwd} (code=${r.code} signal=${r.signal} killed=${r.killed}):
+stdout: ${r.stdout.trim() || '(empty)'}
+stderr: ${r.stderr.trim() || '(empty)'}`);
 }
 
 /** The links of one clone, read with bd: { parentOf: Map, blocks: Set<'X>Y'> }. */
