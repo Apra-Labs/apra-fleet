@@ -24,7 +24,7 @@ import { McpHttpClient, toolResult, execOutcome } from './lib/mcp-http.mjs';
 import { Recorder, STATUS, scanForLeaks, sha256Hex, hashCommand, parseHash, uniqueValue } from './lib/checks.mjs';
 import {
   registerMembers, j1Persistent, j2Expiry, j3Substitution, j4Redaction, j5Deny, j6Members,
-  j7UpdateDelete, j10Actionable, j11RegisterMember,
+  j7UpdateDelete, j10Actionable, j11RegisterMember, j12Live, j13Guards,
 } from './lib/journeys.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -213,7 +213,7 @@ async function phaseCandidate(o, rec) {
       !!h && String(h.pid) === v.MCP_PID && Object.values(isolation(v)).every(Boolean), { version: h?.version, pid: h?.pid, port: v.APRA_FLEET_PORT, root: v.SANDBOX_ROOT, isolated: isolation(v) });
     ctx.shells = await registerMembers(ctx);
     if (!ctx.shells.length) throw new Error('no member could run commands');
-    for (const j of [j1Persistent, j2Expiry, j3Substitution, j4Redaction, j5Deny, j6Members, j7UpdateDelete, j11RegisterMember, j10Actionable]) {
+    for (const j of [j1Persistent, j2Expiry, j3Substitution, j4Redaction, j5Deny, j6Members, j7UpdateDelete, j12Live, j13Guards, j11RegisterMember, j10Actionable]) {
       try { await j(ctx); } catch (err) { rec.add(j.name, `${j.name}.driver`, `${j.name} ran to the end`, 'no driver error', false, { error: clip(err.stack, 800) }); }
     }
     leakScan(ctx, rec, 'J4');
@@ -354,6 +354,12 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
   if (confirmSeeded) {
     add(J, 'J8.14', 'after the first write the confirm record is stored as allow', 'U_C row: allow, no "(stored as confirm)"',
       /U_C\s+persistent\s+allow\s/.test(l2.out) && !/stored as confirm/.test(l2.out), { row: clip((l2.out.match(/U_C[^\n]*/) ?? [''])[0]) });
+    // The unrelated write must not lose or corrupt the confirm record.
+    const c = await hashOn(ctx, 'fit-a', 'U_C', V.U_C);
+    add(J, 'J8.14b', 'after that unrelated write {{secret.U_C}} still resolves to its value', 'hash match', c.ok, c);
+    const cl2 = await ctx.tool('credential_store_list', {});
+    add(J, 'J8.14c', 'credential_store_list then shows U_C as allow with no stored_policy', 'U_C allow, no "stored_policy"',
+      /"name": "U_C"[^}]*"network_policy": "allow"/.test(cl2.text) && !/"name": "U_C"[^}]*stored_policy/.test(cl2.text), { text: clip(cl2.text.slice(Math.max(0, cl2.text.indexOf('U_C') - 20)), 300) });
   }
   if (ctx.desktop) {
     const nv = val('unew');

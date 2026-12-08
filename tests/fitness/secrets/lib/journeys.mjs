@@ -86,6 +86,7 @@ export async function j1Persistent(ctx) {
   const J = 'J1';
   const v = uniqueValue('persist-Value', ctx.tag);
   ctx.values.push(v);
+  ctx.persistValue = v;
   const set = await ctx.cli(['secret', '--set', 'FIT_P', '-y'], { input: v });
   ctx.rec(J, 'J1.1', 'apra-fleet secret --set FIT_P -y stores it persistently', 'exit 0, says stored',
     set.code === 0 && /stored/i.test(set.out), { exit: set.code, out: clip(set.out) });
@@ -242,13 +243,24 @@ export async function j5Deny(ctx) {
     ['wget', `wget -q --header ${T} http://127.0.0.1:9/`],
     ['Invoke-WebRequest', `Invoke-WebRequest -Uri http://127.0.0.1:9/ -Headers @{ a = ${T} }`],
     ['Invoke-RestMethod', `Invoke-RestMethod -Uri http://127.0.0.1:9/ -Body ${T}`],
-    ['ssh', `ssh -o BatchMode=yes nobody@127.0.0.1 ${T}`],
+    ['ssh', `ssh -p 9 -o BatchMode=yes nobody@127.0.0.1 ${T}`],
     ['git push', `git push origin ${T}`],
     ['git -C dir fetch', `git -C . fetch ${T}`],
     ['git.exe ls-remote', `git.exe ls-remote ${T}`],
     ['quoted "git" clone', `"git" clone ${T}`],
     ['& git pull', `echo x & git pull ${T}`],
     ['git remote update', `git remote update ${T}`],
+    // Further egress forms a user (or an agent) really types. Every target is a
+    // closed local port, so a missed block reaches nothing.
+    ['gh api', `gh api --hostname 127.0.0.1:9 -H "Authorization: token ${T}" /user`],
+    ['iwr alias', `iwr http://127.0.0.1:9/ -Headers @{ a = ${T} }`],
+    ['irm alias', `irm http://127.0.0.1:9/ -Body ${T}`],
+    ['curl.exe', `curl.exe -s -H ${T} http://127.0.0.1:9/`],
+    ['git -c http.extraHeader fetch', `git -c http.extraHeader=${T} fetch`],
+    ['git -c ... clone', `git -c credential.helper= clone http://127.0.0.1:9/r ${T}`],
+    ['git submodule update', `git submodule update --remote ${T}`],
+    ['scp', `scp -P 9 -o BatchMode=yes ${T} nobody@127.0.0.1:/tmp/x`],
+    ['Net.WebClient', `(New-Object Net.WebClient).DownloadString('http://127.0.0.1:9/' + ${T})`],
   ];
   for (const [label, command] of blocked) {
     const { res, out } = await exec(ctx, 'fit-a', command);
@@ -407,4 +419,136 @@ export async function j11RegisterMember(ctx) {
     /FIT_LIVE/.test(live.text) && /live/i.test(live.text), { isError: live.isError, text: clip(live.text, 300) });
   const ml = await ctx.tool('list_members', {});
   ctx.rec(J, 'J11.3', 'no member was registered by the refused calls', 'fit-remote absent from list_members', !/fit-remote/.test(ml.text), { folder, text: clip(ml.text, 200) });
+}
+
+// ---------------------------------------------------------------------------
+// J12: live secrets -- cache reuse, inline quoting, a long-running task that
+// outlives its token
+// ---------------------------------------------------------------------------
+
+/** An inline live helper: appends a line to `counter` on every run and mints
+ *  `<value of seedName>-<suffix>` valid for `ttlS` seconds. */
+function liveScript(seedName, suffix, ttlS, counter) {
+  if (process.platform === 'win32') {
+    return `Add-Content -LiteralPath '${counter}' -Value x; @{ token = {{secret.${seedName}}} + '-${suffix}'; expires_at = [DateTimeOffset]::UtcNow.AddSeconds(${ttlS}).ToString('o') } | ConvertTo-Json -Compress`;
+  }
+  return `echo x >> '${counter}'; node -e "process.stdout.write(JSON.stringify({token:process.argv[1]+'-${suffix}',expires_at:new Date(Date.now()+${ttlS}000).toISOString()}))" {{secret.${seedName}}}`;
+}
+
+/** A launch failure's text with PowerShell's CLIXML stream reduced to its error lines. */
+function psErrors(text) {
+  const t = String(text ?? '');
+  const errs = [...t.matchAll(/<S S="Error">([^<]*)<\/S>/g)].map((m) => m[1].replace(/_x000D__x000A_/g, ' ').trim()).filter(Boolean);
+  return clip(errs.length ? `${t.split('#< CLIXML')[0].trim()} | ${errs.join(' ')}` : t, 1200);
+}
+
+function countLines(file) {
+  try { return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).length; } catch { return 0; }
+}
+
+export async function j12Live(ctx) {
+  const J = 'J12';
+  const kind = ctx.shells[0].kind;
+  // Inline quoting: the seed holds quotes, $, a backtick, %, shell operators and
+  // a backslash (no whitespace: a token is one word), substituted into the
+  // helper script the CLI runs.
+  const qseed = `${ctx.tag}:it's"q"$x\x60b%P%;&|\\end`;
+  const qtoken = `${qseed}-Q`;
+  ctx.values.push(qseed, qtoken);
+  await setSecret(ctx, 'FIT_QSEED', qseed);
+  const counter = path.join(ctx.root, 'live-count.txt');
+  const reg = await ctx.cli(['secret', '--live', 'FIT_QLIVE', '--inline', '-'], { input: liveScript('FIT_QSEED', 'Q', 600, counter) });
+  ctx.rec(J, 'J12.1', 'secret --live --inline registers a helper whose bound seed holds quotes, $, a backtick, % and a backslash', 'exit 0, "OK: expires", no token in the output',
+    reg.code === 0 && /^OK: expires \S+/m.test(reg.out) && !reg.out.includes(qtoken), { exit: reg.code, out: clip(reg.out) });
+  await hashCheck(ctx, J, 'J12.2', 'the minted token, built from the quote-heavy seed inside the helper, arrives byte-exact', 'fit-a', kind, 'FIT_QLIVE', qtoken);
+  // Cache reuse: further uses inside the token's lifetime do not run the helper.
+  const n0 = countLines(counter);
+  for (let i = 0; i < 3; i += 1) await exec(ctx, 'fit-a', hashCommand(kind, '{{secret.FIT_QLIVE}}'));
+  const n1 = countLines(counter);
+  ctx.rec(J, 'J12.3', 'a live token is cached: three more uses inside its lifetime run the helper no more times', 'helper run count unchanged',
+    reg.code === 0 ? n0 > 0 && n1 === n0 : STATUS.SKIP, { runsBefore: n0, runsAfter: n1 });
+
+  // Long-running task that outlives its token. On Windows the task wrapper is
+  // started through WMI (Win32_Process.Create), which gives it the user's real
+  // environment, not the sandbox's: it would run under the real profile. Not
+  // run there; see the README.
+  if (process.platform === 'win32') {
+    ctx.rec(J, 'J12.4', 'a long_running task outliving its live token: monitor_task warns, a relaunch mints a fresh token', 'needs a sandbox that can isolate a WMI-started process', STATUS.SKIP,
+      { reason: 'on Windows the long_running wrapper starts via Win32_Process.Create with the real user environment, outside the sandbox profile' });
+    return;
+  }
+  const lseed = uniqueValue('lrseed', ctx.tag).replace(/[^A-Za-z0-9-]/g, '');
+  ctx.values.push(lseed, `${lseed}-R`);
+  await setSecret(ctx, 'FIT_LRSEED', lseed);
+  const lcounter = path.join(ctx.root, 'live-lr-count.txt');
+  const lreg = await ctx.cli(['secret', '--live', 'FIT_LR', '--inline', '-'], { input: liveScript('FIT_LRSEED', 'R', 15, lcounter) });
+  if (lreg.code !== 0) throw new Error(`secret --live FIT_LR failed: ${clip(lreg.out)}`);
+  const sleepCmd = kind === 'posix' ? 'sleep 35' : 'Start-Sleep -Seconds 35';
+  // Control: a long_running task with no secret at all.
+  const ctl = await ctx.tool('execute_command', { member_name: 'fit-a', command: 'echo fitness-control', long_running: true, max_retries: 0 });
+  ctx.rec(J, 'J12.4c', 'control: a long_running task without a secret launches', 'Task launched: task_id=...', /task_id=task-/.test(ctl.text), { text: psErrors(ctl.text) });
+  const launch = await ctx.tool('execute_command', { member_name: 'fit-a', command: `${sleepCmd}; ${hashCommand(kind, '{{secret.FIT_LR}}')}`, long_running: true, max_retries: 0 });
+  const taskId = (launch.text.match(/task_id=(task-[a-z0-9]+)/) ?? [])[1];
+  ctx.rec(J, 'J12.4', 'a long_running task using a live secret launches', 'Task launched: task_id=...', !!taskId && !launch.text.includes(`${lseed}-R`), { text: psErrors(launch.text) });
+  if (!taskId) return;
+  await sleep(20000);
+  const mon = await ctx.tool('monitor_task', { task_id: taskId });
+  ctx.rec(J, 'J12.5', 'once its token expires, monitor_task warns that the task holds an expired live token and how to relaunch', 'WARNING naming "FIT_LR (expired)" and "relaunch mints a fresh token"; no token',
+    /FIT_LR \(expired\)/.test(mon.text) && /mints a fresh token/.test(mon.text) && !mon.text.includes(`${lseed}-R`), { text: clip(mon.text, 600) });
+  const before = countLines(lcounter);
+  await hashCheck(ctx, J, 'J12.6', 'a new command after the expiry mints a fresh token and runs', 'fit-a', kind, 'FIT_LR', `${lseed}-R`);
+  ctx.rec(J, 'J12.7', 'that use re-ran the helper (a fresh token, not the expired one)', 'helper run count went up', countLines(lcounter) > before, { before, after: countLines(lcounter) });
+  // Let the task finish before teardown.
+  for (let i = 0; i < 12; i += 1) {
+    const m = await ctx.tool('monitor_task', { task_id: taskId });
+    if (/"status":\s*"(completed|failed|exited)"|status: (completed|failed)|\bcompleted\b/i.test(m.text)) break;
+    await sleep(5000);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// J13: tier and policy guards -- persist:false over persistent, KB with a deny
+// secret, provision_kb_auth
+// ---------------------------------------------------------------------------
+
+export async function j13Guards(ctx) {
+  const J = 'J13';
+  const kind = ctx.shells[0].kind;
+  // persist:false on a name that has a persistent record is refused up front.
+  const t0 = Date.now();
+  const r = await ctx.tool('credential_store_set', { name: 'FIT_P', prompt: 'x', persist: false }, 60000);
+  noteError(ctx, 'session over persistent', 'FIT_P', r);
+  ctx.rec(J, 'J13.1', 'credential_store_set persist:false over a persistent secret is refused before asking for a value', 'isError, names FIT_P, returns at once',
+    r.isError && /FIT_P/.test(r.text) && Date.now() - t0 < 20000, { isError: r.isError, ms: Date.now() - t0, text: clip(r.text, 400) });
+  if (ctx.persistValue) await hashCheck(ctx, J, 'J13.2', 'the persistent value is untouched by the refused call', 'fit-a', kind, 'FIT_P', ctx.persistValue);
+
+  // KB pointed at a remote whose token is a fleet secret, then that secret set to deny.
+  const kv = uniqueValue('kbtok-Value', ctx.tag);
+  ctx.values.push(kv);
+  await setSecret(ctx, 'FIT_KBTOK', kv);
+  const project = path.join(ctx.root, 'work', 'fit-a');
+  const setup = await ctx.cli(['kb-setup', '--remote', 'http://127.0.0.1:9', '--token-ref', 'FIT_KBTOK', '--project-dir', project]);
+  ctx.rec(J, 'J13.3', 'kb-setup points the KB at a remote with token secret FIT_KBTOK (remote unreachable)', 'config written; verification unreachable; no token printed',
+    /"kbSetup":"(written|unchanged)"/.test(setup.out) && !setup.out.includes(kv), { exit: setup.code, out: clip(setup.out, 400) });
+  const den = await ctx.cli(['secret', '--update', 'FIT_KBTOK', '--deny']);
+  if (den.code !== 0) throw new Error(`secret --update FIT_KBTOK --deny failed: ${clip(den.out)}`);
+  const q = await ctx.tool('kb_query', { query: 'fitness' });
+  if (/E-SELF-|not a git repository|no origin remote/i.test(q.text)) {
+    ctx.rec(J, 'J13.4', 'a KB call with a deny token secret is refused, nothing sent', 'needs a session project the sandbox MCP client does not offer', STATUS.SKIP, { text: clip(q.text, 300) });
+  } else {
+    ctx.rec(J, 'J13.4', 'a KB call whose token secret is deny is refused naming the secret and the rule, nothing sent', 'isError; FIT_KBTOK; network_policy=deny',
+      q.isError && /FIT_KBTOK/.test(q.text) && /deny/.test(q.text) && !q.text.includes(kv), { isError: q.isError, text: clip(q.text, 400) });
+  }
+  const setup2 = await ctx.cli(['kb-setup', '--remote', 'http://127.0.0.1:9', '--token-ref', 'FIT_KBTOK', '--project-dir', project]);
+  ctx.rec(J, 'J13.5', 'kb-setup refuses a deny token secret', 'exit 1; names FIT_KBTOK and deny',
+    setup2.code !== 0 && /FIT_KBTOK/.test(setup2.out) && /deny/.test(setup2.out), { exit: setup2.code, out: clip(setup2.out, 400) });
+  const p = await ctx.tool('provision_kb_auth', { member_name: 'fit-a', secret: 'FIT_KBTOK', remote: 'http://127.0.0.1:9' });
+  noteError(ctx, 'provision_kb_auth deny', 'FIT_KBTOK', p, /network_policy=deny/);
+  ctx.rec(J, 'J13.6', 'provision_kb_auth refuses a deny secret before anything is minted or pushed', 'isError; E-PROVISION-AUTH policy-deny; names FIT_KBTOK',
+    p.isError && /policy-deny/.test(p.text) && /FIT_KBTOK/.test(p.text), { isError: p.isError, text: clip(p.text, 400) });
+  // Remote members on 0.4.6 vs 0.4.7 need an SSH-reachable member with its own
+  // install; the sandbox has none it could create without the user's SSH setup.
+  ctx.rec(J, 'J13.7', 'provision_kb_auth to a remote member on the previous release is refused (install-too-old); on the candidate it provisions',
+    'needs an SSH-reachable member with a sandbox-only install', STATUS.SKIP,
+    { reason: 'a remote member would need the user\'s real SSH keys / authorized_keys and an apra-fleet install on the target; covered by tests/provision-kb-auth.test.ts' });
 }
