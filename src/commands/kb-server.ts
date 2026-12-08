@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { runWithUsageCounting } from '../services/knowledge/kb-usage-counting.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { secretsEqual } from '../services/member-access-secret.js';
 import { FLEET_DIR } from '../paths.js';
 import { createKbProviders, kbEmbedderSource } from '../services/knowledge/kb-providers.js';
 import { KB_CONFIG_PATH } from '../services/knowledge/kb-config.js';
@@ -282,7 +283,7 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       return jsonResponse(res, 401, { error: 'Missing or invalid Authorization header', code: 'UNAUTHORIZED' });
     }
     const token = authHeader.slice(7);
-    if (token !== serverToken) {
+    if (!secretsEqual(token, serverToken)) {
       return jsonResponse(res, 401, { error: 'Invalid token', code: 'UNAUTHORIZED' });
     }
 
