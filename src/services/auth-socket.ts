@@ -95,7 +95,9 @@ function killProcess(pid: number): void {
   if (!pid) return;
   try {
     if (process.platform === 'win32') {
-      execFileSync(windowsExecutable('taskkill'), ['/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
+      // /T: the pid is the hidden PowerShell launcher (buildWindowsAuthLaunch);
+      // the credential window is its Start-Process child and must close too.
+      execFileSync(windowsExecutable('taskkill'), ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
     } else {
       process.kill(pid, 'SIGTERM');
     }
