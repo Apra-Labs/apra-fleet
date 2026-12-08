@@ -32,7 +32,7 @@ import { resolveTierPolicy, parseTierOverrides } from './tier-policy.mjs';
 // dispatches.
 
 const ISSUE_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
-const BRANCH_NAME_PATTERN = /^[A-Za-z0-9._/-]+$/;
+export const BRANCH_NAME_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const GOAL_PATTERN = /^P[1-3](\/P[1-3]){0,2}$/;
 
 const KNOWN_ARG_KEYS = new Set([
@@ -180,6 +180,10 @@ const KNOWN_ARG_KEYS = new Set([
     // dashboard_url, timeout_s }. Absent: each decision logs a loud
     // 'no channel configured' notification failure; the sprint is unaffected.
     'decision_notify',
+    // Optional human-readable sprint name (bin/cli.mjs --sprint-name, set by
+    // the supervisor from POST /api/sprints `name`). Shown in the viewer's run
+    // title and used in the PR title; absent, both read as before.
+    'sprint_name',
 ]);
 
 /**
@@ -272,6 +276,49 @@ export function validateBudget(budget) {
         throw new Error(`[Arg Contract] Invalid budget "${budget}": must be a non-negative finite number (USD ceiling).`);
     }
     return budget;
+}
+
+/** Longest accepted sprint name (after trimming). */
+export const SPRINT_NAME_MAX_LENGTH = 80;
+
+/**
+ * Validates an optional human-readable sprint name (POST /api/sprints `name`,
+ * the CLI's --sprint-name). Returns the trimmed name, or undefined when the
+ * value is absent or blank (no name). Rejects a non-string, a name longer than
+ * SPRINT_NAME_MAX_LENGTH, and any character outside printable ASCII (space to
+ * '~'): the name reaches PR titles, which every provider receives through the
+ * same ASCII-safe transport as the rest of the PR text. Also rejects '{' and
+ * '}' (the server-side credential handoff substitutes '{{...}}' placeholders
+ * anywhere in a dispatched command, and the PR title travels in one) and a
+ * leading '-' (the name is a CLI argument value of the spawned child).
+ *
+ * Self-contained (no module-level references) because the supervisor's
+ * launch page embeds this exact function source to validate as the server
+ * does.
+ * @param {unknown} name
+ * @returns {string|undefined}
+ */
+export function validateSprintName(name) {
+    var max = 80;
+    if (name === undefined || name === null) return undefined;
+    if (typeof name !== 'string') {
+        throw new Error('[Arg Contract] Invalid sprint name: must be a string.');
+    }
+    var trimmed = name.trim();
+    if (trimmed.length === 0) return undefined;
+    if (trimmed.length > max) {
+        throw new Error('[Arg Contract] Invalid sprint name: at most ' + max + ' characters, got ' + trimmed.length + '.');
+    }
+    if (!/^[ -~]+$/.test(trimmed)) {
+        throw new Error('[Arg Contract] Invalid sprint name: printable ASCII characters only (letters, digits, spaces and punctuation).');
+    }
+    if (/[{}]/.test(trimmed)) {
+        throw new Error("[Arg Contract] Invalid sprint name: '{' and '}' are not allowed.");
+    }
+    if (trimmed.charAt(0) === '-') {
+        throw new Error("[Arg Contract] Invalid sprint name: must not start with '-'.");
+    }
+    return trimmed;
 }
 
 export function validateIssueId(id) {
@@ -387,6 +434,7 @@ export function validateArgs(args) {
     // --- goal (optional, default 'P1/P2'; the priority band this sprint aims
     // to clear, consumed by the exit-condition logic) ---
     const goal = args.goal === undefined ? 'P1/P2' : validateGoal(args.goal);
+    const sprintName = validateSprintName(args.sprint_name);
 
     // --- max_cycles (optional, default 5) ---
     const maxCycles = args.max_cycles === undefined ? 5 : validateMaxCycles(args.max_cycles);
@@ -644,5 +692,6 @@ export function validateArgs(args) {
         expectBeads,
         decisionNotify,
         ciGate,
+        sprintName,
     };
 }

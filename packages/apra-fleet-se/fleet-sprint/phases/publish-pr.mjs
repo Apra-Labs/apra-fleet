@@ -340,7 +340,7 @@ export async function runPublishPrPhase({
         // credential-placeholder spelling, balanced fences, ASCII, capped)
         // while keeping the line structure.
         const terminalBeadsFailure = await ensureTerminalBeadsCheck();
-        const prTitle = buildSprintPrTitle({ verdict: finalVerdictLabel, branch: validated.branch });
+        const prTitle = buildSprintPrTitle({ verdict: finalVerdictLabel, branch: validated.branch, name: validated.sprintName });
         const runId = validated.runId || (args && args.run_id) || '';
         const now = new Date();
         // Built against the PROVIDER's description limit (raiseVcsPrForMember

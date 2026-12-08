@@ -1125,6 +1125,8 @@ describe('dashboard -- buildStatePayload', () => {
         assert.equal(payload.runningCount, 1);
         assert.deepEqual(payload.sprints, [{
             sprintId: 'sprint-1',
+            // No name on the view (a sprint launched before names existed).
+            name: null,
             branch: 'feat/x',
             goal: 'P1',
             status: WATCHDOG_STATUS.RUNNING_HEALTHY,

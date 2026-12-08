@@ -532,8 +532,12 @@ three things, and they answer the three questions stakeholders actually ask:
 - **What is free to work on?** The full backlog rendered as a tree, minus whatever
   running sprints have claimed, recomputed live -- so two sprints can never be
   pointed at the same work by accident.
-- **How do I start another one?** The launch form (issue picker fed from the
-  backlog, member and role assignment, goal, branch naming).
+- **How do I start another one?** Tick one or more beads in the Backlog (ticking
+  a parent ticks its visible children); the tray at the bottom shows the count
+  and a **Launch sprint (N)** button that opens a four-step wizard: review the
+  scope, pick members and optional roles, set the sprint name (suggested from
+  the beads' titles), branch (derived from the name), base branch, goal and
+  advanced options, then confirm and launch.
 
 ![Supervisor index, Sprints tab: the running sprint with its health badge, branch, goal, claimed bead scope and members, plus per-sprint Open live view, Raw log, Stop and Restart controls.](../assets/marketing/supervisor-sprints.png)
 

@@ -353,10 +353,21 @@ export function parseRunHistory(body) {
     return out;
 }
 
-/** `fleet-sprint [<VERDICT>]: <branch>`. An existing PR is found by head
- *  branch, and isFleetPrTitle() recognises the title as fleet-written. */
-export function buildSprintPrTitle({ verdict, branch }) {
-    return `fleet-sprint [${verdict}]: ${branch}`;
+/**
+ * `fleet-sprint [<VERDICT>]: <branch>`, or `fleet-sprint [<VERDICT>]: <name>
+ * (<branch>)` when the sprint has a human-readable name (the launch's
+ * sprint_name). An existing PR is found by head branch, never by title, and
+ * isFleetPrTitle() only reads the `fleet-sprint [<VERDICT>]: ` prefix, so
+ * either shape is recognised as fleet-written and a relaunch that adds,
+ * changes or drops the name still updates the title.
+ * @param {{ verdict: string, branch: string, name?: string|null }} opts
+ * @returns {string}
+ */
+export function buildSprintPrTitle({ verdict, branch, name }) {
+    // Defence in depth: validateSprintName() already refuses braces, but the
+    // title must never be able to spell a '{{...}}' credential placeholder.
+    const label = typeof name === 'string' ? name.replace(/[{}]/g, '').trim() : '';
+    return label ? `fleet-sprint [${verdict}]: ${label} (${branch})` : `fleet-sprint [${verdict}]: ${branch}`;
 }
 
 const FLEET_TITLE_RE = /^fleet-sprint \[[A-Z]+\]: /;
