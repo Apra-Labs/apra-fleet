@@ -3372,7 +3372,7 @@
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
         "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
-        "src/services/auth-socket.ts": "45da168ccf781f9c1ffc7151dd59e5b746ef51f0",
+        "src/services/auth-socket.ts": "47f83977d48cc1cbbbda8e1bf753843e6ed0a59d",
         "tests/secret-cli.test.ts": "09e486dea7464d21c14d02d5ab77a64fa3e76ae9"
       }
     },
@@ -5496,7 +5496,7 @@
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
         "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
-        "src/services/auth-socket.ts": "45da168ccf781f9c1ffc7151dd59e5b746ef51f0",
+        "src/services/auth-socket.ts": "47f83977d48cc1cbbbda8e1bf753843e6ed0a59d",
         "src/tools/register-member.ts": "ffda0ce52c5c7bd79a38235399992ba585021a11"
       }
     },
