@@ -475,7 +475,9 @@ export function defaultRecordFinished({ sprintId, state, logger, history }) {
         const rs = state && typeof state === 'object' && state.result && typeof state.result === 'object' ? state.result : null;
         const resultStatus = rs && typeof rs.status === 'string' ? rs.status : null;
         const warnings = rs && Array.isArray(rs.warnings) ? rs.warnings : [];
-        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings });
+        // The run's human-readable name (state.args.name, from --sprint-name).
+        const name = state && typeof state === 'object' && state.args && typeof state.args.name === 'string' && state.args.name ? state.args.name : null;
+        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings, ...(name ? { name } : {}) });
         // history.record() is async; a rejection must never take the
         // classifier down with it (same discipline as recordTerminalError
         // below), so it is observed but not awaited by the caller.
@@ -754,6 +756,7 @@ export function createWatchdog(deps = {}) {
                 // docs/supervisor-auth.md audit, carried over when recorded.
                 ...(entry?.launchedBy ? { launchedBy: entry.launchedBy } : {}),
                 ...(entry?.stoppedBy ? { stoppedBy: entry.stoppedBy } : {}),
+                ...(entry?.name ? { name: entry.name } : {}),
             });
             // history.record() is async; a rejection must never take the
             // classifier down with it, same discipline as recordFinished's
@@ -863,6 +866,7 @@ export function createWatchdog(deps = {}) {
                                 sprintId,
                                 event: HISTORY_EVENTS.LAUNCH_FAILED,
                                 reason: `watchdog: child exited within launch window (${detail})`,
+                                ...(entry && entry.name ? { name: entry.name } : {}),
                             });
                             // history.record() is async; rejection must never take
                             // classification down with it, same discipline as other

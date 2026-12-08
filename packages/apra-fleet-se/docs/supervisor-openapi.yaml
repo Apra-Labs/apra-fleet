@@ -546,6 +546,20 @@ paths:
                     relaunch gate (a deterministic, unaddressed prior
                     terminal failure for the same issue root). Never a
                     silent bypass -- must be passed explicitly.
+                name:
+                  type: string
+                  maxLength: 80
+                  description: >
+                    Optional human-readable sprint name. Trimmed; at most 80
+                    characters; printable ASCII only (space to tilde); no
+                    braces; must not start with a dash.
+                    Anything else -> 400 (field name). Blank or omitted: the
+                    supervisor generates one from the root beads' titles
+                    (the single title, or "<first title> + N more"). Stored
+                    on the ledger entry and history events, returned as
+                    name, forwarded to the child as --sprint-name, and used
+                    in the PR title as "fleet-sprint [VERDICT]: <name>
+                    (<branch>)".
       responses:
         "201":
           description: Sprint launched and reservation claimed
@@ -556,6 +570,7 @@ paths:
                 required: [sprintId, pid, port, issueRoots, members]
                 properties:
                   sprintId: { type: string, description: "generated as `<issue>-<uuid>`, also forwarded to the child as --run-id" }
+                  name: { type: string, nullable: true, description: "the sprint's human-readable name: the request's name, else the generated default" }
                   pid: { type: integer }
                   port: { type: integer }
                   logPath: { type: [string, "null"] }
@@ -1417,9 +1432,10 @@ components:
       description: >
         The stable top-level sprint summary (src/supervisor/sprint-summary.mjs).
         Every field is always present; null when unknown.
-      required: [sprintId, live, status, phase, phaseKind, cycle, maxCycles, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
+      required: [sprintId, name, live, status, phase, phaseKind, cycle, maxCycles, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
       properties:
         sprintId: { type: string }
+        name: { type: [string, "null"], description: "the sprint's human-readable name (launch name or generated default); null for a sprint launched before names existed" }
         live: { type: boolean, description: "true while a running child answered for this sprint" }
         status: { type: [string, "null"], description: "the run status (running, completed, failed, ...); for a sprint known only from history, the latest history event name" }
         phase: { type: [string, "null"], description: "current (or last) phase title, e.g. Develop C1 R2" }

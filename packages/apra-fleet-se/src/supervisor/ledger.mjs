@@ -170,6 +170,11 @@ export const LEDGER_SCHEMA = Object.freeze({
                     // The launch's maxCycles (GET /api/sprints maxCycles).
                     // Present only when the launch set it.
                     maxCycles: { type: 'integer', minimum: 1 },
+                    // The launch's human-readable sprint name (POST
+                    // /api/sprints `name`, or the supervisor's default).
+                    // Present only when recorded: entries that predate it load
+                    // unchanged and read as "no name".
+                    name: { type: 'string' },
                 },
             },
         },
@@ -293,11 +298,18 @@ function normalizeReservation(input, now) {
         throw new TypeError('maxCycles must be a positive integer or null');
     }
 
+    // The human-readable sprint name: present only when recorded, so an entry
+    // without it (and every reader's view of it) is unchanged.
+    let name = input.name ?? null;
+    if (name !== null && typeof name !== 'string') throw new TypeError('name must be a string or null');
+    if (name === '') name = null;
+
     return {
         members, issueRoots, childPid, reservedAt, branch, base, goal, tierPolicy, tierOverrides, exitCode, signal, exitedAt, logPath, beads,
         ...(launchedBy ? { launchedBy } : {}),
         ...(stoppedBy ? { stoppedBy } : {}),
         ...(maxCycles !== null ? { maxCycles } : {}),
+        ...(name !== null ? { name } : {}),
     };
 }
 
@@ -349,6 +361,7 @@ function cloneReservation(r) {
         ...(r.launchedBy ? { launchedBy: { ...r.launchedBy } } : {}),
         ...(r.stoppedBy ? { stoppedBy: { ...r.stoppedBy } } : {}),
         ...(r.maxCycles != null ? { maxCycles: r.maxCycles } : {}),
+        ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
     };
 }
 

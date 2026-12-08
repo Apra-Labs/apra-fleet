@@ -315,8 +315,10 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
         assert.ok(res.body.includes('class="panel-header">Backlog</div>'), 'expected the Backlog section');
         assert.ok(res.body.includes('id="backlog"'), 'expected the Backlog seam-rendered container');
         assert.ok(res.body.includes('id="backlog-table"'), 'expected the rich beads-tree table container (renderBeadsHtml)');
-        assert.ok(res.body.includes('class="panel-header"'), 'expected launch-sprint panel-header markup');
-        assert.ok(res.body.includes('>Launch Sprint</div>'), 'expected the Launch Sprint form section');
+        // The launch controls: the selection tray's call to action and the
+        // launch wizard dialog it opens.
+        assert.ok(res.body.includes('id="launch-open-wizard"'), 'expected the Launch sprint call to action');
+        assert.ok(res.body.includes('id="launch-wizard"'), 'expected the launch wizard');
         assert.ok(res.body.includes('id="tab-sprints"') && res.body.includes('id="tab-backlog"'), 'expected the Sprints/Backlog tabs');
 
         // supervisor-viewer-parity (quick-tasks follow-up): Launch Sprint now
