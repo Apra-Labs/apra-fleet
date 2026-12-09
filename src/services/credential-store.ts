@@ -87,6 +87,13 @@ interface PersistentRecord {
   expiresAt?: string;
   /** See CredentialMeta.migratedFrom. */
   migratedFrom?: 'confirm';
+  /**
+   * Stored by an orchestrator push (provision_kb_auth: secret --set --provisioned).
+   * A later push replaces such a record; any other record of the same name is
+   * the user's own and is refused unless the push says --overwrite. A set
+   * without --provisioned drops the marker: the user now owns the value.
+   */
+  provisioned?: true;
 }
 
 /**
@@ -344,6 +351,8 @@ export interface CredentialSetFields {
   ttl_seconds?: number;
   /** An absolute expiry (ISO 8601), or null for none. Replaces the stored one; wins over ttl_seconds. */
   expiresAt?: string | null;
+  /** Persistent only: mark the record as stored by an orchestrator push (PersistentRecord.provisioned). */
+  provisioned?: boolean;
 }
 
 /** credentialSetValue's result: the stored metadata, plus what an existing record supplied. */
@@ -402,9 +411,21 @@ function credentialSetValueLocked(name: string, plaintext: string, given: Creden
       : given.ttl_seconds !== undefined || isExpired(keptExpiry) ? expiryFromTtl(given.ttl_seconds) : keptExpiry,
     // A kept policy keeps its migration marker; a policy the caller names clears it.
     given.network_policy === undefined && persist && stored && !isLiveRecord(stored) ? stored.migratedFrom : undefined,
+    persist && given.provisioned === true,
   );
   const existed = existing !== undefined;
   return dropsExpiry ? { ...meta, existed, kept, droppedExpiredAt: keptExpiry } : { ...meta, existed, kept };
+}
+
+/**
+ * Who owns the persistent record `name`, for an orchestrator push: absent (no
+ * record), provisioned (an earlier push stored it) or user (anything else,
+ * including a live secret).
+ */
+export function persistentRecordOwner(name: string): 'absent' | 'provisioned' | 'user' {
+  const rec = loadCredentialFile().credentials[name];
+  if (!rec) return 'absent';
+  return !isLiveRecord(rec) && rec.provisioned === true ? 'provisioned' : 'user';
 }
 
 /**
@@ -482,13 +503,14 @@ function writeCredential(
   allowedMembers: string[] | '*',
   expiresAt: string | undefined,
   migratedFrom?: 'confirm',
+  provisioned = false,
 ): CredentialMeta {
   const created_at = new Date().toISOString();
 
   if (persist) {
     withCredentialFileLock(() => {
       const file = loadCredentialFile();
-      file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
+      file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}), ...(provisioned ? { provisioned: true as const } : {}) };
       saveCredentialFile(file);
     });
     // Persistent supersedes session

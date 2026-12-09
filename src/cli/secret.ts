@@ -5,6 +5,7 @@ import { collectSecret, NON_TTY_SET_MESSAGE } from '../utils/collect-secret.js';
 import {
   BoundSecretError,
   credentialSetValue,
+  persistentRecordOwner,
   credentialList,
   credentialDelete,
   credentialUpdate,
@@ -428,7 +429,7 @@ async function handleSet(args: string[]): Promise<void> {
   // Validate flags before prompting for user input
   // --ask-persist: an older server passes it when it opens this window, and
   // stores the value in the tier the delivery names (asked below).
-  const knownFlagExact = new Set(['--launched-by-server', '--ask-persist', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members']);
+  const knownFlagExact = new Set(['--launched-by-server', '--ask-persist', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members', '--provisioned', '--overwrite']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
     if (knownFlagExact.has(a) || a === '--persist' || a.startsWith('--persist:')) continue;
@@ -478,6 +479,26 @@ async function handleSet(args: string[]): Promise<void> {
   if ((fields.network_policy !== undefined || fields.allowedMembers !== undefined) && !persist) {
     console.error('Error: --allow, --deny and --members cannot be combined with --persist:false: they are stored with the persistent record.');
     process.exit(1);
+  }
+
+  // --provisioned: an orchestrator push (provision_kb_auth). It marks the record
+  // as pushed, and never replaces a record of the same name the user stored
+  // (or a live secret) unless --overwrite is given. Checked before the value is read.
+  const provisioned = args.includes('--provisioned');
+  if (args.includes('--overwrite') && !provisioned) {
+    console.error('Error: --overwrite only applies with --provisioned.');
+    process.exit(1);
+  }
+  if (provisioned) {
+    if (!persist) {
+      console.error('Error: --provisioned cannot be combined with --persist:false: it marks the persistent record.');
+      process.exit(1);
+    }
+    if (!args.includes('--overwrite') && persistentRecordOwner(name) === 'user') {
+      console.error(`[FAIL] secret ${name} already exists on this machine and was not stored by a provision push; nothing was changed. To replace it, provision again with overwrite_member_secret, or delete it here: apra-fleet secret --delete ${name}`);
+      console.log(JSON.stringify({ error: 'member-secret-exists', secret: name }));
+      process.exit(1);
+    }
   }
 
   if (!nonInteractive && !process.stdin.isTTY) {
@@ -605,7 +626,7 @@ async function handleSet(args: string[]): Promise<void> {
 
     // Nothing took the value: store it
     try {
-      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}) });
+      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
       console.error(`✓ Secret stored for ${name}.`);
       reportStored(name, result);
     } catch (err: any) {
@@ -636,7 +657,7 @@ async function handleSet(args: string[]): Promise<void> {
     // also stores it here: a server-launched window (no flag) must not keep a
     // password or API key it was asked to deliver.
     try {
-      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}) });
+      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
       console.error(`✓ Secret also stored for future use.`);
       reportStored(name, result);
     } catch (err: any) {

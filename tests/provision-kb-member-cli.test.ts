@@ -165,11 +165,23 @@ describe('the push command, run by the member shell for real', () => {
     const staged = path.join(sandbox, 'staged-token');
     fs.writeFileSync(staged, TOKEN);
     const exp = new Date(Date.now() + 3_600_000).toISOString();
-    const ok = await runMember(buildPushSecretCommand(wrapper(), NAME, exp, staged, targetOs, undefined));
+    // The record is the member user's own: refused, unchanged, staged file removed.
+    const refusedPush = await runMember(buildPushSecretCommand(wrapper(), NAME, exp, staged, targetOs, undefined));
+    expect(refusedPush.code).toBe(1);
+    expect(lastJson(refusedPush)).toMatchObject({ error: 'member-secret-exists', secret: NAME });
+    expect(fs.existsSync(staged)).toBe(false);
+    expect(record()).toMatchObject({ network_policy: 'deny', allowedMembers: ['someone-else'] });
+    expect(record()?.provisioned).toBeUndefined();
+    fs.writeFileSync(staged, TOKEN);
+    // overwrite replaces it, and marks it as pushed.
+    const ok = await runMember(buildPushSecretCommand(wrapper(), NAME, exp, staged, targetOs, undefined, true));
     expect(ok.code).toBe(0);
     expect(fs.existsSync(staged)).toBe(false);
     expect(record()?.expiresAt).toBe(exp);
-    expect(record()).toMatchObject({ network_policy: 'allow', allowedMembers: '*' });
+    expect(record()).toMatchObject({ network_policy: 'allow', allowedMembers: '*', provisioned: true });
+    // A later push (no overwrite) replaces a pushed record.
+    fs.writeFileSync(staged, TOKEN);
+    expect((await runMember(buildPushSecretCommand(wrapper(), NAME, exp, staged, targetOs, undefined))).code).toBe(0);
     // The stored value is the staged one: the KB server accepts it.
     const url = await startKb();
     expect(lastJson(await cli(['kb-setup', '--remote', url, '--token-ref', NAME])).verification).toBe('verified');
@@ -179,7 +191,22 @@ describe('the push command, run by the member shell for real', () => {
     expect(bad.code).toBe(1);
     expect(fs.existsSync(staged)).toBe(false);
     expect(`${bad.stdout}${bad.stderr}`).toContain('--expires-at');
+
+    // A hand-typed set takes the record over: the marker goes, and the next push is refused.
+    await setSecret('mine-now');
+    expect(record()?.provisioned).toBeUndefined();
+    fs.writeFileSync(staged, TOKEN);
+    expect((await runMember(buildPushSecretCommand(wrapper(), NAME, exp, staged, targetOs, undefined))).code).toBe(1);
   }, 60_000);
+
+  it('--overwrite needs --provisioned, and --provisioned needs a persistent record', async () => {
+    const a = await cli(['secret', '--set', NAME, '--overwrite', '-y'], `${TOKEN}\n`);
+    expect(a.code).toBe(1);
+    expect(a.stderr).toContain('--overwrite only applies with --provisioned');
+    const b = await cli(['secret', '--set', NAME, '--persist:false', '--provisioned', '-y'], `${TOKEN}\n`);
+    expect(b.code).toBe(1);
+    expect(b.stderr).toContain('--provisioned cannot be combined with --persist:false');
+  });
 
   // POSIX form under a real sh; on Windows through Git for Windows' bash, skipped if absent.
   const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';

@@ -58,6 +58,7 @@ export type KbStepFailure =
   | 'member-kb-other-token'
   | 'secret-file-unavailable'
   | 'delivery-failed'
+  | 'member-secret-exists'
   | 'kb-setup-failed';
 
 export class KbStepError extends Error {
@@ -130,17 +131,19 @@ function osAndShell(agent: Agent): { targetOs: TargetOS; shell: ReturnType<typeo
 }
 
 /**
- * `secret --set NAME --persist --expires-at <time|none> --allow --members * -y`
+ * `secret --set NAME --persist --expires-at <time|none> --allow --members * --provisioned [--overwrite] -y`
  * reading the staged file on stdin, then removing it whatever the outcome, and
  * exiting with the CLI's code. The value is only in the file. The record is plain
  * allow, all members, whatever was stored under the name on the member: policy
- * was applied on the orchestrator before the push. POSIX: a trap removes the
+ * was applied on the orchestrator before the push. --provisioned marks the
+ * record as pushed; the member refuses it (member-secret-exists) when NAME is a
+ * record the member's user stored, unless overwrite (--overwrite). POSIX: a trap removes the
  * file when the shell exits, or on HUP, INT or TERM. A dropped SSH channel with
  * no pty usually sends no signal at all, so the guard there is deliverKb
  * removing the file over SFTP after a failed exec. Exported for tests.
  */
-export function buildPushSecretCommand(binPath: string, name: string, expiresAt: string | null, staged: string, targetOs: TargetOS, shell: ReturnType<typeof getAgentShell>): string {
-  const args = ['secret', '--set', name, '--persist', '--expires-at', expiresAt ?? 'none', '--allow', '--members', '*', '-y'];
+export function buildPushSecretCommand(binPath: string, name: string, expiresAt: string | null, staged: string, targetOs: TargetOS, shell: ReturnType<typeof getAgentShell>, overwrite = false): string {
+  const args = ['secret', '--set', name, '--persist', '--expires-at', expiresAt ?? 'none', '--allow', '--members', '*', '--provisioned', ...(overwrite ? ['--overwrite'] : []), '-y'];
   const s = posixQuote(staged);
   return memberCommandFor(targetOs, shell, {
     posix:
@@ -172,7 +175,7 @@ export function buildKbSetupCommand(binPath: string, remote: string, name: strin
 /** True when the member's CLI does not know an option or verb this step needs: an install older than this one. */
 function isUnknownToOldInstall(r: SSHExecResult): boolean {
   const out = `${r.stdout}\n${r.stderr}`;
-  return /Unknown option "--expires-at"/.test(out) || /unknown option 'kb-setup'/.test(out);
+  return /Unknown option "--(expires-at|provisioned|overwrite)"/.test(out) || /unknown option 'kb-setup'/.test(out);
 }
 
 /** Last JSON object line of the kb-setup output, or null. */
@@ -248,7 +251,7 @@ export async function prepareKb(member: Agent, remote: string, secret: string, o
  * after prepare. A failure after the push leaves the pushed secret on the member,
  * where it is unused until its KB config names it.
  */
-export async function deliverKb(member: Agent, remote: string, secret: string, value: string, expiresAt: string | null, opts: { keepMemberKb?: boolean } = {}): Promise<KbDelivery> {
+export async function deliverKb(member: Agent, remote: string, secret: string, value: string, expiresAt: string | null, opts: { keepMemberKb?: boolean; overwriteMemberSecret?: boolean } = {}): Promise<KbDelivery> {
   // Local: the core resolved the value through the orchestrator's store, which
   // is what this member's KB calls use. No KB call is made.
   if (member.agentType === 'local') return { verification: 'verified' };
@@ -268,7 +271,7 @@ export async function deliverKb(member: Agent, remote: string, secret: string, v
   }
   let push: SSHExecResult;
   try {
-    push = await d.exec(member, buildPushSecretCommand(binPath, secret, pushExpiry, staged, targetOs, shell), MEMBER_CLI_TIMEOUT_MS);
+    push = await d.exec(member, buildPushSecretCommand(binPath, secret, pushExpiry, staged, targetOs, shell, opts.overwriteMemberSecret === true), MEMBER_CLI_TIMEOUT_MS);
   } catch {
     await d.removeStaged(member, staged);
     throw new KbStepError('delivery-failed');
@@ -276,6 +279,7 @@ export async function deliverKb(member: Agent, remote: string, secret: string, v
   if (push.code !== 0) {
     // The command removes the file itself; this covers a shell that never got that far.
     await d.removeStaged(member, staged);
+    if (lastJson(`${push.stdout}\n${push.stderr}`)?.error === 'member-secret-exists') throw new KbStepError('member-secret-exists');
     throw new KbStepError(isUnknownToOldInstall(push) ? 'install-too-old' : 'delivery-failed');
   }
 

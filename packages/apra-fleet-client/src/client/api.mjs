@@ -904,6 +904,9 @@
  *   another remote, names this remote with its own token source, uses its local store or cannot be
  *   read; such a member is refused (member-kb-other-remote, member-kb-other-token,
  *   member-kb-local-store, member-kb-unreadable) before any mint or push.
+ * @property {boolean} [overwrite_member_secret] - Remote member: replace a member secret of this
+ *   name that a provision push did not store (its user set it, or it is a live secret). Default
+ *   false: refused as member-secret-exists, nothing on the member changed.
  */
 
 /**
@@ -932,7 +935,7 @@
  * secret-expired, member-not-allowed, policy-deny, mint-failed, relay-unsupported,
  * member-unreachable, install-too-old, not-member-install, kb-not-configured, kb-other-remote,
  * member-kb-other-remote, member-kb-other-token, member-kb-local-store, member-kb-unreadable,
- * secret-file-unavailable, delivery-failed, kb-setup-failed.
+ * secret-file-unavailable, delivery-failed, member-secret-exists, kb-setup-failed.
  * kb-setup-failed means the secret was stored on the member but its KB was not set up to use it;
  * expiresAt is then the expiry of that stored copy.
  * No field carries a value. Mirrors src/tools/provision-kb-auth.ts.

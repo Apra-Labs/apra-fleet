@@ -196,9 +196,9 @@ describe('provision_kb_auth, remote member: expiry', () => {
     const m = addRemote();
     const r = await provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE });
     expect(r.structuredContent.expiresAt).toBe(expiryOf(1));
-    expect(pushes()[0].text).toContain(`'--expires-at' '${expiryOf(1)}' '--allow' '--members' '*' '-y'`);
+    expect(pushes()[0].text).toContain(`'--expires-at' '${expiryOf(1)}' '--allow' '--members' '*' '--provisioned' '-y'`);
     await provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE, reason: 'rejected' });
-    expect(pushes()[1].text).toContain(`'--expires-at' '${expiryOf(2)}' '--allow' '--members' '*' '-y'`);
+    expect(pushes()[1].text).toContain(`'--expires-at' '${expiryOf(2)}' '--allow' '--members' '*' '--provisioned' '-y'`);
   });
 
   it('a static secret with no expiry pushes none, so an expiry stored by an earlier push is cleared', async () => {
@@ -207,7 +207,7 @@ describe('provision_kb_auth, remote member: expiry', () => {
     const r = await provisionKbAuth({ member_id: m.id, secret: name, remote: REMOTE });
     expect(r.structuredContent.expiresAt).toBeNull();
     expect(r.structuredContent.refreshAt).toBeNull();
-    expect(pushes()[0].text).toContain("'--expires-at' 'none' '--allow' '--members' '*' '-y'");
+    expect(pushes()[0].text).toContain("'--expires-at' 'none' '--allow' '--members' '*' '--provisioned' '-y'");
     expect(staged[0].content).toBe(STATIC_VALUE);
   });
 
@@ -222,6 +222,27 @@ describe('provision_kb_auth, remote member: expiry', () => {
     const expiresAt = Date.parse(r.structuredContent.expiresAt as string);
     expect(refreshAt).toBeLessThan(expiresAt);
     expect(expiresAt - refreshAt).toBeLessThanOrEqual(600_000);
+  });
+});
+
+describe('provision_kb_auth, remote member: a member secret of the same name the user set', () => {
+  it('is refused as member-secret-exists, and overwrite_member_secret passes --overwrite', async () => {
+    const s = live('owned');
+    const m = addRemote();
+    const exists: ProvisionKbDeps = {
+      ...fakeDeps,
+      exec: async (a, c, t) => decode(c).includes("'secret'") && !decode(c).includes("'--overwrite'")
+        ? { code: 1, stdout: `{"error":"member-secret-exists","secret":"${s.name}"}\n`, stderr: '[FAIL] secret exists' }
+        : fakeDeps.exec(a, c, t ?? 0),
+    };
+    __setProvisionKbDeps(exists);
+    const err = await refused(provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE }));
+    expect(err.structuredContent.reason).toBe('member-secret-exists');
+    expect(err.message).toContain('overwrite_member_secret');
+    expect(setups()).toHaveLength(0);
+    const r = await provisionKbAuth({ member_id: m.id, secret: s.name, remote: REMOTE, overwrite_member_secret: true });
+    expect(r.structuredContent.ok).toBe(true);
+    expect(pushes().at(-1)!.text).toContain("'--provisioned' '--overwrite' '-y'");
   });
 });
 

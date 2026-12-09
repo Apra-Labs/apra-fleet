@@ -36,6 +36,7 @@ import type { Agent } from '../types.js';
 const HANDLER_FAILURES = {
   'bad-input': 'the input for this kind is not valid',
   'delivery-failed': 'the secret could not be delivered to the member',
+  'member-secret-exists': 'the member already holds a secret of this name that a provision push did not store (the member user set it, or it is a live secret); nothing was changed on the member. Pass overwrite_member_secret: true to replace it, or provision a secret with another name',
   'member-unreachable': 'the member could not be reached or started; check it with member_detail',
   'relay-unsupported': 'a relay member has no channel that delivers a secret without a command line, so it cannot be provisioned; use a remote (SSH) member',
   'secret-file-unavailable': 'could not write the token file on the member (SFTP unavailable, connection lost, or a disk or permission error in the member home); the token is sent only through that file. Check the member is reachable, its sshd has the SFTP subsystem, and its home is writable with free space, then try again',
@@ -107,6 +108,8 @@ export interface ProvisionKindInput {
   reason?: 'rejected';
   /** kb: never rewrite a remote member KB config that names another remote or uses its local store. */
   keep_member_kb?: boolean;
+  /** kb: replace a member secret of this name that a provision push did not store. */
+  overwrite_member_secret?: boolean;
 }
 
 /** What delivery changed on the member besides the secret, with fixed text. */
@@ -186,18 +189,18 @@ async function kbStep<T>(step: () => Promise<T>): Promise<T> {
  * core on the orchestrator first: the pushed record is a plain static secret
  * with allow and all members.
  */
-const kbHandler: ProvisionKindHandler<{ remote: string; keepMemberKb: boolean }> = {
+const kbHandler: ProvisionKindHandler<{ remote: string; keepMemberKb: boolean; overwriteMemberSecret: boolean }> = {
   parse: (input) => {
     let url: URL | null = null;
     try {
       if (input.remote) url = new URL(input.remote);
     } catch { /* reported below */ }
     if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) throw new ProvisionHandlerError('bad-input');
-    return { remote: input.remote as string, keepMemberKb: input.keep_member_kb === true };
+    return { remote: input.remote as string, keepMemberKb: input.keep_member_kb === true, overwriteMemberSecret: input.overwrite_member_secret === true };
   },
   prepare: (ctx) => kbStep(() => prepareKb(ctx.member, ctx.params.remote, ctx.secret, { keepMemberKb: ctx.params.keepMemberKb })),
   deliver: async (ctx) => {
-    const { verification: v, change } = await kbStep(() => deliverKb(ctx.member, ctx.params.remote, ctx.secret, ctx.value, ctx.expiresAt, { keepMemberKb: ctx.params.keepMemberKb }));
+    const { verification: v, change } = await kbStep(() => deliverKb(ctx.member, ctx.params.remote, ctx.secret, ctx.value, ctx.expiresAt, { keepMemberKb: ctx.params.keepMemberKb, overwriteMemberSecret: ctx.params.overwriteMemberSecret }));
     const extra = change ? { change } : {};
     return v === 'verified' ? { status: 'verified', ...extra } : { status: 'failed', reason: v, ...extra };
   },

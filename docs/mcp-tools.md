@@ -607,6 +607,7 @@ What it does for a local and a remote member, and its failure reasons, are in
 | `remote` | string | yes | KB server URL, http(s), as the member reaches it |
 | `reason` | `"rejected"` | no | The KB server refused the token: a live secret mints a new one before the push |
 | `keep_member_kb` | boolean | no | Remote member: refuse, before any mint, a member KB config set up for something else (another remote, this remote with its own token source, its local store, unreadable) instead of rewriting it |
+| `overwrite_member_secret` | boolean | no | Remote member: replace a secret of this name on the member that a provision push did not store (its user set it, or it is a live secret). Default: refused as `member-secret-exists`, nothing on the member changed. A secret an earlier push stored is always replaced |
 
 `structuredContent` is `{ok, member, kind, secret, expiresAt, secretKind, refreshAt, verification, memberChange}` (`refreshAt`: when to push again, expiresAt minus T; `secretKind`: live or static); act
 on `ok` and `verification`. A refusal is an error result whose
