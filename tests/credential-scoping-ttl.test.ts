@@ -15,7 +15,7 @@ import {
 import type { SSHExecResult } from '../src/types.js';
 
 // ---------------------------------------------------------------------------
-// Mocks — no real SSH
+// Mocks -- no real SSH
 // ---------------------------------------------------------------------------
 
 const { mockExecCommand } = vi.hoisted(() => ({
