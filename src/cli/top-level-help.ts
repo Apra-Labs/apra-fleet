@@ -49,7 +49,7 @@ Usage:
   apra-fleet kb profile [full|developer|custom <a,b>]  Show or set the KB tool profile for interactive sessions
   apra-fleet kb-server [--port <n>] [--generate-token] [--db <path>] [--token-file <path>]  Run the shared KB HTTP server (see 'kb-server --help')
   apra-fleet join --key <key> [--server <url>]  Join this device to a cloud workspace with a single-use key from the dashboard
-  apra-fleet spoke <origin-member-id>        Run as an outbound hub-connected spoke; requires apra-fleet join first
+  apra-fleet spoke <origin-member-id>        Run as an outbound hub-connected spoke (needs hub credentials with hubUrl and jwt)
   apra-fleet --version        Print version
   apra-fleet --help           Show this help`;
 }
