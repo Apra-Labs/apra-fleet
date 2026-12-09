@@ -477,12 +477,13 @@ export async function j12Live(ctx) {
     reg.code === 0 ? n0 > 0 && n1 === n0 : STATUS.SKIP, { runsBefore: n0, runsAfter: n1 });
 
   // Long-running task that outlives its token. On Windows the task wrapper is
-  // started through WMI (Win32_Process.Create), which gives it the user's real
-  // environment, not the sandbox's: it would run under the real profile. Not
-  // run there; see the README.
+  // started through WMI (Win32_Process.Create). Its task folder now comes from
+  // the launcher (inside the sandbox), but the process itself still gets the
+  // user's real registry environment (APPDATA, LOCALAPPDATA, TEMP), so it is
+  // not isolated from the real profile. Not run there; see the README.
   if (process.platform === 'win32') {
     ctx.rec(J, 'J12.4', 'a long_running task outliving its live token: monitor_task warns, a relaunch mints a fresh token', 'needs a sandbox that can isolate a WMI-started process', STATUS.SKIP,
-      { reason: 'on Windows the long_running wrapper starts via Win32_Process.Create with the real user environment, outside the sandbox profile' });
+      { reason: 'on Windows the long_running wrapper starts via Win32_Process.Create: its task folder is the sandbox one, but its environment is the real user profile' });
     return;
   }
   const lseed = uniqueValue('lrseed', ctx.tag).replace(/[^A-Za-z0-9-]/g, '');

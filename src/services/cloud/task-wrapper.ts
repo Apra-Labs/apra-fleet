@@ -157,9 +157,16 @@ export function generateTaskWrapperWindows(config: TaskConfig): string {
   const taskId = escapePowerShellArgInner(config.taskId);
 
   const lines: string[] = [
+    // The launcher passes the absolute task folder it wrote run.ps1 into.
+    // Win32_Process.Create starts this script with the user's registry
+    // environment, whose USERPROFILE can differ from the launcher's (the SSH
+    // session's): resolving it here again could write status.json and
+    // task.pid somewhere the launcher and monitor_task never look.
+    'param([string]$TaskDir)',
     "$ErrorActionPreference = 'Continue'",
     `$TaskId = '${taskId}'`,
-    '$TaskDir = "$env:USERPROFILE\\.fleet-tasks\\$TaskId"',
+    'if (-not $TaskDir) { $TaskDir = $PSScriptRoot }',
+    'if (-not $TaskDir) { $TaskDir = "$env:USERPROFILE\\.fleet-tasks\\$TaskId" }',
     `$MaxRetries = ${config.maxRetries}`,
     `$ActivityInterval = ${config.activityIntervalSec}`,
     'New-Item -Path $TaskDir -ItemType Directory -Force | Out-Null',

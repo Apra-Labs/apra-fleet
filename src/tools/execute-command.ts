@@ -463,7 +463,12 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
       const scriptB64 = Buffer.from(wrapperScript, 'utf-8').toString('base64');
       const taskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
       const runPs1 = `${taskDir}\\run.ps1`;
-      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}"`;
+      // $env:USERPROFILE is expanded HERE, in the launcher's environment, and
+      // the absolute folder is handed to the wrapper: the WMI-started wrapper
+      // gets the user's registry environment, whose USERPROFILE may differ, so
+      // it must not resolve the folder itself (the launch would then wait for
+      // a task.pid that appears elsewhere and report "did not start").
+      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}" -TaskDir "${taskDir}"`;
       launchCmd = wrapPowerShellEncoded([
         `New-Item -Path "${taskDir}" -ItemType Directory -Force | Out-Null`,
         `[IO.File]::WriteAllBytes("${runPs1}", [Convert]::FromBase64String('${scriptB64}'))`,
