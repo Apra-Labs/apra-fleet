@@ -1893,8 +1893,8 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
         "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "10832cc5efb1728b889edbdda4a041fbefb8097a",
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "b6adcc9547dc0de7f1a6be1afad9f2c9600f7fc5"
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "4f3e42a59f097c20da7224f40f85889dea64d786",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de"
       }
     },
     {
@@ -2224,7 +2224,7 @@
       "updated_at": "2026-11-26T03:02:16.392Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "b6adcc9547dc0de7f1a6be1afad9f2c9600f7fc5",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de",
         "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "7308dcd6410c6258ba647cc21f77f776d497ae5f"
       }
     },
@@ -3291,7 +3291,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T07:20:56.090Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "2e0eb0f6195a234fcd12a6e37dd8c47a4a81f799",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "4f3e42a59f097c20da7224f40f85889dea64d786",
         "packages/apra-fleet-se/src/supervisor/api.mjs": "c9afb4199e5724850475319ef518b8eee5c0595a",
         "packages/apra-fleet-se/src/supervisor/beads-pushed-check.mjs": "07387e4a6de88ebf893c24ddf804a9ddfef30c8d",
         "packages/apra-fleet-se/src/supervisor/lib/exec-bd.mjs": "3f6fcf37dba5915b935d066e0346df5a08cf4a6a"
@@ -5641,7 +5641,7 @@
       "updated_at": "2026-11-25T22:48:33.576Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "e3e0e0b85668c4d7d11bf39127299b2911178a5a",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "b6adcc9547dc0de7f1a6be1afad9f2c9600f7fc5",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de",
         "packages/apra-fleet-se/test/mock-sprint-analysis-persisted.test.mjs": "7e7b6cac58d8a7063a71acccb6d0c653e2695f72"
       }
     },
