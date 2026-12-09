@@ -1,6 +1,9 @@
 import path from 'node:path';
 import {
   buildLiveInvocation,
+  helperScriptAclWarning,
+  helperScriptFiles,
+  helperScriptWritableByOthers,
   LiveSecretError,
   runLiveSecret,
   type LiveToken,
@@ -125,6 +128,33 @@ function backoffError(name: string, entry: CacheEntry): LiveSecretError {
   );
 }
 
+/** Script-file helpers warned about (Windows ACL) in this process. */
+const aclWarned = new Set<string>();
+
+/**
+ * Before every run of a script-file helper: on Linux/macOS a script (or its
+ * folder) another user can write is refused (script-unsafe), because it runs
+ * with the bound secrets in its environment. On Windows the ACL check is
+ * best-effort: a warning in the fleet log, once per secret per process (the
+ * CLI prints it at registration).
+ */
+function checkHelperScriptPermissions(record: LiveSecretRecord): void {
+  if (record.inline !== undefined || !record.program) return;
+  for (const file of helperScriptFiles(record.program, record.args ?? [])) {
+    if (process.platform === 'win32') {
+      if (aclWarned.has(record.name)) return;
+      const warning = helperScriptAclWarning(file);
+      if (warning) {
+        aclWarned.add(record.name);
+        appendLogRecord('warn', { tag: 'live-secret', msg: `live secret "${record.name}": ${warning}` });
+      }
+      continue;
+    }
+    const reason = helperScriptWritableByOthers(file);
+    if (reason) throw new LiveSecretError(record.name, 'script-unsafe', reason);
+  }
+}
+
 /**
  * Run the live secret's script once, with its bound secrets in env. Used by the
  * registration test and by the cache. A bound secret that has expired is still
@@ -133,6 +163,7 @@ function backoffError(name: string, entry: CacheEntry): LiveSecretError {
  */
 export async function mintLiveSecret(record: LiveSecretRecord): Promise<LiveToken> {
   const name = record.name;
+  checkHelperScriptPermissions(record);
   const env: Record<string, string> = {};
   for (const { env: envName, secret } of record.bindings) {
     let bound: ReturnType<typeof readBoundSecret>;

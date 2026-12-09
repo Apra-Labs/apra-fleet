@@ -263,6 +263,7 @@ export function findOnAbsoluteWindowsPath(name: string, exts: readonly string[],
 const SYSTEM_TOOLS = {
   cmd: 'System32\\cmd.exe',
   taskkill: 'System32\\taskkill.exe',
+  icacls: 'System32\\icacls.exe',
   powershell: 'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
 } as const;
 

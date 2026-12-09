@@ -19,7 +19,7 @@ import {
   type LiveSecretSpec,
 } from '../services/credential-store.js';
 import { mintLiveSecret } from '../services/live-secret-cache.js';
-import { LiveSecretError } from '../services/live-secret-runner.js';
+import { helperScriptAclWarning, helperScriptFiles, LiveSecretError } from '../services/live-secret-runner.js';
 import { hasMemberInstallMarker } from './install-guard.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -165,6 +165,13 @@ async function handleLive(args: string[]): Promise<void> {
   }
   try {
     const record = prepareLiveSecret(name, spec);
+    // Windows: the helper script's ACL is checked best-effort; say so loudly.
+    if (process.platform === 'win32' && record.program) {
+      for (const file of helperScriptFiles(record.program, record.args ?? [])) {
+        const warning = helperScriptAclWarning(file);
+        if (warning) console.error(warning);
+      }
+    }
     const minted = await mintLiveSecret(record);
     saveLiveSecret(record);
     console.log(`OK: expires ${minted.expiresAt}`);

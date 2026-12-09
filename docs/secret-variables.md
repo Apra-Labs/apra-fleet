@@ -256,6 +256,14 @@ nothing on stdin. It prints one JSON object on stdout and exits 0:
 - `expires_at`: ISO 8601 with an explicit zone (`Z` or `+hh:mm`), in the future.
 - Limits: 64 KiB of stdout, and 30 seconds, after which the whole process tree is killed.
   A non-zero exit, a timeout, too much output, invalid JSON or a bad field is a failed run.
+- Who can change a script file: it runs with the bound secrets in its environment. On
+  Linux and macOS, before registration and every run, the script (and any absolute
+  path argument that is a file) is refused (`script-unsafe`) when other users can
+  write it, when a group other than your own primary group can write it, when another
+  user (not root) owns it, or when its folder is writable by others without the
+  sticky bit. On Windows the check is best-effort: `secret --live` prints a
+  `WARNING:` and the fleet log records one when `icacls` shows Everyone, Users or
+  Authenticated Users with write access.
 
 ### The test at registration
 

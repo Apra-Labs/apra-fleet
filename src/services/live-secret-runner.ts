@@ -55,6 +55,7 @@ export type LiveSecretReasonCode =
   | 'bound-secret-missing'
   | 'bound-secret-unreadable'
   | 'backoff'
+  | 'script-unsafe'
   | 'unexpected';
 
 export class LiveSecretError extends Error {
@@ -215,6 +216,86 @@ export function placeholdersInLiteralText(script: string, platform: NodeJS.Platf
     if (literal.some(([s, e]) => at > s && at < e)) names.add(m[2]);
   }
   return [...names];
+}
+
+/** The files a script-file helper runs: the program and any argument that is an absolute path to an existing file. */
+export function helperScriptFiles(program: string, args: string[] = []): string[] {
+  const files = [program];
+  for (const a of args) {
+    if (!path.isAbsolute(a)) continue;
+    try { if (fs.statSync(a).isFile()) files.push(a); } catch { /* not a file */ }
+  }
+  return files;
+}
+
+/** What helperScriptWritableByOthers reads. Injected by tests. */
+export interface ScriptPermDeps {
+  stat: (p: string) => { mode: number; uid: number; gid: number };
+  uid: number | undefined;
+  /** This process's primary group: a user-private group (umask 002) may write. */
+  gid: number | undefined;
+}
+
+const DEFAULT_PERM_DEPS: ScriptPermDeps = {
+  stat: (p) => fs.statSync(p),
+  uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
+  gid: typeof process.getgid === 'function' ? process.getgid() : undefined,
+};
+
+/**
+ * POSIX: why a helper script must not run because another user could change
+ * it, or null. The script mints a token with the bound secrets in its
+ * environment, so a file (or a folder holding it) another user can write is a
+ * way to read those secrets. Refused: a file writable by other users, or by a
+ * group other than this user's primary group (umask 002 leaves user-private
+ * groups writable),
+ * a file owned by a user other than this one or root, and a folder writable
+ * by others without the sticky bit. Names the path, never a value.
+ */
+export function helperScriptWritableByOthers(file: string, deps: ScriptPermDeps = DEFAULT_PERM_DEPS): string | null {
+  let st: { mode: number; uid: number; gid: number };
+  try { st = deps.stat(file); } catch { return null; } // a missing file fails at launch
+  const mode = (st.mode & 0o7777).toString(8).padStart(4, '0');
+  if (st.mode & 0o002) return `helper script ${file} is writable by other users (mode ${mode}): chmod go-w ${file}`;
+  if ((st.mode & 0o020) && st.gid !== deps.gid) return `helper script ${file} is writable by group ${st.gid}, not this user's own group (mode ${mode}): chmod g-w ${file}`;
+  if (deps.uid !== undefined && st.uid !== deps.uid && st.uid !== 0) return `helper script ${file} is owned by another user (uid ${st.uid})`;
+  const dir = path.dirname(file);
+  try {
+    const d = deps.stat(dir);
+    if ((d.mode & 0o002) && !(d.mode & 0o1000)) return `the folder ${dir} holding helper script ${file} is writable by other users without the sticky bit: move the script`;
+  } catch { /* folder unreadable: the launch reports it */ }
+  return null;
+}
+
+/** The principals whose write access to a helper script means any local user can change it. */
+const BROAD_PRINCIPALS = /^(Everyone|BUILTIN\\Users|NT AUTHORITY\\Authenticated Users)$/i;
+const WRITE_RIGHTS = /\((F|M|W|WD|AD|GA|GW)\)/;
+
+/**
+ * Windows, best-effort: a warning when `icacls` shows Everyone, Users or
+ * Authenticated Users with write access to the helper script, else null.
+ * Only those well-known (English) names are recognized; any failure to run or
+ * read icacls gives null. Exported for tests (`output` replaces running icacls).
+ */
+export function helperScriptAclWarning(file: string, output?: string): string | null {
+  let text = output;
+  if (text === undefined) {
+    const icacls = windowsSystemTool('icacls');
+    if (!icacls) return null;
+    try {
+      text = execFileSync(icacls, [file], { encoding: 'utf8', windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return null;
+    }
+  }
+  const broad: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.startsWith(file) ? raw.slice(file.length) : raw;
+    const m = /^\s*(.+?):((?:\([A-Z,]+\))+)\s*$/.exec(line);
+    if (m && BROAD_PRINCIPALS.test(m[1].trim()) && WRITE_RIGHTS.test(m[2])) broad.push(m[1].trim());
+  }
+  if (broad.length === 0) return null;
+  return `WARNING: helper script ${file} is writable by ${[...new Set(broad)].join(', ')}: any local user can change what it runs with the bound secrets. Remove that access (icacls "${file}" /remove:g Users) or move the script to a folder only you can write.`;
 }
 
 /** True for a program Windows can only start through cmd.exe. */
