@@ -4,139 +4,163 @@ import os from 'node:os';
 import path from 'node:path';
 
 // FLEET_DIR (src/paths.ts) reads APRA_FLEET_DATA_DIR once at module load
-// time -- same eager-evaluation shape as jwt.ts's KEY_PATH and
-// http-transport.ts's DEFAULT_HOST -- so a fresh tmp dir + dynamic
-// re-import per test is required, not a plain env var set after import.
+// time, so a fresh tmp dir + dynamic re-import per test is required.
 let tmpDataDir: string;
 let joinMod: typeof import('../src/cli/join.js');
+let deviceMod: typeof import('../src/services/cloud-device.js');
 
 beforeEach(async () => {
   tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-join-test-'));
   process.env.APRA_FLEET_DATA_DIR = tmpDataDir;
   vi.resetModules();
   joinMod = await import('../src/cli/join.js');
+  deviceMod = await import('../src/services/cloud-device.js');
+  // Keep the test out of the real home: skip creating the default member folder.
+  const realMkdir = fs.mkdirSync;
+  vi.spyOn(fs, 'mkdirSync').mockImplementation(((p: fs.PathLike, o?: any) =>
+    String(p).endsWith('default-member') ? undefined : realMkdir(p, o)) as typeof fs.mkdirSync);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete process.env.APRA_FLEET_DATA_DIR;
-  delete process.env.APRA_FLEET_HUB_URL;
+  process.exitCode = 0;
   vi.resetModules();
   fs.rmSync(tmpDataDir, { recursive: true, force: true });
 });
 
-function fakeDeps(fetchImpl: typeof fetch) {
-  return { fetch: fetchImpl };
+// The cloud's strict join schema (backend devices service: joinBodySchema,
+// deviceFactsSchema). Unknown keys are refused with a 400.
+const JOIN_KEYS = ['joinToken', 'installId', 'facts', 'defaultMemberFolder'];
+const FACT_REQUIRED = ['hostname', 'osUser', 'os', 'homeDir', 'agentVersion', 'llmProviders'];
+const FACT_ALLOWED = [...FACT_REQUIRED, 'osVersion', 'arch', 'shells', 'ip', 'vpn', 'attributes'];
+const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
+
+const KEY = 'K7Q2-PLMN-8XZR-4TUV-W9AB';
+const OK_BODY = {
+  workspaceId: 'ws-1',
+  device: { id: 'dev-1', name: 'build-box' },
+  credential: 'device-credential-jwt',
+  defaultMember: { id: 'm-1' },
+};
+
+function okFetch(body: unknown = OK_BODY) {
+  return vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => body });
 }
 
-// A fleet-dashboard member JWT is a real signed JWT; join.ts only decodes
-// the payload locally (it has no way to verify the signature -- only
-// fleet-dashboard's backend can), so a fake unsigned header.payload.sig
-// with the right claims shape is a faithful test double.
-function fakeMemberJwt(claims: { sub: string; ws: string }): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
-  return `${header}.${payload}.fake-signature`;
-}
-
-describe('apra-fleet join <member-jwt> (apra-fleet-6bf)', () => {
-  it('prints usage and sets a non-zero exit code when no token is given', async () => {
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await joinMod.runJoin([], fakeDeps(vi.fn() as any));
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
-    expect(process.exitCode).toBe(1);
-    process.exitCode = 0;
-    errorSpy.mockRestore();
+describe('parseJoinArgs', () => {
+  it('accepts --key and --server, trimming a trailing slash', () => {
+    expect(joinMod.parseJoinArgs(['--key', KEY, '--server', 'https://x.example.com/']))
+      .toEqual({ key: KEY, server: 'https://x.example.com' });
   });
 
-  it('rejects a malformed token before making any network call', async () => {
+  it('accepts a positional key and defaults the server', () => {
+    expect(joinMod.parseJoinArgs([KEY])).toEqual({ key: KEY, server: 'https://api.fleet.apralabs.com' });
+  });
+
+  it('refuses a missing key, a flag without a value, an unknown flag and a bad URL', () => {
+    expect(joinMod.parseJoinArgs([])).toMatch(/key is required/);
+    expect(joinMod.parseJoinArgs(['--key'])).toMatch(/needs a value/);
+    expect(joinMod.parseJoinArgs(['--hub-url', 'x', KEY])).toMatch(/unknown option/);
+    expect(joinMod.parseJoinArgs([KEY, '--server', 'ftp://x'])).toMatch(/http\(s\) URL/);
+  });
+});
+
+describe('apra-fleet join --key', () => {
+  it('prints usage and exits non-zero without a key, making no request', async () => {
     const fetchMock = vi.fn();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await joinMod.runJoin(['not-a-jwt'], fakeDeps(fetchMock));
-
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid member JWT'));
-    expect(fetchMock).not.toHaveBeenCalled();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin([], { fetch: fetchMock });
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('Usage: apra-fleet join --key'));
     expect(process.exitCode).toBe(1);
-    process.exitCode = 0;
-    errorSpy.mockRestore();
-  });
-
-  it('rejects a token whose payload is missing ws/sub claims', async () => {
-    const badToken = `${Buffer.from('{}').toString('base64url')}.${Buffer.from('{}').toString('base64url')}.sig`;
-    const fetchMock = vi.fn();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await joinMod.runJoin([badToken], fakeDeps(fetchMock));
-
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('missing workspace (ws) or member (sub) claim'));
     expect(fetchMock).not.toHaveBeenCalled();
-    process.exitCode = 0;
-    errorSpy.mockRestore();
   });
 
-  it('calls fleet-dashboard connect with the decoded workspace/member ids and stores credentials locally', async () => {
-    const token = fakeMemberJwt({ sub: 'member-1', ws: 'ws-1' });
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ member: { id: 'member-1', name: 'alice' } }),
-    });
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-
-    await joinMod.runJoin([token, '--hub-url', 'https://custom-dashboard.example.com'], fakeDeps(fetchMock));
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://custom-dashboard.example.com/v1/ws/ws-1/members/member-1/connect',
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
-      }),
-    );
-
-    const stored = JSON.parse(fs.readFileSync(joinMod.HUB_CREDENTIALS_PATH, 'utf-8'));
-    expect(stored).toEqual({
-      hubUrl: 'https://custom-dashboard.example.com',
-      machineId: 'member-1',
-      workspaceId: 'ws-1',
-      jwt: token,
-    });
-    logSpy.mockRestore();
-  });
-
-  it('defaults to APRA_FLEET_HUB_URL env var, then the public dashboard URL, when --hub-url is omitted', async () => {
-    process.env.APRA_FLEET_HUB_URL = 'https://env-dashboard.example.com';
-    const token = fakeMemberJwt({ sub: 'm', ws: 'ws' });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ member: { id: 'm' } }) });
+  it('posts a schema-shaped body to /v1/devices/join', async () => {
+    const fetchMock = okFetch();
     vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
 
-    await joinMod.runJoin([token], fakeDeps(fetchMock));
-
-    expect(fetchMock).toHaveBeenCalledWith('https://env-dashboard.example.com/v1/ws/ws/members/m/connect', expect.anything());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://cloud.example.com/v1/devices/join');
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBeUndefined();
+    const body = JSON.parse(init.body);
+    expect(Object.keys(body).sort()).toEqual([...JOIN_KEYS].sort());
+    expect(body.joinToken).toBe(KEY);
+    expect(body.installId).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    for (const k of FACT_REQUIRED) expect(body.facts).toHaveProperty(k);
+    for (const k of Object.keys(body.facts)) expect(FACT_ALLOWED).toContain(k);
+    expect(['windows', 'macos', 'linux']).toContain(body.facts.os);
+    expect(body.facts.arch).toBe(process.arch);
+    expect(body.facts.homeDir).toMatch(ABSOLUTE);
+    expect(body.facts.agentVersion.length).toBeGreaterThan(0);
+    expect(body.facts.agentVersion.length).toBeLessThanOrEqual(64);
+    expect(body.defaultMemberFolder).toMatch(ABSOLUTE);
+    expect(body.defaultMemberFolder.startsWith('~')).toBe(false);
+    expect(body.defaultMemberFolder).toBe(path.join(os.homedir(), '.apra-fleet', 'default-member'));
   });
 
-  it('reports a clear error and sets exitCode=1 when fleet-dashboard rejects the token', async () => {
-    const token = fakeMemberJwt({ sub: 'member-1', ws: 'ws-1' });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401, statusText: 'Unauthorized', text: async () => '{"error":"invalid_token"}' });
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('stores the device credential without the key and reuses the install id', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const first = okFetch();
+    await joinMod.runJoin([KEY], { fetch: first });
 
-    await joinMod.runJoin([token], fakeDeps(fetchMock));
+    const raw = fs.readFileSync(deviceMod.HUB_CREDENTIALS_PATH, 'utf-8');
+    expect(raw).not.toContain(KEY);
+    const stored = JSON.parse(raw);
+    const installId = JSON.parse(first.mock.calls[0][1].body).installId;
+    expect(stored).toEqual({
+      server: 'https://api.fleet.apralabs.com',
+      workspaceId: 'ws-1',
+      deviceId: 'dev-1',
+      installId,
+      credential: 'device-credential-jwt',
+    });
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(deviceMod.HUB_CREDENTIALS_PATH).mode & 0o777).toBe(0o600);
+    }
+    expect(log).toHaveBeenCalledWith('Joined workspace ws-1 as device build-box');
+    expect(log.mock.calls.flat().join('\n')).not.toContain('device-credential-jwt');
+    expect(process.exitCode ?? 0).toBe(0);
 
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('401'));
+    const second = okFetch();
+    await joinMod.runJoin([KEY], { fetch: second });
+    expect(JSON.parse(second.mock.calls[0][1].body).installId).toBe(installId);
+  });
+
+  it('explains a 401 (key wrong, used or expired), exits non-zero and stores nothing', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => '{"error":"invalid_join_token"}' });
+    await joinMod.runJoin([KEY], { fetch: fetchMock });
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/wrong, already used, or expired/));
     expect(process.exitCode).toBe(1);
-    process.exitCode = 0;
-    expect(fs.existsSync(joinMod.HUB_CREDENTIALS_PATH)).toBe(false);
-    errorSpy.mockRestore();
+    expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
   });
 
-  it('reports a clear error and sets exitCode=1 when fleet-dashboard is unreachable', async () => {
-    const token = fakeMemberJwt({ sub: 'member-1', ws: 'ws-1' });
+  it('explains a 409 (install already joined)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 409, text: async () => '' });
+    await joinMod.runJoin([KEY], { fetch: fetchMock });
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('already joined'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('shows the server message on a 400', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => '{"error":"invalid_request","message":"facts.x: unrecognized"}' });
+    await joinMod.runJoin([KEY], { fetch: fetchMock });
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('facts.x: unrecognized'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('reports a network failure and exits non-zero', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchMock = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await joinMod.runJoin([token], fakeDeps(fetchMock));
-
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Could not reach fleet-dashboard'));
+    await joinMod.runJoin([KEY], { fetch: fetchMock });
+    expect(err).toHaveBeenCalledWith(expect.stringContaining('Could not reach https://api.fleet.apralabs.com'));
     expect(process.exitCode).toBe(1);
-    process.exitCode = 0;
-    errorSpy.mockRestore();
+    expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
   });
 });

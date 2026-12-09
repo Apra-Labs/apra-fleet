@@ -1,28 +1,22 @@
 /**
- * `apra-fleet join <member-jwt>` (apra-fleet-6bf, superseding apra-fleet-us9.5/
- * fnz.4's hub-service-based flow): activates a device using a member JWT
- * that a human already obtained out-of-band from fleet-dashboard
- * (POST /v1/ws/:id/members via the dashboard UI, per the AGREED "1b" flow in
- * docs/bootstrap-sync-design-proposal.md -- fleet-dashboard has no
- * short-lived exchange-token endpoint yet, so the long-lived member JWT
- * itself is the credential handed to the device).
- *
- * This calls fleet-dashboard's POST /v1/ws/:id/members/:mid/connect
- * (docs/api-contract.md "Members (JWT-scoped agents)") -- documented as
- * "apra-fleet.exe's first call after registration", which both validates the
- * token (rejecting an unknown/revoked/wrong-workspace/wrong-member token
- * before anything is stored locally) and flips the member's status from
- * "awaiting-connect" to "online" server-side. workspaceId and memberId are
- * read off the token's own `ws`/`sub` claims (decoded, not
- * cryptographically verified -- fleet-dashboard is the only party that can
- * verify the signature; an invalid token simply gets rejected by connect).
+ * `apra-fleet join --key <key> [--server <url>]`: joins this device to a
+ * cloud workspace with a single-use key copied from the dashboard, then
+ * stores the device credential (never the key) in hub-credentials.json.
+ * The running apra-fleet server heartbeats with it (services/cloud-device.ts).
  */
 import fs from 'node:fs';
-import path from 'node:path';
-import { FLEET_DIR } from '../paths.js';
+import {
+  DEFAULT_CLOUD_SERVER,
+  HUB_CREDENTIALS_PATH,
+  collectDeviceFacts,
+  defaultMemberFolder,
+  getOrCreateInstallId,
+  writeDeviceCredentials,
+} from '../services/cloud-device.js';
 
-export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
+export { HUB_CREDENTIALS_PATH };
 
+/** Credential shape of an older, retired join flow; read only by legacy readers. */
 export interface HubCredentials {
   hubUrl: string;
   machineId: string;
@@ -36,78 +30,98 @@ export interface JoinDeps {
 
 const realDeps: JoinDeps = { fetch: (...a) => globalThis.fetch(...a) };
 
-interface MemberJwtClaims {
-  sub?: string;
-  ws?: string;
+const USAGE = 'Usage: apra-fleet join --key <key> [--server <url>]';
+
+export interface JoinArgs {
+  key: string;
+  server: string;
 }
 
-function decodeMemberJwtClaims(token: string): MemberJwtClaims {
-  const parts = token.split('.');
-  if (parts.length !== 3) {
-    throw new Error('token is not a valid JWT (expected header.payload.signature)');
+/** Parses join args. Returns an error string on bad input. */
+export function parseJoinArgs(args: string[]): JoinArgs | string {
+  let key: string | undefined;
+  let server = DEFAULT_CLOUD_SERVER;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--key' || a === '--server') {
+      const v = args[i + 1];
+      if (!v || v.startsWith('--')) return `${a} needs a value`;
+      if (a === '--key') key = v; else server = v;
+      i++;
+    } else if (a.startsWith('--')) {
+      return `unknown option ${a}`;
+    } else if (key === undefined) {
+      key = a;
+    } else {
+      return `unexpected argument ${a}`;
+    }
   }
-  const payload = Buffer.from(parts[1], 'base64url').toString('utf-8');
-  return JSON.parse(payload) as MemberJwtClaims;
+  if (!key) return 'a join key is required';
+  server = server.replace(/\/+$/, '');
+  if (!/^https?:\/\/[^\s/]+/.test(server)) return `--server must be an http(s) URL, got "${server}"`;
+  return { key: key.trim(), server };
+}
+
+function fail(msg: string): void {
+  console.error(msg);
+  process.exitCode = 1;
 }
 
 export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promise<void> {
-  const token = args[0];
-  if (!token) {
-    console.error('Usage: apra-fleet join <member-jwt> [--hub-url <url>]');
-    process.exitCode = 1;
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(`${USAGE}\n\nJoins this device to a fleet workspace with a single-use key from the dashboard.`);
     return;
   }
+  const parsed = parseJoinArgs(args);
+  if (typeof parsed === 'string') return fail(`${parsed}\n${USAGE}`);
+  const { key, server } = parsed;
 
-  const hubUrlIdx = args.indexOf('--hub-url');
-  const hubUrl = hubUrlIdx !== -1 && args[hubUrlIdx + 1]
-    ? args[hubUrlIdx + 1]
-    : (process.env.APRA_FLEET_HUB_URL ?? 'https://fleet.apralabs.com');
-
-  let claims: MemberJwtClaims;
+  let facts;
   try {
-    claims = decodeMemberJwtClaims(token);
+    facts = collectDeviceFacts();
   } catch (err: any) {
-    console.error(`Invalid member JWT: ${err.message}`);
-    process.exitCode = 1;
-    return;
+    return fail(`Join failed: ${err.message}`);
   }
-
-  if (!claims.ws || !claims.sub) {
-    console.error('Invalid member JWT: missing workspace (ws) or member (sub) claim');
-    process.exitCode = 1;
-    return;
-  }
-
-  const workspaceId = claims.ws;
-  const memberId = claims.sub;
+  const installId = getOrCreateInstallId();
+  const memberFolder = defaultMemberFolder();
 
   let response: Response;
   try {
-    response = await deps.fetch(`${hubUrl}/v1/ws/${workspaceId}/members/${memberId}/connect`, {
+    response = await deps.fetch(`${server}/v1/devices/join`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({}),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ joinToken: key, installId, facts, defaultMemberFolder: memberFolder }),
     });
   } catch (err: any) {
-    console.error(`Could not reach fleet-dashboard at ${hubUrl}: ${err.message}`);
-    process.exitCode = 1;
-    return;
+    return fail(`Could not reach ${server}: ${err?.message ?? err}`);
   }
 
+  if (response.status === 401) {
+    return fail('Join failed: the key was not accepted (it is wrong, already used, or expired). Create a new key in the dashboard and run join again.');
+  }
+  if (response.status === 409) {
+    return fail('Join failed: this install is already joined to a workspace. Remove or replace the device in the dashboard, then join again with a new key.');
+  }
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    console.error(`Enrollment failed (${response.status}): ${body || response.statusText}`);
-    process.exitCode = 1;
-    return;
+    const text = await response.text().catch(() => '');
+    return fail(`Join failed (${response.status}): ${text.slice(0, 500) || response.statusText}`);
   }
 
-  const result = await response.json() as { member: { id: string; name?: string } };
+  const result = await response.json().catch(() => null) as
+    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string } | null;
+  if (!result?.workspaceId || !result.device?.id || !result.credential) {
+    return fail('Join failed: the server response is missing workspaceId, device or credential.');
+  }
 
-  fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
-  const credentials: HubCredentials = { hubUrl, machineId: memberId, workspaceId, jwt: token };
-  fs.writeFileSync(HUB_CREDENTIALS_PATH, JSON.stringify(credentials, null, 2), { mode: 0o600 });
+  try { fs.mkdirSync(memberFolder, { recursive: true }); } catch { /* best-effort */ }
+  writeDeviceCredentials({
+    server,
+    workspaceId: result.workspaceId,
+    deviceId: result.device.id,
+    installId,
+    credential: result.credential,
+  });
 
-  console.log(`Enrolled machine ${result.member.id} in workspace ${workspaceId}.`);
-  console.log(`Hub credentials stored at ${HUB_CREDENTIALS_PATH}.`);
-  console.log('Spoke mode (outbound hub connectivity) is not yet built -- this credential is stored for that future use.');
+  console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
+  console.log('A running apra-fleet server keeps this device connected (heartbeat every 2 minutes).');
 }
