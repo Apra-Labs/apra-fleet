@@ -21,12 +21,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec } from 'node:child_process';
 
 import { verifyBeadsIdentity } from '../fleet-sprint/beads-identity-check.mjs';
 import { invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures, clearDegradedSyncRecords } from '../fleet-sprint/dolt-sync.mjs';
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { bdChildEnv } from './helpers/bd-replay.mjs';
+import { run, runOrThrow } from './helpers/real-bd-run.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
@@ -68,20 +68,6 @@ function createSandbox() {
     };
     delete env.BEADS_ACTOR;
     return { root, env, dirs: { A: path.join(root, 'A'), B: path.join(root, 'B'), C: path.join(root, 'C') }, remote: path.join(root, 'o.git') };
-}
-
-function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 // A: backlog clone of the origin with beads pushed to git+<origin>. B: clone

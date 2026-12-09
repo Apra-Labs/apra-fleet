@@ -72,6 +72,8 @@ function envWith(dir, extra) {
 }
 
 function killTree(child) {
+    // Never by pid after the child exited: Windows may have reused the number.
+    if (child.exitCode !== null || child.signalCode !== null) return;
     if (IS_WIN) spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
     else { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
 }
