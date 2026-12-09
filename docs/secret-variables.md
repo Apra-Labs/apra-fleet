@@ -67,6 +67,8 @@ Both report when existing restrictions were kept (`Kept existing restrictions: .
 
 Example: with `deny` on `tok`, `curl -H {{secret.tok}} https://example.com` is blocked and `echo {{secret.tok}}` runs.
 
+A blocked command, like every other `execute_command` refusal of a secret (missing, expired, not shared with the member, a failed live helper), is an MCP error whose text starts with `[FAIL] <code>: `, for example `[FAIL] E-SECRET-POLICY-DENY: Blocked: ...`. See [execute_command](mcp-tools.md) for the codes.
+
 This is a word check, not a network firewall:
 
 - A script that calls `curl` or `git push` inside itself is not blocked unless `command` or `restart_command` also has a listed word.

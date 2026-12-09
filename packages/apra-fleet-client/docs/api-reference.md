@@ -455,10 +455,15 @@ with no members registered too.
 A live secret is registered from the CLI only (`apra-fleet secret --live`).
 `executeCommand` resolves `{{secret.NAME}}` for one, minting if needed; a failed
 mint is a failed call whose text carries `E-LIVE-SECRET`, the name and the reason.
+Every `{{secret.NAME}}` refusal is an MCP error (`isError`) with `structuredContent.reason`
+`secret_refused` and a stable `code` (`E-SECRET-NOT-FOUND`, `E-SECRET-EXPIRED`,
+`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
+`commandFailureOf()` returns it as `{ reason, message, code }` and `FleetWorkflow.command()`
+throws a `CommandError` whose `details` carry both.
 Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,
 `credentialStoreUpdate` and `credentialStoreDelete` refuse its name, and
 `credentialStoreDelete` also refuses a secret bound to one
-(`secret is in use by: <live secrets>`). `credentialStoreList` marks one with
+(`secret '<name>' is in use by: <live secrets>`). `credentialStoreList` marks one with
 `kind: "live"`. A secret bound to a live secret stays when it expires, and
 `credentialStoreUpdate` refuses it until it has a new value. `credentialStoreSet`
 refuses a session value (`persist: false`) for a bound name. Every deny policy a command names, static or live, is checked before any live secret's script runs.

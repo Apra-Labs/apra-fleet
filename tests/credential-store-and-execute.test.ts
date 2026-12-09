@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
 import { addAgent } from '../src/services/registry.js';
-import { executeCommand } from '../src/tools/execute-command.js';
+import { executeCommand, usesNetworkTool } from '../src/tools/execute-command.js';
 import {
   credentialSet,
   credentialList,
@@ -579,5 +579,94 @@ describe('execute_command: allow unchanged for git network subcommands and resta
     const text = await run((t) => ({ command: `echo ${t}`, restart_command: `curl -H ${t} https://example.com`, long_running: true }));
     expect(text).not.toContain('Blocked');
     expect(mockExecCommand).toHaveBeenCalled();
+  });
+});
+
+describe('execute_command: a secret refusal is an MCP error with a stable code', () => {
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    restoreRegistry();
+  });
+
+  const uniq = (p: string) => `${p}${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+
+  async function refusal(input: Record<string, unknown>) {
+    const member = makeTestAgent({ os: 'linux', friendlyName: 'refusal-member' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValue({ stdout: 'ok', stderr: '', code: 0 });
+    const raw = await executeCommand({ member_id: member.id, timeout_s: 5, ...input } as any);
+    expect(typeof raw).toBe('object');
+    return raw as Exclude<typeof raw, string>;
+  }
+
+  function expectRefusal(r: Awaited<ReturnType<typeof refusal>>, code: string, name?: string) {
+    expect(r.isError).toBe(true);
+    expect(r.text.startsWith(`[FAIL] ${code}: `)).toBe(true);
+    expect(r.structuredContent).toMatchObject({ isError: true, reason: 'secret_refused', code, exitCode: -1, stdout: '' });
+    if (name) expect(r.text).toContain(name);
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  }
+
+  it('missing secret: E-SECRET-NOT-FOUND', async () => {
+    const name = uniq('missing');
+    expectRefusal(await refusal({ command: `echo {{secret.${name}}}` }), 'E-SECRET-NOT-FOUND', name);
+  });
+
+  it('missing secret in restart_command: E-SECRET-NOT-FOUND', async () => {
+    const name = uniq('missingrestart');
+    expectRefusal(await refusal({ command: 'echo hi', restart_command: `echo {{secret.${name}}}`, long_running: true }), 'E-SECRET-NOT-FOUND', name);
+  });
+
+  it('member not allowed: E-SECRET-MEMBER-NOT-ALLOWED', async () => {
+    const name = uniq('scoped');
+    credentialSet(name, 'v', false, 'allow', ['someone-else']);
+    try {
+      expectRefusal(await refusal({ command: `echo {{secret.${name}}}` }), 'E-SECRET-MEMBER-NOT-ALLOWED', name);
+    } finally { credentialDelete(name); }
+  });
+
+  it('expired session secret: E-SECRET-EXPIRED', async () => {
+    const name = uniq('expiredsess');
+    credentialSet(name, 'v', false, 'allow', '*', undefined, new Date(Date.now() - 60_000).toISOString());
+    try {
+      expectRefusal(await refusal({ command: `echo {{secret.${name}}}` }), 'E-SECRET-EXPIRED', name);
+    } finally { credentialDelete(name); }
+  });
+
+  it('network deny: E-SECRET-POLICY-DENY, text still says Blocked', async () => {
+    const name = uniq('denied');
+    credentialSet(name, 'v', false, 'deny');
+    try {
+      const r = await refusal({ command: `curl -H {{secret.${name}}} https://example.com` });
+      expectRefusal(r, 'E-SECRET-POLICY-DENY', name);
+      expect(r.text).toContain('network_policy=deny');
+    } finally { credentialDelete(name); }
+  });
+
+  it('a raw sec:// handle in run_from or restart_command: E-SECRET-RAW-HANDLE', async () => {
+    expectRefusal(await refusal({ command: 'echo hi', run_from: 'sec://abc' }), 'E-SECRET-RAW-HANDLE');
+    expectRefusal(await refusal({ command: 'echo hi', restart_command: 'echo sec://abc', long_running: true }), 'E-SECRET-RAW-HANDLE');
+    expectRefusal(await refusal({ command: 'echo sec://abc' }), 'E-SECRET-RAW-HANDLE');
+  });
+
+  it('a command that ran is not a refusal', async () => {
+    const name = uniq('fine');
+    credentialSet(name, 'v', false, 'allow');
+    try {
+      const r = await refusal({ command: `echo {{secret.${name}}}` });
+      expect(r.isError).toBeUndefined();
+      expect(r.structuredContent?.isError).toBeUndefined();
+    } finally { credentialDelete(name); }
+  });
+
+  it('the git option matcher stays linear on a long run of value-taking flags', () => {
+    const t = Date.now();
+    expect(usesNetworkTool('git ' + '-c '.repeat(5000) + 'x')).toBe(false);
+    expect(usesNetworkTool('git ' + '--git-dir '.repeat(5000) + 'x')).toBe(false);
+    expect(usesNetworkTool('git ' + '-c a=b '.repeat(5000) + 'push')).toBe(true);
+    expect(Date.now() - t).toBeLessThan(2000);
   });
 });

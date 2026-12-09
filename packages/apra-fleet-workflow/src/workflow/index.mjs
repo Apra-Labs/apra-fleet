@@ -1923,7 +1923,8 @@ export class FleetWorkflow extends EventEmitter {
             // err.details so callers can tell a timeout from a transport error.
             const failure = commandFailureOf(result);
             if (failure) {
-                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason } });
+                // A {{secret.NAME}} refusal (reason 'secret_refused') also carries its stable code.
+                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason, ...(failure.code ? { code: failure.code } : {}) } });
                 this.emit('activity:end', { ...activityMeta, error: err.message, duration, success: false });
                 throw err;
             }

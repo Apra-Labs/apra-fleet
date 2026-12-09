@@ -275,7 +275,7 @@ describe('execute_command: credential scoping rejection', () => {
       timeout_s: 5,
     }));
 
-    expect(result).toContain('❌');
+    expect(result).toContain('[FAIL] E-SECRET-MEMBER-NOT-ALLOWED:');
     expect(result).toContain(name);
     expect(mockExecCommand).not.toHaveBeenCalled();
 

@@ -47,7 +47,7 @@ existing restrictions were kept and when an already-passed expiry was dropped.
 A secret generated on
 demand is a [live secret](knowledge-layer.md#live-secrets): CLI-only to register,
 and these tools refuse its name. A secret bound to a live secret cannot be deleted
-until that live secret is (`secret is in use by: <live secrets>`).
+until that live secret is (`secret '<name>' is in use by: <live secrets>`).
 
 **Messaging:** `send_email`, `send_message`, `report_status`, `respond_to_message`.
 `send_message` with `probe: true` sends nothing and reports whether a session
@@ -410,6 +410,8 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 - `timeout_s` is purely an inactivity timer on the member. A chatty command is never killed by it; use `max_total_s` when a hard cap is needed.
 - Relay members: the server waits for the relayed result with a total deadline. Without `max_total_s` that deadline is `timeout_s`, so the call fails with reason `timeout` after `timeout_s` in total even while output flows; the command keeps running on the member until it exits or goes silent for `timeout_s`. With `max_total_s` the member kills the command at `max_total_s`, the server waits 15s longer for that result, and either way the call fails with reason `max_total_time`.
 - When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
+
+**Secret refusals:** when a `{{secret.NAME}}` cannot be used, nothing runs and the result is an MCP error (`isError: true`). Its text starts with `[FAIL] <code>: ` and `structuredContent` is `{ isError: true, reason: "secret_refused", code, exitCode: -1, stdout: "", stderr: <message> }`. Codes: `E-SECRET-NOT-FOUND` (no such secret), `E-SECRET-EXPIRED` (persistent or session secret expired), `E-SECRET-MEMBER-NOT-ALLOWED` (not shared with this member), `E-SECRET-POLICY-DENY` (a `deny` secret with a network tool in `command` or `restart_command`), `E-SECRET-RAW-HANDLE` (a raw `sec://` handle was passed) and `E-LIVE-SECRET` (a live secret's helper failed). `register_member` refuses an expired or not-shared secret in its `password` field the same way.
 
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
 

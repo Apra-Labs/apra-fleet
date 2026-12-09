@@ -13,6 +13,9 @@ import {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clip = (s, n = 400) => String(s ?? '').slice(0, n);
 
+/** The noteError kinds that are execute_command refusals (each carries a stable code). */
+const EXEC_REFUSAL_KINDS = new Set(['expired (persistent)', 'expired (session)', 'live helper failed', 'deny', 'member not allowed', 'missing']);
+
 /** Errors seen along the way, judged together by J10. */
 function noteError(ctx, kind, name, res, rule = 'fix') {
   ctx.errors.push({ kind, name, text: res.text, isError: res.isError, rule });
@@ -381,6 +384,11 @@ export async function j10Actionable(ctx) {
         a.namesSecret && namesRule, { namesSecret: a.namesSecret, namesRule, text: clip(e.text, 300) });
     }
     ctx.rec(J, `J10.${e.kind}.isError`, `${e.kind}: the refusal is an MCP error result`, 'isError true', e.isError, { isError: e.isError });
+    // execute_command refusals start "[FAIL] <code>: " (structuredContent.code too).
+    if (EXEC_REFUSAL_KINDS.has(e.kind)) {
+      const code = /^\[FAIL\] (E-[A-Z][A-Z-]*[A-Z]): /.exec(e.text ?? '');
+      ctx.rec(J, `J10.${e.kind}.code`, `${e.kind}: the refusal text starts with a stable error code`, '"[FAIL] E-...: "', !!code, { code: code ? code[1] : null, text: clip(e.text, 120) });
+    }
   }
 }
 

@@ -302,6 +302,17 @@ describe('register_member: OOB store vs expired persistent record', () => {
     password: `{{secret.${NAME}}}`,
   });
 
+  it('an expired secret in the password field is an MCP error with E-SECRET-EXPIRED', async () => {
+    credentialSet(NAME, 'old', true, 'deny', '*', undefined, PAST());
+    const result = await registerMember(input('expired-pw', '/home/testuser/git/expired-pw'));
+    expect(typeof result).toBe('object');
+    const r = result as { text: string; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(r.text.startsWith('[FAIL] E-SECRET-EXPIRED: ')).toBe(true);
+    expect(r.text).toContain('Member was NOT registered.');
+    expect(mockCollectOobApiKey).not.toHaveBeenCalled();
+  });
+
   it('refuses a session-tier store when an expired persistent record appears during the OOB wait', async () => {
     // Planted INSIDE the mock: a pre-seeded record would be rejected earlier by credentialResolve.
     mockCollectOobApiKey.mockImplementationOnce(async () => {

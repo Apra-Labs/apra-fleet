@@ -231,8 +231,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
       }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.denied} Member was NOT registered.`);
-      if (entry && 'expired' in entry) return `❌ ${entry.expired} Member was NOT registered.`;
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied} Member was NOT registered.`);
+      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
         resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
         resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling

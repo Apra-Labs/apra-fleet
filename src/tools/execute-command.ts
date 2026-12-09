@@ -59,12 +59,18 @@ const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|gh
 // git.exe / git.cmd, quoted ("git", 'git', "C:\...\git.exe") or run through
 // the PowerShell call operator (& git.exe push). Local subcommands (status,
 // log, commit, diff, add...) never match.
-// One shell word: unquoted runs and quoted runs joined, so k="a b" is one word.
-const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"']+)+`;
+// One shell word: unquoted characters and quoted runs joined, so k="a b" is one
+// word. One character per unquoted step keeps the repetition unambiguous (no
+// nested quantifier to backtrack through).
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
 // Options between a subcommand and its verb (git submodule --quiet update).
 const GIT_SUB_OPTS = String.raw`(?:\s+-[\w-]+(?:=${GIT_ARG})?)*`;
+// Each global option has exactly one parse: a flag that takes a separate value
+// (-C, -c, --git-dir...) never also matches as a bare flag, so a run like
+// "-c -c -c ..." cannot backtrack exponentially.
+const GIT_VALUE_LONG = 'git-dir|work-tree|namespace|exec-path';
 const GIT_NETWORK_RE = new RegExp(
-  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path)\s+${GIT_ARG}|--[\w-]+(?:=${GIT_ARG})?|-[\w]))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update|submodule${GIT_SUB_OPTS}\s+(?:update|sync)|lfs${GIT_SUB_OPTS}\s+(?:push|fetch|pull))(?![\w-])`,
+  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:${GIT_VALUE_LONG})\s+${GIT_ARG}|--(?!(?:${GIT_VALUE_LONG})\s)[\w-]+(?:=${GIT_ARG})?|-(?![Cc])\w))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update|submodule${GIT_SUB_OPTS}\s+(?:update|sync)|lfs${GIT_SUB_OPTS}\s+(?:push|fetch|pull))(?![\w-])`,
   'i',
 );
 
@@ -110,10 +116,10 @@ async function resolveSecretTokens(
   agentOs: 'windows' | 'macos' | 'linux',
   callingMember: string,
   agentShell: ReturnType<typeof getAgentShell>,
-): Promise<{ resolved: string; credentials: ResolvedCredential[]; legacyWarning?: string } | { error: string }> {
+): Promise<{ resolved: string; credentials: ResolvedCredential[]; legacyWarning?: string } | { error: string; code: SecretRefusalCode }> {
   // Refuse if raw sec:// handles appear (these should not be passed to commands)
   if (/sec:\/\/[a-zA-Z0-9_]+/.test(command)) {
-    return { error: 'Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.' };
+    return { code: 'E-SECRET-RAW-HANDLE', error: RAW_HANDLE_REFUSAL };
   }
 
   const tokens = findSecretTokens(command);
@@ -127,11 +133,11 @@ async function resolveSecretTokens(
   for (const name of tokenNames) {
     const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) {
-      return { error: `Credential "${name}" not found. Run credential_store_set first.` };
+      return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
     }
-    if ('denied' in entry) return { error: entry.denied };
-    if ('expired' in entry) return { error: entry.expired };
-    if ('failed' in entry) return { error: entry.failed };
+    if ('denied' in entry) return { code: 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
+    if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
+    if ('failed' in entry) return { code: 'E-LIVE-SECRET', error: entry.failed };
     credentials.push({
       name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy,
       ...(entry.meta.kind === 'live' && entry.meta.expiresAt ? { liveExpiresAt: entry.meta.expiresAt } : {}),
@@ -170,9 +176,37 @@ export function mergeCredentials(into: ResolvedCredential[], more: ResolvedCrede
   }
 }
 
+/**
+ * Stable codes for an execute_command refusal over a {{secret.NAME}} (nothing
+ * ran). The text is "[FAIL] <code>: <message>"; structuredContent carries the
+ * same code, reason 'secret_refused', isError and exitCode -1.
+ */
+export type SecretRefusalCode =
+  | 'E-SECRET-NOT-FOUND'
+  | 'E-SECRET-EXPIRED'
+  | 'E-SECRET-MEMBER-NOT-ALLOWED'
+  | 'E-SECRET-POLICY-DENY'
+  | 'E-SECRET-RAW-HANDLE'
+  | 'E-LIVE-SECRET';
+
+export const SECRET_REFUSED_REASON = 'secret_refused';
+
+const RAW_HANDLE_REFUSAL = 'Credentials cannot be passed to LLM sessions -- use {{secret.NAME}} tokens instead of sec:// handles.';
+
+/** A secret refusal as an MCP error result (isError on the result and in structuredContent). */
+export function secretRefusal(code: SecretRefusalCode, message: string): ExecuteCommandResult {
+  // A live helper's message already starts with its code.
+  const body = message.startsWith(`${code}:`) ? message : `${code}: ${message}`;
+  return {
+    text: `[FAIL] ${body}`,
+    isError: true,
+    structuredContent: { isError: true, reason: SECRET_REFUSED_REASON, code, exitCode: -1, stdout: '', stderr: message },
+  };
+}
+
 /** The refusal when a deny policy stops `name` going out in a network command. */
-function egressDenied(name: string): string {
-  return `[FAIL] Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`;
+function egressDenied(name: string): ExecuteCommandResult {
+  return secretRefusal('E-SECRET-POLICY-DENY', `Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`);
 }
 
 /**
@@ -195,6 +229,8 @@ export interface ExecuteCommandStructured {
   stderr: string;
   isError?: boolean;
   reason?: string;
+  /** With reason 'secret_refused': the stable refusal code (SecretRefusalCode). */
+  code?: SecretRefusalCode;
   /** The member's stored credential env vars could not be delivered safely, so the command ran without them. */
   storedEnvNotDelivered?: 'secret_delivery_unavailable';
   [key: string]: unknown;
@@ -203,6 +239,8 @@ export interface ExecuteCommandStructured {
 export interface ExecuteCommandResult {
   text: string;
   structuredContent?: ExecuteCommandStructured;
+  /** Set on a refusal: the MCP result is an error (see secretRefusal). */
+  isError?: boolean;
 }
 
 /**
@@ -320,10 +358,10 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   // -- Block sec:// handles in run_from and restart_command --
   if (input.run_from && SEC_RE.test(input.run_from)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
+    return secretRefusal('E-SECRET-RAW-HANDLE', RAW_HANDLE_REFUSAL);
   }
   if (input.restart_command && SEC_RE.test(input.restart_command)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
+    return secretRefusal('E-SECRET-RAW-HANDLE', RAW_HANDLE_REFUSAL);
   }
 
   // -- Deny policy before any mint, so a refused command never runs a live secret's script --
@@ -346,7 +384,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   // -- Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens --
   const tokenResult = await resolveSecretTokens(input.command, agentOs, agent.friendlyName, agentShell);
-  if ('error' in tokenResult) return `❌ ${tokenResult.error}`;
+  if ('error' in tokenResult) return secretRefusal(tokenResult.code, tokenResult.error);
 
   const { resolved: resolvedCommand, credentials } = tokenResult;
   const legacyWarnings: string[] = [];
@@ -356,7 +394,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   let resolvedRestartCommand: string | undefined;
   if (input.restart_command) {
     const restartTokenResult = await resolveSecretTokens(input.restart_command, agentOs, agent.friendlyName, agentShell);
-    if ('error' in restartTokenResult) return `❌ ${restartTokenResult.error}`;
+    if ('error' in restartTokenResult) return secretRefusal(restartTokenResult.code, restartTokenResult.error);
     resolvedRestartCommand = restartTokenResult.resolved;
     if (restartTokenResult.legacyWarning) legacyWarnings.push(restartTokenResult.legacyWarning);
     mergeCredentials(credentials, restartTokenResult.credentials);
