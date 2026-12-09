@@ -76,12 +76,66 @@ describe('helperScriptWritableByOthers (POSIX rules)', () => {
 });
 
 describe('helperScriptFiles', () => {
-  it('the program plus absolute args that are existing files', () => {
+  it('the absolute args that are existing files; the interpreter before them is not a helper', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-files-'));
     try {
       const script = path.join(tmp, 'mint.js');
       fs.writeFileSync(script, '');
-      expect(helperScriptFiles('/usr/bin/node', [script, '--flag', 'relative.js', path.join(tmp, 'missing.js')])).toEqual(['/usr/bin/node', script]);
+      expect(helperScriptFiles('/usr/bin/node', [script, '--flag', 'relative.js', path.join(tmp, 'missing.js')])).toEqual([script]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('with no file argument the program itself is the helper', () => {
+    expect(helperScriptFiles('/home/u/bin/mint.sh', ['--flag', 'relative.js'])).toEqual(['/home/u/bin/mint.sh']);
+    expect(helperScriptFiles('/home/u/bin/mint.sh')).toEqual(['/home/u/bin/mint.sh']);
+  });
+});
+
+describe('helperScriptWritableByOthers resolves symlinks', () => {
+  const link = '/home/u/bin/mint';
+  const real = '/opt/tools/mint.sh';
+  const okDir = { mode: 0o040755 };
+  const withLink = (files: Record<string, { mode: number; uid?: number; gid?: number }>): ScriptPermDeps => ({
+    ...deps(files),
+    realpath: (p) => (p === link ? real : p),
+  });
+
+  it('a symlink to a safe file runs, though the link itself reads as 0777', () => {
+    expect(helperScriptWritableByOthers(link, withLink({ [real]: { mode: 0o100755 }, '/opt/tools': okDir, '/home/u/bin': okDir }))).toBeNull();
+  });
+
+  it('a symlink to a file other users can write is refused, naming both paths and fixing the real one', () => {
+    const r = helperScriptWritableByOthers(link, withLink({ [real]: { mode: 0o100777 }, '/opt/tools': okDir, '/home/u/bin': okDir }));
+    expect(r).toContain(`${link} (-> ${real})`);
+    expect(r).toContain(`chmod go-w ${real}`);
+  });
+
+  it('a symlink whose real folder, or whose own folder, others can write without the sticky bit is refused', () => {
+    expect(helperScriptWritableByOthers(link, withLink({ [real]: { mode: 0o100755 }, '/opt/tools': { mode: 0o040777 }, '/home/u/bin': okDir }))).toMatch(/folder \/opt\/tools .*without the sticky bit/);
+    expect(helperScriptWritableByOthers(link, withLink({ [real]: { mode: 0o100755 }, '/opt/tools': okDir, '/home/u/bin': { mode: 0o040777 } }))).toMatch(/folder \/home\/u\/bin .*without the sticky bit/);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('helperScriptWritableByOthers on real files (POSIX)', () => {
+  it('a real symlink to a 0755 script runs; to a 0777 script is refused; a 0777 real file is refused', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-link-'));
+    try {
+      fs.chmodSync(tmp, 0o700);
+      const safe = path.join(tmp, 'safe.sh');
+      const unsafe = path.join(tmp, 'unsafe.sh');
+      fs.writeFileSync(safe, '#!/bin/sh\n');
+      fs.writeFileSync(unsafe, '#!/bin/sh\n');
+      fs.chmodSync(safe, 0o755);
+      fs.chmodSync(unsafe, 0o777);
+      const safeLink = path.join(tmp, 'safe-link');
+      const unsafeLink = path.join(tmp, 'unsafe-link');
+      fs.symlinkSync(safe, safeLink);
+      fs.symlinkSync(unsafe, unsafeLink);
+      expect(helperScriptWritableByOthers(safeLink)).toBeNull();
+      expect(helperScriptWritableByOthers(unsafeLink)).toMatch(/writable by other users \(mode 0777\)/);
+      expect(helperScriptWritableByOthers(unsafe)).toMatch(/writable by other users \(mode 0777\)/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

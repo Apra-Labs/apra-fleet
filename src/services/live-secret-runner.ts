@@ -218,19 +218,31 @@ export function placeholdersInLiteralText(script: string, platform: NodeJS.Platf
   return [...names];
 }
 
-/** The files a script-file helper runs: the program and any argument that is an absolute path to an existing file. */
+/**
+ * The files whose contents decide what a script-file helper runs: every
+ * argument that is an absolute path to an existing file (the script, and any
+ * file an interpreter is told to load). With no such argument the program
+ * itself is the helper. A program followed by a script file is an interpreter
+ * (node, python, bash): it is system software shared by every program the user
+ * runs, not something the helper's author controls, so its permissions are
+ * the system's concern and it is not checked here. (CI toolcaches, for one,
+ * install interpreters with mode 0777.)
+ */
 export function helperScriptFiles(program: string, args: string[] = []): string[] {
-  const files = [program];
+  const files: string[] = [];
   for (const a of args) {
     if (!path.isAbsolute(a)) continue;
     try { if (fs.statSync(a).isFile()) files.push(a); } catch { /* not a file */ }
   }
-  return files;
+  return files.length > 0 ? files : [program];
 }
 
 /** What helperScriptWritableByOthers reads. Injected by tests. */
 export interface ScriptPermDeps {
+  /** Follows symlinks (stat, not lstat). */
   stat: (p: string) => { mode: number; uid: number; gid: number };
+  /** Resolves every symlink in a path. Omitted: the path is taken as already real. */
+  realpath?: (p: string) => string;
   uid: number | undefined;
   /** This process's primary group: a user-private group (umask 002) may write. */
   gid: number | undefined;
@@ -238,32 +250,52 @@ export interface ScriptPermDeps {
 
 const DEFAULT_PERM_DEPS: ScriptPermDeps = {
   stat: (p) => fs.statSync(p),
+  realpath: (p) => fs.realpathSync(p),
   uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
   gid: typeof process.getgid === 'function' ? process.getgid() : undefined,
 };
+
+/** True when other users can swap a file in this folder: writable by others without the sticky bit. */
+function folderWritableByOthers(dir: string, deps: ScriptPermDeps): boolean {
+  try {
+    const d = deps.stat(dir);
+    return (d.mode & 0o002) !== 0 && (d.mode & 0o1000) === 0;
+  } catch {
+    return false; // folder unreadable: the launch reports it
+  }
+}
 
 /**
  * POSIX: why a helper script must not run because another user could change
  * it, or null. The script mints a token with the bound secrets in its
  * environment, so a file (or a folder holding it) another user can write is a
- * way to read those secrets. Refused: a file writable by other users, or by a
- * group other than this user's primary group (umask 002 leaves user-private
- * groups writable),
- * a file owned by a user other than this one or root, and a folder writable
- * by others without the sticky bit. Names the path, never a value.
+ * way to read those secrets. A symlink is resolved and the real file and its
+ * real folder are checked; the folder holding the link is checked too, since
+ * whoever can write it can repoint the link. Refused: a file writable by other
+ * users, or by a group other than this user's primary group (umask 002 leaves
+ * user-private groups writable), a file owned by a user other than this one or
+ * root, and a folder writable by others without the sticky bit. Names the
+ * path, never a value.
  */
 export function helperScriptWritableByOthers(file: string, deps: ScriptPermDeps = DEFAULT_PERM_DEPS): string | null {
+  let real: string;
   let st: { mode: number; uid: number; gid: number };
-  try { st = deps.stat(file); } catch { return null; } // a missing file fails at launch
-  const mode = (st.mode & 0o7777).toString(8).padStart(4, '0');
-  if (st.mode & 0o002) return `helper script ${file} is writable by other users (mode ${mode}): chmod go-w ${file}`;
-  if ((st.mode & 0o020) && st.gid !== deps.gid) return `helper script ${file} is writable by group ${st.gid}, not this user's own group (mode ${mode}): chmod g-w ${file}`;
-  if (deps.uid !== undefined && st.uid !== deps.uid && st.uid !== 0) return `helper script ${file} is owned by another user (uid ${st.uid})`;
-  const dir = path.dirname(file);
   try {
-    const d = deps.stat(dir);
-    if ((d.mode & 0o002) && !(d.mode & 0o1000)) return `the folder ${dir} holding helper script ${file} is writable by other users without the sticky bit: move the script`;
-  } catch { /* folder unreadable: the launch reports it */ }
+    real = deps.realpath ? deps.realpath(file) : file;
+    st = deps.stat(real);
+  } catch {
+    return null; // a missing file fails at launch
+  }
+  const shown = real === file ? file : `${file} (-> ${real})`;
+  const mode = (st.mode & 0o7777).toString(8).padStart(4, '0');
+  if (st.mode & 0o002) return `helper script ${shown} is writable by other users (mode ${mode}): chmod go-w ${real}`;
+  if ((st.mode & 0o020) && st.gid !== deps.gid) return `helper script ${shown} is writable by group ${st.gid}, not this user's own group (mode ${mode}): chmod g-w ${real}`;
+  if (deps.uid !== undefined && st.uid !== deps.uid && st.uid !== 0) return `helper script ${shown} is owned by another user (uid ${st.uid})`;
+  const dirs = [path.dirname(real)];
+  if (real !== file && path.dirname(file) !== dirs[0]) dirs.push(path.dirname(file));
+  for (const dir of dirs) {
+    if (folderWritableByOthers(dir, deps)) return `the folder ${dir} holding helper script ${shown} is writable by other users without the sticky bit: move the script`;
+  }
   return null;
 }
 
