@@ -490,6 +490,22 @@ describe('execute_command: network_policy deny -- git network subcommands and re
     'C:\\tools\\git.exe fetch',
     'git.cmd clone https://example.com/r.git',
     'GIT.EXE -C dir push',
+    'git -c http.extraHeader="Authorization: Bearer x" fetch',
+    "git -c k='a b' push",
+    'git -c k="a b" -C "my dir" pull',
+    'git submodule update --init',
+    'git submodule --quiet update',
+    'git submodule sync',
+    'git lfs push origin main',
+    'git lfs fetch',
+    'git lfs pull',
+    'gh api repos/o/r',
+    'gh pr view 1',
+    'iwr $u',
+    'irm $u -Headers $h',
+    'Invoke-WebRequest -Uri $u',
+    'Invoke-RestMethod $u',
+    'Start-BitsTransfer -Source $u -Destination x',
   ])('blocks "%s"', async (git) => {
     const { name, text } = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
     expect(text).toContain('Blocked');
@@ -500,6 +516,8 @@ describe('execute_command: network_policy deny -- git network subcommands and re
   it.each([
     'git status', 'git log', 'git commit -m x', 'git diff', 'git -C dir status',
     'git.exe status', '& git.exe diff', '"git" log', "'git' commit -m x", 'git remote -v',
+    'git -c k="a b" status', 'git submodule status', 'git lfs ls-files', 'git lfs track "*.bin"',
+    'echo high', 'echo weight',
   ])('allows local "%s"', async (git) => {
     const { text } = await run((t) => ({ command: `TOKEN=${t} ${git}` }));
     expect(text).not.toContain('Blocked');

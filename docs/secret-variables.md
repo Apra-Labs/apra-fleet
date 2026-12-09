@@ -63,7 +63,7 @@ Both report when existing restrictions were kept (`Kept existing restrictions: .
 | `allow` | No restriction. |
 | `deny` | A command that uses the secret is blocked and does not run if the text of `command` or `restart_command` contains one of the words below, or a git network subcommand. `send_email` refuses the secret. Any other command still runs. The KB refuses every call that would use it: see [Who can use a secret](#who-can-use-a-secret-deny-and-allowedmembers). |
 
-`deny` looks for these whole words, in any case: `curl`, `wget`, `ssh`, `sftp`, `scp`, `rsync`, `nc`, `netcat`, `http`, `fetch`, `Invoke-WebRequest`, `Invoke-RestMethod`. It also blocks the git network subcommands `push`, `pull`, `fetch`, `clone`, `ls-remote` and `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`. Local git (`status`, `log`, `commit`, `diff`, `add`) is not blocked.
+`deny` looks for these whole words, in any case: `curl`, `wget`, `ssh`, `sftp`, `scp`, `rsync`, `nc`, `netcat`, `http`, `fetch`, `gh`, `iwr`, `irm`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Start-BitsTransfer`. It also blocks the git network subcommands `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, `submodule update`, `submodule sync`, `lfs push`, `lfs fetch` and `lfs pull`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push` or `git -c k="a b" fetch`. Local git (`status`, `log`, `commit`, `diff`, `add`) is not blocked. The check is best-effort, not a security boundary: a command can reach the network in ways no word list catches (a script file, an alias, a language runtime).
 
 Example: with `deny` on `tok`, `curl -H {{secret.tok}} https://example.com` is blocked and `echo {{secret.tok}}` runs.
 

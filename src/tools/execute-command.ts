@@ -45,18 +45,26 @@ export const executeCommandSchema = z.object({
 
 export type ExecuteCommandInput = z.infer<typeof executeCommandSchema>;
 
-// Best-effort heuristic — not a security boundary
-const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+// Best-effort heuristic -- not a security boundary. A command can always reach
+// the network in a way no word list catches (a script file, an alias, a
+// language runtime); docs/secret-variables.md says so.
+// gh (GitHub CLI), the PowerShell aliases iwr/irm (with or without a URL on the
+// line) and Start-BitsTransfer are network tools too.
+const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|gh|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer)\b/i;
 
 // git subcommands that reach the network: push, pull, fetch, clone, ls-remote,
-// remote update. Global options may precede the subcommand (git -C dir push,
-// git -c k=v fetch, git --git-dir=x fetch). The executable may be spelled
+// remote update, submodule update/sync, lfs push/fetch/pull. Global options
+// may precede the subcommand (git -C dir push, git -c k=v fetch,
+// git -c k="a b" fetch, git --git-dir=x fetch). The executable may be spelled
 // git.exe / git.cmd, quoted ("git", 'git', "C:\...\git.exe") or run through
 // the PowerShell call operator (& git.exe push). Local subcommands (status,
 // log, commit, diff, add...) never match.
-const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|\S+)`;
+// One shell word: unquoted runs and quoted runs joined, so k="a b" is one word.
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"']+)+`;
+// Options between a subcommand and its verb (git submodule --quiet update).
+const GIT_SUB_OPTS = String.raw`(?:\s+-[\w-]+(?:=${GIT_ARG})?)*`;
 const GIT_NETWORK_RE = new RegExp(
-  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path)\s+${GIT_ARG}|--[\w-]+(?:=${GIT_ARG})?|-[\w]))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update)(?![\w-])`,
+  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path)\s+${GIT_ARG}|--[\w-]+(?:=${GIT_ARG})?|-[\w]))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update|submodule${GIT_SUB_OPTS}\s+(?:update|sync)|lfs${GIT_SUB_OPTS}\s+(?:push|fetch|pull))(?![\w-])`,
   'i',
 );
 
@@ -64,7 +72,7 @@ const GIT_NETWORK_RE = new RegExp(
  * True when a resolved command string invokes a network tool or a git network
  * subcommand. Used for network_policy=deny.
  */
-function usesNetworkTool(cmd: string | undefined): boolean {
+export function usesNetworkTool(cmd: string | undefined): boolean {
   return !!cmd && (NETWORK_TOOL_RE.test(cmd) || GIT_NETWORK_RE.test(cmd));
 }
 
