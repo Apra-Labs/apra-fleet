@@ -1,0 +1,243 @@
+name: Main guard - rerun, claim and autofix red main CI
+
+# When "CI - Build & Test" fails on a push to main:
+#   attempt 1  -> rerun the failed jobs once (covers flakes), nothing else.
+#   attempt 2+ -> claim the failure on a `main-red` issue and dispatch a
+#                 headless Claude Code agent on the self-hosted runner
+#                 labelled `apra-fleet-autofix` (fleet-lin) to open a fix PR.
+# When CI on main goes green, open `main-red` issues are closed and the
+# `autofix-in-progress` claim is released.
+# Claim protocol, caps, owner setup and how to disable: docs/main-ci-autofix.md.
+#
+# Fork-safe: workflow_run runs this file from the default branch, only for
+# push runs on main of this repository, and checks out only main's head_sha.
+on:
+  workflow_run:
+    workflows: ['CI - Build & Test']
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+env:
+  GH_REPO: ${{ github.repository }}
+  RUN_ID: ${{ github.event.workflow_run.id }}
+  RUN_URL: ${{ github.event.workflow_run.html_url }}
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  # A claim older than this is stale: released and re-dispatchable.
+  CLAIM_STALE_HOURS: '3'
+  # Max autofix dispatches per rolling 24h (repo variable overrides).
+  MAX_PER_DAY: ${{ vars.MAIN_AUTOFIX_MAX_PER_DAY || '3' }}
+
+jobs:
+  rerun:
+    name: rerun failed jobs once
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Rerun failed jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run rerun "$RUN_ID" --failed
+          echo "Requested one rerun of the failed jobs of run $RUN_ID."
+
+  claim:
+    name: claim main-red failure
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt >= 2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Serialise claim decisions so two failures never both dispatch.
+    concurrency:
+      group: main-autofix-claim
+      cancel-in-progress: false
+    permissions:
+      issues: write
+      pull-requests: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AUTOFIX_SWITCH: ${{ vars.MAIN_AUTOFIX }}
+    outputs:
+      dispatch: ${{ steps.decide.outputs.dispatch }}
+      issue: ${{ steps.decide.outputs.issue }}
+    steps:
+      - name: Claim and decide
+        id: decide
+        shell: bash
+        run: |
+          set -euo pipefail
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          out dispatch=false
+          short="${HEAD_SHA:0:9}"
+          now="$(date -u +%s)"
+
+          gh label create main-red --color B60205 --description 'CI on main is red (tracked by main-guard)' 2>/dev/null || true
+          gh label create autofix-in-progress --color FBCA04 --description 'An autofix agent holds the claim on this main-red issue' 2>/dev/null || true
+
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha)"
+
+          issue="$(gh issue list --label main-red --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -z "$issue" ]; then
+            body="$(printf 'CI on main failed twice (run + rerun) at %s.\n\nFailed run: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$HEAD_SHA" "$RUN_URL")"
+            url="$(gh issue create --title "main CI red at ${short}" --label main-red --body "$body")"
+            issue="${url##*/}"
+            echo "Opened main-red issue #$issue"
+          else
+            gh issue comment "$issue" --body "Still red: run $RUN_URL failed again (attempt ${{ github.event.workflow_run.run_attempt }}) at \`${HEAD_SHA}\`."
+          fi
+          out "issue=$issue"
+
+          skip() { echo "Not dispatching: $1"; gh issue comment "$issue" --body "main-guard: not dispatching autofix for run $RUN_ID: $1"; exit 0; }
+
+          [ "${AUTOFIX_SWITCH:-}" = "off" ] && skip "disabled (repo variable MAIN_AUTOFIX=off)."
+          [ "$main_sha" != "$HEAD_SHA" ] && skip "main has moved on to \`${main_sha}\`; its own CI run decides."
+
+          meta="$(gh issue view "$issue" --json labels,assignees,comments)"
+          assignees="$(echo "$meta" | jq '.assignees | length')"
+          [ "$assignees" -gt 0 ] && skip "the issue is assigned, so a human owns the fix."
+
+          held="$(echo "$meta" | jq '[.labels[].name] | index("autofix-in-progress") != null')"
+          if [ "$held" = "true" ]; then
+            last="$(echo "$meta" | jq -r '[.comments[] | select(.body | startswith("<!-- main-autofix:dispatch"))] | last | .createdAt // empty')"
+            age=$(( now - $(date -u -d "${last:-1970-01-01T00:00:00Z}" +%s) ))
+            if [ "$age" -lt $(( CLAIM_STALE_HOURS * 3600 )) ]; then
+              skip "an autofix agent already holds the claim (since ${last})."
+            fi
+            gh issue comment "$issue" --body "main-guard: autofix claim from ${last:-unknown} is older than ${CLAIM_STALE_HOURS}h; treating it as stale and releasing it."
+            gh issue edit "$issue" --remove-label autofix-in-progress
+          fi
+
+          open_pr="$(gh pr list --state open --limit 100 --json number,headRefName --jq '[.[] | select(.headRefName | startswith("fix/main-ci-"))][0].number // empty')"
+          [ -n "$open_pr" ] && skip "autofix PR #$open_pr is still open; review or close it first."
+
+          since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          used="$(gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since}&per_page=100" --jq '.[] | select(.created_at >= "'"$since"'") | select(.body | startswith("<!-- main-autofix:dispatch")) | .id' | wc -l)"
+          [ "$used" -ge "$MAX_PER_DAY" ] && skip "daily cap reached ($used of $MAX_PER_DAY dispatches in 24h)."
+
+          gh issue edit "$issue" --add-label autofix-in-progress
+          gh issue comment "$issue" --body "$(printf '<!-- main-autofix:dispatch run=%s -->\nClaimed by the fleet-lin autofix agent (runner label `apra-fleet-autofix`) for run %s at `%s`. It will open a PR from `fix/main-ci-%s`. Do not start a parallel fix; the claim goes stale after %sh.\n' "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$RUN_ID" "$CLAIM_STALE_HOURS")"
+          out dispatch=true
+
+  autofix:
+    name: autofix on fleet-lin
+    needs: claim
+    if: needs.claim.outputs.dispatch == 'true'
+    runs-on: [self-hosted, linux, apra-fleet-autofix]
+    timeout-minutes: 150
+    concurrency:
+      group: main-autofix
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      ISSUE: ${{ needs.claim.outputs.issue }}
+      BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
+    steps:
+      - name: Mint GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.AUTOFIX_APP_ID }}
+          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
+
+      - name: Check out main at the failing sha
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          token: ${{ steps.app.outputs.token }}
+          clean: true
+          fetch-depth: 0
+
+      - name: Preflight (fail loudly when the runner is not set up)
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v claude >/dev/null || { echo "::error::claude CLI not on PATH on this runner (docs/main-ci-autofix.md)"; exit 1; }
+          command -v gh >/dev/null || { echo "::error::gh CLI not on PATH on this runner"; exit 1; }
+          [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set for the runner (put it in the runner .env, docs/main-ci-autofix.md)"; exit 1; }
+          claude --version
+
+      - name: Run the autofix agent
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          bot_id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          {
+            printf 'Repository: %s\nFailed CI run id: %s\nFailed run URL: %s\nFailing main sha: %s\nTracking issue: #%s\nFix branch (already checked out): %s\n\n' \
+              "$GH_REPO" "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$ISSUE" "$BRANCH"
+            cat .github/autofix/prompt.md
+          } > "$RUNNER_TEMP/autofix-prompt.md"
+          timeout --kill-after=60s 120m claude -p "$(cat "$RUNNER_TEMP/autofix-prompt.md")" \
+            --max-turns 200 \
+            --max-budget-usd "${{ vars.MAIN_AUTOFIX_MAX_USD || '20' }}" \
+            --permission-mode acceptEdits \
+            --allowedTools 'Bash' 'Read' 'Edit' 'Write' 'Glob' 'Grep' \
+            --output-format text
+
+  release:
+    name: release claim when autofix produced no PR
+    needs: [claim, autofix]
+    if: always() && needs.claim.outputs.dispatch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ needs.claim.outputs.issue }}
+      RESULT: ${{ needs.autofix.result }}
+    steps:
+      - name: Keep the claim only while a fix PR is open
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr="$(gh pr list --state open --head "fix/main-ci-${RUN_ID}" --json number --jq '.[0].number // empty')"
+          if [ -n "$pr" ]; then
+            gh issue comment "$ISSUE" --body "Autofix opened PR #$pr. The claim stays until it merges and main goes green, or the PR is closed."
+            exit 0
+          fi
+          gh issue edit "$ISSUE" --remove-label autofix-in-progress
+          gh issue comment "$ISSUE" --body "Autofix for run $RUN_ID ended ($RESULT) without opening a PR. Claim released; a human or the next failure may pick this up."
+
+  green:
+    name: close main-red issues when main is green
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Close open main-red issues
+        shell: bash
+        run: |
+          set -euo pipefail
+          for n in $(gh issue list --label main-red --state open --limit 50 --json number --jq '.[].number'); do
+            gh issue edit "$n" --remove-label autofix-in-progress || true
+            gh issue close "$n" --comment "main is green again at \`${HEAD_SHA}\` (run $RUN_URL). Closing and releasing any autofix claim."
+          done
