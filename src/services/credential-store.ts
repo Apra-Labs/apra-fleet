@@ -222,6 +222,79 @@ function saveCredentialFile(file: CredentialFile): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Cross-process lock around a read-modify-write of credentials.json. The
+// server and a `secret` CLI process both write the file; the atomic rename
+// alone keeps a reader from seeing a torn file, but two writers that both
+// load, change different records and save would lose one change. A lock
+// file (exclusive create) serializes them. Re-entrant within this process.
+// ---------------------------------------------------------------------------
+export const CREDENTIAL_LOCK_WAIT_MS = 10_000;
+/** A lock older than this, or whose process is gone, is taken over. */
+const CREDENTIAL_LOCK_STALE_MS = 30_000;
+const CREDENTIAL_LOCK_POLL_MS = 25;
+let credentialLockDepth = 0;
+
+function credentialLockPath(): string {
+  return `${getCredentialsPath()}.lock`;
+}
+
+/** True when the lock's holder is gone (or the lock is older than any write could take). */
+function credentialLockIsStale(lockPath: string): boolean {
+  try {
+    const st = fs.statSync(lockPath);
+    if (Date.now() - st.mtimeMs > CREDENTIAL_LOCK_STALE_MS) return true;
+    const pid = Number.parseInt(fs.readFileSync(lockPath, 'utf-8'), 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  } catch {
+    return false; // gone already, or unreadable mid-write: retry
+  }
+}
+
+/** Run `fn` holding the credentials.json lock. Throws, naming the lock file, after CREDENTIAL_LOCK_WAIT_MS. */
+export function withCredentialFileLock<T>(fn: () => T, waitMs: number = CREDENTIAL_LOCK_WAIT_MS): T {
+  if (credentialLockDepth > 0) {
+    credentialLockDepth++;
+    try { return fn(); } finally { credentialLockDepth--; }
+  }
+  const lockPath = credentialLockPath();
+  const dataDir = path.dirname(lockPath);
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + waitMs;
+  let fd: number;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      fs.writeSync(fd, `${process.pid}\n`);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      if (credentialLockIsStale(lockPath)) {
+        try { fs.unlinkSync(lockPath); } catch { /* another process took it over */ }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`credentials.json is locked by another apra-fleet process (${lockPath}). Retry; if no apra-fleet process is running, delete that lock file.`);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CREDENTIAL_LOCK_POLL_MS);
+    }
+  }
+  credentialLockDepth = 1;
+  try {
+    return fn();
+  } finally {
+    credentialLockDepth = 0;
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+  }
+}
+
 const RENAME_RETRIES = 10;
 const RENAME_RETRY_DELAY_MS = 20;
 
@@ -296,6 +369,10 @@ export interface CredentialSetResult extends CredentialMeta {
  * Only this process's session values are visible: a CLI process sees the file alone.
  */
 export function credentialSetValue(name: string, plaintext: string, given: CredentialSetFields = {}): CredentialSetResult {
+  return withCredentialFileLock(() => credentialSetValueLocked(name, plaintext, given));
+}
+
+function credentialSetValueLocked(name: string, plaintext: string, given: CredentialSetFields): CredentialSetResult {
   const stored = loadCredentialFile().credentials[name];
   const session = sessionStore.get(name);
   const existing = stored ?? session;
@@ -409,9 +486,11 @@ function writeCredential(
   const created_at = new Date().toISOString();
 
   if (persist) {
-    const file = loadCredentialFile();
-    file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
-    saveCredentialFile(file);
+    withCredentialFileLock(() => {
+      const file = loadCredentialFile();
+      file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
+      saveCredentialFile(file);
+    });
     // Persistent supersedes session
     sessionStore.delete(name);
     return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
@@ -490,6 +569,7 @@ export type LiveRegistrationReason =
   | 'name-in-use'
   | 'program-not-found'
   | 'placeholder-in-args'
+  | 'placeholder-not-expanded'
   | 'cleartext-token'
   | 'bad-env'
   | 'binding-collision'
@@ -569,7 +649,6 @@ function checkNameFree(name: string, file: CredentialFile): void {
  * enter only by reference, and every bound secret must be persistent and static.
  * A name already in use keeps its policy fields; a new one gets the defaults of
  * `secret --set`.
-  | 'placeholder-not-expanded'
  */
 export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecretRecord {
   const file = loadCredentialFile();
@@ -597,6 +676,16 @@ export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecre
 
 function inlineFields(script: string): Pick<LiveSecretRecord, 'inline' | 'bindings'> {
   rejectCleartext(script);
+  // A placeholder becomes an env var reference, which single quotes (or a
+  // quoted heredoc / here-string) keep literal: the helper would get the
+  // reference text, not the value, and mint with it.
+  const literal = placeholdersInLiteralText(script, process.platform);
+  if (literal.length > 0) {
+    throw new LiveRegistrationError(
+      'placeholder-not-expanded',
+      `the placeholder for ${literal.map((s) => `"${s}"`).join(', ')} is inside single quotes (or a quoted heredoc or here-string), where the shell does not expand it: move it into double quotes or unquoted text`,
+    );
+  }
   // The legacy spelling is stored canonically, so a later rewrite has one form to match.
   let inline = script;
   const names = new Set<string>();
@@ -650,11 +739,13 @@ export function saveLiveSecret(record: LiveSecretRecord): void {
   // it now: the first key creation renames an existing credentials.json aside
   // (crypto.ts), which later on would take this record with it.
   encryptPassword('');
-  const file = loadCredentialFile();
-  checkNameFree(record.name, file);
-  checkBindings(record.name, record.bindings, file);
-  file.credentials[record.name] = record;
-  saveCredentialFile(file);
+  withCredentialFileLock(() => {
+    const file = loadCredentialFile();
+    checkNameFree(record.name, file);
+    checkBindings(record.name, record.bindings, file);
+    file.credentials[record.name] = record;
+    saveCredentialFile(file);
+  });
   sessionStore.delete(record.name);
 }
 
@@ -676,16 +767,6 @@ function resolveLiveProgram(program: string): string | null {
   }
   const absoluteEntries = (process.env.PATH ?? '').split(':').filter((d) => path.isAbsolute(d)).join(':');
   return findExecutableOnPath(program, { envPath: absoluteEntries });
-  // A placeholder becomes an env var reference, which single quotes (or a
-  // quoted heredoc / here-string) keep literal: the helper would get the
-  // reference text, not the value, and mint with it.
-  const literal = placeholdersInLiteralText(script, process.platform);
-  if (literal.length > 0) {
-    throw new LiveRegistrationError(
-      'placeholder-not-expanded',
-      `the placeholder for ${literal.map((s) => `"${s}"`).join(', ')} is inside single quotes (or a quoted heredoc or here-string), where the shell does not expand it: move it into double quotes or unquoted text`,
-    );
-  }
 }
 
 export type BoundSecretRead =
@@ -744,6 +825,10 @@ export function credentialList(): CredentialMeta[] {
  * nothing, while a live secret is bound to it.
  */
 export function credentialDelete(name: string): boolean {
+  return withCredentialFileLock(() => credentialDeleteLocked(name));
+}
+
+function credentialDeleteLocked(name: string): boolean {
   const file = loadCredentialFile();
   const consumers = consumersOf(file, name);
   if (consumers.length > 0) throw new SecretInUseError(name, consumers);
@@ -1074,6 +1159,10 @@ function allowedToMembers(allowed: string[] | '*'): string {
 }
 
 export function credentialUpdate(name: string, patch: CredentialUpdatePatch): CredentialUpdateResult | null {
+  return withCredentialFileLock(() => credentialUpdateLocked(name, patch));
+}
+
+function credentialUpdateLocked(name: string, patch: CredentialUpdatePatch): CredentialUpdateResult | null {
   const file = loadCredentialFile();
   const stored = file.credentials[name];
   if (isLiveRecord(stored)) {

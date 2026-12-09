@@ -138,6 +138,7 @@ reach an LLM prompt. Use `execute_command` instead.
 - `credential_store_set` **blocks** - when called, the tool opens an OOB terminal and waits synchronously for the user to enter the secret. It does not return a "Waiting..." intermediate status or require a second call. On success it returns `[OK] NAME stored [session/persistent]. Use {{secret.NAME}} in commands.`
 - A value typed with `apra-fleet secret --set NAME` while `credential_store_set` waits for NAME goes to that call, which stores it with its own tier, policy, members and expiry. Flags typed on the command do not change them, and the command says so; `apra-fleet secret --update NAME` changes them afterwards. `register_member` stores a new secret with policy `deny`, persistently unless the command said `--persist:false`.
 - Failed resolution is always explicit - the tool returns an error and aborts. No silent pass-through of the token string.
+- The server and `secret` CLI processes change `credentials.json` one at a time: each change holds `credentials.json.lock` next to it. A writer waits up to 10 seconds for another, then fails naming the lock file. A lock left by a process that is gone, or older than 30 seconds, is taken over.
 
 ## CI / Non-Interactive Usage
 
