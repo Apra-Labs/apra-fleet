@@ -192,7 +192,10 @@ export function placeholdersInLiteralText(script: string, platform: NodeJS.Platf
       if (m) {
         const bodyStart = script.indexOf('\n', i);
         if (bodyStart === -1) { i = n; continue; }
-        const term = new RegExp(`\\n${m[1] ? '\\t*' : ''}${m[3]}[ \\t]*(?:\\r?\\n|$)`).exec(script.slice(bodyStart));
+        // m[3] is [A-Za-z0-9_]+ already; escaped anyway so the pattern never
+        // depends on that capture staying metacharacter-free.
+        const word = m[3].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const term = new RegExp(`\\n${m[1] ? '\\t*' : ''}${word}[ \\t]*(?:\\r?\\n|$)`).exec(script.slice(bodyStart));
         const end = term ? bodyStart + term.index + term[0].length : n;
         literal.push([bodyStart, end]); i = end; continue;
       }
