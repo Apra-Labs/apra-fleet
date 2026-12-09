@@ -95,8 +95,32 @@
     },
     "reopenIds": {
       "type": "array",
+      "description": "Beads to reopen for rework. Each entry is an object {id, reason}: the bead id and the reason THIS bead is reopened, both required. A bare bead id string is still accepted for one release only; it takes the verdict notes as its reason.",
       "items": {
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "reason"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The bead id to reopen."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Why this bead is reopened: what is wrong or missing in its work."
+              }
+            }
+          }
+        ]
       }
     },
     "replanIds": {

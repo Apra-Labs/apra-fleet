@@ -646,6 +646,29 @@
       "updated_at": "2026-09-25T22:26:27.578Z"
     },
     {
+      "id": "1de16fec-33e4-4273-8ffe-d3970bd7d23e",
+      "type": "knowledge",
+      "title": "Reviewer verdict reopenIds are normalized once in dispatchReview to string ids plus reopenReasons",
+      "summary": "Per-round reviewer and Re-Review reopenIds may arrive as bare id strings or {id, reason} objects. runner.js dispatchReview runs normalizeReviewerVerdict (beads-transitions.mjs) on every verdict it returns, so all downstream consumers see string ids with reasons in a parallel reopenReasons map.",
+      "symbols": [
+        "normalizeReviewerVerdict",
+        "parseReviewerReopenEntry",
+        "dispatchReview"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/runner.js",
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs",
+        "packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-01T10:41:12.895Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/apra-pm/agents/schemas/reviewer-output.json": "347616da773e18908dcba9e5c52086aa2d5d406e",
+        "packages/apra-fleet-se/fleet-sprint/beads-transitions.mjs": "22bc5408e0903ea7ab005dc27e9391acfc63a2e8",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "faf60c33f4b89f4322a0416b520d69736c82e899"
+      }
+    },
+    {
       "id": "20a4a71f-bf80-4dab-b90c-d167eb1bd7e2",
       "type": "knowledge",
       "title": "An armed watchdog's timeoutS resolves through maxTotalS, never the inactivity budget",
