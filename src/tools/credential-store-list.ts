@@ -35,7 +35,7 @@ export async function credentialStoreList(): Promise<string> {
     scope: e.scope,
     ...(e.kind ? { kind: e.kind } : {}),
     network_policy: e.network_policy,
-    ...(e.storedPolicy ? { stored_policy: e.storedPolicy } : {}),
+    ...(e.migratedFrom ? { migrated_from: e.migratedFrom } : {}),
     created_at: e.created_at,
     members: e.allowedMembers === '*' ? '*' : e.allowedMembers.join(', '),
     expiry: e.kind === 'live' ? liveExpiry(e.name) : e.expiresAt ? formatRemaining(e.expiresAt) : 'none',

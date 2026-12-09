@@ -101,6 +101,28 @@ interface ResolvedCredential {
   network_policy: NetworkPolicy;
   /** Set for a live secret: the minted token's expires_at. */
   liveExpiresAt?: string;
+  /** The secret was stored with the removed confirm policy and now reads as allow. */
+  migratedFrom?: 'confirm';
+}
+
+/** Names already warned about as migrated from confirm, in this server process. */
+const warnedMigratedFromConfirm = new Set<string>();
+
+/**
+ * A one-time warning (per secret, per server process) that a secret used by a
+ * command was migrated from the removed confirm policy to allow, so its
+ * network use is no longer gated. Returns undefined when already warned.
+ */
+export function migratedFromConfirmWarning(name: string): string | undefined {
+  if (warnedMigratedFromConfirm.has(name)) return undefined;
+  warnedMigratedFromConfirm.add(name);
+  return `[WARN] secret '${name}' was stored with the removed network policy confirm and now has policy allow: commands using it are not stopped from reaching the network. ` +
+    `To block that, run apra-fleet secret --update ${name} --deny; to keep allow and clear this warning, run apra-fleet secret --update ${name} --allow.`;
+}
+
+/** Test-only: forget which secrets were warned about. */
+export function __resetMigratedFromConfirmWarnings(): void {
+  warnedMigratedFromConfirm.clear();
 }
 
 /**
@@ -141,6 +163,7 @@ async function resolveSecretTokens(
     credentials.push({
       name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy,
       ...(entry.meta.kind === 'live' && entry.meta.expiresAt ? { liveExpiresAt: entry.meta.expiresAt } : {}),
+      ...(entry.meta.migratedFrom ? { migratedFrom: entry.meta.migratedFrom } : {}),
     });
   }
 
@@ -402,6 +425,15 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   if (legacyWarnings.length > 0) {
     logWarn('execute_command', legacyWarnings.join('; '), agent);
+  }
+
+  // A secret migrated from the removed confirm policy: warned once, loudly, in
+  // the fleet log and in this result.
+  for (const cred of credentials) {
+    const warning = cred.migratedFrom === 'confirm' ? migratedFromConfirmWarning(cred.name) : undefined;
+    if (!warning) continue;
+    logWarn('execute_command', warning, agent);
+    legacyWarnings.push(warning);
   }
 
   // -- Network egress check for credentials with a deny policy --

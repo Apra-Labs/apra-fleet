@@ -34,14 +34,14 @@ vi.mock('../src/utils/log-helpers.js', async (importOriginal) => ({
 }));
 
 import { cleanupAuthSocket } from '../src/services/auth-socket.js';
-import { credentialList, credentialResolve, credentialUpdate, listLiveSecrets, lookupLiveSecret } from '../src/services/credential-store.js';
+import { credentialList, credentialResolve, credentialSetValue, credentialUpdate, listLiveSecrets, lookupLiveSecret } from '../src/services/credential-store.js';
 import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
 import { resolveSecret } from '../src/providers/email/index.js';
 import { credentialStoreSet, credentialStoreSetSchema } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate, credentialStoreUpdateSchema } from '../src/tools/credential-store-update.js';
 import { credentialStoreList } from '../src/tools/credential-store-list.js';
 import { runSecret } from '../src/cli/secret.js';
-import { executeCommand } from '../src/tools/execute-command.js';
+import { executeCommand, __resetMigratedFromConfirmWarnings } from '../src/tools/execute-command.js';
 import { addAgent } from '../src/services/registry.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { backupAndResetRegistry, makeTestLocalAgent, restoreRegistry, resultText } from './test-helpers.js';
@@ -123,35 +123,62 @@ describe('a stored record with network_policy confirm', () => {
     expect(fs.readFileSync(credPath).equals(before)).toBe(true);
   });
 
-  it('the listings show it is stored as confirm until a save rewrites it, and a save never writes the marker', async () => {
+  it('the listings mark it migrated from confirm, and a save keeps the marker on the record', async () => {
     const s = `st_${RUN}_m`;
     const l = `li_${RUN}_m`;
     const plain = `pl_${RUN}_m`;
     writeOldRecords({ [s]: oldStatic(s), [l]: oldLive(l, 'unused.js'), [plain]: { ...oldStatic(plain), network_policy: 'allow' } });
 
     const byName = Object.fromEntries(credentialList().map((c) => [c.name, c]));
-    expect(byName[s]).toMatchObject({ network_policy: 'allow', storedPolicy: 'confirm' });
-    expect(byName[l]).toMatchObject({ network_policy: 'allow', storedPolicy: 'confirm' });
-    expect(byName[plain].storedPolicy).toBeUndefined();
+    expect(byName[s]).toMatchObject({ network_policy: 'allow', migratedFrom: 'confirm' });
+    expect(byName[l]).toMatchObject({ network_policy: 'allow', migratedFrom: 'confirm' });
+    expect(byName[plain].migratedFrom).toBeUndefined();
 
     const listed = JSON.parse(await credentialStoreList()) as Array<Record<string, unknown>>;
-    expect(listed.find((e) => e.name === s)).toMatchObject({ network_policy: 'allow', stored_policy: 'confirm' });
-    expect(listed.find((e) => e.name === plain)).not.toHaveProperty('stored_policy');
+    expect(listed.find((e) => e.name === s)).toMatchObject({ network_policy: 'allow', migrated_from: 'confirm' });
+    expect(listed.find((e) => e.name === plain)).not.toHaveProperty('migrated_from');
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       await runSecret(['--list']);
       const row = logSpy.mock.calls.map((c) => String(c[0])).find((r) => r.startsWith(s));
-      expect(row).toContain('allow (stored as confirm)');
+      expect(row).toContain('allow (migrated from confirm)');
     } finally {
       logSpy.mockRestore();
     }
 
-    // Any write of the file stores allow for every record, so the marker goes for all of them.
+    // An unrelated write stores allow AND the marker: the evidence is not lost.
     credentialUpdate(plain, { members: 'a' });
-    const saved = fs.readFileSync(credPath, 'utf-8');
-    expect(saved).not.toContain('storedPolicy');
-    expect(credentialList().filter((c) => c.storedPolicy !== undefined)).toEqual([]);
+    const saved = JSON.parse(fs.readFileSync(credPath, 'utf-8')).credentials;
+    expect(saved[s]).toMatchObject({ network_policy: 'allow', migratedFrom: 'confirm' });
+    expect(saved[l]).toMatchObject({ network_policy: 'allow', migratedFrom: 'confirm' });
+    expect(saved[plain].migratedFrom).toBeUndefined();
+    expect(credentialList().filter((c) => c.migratedFrom === 'confirm').map((c) => c.name).sort()).toEqual([l, s].sort());
+  });
+
+  it('a re-set that does not name a policy keeps the marker; one that names it clears it', () => {
+    const s = `st_${RUN}_r`;
+    const t = `st_${RUN}_r2`;
+    writeOldRecords({ [s]: oldStatic(s), [t]: oldStatic(t) });
+    credentialSetValue(s, 'new-value');
+    expect(JSON.parse(fs.readFileSync(credPath, 'utf-8')).credentials[s]).toMatchObject({ network_policy: 'allow', migratedFrom: 'confirm' });
+    credentialSetValue(t, 'new-value', { network_policy: 'allow' });
+    expect(JSON.parse(fs.readFileSync(credPath, 'utf-8')).credentials[t].migratedFrom).toBeUndefined();
+  });
+
+  it('setting the policy explicitly clears the marker (static and live)', () => {
+    const s = `st_${RUN}_x`;
+    const l = `li_${RUN}_x`;
+    writeOldRecords({ [s]: oldStatic(s), [l]: oldLive(l, 'unused.js') });
+    credentialUpdate(s, { members: 'a' }); // not a policy change: marker stays
+    expect(JSON.parse(fs.readFileSync(credPath, 'utf-8')).credentials[s].migratedFrom).toBe('confirm');
+    credentialUpdate(s, { network_policy: 'allow' });
+    credentialUpdate(l, { network_policy: 'deny' });
+    const saved = JSON.parse(fs.readFileSync(credPath, 'utf-8')).credentials;
+    expect(saved[s]).toMatchObject({ network_policy: 'allow' });
+    expect(saved[s].migratedFrom).toBeUndefined();
+    expect(saved[l]).toMatchObject({ network_policy: 'deny' });
+    expect(saved[l].migratedFrom).toBeUndefined();
   });
 
   it('logs one line naming the secret, however many times it is read', () => {
@@ -212,6 +239,18 @@ describe('using an old confirm record', () => {
   const run = async (command: string): Promise<string> => resultText(await executeCommand({
     member_id: member.id, command, timeout_s: 30, long_running: false, max_retries: 0,
   } as never));
+
+  it('execute_command warns once per secret that it was migrated from confirm and is now allow', async () => {
+    __resetMigratedFromConfirmWarnings();
+    const s = `st_${RUN}_w`;
+    writeOldRecords({ [s]: oldStatic(s) });
+    const first = await run(`echo {{secret.${s}}}`);
+    expect(first).toContain(`[WARN] secret '${s}' was stored with the removed network policy confirm and now has policy allow`);
+    expect(first).toContain(`apra-fleet secret --update ${s} --deny`);
+    const second = await run(`echo {{secret.${s}}}`);
+    expect(second).not.toContain('[WARN]');
+    expect(mockExecCommand).toHaveBeenCalledTimes(2);
+  });
 
   it('execute_command runs a network command with a static one, and asks nothing out of band', async () => {
     const s = `st_${RUN}_f`;

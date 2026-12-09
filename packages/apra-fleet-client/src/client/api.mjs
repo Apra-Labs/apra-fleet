@@ -2124,8 +2124,9 @@ export class ApraFleet {
     /**
      * List stored credentials (names and metadata only -- no values).
      * The result payload is a JSON array of { name, scope, ... } entries;
-     * extract it with parseToolJson(). An entry whose file record still holds
-     * network policy confirm (read as allow) also carries stored_policy: 'confirm'.
+     * extract it with parseToolJson(). An entry stored with the removed network
+     * policy confirm (now allow) also carries migrated_from: 'confirm' until its
+     * policy is set explicitly.
      * A live secret (kind: 'live') has expiry 'per token: <remaining>' from its cached
      * token, or 'per token (none cached)' before one is minted; never 'none'.
      */

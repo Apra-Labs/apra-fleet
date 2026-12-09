@@ -378,6 +378,7 @@ export async function resolveCommandSecret(name: string, callingMember: string):
       meta: {
         name, scope: 'persistent', kind: 'live', network_policy: live.network_policy,
         created_at: live.created_at, allowedMembers, expiresAt,
+        ...(live.migratedFrom ? { migratedFrom: live.migratedFrom } : {}),
       },
     };
   } catch (err) {

@@ -63,8 +63,13 @@ export interface CredentialMeta {
   expiresAt?: string;
   /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
   kind?: 'live';
-  /** The file still holds network policy confirm, read as allow; the next write of the file (any secret) stores allow. */
-  storedPolicy?: 'confirm';
+  /**
+   * The record was stored with the removed network policy confirm and now
+   * reads as allow. Kept on the record across saves until the network policy
+   * is set explicitly (secret --update --allow/--deny, credential_store_update
+   * network_policy, or a set that names the policy).
+   */
+  migratedFrom?: 'confirm';
 }
 
 interface SessionEntry extends CredentialMeta {
@@ -79,6 +84,8 @@ interface PersistentRecord {
   encryptedValue: string;
   allowedMembers: string[] | '*';
   expiresAt?: string;
+  /** See CredentialMeta.migratedFrom. */
+  migratedFrom?: 'confirm';
 }
 
 /**
@@ -99,6 +106,8 @@ export interface LiveSecretRecord {
   network_policy: NetworkPolicy;
   allowedMembers: string[] | '*';
   created_at: string;
+  /** See CredentialMeta.migratedFrom. */
+  migratedFrom?: 'confirm';
 }
 
 type StoredRecord = PersistentRecord | LiveSecretRecord;
@@ -142,19 +151,20 @@ function loadCredentialFile(): CredentialFile {
 }
 
 const loggedConfirmRecords = new Set<string>();
-/** Records loaded with policy confirm, read as allow. Not a field, so a save never writes it. */
-const confirmReadAsAllow = new WeakSet<object>();
 
 /**
  * The `confirm` network policy no longer exists. A record that still holds it
- * reads as `allow`, every reader comes through here, and the file is not
- * rewritten for it: the record changes on disk only when a later save happens.
+ * reads as `allow` with migratedFrom 'confirm', every reader comes through
+ * here, and the file is not rewritten for it. A later save (of any secret)
+ * stores allow plus the migratedFrom marker, so the evidence that the operator
+ * once asked for confirmation is never silently lost: the marker stays until
+ * the policy is set explicitly.
  */
 function readRemovedConfirmAsAllow(file: CredentialFile): CredentialFile {
   for (const [name, rec] of Object.entries(file.credentials ?? {})) {
     if ((rec?.network_policy as string) !== 'confirm') continue;
     rec.network_policy = 'allow';
-    confirmReadAsAllow.add(rec);
+    rec.migratedFrom = 'confirm';
     if (!loggedConfirmRecords.has(name)) {
       loggedConfirmRecords.add(name);
       logLine('credential_store', `secret '${name}' has network_policy confirm; a stored confirm reads as allow. Use apra-fleet secret --update ${name} --deny to block network commands.`);
@@ -284,6 +294,8 @@ export function credentialSetValue(name: string, plaintext: string, given: Crede
     given.expiresAt !== undefined
       ? given.expiresAt ?? undefined
       : given.ttl_seconds !== undefined || isExpired(keptExpiry) ? expiryFromTtl(given.ttl_seconds) : keptExpiry,
+    // A kept policy keeps its migration marker; a policy the caller names clears it.
+    given.network_policy === undefined && persist && stored && !isLiveRecord(stored) ? stored.migratedFrom : undefined,
   );
   const existed = existing !== undefined;
   return dropsExpiry ? { ...meta, existed, kept, droppedExpiredAt: keptExpiry } : { ...meta, existed, kept };
@@ -323,6 +335,7 @@ export function findCredentialInTier(name: string, persist: boolean): Credential
       created_at: record.created_at,
       allowedMembers: record.allowedMembers ?? '*',
       expiresAt: record.expiresAt,
+      ...(record.migratedFrom ? { migratedFrom: record.migratedFrom } : {}),
     };
   }
   const entry = sessionStore.get(name);
@@ -362,16 +375,17 @@ function writeCredential(
   network_policy: NetworkPolicy,
   allowedMembers: string[] | '*',
   expiresAt: string | undefined,
+  migratedFrom?: 'confirm',
 ): CredentialMeta {
   const created_at = new Date().toISOString();
 
   if (persist) {
     const file = loadCredentialFile();
-    file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt };
+    file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
     saveCredentialFile(file);
     // Persistent supersedes session
     sessionStore.delete(name);
-    return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt };
+    return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
   }
 
   // A live secret reads only the persistent record, so a session value under a
@@ -674,7 +688,7 @@ export function credentialList(): CredentialMeta[] {
       allowedMembers: record.allowedMembers ?? '*',
       expiresAt: record.expiresAt,
     };
-    if (confirmReadAsAllow.has(record)) meta.storedPolicy = 'confirm';
+    if (record.migratedFrom) meta.migratedFrom = record.migratedFrom;
     if (existing !== -1) {
       results[existing] = meta;
     } else {
@@ -902,6 +916,7 @@ export function credentialResolve(
         created_at: persistent.created_at,
         allowedMembers,
         expiresAt: persistent.expiresAt,
+        ...(persistent.migratedFrom ? { migratedFrom: persistent.migratedFrom } : {}),
       },
     };
   }
@@ -1024,7 +1039,10 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
   if (isLiveRecord(stored)) {
     // A live secret's expiry comes from its token, so patch.expiresAt does not apply.
     if (patch.members !== undefined) stored.allowedMembers = membersToAllowed(patch.members);
-    if (patch.network_policy !== undefined) stored.network_policy = patch.network_policy;
+    if (patch.network_policy !== undefined) {
+      stored.network_policy = patch.network_policy;
+      delete stored.migratedFrom; // the policy is now an explicit choice
+    }
     saveCredentialFile(file);
     return { members: allowedToMembers(stored.allowedMembers), network_policy: stored.network_policy };
   }
@@ -1043,6 +1061,7 @@ export function credentialUpdate(name: string, patch: CredentialUpdatePatch): Cr
     }
     if (patch.network_policy !== undefined) {
       persistent.network_policy = patch.network_policy;
+      delete persistent.migratedFrom; // the policy is now an explicit choice
     }
     if (patch.expiresAt !== undefined) {
       persistent.expiresAt = patch.expiresAt === null ? undefined : new Date(patch.expiresAt).toISOString();

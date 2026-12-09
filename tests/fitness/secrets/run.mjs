@@ -329,13 +329,15 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
     add(J, 'J8.7', 'after upgrade deny on U_D still blocks a network command', 'not run; Blocked', /Blocked: credential "U_D"/.test(res.text), { text: clip(res.text, 200) });
   }
   if (confirmSeeded) {
-    add(J, 'J8.8', 'release notes: a stored confirm reads as allow; secret --list shows "allow (stored as confirm)"', 'U_C row: allow (stored as confirm)',
-      /U_C\s+persistent\s+allow \(stored as confirm\)/.test(l1.out), { row: clip((l1.out.match(/U_C[^\n]*/) ?? [''])[0]) });
+    add(J, 'J8.8', 'release notes: a stored confirm reads as allow; secret --list shows "allow (migrated from confirm)"', 'U_C row: allow (migrated from confirm)',
+      /U_C\s+persistent\s+allow \(migrated from confirm\)/.test(l1.out), { row: clip((l1.out.match(/U_C[^\n]*/) ?? [''])[0]) });
     const cl = await ctx.tool('credential_store_list', {});
-    add(J, 'J8.9', 'credential_store_list adds stored_policy "confirm" for it', '"stored_policy": "confirm" on U_C',
-      /"name": "U_C"[\s\S]*?"stored_policy": "confirm"/.test(cl.text), { text: clip(cl.text.slice(Math.max(0, cl.text.indexOf('U_C') - 20)), 300) });
+    add(J, 'J8.9', 'credential_store_list adds migrated_from "confirm" for it', '"migrated_from": "confirm" on U_C',
+      /"name": "U_C"[\s\S]*?"migrated_from": "confirm"/.test(cl.text), { text: clip(cl.text.slice(Math.max(0, cl.text.indexOf('U_C') - 20)), 300) });
     const r = await ctx.tool('execute_command', { member_name: 'fit-a', command: 'curl -s -m 2 http://127.0.0.1:9/ {{secret.U_C}}', timeout_s: 30 });
     add(J, 'J8.10', 'a confirm secret used with a network word runs (allow), no prompt', 'the command runs (has an exit code)', execOutcome(r).exitCode !== -1, { text: clip(r.text, 200) });
+    add(J, 'J8.10b', 'that first use warns U_C was migrated from confirm and names the fix', '[WARN] naming U_C, confirm, and secret --update U_C --deny',
+      /\[WARN\] secret 'U_C' was stored with the removed network policy confirm/.test(r.text) && /secret --update U_C --deny/.test(r.text), { text: clip(r.text, 400) });
   } else {
     add(J, 'J8.8', 'stored confirm reads as allow after upgrade', 'needs --simulate-desktop to seed a confirm record on the baseline', STATUS.SKIP, {});
   }
@@ -352,14 +354,14 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
   add(J, 'J8.13', '--ask-persist (passed by an older server) is accepted; with -y and nothing waiting it stores nothing and says so', 'no "Unknown option"; exit 1 "No waiting request"; U_AP not stored',
     !/Unknown option/.test(ap.out) && ap.code === 1 && /No waiting request/.test(ap.out) && !/U_AP\b/.test(l2.out), { exit: ap.code, out: clip(ap.out, 200) });
   if (confirmSeeded) {
-    add(J, 'J8.14', 'after the first write the confirm record is stored as allow', 'U_C row: allow, no "(stored as confirm)"',
-      /U_C\s+persistent\s+allow\s/.test(l2.out) && !/stored as confirm/.test(l2.out), { row: clip((l2.out.match(/U_C[^\n]*/) ?? [''])[0]) });
+    add(J, 'J8.14', 'after the first write the confirm record is stored as allow and keeps its migrated-from marker', 'U_C row: allow (migrated from confirm)',
+      /U_C\s+persistent\s+allow \(migrated from confirm\)/.test(l2.out), { row: clip((l2.out.match(/U_C[^\n]*/) ?? [''])[0]) });
     // The unrelated write must not lose or corrupt the confirm record.
     const c = await hashOn(ctx, 'fit-a', 'U_C', V.U_C);
     add(J, 'J8.14b', 'after that unrelated write {{secret.U_C}} still resolves to its value', 'hash match', c.ok, c);
     const cl2 = await ctx.tool('credential_store_list', {});
-    add(J, 'J8.14c', 'credential_store_list then shows U_C as allow with no stored_policy', 'U_C allow, no "stored_policy"',
-      /"name": "U_C"[^}]*"network_policy": "allow"/.test(cl2.text) && !/"name": "U_C"[^}]*stored_policy/.test(cl2.text), { text: clip(cl2.text.slice(Math.max(0, cl2.text.indexOf('U_C') - 20)), 300) });
+    add(J, 'J8.14c', 'credential_store_list then still shows U_C as allow with migrated_from confirm', 'U_C allow, "migrated_from": "confirm"',
+      /"name": "U_C"[^}]*"network_policy": "allow"[^}]*"migrated_from": "confirm"/.test(cl2.text), { text: clip(cl2.text.slice(Math.max(0, cl2.text.indexOf('U_C') - 20)), 300) });
   }
   if (ctx.desktop) {
     const nv = val('unew');
