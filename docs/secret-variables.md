@@ -216,6 +216,10 @@ arguments starting with `-`.
   script is not refused and runs changed. On Windows, never put `"` in an `--inline`
   argument: use single quotes (doubled inside a PowerShell single-quoted string, as in
   the samples), `--inline -` or a script file.
+- A `{{secret.R}}` inside single quotes in the script itself, in a quoted heredoc
+  (`<<'EOF'`) or in a PowerShell `@' ... '@` here-string is never expanded by the
+  shell, so the helper would get the placeholder text: it is refused
+  (`placeholder-not-expanded`, naming the secret). Leave it bare or in double quotes.
 - `--inline -` reads the script from stdin instead, on every OS, with the same rules
   otherwise. Quotes reach it unchanged. Windows PowerShell 5.1 pipes text as ASCII, so
   there keep the script ASCII: other characters arrive as `?`. For example:

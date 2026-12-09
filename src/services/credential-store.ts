@@ -17,6 +17,7 @@ import { findSecretTokens, formatSecretToken, hasSecretToken, legacyTokenWarning
 import {
   buildProgramInvocation,
   envVarForSecret,
+  placeholdersInLiteralText,
   LiveLauncherError,
   type LiveLauncherReason,
   type LiveSecretBinding,
@@ -568,6 +569,7 @@ function checkNameFree(name: string, file: CredentialFile): void {
  * enter only by reference, and every bound secret must be persistent and static.
  * A name already in use keeps its policy fields; a new one gets the defaults of
  * `secret --set`.
+  | 'placeholder-not-expanded'
  */
 export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecretRecord {
   const file = loadCredentialFile();
@@ -674,6 +676,16 @@ function resolveLiveProgram(program: string): string | null {
   }
   const absoluteEntries = (process.env.PATH ?? '').split(':').filter((d) => path.isAbsolute(d)).join(':');
   return findExecutableOnPath(program, { envPath: absoluteEntries });
+  // A placeholder becomes an env var reference, which single quotes (or a
+  // quoted heredoc / here-string) keep literal: the helper would get the
+  // reference text, not the value, and mint with it.
+  const literal = placeholdersInLiteralText(script, process.platform);
+  if (literal.length > 0) {
+    throw new LiveRegistrationError(
+      'placeholder-not-expanded',
+      `the placeholder for ${literal.map((s) => `"${s}"`).join(', ')} is inside single quotes (or a quoted heredoc or here-string), where the shell does not expand it: move it into double quotes or unquoted text`,
+    );
+  }
 }
 
 export type BoundSecretRead =

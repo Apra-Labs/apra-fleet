@@ -9,7 +9,7 @@ import {
   windowsSystemTool,
   type WindowsSystemTool,
 } from '../os/windows-executable.js';
-import { formatSecretToken } from './secret-token.js';
+import { formatSecretToken, SECRET_TOKEN_RE } from './secret-token.js';
 
 /**
  * Runs a live secret's script once and returns the token it mints.
@@ -138,6 +138,83 @@ export function rewriteInlineScript(script: string, bindings: LiveSecretBinding[
     out = out.replaceAll(formatSecretToken(secret), reference);
   }
   return out;
+}
+
+/**
+ * The bound secrets whose placeholder sits where the inline script's shell
+ * does not expand it, so the helper would get the placeholder text instead of
+ * the value: inside single quotes, a quoted heredoc (<<'EOF', <<"EOF") on
+ * bash, or a single-quoted here-string (@' ... '@) on PowerShell. A
+ * best-effort lexer: comments are skipped so an apostrophe in one does not
+ * flip the quote state. Names only, never script text.
+ */
+export function placeholdersInLiteralText(script: string, platform: NodeJS.Platform): string[] {
+  const literal: Array<[number, number]> = [];
+  const ps = platform === 'win32';
+  const n = script.length;
+  let i = 0;
+  const atWordStart = (k: number) => k === 0 || /\s|[;|&(]/.test(script[k - 1]);
+  const skipToEol = () => { while (i < n && script[i] !== '\n') i++; };
+  while (i < n) {
+    const c = script[i];
+    if (ps) {
+      if (c === '`') { i += 2; continue; }
+      if (c === '<' && script[i + 1] === '#') { const end = script.indexOf('#>', i + 2); i = end === -1 ? n : end + 2; continue; }
+      if (c === '#' && atWordStart(i)) { skipToEol(); continue; }
+      if (c === '@' && script[i + 1] === "'" && /^[ \t]*\r?\n/.test(script.slice(i + 2))) {
+        const m = /\n'@/.exec(script.slice(i + 2));
+        const end = m ? i + 2 + m.index + 3 : n;
+        literal.push([i, end]); i = end; continue;
+      }
+      if (c === "'") {
+        let k = i + 1;
+        for (;;) {
+          if (k >= n) break;
+          if (script[k] === "'" && script[k + 1] === "'") { k += 2; continue; }
+          if (script[k] === "'") break;
+          k++;
+        }
+        literal.push([i, k]); i = k + 1; continue;
+      }
+      if (c === '"') {
+        let k = i + 1;
+        while (k < n && script[k] !== '"') k += script[k] === '`' ? 2 : 1;
+        i = k + 1; continue;
+      }
+      i++;
+      continue;
+    }
+    if (c === '\\') { i += 2; continue; }
+    if (c === '#' && atWordStart(i)) { skipToEol(); continue; }
+    if (c === '<' && script[i + 1] === '<' && script[i + 2] !== '<') {
+      const m = /^<<(-?)[ \t]*(['"])([A-Za-z0-9_]+)\2/.exec(script.slice(i));
+      if (m) {
+        const bodyStart = script.indexOf('\n', i);
+        if (bodyStart === -1) { i = n; continue; }
+        const term = new RegExp(`\\n${m[1] ? '\\t*' : ''}${m[3]}[ \\t]*(?:\\r?\\n|$)`).exec(script.slice(bodyStart));
+        const end = term ? bodyStart + term.index + term[0].length : n;
+        literal.push([bodyStart, end]); i = end; continue;
+      }
+    }
+    if (c === "'") {
+      const k = script.indexOf("'", i + 1);
+      const end = k === -1 ? n : k;
+      literal.push([i, end]); i = end + 1; continue;
+    }
+    if (c === '"') {
+      let k = i + 1;
+      while (k < n && script[k] !== '"') k += script[k] === '\\' ? 2 : 1;
+      i = k + 1; continue;
+    }
+    i++;
+  }
+  const names = new Set<string>();
+  const re = new RegExp(SECRET_TOKEN_RE.source, 'g');
+  for (let m = re.exec(script); m; m = re.exec(script)) {
+    const at = m.index;
+    if (literal.some(([s, e]) => at > s && at < e)) names.add(m[2]);
+  }
+  return [...names];
 }
 
 /** True for a program Windows can only start through cmd.exe. */
