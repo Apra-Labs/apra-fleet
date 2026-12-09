@@ -3371,7 +3371,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-02T00:08:03.348Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
+        "src/cli/secret.ts": "ded78bbf883c04957cec0de0655028496e6283df",
         "src/services/auth-socket.ts": "47f83977d48cc1cbbbda8e1bf753843e6ed0a59d",
         "tests/secret-cli.test.ts": "09e486dea7464d21c14d02d5ab77a64fa3e76ae9"
       }
@@ -4589,7 +4589,7 @@
       "updated_at": "2026-11-25T21:10:39.800Z",
       "source_file_hashes": {
         "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
-        "src/os/windows-executable.ts": "492755000786d6a7e2891309d5706b08c831d043",
+        "src/os/windows-executable.ts": "db8c03250ee8a692692d4ddc6d31bcc0a6084c68",
         "tests/install-force.test.ts": "56c4914310447e8be18f0e47c98495f5797ff3d3"
       }
     },
@@ -5495,9 +5495,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-01T23:14:49.868Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "57d8cac499395fb68ec95f2e46896d43fc4138bc",
+        "src/cli/secret.ts": "ded78bbf883c04957cec0de0655028496e6283df",
         "src/services/auth-socket.ts": "47f83977d48cc1cbbbda8e1bf753843e6ed0a59d",
-        "src/tools/register-member.ts": "ffda0ce52c5c7bd79a38235399992ba585021a11"
+        "src/tools/register-member.ts": "8832d258e423bdd6b7213dbecc68f83af11ed030"
       }
     },
     {
