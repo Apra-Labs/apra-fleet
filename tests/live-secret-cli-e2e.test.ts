@@ -387,7 +387,7 @@ describe('secret --live (real CLI)', () => {
       bind();
       const refused = cli(['--delete', 'R']);
       expect(refused.status).toBe(1);
-      expect(refused.stderr).toContain('secret is in use by: consumer');
+      expect(refused.stderr).toContain("secret 'R' is in use by: consumer");
       expect(readRecords().R).toBeDefined();
 
       expect(cli(['--delete', 'consumer']).status).toBe(0);
@@ -401,7 +401,7 @@ describe('secret --live (real CLI)', () => {
       const r = register('R');
       expect(r.status).toBe(1);
       expect(r.stderr).toContain('name-in-use');
-      expect(r.stderr).toContain('secret is in use by: consumer');
+      expect(r.stderr).toContain("secret 'R' is in use by: consumer");
       expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
     });
 

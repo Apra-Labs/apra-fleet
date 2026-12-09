@@ -438,7 +438,7 @@ export class BoundSecretError extends Error {
 export class SecretInUseError extends Error {
   readonly code = 'E-SECRET-IN-USE';
   constructor(readonly secret: string, readonly consumers: string[]) {
-    super(`secret is in use by: ${consumers.join(', ')}`);
+    super(`secret '${secret}' is in use by: ${consumers.join(', ')}`);
     this.name = 'SecretInUseError';
   }
 }

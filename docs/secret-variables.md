@@ -271,7 +271,7 @@ as a best-effort check: a value typed into a script cannot always be caught.
 A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
 
 - **It cannot be deleted while that helper exists.** `secret --delete` and
-  `credential_store_delete` fail with `secret is in use by: <live secrets>`. Delete the
+  `credential_store_delete` fail with `secret '<name>' is in use by: <live secrets>`. Delete the
   helper first. Registering a helper over a bound name is refused the same way.
   `secret --delete --all` removes helpers first, then secrets.
 - **Its value can be updated,** for rotation, with `apra-fleet secret --set R`, which

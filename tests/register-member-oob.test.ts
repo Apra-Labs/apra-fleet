@@ -166,6 +166,10 @@ describe('register_member: named credential auto-create (Test 4)', () => {
       expect.objectContaining({ storesSecret: true, tierFromDelivery: true }),
     );
     expect(mockCollectOobApiKey.mock.calls[0][2]).not.toHaveProperty('askPersist');
+    // The prompt (also the headless fallback label) asks for the SSH password, not an API key.
+    const prompt = mockCollectOobApiKey.mock.calls[0][2].prompt as string;
+    expect(prompt).toContain('SSH password for akhil@192.168.1.102');
+    expect(prompt).not.toMatch(/API key/i);
   });
 
   it('a delivery that names no tier (e.g. the browser form) stores the credential persistently, policy deny', async () => {

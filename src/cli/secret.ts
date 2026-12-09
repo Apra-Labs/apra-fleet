@@ -265,7 +265,7 @@ async function handleUpdate(args: string[]): Promise<void> {
   }
 
   if (Object.keys(patch).length === 0) {
-    console.error('✗ No fields to update — specify at least one of: --allow, --deny, --members, --ttl (0 clears the expiry)');
+    console.error('[FAIL] No fields to update -- specify at least one of: --allow, --deny, --members, --ttl (0 clears the expiry)');
     process.exit(1);
   }
 

@@ -284,7 +284,7 @@ describe('bindings are permanent', () => {
     let caught: unknown;
     try { credentialDelete(r); } catch (err) { caught = err; }
     expect(caught).toBeInstanceOf(SecretInUseError);
-    expect((caught as Error).message).toBe(`secret is in use by: ${n}`);
+    expect((caught as Error).message).toBe(`secret '${r}' is in use by: ${n}`);
     expect(lookupServerSecret(r).status).toBe('ok');
 
     expect(credentialDelete(n)).toBe(true);
@@ -294,14 +294,14 @@ describe('bindings are permanent', () => {
   it('credential_store_delete surfaces the refusal', async () => {
     const { r, n } = bound();
     const out = refusal(await credentialStoreDelete({ name: r }));
-    expect(out).toContain(`secret is in use by: ${n}`);
+    expect(out).toContain(`secret '${r}' is in use by: ${n}`);
     expect(lookupServerSecret(r).status).toBe('ok');
   });
 
   it('registering a live secret over a bound name is refused in prepare and in save', () => {
     const { r, n } = bound();
     const script = liveScript('over');
-    expect(() => prepareLiveSecret(r, { program: script.program, args: script.args, env: [] })).toThrow(`secret is in use by: ${n}`);
+    expect(() => prepareLiveSecret(r, { program: script.program, args: script.args, env: [] })).toThrow(`secret '${r}' is in use by: ${n}`);
     // A bound name that appeared after prepare is caught at save.
     const free = name('free');
     const record = prepareLiveSecret(free, { program: script.program, args: script.args, env: [] });

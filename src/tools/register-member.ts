@@ -242,6 +242,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       // The validator refuses a delivery whose tier choice cannot be stored, so the
       // operator sees the refusal at delivery time instead of 'delivered'.
       const oob = await collectOobApiKey(name, 'register_member', {
+        // The field is the SSH password: never ask for it as an "API key".
+        prompt: `Enter the SSH password for ${input.username ?? 'the member'}@${input.host ?? input.friendly_name} (stored as secret ${name})`,
         storesSecret: true,
         tierFromDelivery: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
