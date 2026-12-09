@@ -86,7 +86,7 @@
  */
 
 import { DoltDivergedError, DoltSyncError, DoltUnrelatedHistoryError, DoltWindowsSpawnLimitError, DoltLockHeldError, DoltPushRaceError, DoltSyncTimeLimitError, UnpublishedSchemaMigrationsError, DOLT_CREDENTIAL_REMEDY, BEADS_FLATTEN_RECOVERY_REFUSED_CODE, VCS_FAILURE_KINDS } from './errors.mjs';
-import { bdSyncCommandFor, normalizeMemberTarget, UNRESOLVED_MEMBER_TARGET, withSyncHeartbeat, stripSyncHeartbeat } from './bd-sync-command.mjs';
+import { bdSyncCommandFor, normalizeMemberTarget, UNRESOLVED_MEMBER_TARGET, withSyncHeartbeat, stripSyncHeartbeat, bdSyncIdFor } from './bd-sync-command.mjs';
 import { buildLockHolderProbe, parseLockHolderProbe, describeLockProcess } from './beads-lock-probe.mjs';
 import { classifyFailure, toDoltVerdict, commandBinary } from './vcs-module.mjs';
 import { recoverFlattenedClone, restoreLeftoverFlattenBackup, resolveRecoveryShell } from './beads-flatten-recovery.mjs';
@@ -890,25 +890,59 @@ function typedStepError(member, operation, step) {
 // A bd sync that waits on a beads lock prints nothing until it gets the lock,
 // so a lock held by some other long-lived process on the member used to look
 // like a silent hang ending in the DOLT_STEP_TIMEOUT_S inactivity kill. Each
-// attempt that is still in flight after DOLT_LOCK_PROBE_AFTER_MS gets exactly
-// ONE lock-holder probe (beads-lock-probe.mjs): a separate short command on
-// the same member, run while the sync is still waiting. Its result is logged.
+// attempt that is still in flight after DOLT_LOCK_PROBE_AFTER_MS gets ONE
+// lock-holder probe (beads-lock-probe.mjs), plus one re-probe only when the
+// first names a foreign holder: a separate short command on the same member,
+// run while the sync is still waiting. Each result is logged.
 //
-// FOREIGN vs OWN holder. The bd process this attempt started legitimately
-// holds the lock while it works, and a slow incremental pull can run for
-// minutes. So a holder only counts as contention when it is provably older
-// than this attempt: its process age exceeds the attempt's elapsed time by
-// more than DOLT_LOCK_HOLDER_AGE_SLACK_S. Both are durations (member clock vs
-// orchestrator clock), so no clock sync is assumed. An own or unknown-age
-// holder is logged and the attempt keeps waiting.
+// DIAGNOSIS (why the engine once failed on its OWN pull). Incident: a D-pull
+// on a Linux member was silent for 60s, the probe named "pid ... (age
+// 62s/69s) ... bd dolt pull" as foreign and the sprint aborted; the process
+// was gone moments later. 62s was the attempt's elapsed time and 69s the
+// holder's age, which matched the D-pull's own start. The Linux probe walks
+// every /proc/<pid>/fd entry with one readlink per fd per lock file, which
+// takes seconds on a busy member (~7s there); the elapsed time used to be
+// sampled BEFORE the probe ran while the holder's etime was read during it,
+// so the engine's own pull looked 7s older than the attempt -- past the 5s
+// slack. Sampling after the probe closes that one skew, but age stays an
+// inference that is wrong whenever the engine's own process really IS older
+// than the current attempt: an earlier attempt of the same step whose
+// command() already returned (transport error, silence timeout) keeps running
+// on the member, because there is no cancel channel, and holds the lock the
+// retry now waits on. So own/foreign no longer rests on age alone.
 //
-// THE BOUND. A foreign holder fails the attempt at once with a typed
-// DoltLockHeldError naming it: at most DOLT_LOCK_PROBE_AFTER_MS plus the
-// probe's own timeout (60s + 30s = 90s) after the attempt started, instead of
-// the 600s inactivity kill. 60s is far past a healthy sync (seconds; the
+// OWN IDENTIFICATION. Every wrapped sync command carries a sync id
+// (bdSyncIdFor, bd-sync-command.mjs) as a literal environment assignment. The
+// probe is built with the same id and prints an OWN line for a holder whose
+// own or ancestor command line (Linux: also environment) carries it, on
+// Linux, macOS and Windows (beads-lock-probe.mjs). The id is per step, so an
+// earlier still-running attempt of the same step is own as well. An own
+// holder is logged as own and the attempt keeps waiting; that wait is bounded
+// by the existing step limits (the silence timeout, and the total limit
+// DOLT_SYNC_MAX_TOTAL_S under the heartbeat wrapper) -- nothing new is
+// unbounded.
+//
+// FOREIGN holder. A holder that is not own and whose process age exceeds the
+// attempt's elapsed time (sampled after the probe) by more than
+// DOLT_LOCK_HOLDER_AGE_SLACK_S is foreign. Both are durations (member clock
+// vs orchestrator clock), so no clock sync is assumed. An unknown-age holder,
+// a young non-own holder, or a member where holders cannot be listed is
+// logged and the attempt keeps waiting (as before).
+//
+// RE-PROBE. A foreign holder is probed once more after
+// DOLT_LOCK_REPROBE_AFTER_MS; the attempt fails only when the SAME foreign
+// pid still holds the lock then (a holder that exited in between, as in the
+// incident, does not fail the sync; the attempt keeps waiting). If the sync
+// finishes during the re-probe wait, its result is used.
+//
+// THE BOUND. A persistent foreign holder fails the attempt with a typed
+// DoltLockHeldError naming it: at most DOLT_LOCK_PROBE_AFTER_MS + the probe's
+// timeout + DOLT_LOCK_REPROBE_AFTER_MS + the re-probe's timeout
+// (60s + 30s + 10s + 30s = 130s) after the attempt started, instead of the
+// 600s inactivity kill. 60s is far past a healthy sync (seconds; the
 // incident's retry landed in 4s) yet short enough to name the holder while it
-// is still alive. A lock-held failure is not retried: the holder is long-lived
-// by construction, so a retry would just wait on it again.
+// is still alive. A lock-held failure is not retried: the holder is
+// long-lived by construction, so a retry would just wait on it again.
 //
 // The abandoned sync command keeps running on the member (there is no
 // cancel channel); its promise is handed to `onAbandonedAttempt` so the push
@@ -918,7 +952,8 @@ function typedStepError(member, operation, step) {
 // busy marker may flip to idle when the probe ends while the sync is still in
 // flight, and a resumed run's journal replay sees the probe as an extra
 // command whose position depends on timing, so replay diverges at that point
-// and continues live.
+// and continues live. The sync command itself stays replayable: its sync id
+// is deterministic, not random.
 
 /** How long a bd sync attempt may stay silent before its lock-holder probe. */
 export const DOLT_LOCK_PROBE_AFTER_MS = 60_000;
@@ -928,6 +963,13 @@ export const DOLT_LOCK_PROBE_TIMEOUT_S = 30;
 
 /** A holder must be at least this much older than the attempt to count as foreign. */
 export const DOLT_LOCK_HOLDER_AGE_SLACK_S = 5;
+
+/** Delay before the one re-probe of a foreign holder. */
+export const DOLT_LOCK_REPROBE_AFTER_MS = 10_000;
+
+/** Worst case from attempt start to a lock-held failure, in ms (see THE BOUND). */
+export const DOLT_LOCK_HELD_FAIL_BOUND_MS = DOLT_LOCK_PROBE_AFTER_MS + DOLT_LOCK_PROBE_TIMEOUT_S * 1000
+    + DOLT_LOCK_REPROBE_AFTER_MS + DOLT_LOCK_PROBE_TIMEOUT_S * 1000;
 
 const defaultLockProbeTimer = {
     set(fn, ms) {
@@ -942,72 +984,94 @@ const defaultLockProbeTimer = {
 
 /**
  * Run the lock-holder probe once for a sync attempt that is still in flight,
- * log what it found, and return the foreign holders. Never throws for an
- * ordinary failure (a failed probe is logged and reports no holder); a
- * cancellation still propagates.
+ * log what it found, and return the foreign holders (never an own one, see
+ * the OWN IDENTIFICATION notes). Never throws for an ordinary failure (a
+ * failed probe is logged and reports no holder); a cancellation still
+ * propagates. `reprobe` is true for the second probe of a foreign holder
+ * (a foreign holder it names again fails the attempt).
  *
- * @returns {Promise<{ foreignHolders: object[] }>}
+ * @returns {Promise<{ foreignHolders: object[], ownHolders: object[] }>}
  */
-async function probeLockHolders({ command, member, target, label, log, attemptStartedAt, now }) {
+async function probeLockHolders({ command, member, target, label, log, attemptStartedAt, now, syncId, reprobe = false }) {
     let res;
     try {
-        res = await command(buildLockHolderProbe(target), {
+        res = await command(buildLockHolderProbe(target, { syncId }), {
             member_name: member, silent: true, failSoft: true,
-            label: `beads lock-holder probe for '${member}'`, timeout_s: DOLT_LOCK_PROBE_TIMEOUT_S,
+            label: `beads lock-holder ${reprobe ? 're-probe' : 'probe'} for '${member}'`, timeout_s: DOLT_LOCK_PROBE_TIMEOUT_S,
         });
     } catch (err) {
         if (err && err.name === 'CancelledError') throw err;
         res = { ok: false, output: '', error: (err && err.message) || String(err) };
     }
     // Sampled AFTER the probe ran: the holder's age is read during the probe, so
-    // an own process can never be older than this reading (the earlier sample
-    // made a slow own pull look foreign by the probe's latency).
+    // an own process started by this attempt can never be older than this
+    // reading (the earlier sample made a slow own pull look foreign by the
+    // probe's latency -- see the DIAGNOSIS notes).
     const elapsedS = Math.max(0, Math.round((now() - attemptStartedAt) / 1000));
+    const what = reprobe ? 'the beads lock-holder re-probe' : 'the beads lock-holder probe';
     if (!res || !res.ok) {
-        log(`[Dolt] ${label} has produced no result after ${elapsedS}s on member '${member}'; the beads lock-holder probe failed (${(res && res.error) || 'no result'}), so the holders are unknown. Still waiting.`);
-        return { foreignHolders: [] };
+        log(`[Dolt] ${label} has produced no result after ${elapsedS}s on member '${member}'; ${what} failed (${(res && res.error) || 'no result'}), so the holders are unknown. Still waiting.`);
+        return { foreignHolders: [], ownHolders: [] };
     }
     const parsed = parseLockHolderProbe(res.output);
-    const foreignHolders = parsed.holders.filter((h) => h.ageS !== null && h.ageS > elapsedS + DOLT_LOCK_HOLDER_AGE_SLACK_S);
-    const parts = [`[Dolt] ${label} has produced no result after ${elapsedS}s on member '${member}'.`];
+    const ownHolders = parsed.holders.filter((h) => h.own);
+    const foreignHolders = parsed.holders.filter((h) => !h.own && h.ageS !== null && h.ageS > elapsedS + DOLT_LOCK_HOLDER_AGE_SLACK_S);
+    const parts = [`[Dolt] ${label} has produced no result after ${elapsedS}s on member '${member}'${reprobe ? ' (re-probe)' : ''}.`];
     if (parsed.noLookup) parts.push(`Beads lock holders cannot be listed on this member: ${parsed.noLookup}.`);
     if (parsed.holders.length > 0) parts.push(`Beads lock holders: ${parsed.holders.map(describeLockProcess).join('; ')}.`);
     else if (!parsed.noLookup) parts.push('Beads lock holders: none found.');
     if (parsed.candidates.length > 0) parts.push(`Running bd/dolt processes (candidates): ${parsed.candidates.map(describeLockProcess).join('; ')}.`);
-    parts.push(foreignHolders.length > 0
-        ? `Held by a process that started before this sync (more than ${DOLT_LOCK_HOLDER_AGE_SLACK_S}s older than the ${elapsedS}s attempt) -- failing fast.`
-        : 'No lock held by a process older than this sync -- still waiting.');
+    if (ownHolders.length > 0) {
+        parts.push(`Held by this sync's own bd process (${ownHolders.map((h) => `pid ${h.pid}`).join(', ')}, identified by its sync id ${syncId}), not a foreign holder.`);
+    }
+    if (foreignHolders.length > 0) {
+        parts.push(reprobe
+            ? `Still held by a process that started before this sync (more than ${DOLT_LOCK_HOLDER_AGE_SLACK_S}s older than the ${elapsedS}s attempt and not this sync's own) -- failing.`
+            : `Held by a process that started before this sync (more than ${DOLT_LOCK_HOLDER_AGE_SLACK_S}s older than the ${elapsedS}s attempt and not this sync's own) -- re-probing once in ${Math.round(DOLT_LOCK_REPROBE_AFTER_MS / 1000)}s before failing.`);
+    } else {
+        parts.push('No lock held by a foreign process older than this sync -- still waiting.');
+    }
     log(parts.join(' '));
-    return { foreignHolders };
+    return { foreignHolders, ownHolders };
 }
 
 /**
  * Await one sync attempt under the lock-holder watchdog. Resolves to
  * `{ res }` when the command finishes (probe or not), or to `{ lockHeld }`
- * when the probe names a foreign holder first.
+ * when the same foreign holder is named by the probe and by the re-probe
+ * first.
  */
-async function awaitSyncAttempt({ pending, command, member, target, label, log, attemptStartedAt, now, lockProbeAfterMs, lockProbeTimer }) {
+async function awaitSyncAttempt({ pending, command, member, target, label, log, attemptStartedAt, now, lockProbeAfterMs, lockProbeTimer, syncId }) {
     if (!(Number(lockProbeAfterMs) > 0)) return { res: await pending };
     const timer = lockProbeTimer || defaultLockProbeTimer;
-    let fired = false;
-    let handle = null;
-    const probed = new Promise((resolve, reject) => {
-        handle = timer.set(() => {
-            fired = true;
-            probeLockHolders({ command, member, target, label, log, attemptStartedAt, now }).then(resolve, reject);
-        }, Number(lockProbeAfterMs));
-    });
-    const first = await Promise.race([
-        pending.then((res) => ({ done: true, res })),
-        probed.then((probe) => ({ done: false, probe })),
-    ]);
-    if (first.done) {
-        if (!fired) timer.clear(handle);
-        // A probe that was already running finishes and logs on its own.
-        probed.catch(() => {});
-        return { res: first.res };
+    const done = pending.then((res) => ({ done: true, res }));
+    /** Run `probe` after `ms` unless the sync finishes first. */
+    async function probeAfter(ms, reprobe) {
+        let fired = false;
+        let handle = null;
+        const probed = new Promise((resolve, reject) => {
+            handle = timer.set(() => {
+                fired = true;
+                probeLockHolders({ command, member, target, label, log, attemptStartedAt, now, syncId, reprobe }).then(resolve, reject);
+            }, ms);
+        });
+        const first = await Promise.race([done, probed.then((probe) => ({ done: false, probe }))]);
+        if (first.done) {
+            if (!fired) timer.clear(handle);
+            // A probe that was already running finishes and logs on its own.
+            probed.catch(() => {});
+        }
+        return first;
     }
-    if (first.probe.foreignHolders.length > 0) return { lockHeld: first.probe.foreignHolders };
+    const first = await probeAfter(Number(lockProbeAfterMs), false);
+    if (first.done) return { res: first.res };
+    if (first.probe.foreignHolders.length === 0) return { res: await pending };
+    const second = await probeAfter(DOLT_LOCK_REPROBE_AFTER_MS, true);
+    if (second.done) return { res: second.res };
+    const firstPids = new Set(first.probe.foreignHolders.map((h) => h.pid));
+    const persistent = second.probe.foreignHolders.filter((h) => firstPids.has(h.pid));
+    if (persistent.length > 0) return { lockHeld: persistent };
+    log(`[Dolt] ${label} on member '${member}': the foreign lock holder${firstPids.size === 1 ? '' : 's'} named by the first probe (${[...firstPids].map((pid) => `pid ${pid}`).join(', ')}) no longer hold${firstPids.size === 1 ? 's' : ''} the lock at the re-probe -- not failing; still waiting.`);
     return { res: await pending };
 }
 
@@ -1056,7 +1120,12 @@ async function runDoltStep({ command, member, cmd, label, log, maxTransientRetri
     // the silence limit while the member is still heartbeating.
     const totalLimitS = Number(maxTotalS) > 0 ? Number(maxTotalS) : DOLT_SYNC_MAX_TOTAL_S;
     const heartbeatS = Math.max(1, Math.min(DOLT_SYNC_HEARTBEAT_S, Math.floor(Number(timeoutS) / 4) || 1));
-    const wrapped = withSyncHeartbeat(cmd, target, { intervalS: heartbeatS, capS: totalLimitS });
+    // The sync id (OWN IDENTIFICATION in the watchdog notes) rides only on the
+    // wrapped command; without a wrapper there is nothing to match, and the
+    // watchdog falls back to the age test alone.
+    const stepSyncId = bdSyncIdFor(member, label, cmd);
+    const wrapped = withSyncHeartbeat(cmd, target, { intervalS: heartbeatS, capS: totalLimitS, syncId: stepSyncId });
+    const syncId = wrapped ? stepSyncId : null;
     const issued = wrapped || bdSyncCommandFor(cmd, target);
     const waitOpts = wrapped ? { timeoutMs: (totalLimitS + Number(timeoutS)) * 1000 + DOLT_SYNC_CLIENT_GRACE_MS } : {};
     let attempt = 0;
@@ -1079,7 +1148,7 @@ async function runDoltStep({ command, member, cmd, label, log, maxTransientRetri
         // `logicalCommand` lets the beads-scope wrapper classify the unprefixed
         // command (a prefixed D-pull must still drop the shared snapshot).
         const pending = Promise.resolve(command(issued, { member_name: member, silent: true, failSoft: true, label, timeout_s: timeoutS, logicalCommand: cmd, ...waitOpts }));
-        const waited = await awaitSyncAttempt({ pending, command, member, target, label, log, attemptStartedAt, now, lockProbeAfterMs, lockProbeTimer });
+        const waited = await awaitSyncAttempt({ pending, command, member, target, label, log, attemptStartedAt, now, lockProbeAfterMs, lockProbeTimer, syncId });
         if (waited.lockHeld) {
             // The sync command is still waiting on the member; stop waiting
             // for it here and hand it to the caller (the push bracket keeps

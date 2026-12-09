@@ -769,8 +769,10 @@ const ENSURE_SPRINT_BRANCH_PATH = path.join(__dirname, '../fleet-sprint/phases/e
 // runner.js -- plus two diagnostic-only tip-SHA probes (apra-fleet-3swo
 // fleet-mac regression investigation) that run only on the rare 'diverged'
 // abort path, so a human reading the abort message can name the two tips
-// instead of taking the verdict on faith.
-const EXPECTED_ENSURE_SPRINT_BRANCH_COMMAND_COUNT = 10;
+// instead of taking the verdict on faith -- plus the unmerged-index heal's
+// five sites (ls-files probe + re-check via one helper closure, add -A, named
+// stash, in-progress-op probe, in-progress-op quit).
+const EXPECTED_ENSURE_SPRINT_BRANCH_COMMAND_COUNT = 15;
 
 const PLAN_PHASE_PATH = path.join(__dirname, '../fleet-sprint/phases/plan.mjs');
 // The `bd list --parent <id> --json` reconciliation listing, and the plan-cap

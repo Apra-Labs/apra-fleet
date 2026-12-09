@@ -317,7 +317,11 @@ or any other beads mutation yourself -- the orchestrator reads your structured o
 applies the reopen/create transitions:
 - `verdict`: "APPROVED", "CHANGES_NEEDED" or "NEEDS-DECISION"
 - `notes`: specific findings with file and line references where possible
-- `reopenIds`: array of beads task IDs that need rework (empty array if none)
+- `reopenIds`: array of `{ id, reason }` entries, one per bead that needs rework (empty
+  array if none). `reason` is why THIS bead needs rework, in one or two sentences, and its
+  first sentence must stand on its own because the engine logs it. Never share one blanket
+  reason across beads. A bare bead id string is still accepted but deprecated: it falls
+  back to the verdict `notes` as its reason.
 - `replanIds`: optional array of ids among `reopenIds` whose ACCEPTANCE CRITERIA are
   themselves defective (ambiguous, incomplete, or unsatisfiable as written) -- the bead
   needs a planner to rewrite the criteria before further development makes sense. Omit
@@ -340,7 +344,8 @@ applies the reopen/create transitions:
 `reopenIds` and `newTasks` are both empty on APPROVED.
 
 **CHANGES_NEEDED**: list every task that needs rework in `reopenIds` -- do NOT reopen it
-yourself. The orchestrator runs `bd update <id> --status=open` for each ID in `reopenIds`.
+yourself. The orchestrator runs `bd update <id> --status=open` for each entry in
+`reopenIds` and records that entry's `reason` as a note on that bead.
 Notes must be specific: "auth_test.ts line 42: no test for expired token path".
 
 **NEEDS-DECISION**: when a bead under review can be neither approved nor sent back for
@@ -386,7 +391,9 @@ placeholder):
 {
   "verdict": "CHANGES_NEEDED",
   "notes": "auth_test.ts line 42: no test for expired token path",
-  "reopenIds": ["BD-14"],
+  "reopenIds": [
+    { "id": "BD-14", "reason": "The expired-token path in auth_test.ts has no test. Without it the rejection behavior the criteria require is unverified." }
+  ],
   "newTasks": [
     { "title": "Add expired-token test", "description": "Cover the expired-token rejection path in auth_test.ts", "priority": "P2" }
   ],

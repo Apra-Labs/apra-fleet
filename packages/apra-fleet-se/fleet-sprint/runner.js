@@ -298,7 +298,7 @@ import {
 // not reimplemented there.
 import {
     isReviewerContractViolation, applyGuardedReopens,
-    parseIdWithReasonEntry,
+    parseIdWithReasonEntry, normalizeReviewerVerdict,
 } from './beads-transitions.mjs';
 // The verdict/newTask text surface: extractContestedBeadIds, SAFE_TEXT_RE,
 // normalizeTierToken and the pending-rejected-newTask resurfacing pipeline
@@ -2034,6 +2034,8 @@ async function runSprintCycle(context) {
     // handler can seal the bible commit: an aborted sprint commits nothing
     // further to the bible.
     context.kbWork = kbWork;
+    // Read by main()'s abort path: the reopens applied so far, for the [ABORTED] PR body.
+    context.reopenLog = sprintState.reopenLog;
     // Engine-side KNOWLEDGE BANK injection: applied to every dispatched member
     // (the maintainer is the knowledge source; a member's own KB is not primed).
     if (typeof validated.goal === 'string' && validated.goal.trim() && !isPriorityTierToken(validated.goal.trim())) {
@@ -2791,7 +2793,7 @@ async function runSprintCycle(context) {
      * `ReviewerContractViolationError` rather than returning a verdict that
      * would silently accumulate toward stall-abort as legitimate no-progress.
      * @param {{ beadIds: string[], acceptanceCriteriaJson: string }} opts
-     * @returns {Promise<{ verdict: string, notes: string, reopenIds: string[], replanIds?: string[], newTasks: object[] }>}
+     * @returns {Promise<{ verdict: string, notes: string, reopenIds: string[], reopenReasons: Record<string, string>, reopenRefused: string[], replanIds?: string[], newTasks: object[] }>}
      */
     // roundTier: the per-round review's tier (tier-policy.mjs roleTier
     // 'reviewer-round'); absent = the dispatch context's 'reviewer' tier, the
@@ -2815,7 +2817,7 @@ async function runSprintCycle(context) {
             mergeBaseSha = await reviewMergeBaseFor(reviewerPool[0]);
         } catch (err) {
             if (!(err instanceof GitSyncError)) throw err;
-            return degradedReviewForReviewBase(err);
+            return normalizeReviewerVerdict(degradedReviewForReviewBase(err), { log });
         }
         // apra-fleet-0ef: fetch the INFERRED entries this reviewer may promote
         // and hand them to it in the prompt. The reviewer has no MCP kb_* tools
@@ -2938,10 +2940,19 @@ async function runSprintCycle(context) {
         // Remember this round's verdict (a genuine one only -- a degraded
         // dispatch-failure carries no findings) for the next round of THIS
         // cycle's fresh reviewer prompt.
-        if (reviewOutcome.value && !reviewOutcome.value.dispatchFailed) {
-            priorReviewFindings = { cycle, verdict: reviewOutcome.value };
+        // The verdict boundary: reopenIds entries arrive as bead id strings
+        // (one-release compatibility) or {id, reason} objects. Normalize them
+        // ONCE here, for the per-round review and the Re-Review alike, so
+        // every downstream consumer (contract checks, foldReplanIds, the
+        // NEEDS-DECISION reopen entry, below-goal accounting, per-bead
+        // feedback, the prior-round prompt render) sees plain string ids,
+        // with each id's reason in the parallel reopenReasons map. A refused
+        // entry is logged SKIPPED here and never reopened.
+        const reviewValue = normalizeReviewerVerdict(reviewOutcome.value, { log });
+        if (reviewValue && !reviewValue.dispatchFailed) {
+            priorReviewFindings = { cycle, verdict: reviewValue };
         }
-        return reviewOutcome.value;
+        return reviewValue;
     }
 
     // The sprint branch must be git-ensured on EVERY member that will operate
@@ -5371,6 +5382,7 @@ async function runSprintCycle(context) {
             }
             return kbChangesForPrBody(kbWork, log);
         },
+        reopenLog: sprintState.reopenLog,
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
             { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
     });
@@ -5590,6 +5602,7 @@ export async function main(context) {
                     // one's) committed travel with the branch: the
                     // [ABORTED] body must list them.
                     kbChanges: await kbChangesForPrBody(runContext.kbWork, log),
+                    reopenLog: runContext.reopenLog,
                     // The launch's human-readable name, for the [ABORTED]
                     // title (same shape as the PASS/FAIL title).
                     sprintName: validatedForLock && validatedForLock.sprintName,

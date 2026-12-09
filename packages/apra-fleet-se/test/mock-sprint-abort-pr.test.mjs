@@ -812,3 +812,27 @@ test('finalizeAbort: a failed up-front member-provider resolution logs and degra
         `expected a logged, non-fatal degrade message naming the fallback to the default provider chain, logs: ${JSON.stringify(logs)}`
     );
 });
+
+// -----------------------------------------------------------------------
+// A reviewer / Re-Review reopen this run applied is listed in the [ABORTED]
+// PR body with its reason; a run with no reopen carries no such section.
+// -----------------------------------------------------------------------
+test('finalizeAbort: the [ABORTED] PR body lists each reopened bead with its reason, and omits the section when nothing was reopened', async () => {
+    const reopenLog = [{ id: 'BD-7', reason: 'First sentence names the defect. More detail follows.', site: 'Re-Review', cycle: 2 }];
+    const prBodyFor = async (branch, extra) => {
+        const { command, log } = buildMockCommand({ commitCount: 1, prOutcome: 'created' });
+        await finalizeAbort({
+            error: new SprintPlanRejectedError('Plan rejected after 3 rounds', { notes: null }),
+            branch, baseBranch: 'main', member: 'local', command,
+            log: () => {}, callTool: mockAbortCallTool(command), ...extra,
+        });
+        const raw = log.find((c) => c.startsWith('curl -sS -X POST') && c.includes('/pulls'));
+        assert.ok(raw, `the [ABORTED] PR must be raised: ${JSON.stringify(log)}`);
+        return withStagedBody(raw);
+    };
+    const withReopen = await prBodyFor('fleet-sprint/abort-reopen-listed', { reopenLog });
+    check(withReopen.includes('Reopened by review'), `expected the Reopened by review section, got: ${withReopen}`);
+    check(withReopen.includes('BD-7') && withReopen.includes('Re-Review') && withReopen.includes('First sentence names the defect.'), `expected bead id, site and reason, got: ${withReopen}`);
+    const without = await prBodyFor('fleet-sprint/abort-no-reopen', {});
+    check(!without.includes('Reopened by review'), `a run with no reopen must have no such section, got: ${without}`);
+});
