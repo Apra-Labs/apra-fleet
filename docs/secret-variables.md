@@ -306,6 +306,11 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
 - **A session secret cannot be bound,** because it disappears on restart. Store it with
   `apra-fleet secret --set` (see [Session and persistent](#session-and-persistent)).
 - **A live secret cannot be bound** to another helper.
+- **A helper is never looser than what it binds.** Its effective policy is the strictest
+  of its own and every bound secret's: `deny` if any of them is `deny`, and only the
+  members all of them are shared with. Registration stores it that way, and every use
+  applies it again, so making a bound secret stricter restricts the helper at once,
+  and `secret --update NAME --allow` on the helper cannot lift a bound secret's `deny`.
 
 ### When a token is minted
 

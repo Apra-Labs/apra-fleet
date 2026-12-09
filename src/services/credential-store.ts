@@ -542,10 +542,42 @@ export function isLiveSecret(name: string): boolean {
   return isLiveRecord(loadCredentialFile().credentials[name]);
 }
 
-/** The live secret registered under `name`, or null (static secrets and unknown names give null). */
+/**
+ * The strictest of a live secret's own policy and its bound secrets': deny if
+ * any of them is deny, and only the members every one of them is shared with.
+ * A live secret mints with its bound secrets, so its token must not reach a
+ * member, or leave by the network, where they could not. A bound secret that
+ * no longer exists adds nothing (the mint fails on it anyway).
+ */
+export function strictestLivePolicy(
+  own: Pick<LiveSecretRecord, 'network_policy' | 'allowedMembers'>,
+  bindings: LiveSecretBinding[],
+  file: CredentialFile,
+): { network_policy: NetworkPolicy; allowedMembers: string[] | '*' } {
+  let network_policy = own.network_policy;
+  let allowedMembers = own.allowedMembers;
+  for (const { secret } of bindings) {
+    const bound = file.credentials[secret];
+    if (!bound) continue;
+    if (bound.network_policy === 'deny') network_policy = 'deny';
+    const theirs = bound.allowedMembers ?? '*';
+    if (theirs === '*') continue;
+    allowedMembers = allowedMembers === '*' ? [...theirs] : allowedMembers.filter((m) => theirs.includes(m));
+  }
+  return { network_policy, allowedMembers };
+}
+
+/**
+ * The live secret registered under `name`, or null (static secrets and unknown
+ * names give null). Its network_policy and allowedMembers are the effective
+ * ones (strictestLivePolicy): every resolve reads them here, so a bound secret
+ * made stricter after registration restricts the live secret at once.
+ */
 export function lookupLiveSecret(name: string): LiveSecretRecord | null {
-  const rec = loadCredentialFile().credentials[name];
-  return isLiveRecord(rec) ? rec : null;
+  const file = loadCredentialFile();
+  const rec = file.credentials[name];
+  if (!isLiveRecord(rec)) return null;
+  return { ...rec, ...strictestLivePolicy(rec, rec.bindings, file) };
 }
 
 /** Every registered live secret, sorted by name. */
@@ -686,12 +718,17 @@ export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecre
     : programFields(spec);
   checkBindings(name, fields.bindings, file);
   const previous = file.credentials[name];
+  // Stored no looser than the secrets it binds (see strictestLivePolicy).
+  const policy = strictestLivePolicy(
+    { network_policy: previous?.network_policy ?? 'allow', allowedMembers: previous?.allowedMembers ?? '*' },
+    fields.bindings,
+    file,
+  );
   return {
     kind: 'live',
     name,
     ...fields,
-    network_policy: previous?.network_policy ?? 'allow',
-    allowedMembers: previous?.allowedMembers ?? '*',
+    ...policy,
     created_at: new Date().toISOString(),
   };
 }

@@ -23,7 +23,7 @@ vi.mock('../src/services/live-secret-cache.js', async (importOriginal) => {
   return { ...actual, resolveCommandSecret: vi.fn(actual.resolveCommandSecret) };
 });
 
-import { credentialDelete, credentialSet, credentialUpdate, prepareLiveSecret, saveLiveSecret } from '../src/services/credential-store.js';
+import { credentialDelete, credentialSet, credentialUpdate, lookupLiveSecret, prepareLiveSecret, saveLiveSecret, strictestLivePolicy } from '../src/services/credential-store.js';
 import { resetLiveTokenCache, resolveCommandSecret } from '../src/services/live-secret-cache.js';
 import { executeCommand } from '../src/tools/execute-command.js';
 import { addAgent } from '../src/services/registry.js';
@@ -146,6 +146,69 @@ describe('network policy comes before the mint', () => {
     const out = await run(`curl https://example.test -H {{secret.${name}}}`);
     expect(out).toContain('network_policy=deny');
     expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('a live secret is no looser than the secrets it binds', () => {
+  function bound(label: string, policy: 'allow' | 'deny', members?: string[]): string {
+    const name = `${label}_${RUN}`;
+    credentialSet(name, 'bound-value', true, policy, members ?? '*');
+    return name;
+  }
+  function liveBinding(label: string, boundName: string): { name: string; runs: () => number } {
+    const name = `${label}_${RUN}`;
+    const counter = path.join(tmp, `${label}.runs`);
+    const js = path.join(tmp, `${label}.js`);
+    fs.writeFileSync(js, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x');
+      process.stdout.write(JSON.stringify({ token: 'plain-token-value', expires_at: new Date(Date.now() + 3600000).toISOString() }));`);
+    saveLiveSecret(prepareLiveSecret(name, { program: process.execPath, args: [js], env: [{ env: 'BOUND', value: `{{secret.${boundName}}}` }] }));
+    // Deleted before the secret it binds (a bound secret cannot be deleted while in use).
+    names.unshift(name);
+    return { name, runs: () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0) };
+  }
+
+  it('registration stores deny when a bound secret is deny, and the live secret is refused before a mint', async () => {
+    const b = bound('bdeny', 'deny');
+    names.push(b);
+    const s = liveBinding('lbdeny', b);
+    expect(lookupLiveSecret(s.name)?.network_policy).toBe('deny');
+    const out = await run(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(out).toContain('network_policy=deny');
+    expect(s.runs()).toBe(0);
+  });
+
+  it('loosening the live secret afterwards does not loosen it past its bound secret', async () => {
+    const b = bound('bdeny2', 'deny');
+    names.push(b);
+    const s = liveBinding('lbdeny2', b);
+    credentialUpdate(s.name, { network_policy: 'allow' });
+    expect(lookupLiveSecret(s.name)?.network_policy).toBe('deny');
+    const out = await run(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(out).toContain('network_policy=deny');
+    expect(s.runs()).toBe(0);
+  });
+
+  it('a bound secret made stricter after registration restricts the live secret at once', async () => {
+    const b = bound('ballow', 'allow');
+    names.push(b);
+    const s = liveBinding('lballow', b);
+    expect(lookupLiveSecret(s.name)).toMatchObject({ network_policy: 'allow', allowedMembers: '*' });
+    credentialUpdate(b, { members: 'someone-else' });
+    expect(lookupLiveSecret(s.name)?.allowedMembers).toEqual(['someone-else']);
+    const out = await run(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(out).toContain('not accessible to member');
+    expect(s.runs()).toBe(0);
+  });
+
+  it('members are the intersection of the live secret and every bound secret', () => {
+    const file = { version: '2.0', credentials: {
+      A: { name: 'A', network_policy: 'allow', created_at: '', encryptedValue: '', allowedMembers: ['m1', 'm2'] },
+      B: { name: 'B', network_policy: 'allow', created_at: '', encryptedValue: '', allowedMembers: '*' },
+    } } as never;
+    const own = { network_policy: 'allow' as const, allowedMembers: ['m2', 'm3'] };
+    expect(strictestLivePolicy(own, [{ env: 'A', secret: 'A' }, { env: 'B', secret: 'B' }], file)).toEqual({ network_policy: 'allow', allowedMembers: ['m2'] });
+    expect(strictestLivePolicy({ network_policy: 'allow', allowedMembers: '*' }, [{ env: 'A', secret: 'A' }], file).allowedMembers).toEqual(['m1', 'm2']);
+    expect(strictestLivePolicy(own, [{ env: 'X', secret: 'MISSING' }], file)).toEqual(own);
   });
 });
 
