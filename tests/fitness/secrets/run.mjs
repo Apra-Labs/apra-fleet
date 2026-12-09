@@ -389,10 +389,17 @@ async function j9Downgrade(ctx, rec, baselineBin) {
   const skip = await ctx.cli(['secret', '--list'], { bin: baselineBin });
   add(J, 'J9.2', 'INFO: the baseline CLI reading a store that still holds a live secret', 'informational (the release notes say to delete live secrets first)', STATUS.INFO,
     { exit: skip.code, out: clip(skip.out, 600) });
+  const fileVersion = () => {
+    try { return JSON.parse(fs.readFileSync(path.join(ctx.sbxValues.APRA_FLEET_DATA_DIR, 'credentials.json'), 'utf8')).version; } catch { return null; }
+  };
+  const vLive = fileVersion();
+  add(J, 'J9.2b', 'while a live secret is stored, credentials.json says version 2.0 (older readers cannot read it)', 'version 2.0', vLive === '2.0', { version: vLive });
   const l = await ctx.cli(['secret', '--list']);
   const del = await ctx.cli(['secret', '--delete', 'U_LIVE']);
   add(J, 'J9.3', 'documented step: secret --list shows the live secret, secret --delete removes it', 'U_LIVE row marked live; delete exit 0',
     /U_LIVE\s+live/.test(l.out) && del.code === 0, { row: clip((l.out.match(/U_LIVE[^\n]*/) ?? [''])[0]), del: clip(del.out, 200) });
+  const vStatic = fileVersion();
+  add(J, 'J9.3b', 'with no live secret left, credentials.json is back to version 1.0', 'version 1.0', vStatic === '1.0', { version: vStatic });
   await ctx.restart(baselineBin);
   const h = await ctx.health();
   const bv = await ctx.cli(['--version']);

@@ -145,9 +145,36 @@ function loadCredentialFile(): CredentialFile {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   }
   if (!fs.existsSync(credentialsPath)) {
-    return { version: '1.0', credentials: {} };
+    return { version: BASE_FILE_VERSION, credentials: {} };
   }
-  return readRemovedConfirmAsAllow(JSON.parse(fs.readFileSync(credentialsPath, 'utf-8')) as CredentialFile);
+  const file = JSON.parse(fs.readFileSync(credentialsPath, 'utf-8')) as CredentialFile;
+  checkFileVersion(file.version, credentialsPath);
+  return readRemovedConfirmAsAllow(file);
+}
+
+/** The credentials.json version every release reads: static secrets only. */
+export const BASE_FILE_VERSION = '1.0';
+/**
+ * The version written while the file holds a live secret. A release that
+ * predates live secrets (0.4.6 and earlier) cannot read such a record (it
+ * fails with a raw TypeError), so the version says the file needs a reader
+ * that knows them. Deleting every live secret writes BASE_FILE_VERSION again,
+ * which an older release reads as before.
+ */
+export const LIVE_FILE_VERSION = '2.0';
+const HIGHEST_KNOWN_MAJOR = 2;
+
+/** The version to write for `file`: 2.0 while it holds a live secret, else 1.0. */
+export function credentialFileVersion(file: { credentials: Record<string, unknown> }): string {
+  return Object.values(file.credentials ?? {}).some((rec) => isLiveRecord(rec as StoredRecord)) ? LIVE_FILE_VERSION : BASE_FILE_VERSION;
+}
+
+/** Refuse, loudly, a file written by a newer release whose records this one may not understand. */
+function checkFileVersion(version: unknown, filePath: string): void {
+  const major = typeof version === 'string' ? Number.parseInt(version.split('.')[0], 10) : NaN;
+  if (Number.isFinite(major) && major > HIGHEST_KNOWN_MAJOR) {
+    throw new Error(`${filePath} has version ${version}, written by a newer apra-fleet than this one (reads up to ${HIGHEST_KNOWN_MAJOR}.x). Upgrade apra-fleet; do not edit the file.`);
+  }
 }
 
 const loggedConfirmRecords = new Set<string>();
@@ -183,6 +210,7 @@ function saveCredentialFile(file: CredentialFile): void {
   // concurrent reader in another process sees either the old or the new
   // file, never a truncated one.
   const tmpPath = `${credentialsPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  file.version = credentialFileVersion(file);
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(file, null, 2), { mode: 0o600 });
     enforceOwnerOnly(tmpPath);

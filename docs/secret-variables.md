@@ -348,6 +348,21 @@ next run time. The state is this fleet server process's.
 For a CLI's login state and other problems when a helper runs without a terminal, see the
 [KB guide](knowledge-layer.md#live-secrets).
 
+### Downgrading to a release without live secrets
+
+A release before live secrets (0.4.6 and earlier) cannot read a live record: its server and
+`secret --list` fail with a raw `TypeError`. While `credentials.json` holds a live secret
+its `version` is `2.0`; with static secrets only it is `1.0`, which every release reads.
+Before installing such a release:
+
+1. `apra-fleet secret --list` and note every row marked `live`.
+2. `apra-fleet secret --delete NAME` for each. The secrets bound to them stay.
+3. Check `credentials.json` now says `"version": "1.0"`, then downgrade.
+
+Static secrets, their policy, members and expiry survive the downgrade unchanged. A release
+that finds a `credentials.json` version newer than it knows (`3.0` and up for this one)
+refuses it with an error naming the file instead of reading it partly.
+
 ### Examples: inline helpers
 
 An inline helper is one line, with no file to keep. On Windows it runs in Windows
