@@ -8,9 +8,11 @@ import fs from 'node:fs';
 import {
   DEFAULT_CLOUD_SERVER,
   HUB_CREDENTIALS_PATH,
+  RECOVERY_HINT,
   collectDeviceFacts,
   defaultMemberFolder,
   getOrCreateInstallId,
+  readCloudError,
   writeDeviceCredentials,
 } from '../services/cloud-device.js';
 
@@ -58,8 +60,17 @@ export function parseJoinArgs(args: string[]): JoinArgs | string {
   }
   if (!key) return 'a join key is required';
   server = server.replace(/\/+$/, '');
-  if (!/^https?:\/\/[^\s/]+/.test(server)) return `--server must be an http(s) URL, got "${server}"`;
-  return { key: key.trim(), server };
+  let url: URL;
+  try {
+    url = new URL(server);
+  } catch {
+    return `--server must be an https URL, got "${server}"`;
+  }
+  const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && localHost)) {
+    return `--server must be an https URL (http is allowed only for localhost, 127.0.0.1 and [::1]), got "${server}"`;
+  }
+  return { key: key.replace(/[\s-]+/g, ''), server };
 }
 
 function fail(msg: string): void {
@@ -99,12 +110,13 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   if (response.status === 401) {
     return fail('Join failed: the key was not accepted (it is wrong, already used, or expired). Create a new key in the dashboard and run join again.');
   }
-  if (response.status === 409) {
-    return fail('Join failed: this install is already joined to a workspace. Remove or replace the device in the dashboard, then join again with a new key.');
-  }
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    return fail(`Join failed (${response.status}): ${text.slice(0, 500) || response.statusText}`);
+    const { code, message, raw } = await readCloudError(response);
+    if (code === 'install_in_use') {
+      return fail(`Join failed: this install is already joined to a workspace (${code}). ${RECOVERY_HINT}`);
+    }
+    if (code) return fail(`Join failed (${response.status} ${code}): ${message ?? 'no message'}`);
+    return fail(`Join failed (${response.status}): ${raw.slice(0, 500) || response.statusText}`);
   }
 
   const result = await response.json().catch(() => null) as
@@ -114,13 +126,19 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   try { fs.mkdirSync(memberFolder, { recursive: true }); } catch { /* best-effort */ }
-  writeDeviceCredentials({
-    server,
-    workspaceId: result.workspaceId,
-    deviceId: result.device.id,
-    installId,
-    credential: result.credential,
-  });
+  try {
+    writeDeviceCredentials({
+      server,
+      workspaceId: result.workspaceId,
+      deviceId: result.device.id,
+      installId,
+      credential: result.credential,
+    });
+  } catch (err: any) {
+    return fail(
+      `Join succeeded in the cloud but the credential could not be stored at ${HUB_CREDENTIALS_PATH}: ${err?.message ?? err}\n` +
+      'The key is spent. In the cloud console, replace the device (or delete it and create a new one), then run apra-fleet join with a new key.');
+  }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
   console.log('A running apra-fleet server keeps this device connected (heartbeat every 2 minutes).');

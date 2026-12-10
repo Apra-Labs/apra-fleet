@@ -36,7 +36,7 @@ const FACT_REQUIRED = ['hostname', 'osUser', 'os', 'homeDir', 'agentVersion', 'l
 const FACT_ALLOWED = [...FACT_REQUIRED, 'osVersion', 'arch', 'shells', 'ip', 'vpn', 'attributes'];
 const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
 
-const KEY = 'K7Q2-PLMN-8XZR-4TUV-W9AB';
+const KEY = 'K7Q2PLMN8XZR4TUVW9AB';
 const OK_BODY = {
   workspaceId: 'ws-1',
   device: { id: 'dev-1', name: 'build-box' },
@@ -62,7 +62,7 @@ describe('parseJoinArgs', () => {
     expect(joinMod.parseJoinArgs([])).toMatch(/key is required/);
     expect(joinMod.parseJoinArgs(['--key'])).toMatch(/needs a value/);
     expect(joinMod.parseJoinArgs(['--hub-url', 'x', KEY])).toMatch(/unknown option/);
-    expect(joinMod.parseJoinArgs([KEY, '--server', 'ftp://x'])).toMatch(/http\(s\) URL/);
+    expect(joinMod.parseJoinArgs([KEY, '--server', 'ftp://x'])).toMatch(/https URL/);
   });
 });
 
@@ -139,11 +139,63 @@ describe('apra-fleet join --key', () => {
     expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
   });
 
-  it('explains a 409 (install already joined)', async () => {
+  const cloudError = (status: number, code: string, message: string) =>
+    vi.fn().mockResolvedValue({ ok: false, status, text: async () => JSON.stringify({ error: { code, message } }) });
+
+  it('409 install_in_use tells the user to delete or replace the old device', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 409, text: async () => '' });
-    await joinMod.runJoin([KEY], { fetch: fetchMock });
-    expect(err).toHaveBeenCalledWith(expect.stringContaining('already joined'));
+    await joinMod.runJoin([KEY], { fetch: cloudError(409, 'install_in_use', 'this install is already joined to a workspace') });
+    const msg = err.mock.calls.flat().join('\n');
+    expect(msg).toContain('install_in_use');
+    expect(msg).toMatch(/Delete the old device in the cloud console \(or replace it, if it is not revoked\)/);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('409 os_mismatch prints the server message, not the install_in_use advice', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: cloudError(409, 'os_mismatch', 'the replacement must run windows, like the device it replaces') });
+    const msg = err.mock.calls.flat().join('\n');
+    expect(msg).toContain('os_mismatch');
+    expect(msg).toContain('the replacement must run windows');
+    expect(msg).not.toMatch(/already joined/);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('an unknown error code prints the code and the server message', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: cloudError(409, 'something_new', 'a brand new refusal') });
+    const msg = err.mock.calls.flat().join('\n');
+    expect(msg).toContain('409 something_new');
+    expect(msg).toContain('a brand new refusal');
+  });
+
+  it('refuses a plain-http --server except for loopback hosts, making no request', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchMock = vi.fn();
+    await joinMod.runJoin([KEY, '--server', 'http://cloud.example.com'], { fetch: fetchMock });
+    expect(err.mock.calls.flat().join('\n')).toMatch(/must be an https URL/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(joinMod.parseJoinArgs([KEY, '--server', 'not a url'])).toMatch(/https URL/);
+    for (const host of ['localhost:4000', '127.0.0.1:4000', '[::1]:4000']) {
+      expect(joinMod.parseJoinArgs([KEY, '--server', `http://${host}`])).toEqual({ key: KEY, server: `http://${host}` });
+    }
+    expect(joinMod.parseJoinArgs([KEY, '--server', 'http://localhost.evil.com'])).toMatch(/https URL/);
+  });
+
+  it('strips spaces and dashes from a hand-grouped key', () => {
+    expect(joinMod.parseJoinArgs(['--key', ' k7q2 plmn-8xzr ']))
+      .toEqual({ key: 'k7q2plmn8xzr', server: 'https://api.fleet.apralabs.com' });
+  });
+
+  it('fails loudly with the recovery step when the credential cannot be stored after a 200', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EACCES'); });
+    await joinMod.runJoin([KEY], { fetch: okFetch() });
+    const msg = err.mock.calls.flat().join('\n');
+    expect(msg).toMatch(/key is spent/);
+    expect(msg).toMatch(/replace the device/);
+    expect(msg).toContain('EACCES');
     expect(process.exitCode).toBe(1);
   });
 
@@ -162,5 +214,56 @@ describe('apra-fleet join --key', () => {
     expect(err).toHaveBeenCalledWith(expect.stringContaining('Could not reach https://api.fleet.apralabs.com'));
     expect(process.exitCode).toBe(1);
     expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
+  });
+});
+
+describe('device credential storage', () => {
+  const CREDS = { server: 'https://x.example.com', workspaceId: 'w', deviceId: 'd', installId: 'i', credential: 'c' };
+
+  it('on Windows restricts the credential file to its owner with icacls', () => {
+    const execFile = vi.fn();
+    deviceMod.writeDeviceCredentials(CREDS, { platform: 'win32', execFile, windowsUser: 'HOST\\me' });
+    const targets = execFile.mock.calls.map((c) => c[1][0]);
+    expect(execFile.mock.calls.every((c) => c[0] === 'icacls')).toBe(true);
+    expect(targets).toContain(deviceMod.HUB_CREDENTIALS_PATH);
+    expect(execFile.mock.calls[0][1]).toEqual(expect.arrayContaining(['/inheritance:r', '/grant:r', 'HOST\\me:F']));
+    expect(deviceMod.readDeviceCredentials()).toEqual(CREDS);
+  });
+
+  it('fails loudly and leaves no credential file when restricting it fails', () => {
+    const execFile = vi.fn(() => { throw new Error('icacls exploded'); });
+    expect(() => deviceMod.writeDeviceCredentials(CREDS, { platform: 'win32', execFile, windowsUser: 'HOST\\me' }))
+      .toThrow(/could not restrict.*icacls exploded/);
+    expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
+    expect(fs.readdirSync(tmpDataDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('replaces an existing file through a temp file, never rewriting it in place', () => {
+    fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, '{"old":true}', { mode: 0o644 });
+    const writeSpy = vi.spyOn(fs, 'writeFileSync');
+    deviceMod.writeDeviceCredentials(CREDS);
+    expect(writeSpy.mock.calls.every((c) => String(c[0]) !== deviceMod.HUB_CREDENTIALS_PATH)).toBe(true);
+    expect(deviceMod.readDeviceCredentials()).toEqual(CREDS);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(deviceMod.HUB_CREDENTIALS_PATH).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('logs once when the credential file exists but does not parse; stays silent when absent', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(err).not.toHaveBeenCalled();
+    fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, '{not json');
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0][0]).toMatch(/could not be read/);
+  });
+
+  it('does not warn for a credential file of the retired join flow', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, JSON.stringify({ hubUrl: 'h', machineId: 'm', workspaceId: 'w', jwt: 'j' }));
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(err).not.toHaveBeenCalled();
   });
 });

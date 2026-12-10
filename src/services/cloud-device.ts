@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
-import { enforceOwnerOnly } from '../utils/file-permissions.js';
+import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
@@ -94,23 +94,75 @@ export function getOrCreateInstallId(): string {
   return id;
 }
 
-export function writeDeviceCredentials(creds: DeviceCredentials): void {
+/**
+ * Writes the credential through a 0600 temp file and renames it into place,
+ * so an existing file is never briefly readable by others. The file is then
+ * restricted to the owner (chmod on POSIX, icacls on Windows). Throws when
+ * the write or the restriction fails: a credential that cannot be protected
+ * must not be left behind.
+ */
+export function writeDeviceCredentials(creds: DeviceCredentials, deps: OwnerOnlyDeps = {}): void {
   fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(HUB_CREDENTIALS_PATH, JSON.stringify(creds, null, 2), { mode: 0o600 });
-  enforceOwnerOnly(HUB_CREDENTIALS_PATH);
+  const tmp = `${HUB_CREDENTIALS_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
+    const tmpWhy = restrictToOwner(tmp, 'file', deps);
+    if (tmpWhy) throw new Error(tmpWhy);
+    fs.renameSync(tmp, HUB_CREDENTIALS_PATH);
+    const why = restrictToOwner(HUB_CREDENTIALS_PATH, 'file', deps);
+    if (why) {
+      fs.rmSync(HUB_CREDENTIALS_PATH, { force: true });
+      throw new Error(why);
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
+
+let warnedUnreadableCredentials = false;
 
 /** The stored device credentials, or null when this device has not joined. */
 export function readDeviceCredentials(): DeviceCredentials | null {
-  let parsed: Partial<DeviceCredentials>;
+  let parsed: Partial<DeviceCredentials> & { jwt?: string };
   try {
     parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8'));
-  } catch {
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') warnUnreadableOnce();
     return null;
   }
   const fields = ['server', 'workspaceId', 'deviceId', 'installId', 'credential'] as const;
-  if (!parsed || fields.some((f) => typeof parsed[f] !== 'string' || !parsed[f])) return null;
+  if (!parsed || fields.some((f) => typeof parsed[f] !== 'string' || !parsed[f])) {
+    // A credential file of the retired join flow is a known shape, not damage.
+    if (!(parsed && typeof parsed.jwt === 'string')) warnUnreadableOnce();
+    return null;
+  }
   return parsed as DeviceCredentials;
+}
+
+function warnUnreadableOnce(): void {
+  if (warnedUnreadableCredentials) return;
+  warnedUnreadableCredentials = true;
+  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
+}
+
+/** Recovery when the cloud already knows this install or device. */
+export const RECOVERY_HINT =
+  'Delete the old device in the cloud console (or replace it, if it is not revoked), then run apra-fleet join with a new key.';
+
+/** The `{error:{code,message}}` the cloud returns on 4xx; nulls when the body is not that shape. */
+export async function readCloudError(response: Response): Promise<{ code: string | null; message: string | null; raw: string }> {
+  const raw = await response.text().catch(() => '');
+  try {
+    const e = JSON.parse(raw)?.error;
+    if (e && typeof e === 'object') {
+      return {
+        code: typeof e.code === 'string' ? e.code : null,
+        message: typeof e.message === 'string' ? e.message : null,
+        raw,
+      };
+    }
+  } catch { /* not JSON */ }
+  return { code: null, message: null, raw };
 }
 
 export interface HeartbeatDeps {
@@ -188,7 +240,7 @@ export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
       }
       if (response.status === 401 || response.status === 403) {
         refusedCredential = creds.credential;
-        deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked or replaced. Run apra-fleet join with a new key.`);
+        deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
         return;
       }
       if (!response.ok) {

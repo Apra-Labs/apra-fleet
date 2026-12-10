@@ -84,6 +84,9 @@ describe('startDeviceHeartbeat', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toMatch(/stopped.*refused \(401\)/);
+    // Revoked credentials keep their install claim in the cloud: the log must
+    // point at deleting or replacing the device, not just "join again".
+    expect(log.mock.calls[0][0]).toMatch(/Delete the old device in the cloud console \(or replace it.*new key/);
     hb.stop();
   });
 
