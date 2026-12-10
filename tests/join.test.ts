@@ -182,6 +182,11 @@ describe('apra-fleet join --key', () => {
     expect(joinMod.parseJoinArgs([KEY, '--server', 'http://localhost.evil.com'])).toMatch(/https URL/);
   });
 
+  it('strips and uppercases a lowercase hand-grouped new-format key', () => {
+    expect(joinMod.parseJoinArgs(['--key', ' k7q2-pqmn 8xzr-4tuv w9ab ']))
+      .toEqual({ key: 'K7Q2PQMN8XZR4TUVW9AB', server: 'https://api.fleet.apralabs.com' });
+  });
+
   it('strips spaces and dashes from a hand-grouped new-format key', () => {
     expect(joinMod.parseJoinArgs(['--key', ' K7Q2-PQMN 8XZR-4TUV W9AB ']))
       .toEqual({ key: 'K7Q2PQMN8XZR4TUVW9AB', server: 'https://api.fleet.apralabs.com' });

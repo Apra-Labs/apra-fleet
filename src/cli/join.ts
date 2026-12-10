@@ -78,7 +78,8 @@ export function parseJoinArgs(args: string[]): JoinArgs | string {
   }
   // Hand-grouped new-format keys ("ABCD-EFGH ...") are ungrouped; anything else
   // (e.g. a legacy fjt_ key that legitimately contains '-') is only trimmed.
-  const ungrouped = key.replace(/[\s-]+/g, '');
+  // The cloud uppercases keys, so a lowercase grouped key is accepted too.
+  const ungrouped = key.replace(/[\s-]+/g, '').toUpperCase();
   return { key: NEW_KEY_FORMAT.test(ungrouped) ? ungrouped : key.trim(), server };
 }
 
