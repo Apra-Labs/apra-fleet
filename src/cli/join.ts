@@ -34,6 +34,9 @@ const realDeps: JoinDeps = { fetch: (...a) => globalThis.fetch(...a) };
 
 const USAGE = 'Usage: apra-fleet join --key <key> [--server <url>]';
 
+// Cloud device key: 20 chars from its unambiguous alphabet (no 0, 1, I, L, O).
+const NEW_KEY_FORMAT = /^[2-9ABCDEFGHJKMNPQRSTUVWXYZ]{20}$/;
+
 export interface JoinArgs {
   key: string;
   server: string;
@@ -70,7 +73,13 @@ export function parseJoinArgs(args: string[]): JoinArgs | string {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && localHost)) {
     return `--server must be an https URL (http is allowed only for localhost, 127.0.0.1 and [::1]), got "${server}"`;
   }
-  return { key: key.replace(/[\s-]+/g, ''), server };
+  if (url.username || url.password || url.search || url.hash || /[?#]/.test(server)) {
+    return `--server must not contain credentials, a query or a fragment, got "${server}"`;
+  }
+  // Hand-grouped new-format keys ("ABCD-EFGH ...") are ungrouped; anything else
+  // (e.g. a legacy fjt_ key that legitimately contains '-') is only trimmed.
+  const ungrouped = key.replace(/[\s-]+/g, '');
+  return { key: NEW_KEY_FORMAT.test(ungrouped) ? ungrouped : key.trim(), server };
 }
 
 function fail(msg: string): void {

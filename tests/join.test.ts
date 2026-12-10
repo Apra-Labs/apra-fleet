@@ -182,9 +182,20 @@ describe('apra-fleet join --key', () => {
     expect(joinMod.parseJoinArgs([KEY, '--server', 'http://localhost.evil.com'])).toMatch(/https URL/);
   });
 
-  it('strips spaces and dashes from a hand-grouped key', () => {
-    expect(joinMod.parseJoinArgs(['--key', ' k7q2 plmn-8xzr ']))
-      .toEqual({ key: 'k7q2plmn8xzr', server: 'https://api.fleet.apralabs.com' });
+  it('strips spaces and dashes from a hand-grouped new-format key', () => {
+    expect(joinMod.parseJoinArgs(['--key', ' K7Q2-PQMN 8XZR-4TUV W9AB ']))
+      .toEqual({ key: 'K7Q2PQMN8XZR4TUVW9AB', server: 'https://api.fleet.apralabs.com' });
+  });
+
+  it('only trims a key that is not a new-format key, so a legacy fjt_ key keeps its dashes', () => {
+    expect(joinMod.parseJoinArgs(['--key', ' fjt_a-b-c123 ']))
+      .toEqual({ key: 'fjt_a-b-c123', server: 'https://api.fleet.apralabs.com' });
+  });
+
+  it('refuses a --server with credentials, a query or a fragment', () => {
+    for (const s of ['https://u:p@x.example.com', 'https://u@x.example.com', 'https://x.example.com/?a=1', 'https://x.example.com/#f', 'https://x.example.com?']) {
+      expect(joinMod.parseJoinArgs([KEY, '--server', s])).toMatch(/must not contain credentials, a query or a fragment/);
+    }
   });
 
   it('fails loudly with the recovery step when the credential cannot be stored after a 200', async () => {
@@ -238,11 +249,26 @@ describe('device credential storage', () => {
     expect(fs.readdirSync(tmpDataDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 
+  it('removes the renamed credential file when the second restriction fails', () => {
+    let calls = 0;
+    const execFile = vi.fn(() => { if (++calls === 2) throw new Error('second icacls failed'); });
+    expect(() => deviceMod.writeDeviceCredentials(CREDS, { platform: 'win32', execFile, windowsUser: 'HOST\\me' }))
+      .toThrow(/second icacls failed/);
+    expect(calls).toBe(2);
+    expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(false);
+  });
+
   it('replaces an existing file through a temp file, never rewriting it in place', () => {
     fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, '{"old":true}', { mode: 0o644 });
     const writeSpy = vi.spyOn(fs, 'writeFileSync');
+    const renameSpy = vi.spyOn(fs, 'renameSync');
     deviceMod.writeDeviceCredentials(CREDS);
     expect(writeSpy.mock.calls.every((c) => String(c[0]) !== deviceMod.HUB_CREDENTIALS_PATH)).toBe(true);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    const [from, to] = renameSpy.mock.calls[0];
+    expect(String(from)).toMatch(/\.tmp$/);
+    expect(String(from).startsWith(deviceMod.HUB_CREDENTIALS_PATH)).toBe(true);
+    expect(String(to)).toBe(deviceMod.HUB_CREDENTIALS_PATH);
     expect(deviceMod.readDeviceCredentials()).toEqual(CREDS);
     if (process.platform !== 'win32') {
       expect(fs.statSync(deviceMod.HUB_CREDENTIALS_PATH).mode & 0o777).toBe(0o600);
