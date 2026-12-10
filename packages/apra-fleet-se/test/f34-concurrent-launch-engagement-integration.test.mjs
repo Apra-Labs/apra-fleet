@@ -18,6 +18,7 @@ import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { buildSprintArgv } from '../src/supervisor/spawner.mjs';
 import { createDoltMutex } from '../src/supervisor/dolt-mutex.mjs';
 import { createIdAllocator } from '../src/supervisor/id-allocator.mjs';
+import { killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
 // apra-fleet-f34.3 -- proves REAL end-to-end launches engage the HTTP-backed
@@ -134,8 +135,10 @@ function httpGet(port, urlPath, host = '127.0.0.1') {
     });
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+// Through its ChildProcess handle, and only while it has not exited: a bare
+// pid may belong to an unrelated process by now (Windows reuses pids).
+function forceKill(proc) {
+    killOwned(proc);
 }
 
 /**
@@ -280,7 +283,7 @@ async function bootRealSupervisor() {
             }
         }, { label: 'real supervisor /api/health to answer' });
     } catch (err) {
-        if (proc && proc.pid) forceKill(proc.pid);
+        if (proc) forceKill(proc);
         await beadsFixture.cleanup();
         throw err;
     }
@@ -322,7 +325,7 @@ async function stopRealSupervisor({ proc, port, beadsFixture }) {
             req.end();
         });
     } catch { /* already gone */ }
-    if (proc.pid) forceKill(proc.pid);
+    forceKill(proc);
     if (beadsFixture) await beadsFixture.cleanup();
 }
 

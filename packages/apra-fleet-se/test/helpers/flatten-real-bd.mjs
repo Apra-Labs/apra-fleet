@@ -10,10 +10,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 
 import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { bdChildEnv } from './bd-replay.mjs';
+import { run, runOrThrow } from './real-bd-run.mjs';
+
+export { run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records state under
@@ -82,20 +85,6 @@ export async function initRemote(sb, name = 'Flatten Recovery') {
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
     await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
     return `file://${sb.remote.split(path.sep).join('/')}`;
-}
-
-export function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-export async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 export const createBead = async (sb, title, dir, extra = '') => (await runOrThrow(sb, `bd create "${title}" -t task --silent${extra ? ` ${extra}` : ''}`, dir)).split(/\s+/).pop();
