@@ -145,6 +145,10 @@ export function launchInteractiveClaude(
   });
 }
 
+/** Interactive claude processes this server launched, by pid. The handle,
+ *  not the bare pid, decides whether a later kill is still ours. */
+const launchedInteractive = new Map<number, ChildProcess>();
+
 function interactiveBootstrapEnabled(): boolean {
   // Disabled until the interactive-bootstrap lifecycle is fixed: the detached
   // `claude --dangerously-load-development-channels` process this spawns has
@@ -676,18 +680,27 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     const { sessionRegistry } = await import('../services/session-registry.js');
     const existingSession = sessionRegistry.get(issuer.workspaceId(), tempAgent.id);
     if (existingSession?.pid) {
-      try {
-        process.kill(existingSession.pid);
-        logLine('register_member', `Killed existing claude pid=${existingSession.pid} for member ${name}`);
-      } catch {
-        // Process already gone -- ignore
+      // Kill only a claude this server launched and whose handle says it is
+      // still running: a remembered pid can be reused by an unrelated process.
+      const launched = launchedInteractive.get(existingSession.pid);
+      if (launched && launched.exitCode === null && launched.signalCode === null) {
+        try {
+          launched.kill();
+          logLine('register_member', `Killed existing claude pid=${existingSession.pid} for member ${name}`);
+        } catch {
+          // Process already gone -- ignore
+        }
+      } else if (!launched) {
+        logWarn('register_member', `Not killing pid=${existingSession.pid} for member ${name}: it is not a claude process this server launched, so its identity cannot be confirmed. Check pid ${existingSession.pid} yourself.`);
       }
+      launchedInteractive.delete(existingSession.pid);
     }
 
     try {
       const proc = launchInteractiveClaude(input.work_folder);
       proc.unref();
       if (proc.pid) {
+        launchedInteractive.set(proc.pid, proc);
         sessionRegistry.register({
           member_id: tempAgent.id,
           workspace_id: issuer.workspaceId(),

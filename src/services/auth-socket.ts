@@ -44,7 +44,9 @@ export interface SubmitResult {
 interface PendingAuth {
   encryptedPassword?: string;
   createdAt: number;
-  spawned_pid?: number;
+  /** The terminal launcher this server spawned for the request. Kept as the
+   *  handle, not a bare pid: once it exits its pid can be reused. */
+  spawned_child?: ChildProcess;
   persist?: boolean;
   validator?: OobSubmitValidator;
   /**
@@ -79,8 +81,15 @@ export function getSocketPath(): string {
   return SOCKET_PATH;
 }
 
-function killProcess(pid: number): void {
-  if (!pid) return;
+/**
+ * Kill a terminal launcher this server spawned, only while its own handle says
+ * it is still running. A remembered pid alone can belong to an unrelated
+ * process once the launcher exits (pids are reused, quickly on Windows).
+ */
+export function killSpawnedChild(child: ChildProcess | undefined): void {
+  if (!child || !child.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) return; // exited: its pid is not ours any more
+  const pid = child.pid;
   try {
     if (process.platform === 'win32') {
       execFileSync(windowsExecutable('taskkill'), ['/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
@@ -234,9 +243,9 @@ export function submitPassword(memberName: string, plaintext: string, persist?: 
   pending.encryptedPassword = encryptPassword(plaintext);
   if (persist !== undefined) pending.persist = !!persist;
   // Kill the spawned terminal process if one was launched.
-  if (pending.spawned_pid) {
-    killProcess(pending.spawned_pid);
-    pending.spawned_pid = undefined;
+  if (pending.spawned_child) {
+    killSpawnedChild(pending.spawned_child);
+    pending.spawned_child = undefined;
   }
   const waiter = passwordWaiters.get(memberName);
   if (waiter) {
@@ -261,7 +270,7 @@ export function waitForPassword(memberName: string, timeoutMs: number = OOB_TIME
     const timer = setTimeout(() => {
       passwordWaiters.delete(memberName);
       const pending = pendingRequests.get(memberName);
-      if (pending?.spawned_pid) killProcess(pending.spawned_pid);
+      killSpawnedChild(pending?.spawned_child);
       // Read the recorded refusal before the entry is deleted: a refused
       // terminal left at its pause (or an abandoned web form) times out, and
       // the refusal is the real reason.
@@ -278,7 +287,7 @@ export function waitForPassword(memberName: string, timeoutMs: number = OOB_TIME
 
 export function cancelPendingAuth(memberName: string): void {
   const pending = pendingRequests.get(memberName);
-  if (pending?.spawned_pid) killProcess(pending.spawned_pid);
+  killSpawnedChild(pending?.spawned_child);
   const waiter = passwordWaiters.get(memberName);
   if (waiter) { clearTimeout(waiter.timer); waiter.reject(new Error('cancelled')); }
   passwordWaiters.delete(memberName);
@@ -904,7 +913,7 @@ export function launchAuthTerminal(
       child = spawn(launch.file, launch.args, { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...launch.env } });
       if (child.pid) {
         const pending = pendingRequests.get(memberName);
-        if (pending) pending.spawned_pid = child.pid;
+        if (pending) pending.spawned_child = child;
       }
     } else {
       // Linux: find available terminal emulator and use its exec-flag convention.
@@ -915,7 +924,7 @@ export function launchAuthTerminal(
       child = spawn(terminal.bin, [...terminal.execArgs, ...fullArgs], { detached: true, stdio: 'ignore' });
       if (child.pid) {
         const pending = pendingRequests.get(memberName);
-        if (pending) pending.spawned_pid = child.pid;
+        if (pending) pending.spawned_child = child;
       }
     }
 
