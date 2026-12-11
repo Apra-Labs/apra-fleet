@@ -251,6 +251,34 @@ describe('a live secret is no looser than the secrets it binds', () => {
     expect(r.text).toBe(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: Credential '${s.name}' is not accessible to member '${member.friendlyName}'. Allowed: someone-else`);
   });
 
+  it('several bound secrets: every one responsible is named, as one list', async () => {
+    const a = bound('bmulti_a', 'deny', ['someone-else']);
+    const c = bound('bmulti_c', 'deny', ['someone-else']);
+    const ok = bound('bmulti_ok', 'allow');
+    names.push(a, c, ok);
+    const name = `lbmulti_${RUN}`;
+    const js = path.join(tmp, 'lbmulti.js');
+    fs.writeFileSync(js, `process.stdout.write(JSON.stringify({ token: 'plain-token-value', expires_at: new Date(Date.now() + 3600000).toISOString() }));`);
+    saveLiveSecret(prepareLiveSecret(name, { program: process.execPath, args: [js], env: [
+      { env: 'A', value: `{{secret.${a}}}` }, { env: 'OK', value: `{{secret.${ok}}}` }, { env: 'C', value: `{{secret.${c}}}` },
+    ] }));
+    names.unshift(name);
+    // Registration stored the bound policy as its own: the live secret is named too.
+    const member1 = await refused(`echo {{secret.${name}}}`);
+    expect(member1.text).toContain(`because its bound secrets '${a}', '${c}' are not shared with it, and neither is '${name}' itself; change ${a}, ${c} and ${name}.`);
+    credentialUpdate(name, { members: '*' });
+    const member2 = await refused(`echo {{secret.${name}}}`);
+    expect(member2.text).toContain(`because its bound secrets '${a}', '${c}' are not shared with it; change ${a} and ${c}, not ${name}.`);
+    credentialUpdate(a, { members: '*' });
+    credentialUpdate(c, { members: '*' });
+    const deny1 = await refused(`curl https://example.test -H {{secret.${name}}}`);
+    expect(deny1.text).toContain(`because its bound secrets "${a}", "${c}" are deny, and so is its own policy; change ${a}, ${c} and ${name}.`);
+    credentialUpdate(name, { network_policy: 'allow' });
+    const deny2 = await refused(`curl https://example.test -H {{secret.${name}}}`);
+    expect(deny2.text).toContain(`because its bound secrets "${a}", "${c}" are deny; change ${a} and ${c}, not ${name}.`);
+    expect(deny2.structuredContent).toMatchObject({ code: 'E-SECRET-POLICY-DENY', reason: 'secret_refused' });
+  });
+
   it('members are the intersection of the live secret and every bound secret', () => {
     const file = { version: '2.0', credentials: {
       A: { name: 'A', network_policy: 'allow', created_at: '', encryptedValue: '', allowedMembers: ['m1', 'm2'] },

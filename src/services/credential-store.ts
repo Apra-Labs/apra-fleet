@@ -602,7 +602,7 @@ export function liveDenyByBoundText(name: string): string | null {
   const { own, causes } = found;
   const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, '"')} is deny` : `its bound secrets ${quoteNames(causes, '"')} are deny`;
   const change = own.network_policy === 'deny'
-    ? `, and so is its own policy; change ${andNames(causes)} and ${name}`
+    ? `, and so is its own policy; change ${andNames([...causes, name])}`
     : `; change ${andNames(causes)}, not ${name}`;
   return `Blocked: credential "${name}" has network_policy=deny because ${which}${change}. The command or restart_command contains a network tool.`;
 }
@@ -623,7 +623,7 @@ export function liveMemberExcludedByBoundText(name: string, member: string, allo
   const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, "'")} is not shared with it` : `its bound secrets ${quoteNames(causes, "'")} are not shared with it`;
   const ownExcludes = own.allowedMembers !== '*' && !own.allowedMembers.includes(member);
   const change = ownExcludes
-    ? `, and neither is '${name}' itself; change ${andNames(causes)} and ${name}`
+    ? `, and neither is '${name}' itself; change ${andNames([...causes, name])}`
     : `; change ${andNames(causes)}, not ${name}`;
   return `Credential '${name}' is not accessible to member '${member}' because ${which}${change}. Allowed: ${allowed.join(', ')}`;
 }
