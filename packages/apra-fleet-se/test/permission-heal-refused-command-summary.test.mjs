@@ -256,3 +256,26 @@ test('a long hyphenated id or name stays readable; a long opaque key is masked',
     const key = 'Q7' + 'mZ4'.repeat(12);
     assert.equal(summarizeRefusedTarget(`tool --key ${key} go`), 'tool --key *** go');
 });
+
+test('a bare positional key is masked whatever its shape; lower-case ids and names stay readable', () => {
+    // Fake mixed-case base64url bodies, built at runtime.
+    const body = (n) => Array.from({ length: n }, (_, i) => 'aB3-xY7_qW9zK2'[i % 14]).join('');
+    const keys = {
+        'sk-ant style': 'sk-' + 'ant-' + 'api03-' + body(95),
+        'sk-proj style': 'sk-' + 'proj-' + body(156),
+        'AIza style': 'AI' + 'za' + body(35),
+        'hyphenated 12-12-12': 'qELqEiAv8lP9-liLHokENS4B-qJGpBg3ShGC',
+        'AWS key id': 'AK' + 'IA' + 'Q7ZX4M2PLK9RTE3W',
+    };
+    for (const [shape, key] of Object.entries(keys)) {
+        const got = summarizeRefusedTarget(`mytool deploy ${key} --verbose`);
+        assert.equal(got, 'mytool deploy *** --verbose', shape);
+    }
+    for (const plain of [
+        'bd show proj-mock-sprint-planreviewpermhealfail-1791277595719-598083-nfw',
+        'npm run run_the_full_integration_suite_for_every_target',
+        'git checkout feat/add-the-refused-command-summary-to-logs',
+    ]) {
+        assert.equal(summarizeRefusedTarget(plain), plain);
+    }
+});

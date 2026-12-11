@@ -778,6 +778,12 @@ const TOKEN_SHAPED_PREFIX_RES = TOKEN_SHAPED_RES.slice(0, -1);
 // A hyphen-free run of 32+ token-alphabet chars holding both a digit and a
 // letter (a key, a hash, base64), in a command line.
 const OPAQUE_SECRET_RE = /(?<![A-Za-z0-9_+=])(?=[A-Za-z_+=]*[0-9])(?=[0-9_+=]*[A-Za-z])[A-Za-z0-9_+=]{32,}/g;
+// A 32+ run that may hold - or _ but mixes upper case, lower case and digits
+// (sk-...-style and other hyphenated keys); lower-case ids and names
+// (proj-mock-sprint-1234-abc, run_all_tests) stay readable.
+const MIXED_SECRET_RE = /(?<![A-Za-z0-9_+=-])(?=[A-Za-z0-9_+=-]*[0-9])(?=[A-Za-z0-9_+=-]*[A-Z])(?=[A-Za-z0-9_+=-]*[a-z])[A-Za-z0-9_+=-]{32,}/g;
+// An AWS access key id.
+const AWS_KEY_ID_RE = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g;
 
 const EXCERPT_CUT_MARGIN = 64;
 
@@ -823,15 +829,18 @@ const COMMAND_SECRET_RES = [
  * `text` (a short shell command line, for log text) with credentials masked:
  * secret-named KEY=value pairs (quoted or not), --password/--token style
  * flags, curl -u user:pw, credential headers, the token shapes of
- * redactTokenShaped except its catch-all, and OPAQUE_SECRET_RE. Callers bound
- * the input length.
+ * redactTokenShaped except its catch-all, AWS key ids, MIXED_SECRET_RE and
+ * OPAQUE_SECRET_RE. Callers bound the input length.
  * @param {string} text
  * @returns {string}
  */
 export function redactCommandSecrets(text) {
     let out = String(text ?? '');
     for (const [re, to] of COMMAND_SECRET_RES) out = out.replace(re, to);
-    return maskTokenShapes(out, TOKEN_SHAPED_PREFIX_RES).replace(OPAQUE_SECRET_RE, '***');
+    return maskTokenShapes(out, TOKEN_SHAPED_PREFIX_RES)
+        .replace(AWS_KEY_ID_RE, '***')
+        .replace(MIXED_SECRET_RE, '***')
+        .replace(OPAQUE_SECRET_RE, '***');
 }
 
 /**
