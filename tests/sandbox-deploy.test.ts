@@ -266,6 +266,17 @@ describe('teardown', () => {
     expect(fs.existsSync(valuesFilePath('s', home))).toBe(false);
   }, 30000); // the fake supervisor ignores POST /api/shutdown, so teardown waits its 5s grace before TERM
 
+  it('refuses to kill the recorded MCP_PID when it no longer answers /health as itself (pid reused), and KEEPS the root', async () => {
+    const home = mkHome(); homes.push(home);
+    // A live process holding the recorded pid but not the sandbox server.
+    const reused = await spawnFake(1);
+    const v = await init('s', { home });
+    writeValues('s', { ...v, MCP_PID: String(reused.pid) }, home);
+    await expect(teardown('s', { home })).rejects.toThrow(/not killing a process that may not be ours/);
+    expect(isPidAlive(reused.pid)).toBe(true);
+    expect(fs.existsSync(valuesFilePath('s', home))).toBe(true);
+  }, 30000);
+
   it('refuses to kill a squatter: server.json names a live pid that is neither ours nor answering as itself, and KEEPS the root', async () => {
     const home = mkHome(); homes.push(home);
     // The squatter listens on the sandbox port but reports a different pid.

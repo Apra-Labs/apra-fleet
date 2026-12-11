@@ -86,8 +86,11 @@ describe('OOB submit refused by the pending request validator', () => {
     delete process.env.SSH_TTY;
     mockExecSync.mockReturnValue(Buffer.from('')); // `which <terminal>` succeeds
     mockSpawn.mockImplementation(() => {
-      const child = new EventEmitter() as EventEmitter & { pid: number; unref: () => void };
+      const child = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: () => void };
       child.pid = FAKE_PID;
+      // Still running, as a real ChildProcess reports it: only a running launcher is killed.
+      child.exitCode = null;
+      child.signalCode = null;
       child.unref = () => {};
       return child; // never emits 'close': the window stays open
     });

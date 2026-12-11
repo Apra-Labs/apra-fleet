@@ -146,6 +146,38 @@ export function launchInteractiveClaude(
   });
 }
 
+/** Interactive claude processes this server launched, by pid. The handle,
+ *  not the bare pid, decides whether a later kill is still ours. */
+const launchedInteractive = new Map<number, ChildProcess>();
+
+/** Remember an interactive claude this server launched. */
+export function trackLaunchedInteractive(proc: ChildProcess): void {
+  if (proc.pid) launchedInteractive.set(proc.pid, proc);
+}
+
+/**
+ * Kill the remembered interactive claude for a member, only through the handle
+ * of one this server launched and that still reports running: a remembered pid
+ * can be reused by an unrelated process. Any other pid is not killed; a
+ * warning names it. Returns whether a kill was sent.
+ */
+export function killLaunchedInteractive(pid: number, memberName: string): boolean {
+  const launched = launchedInteractive.get(pid);
+  launchedInteractive.delete(pid);
+  if (!launched) {
+    logWarn('register_member', `Not killing pid=${pid} for member ${memberName}: it is not a claude process this server launched, so its identity cannot be confirmed. Check pid ${pid} yourself.`);
+    return false;
+  }
+  if (launched.exitCode !== null || launched.signalCode !== null) return false; // exited: the pid is not ours any more
+  try {
+    launched.kill();
+    logLine('register_member', `Killed existing claude pid=${pid} for member ${memberName}`);
+    return true;
+  } catch {
+    return false; // already gone
+  }
+}
+
 function interactiveBootstrapEnabled(): boolean {
   // Disabled until the interactive-bootstrap lifecycle is fixed: the detached
   // `claude --dangerously-load-development-channels` process this spawns has
@@ -684,19 +716,13 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // CRITICAL-2: Kill existing claude process for this member before re-spawning
     const { sessionRegistry } = await import('../services/session-registry.js');
     const existingSession = sessionRegistry.get(issuer.workspaceId(), tempAgent.id);
-    if (existingSession?.pid) {
-      try {
-        process.kill(existingSession.pid);
-        logLine('register_member', `Killed existing claude pid=${existingSession.pid} for member ${name}`);
-      } catch {
-        // Process already gone -- ignore
-      }
-    }
+    if (existingSession?.pid) killLaunchedInteractive(existingSession.pid, name);
 
     try {
       const proc = launchInteractiveClaude(input.work_folder);
       proc.unref();
       if (proc.pid) {
+        trackLaunchedInteractive(proc);
         sessionRegistry.register({
           member_id: tempAgent.id,
           workspace_id: issuer.workspaceId(),
