@@ -9,6 +9,7 @@ import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { recordToolError } from './error-registry.js';
 import { runWithUsageCounting } from './knowledge/kb-usage-counting.js';
 import { isKbToolName, kbOffRefusalText, KB_OFF_ERROR_CODE, memberKbOffState } from './kb-off-members.js';
 
@@ -105,6 +106,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   const server = scopeGatedServer(baseServer, scope);
   const sessionMemberId = scopeMemberId(scope);
   const engineOrigin = scopeIsEngineOrigin(scope);
+  // Recorded on each error-registry entry, so execute_prompt's toolErrors can
+  // leave out the engine's own calls made as the member.
+  const errorOrigin = engineOrigin ? 'engine' as const : 'session' as const;
   // Whether this member session carries the engine's kb_maintainer grant;
   // handlers read it via getSessionKbMaintainer() (src/services/tool-scope.ts).
   const kbMaintainer = scopeHasKbMaintainer(scope);
@@ -135,6 +139,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   const { setupSSHKeySchema, setupSSHKey } = await import('../tools/setup-ssh-key.js');
   const { setupGitAppSchema, setupGitApp } = await import('../tools/setup-git-app.js');
   const { provisionVcsAuthSchema, provisionVcsAuth } = await import('../tools/provision-vcs-auth.js');
+  const { provisionKbAuthSchema, provisionKbAuth } = await import('../tools/provision-kb-auth.js');
   const { revokeVcsAuthSchema, revokeVcsAuth } = await import('../tools/revoke-vcs-auth.js');
   const { vcsCredentialExecSchema, vcsCredentialExec } = await import('../tools/vcs-credential-exec.js');
   const { fleetStatusSchema, fleetStatus } = await import('../tools/check-status.js');
@@ -156,6 +161,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   const { reportStatusSchema, reportStatus } = await import('../tools/report-status.js');
   const { respondToMessageSchema, respondToMessage } = await import('../tools/respond-to-message.js');
   const { sessionStatsSchema, sessionStats } = await import('../tools/session-stats.js');
+  const { queryErrorsSchema, queryErrors } = await import('../tools/query-errors.js');
   const { handleCodeGraph, handleCodeImpact, handleCodeQuery, handleCodeContext, handleCodeMap, handleCodeFlow, handleCodeTests, handleCodeReindex, handleCodeStatus, codeReindexSchema, codeStatusSchema, codeGraphSchema, codeImpactSchema, codeQuerySchema, codeContextSchema, codeMapSchema, codeFlowSchema, codeTestsSchema, resolveCodeSelf, CODE_SELF_NOTE } = await import('../tools/code-intelligence.js');
   const { enrichContextWithKb } = await import('../tools/code-intelligence-kb-enrich.js');
   const { recordUsage } = await import('../tools/code-intelligence-telemetry.js');
@@ -212,7 +218,24 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   // { text, structuredContent } to give programmatic callers (e.g.
   // FleetWorkflow.command()) a machine-readable channel alongside the
   // human/LLM-facing text -- see ExecuteCommandResult in tools/execute-command.ts.
+  //
+  // Every error a call throws -- including the removed-scope-key refusal
+  // before the handler -- is recorded in the error registry
+  // (src/services/error-registry.ts) and then rethrown or returned exactly as
+  // before, so the MCP result never changes.
   function wrapTool(toolName: string, handler: (input: any, extra?: any) => Promise<string | { text: string; structuredContent?: Record<string, unknown>; isError?: boolean }>) {
+    const run = wrapToolBody(toolName, handler);
+    return async (input: any, extra?: any) => {
+      try {
+        return await run(input, extra);
+      } catch (err) {
+        recordToolError(sessionMemberId, toolName, err, errorOrigin);
+        throw err;
+      }
+    };
+  }
+
+  function wrapToolBody(toolName: string, handler: (input: any, extra?: any) => Promise<string | { text: string; structuredContent?: Record<string, unknown>; isError?: boolean }>) {
     return async (input: any, extra?: any) => {
       // Per-member kb_/code_ call counts (session_stats). Counted on entry, so
       // a call that fails still counts as a call. Engine-origin and FULL
@@ -273,6 +296,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         // the SDK unchanged.
         const sc = err instanceof Error ? (err as { structuredContent?: unknown }).structuredContent : undefined;
         if (err instanceof Error && sc && typeof sc === 'object' && !Array.isArray(sc)) {
+          recordToolError(sessionMemberId, toolName, err, errorOrigin);
           const toolText = (err as { toolText?: unknown }).toolText;
           return { content: [{ type: 'text' as const, text: typeof toolText === 'string' ? toolText : err.message }], isError: true, structuredContent: sc as Record<string, unknown> };
         }
@@ -308,7 +332,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   }
 
   // Core Member Management
-  server.tool('register_member', 'Add a machine to the fleet. Use member_type "local" for this machine or "remote" for a machine reachable over SSH. Choose the AI provider the member will use for prompts. Optional: add tags for grouping and filtering members.', registerMemberSchema.shape, wrapTool('register_member', (input) => registerMember(input as any)));
+  server.tool('register_member', 'Add a machine to the fleet. Use member_type "local" for this machine or "remote" for a machine reachable over SSH. Choose the AI provider the member will use for prompts. Optional: add tags for grouping and filtering members. A {{secret.NAME}} password naming a secret that does not exist yet is collected out-of-band and stored with network policy deny, while credential_store_set stores a new secret with allow.', registerMemberSchema.shape, wrapTool('register_member', (input) => registerMember(input as any)));
   server.tool('list_members', 'List all fleet members and their current status. Use format="json" for structured data. Use tags=["gpu"] to filter to members that have ALL specified tags (AND semantics); omit tags to return all members.', listMembersSchema.shape, wrapTool('list_members', (input) => listMembers(input as any)));
   server.tool('get_member_model_pricing', "Returns a member's cheap/standard/premium tier resolved to a concrete model and its per-1M-token price (prompt/completion), for real per-dispatch cost tracking instead of a tier-band estimate. A tier is null when its resolved model has no known price.", getMemberModelPricingSchema.shape, wrapTool('get_member_model_pricing', (input) => getMemberModelPricing(input as any)));
   server.tool('remove_member', 'Remove a member from the fleet.', removeMemberSchema.shape, wrapTool('remove_member', (input) => removeMember(input as any)));
@@ -344,6 +368,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   server.tool('setup_ssh_key', 'Generate an SSH key pair and migrate a member from password to key-based authentication.', setupSSHKeySchema.shape, wrapTool('setup_ssh_key', (input) => setupSSHKey(input as any)));
   server.tool('setup_git_app', "One-time setup: register a GitHub App for git token minting. Requires a GitHub App ID, private key (.pem) file path, and installation ID. The app must already be created and installed, with the repository permissions each git_access level needs (see docs/github-app-setup.md; push+pr needs Metadata, Contents, Workflows, Pull requests, Actions) -- a mint requesting a permission the App lacks fails.", setupGitAppSchema.shape, wrapTool('setup_git_app', (input) => setupGitApp(input as any)));
   server.tool('provision_vcs_auth', 'Set up git access credentials on a member so it can clone, push, create pull requests, dispatch workflows and re-run CI jobs. Supports GitHub, Bitbucket, and Azure DevOps. On GitHub with a GitHub App, git_access decides which of these the member may do: push+pr covers create pull requests and dispatch workflows. Tests connectivity after setup.', provisionVcsAuthSchema.shape, wrapTool('provision_vcs_auth', (input) => provisionVcsAuth(input as any)));
+  server.tool('provision_kb_auth', 'Give a member the KB token from a secret on this fleet server, static or live (apra-fleet secret --live mints it). Local member: nothing is pushed and the shared KB config is not changed; it must already name this remote and {{secret.NAME}}. Remote member: the token is stored on the member as a static secret with its expiry (never on a command line), its KB is pointed at it if needed, and one KB call checks it. Needs the member running a current member install. The result names the member, secret, expiry and verification, never a value; act on structuredContent.ok and verification. Pass reason "rejected" after the KB server refused the token, so a new one is minted first.', provisionKbAuthSchema.shape, wrapTool('provision_kb_auth', (input) => provisionKbAuth(input as any)));
   server.tool('revoke_vcs_auth', 'Remove VCS credentials from a member. Specify the provider (github, bitbucket, or azure-devops) to revoke.', revokeVcsAuthSchema.shape, wrapTool('revoke_vcs_auth', (input) => revokeVcsAuth(input as any)));
   server.tool('vcs_credential_exec', 'Run a credential-requiring git/VCS command on a member WITHOUT ever learning the credential. Put one of two literal placeholders where the token belongs: {{vcs_token}}, referenced BARE (never inside your own quotes) -- the server substitutes it already escaped AND quoted for that member\'s shell; or {{vcs_token_inline}}, referenced INSIDE your own single quotes (e.g. an Authorization header value) -- the server substitutes it escaped for the interior of a single-quoted string, with no quotes of its own. Using {{vcs_token}} inside your own quotes double-escapes it; use {{vcs_token_inline}} there instead. Both may appear in the same command. Bitbucket REST uses the token as a Bearer value (-H \'Authorization: Bearer {{vcs_token_inline}}\'), with no username and no email. The optional {{vcs_username}} and {{vcs_username_inline}} placeholders substitute the credential helper\'s git username under the same two dialects (for Bitbucket always x-bitbucket-api-token-auth, a git-only username, never a REST login) -- never on their own: a token placeholder is still required. Pass url (the repository URL the command acts on) to have the server pick the member credential git uses for that URL -- most specific matching scope, never a machine-wide legacy helper when the member has its own credential on that host -- or label to name one; not both. The result names the credential used (label, scope URL, member-scoped, expiry). The server dispatches the command and redacts both values from the returned stdout/stderr. Use this instead of reading a token back out of a credential helper.', vcsCredentialExecSchema.shape, wrapTool('vcs_credential_exec', (input) => vcsCredentialExec(input as any)));
 
@@ -357,6 +382,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   server.tool('shutdown_server', 'Gracefully shut down the MCP server. Run /mcp afterwards to start a fresh instance with the latest code.', shutdownServerSchema.shape, wrapTool('shutdown_server', () => shutdownServer()));
   server.tool('version', 'Returns the installed apra-fleet server version', versionSchema.shape, wrapTool('version', () => version()));
   server.tool('session_stats', "Return a member's kb_* and code_* tool call counts on this server (aggregated across the member's sessions, engine-origin sessions excluded) plus the time counting started. On a member session it reports the calling member.", sessionStatsSchema.shape, wrapTool('session_stats', (input) => sessionStats(input as any)));
+  server.tool('query_errors', "Return this server's recorded tool-call errors for one member in the last since_seconds seconds, as JSON {member, since_seconds, total, entries}. Each entry is {at, member, source, origin, tool, code, reason}: a typed E-* code (E-UNTYPED for any other thrown error), never the call's arguments or message text. origin is engine for a session the engine opened as the member (e.g. apra-fleet call) and session for any other; filter by origin, code or tool. The registry is in memory (about 1000 entries or 24 hours) and reads never clear it. On a member session only the calling member may be read.", queryErrorsSchema.shape, wrapTool('query_errors', (input) => queryErrors(input as any)));
 
   // Permissions
   server.tool('compose_permissions', 'Set up and deliver the right permissions to a member for their role or tags. Automatically tailors permissions to the project type. Pass tags (e.g. ["doer","gpu"]) to layer custom tag profiles additively on top of the base role; a doer/reviewer tag sets the primary mode and wins over role. Use grant to add specific permissions mid-sprint without a full recompose. Use dry_run to read the composed allow list without writing anything.', composePermissionsSchema.shape, wrapTool('compose_permissions', (input) => composePermissions(input as any)));
@@ -369,8 +395,8 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   server.tool('stop_prompt', 'Kill the active LLM process on a member. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
 
   // Credential Store
-  server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. Returns a handle (sec://NAME) and scope. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));
-  server.tool('credential_store_list', 'List all stored credentials (names and metadata only — no values).', credentialStoreListSchema.shape, wrapTool('credential_store_list', () => credentialStoreList()));
+  server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. A new name is stored persistently with network policy allow for all members, like apra-fleet secret --set NAME. On an existing secret only the value changes, plus any field passed explicitly. Returns the name and tier it was stored in. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));
+  server.tool('credential_store_list', 'List all stored credentials (names and metadata only, no values). An entry stored with the removed confirm policy reads as allow and carries migrated_from: confirm until its policy is set explicitly.', credentialStoreListSchema.shape, wrapTool('credential_store_list', () => credentialStoreList()));
   server.tool('credential_store_delete', 'Delete a named credential from the store (both session and persistent tiers).', credentialStoreDeleteSchema.shape, wrapTool('credential_store_delete', (input) => credentialStoreDelete(input as any)));
   server.tool('credential_store_update', 'Update metadata (members, TTL, network policy) on an existing credential without re-entering the secret.', credentialStoreUpdateSchema.shape, wrapTool('credential_store_update', (input) => credentialStoreUpdate(input as any)));
 

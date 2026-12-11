@@ -10,7 +10,8 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -145,6 +146,38 @@ export function launchInteractiveClaude(
   });
 }
 
+/** Interactive claude processes this server launched, by pid. The handle,
+ *  not the bare pid, decides whether a later kill is still ours. */
+const launchedInteractive = new Map<number, ChildProcess>();
+
+/** Remember an interactive claude this server launched. */
+export function trackLaunchedInteractive(proc: ChildProcess): void {
+  if (proc.pid) launchedInteractive.set(proc.pid, proc);
+}
+
+/**
+ * Kill the remembered interactive claude for a member, only through the handle
+ * of one this server launched and that still reports running: a remembered pid
+ * can be reused by an unrelated process. Any other pid is not killed; a
+ * warning names it. Returns whether a kill was sent.
+ */
+export function killLaunchedInteractive(pid: number, memberName: string): boolean {
+  const launched = launchedInteractive.get(pid);
+  launchedInteractive.delete(pid);
+  if (!launched) {
+    logWarn('register_member', `Not killing pid=${pid} for member ${memberName}: it is not a claude process this server launched, so its identity cannot be confirmed. Check pid ${pid} yourself.`);
+    return false;
+  }
+  if (launched.exitCode !== null || launched.signalCode !== null) return false; // exited: the pid is not ours any more
+  try {
+    launched.kill();
+    logLine('register_member', `Killed existing claude pid=${pid} for member ${memberName}`);
+    return true;
+  } catch {
+    return false; // already gone
+  }
+}
+
 function interactiveBootstrapEnabled(): boolean {
   // Disabled until the interactive-bootstrap lifecycle is fixed: the detached
   // `claude --dangerously-load-development-channels` process this spawns has
@@ -180,7 +213,7 @@ export interface RegisterMemberOptions {
   skipCompose?: boolean;
 }
 
-export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string> {
+export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string | { text: string; isError: true }> {
   const warnings: string[] = [];
   const isLocal = input.member_type === 'local';
   const isCloud = !!input.cloud_provider;
@@ -226,9 +259,12 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     const tokenNames = new Set(tokens.map((t) => t.name));
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
+      if (isLiveSecret(name)) {
+        return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
+      }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return `❌ ${entry.denied} Member was NOT registered.`;
-      if (entry && 'expired' in entry) return `❌ ${entry.expired} Member was NOT registered.`;
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied} Member was NOT registered.`);
+      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
         resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
         resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
@@ -238,7 +274,10 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       // The validator refuses a delivery whose tier choice cannot be stored, so the
       // operator sees the refusal at delivery time instead of 'delivered'.
       const oob = await collectOobApiKey(name, 'register_member', {
-        askPersist: true,
+        // The field is the SSH password: never ask for it as an "API key".
+        prompt: `Enter the SSH password for ${input.username ?? 'the member'}@${input.host ?? input.friendly_name} (stored as secret ${name})`,
+        storesSecret: true,
+        tierFromDelivery: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
       });
       // A refusal fallback (the terminal ended after the validator refused the
@@ -247,10 +286,12 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
       // Kept after delivery: the persistent record can expire after the validator ran.
-      const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
+      // The tier comes with the delivery: persistent unless --persist:false was typed.
+      const persist = oob.persist !== false;
+      const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
       if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
-      credentialSet(name, plaintext, !!oob.persist, 'deny');
+      credentialSet(name, plaintext, persist, 'deny');
       resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, plaintext); // legacy spelling
     }
@@ -675,19 +716,13 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // CRITICAL-2: Kill existing claude process for this member before re-spawning
     const { sessionRegistry } = await import('../services/session-registry.js');
     const existingSession = sessionRegistry.get(issuer.workspaceId(), tempAgent.id);
-    if (existingSession?.pid) {
-      try {
-        process.kill(existingSession.pid);
-        logLine('register_member', `Killed existing claude pid=${existingSession.pid} for member ${name}`);
-      } catch {
-        // Process already gone -- ignore
-      }
-    }
+    if (existingSession?.pid) killLaunchedInteractive(existingSession.pid, name);
 
     try {
       const proc = launchInteractiveClaude(input.work_folder);
       proc.unref();
       if (proc.pid) {
+        trackLaunchedInteractive(proc);
         sessionRegistry.register({
           member_id: tempAgent.id,
           workspace_id: issuer.workspaceId(),

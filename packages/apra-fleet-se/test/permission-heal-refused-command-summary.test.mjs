@@ -157,19 +157,19 @@ test('the PR-excerpt masker keeps its behaviour', () => {
     assert.equal(prResponseExcerpt(`password=${FAKE} ok`), 'password=*** ok');
 });
 
-test('a long adversarial line is summarized in linear time', () => {
+test('a long adversarial line is summarized fast (large inputs: test/slow)', () => {
     const lines = [
-        'A_'.repeat(50000) + '=',
-        'X-' + 'a-'.repeat(50000) + ':',
-        '-u ' + 'a'.repeat(100000),
-        '--password'.repeat(10000),
-        'Token'.repeat(20000) + '=',
+        'A_'.repeat(10000) + '=',
+        'X-' + 'a-'.repeat(10000) + ':',
+        '-u ' + 'a'.repeat(20000),
+        '--password'.repeat(2000),
+        'Token'.repeat(4000) + '=',
     ];
     for (const line of lines) {
         const t0 = Date.now();
         const got = summarizeRefusedTarget(line);
         const ms = Date.now() - t0;
-        assert.ok(ms < 1000, `took ${ms}ms on a ${line.length}-char line`);
+        assert.ok(ms < 250, `took ${ms}ms on a ${line.length}-char line`);
         assert.ok(got.length < 220 && !/[\r\n]/.test(got), got.slice(0, 240));
     }
 });
@@ -209,12 +209,13 @@ test('grant rules are shown as is, not masked; an exact-command rule is summariz
 });
 
 test('an unclosed quoted secret is masked to the end: cut by the scan cap, or running onto later lines', () => {
+    // A masked opaque run before the value keeps it inside the shown 160 chars.
     const w = 'w' + '1';
-    const capped = 'A'.repeat(REFUSED_CALL_SCAN_MAX - 60) + ' PASSWORD="' + `${w} `.repeat(60) + '" tail';
+    const capped = 'A1'.repeat((REFUSED_CALL_SCAN_MAX - 60) / 2) + ' PASSWORD="' + `${w} `.repeat(60) + '" tail';
     const a = summarizeRefusedTarget(capped);
     assert.ok(a.includes('PASSWORD=***'), a);
     assert.ok(!a.includes(`${w} ${w}`), a);
-    const flag = 'A'.repeat(REFUSED_CALL_SCAN_MAX - 60) + " --token '" + `${w} `.repeat(60) + "' tail";
+    const flag = 'A1'.repeat((REFUSED_CALL_SCAN_MAX - 60) / 2) + " --token '" + `${w} `.repeat(60) + "' tail";
     const b = summarizeRefusedTarget(flag);
     assert.ok(b.includes('--token ***') && !b.includes(`${w} ${w}`), b);
 
@@ -227,10 +228,10 @@ test('an unclosed quoted secret is masked to the end: cut by the scan cap, or ru
     assert.ok(user.startsWith('curl -u "someuser:***"') && !user.includes(head), user);
     const user2 = summarizeRefusedTarget(`curl -u 'someuser:${head} x' https://example.invalid/x`);
     assert.equal(user2, "curl -u 'someuser:***' https://example.invalid/x");
-    // Many unclosed openers stay linear.
+    // Many unclosed openers stay fast.
     const t0 = Date.now();
     summarizeRefusedTarget('PASSWORD="'.repeat(400) + '--token \''.repeat(400));
-    assert.ok(Date.now() - t0 < 1000);
+    assert.ok(Date.now() - t0 < 250);
 });
 
 test('the masking window is small, and no secret fragment survives at its edge or at the shown cut', () => {
@@ -245,4 +246,13 @@ test('the masking window is small, and no secret fragment survives at its edge o
     const cut = 'cd '.repeat(50) + tok + ' ' + 'ef '.repeat(100);
     const b = summarizeRefusedTarget(cut);
     assert.ok(!b.includes('Zq7') && b.includes('***'), b);
+});
+
+test('a long hyphenated id or name stays readable; a long opaque key is masked', () => {
+    const id = 'proj-mock-sprint-planreviewpermhealfail-1791277595719-598083-nfw';
+    assert.equal(summarizeRefusedTarget(`bd show ${id}`), `bd show ${id}`);
+    const name = 'run_the_full_integration_suite_for_every_target';
+    assert.equal(summarizeRefusedTarget(`npm run ${name}`), `npm run ${name}`);
+    const key = 'Q7' + 'mZ4'.repeat(12);
+    assert.equal(summarizeRefusedTarget(`tool --key ${key} go`), 'tool --key *** go');
 });

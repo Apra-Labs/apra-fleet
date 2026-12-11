@@ -111,6 +111,11 @@ ${m.KB_SERVER_USAGE}`);
       await m.startKbServer(opts.port, opts.generateToken, opts.dbPath, opts.tokenFile);
     })
     .catch(err => { logError('cli', `kb-server failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'kb-setup') {
+  import('./cli/kb-setup.js')
+    .then(m => m.runKbSetupCli(process.argv.slice(3)))
+    .then(code => process.exit(code))
+    .catch(err => { logError('cli', `kb-setup failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'kb') {
   const subCmd = process.argv[3];
   if (subCmd === 'invalidate') {
@@ -568,12 +573,17 @@ async function startHttpServer() {
   reconcileStartupBusy();
   void checkForUpdate();
 
+  // Keeps a joined device marked Connected in the cloud (apra-fleet join).
+  const { startDeviceHeartbeat, realHeartbeatDeps } = await import('./services/cloud-device.js');
+  const heartbeat = startDeviceHeartbeat(realHeartbeatDeps((msg) => logLine('cloud', msg)));
+
   // GitHub #562: leave a trace when the event loop freezes.
   const { startEventLoopWatchdog } = await import('./services/event-loop-watchdog.js');
   const { getActiveLogFile } = await import('./utils/log-helpers.js');
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
   async function shutdown() {
+    try { heartbeat.stop(); } catch {}
     try { lock.release(); } catch {}
     try { fs.unlinkSync(SERVER_INFO_PATH); } catch {}
     try { await watchdog.stop(); } catch {}

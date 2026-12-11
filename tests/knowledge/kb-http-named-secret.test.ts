@@ -173,7 +173,7 @@ async function expectAuthError(p: Promise<unknown>, reason: string): Promise<KbH
   expect(err.secretName).toBe(NAME);
   expect(err.message).toContain('E-KB-HTTP-AUTH');
   expect(err.message).toContain(`"${NAME}"`);
-  expect(err.message).toContain(`apra-fleet secret --set ${NAME} --persist -y`);
+  expect(err.message).toContain(`apra-fleet secret --set ${NAME}`);
   return err;
 }
 

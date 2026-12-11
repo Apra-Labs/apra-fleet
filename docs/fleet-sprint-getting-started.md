@@ -476,6 +476,11 @@ from your agent with the fleet MCP tool `member_reservation`
 409 names a sprint that this supervisor's own ledger holds, the fleet tool
 cannot clear it (it answers "not reserved"); use the supervisor route
 `POST /api/reservations/<sprintId>/force-release` (admin role) instead.
+That route also kills the sprint's recorded process, but only after its
+command line shows `--run-id <sprintId>`. A recorded pid that now belongs to
+another process (pids are reused), or whose command line cannot be read, is
+not killed: the reservation is still released, and the response carries
+`audit.killed: false` plus `audit.killRefused` naming the pid to check by hand.
 
 Launching a sprint is one POST:
 

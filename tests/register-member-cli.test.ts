@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // exercised for real. This proves the CLI parses flags and delegates to the
 // one shared registration function without touching the SSH/server side.
 const { mockRegisterMember } = vi.hoisted(() => ({
-  mockRegisterMember: vi.fn<(input: any) => Promise<string>>(),
+  mockRegisterMember: vi.fn<(input: any) => Promise<string | { text: string; isError: true }>>(),
 }));
 vi.mock('../src/tools/register-member.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/tools/register-member.js')>();
@@ -102,6 +102,21 @@ describe('register-member CLI', () => {
     await runRegisterMember(['--name', 'a', '--path', '/w', '--type', 'remote']);
     expect(process.exitCode).toBe(1);
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('NOT registered'));
+  });
+
+  it('an MCP error result (isError) prints its text to stderr, never [object Object], and exits non-zero', async () => {
+    mockRegisterMember.mockResolvedValue({ text: "[FAIL] 'tok' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.", isError: true });
+    await runRegisterMember(['--name', 'a', '--path', '/w', '--type', 'local']);
+    expect(process.exitCode).toBe(1);
+    expect(errSpy).toHaveBeenCalledWith("[FAIL] 'tok' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.");
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it('an isError result is a failure even if its text reads like success', async () => {
+    mockRegisterMember.mockResolvedValue({ text: 'Member registered successfully, but ...', isError: true });
+    await runRegisterMember(['--name', 'a', '--path', '/w', '--type', 'local']);
+    expect(process.exitCode).toBe(1);
+    expect(logSpy).not.toHaveBeenCalled();
   });
 
   it('prints the success message and leaves exit code unset on success', async () => {

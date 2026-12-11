@@ -164,7 +164,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     for (const name of tokenNames) {
       const entry = credentialResolve(name, existing.friendlyName);
       if (!entry) return `❌ Credential "${name}" not found. Run credential_store_set first. Member was NOT updated.`;
-      if ('denied' in entry) return `❌ ${entry.denied} Member was NOT updated.`;
+      if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
       if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
       resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling

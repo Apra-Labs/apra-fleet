@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { execSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../src/services/cloud/task-wrapper.js';
@@ -258,13 +258,16 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     });
     const scriptPath = join(tmpDir, `${taskId}.ps1`);
     writeFileSync(scriptPath, script);
+    // Pass the task folder explicitly, as the launcher does (execute-command.ts):
+    // the wrapper never resolves USERPROFILE itself.
+    const taskDir = join(tmpDir, taskId);
+    mkdirSync(taskDir, { recursive: true });
     try {
-      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { stdio: 'ignore' });
+      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -TaskDir "${taskDir}"`, { stdio: 'ignore' });
     } catch {
       // A non-zero wrapper exit code throws under execSync -- expected for
       // the failing scenarios; the real signal is status.json, read below.
     }
-    const taskDir = join(process.env.USERPROFILE ?? '', '.fleet-tasks', taskId);
     const status = JSON.parse(readFileSync(join(taskDir, 'status.json'), 'utf-8'));
     rmSync(taskDir, { recursive: true, force: true });
     return { status: status.status, exitCode: status.exitCode };
@@ -366,15 +369,14 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     });
     const scriptPath = join(tmpDir, 'wt-no-retry-burn.ps1');
     writeFileSync(scriptPath, script);
+    // Task folder passed explicitly, as the launcher does.
+    const taskDirReal = join(tmpDir, 'wt-no-retry-burn');
+    mkdirSync(taskDirReal, { recursive: true });
     try {
-      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`, { stdio: 'ignore' });
+      execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -TaskDir "${taskDirReal}"`, { stdio: 'ignore' });
     } catch {
       // expected to not throw here, but keep symmetry with runScenario()
     }
-    // Read retries straight from status.json written under the real taskId
-    // embedded in the generated script.
-    const match = script.match(/\$TaskId = '([^']+)'/);
-    const taskDirReal = join(process.env.USERPROFILE ?? '', '.fleet-tasks', match![1]);
     const status = JSON.parse(readFileSync(join(taskDirReal, 'status.json'), 'utf-8'));
     rmSync(taskDirReal, { recursive: true, force: true });
     expect(status.status).toBe('completed');

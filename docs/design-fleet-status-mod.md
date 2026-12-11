@@ -84,7 +84,7 @@ The mod sends names and settings only. A value is typed in one of two
 places, neither of which is Claude Code:
 
 1. **Another terminal (shown first; works headless):** the pane shows
-   `apra-fleet secret --set NAME --persist` with a Copy button. The CLI
+   `apra-fleet secret --set NAME` with a Copy button. The CLI
    prompts with input hidden and stores the value encrypted. The pane's
    `Apply members and expiry` then calls `credential_store_update` with the
    members and TTL picked in the form. The command always persists; a

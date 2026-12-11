@@ -2,7 +2,7 @@
  * credential_store_set re-set rule: omitted network_policy / members / expiry
  * keep the existing record's values in the same tier, explicit fields win,
  * an already-passed expiry is dropped and reported, and a new name gets
- * confirm and all members. Uses the real credential store in an isolated
+ * allow and all members. Uses the real credential store in an isolated
  * data dir; only the out-of-band collection is mocked.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -20,7 +20,7 @@ vi.mock('../src/utils/log-helpers.js', () => ({
 import { credentialStoreSet, credentialStoreSetSchema } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
 import * as authSocket from '../src/services/auth-socket.js';
-import { credentialSet, credentialDelete, credentialResolve, credentialSetKeepingRestrictions, findCredentialInTier } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, credentialResolve, credentialSetValue, findCredentialInTier } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 
 const NAME = 'reset_keep_tok';
@@ -79,11 +79,11 @@ describe('credential_store_set re-set keeps omitted restrictions', () => {
     expect(out).toContain(`old expiry (${before.expiresAt}) had already passed`);
   });
 
-  it('a new name with no overrides gets confirm and all members, no expiry', async () => {
+  it('a new name with no overrides gets allow and all members, no expiry', async () => {
     const out = await credentialStoreSet({ name: NAME, prompt: 'p', persist: true });
 
     const rec = findCredentialInTier(NAME, true);
-    expect(rec?.network_policy).toBe('confirm');
+    expect(rec?.network_policy).toBe('allow');
     expect(rec?.allowedMembers).toBe('*');
     expect(rec?.expiresAt).toBeUndefined();
     expect(out).not.toContain('Kept existing restrictions');
@@ -127,10 +127,10 @@ describe('session-tier set over an expired persistent record', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('credential_store_set with persist omitted is refused before collecting a value, and writes nothing', async () => {
+  it('credential_store_set with persist false is refused before collecting a value, and writes nothing', async () => {
     const before = credentialSet(NAME, 'old-value', true, 'deny', ['a'], -60);
 
-    const out = await credentialStoreSet({ name: NAME, prompt: 'p' } as any);
+    const out = await credentialStoreSet({ name: NAME, prompt: 'p', persist: false });
 
     expect(typeof out).toBe('object');
     const res = out as { text: string; isError: boolean };
@@ -139,7 +139,7 @@ describe('session-tier set over an expired persistent record', () => {
     expect(res.text).toContain('NOT stored');
     expect(res.text).toContain('persistent tier');
     expect(res.text).toContain('persist=true');
-    expect(res.text).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(res.text).toContain(`apra-fleet secret --set ${NAME}`);
     expect(res.text).toContain(`apra-fleet secret --delete ${NAME}`);
     expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
@@ -151,7 +151,7 @@ describe('session-tier set over an expired persistent record', () => {
 
   it('the shared helper throws on a session set and writes nothing', () => {
     credentialSet(NAME, 'old-value', true, 'deny', ['a'], -60);
-    expect(() => credentialSetKeepingRestrictions(NAME, 'v', false, {}, { network_policy: 'confirm', allowedMembers: '*' }))
+    expect(() => credentialSetValue(NAME, 'v', { persist: false }))
       .toThrow(/persistent tier holds an expired record/);
     expect(findCredentialInTier(NAME, false)).toBeUndefined();
   });
@@ -164,10 +164,27 @@ describe('session-tier set over an expired persistent record', () => {
     expect('denied' in credentialResolve(NAME, 'b')!).toBe(true);
   });
 
-  it('a session set over a LIVE persistent record is not refused', async () => {
+  it('persist omitted over the expired record stores it persistently, keeping policy and members', async () => {
+    credentialSet(NAME, 'old-value', true, 'deny', ['a'], -60);
+    const out = await credentialStoreSet({ name: NAME, prompt: 'p' });
+    expect(out).toContain(`${NAME} stored [persistent]`);
+    expect(credentialResolve(NAME, 'a')).toMatchObject({ plaintext: 'new-value' });
+  });
+
+  it('a session set over an unexpired persistent record is refused too: that record would hide it', async () => {
     credentialSet(NAME, 'old-value', true, 'deny', ['a'], 3600);
     const out = await credentialStoreSet({ name: NAME, prompt: 'p', persist: false });
-    expect(out).toContain(`${NAME} stored [session]`);
+    expect(out).toMatchObject({ isError: true });
+    const text = (out as { text: string }).text;
+    expect(text).toContain('NOT stored');
+    expect(text).toContain('is persistent');
+    // Both fixes: re-set it persistently, or delete the persistent record first.
+    expect(text).toContain('persist: true');
+    expect(text).toContain(`apra-fleet secret --set ${NAME}`);
+    expect(text).toContain('credential_store_delete');
+    expect(text).toContain(`apra-fleet secret --delete ${NAME}`);
+    expect(authSocket.collectOobApiKey).not.toHaveBeenCalled();
+    expect(findCredentialInTier(NAME, false)).toBeUndefined();
   });
 
   it('the advertised update recovery works in both tiers', async () => {
@@ -184,7 +201,7 @@ describe('session-tier set over an expired persistent record', () => {
     const p = credentialResolve(NAME) as { expired: string };
     expect(p.expired).toContain('(persistent) has expired');
     expect(p.expired).toContain('persist=true');
-    expect(p.expired).toContain(`apra-fleet secret --set ${NAME} --persist`);
+    expect(p.expired).toContain(`apra-fleet secret --set ${NAME}`);
     expect(p.expired).toContain(`apra-fleet secret --update ${NAME} --ttl`);
     credentialDelete(NAME);
 

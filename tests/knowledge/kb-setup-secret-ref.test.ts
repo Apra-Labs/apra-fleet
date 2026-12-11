@@ -89,7 +89,7 @@ describe('kb_setup named secret token', { timeout: GIT_HEAVY_TIMEOUT_MS }, () =>
       msg = (e as Error).message;
     }
     expect(msg).toContain('NO_SUCH_KB_SECRET');
-    expect(msg).toContain('apra-fleet secret --set NO_SUCH_KB_SECRET --persist -y');
+    expect(msg).toContain('apra-fleet secret --set NO_SUCH_KB_SECRET');
     expect(msg).not.toContain(CANARY);
     expect(fs.readFileSync(configPath, 'utf-8')).toBe(before);
     expect(fs.existsSync(hookPath())).toBe(false);
@@ -112,7 +112,7 @@ describe('kb_setup named secret token', { timeout: GIT_HEAVY_TIMEOUT_MS }, () =>
       msg = (e as Error).message;
     }
     expect(msg).toContain('NO_SUCH_KB_SECRET');
-    expect(msg).toContain('apra-fleet secret --set NO_SUCH_KB_SECRET --persist -y');
+    expect(msg).toContain('apra-fleet secret --set NO_SUCH_KB_SECRET');
     expect(fs.readFileSync(configPath, 'utf-8')).toBe(before);
     expect(fs.existsSync(hookPath())).toBe(false);
   });
