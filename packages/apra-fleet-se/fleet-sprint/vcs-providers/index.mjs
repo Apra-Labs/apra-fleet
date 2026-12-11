@@ -773,6 +773,8 @@ const TOKEN_SHAPED_RES = [
     /[A-Za-z0-9_+=-]{32,}/g,
 ];
 
+const EXCERPT_CUT_MARGIN = 64;
+
 /**
  * A short, log-safe excerpt of a response body: whitespace collapsed,
  * non-ASCII/control characters replaced, URL userinfo redacted (through the
@@ -783,14 +785,35 @@ const TOKEN_SHAPED_RES = [
  * @returns {string}
  */
 export function prResponseExcerpt(bodyText, { max = 200, redactUrl } = {}) {
-    let text = String(bodyText ?? '');
+    const raw = String(bodyText ?? '');
+    const limit = Math.max(0, Math.min(200, Number(max) || 0));
+    // Never run the redaction/scrub passes over a large body: cut first, with
+    // a small margin, and drop the word or URL left half-shown at the cut.
+    let text = raw;
+    let precut = false;
+    if (raw.length > limit + EXCERPT_CUT_MARGIN) {
+        precut = true;
+        text = raw.slice(0, limit + EXCERPT_CUT_MARGIN);
+        if (!/\s/.test(raw[limit + EXCERPT_CUT_MARGIN])) text = text.replace(/\S+$/, '');
+    }
     if (typeof redactUrl === 'function') text = redactUrl(text);
     text = text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
     for (const re of TOKEN_SHAPED_RES) {
         text = text.replace(re, (m, value) => (typeof value === 'string' ? m.slice(0, m.length - value.length) + '***' : '***'));
     }
-    const limit = Math.max(0, Math.min(200, Number(max) || 0));
-    return text.length > limit ? `${text.slice(0, Math.max(0, limit - 3))}...` : text;
+    if (!precut && text.length <= limit) return text;
+    const marker = (kept) => `...(+${Math.max(0, raw.length - kept)} chars)`;
+    let kept = Math.min(text.length, limit);
+    let out = text.slice(0, kept);
+    if (kept < text.length || precut) {
+        // leave room for the marker, then drop a trailing partial word
+        const room = Math.max(0, limit - marker(0).length - 4);
+        if (out.length > room) out = out.slice(0, room);
+        if (kept < text.length || precut) out = out.replace(/\s*\S*$/, (m, off) => (off === 0 ? m : ''));
+        kept = out.length;
+        out = `${out}${marker(kept)}`;
+    }
+    return out;
 }
 
 /**
