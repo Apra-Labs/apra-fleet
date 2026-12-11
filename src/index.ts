@@ -568,12 +568,17 @@ async function startHttpServer() {
   reconcileStartupBusy();
   void checkForUpdate();
 
+  // Keeps a joined device marked Connected in the cloud (apra-fleet join).
+  const { startDeviceHeartbeat, realHeartbeatDeps } = await import('./services/cloud-device.js');
+  const heartbeat = startDeviceHeartbeat(realHeartbeatDeps((msg) => logLine('cloud', msg)));
+
   // GitHub #562: leave a trace when the event loop freezes.
   const { startEventLoopWatchdog } = await import('./services/event-loop-watchdog.js');
   const { getActiveLogFile } = await import('./utils/log-helpers.js');
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
   async function shutdown() {
+    try { heartbeat.stop(); } catch {}
     try { lock.release(); } catch {}
     try { fs.unlinkSync(SERVER_INFO_PATH); } catch {}
     try { await watchdog.stop(); } catch {}
