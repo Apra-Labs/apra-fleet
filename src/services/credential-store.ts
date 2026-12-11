@@ -4,6 +4,24 @@ import path from 'node:path';
 import { encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { FLEET_DIR } from '../paths.js';
+import { findExecutableOnPath } from '../utils/find-on-path.js';
+import { knownTokenFormat } from '../utils/redact-known-secrets.js';
+import {
+  DEFAULT_PATHEXT,
+  defaultIsFile,
+  envValue,
+  findOnAbsoluteWindowsPath,
+} from '../os/windows-executable.js';
+import { appendLogRecord, logLine } from '../utils/log-helpers.js';
+import { findSecretTokens, formatSecretToken, hasSecretToken, legacyTokenWarning } from './secret-token.js';
+import {
+  buildProgramInvocation,
+  envVarForSecret,
+  placeholdersInLiteralText,
+  LiveLauncherError,
+  type LiveLauncherReason,
+  type LiveSecretBinding,
+} from './live-secret-runner.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -35,13 +53,24 @@ function sessionDecrypt(ciphertext: string): string {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+export type NetworkPolicy = 'allow' | 'deny';
+
 export interface CredentialMeta {
   name: string;
   scope: 'session' | 'persistent';
-  network_policy: 'allow' | 'confirm' | 'deny';
+  network_policy: NetworkPolicy;
   created_at: string;
   allowedMembers: string[] | '*';
   expiresAt?: string;
+  /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
+  kind?: 'live';
+  /**
+   * The record was stored with the removed network policy confirm and now
+   * reads as allow. Kept on the record across saves until the network policy
+   * is set explicitly (secret --update --allow/--deny, credential_store_update
+   * network_policy, or a set that names the policy).
+   */
+  migratedFrom?: 'confirm';
 }
 
 interface SessionEntry extends CredentialMeta {
@@ -51,16 +80,53 @@ interface SessionEntry extends CredentialMeta {
 
 interface PersistentRecord {
   name: string;
-  network_policy: 'allow' | 'confirm' | 'deny';
+  network_policy: NetworkPolicy;
   created_at: string;
   encryptedValue: string;
   allowedMembers: string[] | '*';
   expiresAt?: string;
+  /** See CredentialMeta.migratedFrom. */
+  migratedFrom?: 'confirm';
+  /**
+   * Stored by an orchestrator push (provision_kb_auth: secret --set --provisioned).
+   * A later push replaces such a record; any other record of the same name is
+   * the user's own and is refused unless the push says --overwrite. A set
+   * without --provisioned drops the marker: the user now owns the value.
+   */
+  provisioned?: true;
+}
+
+/**
+ * A live secret: a script the orchestrator runs to mint a token on demand.
+ * Registered from the CLI only; it shares the name space with static secrets (a
+ * name is one or the other), and carries the same policy fields. The record
+ * holds no value: inline script text keeps its {{secret.R}} placeholders, and
+ * `bindings` names the bound secrets only.
+ */
+export interface LiveSecretRecord {
+  kind: 'live';
+  name: string;
+  /** An inline script, with {{secret.R}} placeholders. Otherwise program + args. */
+  inline?: string;
+  program?: string;
+  args?: string[];
+  bindings: LiveSecretBinding[];
+  network_policy: NetworkPolicy;
+  allowedMembers: string[] | '*';
+  created_at: string;
+  /** See CredentialMeta.migratedFrom. */
+  migratedFrom?: 'confirm';
+}
+
+type StoredRecord = PersistentRecord | LiveSecretRecord;
+
+function isLiveRecord(rec: StoredRecord | undefined): rec is LiveSecretRecord {
+  return !!rec && (rec as LiveSecretRecord).kind === 'live';
 }
 
 interface CredentialFile {
   version: string;
-  credentials: Record<string, PersistentRecord>;
+  credentials: Record<string, StoredRecord>;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,9 +137,13 @@ const sessionStore = new Map<string, SessionEntry>();
 // ---------------------------------------------------------------------------
 // Persistent store (credentials.json)
 // ---------------------------------------------------------------------------
+/** The folder that holds credentials.json. */
+export function credentialDataDir(): string {
+  return process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR;
+}
+
 function getCredentialsPath(): string {
-  const dataDir = process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR;
-  return path.join(dataDir, 'credentials.json');
+  return path.join(credentialDataDir(), 'credentials.json');
 }
 
 function loadCredentialFile(): CredentialFile {
@@ -83,9 +153,59 @@ function loadCredentialFile(): CredentialFile {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   }
   if (!fs.existsSync(credentialsPath)) {
-    return { version: '1.0', credentials: {} };
+    return { version: BASE_FILE_VERSION, credentials: {} };
   }
-  return JSON.parse(fs.readFileSync(credentialsPath, 'utf-8')) as CredentialFile;
+  const file = JSON.parse(fs.readFileSync(credentialsPath, 'utf-8')) as CredentialFile;
+  checkFileVersion(file.version, credentialsPath);
+  return readRemovedConfirmAsAllow(file);
+}
+
+/** The credentials.json version every release reads: static secrets only. */
+export const BASE_FILE_VERSION = '1.0';
+/**
+ * The version written while the file holds a live secret. A release that
+ * predates live secrets (0.4.6 and earlier) cannot read such a record (it
+ * fails with a raw TypeError), so the version says the file needs a reader
+ * that knows them. Deleting every live secret writes BASE_FILE_VERSION again,
+ * which an older release reads as before.
+ */
+export const LIVE_FILE_VERSION = '2.0';
+const HIGHEST_KNOWN_MAJOR = 2;
+
+/** The version to write for `file`: 2.0 while it holds a live secret, else 1.0. */
+export function credentialFileVersion(file: { credentials: Record<string, unknown> }): string {
+  return Object.values(file.credentials ?? {}).some((rec) => isLiveRecord(rec as StoredRecord)) ? LIVE_FILE_VERSION : BASE_FILE_VERSION;
+}
+
+/** Refuse, loudly, a file written by a newer release whose records this one may not understand. */
+function checkFileVersion(version: unknown, filePath: string): void {
+  const major = typeof version === 'string' ? Number.parseInt(version.split('.')[0], 10) : NaN;
+  if (Number.isFinite(major) && major > HIGHEST_KNOWN_MAJOR) {
+    throw new Error(`${filePath} has version ${version}, written by a newer apra-fleet than this one (reads up to ${HIGHEST_KNOWN_MAJOR}.x). Upgrade apra-fleet; do not edit the file.`);
+  }
+}
+
+const loggedConfirmRecords = new Set<string>();
+
+/**
+ * The `confirm` network policy no longer exists. A record that still holds it
+ * reads as `allow` with migratedFrom 'confirm', every reader comes through
+ * here, and the file is not rewritten for it. A later save (of any secret)
+ * stores allow plus the migratedFrom marker, so the evidence that the operator
+ * once asked for confirmation is never silently lost: the marker stays until
+ * the policy is set explicitly.
+ */
+function readRemovedConfirmAsAllow(file: CredentialFile): CredentialFile {
+  for (const [name, rec] of Object.entries(file.credentials ?? {})) {
+    if ((rec?.network_policy as string) !== 'confirm') continue;
+    rec.network_policy = 'allow';
+    rec.migratedFrom = 'confirm';
+    if (!loggedConfirmRecords.has(name)) {
+      loggedConfirmRecords.add(name);
+      logLine('credential_store', `secret '${name}' has network_policy confirm; a stored confirm reads as allow. Use apra-fleet secret --update ${name} --deny to block network commands.`);
+    }
+  }
+  return file;
 }
 
 function saveCredentialFile(file: CredentialFile): void {
@@ -98,6 +218,7 @@ function saveCredentialFile(file: CredentialFile): void {
   // concurrent reader in another process sees either the old or the new
   // file, never a truncated one.
   const tmpPath = `${credentialsPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  file.version = credentialFileVersion(file);
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(file, null, 2), { mode: 0o600 });
     enforceOwnerOnly(tmpPath);
@@ -105,6 +226,79 @@ function saveCredentialFile(file: CredentialFile): void {
   } catch (err) {
     try { fs.unlinkSync(tmpPath); } catch { /* temp may not exist */ }
     throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-process lock around a read-modify-write of credentials.json. The
+// server and a `secret` CLI process both write the file; the atomic rename
+// alone keeps a reader from seeing a torn file, but two writers that both
+// load, change different records and save would lose one change. A lock
+// file (exclusive create) serializes them. Re-entrant within this process.
+// ---------------------------------------------------------------------------
+export const CREDENTIAL_LOCK_WAIT_MS = 10_000;
+/** A lock older than this, or whose process is gone, is taken over. */
+const CREDENTIAL_LOCK_STALE_MS = 30_000;
+const CREDENTIAL_LOCK_POLL_MS = 25;
+let credentialLockDepth = 0;
+
+function credentialLockPath(): string {
+  return `${getCredentialsPath()}.lock`;
+}
+
+/** True when the lock's holder is gone (or the lock is older than any write could take). */
+function credentialLockIsStale(lockPath: string): boolean {
+  try {
+    const st = fs.statSync(lockPath);
+    if (Date.now() - st.mtimeMs > CREDENTIAL_LOCK_STALE_MS) return true;
+    const pid = Number.parseInt(fs.readFileSync(lockPath, 'utf-8'), 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  } catch {
+    return false; // gone already, or unreadable mid-write: retry
+  }
+}
+
+/** Run `fn` holding the credentials.json lock. Throws, naming the lock file, after CREDENTIAL_LOCK_WAIT_MS. */
+export function withCredentialFileLock<T>(fn: () => T, waitMs: number = CREDENTIAL_LOCK_WAIT_MS): T {
+  if (credentialLockDepth > 0) {
+    credentialLockDepth++;
+    try { return fn(); } finally { credentialLockDepth--; }
+  }
+  const lockPath = credentialLockPath();
+  const dataDir = path.dirname(lockPath);
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + waitMs;
+  let fd: number;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      fs.writeSync(fd, `${process.pid}\n`);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      if (credentialLockIsStale(lockPath)) {
+        try { fs.unlinkSync(lockPath); } catch { /* another process took it over */ }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`credentials.json is locked by another apra-fleet process (${lockPath}). Retry; if no apra-fleet process is running, delete that lock file.`);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CREDENTIAL_LOCK_POLL_MS);
+    }
+  }
+  credentialLockDepth = 1;
+  try {
+    return fn();
+  } finally {
+    credentialLockDepth = 0;
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
   }
 }
 
@@ -135,37 +329,118 @@ export function credentialSet(
   name: string,
   plaintext: string,
   persist: boolean,
-  network_policy: 'allow' | 'confirm' | 'deny',
+  network_policy: NetworkPolicy,
   allowedMembers: string[] | '*' = '*',
   ttl_seconds?: number,
   absoluteExpiresAt?: string,
 ): CredentialMeta {
-  const created_at = new Date().toISOString();
-  const expiresAt = absoluteExpiresAt !== undefined
-    ? absoluteExpiresAt
-    : ttl_seconds !== undefined
-      ? new Date(Date.now() + ttl_seconds * 1000).toISOString()
-      : undefined;
+  return writeCredential(name, plaintext, persist, network_policy, allowedMembers, absoluteExpiresAt ?? expiryFromTtl(ttl_seconds));
+}
 
-  if (persist) {
-    const file = loadCredentialFile();
-    file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt };
-    saveCredentialFile(file);
-    // Persistent supersedes session
-    sessionStore.delete(name);
-    return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt };
+function expiryFromTtl(ttl_seconds: number | undefined): string | undefined {
+  return ttl_seconds !== undefined
+    ? new Date(Date.now() + ttl_seconds * 1000).toISOString()
+    : undefined;
+}
+
+/** What a caller of credentialSetValue named. Anything left out is decided there. */
+export interface CredentialSetFields {
+  persist?: boolean;
+  network_policy?: NetworkPolicy;
+  allowedMembers?: string[] | '*';
+  ttl_seconds?: number;
+  /** An absolute expiry (ISO 8601), or null for none. Replaces the stored one; wins over ttl_seconds. */
+  expiresAt?: string | null;
+  /** Persistent only: mark the record as stored by an orchestrator push (PersistentRecord.provisioned). */
+  provisioned?: boolean;
+}
+
+/** credentialSetValue's result: the stored metadata, plus what an existing record supplied. */
+export interface CredentialSetResult extends CredentialMeta {
+  /** True when the name already had a record. */
+  existed: boolean;
+  /** True when an existing record supplied at least one field the caller left out. */
+  kept: boolean;
+  /** The existing record's expiry, when it had already passed and was not carried over. */
+  droppedExpiredAt?: string;
+}
+
+/**
+ * Set a secret's value, as credential_store_set and `secret --set` do.
+ * On a name that exists, only the value and the fields named in `given` change; a
+ * new name gets persistent, allow, all members. A stored expiry stays unless it has
+ * passed, because a kept past expiry would make the new value resolve as expired;
+ * a dropped one is reported in droppedExpiredAt.
+ *
+ * A session value is refused (nothing written) while the name has a persistent
+ * record: resolution reads the persistent tier first, so it would never be used.
+ *
+ * Only this process's session values are visible: a CLI process sees the file alone.
+ */
+export function credentialSetValue(name: string, plaintext: string, given: CredentialSetFields = {}): CredentialSetResult {
+  return withCredentialFileLock(() => credentialSetValueLocked(name, plaintext, given));
+}
+
+function credentialSetValueLocked(name: string, plaintext: string, given: CredentialSetFields): CredentialSetResult {
+  const stored = loadCredentialFile().credentials[name];
+  const session = sessionStore.get(name);
+  const existing = stored ?? session;
+  const persist = given.persist ?? (stored !== undefined || session === undefined);
+  if (!persist && stored !== undefined) {
+    throw new Error(
+      sessionSetBlockedByExpiredPersistent(name, false)
+        ?? sessionValueOverPersistentRefusal(name),
+    );
   }
+  const keptExpiry = existing && !isLiveRecord(existing) ? existing.expiresAt : undefined;
+  const dropsExpiry = given.expiresAt === undefined && given.ttl_seconds === undefined && isExpired(keptExpiry);
+  const kept = existing !== undefined && (
+    given.network_policy === undefined
+    || given.allowedMembers === undefined
+    || (given.expiresAt === undefined && given.ttl_seconds === undefined && keptExpiry !== undefined && !dropsExpiry)
+  );
 
-  sessionStore.set(name, {
+  const meta = writeCredential(
     name,
-    scope: 'session',
-    network_policy,
-    created_at,
-    encryptedValue: sessionEncrypt(plaintext),
-    allowedMembers,
-    expiresAt,
-  });
-  return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
+    plaintext,
+    persist,
+    given.network_policy ?? existing?.network_policy ?? 'allow',
+    given.allowedMembers ?? existing?.allowedMembers ?? '*',
+    given.expiresAt !== undefined
+      ? given.expiresAt ?? undefined
+      : given.ttl_seconds !== undefined || isExpired(keptExpiry) ? expiryFromTtl(given.ttl_seconds) : keptExpiry,
+    // A kept policy keeps its migration marker; a policy the caller names clears it.
+    given.network_policy === undefined && persist && stored && !isLiveRecord(stored) ? stored.migratedFrom : undefined,
+    persist && given.provisioned === true,
+  );
+  const existed = existing !== undefined;
+  return dropsExpiry ? { ...meta, existed, kept, droppedExpiredAt: keptExpiry } : { ...meta, existed, kept };
+}
+
+/**
+ * Who owns the persistent record `name`, for an orchestrator push: absent (no
+ * record), provisioned (an earlier push stored it) or user (anything else,
+ * including a live secret).
+ */
+export function persistentRecordOwner(name: string): 'absent' | 'provisioned' | 'user' {
+  const rec = loadCredentialFile().credentials[name];
+  if (!rec) return 'absent';
+  return !isLiveRecord(rec) && rec.provisioned === true ? 'provisioned' : 'user';
+}
+
+/**
+ * Refusal text for a session value under a name with an unexpired persistent
+ * record. It names both fixes: re-set it persistently, or delete the record first.
+ */
+export function sessionValueOverPersistentRefusal(name: string): string {
+  return `Secret '${name}' was NOT stored: it is persistent, so a session value would be hidden by the persistent record. ` +
+    `Either re-set it with persist: true (or omit persist; CLI: apra-fleet secret --set ${name}), which keeps its policy and members, ` +
+    `or delete the persistent record first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
+}
+
+/** True when `name` has a record in the file, which a session value would not replace. */
+export function hasPersistentRecord(name: string): boolean {
+  return loadCredentialFile().credentials[name] !== undefined;
 }
 
 /**
@@ -177,6 +452,9 @@ export function findCredentialInTier(name: string, persist: boolean): Credential
   if (persist) {
     const record = loadCredentialFile().credentials[name];
     if (!record) return undefined;
+    if (isLiveRecord(record)) {
+      return { name: record.name, scope: 'persistent', kind: 'live', network_policy: record.network_policy, created_at: record.created_at, allowedMembers: record.allowedMembers ?? '*' };
+    }
     return {
       name: record.name,
       scope: 'persistent',
@@ -184,6 +462,7 @@ export function findCredentialInTier(name: string, persist: boolean): Credential
       created_at: record.created_at,
       allowedMembers: record.allowedMembers ?? '*',
       expiresAt: record.expiresAt,
+      ...(record.migratedFrom ? { migratedFrom: record.migratedFrom } : {}),
     };
   }
   const entry = sessionStore.get(name);
@@ -212,80 +491,417 @@ export function sessionSetBlockedByExpiredPersistent(name: string, persist: bool
   if (!rec?.expiresAt || !isExpired(rec.expiresAt)) return null;
   return `Secret '${name}' was NOT stored: the persistent tier holds an expired record for this name ` +
     `(expired ${rec.expiresAt}), and it would hide a session-tier value. Either re-set it in the persistent tier ` +
-    `(credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), which keeps its policy and members, ` +
+    `(credential_store_set with persist=true, or apra-fleet secret --set ${name}), which keeps its policy and members, ` +
     `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
-/** Fields a caller set explicitly on a (re-)set; undefined means "not passed". */
-export interface CredentialSetOverrides {
-  network_policy?: 'allow' | 'confirm' | 'deny';
-  allowedMembers?: string[] | '*';
-  ttl_seconds?: number;
-}
-
-/** Values used for omitted fields when the name is new in that tier. */
-export interface CredentialSetDefaults {
-  network_policy: 'allow' | 'confirm' | 'deny';
-  allowedMembers: string[] | '*';
-}
-
-export interface CredentialSetKeepingResult {
-  meta: CredentialMeta;
-  /** True when an existing record in the tier supplied at least one omitted field. */
-  kept: boolean;
-  /** The existing record's expiry, when it had already passed and was not carried over. */
-  droppedExpiredAt?: string;
-}
-
-/**
- * The one re-set rule shared by `apra-fleet secret --set` and
- * credential_store_set: store `plaintext` under `name` in the tier chosen by
- * `persist`. For every field the caller did not pass explicitly, an existing
- * record in that tier keeps its network policy, allowed members and
- * still-future expiry; an expiry that has already passed is dropped and
- * reported in droppedExpiredAt. With no existing record, `defaults` apply
- * (and no expiry unless ttl_seconds is passed).
- *
- * `existing` lets a caller pass a snapshot taken earlier (null = the snapshot
- * found no record); when omitted the tier is looked up now.
- *
- * Throws (nothing written) on a session-tier set while the persistent tier
- * holds an expired record for the name; see sessionSetBlockedByExpiredPersistent.
- */
-export function credentialSetKeepingRestrictions(
+function writeCredential(
   name: string,
   plaintext: string,
   persist: boolean,
-  overrides: CredentialSetOverrides,
-  defaults: CredentialSetDefaults,
-  existing?: CredentialMeta | null,
-): CredentialSetKeepingResult {
-  const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
-  if (blocked) throw new Error(blocked);
-  const prior = existing === undefined ? findCredentialInTier(name, persist) : (existing ?? undefined);
-  let kept = false;
-  let droppedExpiredAt: string | undefined;
+  network_policy: NetworkPolicy,
+  allowedMembers: string[] | '*',
+  expiresAt: string | undefined,
+  migratedFrom?: 'confirm',
+  provisioned = false,
+): CredentialMeta {
+  const created_at = new Date().toISOString();
 
-  let network_policy = overrides.network_policy;
-  if (network_policy === undefined) {
-    if (prior) { network_policy = prior.network_policy; kept = true; } else network_policy = defaults.network_policy;
+  if (persist) {
+    withCredentialFileLock(() => {
+      const file = loadCredentialFile();
+      file.credentials[name] = { name, network_policy, created_at, encryptedValue: encryptPassword(plaintext), allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}), ...(provisioned ? { provisioned: true as const } : {}) };
+      saveCredentialFile(file);
+    });
+    // Persistent supersedes session
+    sessionStore.delete(name);
+    return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
   }
-  let allowedMembers = overrides.allowedMembers;
-  if (allowedMembers === undefined) {
-    if (prior) { allowedMembers = prior.allowedMembers; kept = true; } else allowedMembers = defaults.allowedMembers;
+
+  // A live secret reads only the persistent record, so a session value under a
+  // bound name would serve members a different value from the one it mints with.
+  const consumers = secretBoundBy(name);
+  if (consumers.length > 0) {
+    throw new BoundSecretError(`secret '${name}' is in use by: ${consumers.join(', ')}, so it cannot have a session value. Store it with: apra-fleet secret --set ${name}`);
   }
-  let absoluteExpiresAt: string | undefined;
-  if (overrides.ttl_seconds === undefined && prior?.expiresAt) {
-    if (isExpired(prior.expiresAt)) {
-      droppedExpiredAt = prior.expiresAt;
-    } else {
-      absoluteExpiresAt = prior.expiresAt;
-      kept = true;
+
+  sessionStore.set(name, {
+    name,
+    scope: 'session',
+    network_policy,
+    created_at,
+    encryptedValue: sessionEncrypt(plaintext),
+    allowedMembers,
+    expiresAt,
+  });
+  return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
+}
+
+/** True when `name` is a registered live secret (not a static secret). */
+export function isLiveSecret(name: string): boolean {
+  return isLiveRecord(loadCredentialFile().credentials[name]);
+}
+
+/**
+ * The strictest of a live secret's own policy and its bound secrets': deny if
+ * any of them is deny, and only the members every one of them is shared with.
+ * A live secret mints with its bound secrets, so its token must not reach a
+ * member, or leave by the network, where they could not. A bound secret that
+ * no longer exists adds nothing (the mint fails on it anyway).
+ */
+export function strictestLivePolicy(
+  own: Pick<LiveSecretRecord, 'network_policy' | 'allowedMembers'>,
+  bindings: LiveSecretBinding[],
+  file: CredentialFile,
+): { network_policy: NetworkPolicy; allowedMembers: string[] | '*' } {
+  let network_policy = own.network_policy;
+  let allowedMembers = own.allowedMembers;
+  for (const { secret } of bindings) {
+    const bound = file.credentials[secret];
+    if (!bound) continue;
+    if (bound.network_policy === 'deny') network_policy = 'deny';
+    const theirs = bound.allowedMembers ?? '*';
+    if (theirs === '*') continue;
+    allowedMembers = allowedMembers === '*' ? [...theirs] : allowedMembers.filter((m) => theirs.includes(m));
+  }
+  return { network_policy, allowedMembers };
+}
+
+/** "A" / "A", "B" for a refusal text, with the given quote. */
+function quoteNames(names: string[], q: string): string {
+  return names.map((n) => `${q}${n}${q}`).join(', ');
+}
+
+/** "A" / "A and B" / "A, B and C". */
+function andNames(names: string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** The bound secrets of live secret `name` that `pick` selects, in binding order, or null when `name` is not a live secret. */
+function boundCauses(name: string, pick: (bound: StoredRecord) => boolean): { own: LiveSecretRecord; causes: string[] } | null {
+  const file = loadCredentialFile();
+  const own = file.credentials[name];
+  if (!isLiveRecord(own)) return null;
+  const causes: string[] = [];
+  for (const { secret } of own.bindings) {
+    const bound = file.credentials[secret];
+    if (bound && pick(bound) && !causes.includes(secret)) causes.push(secret);
+  }
+  return { own, causes };
+}
+
+/**
+ * The refusal text when a deny policy stops live secret `name` going out in a
+ * network command because a bound secret is deny (strictestLivePolicy): it
+ * names that secret as the one to change. Null when no bound secret is deny
+ * (the live secret's own policy is the cause) or `name` is not a live secret.
+ */
+export function liveDenyByBoundText(name: string): string | null {
+  const found = boundCauses(name, (bound) => bound.network_policy === 'deny');
+  if (!found || found.causes.length === 0) return null;
+  const { own, causes } = found;
+  const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, '"')} is deny` : `its bound secrets ${quoteNames(causes, '"')} are deny`;
+  const change = own.network_policy === 'deny'
+    ? `, and so is its own policy; change ${andNames([...causes, name])}`
+    : `; change ${andNames(causes)}, not ${name}`;
+  return `Blocked: credential "${name}" has network_policy=deny because ${which}${change}. The command or restart_command contains a network tool.`;
+}
+
+/**
+ * The refusal text when live secret `name` is not shared with `member` because
+ * a bound secret is not (strictestLivePolicy): it names that secret as the one
+ * to change. Null when every bound secret is shared with the member (the live
+ * secret's own members list is the cause) or `name` is not a live secret.
+ */
+export function liveMemberExcludedByBoundText(name: string, member: string, allowed: string[]): string | null {
+  const found = boundCauses(name, (bound) => {
+    const theirs = bound.allowedMembers ?? '*';
+    return theirs !== '*' && !theirs.includes(member);
+  });
+  if (!found || found.causes.length === 0) return null;
+  const { own, causes } = found;
+  const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, "'")} is not shared with it` : `its bound secrets ${quoteNames(causes, "'")} are not shared with it`;
+  const ownExcludes = own.allowedMembers !== '*' && !own.allowedMembers.includes(member);
+  const change = ownExcludes
+    ? `, and neither is '${name}' itself; change ${andNames([...causes, name])}`
+    : `; change ${andNames(causes)}, not ${name}`;
+  return `Credential '${name}' is not accessible to member '${member}' because ${which}${change}. Allowed: ${allowed.join(', ')}`;
+}
+
+/**
+ * The live secret registered under `name`, or null (static secrets and unknown
+ * names give null). Its network_policy and allowedMembers are the effective
+ * ones (strictestLivePolicy): every resolve reads them here, so a bound secret
+ * made stricter after registration restricts the live secret at once.
+ */
+export function lookupLiveSecret(name: string): LiveSecretRecord | null {
+  const file = loadCredentialFile();
+  const rec = file.credentials[name];
+  if (!isLiveRecord(rec)) return null;
+  return { ...rec, ...strictestLivePolicy(rec, rec.bindings, file) };
+}
+
+/** Every registered live secret, sorted by name. */
+export function listLiveSecrets(): LiveSecretRecord[] {
+  return Object.values(loadCredentialFile().credentials)
+    .filter(isLiveRecord)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The live secrets bound to `name`, from an already loaded file. */
+function consumersOf(file: CredentialFile, name: string): string[] {
+  return Object.values(file.credentials)
+    .filter(isLiveRecord)
+    .filter((rec) => rec.bindings.some((b) => b.secret === name))
+    .map((rec) => rec.name)
+    .sort();
+}
+
+/** The live secrets bound to `name`, read from the store. */
+export function secretBoundBy(name: string): string[] {
+  return consumersOf(loadCredentialFile(), name);
+}
+
+/** An operation that a binding forbids. The message names the secret and the remedy, never a value. */
+export class BoundSecretError extends Error {
+  readonly code = 'E-SECRET-BOUND';
+  constructor(message: string) {
+    super(message);
+    this.name = 'BoundSecretError';
+  }
+}
+
+/** The named secret is bound to a live secret: it stays until the consuming live secret is deleted. */
+export class SecretInUseError extends Error {
+  readonly code = 'E-SECRET-IN-USE';
+  constructor(readonly secret: string, readonly consumers: string[]) {
+    super(`secret '${secret}' is in use by: ${consumers.join(', ')}`);
+    this.name = 'SecretInUseError';
+  }
+}
+
+export type LiveRegistrationReason =
+  | 'name-in-use'
+  | 'program-not-found'
+  | 'placeholder-in-args'
+  | 'placeholder-not-expanded'
+  | 'cleartext-token'
+  | 'bad-env'
+  | 'binding-collision'
+  | 'binding-self'
+  | 'binding-missing'
+  | 'binding-unreadable'
+  | 'binding-session'
+  | 'binding-live'
+  | LiveLauncherReason;
+
+/** A live secret cannot be registered as given. The message carries names only, never script text or a value. */
+export class LiveRegistrationError extends Error {
+  constructor(readonly reasonCode: LiveRegistrationReason, message: string) {
+    super(message);
+    this.name = 'LiveRegistrationError';
+  }
+}
+
+export type LiveSecretSpec =
+  | { inline: string }
+  | { program: string; args: string[]; env: Array<{ env: string; value: string }> };
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RESERVED_ENV = 'FLEET_CREDENTIAL';
+
+function rejectCleartext(text: string): void {
+  const format = knownTokenFormat(text);
+  if (format) {
+    throw new LiveRegistrationError(
+      'cleartext-token',
+      `the script looks like it holds a ${format} in cleartext. Store it (apra-fleet secret --set NAME) and reference it as a secret placeholder.`,
+    );
+  }
+}
+
+/** Bound env var names, refused when two differ only by case or by the - to _ mapping. */
+function checkBindings(name: string, bindings: LiveSecretBinding[], file: CredentialFile): void {
+  const seen = new Map<string, string>();
+  for (const { env, secret } of bindings) {
+    const folded = env.toUpperCase();
+    const other = seen.get(folded);
+    if (other !== undefined) {
+      throw new LiveRegistrationError('binding-collision', `bound secrets "${other}" and "${secret}" map to the same env var ${env}: rename one`);
+    }
+    seen.set(folded, secret);
+  }
+  const persist = `store it with: apra-fleet secret --set`;
+  for (const { secret } of bindings) {
+    if (secret === name) {
+      throw new LiveRegistrationError('binding-self', `live secret "${name}" cannot be bound to itself`);
+    }
+    const rec = file.credentials[secret];
+    if (isLiveRecord(rec)) {
+      throw new LiveRegistrationError('binding-live', `bound secret "${secret}" is a live secret: live secrets cannot be bound to another live secret`);
+    }
+    if (sessionStore.has(secret)) {
+      throw new LiveRegistrationError('binding-session', `bound secret "${secret}" has a session value, which a bound secret cannot have: ${persist} ${secret}`);
+    }
+    if (!rec) {
+      throw new LiveRegistrationError('binding-missing', `bound secret "${secret}" does not exist as a persistent secret: ${persist} ${secret}`);
+    }
+    try {
+      decryptPassword(rec.encryptedValue);
+    } catch {
+      throw new LiveRegistrationError('binding-unreadable', `bound secret "${secret}" could not be read: ${persist} ${secret}`);
     }
   }
+}
 
-  const meta = credentialSet(name, plaintext, persist, network_policy, allowedMembers, overrides.ttl_seconds, absoluteExpiresAt);
-  return droppedExpiredAt !== undefined ? { meta, kept, droppedExpiredAt } : { meta, kept };
+function checkNameFree(name: string, file: CredentialFile): void {
+  const consumers = consumersOf(file, name);
+  if (consumers.length > 0) throw new LiveRegistrationError('name-in-use', new SecretInUseError(name, consumers).message);
+}
+
+/**
+ * Validate a live secret and build its record, without writing anything. Secrets
+ * enter only by reference, and every bound secret must be persistent and static.
+ * A name already in use keeps its policy fields; a new one gets the defaults of
+ * `secret --set`.
+ */
+export function prepareLiveSecret(name: string, spec: LiveSecretSpec): LiveSecretRecord {
+  const file = loadCredentialFile();
+  checkNameFree(name, file);
+  const references = 'inline' in spec ? [spec.inline] : spec.env.map((e) => e.value);
+  const legacyNames = findSecretTokens(references.join('\n')).filter((t) => t.legacy).map((t) => t.name);
+  if (legacyNames.length > 0) {
+    // The log only: the CLI prints nothing but the registration result.
+    appendLogRecord('warn', { tag: 'live-secret', msg: legacyTokenWarning(legacyNames) });
+  }
+  const fields: Pick<LiveSecretRecord, 'inline' | 'program' | 'args' | 'bindings'> = 'inline' in spec
+    ? inlineFields(spec.inline)
+    : programFields(spec);
+  checkBindings(name, fields.bindings, file);
+  const previous = file.credentials[name];
+  // Stored no looser than the secrets it binds (see strictestLivePolicy).
+  const policy = strictestLivePolicy(
+    { network_policy: previous?.network_policy ?? 'allow', allowedMembers: previous?.allowedMembers ?? '*' },
+    fields.bindings,
+    file,
+  );
+  return {
+    kind: 'live',
+    name,
+    ...fields,
+    ...policy,
+    created_at: new Date().toISOString(),
+  };
+}
+
+function inlineFields(script: string): Pick<LiveSecretRecord, 'inline' | 'bindings'> {
+  rejectCleartext(script);
+  // A placeholder becomes an env var reference, which single quotes (or a
+  // quoted heredoc / here-string) keep literal: the helper would get the
+  // reference text, not the value, and mint with it.
+  const literal = placeholdersInLiteralText(script, process.platform);
+  if (literal.length > 0) {
+    throw new LiveRegistrationError(
+      'placeholder-not-expanded',
+      `the placeholder for ${literal.map((s) => `"${s}"`).join(', ')} is inside single quotes (or a quoted heredoc or here-string), where the shell does not expand it: move it into double quotes or unquoted text`,
+    );
+  }
+  // The legacy spelling is stored canonically, so a later rewrite has one form to match.
+  let inline = script;
+  const names = new Set<string>();
+  for (const token of findSecretTokens(script)) {
+    inline = inline.replaceAll(token.raw, formatSecretToken(token.name));
+    names.add(token.name);
+  }
+  return { inline, bindings: [...names].map((secret) => ({ env: envVarForSecret(secret), secret })) };
+}
+
+function programFields(spec: Extract<LiveSecretSpec, { program: string }>): Pick<LiveSecretRecord, 'program' | 'args' | 'bindings'> {
+  for (const text of [spec.program, ...spec.args]) {
+    if (hasSecretToken(text)) {
+      throw new LiveRegistrationError('placeholder-in-args', 'a secret placeholder is not allowed in the script path or its args: pass it with --env "VAR={{secret.NAME}}"');
+    }
+    rejectCleartext(text);
+  }
+  const bindings = spec.env.map(({ env, value }): LiveSecretBinding => {
+    if (!ENV_NAME_RE.test(env)) {
+      throw new LiveRegistrationError('bad-env', 'an --env name must match [A-Za-z_][A-Za-z0-9_]*');
+    }
+    if (env.toUpperCase() === RESERVED_ENV) {
+      throw new LiveRegistrationError('bad-env', `--env ${env} is reserved: fleet sets it to the live secret's name`);
+    }
+    const tokens = findSecretTokens(value);
+    if (tokens.length !== 1 || tokens[0].raw !== value) {
+      throw new LiveRegistrationError('bad-env', `--env ${env} must be exactly one secret placeholder: secrets enter only by reference`);
+    }
+    return { env, secret: tokens[0].name };
+  });
+  const program = resolveLiveProgram(spec.program);
+  if (!program) {
+    throw new LiveRegistrationError('program-not-found', `script '${spec.program}' could not be resolved as a file or on an absolute PATH entry`);
+  }
+  try {
+    buildProgramInvocation(program, spec.args, process.platform);
+  } catch (err) {
+    // Other launch errors surface from the registration run, as start-failed.
+    if (err instanceof LiveLauncherError) throw new LiveRegistrationError(err.reasonCode, err.message);
+  }
+  return { program, args: [...spec.args], bindings };
+}
+
+/**
+ * Store a prepared live secret, replacing any unbound record of that name. The
+ * checks run again on the current file, because the registration test ran in
+ * between.
+ */
+export function saveLiveSecret(record: LiveSecretRecord): void {
+  // A live secret holds no ciphertext, so the store may have no key yet. Create
+  // it now: the first key creation renames an existing credentials.json aside
+  // (crypto.ts), which later on would take this record with it.
+  encryptPassword('');
+  withCredentialFileLock(() => {
+    const file = loadCredentialFile();
+    checkNameFree(record.name, file);
+    checkBindings(record.name, record.bindings, file);
+    file.credentials[record.name] = record;
+    saveCredentialFile(file);
+  });
+  sessionStore.delete(record.name);
+}
+
+/**
+ * The absolute path of a script file. A name with a path separator is taken as
+ * a file; a bare name is looked up on absolute PATH entries only, so neither the
+ * cwd nor a relative PATH entry can supply it.
+ */
+function resolveLiveProgram(program: string): string | null {
+  if (program.includes('/') || program.includes('\\')) {
+    const abs = path.resolve(program);
+    try { return fs.statSync(abs).isFile() ? abs : null; } catch { return null; }
+  }
+  if (process.platform === 'win32') {
+    const pathExts = (envValue(process.env, 'PATHEXT') || DEFAULT_PATHEXT).split(';').map((e) => e.trim().toLowerCase()).filter(Boolean);
+    const lower = program.toLowerCase();
+    const exts = lower.endsWith('.ps1') || lower.endsWith('.sh') || pathExts.some((ext) => lower.endsWith(ext)) ? [''] : pathExts;
+    return findOnAbsoluteWindowsPath(program, exts, { pathValue: envValue(process.env, 'PATH'), isFile: defaultIsFile });
+  }
+  const absoluteEntries = (process.env.PATH ?? '').split(':').filter((d) => path.isAbsolute(d)).join(':');
+  return findExecutableOnPath(program, { envPath: absoluteEntries });
+}
+
+export type BoundSecretRead =
+  | { status: 'ok'; value: string; expiresAt?: string }
+  | { status: 'missing' };
+
+/**
+ * A bound secret's value for a live secret run. Ignores allowedMembers, never
+ * deletes, and still returns the value of an expired record: the binding is to
+ * the name, and the caller warns. Only a persistent static record qualifies.
+ */
+export function readBoundSecret(name: string): BoundSecretRead {
+  const rec = loadCredentialFile().credentials[name];
+  if (!rec || isLiveRecord(rec)) return { status: 'missing' };
+  return { status: 'ok', value: decryptPassword(rec.encryptedValue), expiresAt: rec.expiresAt };
 }
 
 export function credentialList(): CredentialMeta[] {
@@ -298,7 +914,14 @@ export function credentialList(): CredentialMeta[] {
   const file = loadCredentialFile();
   for (const record of Object.values(file.credentials)) {
     const existing = results.findIndex(r => r.name === record.name);
-    const meta: CredentialMeta = {
+    const meta: CredentialMeta = isLiveRecord(record) ? {
+      name: record.name,
+      scope: 'persistent',
+      kind: 'live',
+      network_policy: record.network_policy,
+      created_at: record.created_at,
+      allowedMembers: record.allowedMembers,
+    } : {
       name: record.name,
       scope: 'persistent',
       network_policy: record.network_policy,
@@ -306,6 +929,7 @@ export function credentialList(): CredentialMeta[] {
       allowedMembers: record.allowedMembers ?? '*',
       expiresAt: record.expiresAt,
     };
+    if (record.migratedFrom) meta.migratedFrom = record.migratedFrom;
     if (existing !== -1) {
       results[existing] = meta;
     } else {
@@ -316,14 +940,23 @@ export function credentialList(): CredentialMeta[] {
   return results;
 }
 
+/**
+ * Delete a credential from both tiers. Throws SecretInUseError, deleting
+ * nothing, while a live secret is bound to it.
+ */
 export function credentialDelete(name: string): boolean {
-  // Remove from both tiers unconditionally (M1)
+  return withCredentialFileLock(() => credentialDeleteLocked(name));
+}
+
+function credentialDeleteLocked(name: string): boolean {
+  const file = loadCredentialFile();
+  const consumers = consumersOf(file, name);
+  if (consumers.length > 0) throw new SecretInUseError(name, consumers);
   let found = false;
   if (sessionStore.has(name)) {
     sessionStore.delete(name);
     found = true;
   }
-  const file = loadCredentialFile();
   if (name in file.credentials) {
     delete file.credentials[name];
     saveCredentialFile(file);
@@ -348,6 +981,8 @@ interface TaskCredential {
   plaintext: string;
   fingerprint: string;
   launchedAt: string;
+  /** A live secret's token: the expires_at it was minted with. */
+  liveExpiresAt?: string;
 }
 const taskCredentials = new Map<string, TaskCredential[]>();
 
@@ -355,7 +990,7 @@ function fingerprintSecret(plaintext: string): string {
   return crypto.createHash('sha256').update(plaintext, 'utf8').digest('hex');
 }
 
-export function registerTaskCredentials(taskId: string, credentials: { name: string; plaintext: string }[]): void {
+export function registerTaskCredentials(taskId: string, credentials: { name: string; plaintext: string; liveExpiresAt?: string }[]): void {
   if (credentials.length > 0) {
     const launchedAt = new Date().toISOString();
     taskCredentials.set(taskId, credentials.map(c => ({
@@ -363,6 +998,7 @@ export function registerTaskCredentials(taskId: string, credentials: { name: str
       plaintext: c.plaintext,
       fingerprint: fingerprintSecret(c.plaintext),
       launchedAt,
+      ...(c.liveExpiresAt ? { liveExpiresAt: c.liveExpiresAt } : {}),
     })));
   }
 }
@@ -376,6 +1012,8 @@ export type TaskSecretChangeKind = 'rotated' | 'deleted' | 'expired';
 export interface TaskSecretChange {
   name: string;
   change: TaskSecretChangeKind;
+  /** A live secret: a relaunch mints a fresh token, nothing needs setting. */
+  live?: true;
 }
 
 /**
@@ -392,6 +1030,15 @@ function currentSecretState(name: string): { status: 'ok'; fingerprint: string }
   return { status: 'ok', fingerprint: fingerprintSecret(found.value) };
 }
 
+/** True when `name` is a live record now; an unreadable store answers false. */
+function stillLive(name: string): boolean {
+  try {
+    return isLiveSecret(name);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Compare each secret bound to a long_running task at launch with its
  * current value. Returns only the secrets that are no longer the launch
@@ -400,7 +1047,20 @@ function currentSecretState(name: string): { status: 'ok'; fingerprint: string }
  */
 export function getTaskSecretChanges(taskId: string): TaskSecretChange[] {
   const changes: TaskSecretChange[] = [];
-  for (const cred of getTaskCredentials(taskId)) {
+  const liveSeen = new Set<string>();
+  const creds = getTaskCredentials(taskId);
+  for (const cred of creds) {
+    // Still a live secret: the cache refreshing its token is not a rotation of
+    // the task's copy, which stays valid until the expiry it was minted with.
+    // command and restart_command can hold two tokens of one name.
+    if (cred.liveExpiresAt !== undefined && stillLive(cred.name)) {
+      if (liveSeen.has(cred.name)) continue;
+      liveSeen.add(cred.name);
+      if (creds.some(c => c.name === cred.name && isExpired(c.liveExpiresAt))) {
+        changes.push({ name: cred.name, change: 'expired', live: true });
+      }
+      continue;
+    }
     let state: ReturnType<typeof currentSecretState>;
     try {
       state = currentSecretState(cred.name);
@@ -431,6 +1091,8 @@ export function getTasksHoldingStaleSecret(name: string): string[] {
   for (const [taskId, creds] of taskCredentials) {
     const cred = creds.find(c => c.name === name);
     if (!cred) continue;
+    // A live token the task holds is not made stale by a set or delete elsewhere.
+    if (cred.liveExpiresAt !== undefined && stillLive(name)) continue;
     if (current.status !== 'ok' || current.fingerprint !== cred.fingerprint) ids.push(taskId);
   }
   return ids;
@@ -453,8 +1115,12 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
  *
  * Returns:
  *   - { plaintext, meta } on success
- *   - { denied } if callingMember is not in allowedMembers
- *   - { expired } if the credential has passed its TTL (the entry is kept, with its policy and members)
+ *   - { denied } if callingMember is not in allowedMembers, or the name is a
+ *     live secret (only execute_command and the KB provider consume those:
+ *     every other caller would keep the value in a file or use it where a
+ *     short-lived token cannot work)
+ *   - { expired } if the credential has passed its TTL (the entry is kept, with
+ *     its policy and members; a bound one names the live secrets using it)
  *   - null if the credential does not exist
  */
 export function credentialResolve(
@@ -463,18 +1129,27 @@ export function credentialResolve(
 ): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | null {
   // Persistent wins
   const file = loadCredentialFile();
-  const persistent = file.credentials[name];
+  const stored = file.credentials[name];
+  if (isLiveRecord(stored)) {
+    return { denied: `Credential '${name}' is a live secret: only execute_command and the KB provider can use it, because its value must never be kept in a file.` };
+  }
+  const persistent = stored;
   if (persistent) {
     const allowedMembers = persistent.allowedMembers ?? '*';
 
-    // TTL check
-    if (persistent.expiresAt && Date.now() > new Date(persistent.expiresAt).getTime()) {
-      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name} --persist), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
-    }
-
-    // Scoping check ('*' as callingMember is a fleet-operator bypass)
+    // Scoping before the TTL: a member it is not shared with is told so, expired or not
+    // ('*' as callingMember is a fleet-operator bypass)
     if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
       return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
+    }
+
+    // TTL check
+    if (persistent.expiresAt && Date.now() > new Date(persistent.expiresAt).getTime()) {
+      const consumers = consumersOf(file, name);
+      if (consumers.length > 0) {
+        return { expired: `Credential '${name}' has expired and is in use by: ${consumers.join(', ')}. Update its value: apra-fleet secret --set ${name}` };
+      }
+      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name}), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
     }
 
     return {
@@ -486,6 +1161,7 @@ export function credentialResolve(
         created_at: persistent.created_at,
         allowedMembers,
         expiresAt: persistent.expiresAt,
+        ...(persistent.migratedFrom ? { migratedFrom: persistent.migratedFrom } : {}),
       },
     };
   }
@@ -494,14 +1170,14 @@ export function credentialResolve(
   if (session) {
     const allowedMembers = session.allowedMembers;
 
+    // Scoping before the TTL, as for a persistent record
+    if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
+      return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
+    }
+
     // TTL check
     if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
       return { expired: `Credential '${name}' (session) has expired. Re-set it with credential_store_set, or extend it with credential_store_update ttl_seconds.` };
-    }
-
-    // Scoping check ('*' as callingMember is a fleet-operator bypass)
-    if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
-      return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
     }
 
     return {
@@ -520,7 +1196,7 @@ export function credentialResolve(
   return null;
 }
 
-export type ServerSecretMeta = Pick<CredentialMeta, 'name' | 'scope' | 'created_at' | 'expiresAt'>;
+export type ServerSecretMeta = Pick<CredentialMeta, 'name' | 'scope' | 'created_at' | 'expiresAt' | 'network_policy' | 'allowedMembers'>;
 
 export type ServerSecretLookup =
   | { status: 'ok'; value: string; meta: ServerSecretMeta }
@@ -539,10 +1215,14 @@ function isExpired(expiresAt: string | undefined): expiresAt is string {
 /**
  * Metadata-only server-side lookup (no decryption), for status reporting.
  * Persistent wins over session. allowedMembers is not checked and nothing is
- * deleted, so an expired record stays visible as expired.
+ * deleted, so an expired record stays visible as expired. The policy fields are
+ * returned for a caller that applies them, as the KB provider does.
  */
 export function lookupServerSecretMeta(name: string): ServerSecretStatus {
-  const persistent = loadCredentialFile().credentials[name];
+  const stored = loadCredentialFile().credentials[name];
+  // Live secrets are not static secrets; lookupLiveSecret reads them.
+  if (isLiveRecord(stored)) return { status: 'missing' };
+  const persistent = stored;
   const rec = persistent ?? sessionStore.get(name);
   if (!rec) return { status: 'missing' };
   const meta: ServerSecretMeta = {
@@ -550,6 +1230,8 @@ export function lookupServerSecretMeta(name: string): ServerSecretStatus {
     scope: persistent ? 'persistent' : 'session',
     created_at: rec.created_at,
     expiresAt: rec.expiresAt,
+    network_policy: rec.network_policy,
+    allowedMembers: rec.allowedMembers ?? '*',
   };
   if (isExpired(rec.expiresAt)) return { status: 'expired', expiresAt: rec.expiresAt, meta };
   return { status: 'ok', meta };
@@ -557,12 +1239,14 @@ export function lookupServerSecretMeta(name: string): ServerSecretStatus {
 
 /**
  * Server-side named-secret lookup for fleet-server callers (not a member
- * command): ignores allowedMembers, never deletes a record, never logs the value.
+ * command): ignores allowedMembers and network policy, which the caller applies
+ * from meta. Never deletes a record, never logs the value.
  */
 export function lookupServerSecret(name: string): ServerSecretLookup {
   const found = lookupServerSecretMeta(name);
   if (found.status !== 'ok') return found;
-  const persistent = loadCredentialFile().credentials[name];
+  const stored = loadCredentialFile().credentials[name];
+  const persistent = isLiveRecord(stored) ? undefined : stored;
   let value: string;
   if (persistent) {
     value = decryptPassword(persistent.encryptedValue);
@@ -577,12 +1261,12 @@ export function lookupServerSecret(name: string): ServerSecretLookup {
 export interface CredentialUpdatePatch {
   members?: string;
   expiresAt?: number | null;
-  network_policy?: 'allow' | 'confirm' | 'deny';
+  network_policy?: NetworkPolicy;
 }
 
 export interface CredentialUpdateResult {
   members: string;
-  network_policy: 'allow' | 'confirm' | 'deny';
+  network_policy: NetworkPolicy;
   expiresAt?: number;
 }
 
@@ -595,14 +1279,38 @@ function allowedToMembers(allowed: string[] | '*'): string {
 }
 
 export function credentialUpdate(name: string, patch: CredentialUpdatePatch): CredentialUpdateResult | null {
+  return withCredentialFileLock(() => credentialUpdateLocked(name, patch));
+}
+
+function credentialUpdateLocked(name: string, patch: CredentialUpdatePatch): CredentialUpdateResult | null {
   const file = loadCredentialFile();
-  const persistent = file.credentials[name];
+  const stored = file.credentials[name];
+  if (isLiveRecord(stored)) {
+    // A live secret's expiry comes from its token, so patch.expiresAt does not apply.
+    if (patch.members !== undefined) stored.allowedMembers = membersToAllowed(patch.members);
+    if (patch.network_policy !== undefined) {
+      stored.network_policy = patch.network_policy;
+      delete stored.migratedFrom; // the policy is now an explicit choice
+    }
+    saveCredentialFile(file);
+    return { members: allowedToMembers(stored.allowedMembers), network_policy: stored.network_policy };
+  }
+  const persistent = stored;
   if (persistent) {
+    // Here, not in a caller: the CLI and the tool both come through, and a new
+    // ttl on an expired bound record would bring its old value back.
+    if (isExpired(persistent.expiresAt)) {
+      const consumers = consumersOf(file, name);
+      if (consumers.length > 0) {
+        throw new BoundSecretError(`secret '${name}' has expired and is in use by: ${consumers.join(', ')}, so it cannot be updated. Give it a new value: apra-fleet secret --set ${name}`);
+      }
+    }
     if (patch.members !== undefined) {
       persistent.allowedMembers = membersToAllowed(patch.members);
     }
     if (patch.network_policy !== undefined) {
       persistent.network_policy = patch.network_policy;
+      delete persistent.migratedFrom; // the policy is now an explicit choice
     }
     if (patch.expiresAt !== undefined) {
       persistent.expiresAt = patch.expiresAt === null ? undefined : new Date(patch.expiresAt).toISOString();

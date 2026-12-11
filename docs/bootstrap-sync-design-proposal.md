@@ -238,9 +238,11 @@ requirements, not left as suggestions):**
 All 5 questions settled with zero open objections from fleet-dashboard's
 round 2 response.
 
-Implementation status on this repo's side: the enrollment flow (1b, the
-long-lived member JWT the operator copy-pastes) is implemented in
-`src/cli/join.ts`, and pull-sync against `GET /v1/ws/:id/bootstrap` is
+Implementation status on this repo's side: enrollment is
+`apra-fleet join --key <key> [--server <url>]` (`src/cli/join.ts`), which
+joins a device with a single-use key via `POST /v1/devices/join`; the
+running server heartbeats every 2 minutes (`src/services/cloud-device.ts`).
+The member-JWT flow (1b) is not implemented. Pull-sync against `GET /v1/ws/:id/bootstrap` is
 implemented in `src/services/cloud-sync.ts` with coverage in
 `tests/cloud-sync.test.ts`. The dependency on fleet-dashboard shipping that
 endpoint, which originally blocked pull-sync, has been satisfied.

@@ -543,7 +543,12 @@ const SPRINT_STOP_SCRIPT = `
                 return { status: res.status, json: json };
             });
         }).then(function (r) {
-            if (r.status === 200) {
+            var refused = r.status === 200 && r.json && r.json.audit && r.json.audit.killRefused;
+            if (refused) {
+                // Released, but the process was not confirmed as this sprint's
+                // and so was not killed: say so instead of 'Stopped.'.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the process was NOT killed: ' + refused; }
+            } else if (r.status === 200) {
                 if (resultEl) { resultEl.style.color = '#22c55e'; resultEl.textContent = 'Stopped.'; }
                 if (section) section.remove();
             } else {
@@ -627,6 +632,11 @@ const SPRINT_RESTART_SCRIPT = `
                 return;
             }
             var audit = (r.json && r.json.audit) || {};
+            if (audit.killRefused) {
+                // The old process may still be running: never relaunch beside it.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart stopped: the old reservation is released, but its process was NOT killed: ' + audit.killRefused; }
+                return;
+            }
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];
             var members = Array.isArray(audit.members) ? audit.members : [];
             // Every root, comma-joined: a sprint launched on several Backlog

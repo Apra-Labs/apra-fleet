@@ -10,8 +10,8 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
-import { credentialResolve, registerTaskCredentials } from '../services/credential-store.js';
-import { collectOobConfirm } from '../services/auth-socket.js';
+import { liveDenyByBoundText, lookupLiveSecret, lookupServerSecretMeta, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
+import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
 import { tryKillPid } from '../utils/pid-helpers.js';
@@ -19,7 +19,7 @@ import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
+import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
 import type { Agent } from '../types.js';
 
 export function resolveTilde(p: string): string {
@@ -37,7 +37,7 @@ export const executeCommandSchema = z.object({
   command: z.string().describe('The shell command to execute'),
   timeout_s: z.number().default(120).describe('Inactivity timeout in seconds (default: 120s / 2 minutes). The timer resets on every stdout/stderr chunk, so it is NOT a total time limit: on local and SSH members a command that keeps printing runs past it. Exception: on a relay member without max_total_s, the call fails with reason timeout once timeout_s has elapsed in total, even while output flows (the command itself is not killed by that). Use max_total_s for a hard wall-clock ceiling.'),
   max_total_s: z.number().positive().max(MAX_TOTAL_S_LIMIT).optional().describe(`Hard wall-clock ceiling in seconds (max ${MAX_TOTAL_S_LIMIT}) -- the command is killed after this total elapsed time regardless of output activity, and the call returns an error with reason max_total_time. If omitted, there is no total time limit on local and SSH members (only the timeout_s inactivity timeout applies; relay members: see timeout_s). Not supported with long_running.`),
-  run_from: z.string().optional().describe("Override directory to run from. Defaults to member's registered work folder — rarely needed."),
+  run_from: z.string().optional().describe("Override directory to run from. Defaults to member's registered work folder -- rarely needed."),
   long_running: z.boolean().optional().default(false).describe('Run as background task; returns task_id for use with monitor_task'),
   max_retries: z.number().int().min(0).max(10).optional().default(3).describe('Max crash retries (long_running only)'),
   restart_command: z.string().optional().describe('Command for retry runs, e.g. checkpoint resume (long_running only)'),
@@ -45,28 +45,40 @@ export const executeCommandSchema = z.object({
 
 export type ExecuteCommandInput = z.infer<typeof executeCommandSchema>;
 
-// Best-effort heuristic — not a security boundary
-const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|Invoke-WebRequest|Invoke-RestMethod)\b/i;
+// Best-effort heuristic -- not a security boundary. A command can always reach
+// the network in a way no word list catches (a script file, an alias, a
+// language runtime); docs/secret-variables.md says so.
+// gh (GitHub CLI), the PowerShell aliases iwr/irm (with or without a URL on the
+// line) and Start-BitsTransfer are network tools too.
+const NETWORK_TOOL_RE = /\b(curl|wget|ssh|sftp|scp|rsync|nc|netcat|http|fetch|gh|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer)\b/i;
 
 // git subcommands that reach the network: push, pull, fetch, clone, ls-remote,
-// remote update. Global options may precede the subcommand (git -C dir push,
-// git -c k=v fetch, git --git-dir=x fetch). The executable may be spelled
+// remote update, submodule update/sync, lfs push/fetch/pull. Global options
+// may precede the subcommand (git -C dir push, git -c k=v fetch,
+// git -c k="a b" fetch, git --git-dir=x fetch). The executable may be spelled
 // git.exe / git.cmd, quoted ("git", 'git', "C:\...\git.exe") or run through
 // the PowerShell call operator (& git.exe push). Local subcommands (status,
 // log, commit, diff, add...) never match.
-const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|\S+)`;
+// One shell word: unquoted characters and quoted runs joined, so k="a b" is one
+// word. One character per unquoted step keeps the repetition unambiguous (no
+// nested quantifier to backtrack through).
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`;
+// Options between a subcommand and its verb (git submodule --quiet update).
+const GIT_SUB_OPTS = String.raw`(?:\s+-[\w-]+(?:=${GIT_ARG})?)*`;
+// Each global option has exactly one parse: a flag that takes a separate value
+// (-C, -c, --git-dir...) never also matches as a bare flag, so a run like
+// "-c -c -c ..." cannot backtrack exponentially.
+const GIT_VALUE_LONG = 'git-dir|work-tree|namespace|exec-path';
 const GIT_NETWORK_RE = new RegExp(
-  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path)\s+${GIT_ARG}|--[\w-]+(?:=${GIT_ARG})?|-[\w]))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update)(?![\w-])`,
+  String.raw`\bgit(?:\.exe|\.cmd)?["']?(?:\s+(?:-[Cc]\s+${GIT_ARG}|--(?:${GIT_VALUE_LONG})\s+${GIT_ARG}|--(?!(?:${GIT_VALUE_LONG})\s)[\w-]+(?:=${GIT_ARG})?|-(?![Cc])\w))*\s+(?:push|pull|fetch|clone|ls-remote|remote\s+update|submodule${GIT_SUB_OPTS}\s+(?:update|sync)|lfs${GIT_SUB_OPTS}\s+(?:push|fetch|pull))(?![\w-])`,
   'i',
 );
 
 /**
  * True when a resolved command string invokes a network tool or a git network
- * subcommand. Used for network_policy=deny only; confirm keeps the narrower
- * NETWORK_TOOL_RE check on `command` alone, so users on the default confirm
- * policy get no new prompts (or unattended blocks) after upgrading.
+ * subcommand. Used for network_policy=deny.
  */
-function usesNetworkTool(cmd: string | undefined): boolean {
+export function usesNetworkTool(cmd: string | undefined): boolean {
   return !!cmd && (NETWORK_TOOL_RE.test(cmd) || GIT_NETWORK_RE.test(cmd));
 }
 
@@ -86,7 +98,31 @@ function capForLog(text: string, maxLines = 50, maxChars = 4000): string {
 interface ResolvedCredential {
   name: string;
   plaintext: string;
-  network_policy: 'allow' | 'confirm' | 'deny';
+  network_policy: NetworkPolicy;
+  /** Set for a live secret: the minted token's expires_at. */
+  liveExpiresAt?: string;
+  /** The secret was stored with the removed confirm policy and now reads as allow. */
+  migratedFrom?: 'confirm';
+}
+
+/** Names already warned about as migrated from confirm, in this server process. */
+const warnedMigratedFromConfirm = new Set<string>();
+
+/**
+ * A one-time warning (per secret, per server process) that a secret used by a
+ * command was migrated from the removed confirm policy to allow, so its
+ * network use is no longer gated. Returns undefined when already warned.
+ */
+export function migratedFromConfirmWarning(name: string): string | undefined {
+  if (warnedMigratedFromConfirm.has(name)) return undefined;
+  warnedMigratedFromConfirm.add(name);
+  return `[WARN] secret '${name}' was stored with the removed network policy confirm and now has policy allow: commands using it are not stopped from reaching the network. ` +
+    `To block that, run apra-fleet secret --update ${name} --deny; to keep allow and clear this warning, run apra-fleet secret --update ${name} --allow.`;
+}
+
+/** Test-only: forget which secrets were warned about. */
+export function __resetMigratedFromConfirmWarnings(): void {
+  warnedMigratedFromConfirm.clear();
 }
 
 /**
@@ -102,10 +138,10 @@ async function resolveSecretTokens(
   agentOs: 'windows' | 'macos' | 'linux',
   callingMember: string,
   agentShell: ReturnType<typeof getAgentShell>,
-): Promise<{ resolved: string; credentials: ResolvedCredential[]; legacyWarning?: string } | { error: string }> {
+): Promise<{ resolved: string; credentials: ResolvedCredential[]; legacyWarning?: string } | { error: string; code: SecretRefusalCode }> {
   // Refuse if raw sec:// handles appear (these should not be passed to commands)
   if (/sec:\/\/[a-zA-Z0-9_]+/.test(command)) {
-    return { error: 'Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.' };
+    return { code: 'E-SECRET-RAW-HANDLE', error: RAW_HANDLE_REFUSAL };
   }
 
   const tokens = findSecretTokens(command);
@@ -117,13 +153,18 @@ async function resolveSecretTokens(
   const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
 
   for (const name of tokenNames) {
-    const entry = credentialResolve(name, callingMember);
+    const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) {
-      return { error: `Credential "${name}" not found. Run credential_store_set first.` };
+      return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
     }
-    if ('denied' in entry) return { error: entry.denied };
-    if ('expired' in entry) return { error: entry.expired };
-    credentials.push({ name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy });
+    if ('denied' in entry) return { code: 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
+    if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
+    if ('failed' in entry) return { code: 'E-LIVE-SECRET', error: entry.failed };
+    credentials.push({
+      name, plaintext: entry.plaintext, network_policy: entry.meta.network_policy,
+      ...(entry.meta.kind === 'live' && entry.meta.expiresAt ? { liveExpiresAt: entry.meta.expiresAt } : {}),
+      ...(entry.meta.migratedFrom ? { migratedFrom: entry.meta.migratedFrom } : {}),
+    });
   }
 
   // Substitute tokens with shell-escaped values, chosen by the member's actual
@@ -132,7 +173,7 @@ async function resolveSecretTokens(
   // escaping applies (internal single quotes doubled ''), which is safer than
   // cmd.exe double-quote + ^ escaping that PowerShell handles unreliably. But
   // after the shell probe, a Windows member with Git for Windows records
-  // shell=gitbash and cleanExec routes the command through bash.exe — a
+  // shell=gitbash and cleanExec routes the command through bash.exe -- a
   // PowerShell-quoted credential handed to bash arrives corrupt, so that case
   // must use POSIX escaping instead (apra-fleet-7dir.5.1).
   for (const cred of credentials) {
@@ -145,6 +186,54 @@ async function resolveSecretTokens(
 
   const legacyWarning = legacyNames.length > 0 ? legacyTokenWarning(legacyNames) : undefined;
   return { resolved, credentials, legacyWarning };
+}
+
+/**
+ * Add `more` to `into` for redaction. Keyed by name and value, because a live
+ * secret can resolve to a different token in command and restart_command when
+ * it refreshes between the two, and every token sent must be redacted.
+ */
+export function mergeCredentials(into: ResolvedCredential[], more: ResolvedCredential[]): void {
+  for (const cred of more) {
+    if (!into.some(c => c.name === cred.name && c.plaintext === cred.plaintext)) into.push(cred);
+  }
+}
+
+/**
+ * Stable codes for an execute_command refusal over a {{secret.NAME}} (nothing
+ * ran). The text is "[FAIL] <code>: <message>"; structuredContent carries the
+ * same code, reason 'secret_refused', isError and exitCode -1.
+ */
+export type SecretRefusalCode =
+  | 'E-SECRET-NOT-FOUND'
+  | 'E-SECRET-EXPIRED'
+  | 'E-SECRET-MEMBER-NOT-ALLOWED'
+  | 'E-SECRET-POLICY-DENY'
+  | 'E-SECRET-RAW-HANDLE'
+  | 'E-LIVE-SECRET';
+
+export const SECRET_REFUSED_REASON = 'secret_refused';
+
+const RAW_HANDLE_REFUSAL = 'Credentials cannot be passed to LLM sessions -- use {{secret.NAME}} tokens instead of sec:// handles.';
+
+/** A secret refusal as an MCP error result (isError on the result and in structuredContent). */
+export function secretRefusal(code: SecretRefusalCode, message: string): ExecuteCommandResult {
+  // A live helper's message already starts with its code.
+  const body = message.startsWith(`${code}:`) ? message : `${code}: ${message}`;
+  return {
+    text: `[FAIL] ${body}`,
+    isError: true,
+    structuredContent: { isError: true, reason: SECRET_REFUSED_REASON, code, exitCode: -1, stdout: '', stderr: message },
+  };
+}
+
+/**
+ * The refusal when a deny policy stops `name` going out in a network command.
+ * A live secret that is deny because of a bound secret names that one.
+ */
+function egressDenied(name: string): ExecuteCommandResult {
+  return secretRefusal('E-SECRET-POLICY-DENY', liveDenyByBoundText(name)
+    ?? `Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`);
 }
 
 /**
@@ -167,6 +256,8 @@ export interface ExecuteCommandStructured {
   stderr: string;
   isError?: boolean;
   reason?: string;
+  /** With reason 'secret_refused': the stable refusal code (SecretRefusalCode). */
+  code?: SecretRefusalCode;
   /** The member's stored credential env vars could not be delivered safely, so the command ran without them. */
   storedEnvNotDelivered?: 'secret_delivery_unavailable';
   [key: string]: unknown;
@@ -175,6 +266,8 @@ export interface ExecuteCommandStructured {
 export interface ExecuteCommandResult {
   text: string;
   structuredContent?: ExecuteCommandStructured;
+  /** Set on a refusal: the MCP result is an error (see secretRefusal). */
+  isError?: boolean;
 }
 
 /**
@@ -292,15 +385,33 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   // -- Block sec:// handles in run_from and restart_command --
   if (input.run_from && SEC_RE.test(input.run_from)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
+    return secretRefusal('E-SECRET-RAW-HANDLE', RAW_HANDLE_REFUSAL);
   }
   if (input.restart_command && SEC_RE.test(input.restart_command)) {
-    return '❌ Credentials cannot be passed to LLM sessions — use {{secret.NAME}} tokens instead of sec:// handles.';
+    return secretRefusal('E-SECRET-RAW-HANDLE', RAW_HANDLE_REFUSAL);
+  }
+
+  // -- Deny policy before any mint, so a refused command never runs a live secret's script --
+  // Static and live alike. Placeholders are stripped first: a secret's name is not a network tool.
+  if (usesNetworkTool(redactSecretTokens(input.command)) || usesNetworkTool(input.restart_command && redactSecretTokens(input.restart_command))) {
+    const referenced = findSecretTokens(`${input.command}\n${input.restart_command ?? ''}`).map((t) => t.name);
+    for (const name of new Set(referenced)) {
+      const live = lookupLiveSecret(name);
+      // A member it is not shared with gets that refusal from the resolve below.
+      if (live) {
+        if (liveSecretAllowsMember(live, agent.friendlyName) && live.network_policy === 'deny') return egressDenied(name);
+        continue;
+      }
+      const stat = lookupServerSecretMeta(name);
+      if (stat.status === 'ok' && stat.meta.network_policy === 'deny' && (stat.meta.allowedMembers === '*' || stat.meta.allowedMembers.includes(agent.friendlyName))) {
+        return egressDenied(name);
+      }
+    }
   }
 
   // -- Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens --
   const tokenResult = await resolveSecretTokens(input.command, agentOs, agent.friendlyName, agentShell);
-  if ('error' in tokenResult) return `❌ ${tokenResult.error}`;
+  if ('error' in tokenResult) return secretRefusal(tokenResult.code, tokenResult.error);
 
   const { resolved: resolvedCommand, credentials } = tokenResult;
   const legacyWarnings: string[] = [];
@@ -310,42 +421,31 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   let resolvedRestartCommand: string | undefined;
   if (input.restart_command) {
     const restartTokenResult = await resolveSecretTokens(input.restart_command, agentOs, agent.friendlyName, agentShell);
-    if ('error' in restartTokenResult) return `❌ ${restartTokenResult.error}`;
+    if ('error' in restartTokenResult) return secretRefusal(restartTokenResult.code, restartTokenResult.error);
     resolvedRestartCommand = restartTokenResult.resolved;
     if (restartTokenResult.legacyWarning) legacyWarnings.push(restartTokenResult.legacyWarning);
-    // Merge any additional credentials from restart_command (de-dup by name)
-    for (const cred of restartTokenResult.credentials) {
-      if (!credentials.find(c => c.name === cred.name)) {
-        credentials.push(cred);
-      }
-    }
+    mergeCredentials(credentials, restartTokenResult.credentials);
   }
 
   if (legacyWarnings.length > 0) {
     logWarn('execute_command', legacyWarnings.join('; '), agent);
   }
 
-  // -- Network egress check for credentials with confirm/deny policy --
-  // deny: command and restart_command (same credentials) are checked for network
-  // tools AND git network subcommands. confirm: only `command` against
-  // NETWORK_TOOL_RE, unchanged, so default-policy users see no new prompts.
-  const denyMatch = usesNetworkTool(resolvedCommand) || usesNetworkTool(resolvedRestartCommand);
-  const confirmMatch = NETWORK_TOOL_RE.test(resolvedCommand);
-  if (credentials.length > 0 && denyMatch) {
-    for (const cred of credentials) {
-      if (cred.network_policy === 'deny') {
-        return `❌ Blocked: credential "${cred.name}" has network_policy=deny and the command or restart_command contains a network tool.`;
-      }
-      if (cred.network_policy === 'confirm' && confirmMatch) {
-        const { confirmed, terminalUnavailable } = await collectOobConfirm(cred.name, { command: input.command, memberName: agent.friendlyName });
-        if (!confirmed) {
-          const reason = terminalUnavailable
-            ? 'could not be confirmed (terminal unavailable)'
-            : 'was not confirmed';
-          return `❌ Network egress for credential "${cred.name}" ${reason}. Command not executed.`;
-        }
-      }
-    }
+  // A secret migrated from the removed confirm policy: warned once, loudly, in
+  // the fleet log and in this result.
+  for (const cred of credentials) {
+    const warning = cred.migratedFrom === 'confirm' ? migratedFromConfirmWarning(cred.name) : undefined;
+    if (!warning) continue;
+    logWarn('execute_command', warning, agent);
+    legacyWarnings.push(warning);
+  }
+
+  // -- Network egress check for credentials with a deny policy --
+  // command and restart_command (same credentials) are checked for network
+  // tools AND git network subcommands.
+  if (usesNetworkTool(resolvedCommand) || usesNetworkTool(resolvedRestartCommand)) {
+    const denied = credentials.find((cred) => cred.network_policy === 'deny');
+    if (denied) return egressDenied(denied.name);
   }
 
   const rawFolder = input.run_from ?? agent.workFolder;
@@ -399,7 +499,12 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
       const scriptB64 = Buffer.from(wrapperScript, 'utf-8').toString('base64');
       const taskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
       const runPs1 = `${taskDir}\\run.ps1`;
-      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}"`;
+      // $env:USERPROFILE is expanded HERE, in the launcher's environment, and
+      // the absolute folder is handed to the wrapper: the WMI-started wrapper
+      // gets the user's registry environment, whose USERPROFILE may differ, so
+      // it must not resolve the folder itself (the launch would then wait for
+      // a task.pid that appears elsewhere and report "did not start").
+      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}" -TaskDir "${taskDir}"`;
       launchCmd = wrapPowerShellEncoded([
         `New-Item -Path "${taskDir}" -ItemType Directory -Force | Out-Null`,
         `[IO.File]::WriteAllBytes("${runPs1}", [Convert]::FromBase64String('${scriptB64}'))`,

@@ -35,7 +35,9 @@
 // pids the eft.4.2 spawner actually tracks. Every existing/other test that
 // constructs createReconciler({ ledger, history }) without injecting killPid
 // therefore never sends a real signal, even when a seeded reservation happens
-// to carry a low/system-adjacent childPid.
+// to carry a low/system-adjacent childPid. The real killPid kills only a pid
+// whose command line still carries the sprint's `--run-id <sprintId>`
+// (process-identity.mjs); any other live pid is refused, loudly, never killed.
 //
 // apra-fleet-3i3.3: forceRelease()'s return now ALSO echoes the released
 // entry's branch/base/goal (in addition to the members/issueRoots history.
@@ -52,6 +54,7 @@
 import { readJsonBody, sendJson } from './server.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
 import { withTimestamps } from './log-timestamp.mjs';
+import { verifySprintChild } from './process-identity.mjs';
 
 /**
  * Default liveness probe: signal 0 tests for the process's existence without
@@ -73,26 +76,39 @@ export function isPidAlive(pid) {
 }
 
 /**
- * Real kill-signal implementation: sends `signal` (default SIGKILL, an
- * immediate hard kill -- distinct from the existing cooperative
- * POST /api/sprints/:id/stop proxy, which asks the child's own /stop
- * endpoint to shut down gracefully) to `pid`. ESRCH (already gone) is
- * treated as success -- the goal ("make sure this pid is not running") is
- * already satisfied. Any other failure (e.g. EPERM) returns false rather
- * than throwing, so a kill failure never blocks the reservation release
- * that follows it in forceRelease() below.
+ * Real kill implementation: sends SIGKILL (an immediate hard kill -- distinct
+ * from the cooperative POST /api/sprints/:id/stop proxy) to `pid`, but only
+ * after confirming the pid is still the sprint child recorded for
+ * `identity.sprintId` (process-identity.mjs): pids are reused, quickly on
+ * Windows, so a live pid alone may be an unrelated process.
+ *
+ * Returns true when the pid is gone or was killed (ESRCH counts as gone),
+ * false when the signal failed (e.g. EPERM), and
+ * `{ killed: false, refused }` when the identity check failed: no sprint id,
+ * an unreadable command line, or a command line without `--run-id <sprintId>`.
+ * A refusal never kills. Never throws, so a kill failure never blocks the
+ * reservation release that follows it in forceRelease() below.
  *
  * NOT wired as createReconciler()'s default -- see the module doc above for
  * why an accidental real kill must never happen by omission. Only
  * bin/serve.mjs's production wiring imports and injects this explicitly.
  * @param {number} pid
- * @param {NodeJS.Signals} [signal]
- * @returns {boolean}
+ * @param {{ sprintId?: string|null }} [identity]
+ * @param {{ isAlive?: Function, readCommandLine?: Function }} [deps]
+ * @returns {Promise<boolean|{ killed: false, refused: string }>}
  */
-export function killPid(pid, signal = 'SIGKILL') {
+export async function killPid(pid, identity = {}, deps = {}) {
     if (!Number.isInteger(pid) || pid <= 0) return false;
+    let check;
     try {
-        process.kill(pid, signal);
+        check = await verifySprintChild(pid, identity, deps);
+    } catch (err) {
+        return { killed: false, refused: `could not verify pid ${pid}: ${err && err.message ? err.message : String(err)} -- not killed; check pid ${pid} yourself` };
+    }
+    if (check.status === 'gone') return true;
+    if (check.status !== 'match') return { killed: false, refused: check.message };
+    try {
+        process.kill(pid, 'SIGKILL');
         return true;
     } catch (err) {
         if (err && err.code === 'ESRCH') return true;
@@ -121,7 +137,7 @@ export class SprintNotFoundError extends Error {
  *   },
  *   history: { record: (entry: object) => Promise<object> },
  *   isPidAlive?: (pid: number) => boolean,
- *   killPid?: (pid: number) => boolean,
+ *   killPid?: (pid: number, identity: { sprintId: string }) => boolean|{ killed: false, refused: string }|Promise<boolean|{ killed: false, refused: string }>,
  *   now?: () => string,
  *   logger?: { log?: Function, error?: Function },
  * }} deps
@@ -215,7 +231,22 @@ export function createReconciler(deps = {}) {
             return forceReleaseServerOnly(sprintId, audit);
         }
         const childPid = entry.childPid ?? null;
-        const killed = childPid != null ? kill(childPid) : null;
+        // The kill is told which sprint the pid must still belong to; the
+        // real killPid refuses (never kills) a pid it cannot confirm.
+        let killed = null;
+        let killRefused = null;
+        if (childPid != null) {
+            const result = await kill(childPid, { sprintId });
+            if (result && typeof result === 'object') {
+                killed = result.killed === true;
+                killRefused = typeof result.refused === 'string' ? result.refused : null;
+            } else {
+                killed = result === true;
+            }
+            if (killRefused) {
+                (logger.warn ?? logger.error ?? logger.log)?.(`[reconcile] force-release '${sprintId}': child pid ${childPid} NOT killed: ${killRefused}. The reservation is released anyway.`);
+            }
+        }
         // apra-fleet-3i3.3: capture BEFORE release() below deletes the whole
         // entry -- this is the last point these are readable from the ledger.
         const branch = entry.branch ?? null;
@@ -236,8 +267,9 @@ export function createReconciler(deps = {}) {
             // Recorded so the launch-time stale-holder rule can tell a
             // confirmed kill from a failed one (EPERM) or no child at all.
             ...(typeof killed === 'boolean' ? { killed } : {}),
+            ...(killRefused ? { killRefused } : {}),
         });
-        return { ...recorded, childPid, killed, branch, base, goal, name: entry.name ?? null };
+        return { ...recorded, childPid, killed, ...(killRefused ? { killRefused } : {}), branch, base, goal, name: entry.name ?? null };
     }
 
     /**

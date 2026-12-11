@@ -107,7 +107,7 @@ export async function listMembers(input?: ListMembersInput): Promise<string> {
   } else if (cloudSync.status === 'offline') {
     t += `[cloud] fleet-dashboard unreachable -- showing last synced data (${cloudSync.cache?.members.length ?? 0} member(s), ${cloudSync.cache?.projects.length ?? 0} project(s))\n`;
   } else if (cloudSync.status === 'credential-expired') {
-    t += `[cloud] credential expired or revoked -- run \`apra-fleet join <member-jwt>\` again\n`;
+    t += `[cloud] credential expired or revoked -- run \`apra-fleet join --key <key>\` with a new key\n`;
   }
   t += `${agents.length} member(s)\n`;
   for (const category of sortedKeys) {

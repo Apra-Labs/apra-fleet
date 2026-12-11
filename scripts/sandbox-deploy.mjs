@@ -26,6 +26,25 @@
 //   node scripts/sandbox-deploy.mjs smoke    --sprint-id "<id>"   /health of the RUNNING sandbox server
 //   node scripts/sandbox-deploy.mjs env      --sprint-id "<id>"   print the values file (discovery for later phases)
 //   node scripts/sandbox-deploy.mjs teardown --sprint-id "<id>"   pid-checked kill, port-free confirm, then rm -rf
+//   node scripts/sandbox-deploy.mjs restart  --sprint-id "<id>" [--server-bin <exe>]   restart the fleet server on the same data dir/port
+//   node scripts/sandbox-deploy.mjs exec     --sprint-id "<id>" -- <cmd> [args]   run a command (e.g. the CLI) with the sandbox env
+//
+// Options for init/up (recorded in the values file, so every later subcommand
+// applies them):
+//   --server-bin <exe>   run this executable (a SEA binary) as the fleet server
+//                        instead of `node dist/index.js`; `restart` can swap it
+//                        (an upgrade/downgrade test on one data dir)
+//   --no-supervisor      start only the fleet server
+//   --isolate-home       point HOME, USERPROFILE, APPDATA, LOCALAPPDATA, TEMP/TMP,
+//                        XDG_* and GIT_CONFIG_GLOBAL inside the sandbox root, and
+//                        give the Windows auth pipe its own name (it is derived
+//                        from USERNAME, src/services/auth-socket.ts), so nothing
+//                        the server or its CLI writes reaches the real user
+//                        profile and no OOB delivery can reach production's pipe
+//   --simulate-desktop   with --isolate-home on Windows: SESSIONNAME=Console, so
+//                        a tool that collects a secret waits for a delivery (the
+//                        window it opens is never seen from an SSH session);
+//                        without it the sandbox is always headless
 //
 // Exit codes: 0 ok, 1 failure (reason on stderr). Never touches ~/.apra-fleet,
 // ~/.apra-fleet-se, the installer, `apra-fleet stop`, or any process it
@@ -275,9 +294,9 @@ function readJsonFile(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-function spawnDetached(args, env, logFile) {
+function spawnDetached(args, env, logFile, file = process.execPath) {
   const fd = fs.openSync(logFile, 'a');
-  const child = spawn(process.execPath, args, {
+  const child = spawn(file, args, {
     cwd: REPO_ROOT,
     env,
     detached: true,
@@ -287,6 +306,86 @@ function spawnDetached(args, env, logFile) {
   child.unref();
   fs.closeSync(fd);
   return child.pid;
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox environment (what every sandbox process -- server, CLI -- runs with)
+// ---------------------------------------------------------------------------
+
+/** The isolated user-profile dirs under a sandbox root (--isolate-home). */
+export function sandboxHomeDirs(root) {
+  const home = path.join(root, 'home');
+  return {
+    home,
+    appData: path.join(home, 'AppData', 'Roaming'),
+    localAppData: path.join(home, 'AppData', 'Local'),
+    tmp: path.join(root, 'tmp'),
+    xdgConfig: path.join(home, '.config'),
+    xdgData: path.join(home, '.local', 'share'),
+    xdgCache: path.join(home, '.cache'),
+    gitConfig: path.join(home, '.gitconfig'),
+  };
+}
+
+/** Env for a process that belongs to this sandbox. Pure: `base` is the
+ *  caller's env, `platform` its OS. Without ISOLATE_HOME only the data dirs
+ *  and port move (the original behaviour). */
+export function sandboxEnv(values, base = process.env, platform = process.platform) {
+  const env = {
+    ...base,
+    APRA_FLEET_DATA_DIR: values.APRA_FLEET_DATA_DIR,
+    APRA_FLEET_PORT: values.APRA_FLEET_PORT,
+    FLEET_SE_DATA_DIR: values.FLEET_SE_DATA_DIR,
+    FLEET_SE_SWEEP_OWNER_DATA_DIR: values.FLEET_SE_SWEEP_OWNER_DATA_DIR,
+  };
+  if (values.ISOLATE_HOME !== '1') return env;
+  const d = sandboxHomeDirs(values.SANDBOX_ROOT);
+  Object.assign(env, {
+    HOME: d.home, USERPROFILE: d.home, APPDATA: d.appData, LOCALAPPDATA: d.localAppData,
+    TEMP: d.tmp, TMP: d.tmp, TMPDIR: d.tmp,
+    XDG_CONFIG_HOME: d.xdgConfig, XDG_DATA_HOME: d.xdgData, XDG_CACHE_HOME: d.xdgCache,
+    GIT_CONFIG_GLOBAL: d.gitConfig,
+  });
+  if (platform === 'win32') {
+    // The auth pipe is apra-fleet-auth-<USERNAME> for every
+    // instance; a sandbox-only name keeps a sandbox server (any version) and
+    // its CLI off production's pipe.
+    env.USERNAME = `${base.USERNAME || 'user'}-${values.SANDBOX_ID || 'sandbox'}`;
+    // Headless unless asked: a server that sees an interactive desktop opens
+    // credential windows on it.
+    if (values.SIMULATE_DESKTOP === '1') env.SESSIONNAME = 'Console';
+    else delete env.SESSIONNAME;
+  }
+  return env;
+}
+
+/** Kill every process whose executable lives under the sandbox root (stray
+ *  credential windows of a sandbox binary, helpers it left behind). Matching
+ *  is by full executable path, never by name, so production's apra-fleet.exe
+ *  is never a candidate. Windows only (Get-Process gives the path of the
+ *  user's own processes without WMI); elsewhere a no-op. `dryRun` only lists
+ *  them. Returns the pids. */
+export function sweepSandboxProcesses(root, { dryRun = false } = {}) {
+  if (process.platform !== 'win32' || !root || !root.includes('fleet-sandbox-')) return [];
+  const script = [
+    "$r = [IO.Path]::GetFullPath($env:SBX_ROOT).TrimEnd([char]92) + [char]92",
+    'Get-Process | ForEach-Object {',
+    '  $p = $null; try { $p = [string]$_.Path } catch { }',
+    "  if ($p -and $_.Id -ne $PID -and $p.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {",
+    '    $_.Id',
+    "    if ($env:SBX_DRY -ne '1') { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }",
+    '  }',
+    '}',
+  ].join('\n');
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, SBX_ROOT: root, SBX_DRY: dryRun ? '1' : '0' }, encoding: 'utf8', windowsHide: true, timeout: 60000,
+    });
+    return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  } catch (err) {
+    log(`process sweep under ${root} failed: ${err.message}`);
+    return [];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +431,7 @@ export async function checkProductionUnchanged(values, home = os.homedir()) {
 // Subcommands
 // ---------------------------------------------------------------------------
 
-export async function init(sprintId, { home = os.homedir(), pickPort, excludePorts = [] } = {}) {
+export async function init(sprintId, { home = os.homedir(), pickPort, excludePorts = [], serverBin, noSupervisor, isolateHome, simulateDesktop } = {}) {
   const existing = readValues(sprintId, home);
   if (existing) {
     log(`values file for this sprint already exists (${valuesFilePath(sprintId, home)}) -- tearing the stale sandbox down first`);
@@ -354,8 +453,17 @@ export async function init(sprintId, { home = os.homedir(), pickPort, excludePor
     FLEET_SE_SWEEP_OWNER_DATA_DIR: root,
     SUPERVISOR_PORT: String(supervisorPort),
     CREATED_AT: new Date().toISOString(),
+    ...(serverBin ? { SERVER_BIN: path.resolve(serverBin) } : {}),
+    ...(noSupervisor ? { NO_SUPERVISOR: '1' } : {}),
+    ...(isolateHome ? { ISOLATE_HOME: '1' } : {}),
+    ...(isolateHome && simulateDesktop ? { SIMULATE_DESKTOP: '1' } : {}),
     ...(await snapshotProduction(home)),
   };
+  if (isolateHome) {
+    const d = sandboxHomeDirs(root);
+    for (const dir of [d.home, d.appData, d.localAppData, d.tmp, d.xdgConfig, d.xdgData, d.xdgCache]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(d.gitConfig, '');
+  }
   const file = writeValues(sprintId, values, home);
   log(`initialized: root=${root} fleetPort=${fleetPort} supervisorPort=${supervisorPort}`);
   log(`values file: ${file}`);
@@ -370,30 +478,21 @@ function requireValues(sprintId, home) {
   return values;
 }
 
-export async function start(sprintId, { home = os.homedir() } = {}) {
-  const values = requireValues(sprintId, home);
+/** Launch the sandbox fleet server (SERVER_BIN, or `node dist/index.js`) on
+ *  the recorded port and data dir, identity-checked. Returns its pid. */
+async function launchFleetServer(sprintId, values, home) {
   const root = values.SANDBOX_ROOT;
   const fleetPort = Number(values.APRA_FLEET_PORT);
-  const supervisorPort = Number(values.SUPERVISOR_PORT);
   const repoRoot = values.REPO_ROOT || REPO_ROOT;
-  const distIndex = path.join(repoRoot, 'dist', 'index.js');
-  if (!fs.existsSync(distIndex)) throw new SandboxDeployError(`${distIndex} not found -- run 'npm run build' first`);
-  if (values.MCP_PID && isPidAlive(values.MCP_PID)) throw new SandboxDeployError(`sandbox fleet server already running (pid ${values.MCP_PID}) -- teardown first`);
-
-  const env = {
-    ...process.env,
-    APRA_FLEET_DATA_DIR: values.APRA_FLEET_DATA_DIR,
-    APRA_FLEET_PORT: values.APRA_FLEET_PORT,
-    FLEET_SE_DATA_DIR: values.FLEET_SE_DATA_DIR,
-    FLEET_SE_SWEEP_OWNER_DATA_DIR: values.FLEET_SE_SWEEP_OWNER_DATA_DIR,
-  };
-
+  const env = sandboxEnv(values);
   // 1. Fleet MCP server. Spawned directly (what `apra-fleet start` does
   //    internally for a non-default instance) so the pid is known here.
   if (!(await isPortFree(fleetPort))) {
     throw portConflictError('fleet', fleetPort, `fleet port ${fleetPort} is no longer free -- re-run 'init'`);
   }
-  const mcpPid = spawnDetached([distIndex, '--transport', 'http'], env, path.join(root, 'fleet-server.log'));
+  const mcpPid = values.SERVER_BIN
+    ? spawnDetached(['--transport', 'http'], env, path.join(root, 'fleet-server.log'), values.SERVER_BIN)
+    : spawnDetached([path.join(repoRoot, 'dist', 'index.js'), '--transport', 'http'], env, path.join(root, 'fleet-server.log'));
   values.MCP_PID = String(mcpPid);
   writeValues(sprintId, values, home);
   const serverJsonPath = path.join(values.APRA_FLEET_DATA_DIR, 'server.json');
@@ -428,6 +527,29 @@ export async function start(sprintId, { home = os.homedir() } = {}) {
   values.MCP_VERSION = String(health.version ?? info.version ?? '');
   writeValues(sprintId, values, home);
   log(`fleet server up: pid=${mcpPid} port=${fleetPort} version=${values.MCP_VERSION}`);
+  return mcpPid;
+}
+
+
+export async function start(sprintId, { home = os.homedir() } = {}) {
+  const values = requireValues(sprintId, home);
+  const root = values.SANDBOX_ROOT;
+  const supervisorPort = Number(values.SUPERVISOR_PORT);
+  const repoRoot = values.REPO_ROOT || REPO_ROOT;
+  if (values.SERVER_BIN) {
+    if (!fs.existsSync(values.SERVER_BIN)) throw new SandboxDeployError(`${values.SERVER_BIN} not found (--server-bin)`);
+  } else {
+    const distIndex = path.join(repoRoot, 'dist', 'index.js');
+    if (!fs.existsSync(distIndex)) throw new SandboxDeployError(`${distIndex} not found -- run 'npm run build' first`);
+  }
+  if (values.MCP_PID && isPidAlive(values.MCP_PID)) throw new SandboxDeployError(`sandbox fleet server already running (pid ${values.MCP_PID}) -- teardown first`);
+  const env = sandboxEnv(values);
+
+  const mcpPid = await launchFleetServer(sprintId, values, home);
+  if (values.NO_SUPERVISOR === '1') {
+    log('supervisor skipped (--no-supervisor)');
+    return values;
+  }
 
   // 2. Supervisor. Finds the sandbox server solely via
   //    <APRA_FLEET_DATA_DIR>/server.json (server-resolution.mjs), so the env
@@ -483,22 +605,26 @@ export async function verify(sprintId, { home = os.homedir() } = {}) {
 
   const health = await getJson(`http://127.0.0.1:${fleetPort}/health`);
   if (!health || String(health.pid) !== values.MCP_PID) problems.push(`sandbox fleet server: /health on ${fleetPort} did not answer with pid ${values.MCP_PID}`);
-  const supHealth = await getJson(`http://127.0.0.1:${supervisorPort}/api/health`);
-  if (!supHealth || String(supHealth.pid) !== values.SUPERVISOR_PID) problems.push(`sandbox supervisor: /api/health on ${supervisorPort} did not answer with pid ${values.SUPERVISOR_PID}`);
-  // Isolation: the sandbox supervisor must see the sandbox's EMPTY registry,
-  // never production's members. The one exception is the supervisor's OWN
-  // backlog member, which it registers into whatever registry it is attached
-  // to at startup and names in /api/health (backlogMember.name).
-  const members = await getJson(`http://127.0.0.1:${supervisorPort}/api/members`, 10000);
-  const list = foreignSandboxMembers(supHealth, members);
-  if (!list) problems.push(`sandbox supervisor: /api/members unreadable (${JSON.stringify(members)})`);
-  else if (list.length !== 0) problems.push(`sandbox supervisor sees ${list.length} member(s) besides its own backlog member -- it is attached to a NON-empty registry (production?)`);
+  if (values.NO_SUPERVISOR !== '1') {
+    const supHealth = await getJson(`http://127.0.0.1:${supervisorPort}/api/health`);
+    if (!supHealth || String(supHealth.pid) !== values.SUPERVISOR_PID) problems.push(`sandbox supervisor: /api/health on ${supervisorPort} did not answer with pid ${values.SUPERVISOR_PID}`);
+    // Isolation: the sandbox supervisor must see the sandbox's EMPTY registry,
+    // never production's members. The one exception is the supervisor's OWN
+    // backlog member, which it registers into whatever registry it is attached
+    // to at startup and names in /api/health (backlogMember.name).
+    const members = await getJson(`http://127.0.0.1:${supervisorPort}/api/members`, 10000);
+    const list = foreignSandboxMembers(supHealth, members);
+    if (!list) problems.push(`sandbox supervisor: /api/members unreadable (${JSON.stringify(members)})`);
+    else if (list.length !== 0) problems.push(`sandbox supervisor sees ${list.length} member(s) besides its own backlog member -- it is attached to a NON-empty registry (production?)`);
+  }
   const sbInfo = readJsonFile(path.join(values.APRA_FLEET_DATA_DIR, 'server.json'));
   if (!sbInfo || String(sbInfo.pid) !== values.MCP_PID || Number(sbInfo.port) !== fleetPort) problems.push('sandbox server.json does not match the recorded pid/port');
   problems.push(...await checkProductionUnchanged(values, home));
 
   if (problems.length) throw new SandboxDeployError(`isolation check failed:\n  - ${problems.join('\n  - ')}`);
-  log(`verified: sandbox pids ${values.MCP_PID}/${values.SUPERVISOR_PID} on ${fleetPort}/${supervisorPort}, empty registry, production unchanged`);
+  log(values.NO_SUPERVISOR === '1'
+    ? `verified: sandbox server pid ${values.MCP_PID} on ${fleetPort} (no supervisor), production unchanged`
+    : `verified: sandbox pids ${values.MCP_PID}/${values.SUPERVISOR_PID} on ${fleetPort}/${supervisorPort}, empty registry, production unchanged`);
   return values;
 }
 
@@ -518,15 +644,16 @@ export async function smoke(sprintId, { home = os.homedir() } = {}) {
   return health;
 }
 
-/** Kill only a process this recipe can prove is its own. Returns a problem
- *  string, or null when the process is gone. */
-async function stopOwned({ label, pid, port, healthPath, expectedPid }) {
+/** Kill only a process this recipe can prove is its own: it must answer
+ *  `healthPath` on `port` with its own pid. A recorded pid alone proves
+ *  nothing -- pids are reused, so it may now name an unrelated process.
+ *  Returns a problem string, or null when the process is gone. */
+async function stopOwned({ label, pid, port, healthPath }) {
   if (!pid || !isPidAlive(pid)) return null;
   const health = port ? await getJson(`http://127.0.0.1:${port}${healthPath}`) : null;
   const answersAsSelf = health && String(health.pid) === String(pid);
-  const isRecorded = expectedPid && String(pid) === String(expectedPid);
-  if (!answersAsSelf && !isRecorded) {
-    return `${label}: pid ${pid} is alive but is neither the pid this recipe launched nor answering ${healthPath} on ${port} -- not killing a process that may not be ours`;
+  if (!answersAsSelf) {
+    return `${label}: pid ${pid} is alive but is not answering ${healthPath} on ${port} as itself -- not killing a process that may not be ours; check pid ${pid} yourself`;
   }
   if (await stopPid(pid)) return null;
   return `${label}: pid ${pid} is still alive after SIGTERM/SIGKILL`;
@@ -553,7 +680,7 @@ export async function teardown(sprintId, { home = os.homedir(), foreignPorts = [
       await postJson(`http://127.0.0.1:${supervisorPort}/api/shutdown`);
       await waitForExit(values.SUPERVISOR_PID, 5000);
     }
-    const p = await stopOwned({ label: 'supervisor', pid: values.SUPERVISOR_PID, port: supervisorPort, healthPath: '/api/health', expectedPid: values.SUPERVISOR_PID });
+    const p = await stopOwned({ label: 'supervisor', pid: values.SUPERVISOR_PID, port: supervisorPort, healthPath: '/api/health' });
     if (p) problems.push(p);
   }
 
@@ -562,8 +689,15 @@ export async function teardown(sprintId, { home = os.homedir(), foreignPorts = [
   const info = readJsonFile(path.join(values.APRA_FLEET_DATA_DIR || '', 'server.json'));
   const candidates = [...new Set([info?.pid, values.MCP_PID].filter(Boolean).map(String))];
   for (const pid of candidates) {
-    const p = await stopOwned({ label: 'fleet server', pid, port: fleetPort, healthPath: '/health', expectedPid: values.MCP_PID });
+    const p = await stopOwned({ label: 'fleet server', pid, port: fleetPort, healthPath: '/health' });
     if (p) problems.push(p);
+  }
+
+  // 2b. Anything else running from the sandbox's own binaries (a credential
+  //     window, a helper) would keep files open under the root.
+  if (values.SERVER_BIN || values.ISOLATE_HOME === '1') {
+    const swept = sweepSandboxProcesses(values.SANDBOX_ROOT);
+    if (swept.length) log(`stopped ${swept.length} leftover process(es) running from ${values.SANDBOX_ROOT}: ${swept.join(', ')}`);
   }
 
   // 3. Ports must actually be free before the directory goes. A just-killed
@@ -637,6 +771,47 @@ export async function up(sprintId, opts = {}) {
   return values;
 }
 
+/** Stop the sandbox fleet server (only a pid this recipe can prove is its
+ *  own) and start it again on the same port and data dir, optionally from a
+ *  different binary: a restart, upgrade or downgrade test. The supervisor, if
+ *  any, is left alone. */
+export async function restart(sprintId, { home = os.homedir(), serverBin } = {}) {
+  const values = requireValues(sprintId, home);
+  const fleetPort = Number(values.APRA_FLEET_PORT);
+  const info = readJsonFile(path.join(values.APRA_FLEET_DATA_DIR, 'server.json'));
+  for (const pid of [...new Set([info?.pid, values.MCP_PID].filter(Boolean).map(String))]) {
+    const p = await stopOwned({ label: 'fleet server', pid, port: fleetPort, healthPath: '/health', expectedPid: values.MCP_PID });
+    if (p) throw new SandboxDeployError(`restart: ${p}`);
+  }
+  let free = false;
+  for (const deadline = Date.now() + PORT_RELEASE_GRACE_MS; Date.now() < deadline && !(free = await isPortFree(fleetPort)); await sleep(250));
+  if (!free) throw new SandboxDeployError(`restart: fleet port ${fleetPort} is still bound after the server stopped`);
+  // A killed server leaves its record behind; the new one must write its own.
+  fs.rmSync(path.join(values.APRA_FLEET_DATA_DIR, 'server.json'), { force: true });
+  if (serverBin) {
+    if (!fs.existsSync(serverBin)) throw new SandboxDeployError(`${serverBin} not found (--server-bin)`);
+    values.SERVER_BIN = path.resolve(serverBin);
+  }
+  delete values.MCP_PID;
+  writeValues(sprintId, values, home);
+  await launchFleetServer(sprintId, values, home);
+  return readValues(sprintId, home);
+}
+
+/** Run a command with the sandbox env (the CLI of the sandbox binary, for
+ *  example), stdio inherited. Resolves to its exit code. */
+export function execInSandbox(sprintId, argv, { home = os.homedir() } = {}) {
+  const values = requireValues(sprintId, home);
+  if (!argv.length) throw new SandboxDeployError('exec needs a command after --');
+  return new Promise((resolve, reject) => {
+    // A path is resolved against the caller's folder: the command runs in the sandbox root.
+    const cmd = /[\\/]/.test(argv[0]) ? path.resolve(argv[0]) : argv[0];
+    const child = spawn(cmd, argv.slice(1), { env: sandboxEnv(values), stdio: 'inherit', windowsHide: true, cwd: values.SANDBOX_ROOT });
+    child.once('error', (err) => reject(new SandboxDeployError(`exec: ${err.message}`)));
+    child.once('exit', (code) => resolve(code ?? 1));
+  });
+}
+
 export function envText(sprintId, { home = os.homedir() } = {}) {
   const values = requireValues(sprintId, home);
   return serializeValues(values);
@@ -657,29 +832,39 @@ export function parseArgs(argv) {
       i += 1;
       return v;
     };
+    if (arg === '--') { opts.rest = rest.slice(i + 1); break; }
     if (arg === '--sprint-id') opts.sprintId = next();
     else if (arg === '--home') opts.home = next();
+    else if (arg === '--server-bin') opts.serverBin = next();
+    else if (arg === '--no-supervisor') opts.noSupervisor = true;
+    else if (arg === '--isolate-home') opts.isolateHome = true;
+    else if (arg === '--simulate-desktop') opts.simulateDesktop = true;
     else throw new SandboxDeployError(`Unknown argument "${arg}"`);
   }
   return opts;
 }
 
-const COMMANDS = { up, init, start, verify, smoke, teardown };
+const COMMANDS = { up, init, start, verify, smoke, teardown, restart };
 
 async function main() {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));
-    if (!opts.command || (!COMMANDS[opts.command] && opts.command !== 'env')) {
-      throw new SandboxDeployError(`usage: node scripts/sandbox-deploy.mjs <up|init|start|verify|smoke|env|teardown> --sprint-id "<id>"`);
+    if (!opts.command || (!COMMANDS[opts.command] && opts.command !== 'env' && opts.command !== 'exec')) {
+      throw new SandboxDeployError(`usage: node scripts/sandbox-deploy.mjs <up|init|start|verify|smoke|env|teardown|restart|exec> --sprint-id "<id>" [--server-bin <exe>] [--no-supervisor] [--isolate-home] [--simulate-desktop] [-- <cmd> [args]]`);
     }
     if (!opts.sprintId) throw new SandboxDeployError('--sprint-id is required');
-    const run = { home: opts.home };
+    const run = {
+      home: opts.home, serverBin: opts.serverBin, noSupervisor: opts.noSupervisor,
+      isolateHome: opts.isolateHome, simulateDesktop: opts.simulateDesktop,
+    };
     if (opts.command === 'env') {
       process.stdout.write(envText(opts.sprintId, run));
+    } else if (opts.command === 'exec') {
+      process.exit(await execInSandbox(opts.sprintId, opts.rest ?? [], run));
     } else {
       await COMMANDS[opts.command](opts.sprintId, run);
-      if (opts.command === 'up' || opts.command === 'init' || opts.command === 'start') {
+      if (opts.command === 'up' || opts.command === 'init' || opts.command === 'start' || opts.command === 'restart') {
         process.stdout.write(envText(opts.sprintId, run));
       }
     }
