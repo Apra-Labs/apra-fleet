@@ -20,7 +20,9 @@
 // precondition fails anywhere: unreachable member, differing origin URLs, base
 // missing on origin, fetch auth failure, a diverged sprint branch. Pass 2
 // (alignment) then stashes uncommitted work under a named stash and checks out
-// the sprint branch per member, logging one line per member.
+// the sprint branch per member, logging one line per member. A dirty member
+// with an unmerged (conflicted) index is healed first by the Ensure Sprint
+// Branch phase's own healUnmergedIndex(), since a plain stash fails on it.
 //
 // The checkout decision is the engine's own decideEnsureBranchAction()
 // (./branch-ensure.mjs), so a relaunch keeps pushed sprint history and a
@@ -38,6 +40,7 @@
 
 import { checkMemberTopology, runGitStep, commandResultToSoftGit } from './git-topology.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
+import { healUnmergedIndex, gitErrorDetail } from './phases/ensure-sprint-branch.mjs';
 
 /** Prefix of every line this module logs, and of its refusal messages. */
 export const ALIGN_LOG_PREFIX = '[Align]';
@@ -324,15 +327,38 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     const aligned = [];
     for (const { member, decision, dirty, from } of plans) {
         let stash = null;
+        const alreadyAligned = () => aligned.map((a) => a.member).join(', ') || 'none';
         if (dirty) {
-            stash = launchAlignStashMessage(branch);
-            const stashRes = await run(`git stash push -u -m "${stash}"`, member);
-            if (!stashRes.ok) {
-                const message =
-                    `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': could not preserve its uncommitted work in a ` +
-                    `named stash (${firstLine(stashRes.error)}); its working tree was left untouched -- fix: commit or stash the ` +
-                    `work on the member by hand and relaunch. Members already aligned: ${aligned.map((a) => a.member).join(', ') || 'none'}.`;
-                return { ok: false, message, aligned };
+            // An unmerged (conflicted) index makes a plain `git stash push`
+            // fail ("needs merge"), so heal it first, exactly as Ensure Sprint
+            // Branch does. The heal stashes everything, so a healed member
+            // needs no second stash.
+            let heal;
+            try {
+                heal = await healUnmergedIndex({
+                    command: async (cmd, opts) => {
+                        const r = await run(cmd, opts.member_name);
+                        if (!r.ok && !opts.failSoft) throw new Error(r.error || 'command failed');
+                        return r;
+                    },
+                    log, member, branch, prefix: ALIGN_LOG_PREFIX, when: 'before launch alignment',
+                });
+            } catch (err) {
+                const why = err && err.message ? err.message : String(err);
+                return { ok: false, message: `${why} Members already aligned: ${alreadyAligned()}.`, aligned };
+            }
+            if (heal.healed) {
+                stash = heal.stash;
+            } else {
+                stash = launchAlignStashMessage(branch);
+                const stashRes = await run(`git stash push -u -m "${stash}"`, member);
+                if (!stashRes.ok) {
+                    const message =
+                        `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': could not preserve its uncommitted work in a ` +
+                        `named stash (git: ${gitErrorDetail(stashRes.error)}); its working tree was left untouched -- fix: resolve ` +
+                        `the error git reported on the member, then relaunch. Members already aligned: ${alreadyAligned()}.`;
+                    return { ok: false, message, aligned };
+                }
             }
         }
         const checkout = await run(decision.command, member);

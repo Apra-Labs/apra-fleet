@@ -70,11 +70,11 @@
 // red instead of landing on an unguarded site.
 // =============================================================================
 
-import { applyGuardedReopens, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
-import { applyReviewerDecision, reviewerReopenEntries } from '../decisions.mjs';
+import { applyReviewerDecision, reviewerReopenEntries, reviewerReopenReason } from '../decisions.mjs';
 import { nextLastBuildFailing } from '../red-build-integ-gate.mjs';
 
 /**
@@ -189,6 +189,8 @@ export async function runReReviewPhase({
     // "deferred scope, not reopened" outcome instead of being pulled
     // back into a sprint that no longer targets it.
     const skippedBelowGoalIds = [];
+    // The per-bead reason, normalized at the verdict boundary (dispatchReview).
+    const reasonOf = (id) => reviewerReopenReason(reReviewVerdict, id);
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
         entries: reviewerReopenEntries(reReviewVerdict, reReviewScopeIds, sprintState),
@@ -196,12 +198,16 @@ export async function runReReviewPhase({
         member: backlogMember,
         workedOnIds,
         logPrefix: 'Re-review reopenIds',
-        buildReopenCommand: ({ id }) => ({
-            cmd: `bd update ${id} --status=open`,
-            label: `Reopen ${id} per re-review verdict`,
-        }),
-        // Track per-bead reopen counts for reopen-thrash detection.
-        onReopened: ({ id }) => recordReopen(id),
+        buildReopenCommand: ({ id }) => buildReasonedReopenCommand(
+            { id, reason: reasonOf(id) },
+            { noteLabel: `Re-Review C${cycle}`, label: 'per re-review verdict' },
+        ),
+        onReopened: ({ id }) => {
+            // Track per-bead reopen counts for reopen-thrash detection.
+            recordReopen(id);
+            recordReopenApplied(sprintState, { id, reason: reasonOf(id) },
+                { site: 'Re-Review', cycle, logPrefix: 'Re-review reopened', log });
+        },
         onSkippedBelowGoal: ({ id }) => skippedBelowGoalIds.push(id),
     }));
     // A NEEDS-DECISION verdict: same handling as the per-round Review phase

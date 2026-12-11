@@ -68,8 +68,12 @@ How the driver talks to the member:
   product's own rollback steps do. The candidate's own `fleet-se-check`,
   copied to the member home, detects them (the release binary has no such verb).
 - RFS copies the release's `workflows/` and `node_modules/` (same layout) to
-  `~/supervisor-runtime` right after installing it; RBS starts its supervisor
-  from that copy (a member install has no fleet-sprint). serve.mjs imports
+  `~/supervisor-runtime` right after installing it; RBS copies it back into
+  `~/.apra-fleet` (a member install has no fleet-sprint) and starts its
+  supervisor from there: the install guard skips a supervisor run from another
+  path's fleet-sprint as another install's. The stand-in sprint's command line
+  names `~/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs` for the same reason
+  (one naming no install path is `unverified unattributed`). serve.mjs imports
   bare `@apralabs/*` packages that resolve only from a `node_modules/` next to
   `workflows/`. A supervisor that is not seen gets report notes: pid alive
   (Get-Process), `~/supervisor.log` size and tail, and the tail of the

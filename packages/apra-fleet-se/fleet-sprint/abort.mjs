@@ -32,7 +32,7 @@ import {
 import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { resolveProvider, capabilities as vcsCapabilities } from './vcs-module.mjs';
 import { raiseVcsPrForMember, PR_SKIPPED_NO_MCP_CLIENT } from './vcs-auth.mjs';
-import { buildSprintPrBody, buildKbChangesSection, buildSprintPrTitle, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
+import { buildSprintPrBody, buildKbChangesSection, buildReopenedSection, buildSprintPrTitle, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
 import {
     findDoltDivergedCause, runGitStep, sanitizePrText, stageCommandBodyMemberSide, SAFE_TEXT_RE,
 } from './runner.js';
@@ -538,6 +538,7 @@ export function buildAbortWorkSections(details) {
  *   onAuthFailure?: (info: { member: string, label: string, cmd?: string, error: string, source: 'git'|'dolt', failureKind: string }) => Promise<void>,
  *   callTool?: (name: string, args: object) => Promise<any>,
  *   kbChanges?: object|null,
+ *   reopenLog?: Array<object>,
  * }} opts
  * `kbChanges` is kbWork.kbChangesOnMerge(): a final review -- this run's, or
  * an earlier run's on the same branch -- can have committed withdrawals to
@@ -546,7 +547,7 @@ export function buildAbortWorkSections(details) {
  * exactly as the PASS/FAIL body does.
  * @returns {Promise<{ prUrl: string|null, reason: string, pushed: boolean, commitCount: number }>}
  */
-export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null, sprintName }) {
+export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null, reopenLog = [], sprintName }) {
     // Built up-front (not just at the PR-creation step further down) so the
     // SAME ApraFleet client can also resolve `member`'s VCS provider
     // (apra-fleet-417.7) for the runGitStep calls below -- avoids
@@ -694,7 +695,7 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
         // What the run did and what it left (a StalledSprintError, or any
         // typed abort whose details carry the same fields), above the abort
         // details so the error message is never the only explanation.
-        sections: [...buildAbortWorkSections(error && error.details), ...(kbChangesSection ? [kbChangesSection] : [])],
+        sections: [...buildAbortWorkSections(error && error.details), ...[buildReopenedSection(reopenLog), kbChangesSection].filter(Boolean)],
         previousBody,
         ...(limits.descriptionMaxLength ? { maxLength: limits.descriptionMaxLength } : {}),
         ...(limits.commentMaxLength ? { commentMaxLength: limits.commentMaxLength } : {}),

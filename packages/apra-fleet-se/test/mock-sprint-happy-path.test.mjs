@@ -141,8 +141,9 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
             `Expected third git commandLog entry to be the local-branch probe, got: ${JSON.stringify(run1.commandLog[firstGitIdx + 2])}`
         );
         check(
-            run1.commandLog[firstGitIdx + 3] && run1.commandLog[firstGitIdx + 3].includes(`git checkout -B ${RUN1_BRANCH}`),
-            `Expected fourth git commandLog entry to be the sprint-branch checkout (no local branch existed yet, so no tip-comparison probes), got: ${JSON.stringify(run1.commandLog[firstGitIdx + 3])}`
+            run1.commandLog[firstGitIdx + 3] && run1.commandLog[firstGitIdx + 3].includes('git ls-files -u') &&
+            run1.commandLog[firstGitIdx + 4] && run1.commandLog[firstGitIdx + 4].includes(`git checkout -B ${RUN1_BRANCH}`),
+            `Expected the unmerged-index probe then the sprint-branch checkout (no local branch existed yet, so no tip-comparison probes), got: ${JSON.stringify(run1.commandLog.slice(firstGitIdx + 3, firstGitIdx + 5))}`
         );
         // apra-fleet-eft.64.1: the Publish PR step now resolves+classifies
         // `git remote get-url origin` (isHostedGithubRemote()) BEFORE

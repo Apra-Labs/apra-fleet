@@ -461,6 +461,26 @@ export function reviewerReopenEntries(verdict, scopeIds, sprintState = null) {
 }
 
 /**
+ * The per-bead reopen reason for a reviewer / Re-Review verdict: the
+ * verdict's explicit `reopenReasons[id]` when it has one, else -- for the
+ * bead a usable NEEDS-DECISION names (the one reviewerReopenEntries() adds
+ * without a reopenReasons entry) -- "Needs operator decision: <question>".
+ * The caller still passes the result through the sanitize/cap path.
+ *
+ * @param {{ verdict: string, reopenReasons?: Record<string,string>, decision?: object }} verdict
+ * @param {string} id
+ * @returns {string}
+ */
+export function reviewerReopenReason(verdict, id) {
+    const explicit = verdict && verdict.reopenReasons && verdict.reopenReasons[id];
+    if (explicit) return explicit;
+    if (!verdict || verdict.verdict !== NEEDS_DECISION) return '';
+    const checked = validateDecisionRequest(verdict.decision);
+    if (!checked.ok || checked.decision.beadId !== String(id)) return '';
+    return `Needs operator decision: ${checked.decision.question}`;
+}
+
+/**
  * Applies a reviewer NEEDS-DECISION verdict (per-round Review and
  * Re-Review), AFTER the caller applied the verdict's reopens with
  * reviewerReopenEntries(): the named bead must be in this review's scope and

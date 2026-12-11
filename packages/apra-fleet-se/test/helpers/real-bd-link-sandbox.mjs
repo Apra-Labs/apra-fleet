@@ -10,11 +10,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec } from 'node:child_process';
 
 import { createBeadsScope } from '../../fleet-sprint/beads-scope.mjs';
 import { parseBdJson } from '../../fleet-sprint/runner.js';
 import { bdChildEnv } from './bd-replay.mjs';
+import { run, runOrThrow } from './real-bd-run.mjs';
+
+export { run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records an event
@@ -68,21 +70,6 @@ export function fileUrl(p) {
  */
 export async function enableWindowsLongPaths(sb) {
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-}
-
-/** Run `cmd` for real in `cwd`; resolves { ok, stdout, stderr } (never rejects). */
-export function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-export async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 /** The links of one clone, read with bd: { parentOf: Map, blocks: Set<'X>Y'> }. */

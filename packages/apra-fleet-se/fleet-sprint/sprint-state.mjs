@@ -207,6 +207,9 @@ export function createSprintState({ callTool, log = () => {}, createFleetApi, pu
         dispatchToolCalls: [],
         memberInit: [],
         reviewedScopeIds: new Set(),
+        // Every reviewer / Re-Review reopen actually applied this run, as
+        // {id, reason, site, cycle}; read by the PR body (pr-body.mjs).
+        reopenLog: [],
         kbUsage: createKbUsageTracker({ log, publishState }),
     };
 }
