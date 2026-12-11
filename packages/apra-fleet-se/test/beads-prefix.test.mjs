@@ -142,8 +142,8 @@ describe('beads-prefix helpers', () => {
     });
 
     test('isConfigOnlyRepair recognises only bd\'s config-only wording', () => {
-        assert.equal(isConfigOnlyRepair("DRY RUN: config prefix disagrees with issue IDs — would repair config only: 'a_b' -> 'a-b' (3 issue IDs already correct)"), true);
-        assert.equal(isConfigOnlyRepair("✓ Repaired config prefix: 'a_b' -> 'a-b' (3 issue IDs already correct, none rewritten)"), true);
+        assert.equal(isConfigOnlyRepair("DRY RUN: config prefix disagrees with issue IDs \u2014 would repair config only: 'a_b' -> 'a-b' (3 issue IDs already correct)"), true);
+        assert.equal(isConfigOnlyRepair("\u2713 Repaired config prefix: 'a_b' -> 'a-b' (3 issue IDs already correct, none rewritten)"), true);
         assert.equal(isConfigOnlyRepair("DRY RUN: would rename 3 issues from 'a-' to 'b-'"), false);
         assert.equal(isConfigOnlyRepair('Multiple prefixes detected in database ... would repair config only'), false);
     });
