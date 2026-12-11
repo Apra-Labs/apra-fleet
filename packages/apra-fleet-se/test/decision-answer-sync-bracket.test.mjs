@@ -115,9 +115,9 @@ test('mock sprint: an answer recorded while another bead runs is written and pus
                         }
                     }
                     // Keep this bead open until the answer has been applied, so
-                    // work stays runnable and the run reaches the top of the
-                    // next cycle (where the runner applies recorded answers
-                    // inside its sync bracket) instead of parking in the
+                    // work stays runnable and the run reaches the start of the
+                    // next Develop round or cycle (where the runner applies
+                    // recorded answers inside its sync bracket) instead of parking in the
                     // paused-wait path that only runs when nothing can.
                     if (recorded && !writeBracket.some((w) => w.c.includes('bd human respond'))) {
                         // Claims the close the read-back disproves: the bead keeps the

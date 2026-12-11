@@ -583,7 +583,8 @@ A sprint that is waiting on an operator decision (see
   extension. Returns as soon as the run has durably recorded the answer, not after it
   resumes or applies it: `{sprintId, decisionId, status: "recorded", released}`
   (`released` is empty: the bead is released when the answer is applied, which
-  happens at the run's next beads sync bracket or at once if it is paused).
+  happens at the start of the run's next Develop round or cycle, or at once
+  if it is paused).
   An error applying it later is shown in the log and the decisions state
   (`answerErrors`), not by this route.
   `400` (field `body` or `answer`): body not an object, or `answer` missing,
