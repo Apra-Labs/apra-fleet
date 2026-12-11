@@ -172,10 +172,16 @@ jobs:
       # never reported, however their files moved. The PR checkout is the merge
       # of the PR into its base, so this gates the tree that would land.
       # Ubuntu-only; fetch-depth 0 fetches every branch, so origin/<base_ref>
-      # and origin/main are available.
+      # and origin/main are available. A merge-queue run compares against the
+      # queue's own base commit (main plus the PRs queued ahead), not
+      # origin/main, which can be older and would count the earlier PRs'
+      # entries as this one's.
       - name: Check the knowledge bible entries this PR owns against their cited files
         if: matrix.os == 'ubuntu-latest' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: node scripts/check-kb-bible-drift.mjs --base origin/${{ github.base_ref || 'main' }} --trunk origin/main
+        env:
+          DRIFT_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref || 'main') }}
+          DRIFT_TRUNK: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || 'origin/main' }}
+        run: node scripts/check-kb-bible-drift.mjs --base "$DRIFT_BASE" --trunk "$DRIFT_TRUNK"
 
       # No PR re-checks main's own entries, so report every drifted bible
       # entry on main after each push: counts + a warning in the log, the
