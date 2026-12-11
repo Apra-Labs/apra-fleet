@@ -52,7 +52,7 @@ import { resultText } from './mcp-result.mjs';
 import { MemberPermissionConfigError } from './errors.mjs';
 import { FILE_PROBE_PRESENT, FILE_PROBE_ABSENT } from './se-posix.mjs';
 import { PROCESS_KILL_REFUSED, isProcessKillCall, isProcessKillGrant } from './process-kill-rules.mjs';
-import { redactTokenShaped } from './vcs-providers/index.mjs';
+import { redactCommandSecrets } from './vcs-providers/index.mjs';
 import { redactUrlUserinfo } from './vcs-auth.mjs';
 
 /**
@@ -536,25 +536,33 @@ function grantAllowsCall(grant, item) {
 
 /** Longest first-line excerpt of a refused call's target in log/reason text. */
 export const REFUSED_CALL_SUMMARY_MAX = 160;
+/** Longest first-line prefix the summary masks before cutting it. */
+const REFUSED_CALL_SCAN_MAX = 4096;
 
 /**
  * A one-line, log-safe summary of a refused call's target (e.g. a shell
- * command): its first line, URL userinfo and token-shaped runs masked, cut to
- * REFUSED_CALL_SUMMARY_MAX, plus ` (+N more lines, M chars)` when anything was
- * dropped (N extra lines, M the full target length). Masking runs before the
- * cut so a cut can never leave a partial token unmasked. Log and reason text
- * only: grant matching always uses the full target.
+ * command): its first non-empty line, with URL userinfo and credentials
+ * masked (redactCommandSecrets), cut to REFUSED_CALL_SUMMARY_MAX, plus
+ * ` (+N more lines, M chars)` when anything was dropped (N other lines, M the
+ * full target length; trailing newlines are not lines). Masking runs before
+ * the cut so a cut can never leave a partial token unmasked. Log and reason
+ * text only: grant matching always uses the full target.
  * @param {string} target
  * @returns {string}
  */
 export function summarizeRefusedTarget(target) {
-    const full = String(target ?? '').replace(/\r\n?/g, '\n');
+    const full = String(target ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
     const lines = full.split('\n');
-    const first = redactTokenShaped(redactUrlUserinfo(lines[0].replace(/[^\x20-\x7e]+/g, ' '))).trim();
+    let firstLine = lines.find((l) => l.trim() !== '') ?? '';
+    // Mask only a bounded prefix (keeps the masking regexes cheap on a huge
+    // line); its trailing partial word is dropped so no cut token survives.
+    const preCut = firstLine.length > REFUSED_CALL_SCAN_MAX;
+    if (preCut) firstLine = firstLine.slice(0, REFUSED_CALL_SCAN_MAX).replace(/\S*$/, '');
+    const first = redactCommandSecrets(redactUrlUserinfo(firstLine.replace(/[^\x20-\x7e]+/g, ' '))).trim();
     const extra = lines.length - 1;
-    const cut = first.length > REFUSED_CALL_SUMMARY_MAX;
-    const shown = cut ? `${first.slice(0, REFUSED_CALL_SUMMARY_MAX - 3)}...` : first;
-    return cut || extra > 0 ? `${shown} (+${extra} more lines, ${full.length} chars)` : shown;
+    const cut = preCut || first.length > REFUSED_CALL_SUMMARY_MAX;
+    const shown = first.length > REFUSED_CALL_SUMMARY_MAX ? `${first.slice(0, REFUSED_CALL_SUMMARY_MAX - 3)}...` : (preCut ? `${first}...` : first);
+    return cut || extra > 0 ? `${shown} (+${extra} more ${extra === 1 ? 'line' : 'lines'}, ${full.length} chars)` : shown;
 }
 
 /** A refused call for log/reason text: `Tool "<one-line summary>"`. */
@@ -562,8 +570,12 @@ export const describeRefusedCall = (d) => (d.target ? `${d.action} "${summarizeR
 const describeCall = describeRefusedCall;
 /** The full, unsummarized call: a machine value (e.g. `refusedRules`), never log text. */
 const fullCall = (d) => (d.target ? `${d.action} "${d.target}"` : d.action);
-/** Grant rules for log/reason text, each summarized like a refused target. */
-const describeRules = (rules) => rules.map(summarizeRefusedTarget).join(', ');
+// A prefix grant rule (`Tool(cmd:*)`, a bare tool) names a command, not a
+// secret: shown as is. Any other rule (an exact-command rule, a refused call)
+// carries a target, so it is summarized like one.
+const PREFIX_RULE_RE = /^[A-Za-z0-9_.-]+(?:\([^()\r\n]{0,200}:\*\))?$/;
+/** Grant rules for log/reason text. */
+const describeRules = (rules) => rules.map((r) => (PREFIX_RULE_RE.test(r) ? r : summarizeRefusedTarget(r))).join(', ');
 
 /**
  * Builds the dispatch engine's `onPermissionDenied` hook: a PROGRESSIVE heal

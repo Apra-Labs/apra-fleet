@@ -10,7 +10,8 @@ import { AgentDispatchError } from '@apralabs/apra-fleet-workflow';
 
 import { dispatchRole } from '../fleet-sprint/dispatch-role.mjs';
 import { MemberPermissionDeniedError } from '../fleet-sprint/errors.mjs';
-import { createPermissionDenialHeal } from '../fleet-sprint/member-provisioning.mjs';
+import { createPermissionDenialHeal, summarizeRefusedTarget } from '../fleet-sprint/member-provisioning.mjs';
+import { redactTokenShaped, prResponseExcerpt } from '../fleet-sprint/vcs-providers/index.mjs';
 import { createRecordingCtx, ROLE_CALL_OPTS, BINDINGS } from './helpers/dispatch-role-harness.mjs';
 
 const FAKE_BEARER = 'Fk' + 'x9Q'.repeat(12);
@@ -117,4 +118,92 @@ test('the dispatch failure message names the refused call by its summary; its ac
         assert.deepEqual(err.actions, [`Bash "${HEREDOC}"`]);
         return true;
     });
+});
+
+// Fake values only, built at runtime so no literal credential is committed.
+const FAKE = 'fk' + 'Val' + '42'.repeat(3);
+
+test('command-shaped credentials on the first line are masked', () => {
+    const cases = [
+        [`GITHUB_TOKEN=${FAKE} gh pr list`, 'GITHUB_TOKEN=*** gh pr list'],
+        [`AWS_SECRET_ACCESS_KEY=${FAKE} aws s3 ls`, 'AWS_SECRET_ACCESS_KEY=*** aws s3 ls'],
+        [`DB_PASSWORD=${FAKE} ./migrate`, 'DB_PASSWORD=*** ./migrate'],
+        [`MY_API_KEY=${FAKE} node run.js`, 'MY_API_KEY=*** node run.js'],
+        [`export PASSWORD="${FAKE} x" && make`, 'export PASSWORD=*** && make'],
+        [`run token='${FAKE}' now`, 'run token=*** now'],
+        [`mysql --password ${FAKE} db`, 'mysql --password *** db'],
+        [`mysql --password=${FAKE} db`, 'mysql --password=*** db'],
+        [`tool --token ${FAKE} go`, 'tool --token *** go'],
+        [`curl -u someuser:${FAKE} https://example.invalid/x`, 'curl -u someuser:*** https://example.invalid/x'],
+        [`curl -H "X-Api-Key: ${FAKE}" https://example.invalid/x`, 'curl -H "X-Api-Key: ***" https://example.invalid/x'],
+        [`curl -H "Private-Token: ${FAKE}" https://example.invalid/x`, 'curl -H "Private-Token: ***" https://example.invalid/x'],
+        [`curl -H "Authorization: token ${FAKE}" https://example.invalid/x`, 'curl -H "Authorization: ***" https://example.invalid/x'],
+    ];
+    for (const [cmd, want] of cases) {
+        const got = summarizeRefusedTarget(cmd);
+        assert.equal(got, want, cmd);
+        assert.ok(!got.includes(FAKE), got);
+    }
+    // Plain commands are untouched.
+    for (const cmd of ['git push -u origin HEAD:refs/heads/x', 'npm test -- --grep token', 'echo PWD is set']) {
+        assert.equal(summarizeRefusedTarget(cmd), cmd);
+    }
+});
+
+test('the PR-excerpt masker keeps its behaviour', () => {
+    // redactCommandSecrets is a separate rule; redactTokenShaped and
+    // prResponseExcerpt do not gain the command-shaped patterns.
+    assert.equal(redactTokenShaped(`GITHUB_TOKEN=${FAKE}`), `GITHUB_TOKEN=${FAKE}`);
+    assert.equal(prResponseExcerpt(`password=${FAKE} ok`), 'password=*** ok');
+});
+
+test('a long adversarial line is summarized in linear time', () => {
+    const lines = [
+        'A_'.repeat(50000) + '=',
+        'X-' + 'a-'.repeat(50000) + ':',
+        '-u ' + 'a'.repeat(100000),
+        '--password'.repeat(10000),
+        'Token'.repeat(20000) + '=',
+    ];
+    for (const line of lines) {
+        const t0 = Date.now();
+        const got = summarizeRefusedTarget(line);
+        const ms = Date.now() - t0;
+        assert.ok(ms < 1000, `took ${ms}ms on a ${line.length}-char line`);
+        assert.ok(got.length < 220 && !/[\r\n]/.test(got), got.slice(0, 240));
+    }
+});
+
+test('an empty first line: the first non-empty line names the call', () => {
+    assert.equal(summarizeRefusedTarget('\r\n  \nnpm test\nnpm run lint'), 'npm test (+3 more lines, 25 chars)');
+});
+
+test('a trailing newline is not an extra line; one dropped line is singular', () => {
+    assert.equal(summarizeRefusedTarget('git log\n'), 'git log');
+    assert.equal(summarizeRefusedTarget('git log\r\n\r\n'), 'git log');
+    assert.equal(summarizeRefusedTarget('git log\ngit status'), 'git log (+1 more line, 18 chars)');
+});
+
+test('grant rules are shown as is, not masked; an exact-command rule is summarized', async () => {
+    const longName = 'build' + 'Target'.repeat(6);
+    const grant = `Bash(npm run ${longName}:*)`;
+    const callTool = async (name, args) => {
+        if (args.dry_run) return { content: [{ type: 'text', text: JSON.stringify({ dry_run: true, mode: args.role, stacks: [], allow: ['Bash(npm:*)'] }) }] };
+        return { content: [{ type: 'text', text: 'ok' }] };
+    };
+    const logs = [];
+    const heal = createPermissionDenialHeal({ callTool, memberRoles: () => ['doer'], log: (l) => logs.push(l) });
+    const res = await heal({ member: 'dev', role: 'doer', denial: denialOf(`npm run ${longName}`, [grant]) });
+    assert.equal(res.healed, true);
+    assert.ok(logs.some((l) => l.includes(`granted ${grant}`)), logs.join('\n'));
+
+    const exact = `Bash(python3 - <<'EOF'\npassword=${FAKE}\nEOF)`;
+    const heal2 = createPermissionDenialHeal({ callTool: async (n, a) => (a.dry_run
+        ? { content: [{ type: 'text', text: JSON.stringify({ dry_run: true, mode: a.role, stacks: [], allow: ['Read'] }) }] }
+        : { content: [{ type: 'text', text: 'ok' }] }), memberRoles: () => ['doer'] });
+    const out = await heal2({ member: 'dev', role: 'doer', denial: denialOf(`python3 - <<'EOF'\npassword=${FAKE}\nEOF`, [exact]) });
+    assert.equal(out.step, 'no_progress');
+    assert.deepEqual(out.rejectedGrants, [exact], 'the machine value keeps the full rule');
+    assert.ok(!/[\r\n]/.test(out.reason) && !out.reason.includes(FAKE), out.reason);
+    assert.ok(out.reason.includes('(+2 more lines,'), out.reason);
 });

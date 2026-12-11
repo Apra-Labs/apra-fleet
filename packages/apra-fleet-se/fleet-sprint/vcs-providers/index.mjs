@@ -788,6 +788,35 @@ export function redactTokenShaped(text) {
     return out;
 }
 
+// Command-shaped credentials (log text naming a shell command). Every
+// repeated prefix is length-bounded so a long adversarial line stays linear.
+const SECRET_WORD = '(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)';
+const COMMAND_SECRET_RES = [
+    // KEY=value, KEY="value", KEY='value', where KEY ends in a secret word
+    // (GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=, DB_PASSWORD=).
+    [new RegExp(`(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}${SECRET_WORD})(\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s"'&;|]+)`, 'gi'), '$1$2***'],
+    // --password x, --password=x, --token x, --api-key x ...
+    [/(--(?:password|passwd|token|secret|api-?key|access-?token|auth-?token))(=|\s+)(?:"[^"]*"|'[^']*'|[^\s"'&;|]+)/gi, '$1$2***'],
+    // curl -u user:pw / --user user:pw
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))(["']?)([^\s:"']{1,256}):[^\s"']+/g, '$1$2$3:***'],
+    // Authorization: ..., X-Api-Key: ..., Some-Token: ... (up to a quote or line end)
+    [/(?<![A-Za-z0-9-])((?:Proxy-)?Authorization|X-[A-Za-z0-9-]{0,64}(?:Key|Token|Secret)|[A-Za-z0-9-]{0,64}-Token)(\s*:\s*)[^"'\r\n]+/gi, '$1$2***'],
+];
+
+/**
+ * `text` (a shell command line, for log text) with command-shaped credentials
+ * masked -- secret-named KEY=value pairs (quoted or not), --password/--token
+ * style flags, curl -u user:pw, credential headers -- then every token-shaped
+ * run (redactTokenShaped).
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactCommandSecrets(text) {
+    let out = String(text ?? '');
+    for (const [re, to] of COMMAND_SECRET_RES) out = out.replace(re, to);
+    return redactTokenShaped(out);
+}
+
 /**
  * A short, log-safe excerpt of a response body: whitespace collapsed,
  * non-ASCII/control characters replaced, URL userinfo redacted (through the
