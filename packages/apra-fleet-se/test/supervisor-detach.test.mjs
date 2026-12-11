@@ -20,17 +20,20 @@ import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
 import { stripDetachArgs } from '../src/supervisor/detach.mjs';
+import { createProcessTracker } from './helpers/owned-pids.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVE_BIN = path.join(__dirname, '../bin/serve.mjs');
 const SE_PKG_ROOT = path.join(__dirname, '..');
 
-const startedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const startedPids = createProcessTracker();
 const tmpDirs = [];
 const cleanups = [];
 
 after(async () => {
-    for (const pid of startedPids) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    startedPids.killAll();
     for (const c of cleanups) await c();
     for (const d of tmpDirs) await fsp.rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
 });
@@ -83,7 +86,7 @@ test('--detach returns after /api/health answers with the child pid, and the chi
         timeout: scaledTimeout(90000, { concurrency: TEST_CONCURRENCY }),
     });
     const m = /pid (\d+), port (\d+)/.exec(r.stdout || '');
-    if (m) startedPids.add(Number(m[1]));
+    if (m) startedPids.track(Number(m[1]));
     assert.equal(r.status, 0, `launcher exit: ${r.stdout}\n${r.stderr}`);
     assert.ok(m, `launcher must print pid/port: ${r.stdout}`);
     const childPid = Number(m[1]);
@@ -99,7 +102,7 @@ test('--detach returns after /api/health answers with the child pid, and the chi
 
     // Teardown: stop only the child we started.
     process.kill(childPid, 'SIGKILL');
-    startedPids.delete(childPid);
+    startedPids.forget(childPid);
 });
 
 test('--detach with the port taken by another process exits non-zero naming the reason and leaves no child', async () => {

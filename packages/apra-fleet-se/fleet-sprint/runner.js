@@ -4386,6 +4386,11 @@ async function runSprintCycle(context) {
         const doerPool = getMembersForRole(ROLE_DOER);
 
         while (devRounds < 3) {
+            // Answers recorded while the previous round ran are applied (and
+            // pushed) now, inside a sync bracket, so the released bead is in
+            // this round's ready set instead of waiting for the next cycle.
+            await applyRecordedDecisionAnswers();
+
             // Same stable ordering and doer-dispatchability filter as
             // `readyBeads` above, and both must apply HERE too: this in-loop
             // list is the one that actually feeds the streak-assignment prompt

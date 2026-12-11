@@ -343,6 +343,12 @@ test('mock sprint: a reviewer NEEDS-DECISION reopens the closed bead, sets it as
         assert.notEqual(work.status, 'closed', 'the bead was reopened');
         check(!(work.labels || []).includes('human'), 'the work bead is never labelled human');
         check(work.notes.includes(QUESTION), 'notes carry the request');
+        // The reopen itself carries the decision question as its reason (never the generic fallback).
+        const reopenCmd = scenario.commandLog.find((c) => c.startsWith(`bd update ${x} --status=open`) && c.includes('--append-notes'));
+        check(reopenCmd && reopenCmd.includes('Needs operator decision: The sign-out end-to-end test'), `reopen note carries the decision reason: ${reopenCmd}`);
+        check(!reopenCmd.includes('no usable reason'), 'no generic fallback note');
+        check(!scenario.logs.some((m) => m.includes('no reason recorded')), 'no missing-reason WARN');
+        check(scenario.logs.some((m) => m.includes('WARN') && m.includes(`Reviewer reopened ${x}`) && m.includes('Needs operator decision')), 'WARN line carries the decision reason');
         const decisionBead = scenario.finalBeadsById.get(rec.decisionBeadId);
         check(decisionBead && (decisionBead.labels || []).includes('human'), 'decision bead labelled human');
         const doersOnX = doerDispatches(scenario).filter((d) => assignedIds(d).includes(x));

@@ -1420,10 +1420,14 @@ async function replaceFullInstall(
       const found = fleetSeLines(r.stdout);
       // A live sprint refuses up front; an idle supervisor is stopped next.
       if (found.some(l => l.startsWith('FLEET_SE sprint '))) {
-        // An unverified sprint is a live lock pid whose command line could not be read.
+        // An unverified sprint is a live lock pid whose command line could not be
+        // read, or (unattributed) was read but names no path under the install.
         const stale = found.filter(l => l.startsWith('FLEET_SE sprint ') && / unverified( |$)/.test(l)).map(l => {
           const pid = /pid=(\d+)/.exec(l)?.[1] ?? '?';
           const lock = / lock=(.+)$/.exec(l)?.[1];
+          if (/ unattributed( |$)/.test(l)) {
+            return `pid ${pid} is a fleet-sprint run whose command line names no path under the member's install, so it cannot be ruled out as a sprint of that install; stop it, or, if it is not a fleet-sprint (a stale lock whose pid was reused), delete the lock file ${lock ?? 'named by fleet-se-check'} on the member, then run replace-full again`;
+          }
           return `pid ${pid}'s command line could not be read; if it is not a fleet-sprint (a stale lock whose pid was reused), delete the lock file ${lock ?? 'named by fleet-se-check'} on the member, then run replace-full again`;
         });
         return failedAt(step.name, `fleet-sprint work is running on the member (${found.join('; ')})${stale.length > 0 ? `. ${stale.join('. ')}` : ''}`);

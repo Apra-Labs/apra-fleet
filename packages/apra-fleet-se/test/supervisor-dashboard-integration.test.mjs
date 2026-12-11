@@ -18,6 +18,7 @@ import { createSprintController, registerSprintRoutes } from '../src/supervisor/
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
 import { createHistoryView, registerHistoryViewRoutes } from '../src/supervisor/history-view.mjs';
 import { createSupervisor } from '../src/supervisor/server.mjs';
+import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
 // apra-fleet-eft.6.6 -- dashboard integration: stack, backlog exclusion,
@@ -47,23 +48,23 @@ const VIEWER_FIXTURE = path.join(__dirname, 'fixtures/dashboard/viewer-child.mjs
 const silentLogger = { log() {}, error() {} };
 
 // -- global pid/tmp-dir cleanup: tracked regardless of pass/fail -------------
-/** @type {Set<number>} */
-const spawnedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const spawned = createProcessTracker();
 /** @type {Set<string>} */
 const tmpDirs = new Set();
 
-function track(pid) {
-    if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
-    return pid;
+/** Track a ChildProcess (preferred: killed via its handle) or a bare pid. */
+function track(procOrPid) {
+    return spawned.track(procOrPid);
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function forceKill(procOrPid) {
+    killOwned(procOrPid);
 }
 
 after(async () => {
-    for (const pid of spawnedPids) forceKill(pid);
-    spawnedPids.clear();
+    spawned.killAll();
     for (const dir of tmpDirs) {
         // eslint-disable-next-line no-await-in-loop
         await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});

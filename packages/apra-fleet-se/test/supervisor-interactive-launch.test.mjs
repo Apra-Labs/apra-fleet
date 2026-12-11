@@ -38,18 +38,21 @@ import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
 import { detachSupervisor } from '../src/supervisor/detach.mjs';
 import { serveMain } from '../bin/serve.mjs';
+import { createProcessTracker } from './helpers/owned-pids.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVE_BIN = path.join(__dirname, '../bin/serve.mjs');
 const SE_PKG_ROOT = path.join(__dirname, '..');
 const T = (ms) => scaledTimeout(ms, { concurrency: TEST_CONCURRENCY });
 
-const startedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const startedPids = createProcessTracker();
 const tmpDirs = [];
 const cleanups = [];
 
 after(async () => {
-    for (const pid of startedPids) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    startedPids.killAll();
     for (const c of cleanups) await c();
     for (const d of tmpDirs) await fsp.rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
 });
@@ -115,7 +118,7 @@ async function shutdownAndWait(port, pid) {
     const r = await request(port, 'POST', '/api/shutdown');
     assert.ok(r && r.status === 200, `POST /api/shutdown answered ${r ? r.status : 'nothing'}`);
     await waitFor(() => !alive(pid), { timeoutMs: T(20000), label: `pid ${pid} to exit after /api/shutdown` });
-    startedPids.delete(pid);
+    startedPids.forget(pid);
 }
 
 /** argv that runs `cmd args...` under a pseudo-terminal via script(1), or null. */
@@ -164,12 +167,12 @@ test('1. POSIX pty: a no-flag launch detaches, and the supervisor survives the l
     const [cmd, args] = ptyArgv(process.execPath, [SERVE_BIN, '--port', String(port), '--beads-dir', fx.dir]);
     // Own process group so the whole launcher group can be hung up afterwards.
     const launcher = spawn(cmd, args, { cwd: SE_PKG_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    startedPids.add(launcher.pid);
+    startedPids.track(launcher.pid);
     const io = collect(launcher);
     const { status } = await withTimeout(io.closed, T(90000), () => `launcher did not exit; output: ${io.out()}`);
     const m = /pid (\d+), port (\d+)/.exec(io.out());
-    startedPids.delete(launcher.pid);
-    if (m) startedPids.add(Number(m[1]));
+    startedPids.forget(launcher.pid);
+    if (m) startedPids.track(Number(m[1]));
     assert.equal(status, 0, `launcher exit 0: ${io.out()}\n${io.err()}`);
     assert.match(io.out(), /interactive console detected/, 'the default (no flag) took the detach path');
     assert.ok(m, `launcher printed the detached pid: ${io.out()}`);
@@ -206,7 +209,7 @@ test('1w. injected seam: platform=win32 with TTY streams takes the real detach p
             stdio: { stdin: { isTTY: true }, stdout: { isTTY: true } },
             detachSupervisor: async (opts) => {
                 result = await detachSupervisor({ ...opts, out: () => {} });
-                if (result.pid) startedPids.add(result.pid);
+                if (result.pid) startedPids.track(result.pid);
                 return result;
             },
         });
@@ -228,7 +231,7 @@ test('2. a non-TTY launch (pipes) stays in the foreground: the spawned process i
     const serve = spawn(process.execPath, [SERVE_BIN, '--port', String(port), '--beads-dir', fx.dir], {
         cwd: SE_PKG_ROOT, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
-    startedPids.add(serve.pid);
+    startedPids.track(serve.pid);
     const io = collect(serve);
     const h = await waitFor(() => health(port), { timeoutMs: T(30000), label: 'foreground supervisor /api/health' });
     assert.equal(h.pid, serve.pid, 'no respawn: the launched process answers with its own pid');
@@ -244,10 +247,10 @@ test('3. --foreground under a pty stays in the foreground', async (t) => {
     const { fx, port, env } = await sandbox();
     const [cmd, args] = ptyArgv(process.execPath, [SERVE_BIN, '--foreground', '--port', String(port), '--beads-dir', fx.dir]);
     const launcher = spawn(cmd, args, { cwd: SE_PKG_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    startedPids.add(launcher.pid);
+    startedPids.track(launcher.pid);
     const io = collect(launcher);
     const h = await waitFor(() => health(port), { timeoutMs: T(30000), label: '--foreground supervisor /api/health' });
-    startedPids.add(h.pid);
+    startedPids.track(h.pid);
     assert.ok(alive(launcher.pid), 'the launcher keeps running: it did not hand off to a detached child');
     const ppid = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(h.pid)], { encoding: 'utf8' }).trim());
     assert.equal(ppid, launcher.pid, 'the serving process is the pty launcher\'s own child');
@@ -255,5 +258,5 @@ test('3. --foreground under a pty stays in the foreground', async (t) => {
 
     await shutdownAndWait(port, h.pid);
     await withTimeout(io.closed, T(15000), () => 'pty launcher did not exit after shutdown');
-    startedPids.delete(launcher.pid);
+    startedPids.forget(launcher.pid);
 });

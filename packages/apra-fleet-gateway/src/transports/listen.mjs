@@ -27,14 +27,23 @@ export function createListenTransport({
     throw new Error(`transport.host ${host} is not a loopback address: set transport.public to true (CLI: --public) to accept connections from the network`);
   }
 
+  // 413 without "Connection: close": closing while the client is still uploading resets the
+  // socket and the client sees ECONNRESET instead of the 413. The unread rest of the body is
+  // discarded, and a client that never finishes is cut off after a grace period.
+  function refuse(req, res) {
+    res.writeHead(413, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'payload_too_large', limit: maxBodyBytes }));
+    req.resume();
+    const t = setTimeout(() => req.destroy(), 10_000);
+    t.unref();
+    req.on('close', () => clearTimeout(t));
+  }
+
   async function onRequest(req, res) {
     // Oversized bodies: refused by declared length before reading, otherwise while reading.
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > maxBodyBytes) {
-      res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
-      res.end(JSON.stringify({ error: 'payload_too_large', limit: maxBodyBytes }));
-      req.resume();
-      return;
+      return refuse(req, res);
     }
     // -> Buffer, null (too big) or undefined (the client went away)
     const body = await new Promise((resolve) => {
@@ -54,9 +63,7 @@ export function createListenTransport({
     });
     if (body === undefined) return res.destroy();
     if (body === null) {
-      res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
-      res.end(JSON.stringify({ error: 'payload_too_large', limit: maxBodyBytes }));
-      return;
+      return refuse(req, res);
     }
     const raw = String(req.url || '/');
     let target = raw;
