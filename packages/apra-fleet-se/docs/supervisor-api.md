@@ -582,9 +582,11 @@ A sprint that is waiting on an operator decision (see
   string, length-capped), proxies the answer to the child's decisions
   extension. Returns as soon as the run has durably recorded the answer, not after it
   resumes or applies it: `{sprintId, decisionId, status: "recorded", released}`
-  (`released` is empty: the bead is released when the answer is applied, which
-  happens at the start of the run's next Develop round or cycle, or at once
-  if it is paused).
+  (`released` is empty: the bead is released when the answer is applied. A
+  run paused on the decision itself (`runState` `paused-awaiting-decision`)
+  resumes and applies it at once; otherwise it is applied at the start of the
+  run's next Develop round or cycle, so a run under an operator Pause applies
+  it only after it is resumed and reaches that point).
   An error applying it later is shown in the log and the decisions state
   (`answerErrors`), not by this route.
   `400` (field `body` or `answer`): body not an object, or `answer` missing,
