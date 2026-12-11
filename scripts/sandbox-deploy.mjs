@@ -518,15 +518,16 @@ export async function smoke(sprintId, { home = os.homedir() } = {}) {
   return health;
 }
 
-/** Kill only a process this recipe can prove is its own. Returns a problem
- *  string, or null when the process is gone. */
-async function stopOwned({ label, pid, port, healthPath, expectedPid }) {
+/** Kill only a process this recipe can prove is its own: it must answer
+ *  `healthPath` on `port` with its own pid. A recorded pid alone proves
+ *  nothing -- pids are reused, so it may now name an unrelated process.
+ *  Returns a problem string, or null when the process is gone. */
+async function stopOwned({ label, pid, port, healthPath }) {
   if (!pid || !isPidAlive(pid)) return null;
   const health = port ? await getJson(`http://127.0.0.1:${port}${healthPath}`) : null;
   const answersAsSelf = health && String(health.pid) === String(pid);
-  const isRecorded = expectedPid && String(pid) === String(expectedPid);
-  if (!answersAsSelf && !isRecorded) {
-    return `${label}: pid ${pid} is alive but is neither the pid this recipe launched nor answering ${healthPath} on ${port} -- not killing a process that may not be ours`;
+  if (!answersAsSelf) {
+    return `${label}: pid ${pid} is alive but is not answering ${healthPath} on ${port} as itself -- not killing a process that may not be ours; check pid ${pid} yourself`;
   }
   if (await stopPid(pid)) return null;
   return `${label}: pid ${pid} is still alive after SIGTERM/SIGKILL`;
@@ -553,7 +554,7 @@ export async function teardown(sprintId, { home = os.homedir(), foreignPorts = [
       await postJson(`http://127.0.0.1:${supervisorPort}/api/shutdown`);
       await waitForExit(values.SUPERVISOR_PID, 5000);
     }
-    const p = await stopOwned({ label: 'supervisor', pid: values.SUPERVISOR_PID, port: supervisorPort, healthPath: '/api/health', expectedPid: values.SUPERVISOR_PID });
+    const p = await stopOwned({ label: 'supervisor', pid: values.SUPERVISOR_PID, port: supervisorPort, healthPath: '/api/health' });
     if (p) problems.push(p);
   }
 
@@ -562,7 +563,7 @@ export async function teardown(sprintId, { home = os.homedir(), foreignPorts = [
   const info = readJsonFile(path.join(values.APRA_FLEET_DATA_DIR || '', 'server.json'));
   const candidates = [...new Set([info?.pid, values.MCP_PID].filter(Boolean).map(String))];
   for (const pid of candidates) {
-    const p = await stopOwned({ label: 'fleet server', pid, port: fleetPort, healthPath: '/health', expectedPid: values.MCP_PID });
+    const p = await stopOwned({ label: 'fleet server', pid, port: fleetPort, healthPath: '/health' });
     if (p) problems.push(p);
   }
 

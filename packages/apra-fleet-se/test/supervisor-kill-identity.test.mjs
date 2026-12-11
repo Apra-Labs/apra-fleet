@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
 import { createHistory, HISTORY_FILENAME } from '../src/supervisor/history.mjs';
 import { createReconciler, killPid } from '../src/supervisor/reconcile.mjs';
-import { readProcessCommandLine, commandLineHasArg, verifySprintChild } from '../src/supervisor/process-identity.mjs';
+import { readProcessCommandLine, commandLineHasArg, verifySprintChild, psCommandLineArgs } from '../src/supervisor/process-identity.mjs';
 
 const TIMEOUT = 90_000;
 const children = [];
@@ -59,6 +59,27 @@ describe('process identity: command-line match', () => {
         const own = await readProcessCommandLine(process.pid);
         assert.ok(own && own.toLowerCase().includes('node'), String(own));
         assert.equal(await readProcessCommandLine(2147483646), null);
+    });
+
+    test('on macOS the ps reader asks for the unlimited-width command line', async () => {
+        assert.deepEqual(psCommandLineArgs(42).slice(0, 1), ['-ww']);
+        let seen = null;
+        const execFile = async (file, args) => { seen = [file, ...args]; return { stdout: 'node cli.mjs --run-id sp-1\n' }; };
+        assert.equal(await readProcessCommandLine(42, 'darwin', { execFile }), 'node cli.mjs --run-id sp-1');
+        assert.ok(seen && seen[0] === 'ps' && seen.includes('-ww'), String(seen));
+    });
+
+    test('a long command line is read whole, so --run-id at its end still matches', { timeout: TIMEOUT }, async () => {
+        const child = spawnIdle(['--pad', 'x'.repeat(4000), '--run-id', 'sp-long-1']);
+        const cmd = await readProcessCommandLine(child.pid);
+        assert.ok(cmd && commandLineHasArg(cmd, '--run-id', 'sp-long-1'), `length ${cmd && cmd.length}`);
+        if (process.platform !== 'win32') {
+            // The ps path itself (the reader macOS uses), on any POSIX host.
+            const viaPs = await readProcessCommandLine(child.pid, 'darwin');
+            assert.ok(viaPs && commandLineHasArg(viaPs, '--run-id', 'sp-long-1'), `ps length ${viaPs && viaPs.length}`);
+        }
+        assert.equal(await killPid(child.pid, { sprintId: 'sp-long-1' }), true);
+        assert.equal(await waitDead(child.pid), true);
     });
 
     test('a dead pid is reported gone', { timeout: TIMEOUT }, async () => {

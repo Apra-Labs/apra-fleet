@@ -59,9 +59,15 @@ function trimmedOrNull(out) {
     return s.length > 0 ? s : null;
 }
 
-async function readViaPs(pid) {
+/** `ps` arguments for a pid's full command line. `-ww` lifts the column
+ *  limit: a cut line would drop `--run-id` and refuse every kill. */
+export function psCommandLineArgs(pid) {
+    return ['-ww', '-o', 'command=', '-p', String(pid)];
+}
+
+async function readViaPs(pid, exec = execFileAsync) {
     try {
-        const { stdout } = await execFileAsync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf-8', windowsHide: true, timeout: 10_000 });
+        const { stdout } = await exec('ps', psCommandLineArgs(pid), { encoding: 'utf-8', windowsHide: true, timeout: 10_000 });
         return trimmedOrNull(stdout);
     } catch {
         return null;
@@ -88,9 +94,10 @@ ${NATIVE_CMDLINE_CS}
  * read (no such pid, access denied, reader missing). Never uses WMI.
  * @param {number} pid
  * @param {NodeJS.Platform} [platform]
+ * @param {{ execFile?: Function }} [deps] promisified execFile, for tests
  * @returns {Promise<string|null>}
  */
-export async function readProcessCommandLine(pid, platform = process.platform) {
+export async function readProcessCommandLine(pid, platform = process.platform, deps = {}) {
     if (!Number.isInteger(pid) || pid <= 0) return null;
     if (platform === 'win32') return readViaWindowsNative(pid);
     if (platform === 'linux') {
@@ -99,7 +106,7 @@ export async function readProcessCommandLine(pid, platform = process.platform) {
             if (cmd.length > 0) return cmd;
         } catch { /* fall back to ps */ }
     }
-    return readViaPs(pid);
+    return readViaPs(pid, deps.execFile);
 }
 
 function escapeRegExp(s) {
