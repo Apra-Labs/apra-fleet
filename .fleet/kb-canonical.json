@@ -1894,7 +1894,7 @@
         "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
         "packages/apra-fleet-se/fleet-sprint/beads-identity-check.mjs": "10832cc5efb1728b889edbdda4a041fbefb8097a",
         "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "4f3e42a59f097c20da7224f40f85889dea64d786",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de"
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "f508c076a39f98b6a3aafb9da6682238a8ebef8c"
       }
     },
     {
@@ -2224,7 +2224,7 @@
       "updated_at": "2026-11-26T03:02:16.392Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "f508c076a39f98b6a3aafb9da6682238a8ebef8c",
         "packages/apra-fleet-se/test/mock-sprint-kb-post-harvest-recheck.test.mjs": "7308dcd6410c6258ba647cc21f77f776d497ae5f"
       }
     },
@@ -2643,7 +2643,7 @@
       "source_file_hashes": {
         "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
         "src/cli/uninstall.ts": "e3c403a9671d24797b98eb563babddf38e65b310",
-        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71",
+        "src/services/member-fleet-install.ts": "204d9e5da2b9f7b4d2cf0afb382e79b936495808",
         "tests/integration/member-host/lib/rollback.mjs": "700f72950180c08ea1e0f8ece4b391dd00db044a"
       }
     },
@@ -4778,7 +4778,7 @@
       "confidence": "CONFIRMED",
       "updated_at": "2026-11-25T18:33:04.247Z",
       "source_file_hashes": {
-        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71"
+        "src/services/member-fleet-install.ts": "204d9e5da2b9f7b4d2cf0afb382e79b936495808"
       }
     },
     {
@@ -5641,7 +5641,7 @@
       "updated_at": "2026-11-25T22:48:33.576Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs": "e3e0e0b85668c4d7d11bf39127299b2911178a5a",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "3693ba1e8f6803ef4c9a638e9d3c1940d0e230de",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "f508c076a39f98b6a3aafb9da6682238a8ebef8c",
         "packages/apra-fleet-se/test/mock-sprint-analysis-persisted.test.mjs": "7e7b6cac58d8a7063a71acccb6d0c653e2695f72"
       }
     },
@@ -6040,7 +6040,7 @@
       "updated_at": "2026-11-26T07:42:24.871Z",
       "source_file_hashes": {
         "src/cli/uninstall.ts": "e3c403a9671d24797b98eb563babddf38e65b310",
-        "src/services/member-fleet-install.ts": "d9e697341f3abb170d4e8828fca13367b9659f71"
+        "src/services/member-fleet-install.ts": "204d9e5da2b9f7b4d2cf0afb382e79b936495808"
       }
     },
     {
