@@ -792,13 +792,17 @@ export function redactTokenShaped(text) {
 // repeated prefix is length-bounded so a long adversarial line stays linear.
 const SECRET_WORD = '(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)';
 const COMMAND_SECRET_RES = [
+    // A quoted value with no closing quote (cut text, or a value that runs
+    // onto later lines) is masked to the end of the text.
     // KEY=value, KEY="value", KEY='value', where KEY ends in a secret word
     // (GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=, DB_PASSWORD=).
-    [new RegExp(`(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}${SECRET_WORD})(\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s"'&;|]+)`, 'gi'), '$1$2***'],
+    [new RegExp(`(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}${SECRET_WORD})(\\s*=\\s*)(?:"[^"]*"?|'[^']*'?|[^\\s"'&;|]+)`, 'gi'), '$1$2***'],
     // --password x, --password=x, --token x, --api-key x ...
-    [/(--(?:password|passwd|token|secret|api-?key|access-?token|auth-?token))(=|\s+)(?:"[^"]*"|'[^']*'|[^\s"'&;|]+)/gi, '$1$2***'],
-    // curl -u user:pw / --user user:pw
-    [/((?:^|\s)(?:-u|--user)(?:=|\s*))(["']?)([^\s:"']{1,256}):[^\s"']+/g, '$1$2$3:***'],
+    [/(--(?:password|passwd|token|secret|api-?key|access-?token|auth-?token))(=|\s+)(?:"[^"]*"?|'[^']*'?|[^\s"'&;|]+)/gi, '$1$2***'],
+    // curl -u user:pw / --user user:pw, bare or quoted
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))"([^\s:"]{1,256}):[^"]*"?/g, '$1"$2:***"'],
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))'([^\s:']{1,256}):[^']*'?/g, "$1'$2:***'"],
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))([^\s:"']{1,256}):[^\s"']+/g, '$1$2:***'],
     // Authorization: ..., X-Api-Key: ..., Some-Token: ... (up to a quote or line end)
     [/(?<![A-Za-z0-9-])((?:Proxy-)?Authorization|X-[A-Za-z0-9-]{0,64}(?:Key|Token|Secret)|[A-Za-z0-9-]{0,64}-Token)(\s*:\s*)[^"'\r\n]+/gi, '$1$2***'],
 ];

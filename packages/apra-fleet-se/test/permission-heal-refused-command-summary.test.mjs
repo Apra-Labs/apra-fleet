@@ -207,3 +207,28 @@ test('grant rules are shown as is, not masked; an exact-command rule is summariz
     assert.ok(!/[\r\n]/.test(out.reason) && !out.reason.includes(FAKE), out.reason);
     assert.ok(out.reason.includes('(+2 more lines,'), out.reason);
 });
+
+test('an unclosed quoted secret is masked to the end: cut by the scan cap, or running onto later lines', () => {
+    const w = 'w' + '1';
+    const capped = 'A'.repeat(4000) + ' PASSWORD="' + `${w} `.repeat(60) + '" tail';
+    const a = summarizeRefusedTarget(capped);
+    assert.ok(a.includes('PASSWORD=***'), a);
+    assert.ok(!a.includes(`${w} ${w}`), a);
+    const flag = 'A'.repeat(4000) + " --token '" + `${w} `.repeat(60) + "' tail";
+    const b = summarizeRefusedTarget(flag);
+    assert.ok(b.includes('--token ***') && !b.includes(`${w} ${w}`), b);
+
+    const head = 'ab' + 'c';
+    const multi = summarizeRefusedTarget(`export PASSWORD="${head}\ndef"`);
+    assert.equal(multi, 'export PASSWORD=*** (+1 more line, 25 chars)');
+    const single = summarizeRefusedTarget(`run --password '${head}\nrest'`);
+    assert.ok(single.startsWith('run --password ***') && !single.includes(head), single);
+    const user = summarizeRefusedTarget(`curl -u "someuser:${head} x\nmore"`);
+    assert.ok(user.startsWith('curl -u "someuser:***"') && !user.includes(head), user);
+    const user2 = summarizeRefusedTarget(`curl -u 'someuser:${head} x' https://example.invalid/x`);
+    assert.equal(user2, "curl -u 'someuser:***' https://example.invalid/x");
+    // Many unclosed openers stay linear.
+    const t0 = Date.now();
+    summarizeRefusedTarget('PASSWORD="'.repeat(400) + '--token \''.repeat(400));
+    assert.ok(Date.now() - t0 < 1000);
+});

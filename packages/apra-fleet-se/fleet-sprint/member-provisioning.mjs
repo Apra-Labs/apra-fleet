@@ -555,7 +555,8 @@ export function summarizeRefusedTarget(target) {
     const lines = full.split('\n');
     let firstLine = lines.find((l) => l.trim() !== '') ?? '';
     // Mask only a bounded prefix (keeps the masking regexes cheap on a huge
-    // line); its trailing partial word is dropped so no cut token survives.
+    // line); its trailing partial word is dropped, and a quoted value the cut
+    // leaves unclosed is masked to the end (redactCommandSecrets).
     const preCut = firstLine.length > REFUSED_CALL_SCAN_MAX;
     if (preCut) firstLine = firstLine.slice(0, REFUSED_CALL_SCAN_MAX).replace(/\S*$/, '');
     const first = redactCommandSecrets(redactUrlUserinfo(firstLine.replace(/[^\x20-\x7e]+/g, ' '))).trim();
