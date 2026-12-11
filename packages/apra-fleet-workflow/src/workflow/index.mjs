@@ -354,6 +354,11 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
  *   callback is caught and never breaks the dispatch. (apra-fleet-eft.78.3)
+ * @property {(toolErrors: object, meta: { member?: string, agent?: string }) => void} [onToolErrors]
+ *   Optional best-effort callback invoked with execute_prompt's structuredContent.toolErrors
+ *   (the member's tool-call errors during the dispatch; see ToolErrorsReport in
+ *   apra-fleet-client) for every dispatch attempt that carries it, failed ones included,
+ *   before the result is classified. Not sent to the server. A throwing callback is caught.
  * @property {(model: string|null, meta: { member?: string, agent?: string, source?: ('reported'|'resolved'|null) }) => void} [onModelId]
  *   Optional best-effort callback invoked once per settled execute_prompt call (success or
  *   typed failure) with the model id the server reports in structuredContent.model (the
@@ -1357,6 +1362,18 @@ export class FleetWorkflow extends EventEmitter {
                 // fall back to result.usage directly for older servers that
                 // predate this field.
                 const structured = result && result.structuredContent;
+                // execute_prompt's toolErrors (the member's tool-call errors
+                // during this dispatch), handed to the caller on success and
+                // on a failed dispatch alike, before either is classified.
+                // Best-effort like onSessionId: a throwing callback never
+                // breaks the dispatch.
+                if (structured && structured.toolErrors && typeof opts.onToolErrors === 'function') {
+                    try {
+                        opts.onToolErrors(structured.toolErrors, { member: opts.member_name || opts.member_id, agent: opts.agentType });
+                    } catch (cbErr) {
+                        console.error(`[Agent onToolErrors] callback threw (non-fatal): ${cbErr && cbErr.message ? cbErr.message : cbErr}`);
+                    }
+                }
                 const reportedUsage = (structured && structured.usage) || result.usage;
                 // The concrete model id the server ran this dispatch on (absent on an
                 // older server / a provider that reports none). Surfaced through
@@ -1906,7 +1923,8 @@ export class FleetWorkflow extends EventEmitter {
             // err.details so callers can tell a timeout from a transport error.
             const failure = commandFailureOf(result);
             if (failure) {
-                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason } });
+                // A {{secret.NAME}} refusal (reason 'secret_refused') also carries its stable code.
+                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason, ...(failure.code ? { code: failure.code } : {}) } });
                 this.emit('activity:end', { ...activityMeta, error: err.message, duration, success: false });
                 throw err;
             }

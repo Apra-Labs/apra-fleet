@@ -163,8 +163,31 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(mockCollectOobApiKey).toHaveBeenCalledWith(
       'MyLinPass',
       'register_member',
-      expect.objectContaining({ askPersist: true }),
+      expect.objectContaining({ storesSecret: true, tierFromDelivery: true }),
     );
+    expect(mockCollectOobApiKey.mock.calls[0][2]).not.toHaveProperty('askPersist');
+    // The prompt (also the headless fallback label) asks for the SSH password, not an API key.
+    const prompt = mockCollectOobApiKey.mock.calls[0][2].prompt as string;
+    expect(prompt).toContain('SSH password for akhil@192.168.1.102');
+    expect(prompt).not.toMatch(/API key/i);
+  });
+
+  it('a delivery that names no tier (e.g. the browser form) stores the credential persistently, policy deny', async () => {
+    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('default-value') });
+    const result = await registerMember({
+      friendly_name: 'default-tier-test',
+      member_type: 'remote',
+      host: '192.168.1.103',
+      username: 'akhil',
+      work_folder: '/home/testuser/git/test-default-tier',
+      auth_type: 'password',
+      password: '{{secret.DefaultTierCred}}',
+    });
+    expect(result).toContain('Member registered successfully');
+    const stored = credentialResolve('DefaultTierCred') as any;
+    expect(stored.meta.scope).toBe('persistent');
+    expect(stored.meta.network_policy).toBe('deny');
+    credentialDelete('DefaultTierCred');
   });
 
   it('resolves an existing credential via legacy {{secure.NAME}} spelling and warns', async () => {
@@ -187,7 +210,7 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(result).toContain('secret.SessionCred');
   });
 
-  it('stores credential as persistent when user confirms', async () => {
+  it('stores credential as persistent when the delivery says persist', async () => {
     const encPw = encryptPassword('persist-value');
     mockCollectOobApiKey.mockResolvedValueOnce({ password: encPw, persist: true });
 
@@ -209,7 +232,7 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect((stored as any).meta.scope).toBe('persistent');
   });
 
-  it('stores credential as session-only when user declines persist', async () => {
+  it('stores credential as session-only when the delivery says --persist:false', async () => {
     const encPw = encryptPassword('session-value');
     mockCollectOobApiKey.mockResolvedValueOnce({ password: encPw, persist: false });
 
@@ -277,6 +300,17 @@ describe('register_member: OOB store vs expired persistent record', () => {
     work_folder,
     auth_type: 'password' as const,
     password: `{{secret.${NAME}}}`,
+  });
+
+  it('an expired secret in the password field is an MCP error with E-SECRET-EXPIRED', async () => {
+    credentialSet(NAME, 'old', true, 'deny', '*', undefined, PAST());
+    const result = await registerMember(input('expired-pw', '/home/testuser/git/expired-pw'));
+    expect(typeof result).toBe('object');
+    const r = result as { text: string; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(r.text.startsWith('[FAIL] E-SECRET-EXPIRED: ')).toBe(true);
+    expect(r.text).toContain('Member was NOT registered.');
+    expect(mockCollectOobApiKey).not.toHaveBeenCalled();
   });
 
   it('refuses a session-tier store when an expired persistent record appears during the OOB wait', async () => {

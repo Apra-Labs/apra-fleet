@@ -257,8 +257,8 @@ before the server's own deadline has a chance to fire.
   attempt and any single retry it runs internally (e.g. a fresh-session
   retry after an SSH inactivity exception) -- a retry's own budget is capped
   to whatever remains of `max_total_s` since the dispatch started, and
-  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`,
-  apra-fleet-y8q.1). Without that server-side sharing, a retry could burn a
+  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`).
+  Without that server-side sharing, a retry could burn a
   second full budget and this client timeout would fire before the server's
   own clean retry-and-report path ever got a chance.
 
@@ -354,6 +354,10 @@ file is written without the key and the dispatch logs a WARN naming the cause.
 | `timeoutMs` | `number?` | Client-side request timeout override (ms); not sent to the server. |
 | `signal` | `AbortSignal?` | Cancels the client-side wait only; cannot cancel a job already accepted by the server. |
 
+Once a dispatch ran, the result's `structuredContent.toolErrors` (a
+`ToolErrorsReport`) lists the fleet tool calls that failed during it; see
+execute_prompt in docs/mcp-tools.md.
+
 #### `executeCommand(options: ExecuteCommandOptions)`
 
 Calls `execute_command` -- runs a shell command on a member. Same
@@ -361,7 +365,7 @@ Calls `execute_command` -- runs a shell command on a member. Same
 
 | Field | Type | Notes |
 |---|---|---|
-| `command` | `string` | (A referenced `{{secret.NAME}}` with `network_policy: deny` blocks the call when `command` or `restart_command` uses a network tool (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or a git network subcommand: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`; local git such as `status`/`log`/`commit`/`diff` is allowed. `confirm` (the default) asks for approval only when `command` itself uses one of the network tools; the git-subcommand and `restart_command` checks are deny-only.) The shell command to execute. Multi-line commands and heredocs are supported; on POSIX members (linux, macos, windows Git Bash) the whole command runs inside the member work folder (or `run_from`), and a syntax error in it is reported as `eval: line N: ...` on stderr. |
+| `command` | `string` | (A referenced `{{secret.NAME}}` with `network_policy: deny` blocks the call when `command` or `restart_command` uses a network tool (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or a git network subcommand: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`; local git such as `status`/`log`/`commit`/`diff` is allowed.) The shell command to execute. Multi-line commands and heredocs are supported; on POSIX members (linux, macos, windows Git Bash) the whole command runs inside the member work folder (or `run_from`), and a syntax error in it is reported as `eval: line N: ...` on stderr. |
 | `long_running` | `boolean?` | Run as a background task. Supported on linux and windows (windows launches detached via `Invoke-CimMethod Win32_Process.Create`, session 0); darwin gets an advisory warning only. |
 | `max_retries` | `number?` | Max crash retries (long-running only). |
 | `max_total_s` | `number?` | Hard wall-clock ceiling in seconds (max 2147483): the command is killed after this total time regardless of output, and the result reason is `max_total_time`. Omitted = no total limit. Refused together with `long_running`. The derived client timeout prefers it over `timeout_s`. |
@@ -426,13 +430,43 @@ http provider serves. For a named secret (`kind: "secret"`): `secretName`,
 `resolves` (`ok` / `missing` / `expired`, from metadata; an expired record is
 never deleted; `unreadable` when the credential store cannot be read or the
 value cannot be decrypted -- the line is still shown, with `lastWritten` kept
-if only the decrypt failed), `lastWritten` (the secret's `created_at`), `tokenExpiry` (the
+if only the decrypt failed; `denied` when its network policy is deny, and every KB
+call then fails), `lastWritten` (the secret's `created_at`), `tokenExpiry` (the
 `exp` of a JWT value decoded locally, else `null`), and `lastSuccessfulCall` /
 `lastRejectedCall` (this server process; `null`, shown as `never`, until the
-first call). A literal-token config (`kind: "literal"`) carries the call times
+first call). For a live secret (`kind: "live"`): `secretName`, `resolves`
+(`not run` / `refreshing` / `ok` / `failed` / `expired`, this server process, or
+`denied` when its network policy is deny),
+`lastMinted`, `tokenExpiry` (JWT `exp` decoded locally), `lastFailure` (the
+runner's reason, never the script's output), `retryAfter` (inside the retry
+backoff) and the call times. A literal-token config (`kind: "literal"`) carries the call times
 and a `hint` that the token cannot be refreshed and how to switch to
 `{{secret.NAME}}`. A sqlite config has no `credential`. The token value and
 any JWT claim other than `exp` never appear.
+
+`liveSecrets` in JSON (`FleetStatusLiveSecret[]`; compact: one `live secret NAME`
+line each; absent when there are none) lists every live secret on this host,
+whether or not the KB uses it: `name`, `script` or `path` plus `args`, `bindings`
+(`ENV_VAR={{secret.NAME}}`, placeholders only), `state` (`not run` / `refreshing`
+/ `ok` / `failed` / `expired`, this server process), `lastMinted`, `expiresAt`,
+`lastFailure` and `retryAfter`. No token or bound value ever appears. It is shown
+with no members registered too.
+
+A live secret is registered from the CLI only (`apra-fleet secret --live`).
+`executeCommand` resolves `{{secret.NAME}}` for one, minting if needed; a failed
+mint is a failed call whose text carries `E-LIVE-SECRET`, the name and the reason.
+Every `{{secret.NAME}}` refusal is an MCP error (`isError`) with `structuredContent.reason`
+`secret_refused` and a stable `code` (`E-SECRET-NOT-FOUND`, `E-SECRET-EXPIRED`,
+`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
+`commandFailureOf()` returns it as `{ reason, message, code }` and `FleetWorkflow.command()`
+throws a `CommandError` whose `details` carry both.
+Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,
+`credentialStoreUpdate` and `credentialStoreDelete` refuse its name, and
+`credentialStoreDelete` also refuses a secret bound to one
+(`secret '<name>' is in use by: <live secrets>`). `credentialStoreList` marks one with
+`kind: "live"`. A secret bound to a live secret stays when it expires, and
+`credentialStoreUpdate` refuses it until it has a new value. `credentialStoreSet`
+refuses a session value (`persist: false`) for a bound name. Every deny policy a command names, static or live, is checked before any live secret's script runs.
 
 `kbHealth.embedding` (`FleetStatusKbEmbedding`; compact: a `kb embedding:` or
 `semantic search` line) is the local KB semantic-search model state: `state`
@@ -442,6 +476,15 @@ line, retried on a backoff), `modelId` and `revision` (absent when disabled),
 `dims` (when ready), and for `downloading`, `failed` and `disabled` a `reason`
 and a `fix` command (`apra-fleet kb model import <folder>`, `apra-fleet kb
 embedding <name|none>`). Reading it never loads or downloads a model.
+
+#### `queryErrors(options: QueryErrorsOptions)`
+
+Calls `query_errors` -- a member's recorded tool-call errors on the server in
+the last `since_seconds` seconds; a member session reads only its own member.
+Extract the JSON with `parseToolJson()`: a `QueryErrorsResult`. Parameters,
+fields and registry bounds: `query_errors` in docs/mcp-tools.md.
+`QueryErrorsOptions`, `QueryErrorsResult`, `ErrorEntry` and `ToolErrorsReport`
+are pinned against the server by `test/client-server-typedef-parity.test.mjs`.
 
 #### `memberDetail(options)`
 
@@ -553,7 +596,7 @@ Calls `register_member` -- adds a machine to the fleet.
 
 Calls `update_member` -- changes a member's settings. Every field is optional
 and means "new value for this field". Unknown input keys are rejected with an
-error naming the key (the member is not updated) -- they are no longer silently dropped. Identifies the target member via
+error naming the key (the member is not updated). Identifies the target member via
 `member_id` or `member_name`.
 
 | Field | Type | Notes |
@@ -613,6 +656,24 @@ Calls `provision_llm_auth` -- puts LLM auth on a member. Options:
 `member_id?`, `member_name?`, and `api_key?`. Omitting `api_key` copies the
 local OAuth session to the member instead. `api_key` supports a
 `{{secret.NAME}}` token, resolved from the credential store server-side.
+
+#### `provisionKbAuth(options: ProvisionKbAuthOptions)`
+
+Calls `provision_kb_auth` -- gives a member the KB token from a secret on the
+orchestrator. Options: `member_id?`, `member_name?`, `secret` (the secret NAME,
+static or live), `remote` (the KB URL as the member reaches it), `reason?`
+(`"rejected"` after the KB server refused the token, so a live secret mints a new
+one first) and `keep_member_kb?` (never rewire a remote member KB set up for
+another remote or its local store; such a member is refused) and
+`overwrite_member_secret?` (replace a member secret of this name that a provision
+push did not store; without it such a member is refused as member-secret-exists). A remote member gets the token as a static secret with its expiry, its
+KB pointed at it and one KB call to check it; a local member gets nothing pushed,
+and the orchestrator's shared KB config must already name this remote and secret.
+`structuredContent` is `{ok, member, kind, secret, expiresAt, secretKind, refreshAt, verification, memberChange}`; a
+refusal is an error result whose `structuredContent.reason` names it
+(`ProvisionKbAuthStructured` lists them). No field carries the token. The steps
+and failure reasons are in the
+[KB guide](../../../docs/knowledge-layer.md#remote-members-provision_kb_auth).
 
 #### `provisionVcsAuth(options: ProvisionVcsAuthOptions)`
 
@@ -694,15 +755,28 @@ invalidate, feedback, promote or demote with another 5xx: whether it took
 effect is unknown, so it is neither retried nor queued; a read never raises
 it).
 
-`E-KB-HTTP-AUTH` is thrown by `kb_capture`, `kb_invalidate`,
-`kb_query`, `kb_context`, `kb_session_prime`, `kb_list` and `kb_promote` when the remote (HTTP) KB
-token is not accepted. For a token from a named fleet secret (`kb_setup` token
-`{{secret.NAME}}`): the secret is missing, expired, or still rejected (HTTP 401)
-after one re-read and retry; fix: `apra-fleet secret --set NAME --persist -y`
--- the next call uses it, no restart. For a literal token stored in the KB
-config: the server answered HTTP 401 (reason `rejected`, no retry); fix: run
-`kb_setup` again with a token the server accepts. The message names the secret
-(if any) and the reason, never the value. Nothing is queued.
+`E-KB-HTTP-AUTH` is thrown by `kb_capture`, `kb_invalidate`, `kb_feedback`,
+`kb_query`, `kb_context`, `kb_session_prime`, `kb_list`, `kb_promote`, `kb_demote`
+and `kb_capabilities` when the remote (HTTP) KB token is not accepted. For a
+token from a named fleet secret (`kb_setup` token `{{secret.NAME}}`): the
+secret is missing, expired, or still rejected (HTTP 401) after one re-read and
+retry. Fix: `apra-fleet secret --set NAME` -- the next call uses it, no
+restart. On a remote member's own install the secret is renewed from the
+orchestrator with `provisionKbAuth`, and the message says so. For a literal
+token stored in the KB config: the server answered HTTP 401 (reason `rejected`,
+no retry); fix: run `kb_setup` again with a token the server accepts. The
+message names the secret (if any) and the reason, never the value. Nothing is
+queued. When NAME is a live secret (`apra-fleet secret --live NAME ...`), the
+code is also raised (reason `live-secret-failed`) when its script fails or is
+inside its retry backoff, and (reason `rejected`) when the server still answers
+401 after one fresh mint; fix the script's environment on the server host (for
+a CLI login, log in again as the user the fleet server runs as), or register it
+again, which also clears the backoff. The secret's own
+policy applies on every KB call, before any request or script run: reason
+`policy-deny` when its network policy is deny, reason `member-not-allowed` when
+`allowedMembers` does not name the calling member session. An operator changes the
+policy with `apra-fleet secret --update NAME --allow` or `--members <list>`.
+`kb_setup` refuses a secret whose policy is deny.
 
 `kb_import` in a member session without the kb_maintainer grant fails with
 `E-KB-MAINTAINER-REQUIRED` and imports nothing when: it names an explicit
@@ -996,7 +1070,7 @@ otherwise-successful result carries a `Member MCP config NOT edited: <file> is
 clears such a recorded fleetMcp status (`fleetMcp: cleared the stale
 unavailable status (<reason>)` line). Existing `deny` rules are merged by
 union -- a user-authored deny rule is never dropped; only fleet-derived
-`apra-fleet` deny rules compose no longer derives are retired.
+`apra-fleet` deny rules compose does not derive are removed.
 
 #### `setupSshKey(options: SetupSshKeyOptions)`
 
@@ -1038,7 +1112,9 @@ and `attachments` (`{ filename, content, contentType? }[]`, base64 content).
 
 The fleet credential store. `credentialStoreSet({ name, prompt, persist?,
 network_policy?, members?, ttl_seconds? })` collects a secret from the user
-out-of-band and stores it -- the value never passes through the caller.
+out-of-band and stores it -- the value never passes through the caller. For
+defaults, re-setting and `network_policy`, see
+[Storing and re-setting a secret](../../../docs/secret-variables.md#storing-and-re-setting-a-secret).
 `credentialStoreList()` takes no arguments and returns names and metadata
 only, never values (a JSON array of `{ name, scope, ... }` entries; extract
 it with `parseToolJson()`). `credentialStoreDelete({ name })` removes one.
@@ -1195,8 +1271,7 @@ Resolution order:
    compared again (`AUTOSTART_VERSION_SKEW` on a mismatch; that server stays up, so the
    error says to `apra-fleet stop` it before `apra-fleet install`). Other codes: `AUTOSTART_TIMEOUT`,
    `AUTOSTART_NO_BINARY`, `SERVER_UNRESPONSIVE`. An unresponsive server gets
-   the actionable error and no start. This replaces the old private stdio
-   self-spawn fallback; stdio is now only the explicit
+   the actionable error and no start. stdio is used only through the explicit
    `APRA_FLEET_TRANSPORT=stdio` / `APRA_FLEET_SERVER_CMD`/`_BIN` path
    (`resolveFleetServerCommand()`'s four tiers: CMD string, BIN via `PATH`,
    bundled sibling `index.js`, dev `../../../dist/index.js`).
@@ -1284,7 +1359,7 @@ HTTP headers or child-process spawn options).
   an `execute_prompt`/`execute_command`; the server does the same when it
   evicts a session abandoned mid-call.
 - `isNeverDeliveredError(err)` -- the predicate behind that retry rule.
-  `StreamableHttpTransport` send errors now carry `.status`.
+  `StreamableHttpTransport` send errors carry `.status`.
 
 ## `src/client/factory.mjs`
 

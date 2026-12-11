@@ -10,7 +10,8 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -180,7 +181,7 @@ export interface RegisterMemberOptions {
   skipCompose?: boolean;
 }
 
-export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string> {
+export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string | { text: string; isError: true }> {
   const warnings: string[] = [];
   const isLocal = input.member_type === 'local';
   const isCloud = !!input.cloud_provider;
@@ -226,9 +227,12 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     const tokenNames = new Set(tokens.map((t) => t.name));
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
+      if (isLiveSecret(name)) {
+        return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
+      }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return `❌ ${entry.denied} Member was NOT registered.`;
-      if (entry && 'expired' in entry) return `❌ ${entry.expired} Member was NOT registered.`;
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied} Member was NOT registered.`);
+      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
         resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
         resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
@@ -238,7 +242,10 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       // The validator refuses a delivery whose tier choice cannot be stored, so the
       // operator sees the refusal at delivery time instead of 'delivered'.
       const oob = await collectOobApiKey(name, 'register_member', {
-        askPersist: true,
+        // The field is the SSH password: never ask for it as an "API key".
+        prompt: `Enter the SSH password for ${input.username ?? 'the member'}@${input.host ?? input.friendly_name} (stored as secret ${name})`,
+        storesSecret: true,
+        tierFromDelivery: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
       });
       // A refusal fallback (the terminal ended after the validator refused the
@@ -247,10 +254,12 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
       // Kept after delivery: the persistent record can expire after the validator ran.
-      const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
+      // The tier comes with the delivery: persistent unless --persist:false was typed.
+      const persist = oob.persist !== false;
+      const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
       if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
-      credentialSet(name, plaintext, !!oob.persist, 'deny');
+      credentialSet(name, plaintext, persist, 'deny');
       resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, plaintext); // legacy spelling
     }

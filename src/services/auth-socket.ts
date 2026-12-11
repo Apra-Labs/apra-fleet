@@ -30,7 +30,7 @@ export type OobSubmitValidator = (persist: boolean) => string | null;
 
 /**
  * Why submitPassword refused a value: `no_pending` = nothing is waiting for
- * this name (a CLI with --persist may still store it locally); `refused` = a
+ * this name (the CLI may still store it locally); `refused` = a
  * request is waiting but its validator rejected the value.
  */
 export type SubmitRefusalReason = 'no_pending' | 'refused';
@@ -39,6 +39,14 @@ export interface SubmitResult {
   ok: boolean;
   error?: string;
   reason?: SubmitRefusalReason;
+  /**
+   * true: the waiting tool stores the value itself, so a `secret --set` CLI must
+   * not write it again. false: the request only uses the value and stores nothing.
+   * Absent only on a refusal.
+   */
+  stored?: boolean;
+  /** That tool stores it in the tier the delivery named (persistent unless --persist:false). */
+  tierFromDelivery?: true;
 }
 
 interface PendingAuth {
@@ -46,6 +54,10 @@ interface PendingAuth {
   createdAt: number;
   spawned_pid?: number;
   persist?: boolean;
+  /** The waiting tool stores the value as a secret under this name itself, with the policy it was asked for. */
+  storesSecret?: boolean;
+  /** It stores the value in the tier the delivery names, having no tier of its own. */
+  tierFromDelivery?: boolean;
   validator?: OobSubmitValidator;
   /**
    * Text of the most recent validator refusal for this request. When the
@@ -83,7 +95,9 @@ function killProcess(pid: number): void {
   if (!pid) return;
   try {
     if (process.platform === 'win32') {
-      execFileSync(windowsExecutable('taskkill'), ['/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
+      // /T: the pid is the hidden PowerShell launcher (buildWindowsAuthLaunch);
+      // the credential window is its Start-Process child and must close too.
+      execFileSync(windowsExecutable('taskkill'), ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
     } else {
       process.kill(pid, 'SIGTERM');
     }
@@ -177,7 +191,14 @@ export async function ensureAuthSocket(): Promise<void> {
   return tryListen(maxRetries);
 }
 
-export function createPendingAuth(memberName: string, opts?: { validator?: OobSubmitValidator }): void {
+/** What the waiting tool does with the value: see PendingAuth. */
+export interface PendingAuthOptions {
+  storesSecret?: boolean;
+  tierFromDelivery?: boolean;
+  validator?: OobSubmitValidator;
+}
+
+export function createPendingAuth(memberName: string, opts: PendingAuthOptions = {}): void {
   // Clean expired entries
   const now = Date.now();
   for (const [name, entry] of pendingRequests) {
@@ -185,7 +206,12 @@ export function createPendingAuth(memberName: string, opts?: { validator?: OobSu
       pendingRequests.delete(name);
     }
   }
-  pendingRequests.set(memberName, { createdAt: now, ...(opts?.validator ? { validator: opts.validator } : {}) });
+  pendingRequests.set(memberName, {
+    createdAt: now,
+    ...(opts.storesSecret ? { storesSecret: true } : {}),
+    ...(opts.tierFromDelivery ? { tierFromDelivery: true } : {}),
+    ...(opts.validator ? { validator: opts.validator } : {}),
+  });
 }
 
 export function getPendingPassword(memberName: string): string | null {
@@ -206,14 +232,22 @@ export function getPendingPassword(memberName: string): string | null {
  * Deliver a plaintext credential to a pending auth request: encrypt it
  * immediately, store it on the pending entry, and resolve any waiting tool
  * handler. Shared by the socket handler (CLI entry) and the browser fallback
- * (local web UI entry) so both delivery paths behave identically.
+ * (local web UI entry) so both delivery paths behave identically. `stored`
+ * tells a `secret --set` CLI whether the waiting tool stores the value itself
+ * (true: the CLI must not write it again) or only uses it (false). The waiting
+ * tool uses its own tier, policy and members; flags typed on the CLI do not
+ * change them.
  *
  * When the pending request carries a validator, it runs first with the
  * effective persist flag. On refusal NOTHING changes: the value is not
  * encrypted or kept, the waiter stays pending and the spawned terminal is not
- * killed, so the operator can deliver again (e.g. with --persist) or cancel.
+ * killed, so the operator can deliver again or cancel.
  */
-export function submitPassword(memberName: string, plaintext: string, persist?: boolean): SubmitResult {
+export function submitPassword(
+  memberName: string,
+  plaintext: string,
+  persist?: boolean,
+): SubmitResult {
   const pending = pendingRequests.get(memberName);
   if (!pending) return { ok: false, error: `No pending auth for ${memberName}`, reason: 'no_pending' };
   if (pending.validator) {
@@ -245,7 +279,8 @@ export function submitPassword(memberName: string, plaintext: string, persist?: 
     waiter.resolve(pending.encryptedPassword);
     fleetEvents.emit('credential:stored', { name: memberName });
   }
-  return { ok: true };
+  if (!pending.storesSecret) return { ok: true, stored: false };
+  return pending.tierFromDelivery ? { ok: true, stored: true, tierFromDelivery: true } : { ok: true, stored: true };
 }
 
 /**
@@ -365,6 +400,9 @@ export interface OobCollectResult {
   refused?: true;
 }
 
+/** Resolved by collectOobInput's cancellation promise when no terminal could be opened. */
+const FALLBACK_SIGNAL: unique symbol = Symbol('oob-fallback');
+
 type OobLaunchFn = (
   name: string,
   extraArgs: string[] | undefined,
@@ -377,18 +415,18 @@ type OobLaunchFn = (
  * Launches a terminal, then races a password waiter against a cancellation signal.
  */
 async function collectOobInput(
-  mode: 'password' | 'api-key' | 'confirm',
+  mode: 'password' | 'api-key',
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; additionalArgs?: string[]; storesSecret?: boolean; tierFromDelivery?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
   const launch = _opts?.launchFn ?? launchAuthTerminal;
   const waitTimeoutMs = _opts?.waitTimeoutMs;
 
-  const modeArgs = mode === 'api-key' ? ['--api-key'] : mode === 'confirm' ? ['--confirm'] : [];
+  const modeArgs = mode === 'api-key' ? ['--api-key'] : [];
   const promptArgs = _opts?.prompt ? ['--prompt', _opts.prompt] : [];
   const extraArgs = [...modeArgs, ...promptArgs, ...(_opts?.additionalArgs ?? [])];
-  const inputType = mode === 'api-key' ? 'API key' : mode === 'confirm' ? 'confirmation' : 'Password';
+  const inputType = mode === 'api-key' ? 'API key' : 'Password';
 
   const timeoutMessage = `❌ Password entry timed out for ${memberName}. Call ${toolName} again to retry.`;
   const cancelledMessage = `❌ Password entry cancelled. Call ${toolName} again to retry.`;
@@ -416,7 +454,7 @@ async function collectOobInput(
   }
 
   await ensureAuthSocket();
-  createPendingAuth(memberName, { validator: _opts?.validator });
+  createPendingAuth(memberName, { storesSecret: _opts?.storesSecret, tierFromDelivery: _opts?.tierFromDelivery, validator: _opts?.validator });
 
   // Tear-down for the local browser UI if it ends up being the active
   // collector; called on every exit path. A holder object (rather than a bare
@@ -427,7 +465,12 @@ async function collectOobInput(
   try {
     const passwordPromise = waitForPassword(memberName, waitTimeoutMs);
 
-    const cancellationPromise = new Promise<{ fallback: string } | null>((resolve, reject) => {
+    // The no-terminal fallback text is kept OUT of the race below: the race
+    // only reports that a fallback happened (FALLBACK_SIGNAL), so the value
+    // returned to the tool is never derived from the race that also carries
+    // the delivered password.
+    let manualFallback: string | null = null;
+    const cancellationPromise = new Promise<typeof FALLBACK_SIGNAL | null>((resolve, reject) => {
       const result = launch(memberName, extraArgs, (exitCode) => {
         if (exitCode !== 0) {
           reject(new Error('cancelled'));
@@ -438,10 +481,9 @@ async function collectOobInput(
       });
 
       if (result.startsWith('fallback:')) {
-        // No terminal available. For credential entry, try the local browser UI
-        // before giving up to a manual CLI instruction. Confirm prompts and
-        // test-injected launchers stay on the original path.
-        if (mode !== 'confirm' && !_opts?.launchFn) {
+        // No terminal available. Try the local browser UI before giving up to a
+        // manual CLI instruction. Test-injected launchers stay on the original path.
+        if (!_opts?.launchFn) {
           const webPrompt = _opts?.prompt
             ?? (mode === 'api-key' ? `Enter API key for ${memberName}` : `Enter SSH password for ${memberName}`);
           const web = launchAuthWeb(memberName, mode, webPrompt, (value) => submitPassword(memberName, value));
@@ -453,11 +495,8 @@ async function collectOobInput(
           }
         }
         const manualMsg = result.slice('fallback:'.length);
-        resolve({
-          fallback: mode === 'confirm'
-            ? `${manualMsg}\n\nOnce the user has entered the ${inputType}, call ${toolName} again with the same parameters.`
-            : `${manualMsg}\n\nThen call ${toolName} again with {{secret.NAME}} in place of the missing ${inputType}.`,
-        });
+        manualFallback = `${manualMsg}\n\nThen call ${toolName} again with {{secret.NAME}} in place of the missing ${inputType}.`;
+        resolve(FALLBACK_SIGNAL);
       }
     });
 
@@ -473,7 +512,7 @@ async function collectOobInput(
           passwordPromise,
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('cancelled')), 500)),
         ]);
-        const persist = pendingRequests.get(memberName)?.persist;
+        const { persist } = pendingRequests.get(memberName) ?? {};
         pendingRequests.delete(memberName);
         webUi.close?.();
         return { password: pw, persist };
@@ -488,7 +527,7 @@ async function collectOobInput(
     }
 
     // Handle the fallback case from the cancellation promise
-    if (typeof raceResult === 'object' && raceResult?.fallback) {
+    if (raceResult === FALLBACK_SIGNAL && manualFallback !== null) {
       // Clean up stale state so a retry can launch a fresh terminal.
       // Without this, hasPendingAuth() returns true on the next call,
       // the re-entrant path skips launchAuthTerminal, and the call hangs.
@@ -499,10 +538,10 @@ async function collectOobInput(
       }
       pendingRequests.delete(memberName);
       webUi.close?.();
-      return raceResult;
+      return { fallback: manualFallback };
     }
 
-    const persist = pendingRequests.get(memberName)?.persist;
+    const { persist } = pendingRequests.get(memberName) ?? {};
     pendingRequests.delete(memberName);
     webUi.close?.();
     return { password: raceResult as string, persist };
@@ -549,34 +588,9 @@ export async function collectOobPassword(
 export async function collectOobApiKey(
   memberName: string,
   toolName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; askPersist?: boolean; validator?: OobSubmitValidator },
+  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; prompt?: string; storesSecret?: boolean; tierFromDelivery?: boolean; validator?: OobSubmitValidator },
 ): Promise<OobCollectResult> {
-  const additionalArgs = _opts?.askPersist ? ['--ask-persist'] : [];
-  return collectOobInput('api-key', memberName, toolName, { ...(_opts ?? {}), additionalArgs });
-}
-
-
-/**
- * Prompt the user out-of-band to confirm a network-egress operation.
- * Returns true if the user confirmed, false if they cancelled or timed out.
- */
-export async function collectOobConfirm(
-  credentialName: string,
-  _opts?: { waitTimeoutMs?: number; launchFn?: OobLaunchFn; command?: string; memberName?: string },
-): Promise<{ confirmed: boolean; terminalUnavailable: boolean }> {
-  const additionalArgs: string[] = [];
-  if (_opts?.command) {
-    additionalArgs.push('--context', _opts.command.slice(0, 200));
-  }
-  if (_opts?.memberName) {
-    additionalArgs.push('--on', _opts.memberName);
-  }
-  const result = await collectOobInput('confirm', credentialName, 'execute_command', {
-    ..._opts,
-    additionalArgs: additionalArgs.length > 0 ? additionalArgs : undefined,
-  });
-  if (result.fallback) return { confirmed: false, terminalUnavailable: true };
-  return { confirmed: Boolean(result.password), terminalUnavailable: false };
+  return collectOobInput('api-key', memberName, toolName, _opts);
 }
 
 /**
@@ -602,30 +616,21 @@ export function resolveDevIndexJs(moduleUrl: string, windows: boolean = process.
 
 /**
  * Resolve the command to invoke this binary's `secret` subcommand.
- * Confirm mode uses `secret --confirm`; all credential collection uses `secret --set`.
+ * All credential collection (password, API key) routes through `secret --set`.
  * Returns [command, ...args] suitable for spawn().
  */
 function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string; args: string[] } {
   const extra = extraArgs ?? [];
-  const isConfirm = extra.includes('--confirm');
 
-  let cmdArgs: string[];
-  if (isConfirm) {
-    cmdArgs = ['secret', '--confirm', memberName];
-  } else {
-    // All credential collection (password, API key) routes through `secret --set`
-    cmdArgs = ['secret', '--set', memberName];
-    const promptIdx = extra.indexOf('--prompt');
-    if (promptIdx !== -1 && promptIdx + 1 < extra.length) {
-      cmdArgs.push('--prompt', extra[promptIdx + 1]);
-    }
-    if (extra.includes('--ask-persist')) {
-      cmdArgs.push('--ask-persist');
-    }
-    // Marks the CLI as server-launched: on a refusal it waits for Enter before
-    // exiting so the operator can read the reason in the spawned window.
-    cmdArgs.push(SERVER_LAUNCHED_FLAG);
+  // All credential collection (password, API key) routes through `secret --set`
+  const cmdArgs = ['secret', '--set', memberName];
+  const promptIdx = extra.indexOf('--prompt');
+  if (promptIdx !== -1 && promptIdx + 1 < extra.length) {
+    cmdArgs.push('--prompt', extra[promptIdx + 1]);
   }
+  // Marks the CLI as server-launched: on a refusal it waits for Enter before
+  // exiting so the operator can read the reason in the spawned window.
+  cmdArgs.push(SERVER_LAUNCHED_FLAG);
 
   // SEA binary: process.execPath is the binary itself
   try {
@@ -644,34 +649,22 @@ function getAuthCommand(memberName: string, extraArgs?: string[]): { cmd: string
  * The manual-entry instruction shown when no terminal (and no browser UI) can
  * collect a credential. ASCII only.
  *
- * Credential-collection modes name the credential by the caller's prompt
- * label (the `--prompt` value in `extraArgs`, e.g. a provider's
- * missingCredential.promptFor text) and tell the operator to store it under
- * a secret NAME of their choosing, then pass {{secret.NAME}}. The member name
- * is never offered as a secret name: `secret --set <member>` stored the value
- * under the member's name, which no credential field references.
- *
- * Confirm mode keeps `secret --confirm <name>`: there `memberName` IS the
- * credential name being confirmed (see collectOobConfirm).
+ * It names the credential by the caller's prompt label (the `--prompt` value
+ * in `extraArgs`, e.g. a provider's missingCredential.promptFor text) and tells
+ * the operator to store it under a secret NAME of their choosing, then pass
+ * {{secret.NAME}}. The member name is never offered as a secret name:
+ * `secret --set <member>` stored the value under the member's name, which no
+ * credential field references.
  */
-export function buildHeadlessFallback(memberName: string, reason: string, context?: { command?: string; onMember?: string }, extraArgs?: string[]): string {
-  const isConfirm = extraArgs?.includes('--confirm') ?? false;
-  let contextLines = '';
-  if (context?.onMember && context?.command) {
-    contextLines = `\n\n  This command on ${context.onMember} will send credential "${memberName}" over the network:\n  ${context.command}`;
-  } else if (context?.command) {
-    contextLines = `\n\n  Command: ${context.command}`;
-  }
-  if (isConfirm) {
-    return `fallback:${reason}${contextLines}\n\nRun this in a separate terminal to confirm:\n  ! apra-fleet secret --confirm ${memberName}\n\nAlternatively, pre-store the value with credential_store_set and reference it as {{secret.NAME}} in the credential field.`;
-  }
+export function buildHeadlessFallback(memberName: string, reason: string, extraArgs?: string[]): string {
   const promptIdx = extraArgs?.indexOf('--prompt') ?? -1;
   const promptLabel = extraArgs && promptIdx !== -1 && promptIdx + 1 < extraArgs.length
     ? extraArgs[promptIdx + 1]
     : (extraArgs?.includes('--api-key') ? `Enter API key for ${memberName}` : `Enter password for ${memberName}`);
-  return `fallback:${reason}${contextLines}\n\nNo terminal is available to ask for this credential: "${promptLabel}".`
-    + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential) in a separate terminal:`
-    + `\n  ! apra-fleet secret --set NAME --persist -y`
+  return `fallback:${reason}\n\nNo terminal is available to ask for this credential: "${promptLabel}".`
+    + `\nStore it as a named fleet secret (choose any NAME, e.g. one per credential): run`
+    + `\n  apra-fleet secret --set NAME`
+    + `\nin a terminal on the fleet machine`
     + `\n(or use credential_store_set), then pass {{secret.NAME}} in the credential field when calling the tool again.`;
 }
 
@@ -833,27 +826,19 @@ export function launchAuthTerminal(
   const fullArgs = [cmd, ...args];
   let child: ChildProcess;
 
-  // Extract context args for headless fallback messages
-  const ctxIdx = extraArgs?.indexOf('--context') ?? -1;
-  const onIdx = extraArgs?.indexOf('--on') ?? -1;
-  const fallbackContext = {
-    command: ctxIdx !== -1 && extraArgs && ctxIdx + 1 < extraArgs.length ? extraArgs[ctxIdx + 1] : undefined,
-    onMember: onIdx !== -1 && extraArgs && onIdx + 1 < extraArgs.length ? extraArgs[onIdx + 1] : undefined,
-  };
-
   try {
     const platform = process.platform;
 
     if (platform === 'win32' && !hasInteractiveDesktop()) {
-      return buildHeadlessFallback(memberName, 'No interactive desktop session detected (SSH or service context).', fallbackContext, extraArgs);
+      return buildHeadlessFallback(memberName, 'No interactive desktop session detected (SSH or service context).', extraArgs);
     }
 
     if (platform === 'linux' && !hasGraphicalDisplay()) {
-      return buildHeadlessFallback(memberName, 'No graphical display detected (SSH or headless session).', fallbackContext, extraArgs);
+      return buildHeadlessFallback(memberName, 'No graphical display detected (SSH or headless session).', extraArgs);
     }
 
     if (platform === 'darwin' && isSSHSession()) {
-      return buildHeadlessFallback(memberName, 'SSH session detected -- no terminal emulator available (SSH_TTY is set).', fallbackContext, extraArgs);
+      return buildHeadlessFallback(memberName, 'SSH session detected -- no terminal emulator available (SSH_TTY is set).', extraArgs);
     }
 
     if (platform === 'darwin') {

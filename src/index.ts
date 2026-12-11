@@ -111,6 +111,11 @@ ${m.KB_SERVER_USAGE}`);
       await m.startKbServer(opts.port, opts.generateToken, opts.dbPath, opts.tokenFile);
     })
     .catch(err => { logError('cli', `kb-server failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'kb-setup') {
+  import('./cli/kb-setup.js')
+    .then(m => m.runKbSetupCli(process.argv.slice(3)))
+    .then(code => process.exit(code))
+    .catch(err => { logError('cli', `kb-setup failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'kb') {
   const subCmd = process.argv[3];
   if (subCmd === 'invalidate') {

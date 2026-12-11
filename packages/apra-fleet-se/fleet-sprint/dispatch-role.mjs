@@ -776,6 +776,15 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             for (const key of Object.keys(options)) {
                 if (options[key] === undefined) delete options[key];
             }
+            // The watchdog fills in renew() below; the KB auth keeper calls it
+            // to give its heal and resume their own budget.
+            const watchdogLease = {};
+            // Pre-dispatch work that must not count against the watchdog
+            // budget (the KB auth keeper's token push): awaited before the
+            // agent() call, so before the race starts.
+            if (typeof ctx.beforeAgentDispatch === 'function') {
+                await ctx.beforeAgentDispatch({ member, lease: watchdogLease });
+            }
             // Window hook: 'before' fires AFTER the bracket's pre-dispatch
             // sync and 'after' BEFORE its post-dispatch sync, so a caller
             // comparing the member's checkout across the window never sees a
@@ -805,6 +814,7 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
             const inFlight = agent(dispatchedPrompt, {
                 ...options,
+                watchdogLease,
                 member_name: member,
             });
             // Raced against a client-side watchdog so a frozen-but-alive
@@ -828,6 +838,7 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                     member,
                     label: resolveWatchdogLabel(dispatch.watchdog.label, localBindings),
                     log: ctx.log,
+                    lease: watchdogLease,
                 });
             if (!opts.onDispatchWindow) return settled;
             const windowResult = await settled;

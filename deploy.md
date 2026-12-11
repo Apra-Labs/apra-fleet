@@ -411,6 +411,31 @@ started -- return `deployed: false` with the stderr.
 Not registered for OS auto-start is guaranteed by construction (consequence 1
 above: both env vars are set), so no `launchctl`/`schtasks` survey is needed.
 
+### Options for a binary or credential test
+
+`init`/`up` take options that the values file records, so every later
+subcommand applies them:
+
+- `--server-bin <exe>` runs that executable (a SEA binary) as the fleet server
+  instead of `node dist/index.js`; `restart --server-bin <exe>` stops it
+  (pid-checked) and starts another binary on the same port and data dir, for
+  upgrade/downgrade tests.
+- `--no-supervisor` starts the fleet server only.
+- `--isolate-home` also points HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
+  TEMP/TMP, XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
+  gives the auth pipe a sandbox-only name (it derives from USERNAME). Required
+  for anything that stores secrets or registers members: without it the
+  sandbox server and its CLI write the real user profile and can reach
+  production's pipe. Teardown then also stops any process running from an
+  executable under the sandbox root.
+- `--simulate-desktop` (with `--isolate-home`, Windows over SSH only) sets
+  SESSIONNAME=Console so a tool that collects a secret waits for a CLI
+  delivery. Without it the sandbox is headless.
+
+`exec --sprint-id <id> -- <cmd> [args]` runs a command (the sandbox binary's
+`secret` CLI, say) with the same environment. `tests/fitness/secrets` uses all
+of this.
+
 ### Locating the sandbox from a later phase
 
 ```bash
