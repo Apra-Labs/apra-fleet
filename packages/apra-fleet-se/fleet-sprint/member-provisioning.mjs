@@ -52,6 +52,8 @@ import { resultText } from './mcp-result.mjs';
 import { MemberPermissionConfigError } from './errors.mjs';
 import { FILE_PROBE_PRESENT, FILE_PROBE_ABSENT } from './se-posix.mjs';
 import { PROCESS_KILL_REFUSED, isProcessKillCall, isProcessKillGrant } from './process-kill-rules.mjs';
+import { redactTokenShaped } from './vcs-providers/index.mjs';
+import { redactUrlUserinfo } from './vcs-auth.mjs';
 
 /**
  * Guards every "resume" re-dispatch below against spawning a second
@@ -532,7 +534,36 @@ function grantAllowsCall(grant, item) {
     return g.tool === 'Bash' ? bashRuleAllows(g.payload, call) : g.payload === call;
 }
 
-const describeCall = (d) => (d.target ? `${d.action} "${d.target}"` : d.action);
+/** Longest first-line excerpt of a refused call's target in log/reason text. */
+export const REFUSED_CALL_SUMMARY_MAX = 160;
+
+/**
+ * A one-line, log-safe summary of a refused call's target (e.g. a shell
+ * command): its first line, URL userinfo and token-shaped runs masked, cut to
+ * REFUSED_CALL_SUMMARY_MAX, plus ` (+N more lines, M chars)` when anything was
+ * dropped (N extra lines, M the full target length). Masking runs before the
+ * cut so a cut can never leave a partial token unmasked. Log and reason text
+ * only: grant matching always uses the full target.
+ * @param {string} target
+ * @returns {string}
+ */
+export function summarizeRefusedTarget(target) {
+    const full = String(target ?? '').replace(/\r\n?/g, '\n');
+    const lines = full.split('\n');
+    const first = redactTokenShaped(redactUrlUserinfo(lines[0].replace(/[^\x20-\x7e]+/g, ' '))).trim();
+    const extra = lines.length - 1;
+    const cut = first.length > REFUSED_CALL_SUMMARY_MAX;
+    const shown = cut ? `${first.slice(0, REFUSED_CALL_SUMMARY_MAX - 3)}...` : first;
+    return cut || extra > 0 ? `${shown} (+${extra} more lines, ${full.length} chars)` : shown;
+}
+
+/** A refused call for log/reason text: `Tool "<one-line summary>"`. */
+export const describeRefusedCall = (d) => (d.target ? `${d.action} "${summarizeRefusedTarget(d.target)}"` : d.action);
+const describeCall = describeRefusedCall;
+/** The full, unsummarized call: a machine value (e.g. `refusedRules`), never log text. */
+const fullCall = (d) => (d.target ? `${d.action} "${d.target}"` : d.action);
+/** Grant rules for log/reason text, each summarized like a refused target. */
+const describeRules = (rules) => rules.map(summarizeRefusedTarget).join(', ');
 
 /**
  * Builds the dispatch engine's `onPermissionDenied` hook: a PROGRESSIVE heal
@@ -640,10 +671,10 @@ export function createPermissionDenialHeal(opts = {}) {
         const killCalls = allItems.filter((d) => isProcessKillCall(d));
         const items = allItems.filter((d) => !isProcessKillCall(d));
         if (killCalls.length) {
-            const rules = [...new Set(killCalls.flatMap((d) => (Array.isArray(d.suggestedGrants) && d.suggestedGrants.length ? d.suggestedGrants : [describeCall(d)])))];
-            log(`[permission-heal] REFUSED (${PROCESS_KILL_REFUSED}) member '${member}' (${role}): ${killCalls.map(describeCall).join(', ')} -- ${rules.join(', ')} ${rules.length === 1 ? 'is a process-killing command' : 'are process-killing commands'}, never granted to a member, which may share its host with the fleet server and other sprints.`);
+            const rules = [...new Set(killCalls.flatMap((d) => (Array.isArray(d.suggestedGrants) && d.suggestedGrants.length ? d.suggestedGrants : [fullCall(d)])))];
+            log(`[permission-heal] REFUSED (${PROCESS_KILL_REFUSED}) member '${member}' (${role}): ${killCalls.map(describeCall).join(', ')} -- ${describeRules(rules)} ${rules.length === 1 ? 'is a process-killing command' : 'are process-killing commands'}, never granted to a member, which may share its host with the fleet server and other sprints.`);
             if (items.length === 0) {
-                const res = stop('not_healable', `${PROCESS_KILL_REFUSED}: ${killCalls.map(describeCall).join(', ')} ${killCalls.length === 1 ? 'is a process-killing command' : 'are process-killing commands'} (${rules.join(', ')}), which is never granted and is denied by the member's own permission config. The role must stop only processes it started, by the pid it recorded, and report a resource problem instead of killing other processes.`);
+                const res = stop('not_healable', `${PROCESS_KILL_REFUSED}: ${killCalls.map(describeCall).join(', ')} ${killCalls.length === 1 ? 'is a process-killing command' : 'are process-killing commands'} (${describeRules(rules)}), which is never granted and is denied by the member's own permission config. The role must stop only processes it started, by the pid it recorded, and report a resource problem instead of killing other processes.`);
                 return { ...res, refused: PROCESS_KILL_REFUSED, refusedRules: rules };
             }
         }
@@ -666,7 +697,7 @@ export function createPermissionDenialHeal(opts = {}) {
         // did not take (a deny rule or managed setting overrides it).
         for (const item of items) {
             const landed = st.granted.find((g) => grantAllowsCall(g, item));
-            if (landed) return stop('no_progress', `${describeCall(item)} was refused again after ${landed} was granted, so granting cannot fix it (a deny rule or managed setting likely overrides the grant).`);
+            if (landed) return stop('no_progress', `${describeCall(item)} was refused again after ${describeRules([landed])} was granted, so granting cannot fix it (a deny rule or managed setting likely overrides the grant).`);
         }
 
         const policy = await policyFor(member, st, composeRole);
@@ -684,7 +715,7 @@ export function createPermissionDenialHeal(opts = {}) {
         }
         const newGrants = [...picked];
         if (rejected.length) {
-            return stop('no_progress', `${[...new Set(rejected)].join(', ')} is outside the '${composeRole}' composed policy for this member; an operator must grant it deliberately.`, [...new Set(rejected)]);
+            return stop('no_progress', `${describeRules([...new Set(rejected)])} is outside the '${composeRole}' composed policy for this member; an operator must grant it deliberately.`, [...new Set(rejected)]);
         }
         if (newGrants.length === 0) return stop('no_progress', `every grant for ${what} is already in place.`);
 
@@ -709,7 +740,7 @@ export function createPermissionDenialHeal(opts = {}) {
         if (granted.error) return stop('heal', granted.error, newGrants);
         st.granted.push(...newGrants);
         st.healCount += 1;
-        log(`[permission-heal] member '${member}': granted ${newGrants.join(', ')} (heal ${st.healCount}/${PERMISSION_HEAL_MEMBER_CAP} this sprint).`);
+        log(`[permission-heal] member '${member}': granted ${describeRules(newGrants)} (heal ${st.healCount}/${PERMISSION_HEAL_MEMBER_CAP} this sprint).`);
         return { healed: true, composeRole, grants: newGrants, rejectedGrants: [], reason: null };
     };
 }

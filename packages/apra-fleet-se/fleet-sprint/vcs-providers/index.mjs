@@ -774,6 +774,21 @@ const TOKEN_SHAPED_RES = [
 ];
 
 /**
+ * `text` with every token-shaped run replaced by `***` (a key=value
+ * credential keeps its key: `password=***`). The one token-masking rule for
+ * engine log text.
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactTokenShaped(text) {
+    let out = String(text ?? '');
+    for (const re of TOKEN_SHAPED_RES) {
+        out = out.replace(re, (m, value) => (typeof value === 'string' ? m.slice(0, m.length - value.length) + '***' : '***'));
+    }
+    return out;
+}
+
+/**
  * A short, log-safe excerpt of a response body: whitespace collapsed,
  * non-ASCII/control characters replaced, URL userinfo redacted (through the
  * caller's `redactUrl`, so the one URL-redaction rule is reused), every
@@ -785,10 +800,7 @@ const TOKEN_SHAPED_RES = [
 export function prResponseExcerpt(bodyText, { max = 200, redactUrl } = {}) {
     let text = String(bodyText ?? '');
     if (typeof redactUrl === 'function') text = redactUrl(text);
-    text = text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
-    for (const re of TOKEN_SHAPED_RES) {
-        text = text.replace(re, (m, value) => (typeof value === 'string' ? m.slice(0, m.length - value.length) + '***' : '***'));
-    }
+    text = redactTokenShaped(text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim());
     const limit = Math.max(0, Math.min(200, Number(max) || 0));
     return text.length > limit ? `${text.slice(0, Math.max(0, limit - 3))}...` : text;
 }

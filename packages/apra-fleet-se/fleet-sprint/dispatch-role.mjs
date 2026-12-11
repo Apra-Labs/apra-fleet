@@ -21,6 +21,7 @@ import {
     LLM_AUTH_SELF_HEAL_REMEDY,
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
+import { describeRefusedCall } from './member-provisioning.mjs';
 
 // =============================================================================
 // apra-fleet-3swo.5.3 -- dispatchRole(ctx, roleName, opts): the ONE dispatch
@@ -1075,7 +1076,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
         const actions = denial && denial.denials.length
             ? denial.denials.map((d) => (d.target ? `${d.action} "${d.target}"` : d.action))
             : ((denial && denial.actions) || []);
-        const actionText = actions.length ? actions.join(', ') : 'unknown actions';
+        // Error/log text names each refused call by a one-line, masked
+        // summary; `actions` (error details) keeps the full calls.
+        const shownActions = denial && denial.denials.length ? denial.denials.map(describeRefusedCall) : actions;
+        const actionText = shownActions.length ? shownActions.join(', ') : 'unknown actions';
         const suggested = (denial && denial.suggestedGrants) || [];
         // Every refused call maps to no grant (no per-call suggestedGrants and
         // no dispatch-level ones -- e.g. a chained or backgrounded shell
