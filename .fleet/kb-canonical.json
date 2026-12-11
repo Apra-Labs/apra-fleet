@@ -764,35 +764,6 @@
       }
     },
     {
-      "id": "416532bd-32a5-4056-8cb5-03f2219c2870",
-      "type": "knowledge",
-      "title": "Server port is resolved at call time: APRA_FLEET_PORT, member-install port, full-install port, then 7523",
-      "summary": "resolveServerPort() in src/paths.ts picks the port the http server binds and start/install check: a valid APRA_FLEET_PORT, else the port data/member-install.json records, else the port the last full install recorded, else 7523. DEFAULT_PORT is computed at module load from the env only; do not use it as the bind port.",
-      "symbols": [
-        "resolveServerPort",
-        "recordedMemberInstallPort",
-        "recordedFullInstallPort",
-        "DEFAULT_PORT",
-        "writeMemberInstallMarker"
-      ],
-      "source_files": [
-        "src/paths.ts",
-        "src/services/http-transport.ts",
-        "src/cli/start.ts",
-        "src/cli/install.ts",
-        "src/cli/install-guard.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
-        "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
-        "src/cli/start.ts": "64484941d8931c3d9e0e8710bb9f08987f17809e",
-        "src/paths.ts": "22c1060d37bb5c049119129dd2d5fec59f7aa0fb",
-        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e"
-      }
-    },
-    {
       "id": "42d10c19-9014-48ec-9b3c-96128a7379bb",
       "type": "learning",
       "title": "Adding a memory-contract fixture requires bumping count pins in two tests",
@@ -982,39 +953,6 @@
       }
     },
     {
-      "id": "483c4334-ebbd-4dda-9e66-ca7899110f85",
-      "type": "knowledge",
-      "title": "Member maintainer-only KB tools need the engine kb_maintainer grant",
-      "summary": "MEMBER_MAINTAINER_TOOLS (kb_promote, kb_demote, kb_resolve_contradiction, kb_reconcile_prefilter) are served only to a member session opened with origin=engine&kb_maintainer=1, which the engine opens for a repository's kb_maintainer (KB_MAINTAINER_CALL). A role agent on the maintainer member uses the plain ?member= entry and does not see them. MEMBER_NEVER_TOOLS (kb_setup, kb_export) are never served to any member session.",
-      "symbols": [
-        "MEMBER_BASE_TOOLS",
-        "MEMBER_MAINTAINER_TOOLS",
-        "MEMBER_NEVER_TOOLS",
-        "memberToolScope",
-        "isToolInScope",
-        "KB_MAINTAINER_CALL",
-        "connectFleetMember"
-      ],
-      "source_files": [
-        "src/services/member-tool-allowlist.ts",
-        "src/services/tool-scope.ts",
-        "src/services/http-transport.ts",
-        "packages/apra-fleet-se/fleet-sprint/member-call.mjs",
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
-        "tests/member-session-scope.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
-        "packages/apra-fleet-se/fleet-sprint/member-call.mjs": "d7834ed2bf0a80bd9c649c66f34e014ab2e2eac4",
-        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e",
-        "src/services/member-tool-allowlist.ts": "3d2b288f97ddab7c39b2d045db0cb9c3011e5845",
-        "src/services/tool-scope.ts": "8d3cf768f46fa37944dfdd2d82aa9eefca25a53e",
-        "tests/member-session-scope.test.ts": "9a2129b8efd2e562d1890e912bf05120098038f4"
-      }
-    },
-    {
       "id": "4ab868ea-bb49-459a-b21e-f2b906d3cb58",
       "type": "knowledge",
       "title": "An async http.createServer handler that throws kills the apra-fleet server",
@@ -1083,6 +1021,32 @@
         "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
         "src/cli/update.ts": "9663f6c0e9b8b09be5ecd4d62629e92da5729c00",
         "tests/install-member-host-guard.test.ts": "939efedfde42460dbaabe766ac5c201f46678a3e"
+      }
+    },
+    {
+      "id": "4ea5a222-b426-490a-bec2-5e75e36493ee",
+      "type": "knowledge",
+      "title": "Member mixed-tier KB read: bible half plus owner-tagged own half, merged bible-first",
+      "summary": "getMemberSplitRead (kb-self.ts) handles a MEMBER tier list naming CONFIRMED plus another tier; kb_query, kb_list and kb_session_prime use it. Bible half: CONFIRMED from the checkout bible view (the KB server under http) plus global, no owner tag. Own half: every requested tier, CONFIRMED included, from the per-repo KB and global, restricted to owner tag member:<uuid>, so a member sees its own promoted entries before they reach the bible. mergeSplitById keeps the bible copy on a shared id. With an explicit limit kb_query limits per side (project, global), so l1_results can exceed limit.",
+      "symbols": [
+        "getMemberSplitRead",
+        "mergeSplitById",
+        "splitQuery",
+        "kbList"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-self.ts",
+        "src/tools/kb-query.ts",
+        "src/tools/kb-list.ts",
+        "src/tools/kb-session-prime.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:26:35.096Z",
+      "source_file_hashes": {
+        "src/services/knowledge/kb-self.ts": "03087aa2d20d4db5830387b18ea53e6ea5edf9cb",
+        "src/tools/kb-list.ts": "1402286d40391a7ecdbed99f862569f12b85266c",
+        "src/tools/kb-query.ts": "a41f138c795a75e60291d9cd06fffed3a2c0e00e",
+        "src/tools/kb-session-prime.ts": "8d1144bebed263be34d6fa31a7fa08da23f70170"
       }
     },
     {
@@ -1471,6 +1435,35 @@
       }
     },
     {
+      "id": "695f104b-59d4-4e30-80c8-df37719b0859",
+      "type": "knowledge",
+      "title": "Server port is resolved at call time: APRA_FLEET_PORT, member-install port, full-install port, then 7523",
+      "summary": "resolveServerPort() in src/paths.ts picks the port the http server binds and start/install check: a valid APRA_FLEET_PORT, else the port data/member-install.json records, else the port the last full install recorded, else 7523. DEFAULT_PORT is computed at module load from the env only; do not use it as the bind port.",
+      "symbols": [
+        "resolveServerPort",
+        "recordedMemberInstallPort",
+        "recordedFullInstallPort",
+        "DEFAULT_PORT",
+        "writeMemberInstallMarker"
+      ],
+      "source_files": [
+        "src/paths.ts",
+        "src/services/http-transport.ts",
+        "src/cli/start.ts",
+        "src/cli/install.ts",
+        "src/cli/install-guard.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:26:35.096Z",
+      "source_file_hashes": {
+        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
+        "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
+        "src/cli/start.ts": "64484941d8931c3d9e0e8710bb9f08987f17809e",
+        "src/paths.ts": "22c1060d37bb5c049119129dd2d5fec59f7aa0fb",
+        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e"
+      }
+    },
+    {
       "id": "6a23848a-42af-47cf-aacb-678b0936dd74",
       "type": "knowledge",
       "title": "Member kb_query without limit returns 6 slim rows and no L2; own_scope exempt",
@@ -1525,32 +1518,6 @@
         "packages/apra-fleet-se/fleet-sprint/runner.js": "f508c076a39f98b6a3aafb9da6682238a8ebef8c",
         "packages/apra-fleet-se/fleet-sprint/sprint-args.mjs": "573d4cbe331832b5b5c223e2f2ef81c6be7d62d3",
         "packages/apra-fleet-se/src/supervisor/api.mjs": "c9afb4199e5724850475319ef518b8eee5c0595a"
-      }
-    },
-    {
-      "id": "71323701-67db-4aa8-b7ce-858fb5e2aea7",
-      "type": "knowledge",
-      "title": "Member mixed-tier KB read: bible half plus owner-tagged own half, merged bible-first",
-      "summary": "getMemberSplitRead (kb-self.ts) handles a MEMBER tier list naming CONFIRMED plus another tier; kb_query, kb_list and kb_session_prime use it. Bible half: CONFIRMED from the checkout bible view (the KB server under http) plus global, no owner tag. Own half: every requested tier, CONFIRMED included, from the per-repo KB and global, restricted to owner tag member:<uuid>, so a member sees its own promoted entries before they reach the bible. mergeSplitById keeps the bible copy on a shared id. With an explicit limit kb_query limits per side (project, global), so l1_results can exceed limit.",
-      "symbols": [
-        "getMemberSplitRead",
-        "mergeSplitById",
-        "splitQuery",
-        "kbList"
-      ],
-      "source_files": [
-        "src/services/knowledge/kb-self.ts",
-        "src/tools/kb-query.ts",
-        "src/tools/kb-list.ts",
-        "src/tools/kb-session-prime.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/services/knowledge/kb-self.ts": "03087aa2d20d4db5830387b18ea53e6ea5edf9cb",
-        "src/tools/kb-list.ts": "1402286d40391a7ecdbed99f862569f12b85266c",
-        "src/tools/kb-query.ts": "a41f138c795a75e60291d9cd06fffed3a2c0e00e",
-        "src/tools/kb-session-prime.ts": "8d1144bebed263be34d6fa31a7fa08da23f70170"
       }
     },
     {
@@ -1638,6 +1605,34 @@
         "packages/apra-fleet-se/package.json": "d6234fd146263dbb587b1983ddc20a25be140e88",
         "packages/apra-fleet-se/scripts/run-tests.mjs": "25dc012e2da178a8a4baa58a32711fe1f9974176",
         "scripts/with-test-sandbox.mjs": "627b7ff2ceef5b201cc1f6cc3aea0506cf2fb994"
+      }
+    },
+    {
+      "id": "77ec1583-a0c5-40fa-8346-ebd541704436",
+      "type": "knowledge",
+      "title": "Tier escalation is recorded as tierEscalatedFrom/To metadata; metadata.model is never rewritten",
+      "summary": "tier-escalation.mjs redoes a reviewer-reopened or verify-failed bead at a higher tier, once per bead per sprint, only under a policy with escalation on (never quality). The target is the next tier above the declared one that a doer serves, capped at tierOverrides.doerCeiling; it is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier) and held on the run context. metadata.model keeps the planner tier. Read a bead's running tier with effectiveBeadTier, never metadata.model.",
+      "symbols": [
+        "planEscalations",
+        "applyEscalations",
+        "effectiveBeadTier",
+        "holdTierEscalations",
+        "isVerifyFailureOutcome",
+        "escalationCommand"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:26:35.096Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "ef1f58b2308a511e3e7f898b7216d291d67adb7c",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "ea7d2c75d11f89e9379468e77fbff072243a2e8c",
+        "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs": "8e2a3b280d8f379ba1f86326ded8aec6d86db89d",
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "7451e0411d7f818fb6cfa9b38ba8a9e555b45bb6"
       }
     },
     {
@@ -2770,6 +2765,39 @@
       }
     },
     {
+      "id": "cffc329e-d48a-4fc7-9794-4e3f5d3bd430",
+      "type": "knowledge",
+      "title": "Member maintainer-only KB tools need the engine kb_maintainer grant",
+      "summary": "MEMBER_MAINTAINER_TOOLS (kb_promote, kb_demote, kb_resolve_contradiction, kb_reconcile_prefilter) are served only to a member session opened with origin=engine&kb_maintainer=1, which the engine opens for a repository's kb_maintainer (KB_MAINTAINER_CALL). A role agent on the maintainer member uses the plain ?member= entry and does not see them. MEMBER_NEVER_TOOLS (kb_setup, kb_export) are never served to any member session.",
+      "symbols": [
+        "MEMBER_BASE_TOOLS",
+        "MEMBER_MAINTAINER_TOOLS",
+        "MEMBER_NEVER_TOOLS",
+        "memberToolScope",
+        "isToolInScope",
+        "KB_MAINTAINER_CALL",
+        "connectFleetMember"
+      ],
+      "source_files": [
+        "src/services/member-tool-allowlist.ts",
+        "src/services/tool-scope.ts",
+        "src/services/http-transport.ts",
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "tests/member-session-scope.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:26:35.096Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs": "d7834ed2bf0a80bd9c649c66f34e014ab2e2eac4",
+        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e",
+        "src/services/member-tool-allowlist.ts": "3d2b288f97ddab7c39b2d045db0cb9c3011e5845",
+        "src/services/tool-scope.ts": "8d3cf768f46fa37944dfdd2d82aa9eefca25a53e",
+        "tests/member-session-scope.test.ts": "9a2129b8efd2e562d1890e912bf05120098038f4"
+      }
+    },
+    {
       "id": "d024a05b-a637-4c43-9d55-5dd93fa3daea",
       "type": "learning",
       "title": "Git Bash mangles schtasks /Switch args; member code runs schtasks inside powershell -EncodedCommand",
@@ -2881,34 +2909,6 @@
         "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
         "src/services/process-kill-rules.ts": "a3884220614d82e7bba0c7905795eea7c1f99828",
         "src/tools/compose-permissions.ts": "269d76f488c0c801fd5051782278767a631c2039"
-      }
-    },
-    {
-      "id": "d9d21654-e8f4-46ed-948d-13593e25ca2e",
-      "type": "knowledge",
-      "title": "Tier escalation is recorded as tierEscalatedFrom/To metadata; metadata.model is never rewritten",
-      "summary": "tier-escalation.mjs redoes a reviewer-reopened or verify-failed bead at a higher tier, once per bead per sprint, only under a policy with escalation on (never quality). The target is the next tier above the declared one that a doer serves, capped at tierOverrides.doerCeiling; it is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier) and held on the run context. metadata.model keeps the planner tier. Read a bead's running tier with effectiveBeadTier, never metadata.model.",
-      "symbols": [
-        "planEscalations",
-        "applyEscalations",
-        "effectiveBeadTier",
-        "holdTierEscalations",
-        "isVerifyFailureOutcome",
-        "escalationCommand"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs",
-        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs",
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
-        "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "ef1f58b2308a511e3e7f898b7216d291d67adb7c",
-        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "ea7d2c75d11f89e9379468e77fbff072243a2e8c",
-        "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs": "8e2a3b280d8f379ba1f86326ded8aec6d86db89d",
-        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "7451e0411d7f818fb6cfa9b38ba8a9e555b45bb6"
       }
     },
     {
@@ -4138,6 +4138,19 @@
       ]
     },
     {
+      "id": "416532bd-32a5-4056-8cb5-03f2219c2870",
+      "at": "2026-12-11T23:26:35.096Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the port order left out the port the last full install recorded (resolveServerPort in src/paths.ts).",
+      "evidence_files": [
+        "src/paths.ts",
+        "src/services/http-transport.ts",
+        "src/cli/start.ts",
+        "src/cli/install.ts",
+        "src/cli/install-guard.ts"
+      ]
+    },
+    {
       "id": "44cfb13c-397c-4b93-88b3-5731cb417c65",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4170,6 +4183,20 @@
       ]
     },
     {
+      "id": "483c4334-ebbd-4dda-9e66-ca7899110f85",
+      "at": "2026-12-11T23:26:35.096Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: it listed two of the four maintainer-only KB tools (MEMBER_MAINTAINER_TOOLS in member-tool-allowlist.ts).",
+      "evidence_files": [
+        "src/services/member-tool-allowlist.ts",
+        "src/services/tool-scope.ts",
+        "src/services/http-transport.ts",
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "tests/member-session-scope.test.ts"
+      ]
+    },
+    {
       "id": "48835120-c2d2-4e23-985e-0dddce9c68be",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4184,7 +4211,7 @@
       "id": "48e12361-051f-4d38-9cf0-ca955eca4fdc",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
-      "note": "Restates the comment at the kb_session_prime call site (kb-session-prime.ts); the split read itself is covered by entry 71323701.",
+      "note": "Restates the comment at the kb_session_prime call site (kb-session-prime.ts); the split read itself is covered by entry 4ea5a222.",
       "evidence_files": [
         "src/tools/kb-session-prime.ts",
         "src/tools/kb-context.ts",
@@ -4366,6 +4393,18 @@
         "packages/apra-fleet-se/scripts/merge-kb-canonical.mjs",
         "packages/apra-fleet-se/test/merge-kb-canonical.test.mjs",
         "packages/apra-fleet-se/docs/kb-canonical-merge.md"
+      ]
+    },
+    {
+      "id": "71323701-67db-4aa8-b7ce-858fb5e2aea7",
+      "at": "2026-12-11T23:26:35.096Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the member split read does return own CONFIRMED rows, owner-tagged, in its own half (getMemberSplitRead in kb-self.ts).",
+      "evidence_files": [
+        "src/services/knowledge/kb-self.ts",
+        "src/tools/kb-query.ts",
+        "src/tools/kb-list.ts",
+        "src/tools/kb-session-prime.ts"
       ]
     },
     {
@@ -4975,6 +5014,18 @@
       "evidence_files": [
         "packages/apra-fleet-se/src/supervisor/dolt-orphan-sweep.mjs",
         "packages/apra-fleet-se/test/supervisor-dolt-orphan-sweep.test.mjs"
+      ]
+    },
+    {
+      "id": "d9d21654-e8f4-46ed-948d-13593e25ca2e",
+      "at": "2026-12-11T23:26:35.096Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: escalation targets the next tier a doer serves, capped at doerCeiling, and never runs under the quality policy (tier-escalation.mjs).",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs"
       ]
     },
     {
