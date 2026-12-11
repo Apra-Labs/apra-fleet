@@ -314,6 +314,8 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
   members all of them are shared with. Registration stores it that way, and every use
   applies it again, so making a bound secret stricter restricts the helper at once,
   and `secret --update NAME --allow` on the helper cannot lift a bound secret's `deny`.
+  A refusal caused by a bound secret (`E-SECRET-POLICY-DENY`,
+  `E-SECRET-MEMBER-NOT-ALLOWED`) names that secret as the one to change.
 
 ### When a token is minted
 

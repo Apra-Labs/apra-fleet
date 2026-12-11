@@ -11,6 +11,7 @@ import {
 import {
   credentialDataDir,
   credentialResolve,
+  liveMemberExcludedByBoundText,
   lookupLiveSecret,
   readBoundSecret,
   type CredentialMeta,
@@ -398,7 +399,10 @@ export async function resolveCommandSecret(name: string, callingMember: string):
   if (!live) return credentialResolve(name, callingMember);
   const allowedMembers = live.allowedMembers;
   if (!liveSecretAllowsMember(live, callingMember) && allowedMembers !== '*') {
-    return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
+    return {
+      denied: liveMemberExcludedByBoundText(name, callingMember, allowedMembers)
+        ?? `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}`,
+    };
   }
   try {
     // The token's own expiry, from the same mint, so a long_running task that

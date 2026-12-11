@@ -200,6 +200,57 @@ describe('a live secret is no looser than the secrets it binds', () => {
     expect(s.runs()).toBe(0);
   });
 
+  async function refused(command: string) {
+    const raw = await executeCommand({ member_id: member.id, command, timeout_s: 30, long_running: false, max_retries: 0 } as never);
+    return raw as unknown as { isError: boolean; text: string; structuredContent: Record<string, unknown> };
+  }
+
+  it('own-policy deny: the refusal keeps its text and names no bound secret', async () => {
+    const s = liveSecret('owndeny', 'deny');
+    const r = await refused(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(r.text).toBe(`[FAIL] E-SECRET-POLICY-DENY: Blocked: credential "${s.name}" has network_policy=deny and the command or restart_command contains a network tool.`);
+    expect(r.structuredContent).toMatchObject({ isError: true, reason: 'secret_refused', code: 'E-SECRET-POLICY-DENY', exitCode: -1, stdout: '' });
+  });
+
+  it('bound-secret deny: the refusal names the bound secret as the one to change', async () => {
+    const b = bound('bcause', 'deny');
+    names.push(b);
+    const s = liveBinding('lbcause', b);
+    credentialUpdate(s.name, { network_policy: 'allow' });
+    const r = await refused(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(r.text).toBe(`[FAIL] E-SECRET-POLICY-DENY: Blocked: credential "${s.name}" has network_policy=deny because its bound secret "${b}" is deny; change ${b}, not ${s.name}. The command or restart_command contains a network tool.`);
+    expect(r.structuredContent).toMatchObject({ isError: true, reason: 'secret_refused', code: 'E-SECRET-POLICY-DENY', exitCode: -1, stdout: '' });
+    expect(s.runs()).toBe(0);
+  });
+
+  it('bound-secret deny with its own policy deny too: both are named', async () => {
+    const b = bound('bboth', 'deny');
+    names.push(b);
+    const s = liveBinding('lbboth', b);
+    const r = await refused(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(r.text).toContain(`because its bound secret "${b}" is deny, and so is its own policy; change ${b} and ${s.name}.`);
+  });
+
+  it('bound-secret member exclusion: the refusal names the bound secret as the one to change', async () => {
+    const b = bound('bmember', 'allow', ['someone-else']);
+    names.push(b);
+    const s = liveBinding('lbmember', b);
+    // Registration stored the bound secret's members as its own: both are named.
+    const both = await refused(`echo {{secret.${s.name}}}`);
+    expect(both.text).toContain(`because its bound secret '${b}' is not shared with it, and neither is '${s.name}' itself; change ${b} and ${s.name}.`);
+    credentialUpdate(s.name, { members: '*' });
+    const r = await refused(`curl https://example.test -H {{secret.${s.name}}}`);
+    expect(r.text).toBe(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: Credential '${s.name}' is not accessible to member '${member.friendlyName}' because its bound secret '${b}' is not shared with it; change ${b}, not ${s.name}. Allowed: someone-else`);
+    expect(r.structuredContent).toMatchObject({ isError: true, reason: 'secret_refused', code: 'E-SECRET-MEMBER-NOT-ALLOWED', exitCode: -1, stdout: '' });
+    expect(s.runs()).toBe(0);
+  });
+
+  it('own members exclusion: the refusal keeps its text', async () => {
+    const s = liveSecret('ownmember', 'allow', 'someone-else');
+    const r = await refused(`echo {{secret.${s.name}}}`);
+    expect(r.text).toBe(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: Credential '${s.name}' is not accessible to member '${member.friendlyName}'. Allowed: someone-else`);
+  });
+
   it('members are the intersection of the live secret and every bound secret', () => {
     const file = { version: '2.0', credentials: {
       A: { name: 'A', network_policy: 'allow', created_at: '', encryptedValue: '', allowedMembers: ['m1', 'm2'] },

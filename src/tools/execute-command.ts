@@ -10,7 +10,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
-import { lookupLiveSecret, lookupServerSecretMeta, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
+import { liveDenyByBoundText, lookupLiveSecret, lookupServerSecretMeta, registerTaskCredentials, type NetworkPolicy } from '../services/credential-store.js';
 import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
@@ -227,9 +227,13 @@ export function secretRefusal(code: SecretRefusalCode, message: string): Execute
   };
 }
 
-/** The refusal when a deny policy stops `name` going out in a network command. */
+/**
+ * The refusal when a deny policy stops `name` going out in a network command.
+ * A live secret that is deny because of a bound secret names that one.
+ */
 function egressDenied(name: string): ExecuteCommandResult {
-  return secretRefusal('E-SECRET-POLICY-DENY', `Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`);
+  return secretRefusal('E-SECRET-POLICY-DENY', liveDenyByBoundText(name)
+    ?? `Blocked: credential "${name}" has network_policy=deny and the command or restart_command contains a network tool.`);
 }
 
 /**

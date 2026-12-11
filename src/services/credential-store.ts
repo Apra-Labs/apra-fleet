@@ -567,6 +567,67 @@ export function strictestLivePolicy(
   return { network_policy, allowedMembers };
 }
 
+/** "A" / "A", "B" for a refusal text, with the given quote. */
+function quoteNames(names: string[], q: string): string {
+  return names.map((n) => `${q}${n}${q}`).join(', ');
+}
+
+/** "A" / "A and B" / "A, B and C". */
+function andNames(names: string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** The bound secrets of live secret `name` that `pick` selects, in binding order, or null when `name` is not a live secret. */
+function boundCauses(name: string, pick: (bound: StoredRecord) => boolean): { own: LiveSecretRecord; causes: string[] } | null {
+  const file = loadCredentialFile();
+  const own = file.credentials[name];
+  if (!isLiveRecord(own)) return null;
+  const causes: string[] = [];
+  for (const { secret } of own.bindings) {
+    const bound = file.credentials[secret];
+    if (bound && pick(bound) && !causes.includes(secret)) causes.push(secret);
+  }
+  return { own, causes };
+}
+
+/**
+ * The refusal text when a deny policy stops live secret `name` going out in a
+ * network command because a bound secret is deny (strictestLivePolicy): it
+ * names that secret as the one to change. Null when no bound secret is deny
+ * (the live secret's own policy is the cause) or `name` is not a live secret.
+ */
+export function liveDenyByBoundText(name: string): string | null {
+  const found = boundCauses(name, (bound) => bound.network_policy === 'deny');
+  if (!found || found.causes.length === 0) return null;
+  const { own, causes } = found;
+  const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, '"')} is deny` : `its bound secrets ${quoteNames(causes, '"')} are deny`;
+  const change = own.network_policy === 'deny'
+    ? `, and so is its own policy; change ${andNames(causes)} and ${name}`
+    : `; change ${andNames(causes)}, not ${name}`;
+  return `Blocked: credential "${name}" has network_policy=deny because ${which}${change}. The command or restart_command contains a network tool.`;
+}
+
+/**
+ * The refusal text when live secret `name` is not shared with `member` because
+ * a bound secret is not (strictestLivePolicy): it names that secret as the one
+ * to change. Null when every bound secret is shared with the member (the live
+ * secret's own members list is the cause) or `name` is not a live secret.
+ */
+export function liveMemberExcludedByBoundText(name: string, member: string, allowed: string[]): string | null {
+  const found = boundCauses(name, (bound) => {
+    const theirs = bound.allowedMembers ?? '*';
+    return theirs !== '*' && !theirs.includes(member);
+  });
+  if (!found || found.causes.length === 0) return null;
+  const { own, causes } = found;
+  const which = causes.length === 1 ? `its bound secret ${quoteNames(causes, "'")} is not shared with it` : `its bound secrets ${quoteNames(causes, "'")} are not shared with it`;
+  const ownExcludes = own.allowedMembers !== '*' && !own.allowedMembers.includes(member);
+  const change = ownExcludes
+    ? `, and neither is '${name}' itself; change ${andNames(causes)} and ${name}`
+    : `; change ${andNames(causes)}, not ${name}`;
+  return `Credential '${name}' is not accessible to member '${member}' because ${which}${change}. Allowed: ${allowed.join(', ')}`;
+}
+
 /**
  * The live secret registered under `name`, or null (static secrets and unknown
  * names give null). Its network_policy and allowedMembers are the effective
