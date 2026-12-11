@@ -76,28 +76,6 @@
       }
     },
     {
-      "id": "099b211c-923b-44d6-8767-8c8c741dbc20",
-      "type": "knowledge",
-      "title": "PR description cap keeps the trailing hidden blocks and cuts the end of the text before them",
-      "summary": "capDescriptionPreservingHiddenTail treats the trailing run of HTML comment blocks (run-history block plus the fleet block closing marker) as one tail, keeps it, and keeps only the first max - tail.length chars before it, so the cut comes from the end of everything before the tail: visible fleet block text first, then PR_BLOCK_START, then human text. buildSprintPrBody budgets the fleet block to maxLength minus the text outside it, so the cap only bites when human text outside the block nearly fills or exceeds the limit; the result then holds a closing marker that locateFleetBlock cannot pair on the next run.",
-      "symbols": [
-        "capDescriptionPreservingHiddenTail",
-        "fleetBlockPlacement",
-        "locateFleetBlock",
-        "buildSprintPrBody"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "bc3672bdf63116d813f93dbc0d9fa70105d41a15",
-        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs": "eed36718f660ccc2d7b20d74cea97d19bb840fc0"
-      }
-    },
-    {
       "id": "09bc449f-56ba-47df-8b8a-8f68ea94ae83",
       "type": "learning",
       "title": "An empty helper on credential.<url>.helper resets system and global credential.helper",
@@ -139,33 +117,6 @@
       "source_file_hashes": {
         "src/cli/uninstall.ts": "e3c403a9671d24797b98eb563babddf38e65b310",
         "tests/fixtures/regression-command-surface/uninstall-dry-run.txt": "e52128bd1f8f03b8809c2593f424a473f7f157c5"
-      }
-    },
-    {
-      "id": "0dd36c44-87bd-4743-952c-ba90f5c85c3c",
-      "type": "knowledge",
-      "title": "Every /mcp request needs the install's member access secret header unless it carries a verified member JWT",
-      "summary": "http-transport refuses any /mcp request (with or without ?member=) with 401 unless X-Apra-Fleet-Member-Secret matches <data dir>/member-access.key or a Bearer member JWT verifies. A Bearer that fails verification is refused even if the secret would match. The key file is re-read on every request, and a missing file refuses.",
-      "symbols": [
-        "createHttpTransport",
-        "getOrCreateMemberAccessSecret",
-        "memberAccessSecretMatches",
-        "connectFleetMember",
-        "MEMBER_SECRET_HEADER"
-      ],
-      "source_files": [
-        "src/services/http-transport.ts",
-        "src/services/member-access-secret.ts",
-        "packages/apra-fleet-client/src/client/server-resolution.mjs",
-        "tests/test-helpers.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-client/src/client/server-resolution.mjs": "d323c4bd0f4e9c33350439f8207e27277f540dcd",
-        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e",
-        "src/services/member-access-secret.ts": "57436e0a5c5e9f54c933ab4e096c77210418696b",
-        "tests/test-helpers.ts": "14e77d0b0b610945933484ec48337b505327d302"
       }
     },
     {
@@ -299,6 +250,51 @@
       }
     },
     {
+      "id": "1a04a9a6-f1bf-4595-bacb-36f345d86236",
+      "type": "knowledge",
+      "title": "PR description cap keeps the trailing hidden blocks and cuts the end of the text before them",
+      "summary": "capDescriptionPreservingHiddenTail treats the trailing run of HTML comment blocks (run-history block plus the fleet block closing marker) as one tail, keeps it, and keeps only the first max - tail.length chars before it, so the cut comes from the end of everything before the tail: visible fleet block text first, then PR_BLOCK_START, then human text. buildSprintPrBody budgets the fleet block to maxLength minus the text outside it, so the cap only bites when human text outside the block nearly fills or exceeds the limit; the result then holds a closing marker that locateFleetBlock cannot pair on the next run.",
+      "symbols": [
+        "capDescriptionPreservingHiddenTail",
+        "fleetBlockPlacement",
+        "locateFleetBlock",
+        "buildSprintPrBody"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "bc3672bdf63116d813f93dbc0d9fa70105d41a15",
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs": "eed36718f660ccc2d7b20d74cea97d19bb840fc0"
+      }
+    },
+    {
+      "id": "1aabba61-4f56-46ed-b450-38a8095c3818",
+      "type": "knowledge",
+      "title": "A thrown tool error reaches the client as message text only, unless it carries a structuredContent object",
+      "summary": "McpServer turns a thrown handler error into a single text item (error.message) with isError:true. wrapTool in tool-registry.ts maps an Error carrying a plain-object structuredContent (e.g. CodeIntelError from indexNotReadyError) to an isError result with that structuredContent and text = err.toolText ?? err.message. Use that to send machine-readable error detail.",
+      "symbols": [
+        "CodeIntelError",
+        "indexNotReadyError",
+        "registerAllTools"
+      ],
+      "source_files": [
+        "src/services/tool-registry.ts",
+        "src/tools/code-intelligence-readiness.ts",
+        "memory-contract/v1/tests/roundtrip-harness.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "memory-contract/v1/tests/roundtrip-harness.mjs": "11a3c7d1366f29cc8a9170d17cddbe940faf115d",
+        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f",
+        "src/tools/code-intelligence-readiness.ts": "93ae787e819dfb61071cc9336566a153da452323"
+      }
+    },
+    {
       "id": "1aee4ff3-3dd4-4052-b233-7edf14b63ed0",
       "type": "knowledge",
       "title": "long_running launch success requires exit 0 plus the FLEET_TASK_READY line",
@@ -318,25 +314,6 @@
       "source_file_hashes": {
         "src/tools/execute-command.ts": "e205791cf7960406ed5dc74ce24e4832329fd3ef",
         "tests/execute-command-long-running-launch.test.ts": "342ad0c8543282774ce95176f2f140a7fd538b62"
-      }
-    },
-    {
-      "id": "1b2df6eb-33c9-4deb-8253-2a553183fcfe",
-      "type": "learning",
-      "title": "Pre-commit hook rejects backtick-n/t/r in any staged js/ts/mjs/cjs/md/yml/sh file",
-      "summary": ".github/hooks/pre-commit ([PS-escape]) blocks a backtick followed by n, t or r (not followed by a word char) anywhere in staged yml, yaml, sh, js, ts, mjs, cjs and md files, not only inside PowerShell strings. In member-bound PowerShell, build tabs with [char]9 (e.g. -join [char]9) and newlines with real newlines.",
-      "symbols": [
-        "buildLockHolderProbe"
-      ],
-      "source_files": [
-        ".github/hooks/pre-commit",
-        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        ".github/hooks/pre-commit": "423dfb5123c34f4266661afe6824297b7e28b5ec",
-        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs": "0ddb66e35316d5c4e65d24f60d90592ab29a6e0f"
       }
     },
     {
@@ -423,29 +400,6 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md": "9663ae6cf733836f1c807aff394bb2809dc58b1a",
         "packages/apra-fleet-se/scripts/check-generic-boundary.mjs": "62c737be827548b6bb4cc464f9769442dbf82ba9"
-      }
-    },
-    {
-      "id": "266d51a9-b30a-4d52-bf4c-97f26de518d7",
-      "type": "knowledge",
-      "title": "A thrown tool error reaches the client as message text only, unless it carries a structuredContent object",
-      "summary": "McpServer turns a thrown handler error into a single text item (error.message) with isError:true. wrapTool in tool-registry.ts maps an Error carrying a plain-object structuredContent (e.g. CodeIntelError from indexNotReadyError) to an isError result with that structuredContent and text = err.toolText ?? err.message. Use that to send machine-readable error detail.",
-      "symbols": [
-        "CodeIntelError",
-        "indexNotReadyError",
-        "registerAllTools"
-      ],
-      "source_files": [
-        "src/services/tool-registry.ts",
-        "src/tools/code-intelligence-readiness.ts",
-        "memory-contract/v1/tests/roundtrip-harness.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "memory-contract/v1/tests/roundtrip-harness.mjs": "11a3c7d1366f29cc8a9170d17cddbe940faf115d",
-        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f",
-        "src/tools/code-intelligence-readiness.ts": "93ae787e819dfb61071cc9336566a153da452323"
       }
     },
     {
@@ -607,39 +561,6 @@
       }
     },
     {
-      "id": "2d11a53b-f992-4a4a-aa83-f3670dc08959",
-      "type": "knowledge",
-      "title": "HttpKbProvider reads a token_ref secret per request and retries once on 401",
-      "summary": "With token_ref ({{secret.NAME}}), HttpKbProvider looks the fleet secret up on every request; on HTTP 401 it re-reads it and retries once, then throws KbHttpAuthError (E-KB-HTTP-AUTH) naming the secret and a remediation. A literal stored token gets no retry. The provider queues nothing; the fleet-sprint engine KB work queue (kb.mjs KB_SERVER_KEEP_CODES) keeps a write that failed with E-KB-HTTP-AUTH and retries it on the next flush. check-status.ts reports the credential health (kbHttpCredentialHealth).",
-      "symbols": [
-        "HttpKbProvider",
-        "KbHttpAuthError",
-        "readKbConfigFromDisk",
-        "selectProjectProvider",
-        "kbHttpCredentialHealth",
-        "recordKbHttpSuccess",
-        "recordKbHttpRejected"
-      ],
-      "source_files": [
-        "src/services/knowledge/http-provider.ts",
-        "src/services/knowledge/kb-config.ts",
-        "src/services/knowledge/kb-http-auth-state.ts",
-        "src/tools/check-status.ts",
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
-        "tests/knowledge/kb-http-named-secret.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
-        "src/services/knowledge/http-provider.ts": "b6e0617f205aa9b784c4da7ac4c50a6d26868bc0",
-        "src/services/knowledge/kb-config.ts": "786d4c52e2639712f71922f284518a4b4e2ca4a1",
-        "src/services/knowledge/kb-http-auth-state.ts": "caa54601c749b6cb0dba9bf0744cc67a414bc2a3",
-        "src/tools/check-status.ts": "baf28c442e6ebf631ae2ada730596704f5d677c0",
-        "tests/knowledge/kb-http-named-secret.test.ts": "204d144fa16b3bcdecff70f3fc2f5db730aab5a4"
-      }
-    },
-    {
       "id": "2da1e3b1-1bc5-4295-a415-3f6673a45c6c",
       "type": "knowledge",
       "title": "Azure DevOps PR list truncates descriptions; update path reads the PR by id",
@@ -664,31 +585,6 @@
       }
     },
     {
-      "id": "2ffc0a85-7607-49d0-9e9a-f3ca9b8cfbb4",
-      "type": "learning",
-      "title": "executePromptSchema is .strict() and executeCommandSchema is not; both tools register by .shape",
-      "summary": "executePromptSchema ends with .strict(); executeCommandSchema does not, so validating a payload against it strips an unknown or removed key instead of rejecting it (this is what packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs sees). Both tools register with server.tool(name, desc, schema.shape, ...), so the .strict() flag does not reach the live MCP schema. To refuse a removed field, check it explicitly.",
-      "symbols": [
-        "executePromptSchema",
-        "executeCommandSchema",
-        "validateAgainstSchema"
-      ],
-      "source_files": [
-        "src/tools/execute-prompt.ts",
-        "src/tools/execute-command.ts",
-        "src/services/tool-registry.ts",
-        "packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs": "dccee0d5790103609971477c6e86bc7866981c2e",
-        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f",
-        "src/tools/execute-command.ts": "e205791cf7960406ed5dc74ce24e4832329fd3ef",
-        "src/tools/execute-prompt.ts": "8695adc539e9d7374c4a09bcc9dc2e9954f83016"
-      }
-    },
-    {
       "id": "3377795a-7d1a-4f6f-98b6-fd721581db37",
       "type": "knowledge",
       "title": "ssh2 1.17 sftp() leaves the session channel open when the sftp subsystem request is refused",
@@ -710,10 +606,32 @@
       }
     },
     {
-      "id": "370cbe0c-3076-4db1-a9e3-ad7ea884e264",
+      "id": "33a267e3-e138-4849-ac58-24a3d16e613c",
+      "type": "knowledge",
+      "title": "Every fleet-sprint *.mjs/*.js file must be registered in GUARDED_MODULES",
+      "summary": "Every *.mjs/*.js file under packages/apra-fleet-se/fleet-sprint/ (recursive) must be listed in GUARDED_MODULES or GUARD_REGISTRATION_EXEMPT in fleet-sprint/guarded-modules.mjs; guarded-modules-coverage.test.mjs enforces it. A miss fails the apra-fleet-se suite; run-all-tests.mjs prints \"> apra-fleet-se suite FAILED (exit 1)\".",
+      "symbols": [
+        "GUARDED_MODULES",
+        "GUARD_REGISTRATION_EXEMPT"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs",
+        "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs",
+        "scripts/run-all-tests.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "95ce25dd100bb80e3d1bbe2f5963ebc9388ef5d5",
+        "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs": "c38865f8485acc15aefb765864ba60822b3d81c7",
+        "scripts/run-all-tests.mjs": "57384b42b23386fef11fdab328995bec4550b33b"
+      }
+    },
+    {
+      "id": "36d533a5-f68e-404b-a680-c44b9fd07154",
       "type": "knowledge",
       "title": "kb_setup registers the bible merge driver in the clone's local config and info/attributes",
-      "summary": "kb_setup calls installBibleMergeDriver: git config --local merge.apra-fleet-kb-bible.driver gets a POSIX sh guard that runs the absolute apra-fleet CLI argv with kb merge-driver %O %A %B %P and falls back to git merge-file with conflict markers when a path is missing or sh exits 126/127. The attribute line goes in .git/info/attributes (untracked), so a clone without kb_setup has no driver. Merge rules live in src/services/knowledge/bible-merge.ts; packages/apra-fleet-se/scripts/merge-kb-canonical.mjs implements the same rules, kept equal by tests/knowledge/bible-merge-parity.test.ts.",
+      "summary": "kb_setup calls installBibleMergeDriver: git config --local merge.apra-fleet-kb-bible.driver gets a POSIX sh guard that runs the absolute apra-fleet CLI argv with kb merge-driver %O %A %B %P and falls back to git merge-file with conflict markers when a path is absent or sh exits 126/127. The attribute line goes in .git/info/attributes (untracked), so a clone without kb_setup has no driver. Merge rules live in src/services/knowledge/bible-merge.ts; packages/apra-fleet-se/scripts/merge-kb-canonical.mjs implements the same rules, kept equal by tests/knowledge/bible-merge-parity.test.ts.",
       "symbols": [
         "installBibleMergeDriver",
         "buildBibleMergeDriverCommand",
@@ -730,7 +648,7 @@
         "tests/knowledge/bible-merge-parity.test.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
+      "updated_at": "2026-12-11T23:30:00.093Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/scripts/merge-kb-canonical.mjs": "3f15ac4f937fa1d925e0543b84721db5cd8432d8",
         "src/cli/kb-merge-driver.ts": "cb44162c5dfe39b177f783dc8e8526e25a8bdd59",
@@ -953,6 +871,33 @@
       }
     },
     {
+      "id": "4a360d8d-fb66-40e7-9c2f-f045629beb52",
+      "type": "knowledge",
+      "title": "Every /mcp request needs the install's member access secret header unless it carries a verified member JWT",
+      "summary": "http-transport refuses any /mcp request (with or without ?member=) with 401 unless X-Apra-Fleet-Member-Secret matches <data dir>/member-access.key or a Bearer member JWT verifies. A Bearer that fails verification is refused even if the secret would match. The key file is re-read on every request, and a missing file refuses.",
+      "symbols": [
+        "createHttpTransport",
+        "getOrCreateMemberAccessSecret",
+        "memberAccessSecretMatches",
+        "connectFleetMember",
+        "MEMBER_SECRET_HEADER"
+      ],
+      "source_files": [
+        "src/services/http-transport.ts",
+        "src/services/member-access-secret.ts",
+        "packages/apra-fleet-client/src/client/server-resolution.mjs",
+        "tests/test-helpers.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-client/src/client/server-resolution.mjs": "d323c4bd0f4e9c33350439f8207e27277f540dcd",
+        "src/services/http-transport.ts": "f8dbde6610a1e38b9888a087585766d409f6f71e",
+        "src/services/member-access-secret.ts": "57436e0a5c5e9f54c933ab4e096c77210418696b",
+        "tests/test-helpers.ts": "14e77d0b0b610945933484ec48337b505327d302"
+      }
+    },
+    {
       "id": "4ab868ea-bb49-459a-b21e-f2b906d3cb58",
       "type": "knowledge",
       "title": "An async http.createServer handler that throws kills the apra-fleet server",
@@ -1108,6 +1053,31 @@
         "src/providers/opencode.ts": "878b7839d19ab9ce7c7f4c7fc60fe72b1eb1c79b",
         "src/providers/provider.ts": "519d8cd26e8216979fa508c8b2232dd763e2f90c",
         "src/tools/execute-prompt.ts": "8695adc539e9d7374c4a09bcc9dc2e9954f83016"
+      }
+    },
+    {
+      "id": "50885503-b095-463e-a2c7-d2765a1633ba",
+      "type": "knowledge",
+      "title": "fleet_status KB credential times reset to never on server restart",
+      "summary": "fleet_status kbHealth.credential is one block for the configured http KB URL (kbHttpCredentialHealth). lastSuccessfulCall/lastRejectedCall come from kb-http-auth-state, process memory keyed by URL, so they read never after a server restart until the first KB call; never is not a failure.",
+      "symbols": [
+        "kbHttpCredentialHealth",
+        "safeCredentialHealth",
+        "jwtExpiry",
+        "getKbHttpAuthState",
+        "kbCredentialCompactLine"
+      ],
+      "source_files": [
+        "src/tools/check-status.ts",
+        "src/services/knowledge/kb-http-auth-state.ts",
+        "tests/fleet-status-kb-credential.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "src/services/knowledge/kb-http-auth-state.ts": "caa54601c749b6cb0dba9bf0744cc67a414bc2a3",
+        "src/tools/check-status.ts": "baf28c442e6ebf631ae2ada730596704f5d677c0",
+        "tests/fleet-status-kb-credential.test.ts": "0233edf46d5f31b46470b9cd5af27dc6e2ec3310"
       }
     },
     {
@@ -1369,29 +1339,6 @@
       }
     },
     {
-      "id": "668bc632-0c2b-49b8-956b-9da60709ff36",
-      "type": "knowledge",
-      "title": "Doer-BLOCKED beads: set aside via doctorBlockedIds, or wait via waitingIds",
-      "summary": "develop.mjs records doer-BLOCKED beads and their open blocks-edge dependents on sprintState.doctorBlockedIds and drops them from currentReady for the rest of the run. A bead reported BLOCKED while an in-sprint prerequisite is still open goes on sprintState.waitingIds instead and is held back until it closes; a second BLOCKED sets it aside. Blocked ids come from report.blockedIds (an empty array sets nothing aside) or, with the field absent, only the single open bead of a one-bead dispatch. Beads in report.liveEvidenceIds are labelled, not set aside.",
-      "symbols": [
-        "runDevelopPhase",
-        "openBlocksDependents",
-        "doctorBlockedIds"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
-        "packages/apra-fleet-se/test/mock-sprint-doer-blocked-set-aside.test.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "ef1f58b2308a511e3e7f898b7216d291d67adb7c",
-        "packages/apra-fleet-se/test/mock-sprint-doer-blocked-set-aside.test.mjs": "c65c8da9aa78f5bb332f8d1cbb26b6294f847899"
-      }
-    },
-    {
       "id": "6818e92f-0227-4a50-9054-b130f6f88cae",
       "type": "learning",
       "title": "Any bd invocation writes ~/.beads/eventsData under the invoking HOME",
@@ -1569,6 +1516,33 @@
       }
     },
     {
+      "id": "754cccdf-e8bb-490a-b19b-7b144919b270",
+      "type": "knowledge",
+      "title": "POSIX persisted env: value in ~/.apra-fleet/env/NAME, profiles get one marked source line",
+      "summary": "persistEnvFromFile copies the value into $HOME/.apra-fleet/env/NAME (0600, dir 0700) and in each profile (~/.bashrc, ~/.profile) deletes every export NAME= line, marked or hand-written, and any earlier source line, then appends one source line ending in \"# apra-fleet-managed\". unsetEnv(name) removes only marked export lines plus the source line and the env file; unsetEnv(name, {all:true}) removes every export NAME= line. macOS uses BSD sed -i '' (sedInPlace).",
+      "symbols": [
+        "persistEnvFromFile",
+        "persistEnvFileContent",
+        "unsetEnv",
+        "unsetEnvSedExpr",
+        "envSourceLine",
+        "FLEET_ENV_MARKER",
+        "FLEET_ENV_DIR"
+      ],
+      "source_files": [
+        "src/os/linux.ts",
+        "src/os/os-commands.ts",
+        "src/os/macos.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
+        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
+        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19"
+      }
+    },
+    {
       "id": "76754ef3-5ff3-4fb4-a7cf-d74504f5013b",
       "type": "knowledge",
       "title": "A supervisor readiness probe must check GET /api/health pid identity, not just that the port answers",
@@ -1665,6 +1639,51 @@
       }
     },
     {
+      "id": "78fed29a-a869-4738-9280-8d92b4758c95",
+      "type": "knowledge",
+      "title": "bd sync commands carry an env prefix; classify them on logicalBdCommand",
+      "summary": "bdSyncCommandFor prefixes bd sync commands with env assignments on every member with a known OS (GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never, the git stall env, plus GOMAXPROCS=1 on Windows; the PowerShell form uses $env:). Only an unknown OS gets the bare command. Any classifier keyed on /^bd/ (beads-mutating, D-pull, full-db-fetch) must strip the prefix with logicalBdCommand first, or a D-pull will not invalidate the beads snapshot.",
+      "symbols": [
+        "bdSyncCommandFor",
+        "logicalBdCommand",
+        "isBeadsMutatingCommand",
+        "checkFullDbFetchLog"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
+        "packages/apra-fleet-se/fleet-sprint/full-db-fetch-guard.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs": "e4e15b0ecb183a455d55627e55ec695ac75b00f5",
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "4f3e42a59f097c20da7224f40f85889dea64d786",
+        "packages/apra-fleet-se/fleet-sprint/full-db-fetch-guard.mjs": "48ffb67eb16ca0c05e8082604570556966fbac2e"
+      }
+    },
+    {
+      "id": "79a89209-a8a3-4b36-b69e-5d3e55300293",
+      "type": "learning",
+      "title": "APRA_TEST_SUITES_JSON replaces run-all-tests suite list; it leaks into child test runs",
+      "summary": "scripts/run-all-tests.mjs reads APRA_TEST_SUITES_JSON at import time and, when set, replaces its whole default suite list with that JSON array of {name, cmd, args} (a seam for tests/run-all-tests-timeout.test.ts). Vitest children inherit it: tests/run-all-tests-suite-enumeration.test.ts imports the real script without clearing the var, so with it set the enumeration assertions fail spuriously. Unset it before a full npm test.",
+      "symbols": [],
+      "source_files": [
+        "scripts/run-all-tests.mjs",
+        "tests/run-all-tests-suite-enumeration.test.ts",
+        "tests/run-all-tests-timeout.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "scripts/run-all-tests.mjs": "57384b42b23386fef11fdab328995bec4550b33b",
+        "tests/run-all-tests-suite-enumeration.test.ts": "a03de302a500008803f2defdba4cf33342843a03",
+        "tests/run-all-tests-timeout.test.ts": "4f84990e5615de6a35d4a62d9f70566c051c2f4c"
+      }
+    },
+    {
       "id": "7a472225-bd40-4d5a-bf96-eaa206296220",
       "type": "learning",
       "title": "Mock-sprint D-pushes are no-remote skips unless onCommand answers sync.remote",
@@ -1711,28 +1730,36 @@
       }
     },
     {
-      "id": "7c9156bf-0ba9-44c3-809c-61331ceb2a01",
-      "type": "learning",
-      "title": "Installer tests that auto-mock node:child_process must stub a pinned bd --version",
-      "summary": "The Beads step treats empty or unparseable bd --version output as version-mismatch. A full install then sets process.exitCode = 1; a member install prints the mismatch and exits 0. Tests that vi.mock node:child_process must stub execFileSync for bd with a pinned version line (e.g. \"bd version 1.3.0\").",
+      "id": "7bc2322f-e291-4206-bbd0-b2b9d92ee2ca",
+      "type": "knowledge",
+      "title": "HttpKbProvider reads a token_ref secret per request and retries once on 401",
+      "summary": "With token_ref ({{secret.NAME}}), HttpKbProvider looks the fleet secret up on every request; on HTTP 401 it re-reads it and retries once, then throws KbHttpAuthError (E-KB-HTTP-AUTH) naming the secret and a remediation. A literal stored token gets no retry. The provider queues nothing; the fleet-sprint engine KB work queue (kb.mjs KB_SERVER_KEEP_CODES) keeps a write that failed with E-KB-HTTP-AUTH and retries it on the next flush. check-status.ts reports the credential health (kbHttpCredentialHealth).",
       "symbols": [
-        "installBeads",
-        "checkPinnedVersion",
-        "runInstall"
+        "HttpKbProvider",
+        "KbHttpAuthError",
+        "readKbConfigFromDisk",
+        "selectProjectProvider",
+        "kbHttpCredentialHealth",
+        "recordKbHttpSuccess",
+        "recordKbHttpRejected"
       ],
       "source_files": [
-        "src/cli/beads-install.ts",
-        "src/cli/version-pin.ts",
-        "src/cli/install.ts",
-        "tests/install-member.test.ts"
+        "src/services/knowledge/http-provider.ts",
+        "src/services/knowledge/kb-config.ts",
+        "src/services/knowledge/kb-http-auth-state.ts",
+        "src/tools/check-status.ts",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "tests/knowledge/kb-http-named-secret.test.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
+      "updated_at": "2026-12-11T23:30:00.093Z",
       "source_file_hashes": {
-        "src/cli/beads-install.ts": "9909e6edb0223606cf2eb08582df320a41e5086c",
-        "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
-        "src/cli/version-pin.ts": "1fb033830e4b47148f10b8aacb466ebf91dfbddd",
-        "tests/install-member.test.ts": "516df0947ad4762040d7fdd4a66629e1634d5b9f"
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "90c924870ffcb2ec979c7a657871e3af90337168",
+        "src/services/knowledge/http-provider.ts": "b6e0617f205aa9b784c4da7ac4c50a6d26868bc0",
+        "src/services/knowledge/kb-config.ts": "786d4c52e2639712f71922f284518a4b4e2ca4a1",
+        "src/services/knowledge/kb-http-auth-state.ts": "caa54601c749b6cb0dba9bf0744cc67a414bc2a3",
+        "src/tools/check-status.ts": "baf28c442e6ebf631ae2ada730596704f5d677c0",
+        "tests/knowledge/kb-http-named-secret.test.ts": "204d144fa16b3bcdecff70f3fc2f5db730aab5a4"
       }
     },
     {
@@ -1808,6 +1835,29 @@
       }
     },
     {
+      "id": "8035fe20-1642-4cbc-9150-8b98382e0214",
+      "type": "knowledge",
+      "title": "Doer-BLOCKED beads: set aside via doctorBlockedIds, or wait via waitingIds",
+      "summary": "develop.mjs records doer-BLOCKED beads and their open blocks-edge dependents on sprintState.doctorBlockedIds and drops them from currentReady for the rest of the run. A bead reported BLOCKED while an in-sprint prerequisite is still open goes on sprintState.waitingIds instead and is held back until it closes; a second BLOCKED sets it aside. Blocked ids come from report.blockedIds (an empty array sets nothing aside) or, with the field absent, only the single open bead of a one-bead dispatch. Beads in report.liveEvidenceIds are labelled, not set aside.",
+      "symbols": [
+        "runDevelopPhase",
+        "openBlocksDependents",
+        "doctorBlockedIds"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-doer-blocked-set-aside.test.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "ef1f58b2308a511e3e7f898b7216d291d67adb7c",
+        "packages/apra-fleet-se/test/mock-sprint-doer-blocked-set-aside.test.mjs": "c65c8da9aa78f5bb332f8d1cbb26b6294f847899"
+      }
+    },
+    {
       "id": "80baa084-38d1-46ff-9a3f-0244e83b3c4e",
       "type": "knowledge",
       "title": "After prune+flatten, a clone behind the remote fails pull with a merge-conflict sentence, not no-common-ancestor",
@@ -1833,31 +1883,6 @@
       }
     },
     {
-      "id": "81df596b-4490-4862-8cef-3ad5ee7c0785",
-      "type": "knowledge",
-      "title": "fleet_status KB credential times reset to never on server restart",
-      "summary": "fleet_status kbHealth.credential is one block for the configured http KB URL (kbHttpCredentialHealth). lastSuccessfulCall/lastRejectedCall come from kb-http-auth-state, process memory keyed by URL, so they read never after a server restart until the first KB call; never is not a failure.",
-      "symbols": [
-        "kbHttpCredentialHealth",
-        "safeCredentialHealth",
-        "jwtExpiry",
-        "getKbHttpAuthState",
-        "kbCredentialCompactLine"
-      ],
-      "source_files": [
-        "src/tools/check-status.ts",
-        "src/services/knowledge/kb-http-auth-state.ts",
-        "tests/fleet-status-kb-credential.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/services/knowledge/kb-http-auth-state.ts": "caa54601c749b6cb0dba9bf0744cc67a414bc2a3",
-        "src/tools/check-status.ts": "baf28c442e6ebf631ae2ada730596704f5d677c0",
-        "tests/fleet-status-kb-credential.test.ts": "0233edf46d5f31b46470b9cd5af27dc6e2ec3310"
-      }
-    },
-    {
       "id": "830a1104-a10e-421a-8daf-9de90a3f8240",
       "type": "learning",
       "title": "cmd.exe honours NoDefaultCurrentDirectoryInExePath from its own env",
@@ -1875,28 +1900,6 @@
       "source_file_hashes": {
         "src/os/windows-command.ts": "1a1f98839965437764bdef5aab7612390b35a8d1",
         "tests/ga85-shims-no-cwd-lookup.test.ts": "f94f9758a5b5f315bb1c14db898abbb892455feb"
-      }
-    },
-    {
-      "id": "8313d623-f215-45d8-86d0-ec5683c9e197",
-      "type": "knowledge",
-      "title": "Every fleet-sprint *.mjs/*.js file must be registered in GUARDED_MODULES",
-      "summary": "Every *.mjs/*.js file under packages/apra-fleet-se/fleet-sprint/ (recursive) must be listed in GUARDED_MODULES or GUARD_REGISTRATION_EXEMPT in fleet-sprint/guarded-modules.mjs; guarded-modules-coverage.test.mjs enforces it. A miss fails the apra-fleet-se suite; run-all-tests.mjs prints \"> apra-fleet-se suite FAILED (exit 1)\".",
-      "symbols": [
-        "GUARDED_MODULES",
-        "GUARD_REGISTRATION_EXEMPT"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs",
-        "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs",
-        "scripts/run-all-tests.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "95ce25dd100bb80e3d1bbe2f5963ebc9388ef5d5",
-        "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs": "c38865f8485acc15aefb765864ba60822b3d81c7",
-        "scripts/run-all-tests.mjs": "57384b42b23386fef11fdab328995bec4550b33b"
       }
     },
     {
@@ -1950,25 +1953,6 @@
         "packages/apra-fleet-se/fleet-sprint/runner.js": "f508c076a39f98b6a3aafb9da6682238a8ebef8c",
         "packages/apra-fleet-se/fleet-sprint/tier-cap.mjs": "8e2a3b280d8f379ba1f86326ded8aec6d86db89d",
         "packages/apra-fleet-se/test/mock-sprint-premium-cap.test.mjs": "14e971b74ef314c9cc661aecd8de4447192c7246"
-      }
-    },
-    {
-      "id": "8be9cb68-4270-4a68-bd98-1f7e6ca74d47",
-      "type": "learning",
-      "title": "APRA_TEST_SUITES_JSON replaces run-all-tests suite list; it leaks into child test runs",
-      "summary": "scripts/run-all-tests.mjs reads APRA_TEST_SUITES_JSON at import time and, when set, replaces its whole default suite list with that JSON array of {name, cmd, args} (a seam for tests/run-all-tests-timeout.test.ts). Vitest children inherit it: tests/run-all-tests-suite-enumeration.test.ts imports the real script without clearing the var, so with it set the enumeration assertions fail spuriously. Unset it before a full npm test.",
-      "symbols": [],
-      "source_files": [
-        "scripts/run-all-tests.mjs",
-        "tests/run-all-tests-suite-enumeration.test.ts",
-        "tests/run-all-tests-timeout.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "scripts/run-all-tests.mjs": "57384b42b23386fef11fdab328995bec4550b33b",
-        "tests/run-all-tests-suite-enumeration.test.ts": "a03de302a500008803f2defdba4cf33342843a03",
-        "tests/run-all-tests-timeout.test.ts": "4f84990e5615de6a35d4a62d9f70566c051c2f4c"
       }
     },
     {
@@ -2165,31 +2149,6 @@
         "src/services/knowledge/bible-import.ts": "0f2417ae4a7691d319927153672c80e8f9a58a46",
         "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
         "tests/knowledge/kb-member-mixed-tier-reads.test.ts": "b6f62a4fb1ca697408f4fcac6b99d0da08797dc5"
-      }
-    },
-    {
-      "id": "9bbecb78-9c2b-4e44-8410-f25064e32255",
-      "type": "knowledge",
-      "title": "Sprint PR body sections share one budget; what does not fit goes to PR comments",
-      "summary": "buildSprintPrBody fits every variable section through fitSectionsToBudget against the provider description limit (maxLength). Priorities come from SECTION_PRIORITY in pr-body.mjs (merge assessment highest, notes 80, caller extras 50); every section needs a priority there. Notes are split: the description keeps their head and the rest overflows. Any other section that does not fit is shown as a stub and carried whole. The overflow is posted as engine-marked PR comments (raiseVcsPrForMember), and the description is then re-sent with linkedBodyFor so its pointer links to them. Under a budget smaller than the frame, the visible Previous runs list is dropped first, then the oldest hidden history entries.",
-      "symbols": [
-        "fitSectionsToBudget",
-        "buildSprintPrBody",
-        "SECTION_PRIORITY",
-        "raiseVcsPrForMember",
-        "overflowLinkedPointer"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs",
-        "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs",
-        "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "bc3672bdf63116d813f93dbc0d9fa70105d41a15",
-        "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs": "75386a4e5512c924253d8c5506a4454f0c68e9fa",
-        "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs": "35e31716e765aa63e156c15b57b8239e4ec4e3e6"
       }
     },
     {
@@ -2444,33 +2403,6 @@
       }
     },
     {
-      "id": "afbce3bc-6f3c-43e5-851d-80f681a9bda2",
-      "type": "knowledge",
-      "title": "KB usage counting: engine-origin reads bump no use_count/last_accessed",
-      "summary": "tool-registry wrapTool runs each tool call inside runWithUsageCounting(!engineOrigin) (kb-usage-counting.ts). SqliteProvider skips the use_count/last_accessed bump when usageCounted() is false, so kb_stats hit_rate counts agent-session reads only. Over http the provider sends count_usage=false on GET /api/kb/query and in the POST /api/kb/prime body; kb-server honours it, and a server answering 400 to the field is retried once without it (counted) with one WARN.",
-      "symbols": [
-        "runWithUsageCounting",
-        "usageCounted",
-        "wrapTool"
-      ],
-      "source_files": [
-        "src/services/knowledge/kb-usage-counting.ts",
-        "src/services/tool-registry.ts",
-        "src/services/knowledge/sqlite-provider.ts",
-        "src/services/knowledge/http-provider.ts",
-        "src/commands/kb-server.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/commands/kb-server.ts": "a67fe8230aa507819747e7a083302c7fdcceb1dc",
-        "src/services/knowledge/http-provider.ts": "b6e0617f205aa9b784c4da7ac4c50a6d26868bc0",
-        "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
-        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
-        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f"
-      }
-    },
-    {
       "id": "b417d1be-a8d5-4662-9b71-97c5f851dbc0",
       "type": "knowledge",
       "title": "kb_import keeps bible ids on every AUDN path; duplicates resolve via bible_id_aliases",
@@ -2492,6 +2424,58 @@
         "src/services/knowledge/bible-import.ts": "0f2417ae4a7691d319927153672c80e8f9a58a46",
         "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
         "tests/knowledge/kb-import-audn-ids-tombstone.test.ts": "31f6f0fbff614481a01b62ff7d656044fd647a9b"
+      }
+    },
+    {
+      "id": "b49ac57e-8204-4e72-9f04-203b73a9bae8",
+      "type": "knowledge",
+      "title": "KB usage counting: engine-origin reads bump no use_count/last_accessed",
+      "summary": "tool-registry wrapTool runs each tool call inside runWithUsageCounting(!engineOrigin) (kb-usage-counting.ts). SqliteProvider skips the use_count/last_accessed bump when usageCounted() is false, so kb_stats hit_rate counts agent-session reads only. Over http the provider sends count_usage=false on GET /api/kb/query and in the POST /api/kb/prime body; kb-server honours it, and a server answering 400 to the field is retried once without it (counted) with one WARN.",
+      "symbols": [
+        "runWithUsageCounting",
+        "usageCounted",
+        "wrapTool"
+      ],
+      "source_files": [
+        "src/services/knowledge/kb-usage-counting.ts",
+        "src/services/tool-registry.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/commands/kb-server.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "src/commands/kb-server.ts": "a67fe8230aa507819747e7a083302c7fdcceb1dc",
+        "src/services/knowledge/http-provider.ts": "b6e0617f205aa9b784c4da7ac4c50a6d26868bc0",
+        "src/services/knowledge/kb-usage-counting.ts": "62f3ec71214382d6162f19e1172e37cf9318f71c",
+        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
+        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f"
+      }
+    },
+    {
+      "id": "b52878d6-deb1-4f1f-a368-4156efd47b60",
+      "type": "learning",
+      "title": "executePromptSchema is .strict() and executeCommandSchema is not; both tools register by .shape",
+      "summary": "executePromptSchema ends with .strict(); executeCommandSchema does not, so validating a payload against it strips an unknown or removed key instead of rejecting it (this is what packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs sees). Both tools register with server.tool(name, desc, schema.shape, ...), so the .strict() flag does not reach the live MCP schema. To refuse a removed field, check it explicitly.",
+      "symbols": [
+        "executePromptSchema",
+        "executeCommandSchema",
+        "validateAgainstSchema"
+      ],
+      "source_files": [
+        "src/tools/execute-prompt.ts",
+        "src/tools/execute-command.ts",
+        "src/services/tool-registry.ts",
+        "packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs": "dccee0d5790103609971477c6e86bc7866981c2e",
+        "src/services/tool-registry.ts": "14a9952fa2df4feee84e8e4430eb6eccca5d048f",
+        "src/tools/execute-command.ts": "e205791cf7960406ed5dc74ce24e4832329fd3ef",
+        "src/tools/execute-prompt.ts": "8695adc539e9d7374c4a09bcc9dc2e9954f83016"
       }
     },
     {
@@ -2602,33 +2586,6 @@
       }
     },
     {
-      "id": "bd0bd870-5516-4a99-a0da-4f9c5a6df445",
-      "type": "knowledge",
-      "title": "POSIX persisted env: value in ~/.apra-fleet/env/NAME, profiles get one marked source line",
-      "summary": "persistEnvFromFile copies the value into $HOME/.apra-fleet/env/NAME (0600, dir 0700) and in each profile (~/.bashrc, ~/.profile) deletes every export NAME= line, marked or hand-written, and any earlier source line, then appends one source line ending in \"# apra-fleet-managed\". unsetEnv(name) removes only marked export lines plus the source line and the env file; unsetEnv(name, {all:true}) removes every export NAME= line. macOS uses BSD sed -i '' (sedInPlace).",
-      "symbols": [
-        "persistEnvFromFile",
-        "persistEnvFileContent",
-        "unsetEnv",
-        "unsetEnvSedExpr",
-        "envSourceLine",
-        "FLEET_ENV_MARKER",
-        "FLEET_ENV_DIR"
-      ],
-      "source_files": [
-        "src/os/linux.ts",
-        "src/os/os-commands.ts",
-        "src/os/macos.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/os/linux.ts": "211678298358aed1574d629a6151f013901f0f29",
-        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
-        "src/os/os-commands.ts": "4a813c6dfd10f3b82f293c27b77a86dea096ee19"
-      }
-    },
-    {
       "id": "bd2d257d-a830-4df1-a66e-0f499050aa94",
       "type": "knowledge",
       "title": "git -c credential.helper= resets URL-scoped helpers too, so the labelled probe is host-chain-free",
@@ -2723,27 +2680,6 @@
       }
     },
     {
-      "id": "c4fb3b10-577e-46a8-8ddb-bde2844b57c7",
-      "type": "knowledge",
-      "title": "Fleet-server code reads secrets with lookupServerSecret, not credentialResolve",
-      "summary": "credentialResolve is the member-facing lookup: it denies a caller not in allowedMembers and denies live secrets. Fleet-server callers (KB provider, kb_setup token checks) use lookupServerSecret (value) or lookupServerSecretMeta (metadata only): both ignore allowedMembers and network policy, return policy fields for the caller to apply, report expiry as status expired, never delete a record and never log the value.",
-      "symbols": [
-        "lookupServerSecret",
-        "lookupServerSecretMeta",
-        "credentialResolve"
-      ],
-      "source_files": [
-        "src/services/credential-store.ts",
-        "src/tools/kb-setup.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "src/services/credential-store.ts": "e0eabebbe59b83c990050cb567dd47644a7bb9e9",
-        "src/tools/kb-setup.ts": "bd73b5931999778ad225ad2c729e602c9783623f"
-      }
-    },
-    {
       "id": "cdb38747-c24d-47f0-8e38-2d62f13eeb61",
       "type": "knowledge",
       "title": "Usage-limit pause budget resets per re-dispatch, not per role",
@@ -2798,22 +2734,28 @@
       }
     },
     {
-      "id": "d024a05b-a637-4c43-9d55-5dd93fa3daea",
+      "id": "d1126cbc-70cb-40b3-9aa5-dcf8a8d75e60",
       "type": "learning",
-      "title": "Git Bash mangles schtasks /Switch args; member code runs schtasks inside powershell -EncodedCommand",
-      "summary": "Under Git for Windows bash, MSYS rewrites a /Query style argument into a path (e.g. C:/Program Files/Git/Query), so schtasks.exe fails. member-fleet-install.ts never runs schtasks from bash: for a Windows member, Git Bash included, the supervisor stop/restart forms are PowerShell scripts sent as powershell.exe -EncodedCommand (memberForms). Every schtasks call follows that pattern.",
+      "title": "Installer tests that auto-mock node:child_process must stub a pinned bd --version",
+      "summary": "The Beads step treats empty or unparseable bd --version output as version-mismatch. A full install then sets process.exitCode = 1; a member install prints the mismatch and exits 0. Tests that vi.mock node:child_process must stub execFileSync for bd with a pinned version line (e.g. \"bd version 1.3.0\").",
       "symbols": [
-        "buildSupervisorStop",
-        "buildSupervisorRestart",
-        "memberForms"
+        "installBeads",
+        "checkPinnedVersion",
+        "runInstall"
       ],
       "source_files": [
-        "src/services/member-fleet-install.ts"
+        "src/cli/beads-install.ts",
+        "src/cli/version-pin.ts",
+        "src/cli/install.ts",
+        "tests/install-member.test.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
+      "updated_at": "2026-12-11T23:30:00.093Z",
       "source_file_hashes": {
-        "src/services/member-fleet-install.ts": "204d9e5da2b9f7b4d2cf0afb382e79b936495808"
+        "src/cli/beads-install.ts": "9909e6edb0223606cf2eb08582df320a41e5086c",
+        "src/cli/install.ts": "3dcf122462678691fd97a01821baafcd7c19f6fb",
+        "src/cli/version-pin.ts": "1fb033830e4b47148f10b8aacb466ebf91dfbddd",
+        "tests/install-member.test.ts": "516df0947ad4762040d7fdd4a66629e1634d5b9f"
       }
     },
     {
@@ -2909,6 +2851,31 @@
         "src/providers/claude.ts": "6dbdc68144b1498f477b004ce560f95a9d4f44e1",
         "src/services/process-kill-rules.ts": "a3884220614d82e7bba0c7905795eea7c1f99828",
         "src/tools/compose-permissions.ts": "269d76f488c0c801fd5051782278767a631c2039"
+      }
+    },
+    {
+      "id": "d9498c35-9709-4215-ba1d-9026755b9ce4",
+      "type": "knowledge",
+      "title": "Sprint PR body sections share one budget; what does not fit goes to PR comments",
+      "summary": "buildSprintPrBody fits every variable section through fitSectionsToBudget against the provider description limit (maxLength). Priorities come from SECTION_PRIORITY in pr-body.mjs (merge assessment highest, notes 80, caller extras 50); every section needs a priority there. Notes are split: the description keeps their head and the rest overflows. Any other section that does not fit is shown as a stub and carried whole. The overflow is posted as engine-marked PR comments (raiseVcsPrForMember), and the description is then re-sent with linkedBodyFor so its pointer links to them. Under a budget smaller than the frame, the visible Previous runs list is dropped first, then the oldest hidden history entries.",
+      "symbols": [
+        "fitSectionsToBudget",
+        "buildSprintPrBody",
+        "SECTION_PRIORITY",
+        "raiseVcsPrForMember",
+        "overflowLinkedPointer"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs",
+        "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs": "bc3672bdf63116d813f93dbc0d9fa70105d41a15",
+        "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs": "75386a4e5512c924253d8c5506a4454f0c68e9fa",
+        "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs": "35e31716e765aa63e156c15b57b8239e4ec4e3e6"
       }
     },
     {
@@ -3093,6 +3060,27 @@
       }
     },
     {
+      "id": "e2491e3e-9c02-4287-9420-448c1f78b0b5",
+      "type": "knowledge",
+      "title": "Fleet-server code reads secrets with lookupServerSecret, not credentialResolve",
+      "summary": "credentialResolve is the member-facing lookup: it denies a caller not in allowedMembers and denies live secrets. Fleet-server callers (KB provider, kb_setup token checks) use lookupServerSecret (value) or lookupServerSecretMeta (metadata only): both ignore allowedMembers and network policy, return policy fields for the caller to apply, report expiry as status expired, never delete a record and never log the value.",
+      "symbols": [
+        "lookupServerSecret",
+        "lookupServerSecretMeta",
+        "credentialResolve"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/tools/kb-setup.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "e0eabebbe59b83c990050cb567dd47644a7bb9e9",
+        "src/tools/kb-setup.ts": "bd73b5931999778ad225ad2c729e602c9783623f"
+      }
+    },
+    {
       "id": "e6525404-e387-4360-8df3-fe08d050a28a",
       "type": "knowledge",
       "title": "Develop dispatch excludes below-goal ready beads unless they serve in-goal work or were worked on",
@@ -3164,6 +3152,25 @@
         "src/tools/kb-bible-commit.ts": "a65c27f1551df51f6891d36c7d04ed72d6803d36",
         "src/tools/kb-export.ts": "c6a6f23af469cc8969864b46bdb8f8ac637de6b7",
         "tests/knowledge/kb-bible-merge-friendly.test.ts": "b57eea0e475671fc7dff2e2ff4909acb6c53ba01"
+      }
+    },
+    {
+      "id": "e77fea70-27f2-4176-bd54-e28792efb2a8",
+      "type": "learning",
+      "title": "Git Bash mangles schtasks /Switch args; member code runs schtasks inside powershell -EncodedCommand",
+      "summary": "Under Git for Windows bash, MSYS rewrites a /Query style argument into a path (e.g. C:/Program Files/Git/Query), so schtasks.exe fails. member-fleet-install.ts never runs schtasks from bash: for a Windows member, Git Bash included, the supervisor stop/restart forms are PowerShell scripts sent as powershell.exe -EncodedCommand (memberForms). Every schtasks call follows that pattern.",
+      "symbols": [
+        "buildSupervisorStop",
+        "buildSupervisorRestart",
+        "memberForms"
+      ],
+      "source_files": [
+        "src/services/member-fleet-install.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        "src/services/member-fleet-install.ts": "204d9e5da2b9f7b4d2cf0afb382e79b936495808"
       }
     },
     {
@@ -3436,32 +3443,6 @@
       }
     },
     {
-      "id": "f462f414-06c2-4536-b1f1-0e7befe878ab",
-      "type": "knowledge",
-      "title": "bd sync commands carry an env prefix; classify them on logicalBdCommand",
-      "summary": "bdSyncCommandFor prefixes bd sync commands with env assignments on every member with a known OS (GIT_TERMINAL_PROMPT=0, GCM_INTERACTIVE=never, the git stall env, plus GOMAXPROCS=1 on Windows; the PowerShell form uses $env:). Only an unknown OS gets the bare command. Any classifier keyed on /^bd/ (beads-mutating, D-pull, full-db-fetch) must strip the prefix with logicalBdCommand first, or a D-pull will not invalidate the beads snapshot.",
-      "symbols": [
-        "bdSyncCommandFor",
-        "logicalBdCommand",
-        "isBeadsMutatingCommand",
-        "checkFullDbFetchLog"
-      ],
-      "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs",
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
-        "packages/apra-fleet-se/fleet-sprint/full-db-fetch-guard.mjs",
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs": "e4e15b0ecb183a455d55627e55ec695ac75b00f5",
-        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "52a8493c275695cae96642ce06687eee2c56888a",
-        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "4f3e42a59f097c20da7224f40f85889dea64d786",
-        "packages/apra-fleet-se/fleet-sprint/full-db-fetch-guard.mjs": "48ffb67eb16ca0c05e8082604570556966fbac2e"
-      }
-    },
-    {
       "id": "f5b6ec39-e744-4fc4-943d-73ade93201dd",
       "type": "knowledge",
       "title": "KB-off gate exempts engine-origin member sessions by design",
@@ -3662,6 +3643,25 @@
       }
     },
     {
+      "id": "fe1ebb42-f53d-4506-a599-04281563a0a9",
+      "type": "learning",
+      "title": "Pre-commit hook rejects backtick-n/t/r in any staged js/ts/mjs/cjs/md/yml/sh file",
+      "summary": ".github/hooks/pre-commit ([PS-escape]) blocks a backtick followed by n, t or r (not followed by a word char) anywhere in staged yml, yaml, sh, js, ts, mjs, cjs and md files, not only inside PowerShell strings. In member-bound PowerShell, build tabs with [char]9 (e.g. -join [char]9) and newlines with real newlines.",
+      "symbols": [
+        "buildLockHolderProbe"
+      ],
+      "source_files": [
+        ".github/hooks/pre-commit",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-11T23:30:00.093Z",
+      "source_file_hashes": {
+        ".github/hooks/pre-commit": "423dfb5123c34f4266661afe6824297b7e28b5ec",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs": "0ddb66e35316d5c4e65d24f60d90592ab29a6e0f"
+      }
+    },
+    {
       "id": "ff02b32b-5d77-4af5-ad6b-0d7288e2476f",
       "type": "knowledge",
       "title": "dolt-orphan-sweep owner scoping is opt-in via FLEET_SE_SWEEP_OWNER_DATA_DIR, and must stay opt-in",
@@ -3759,6 +3759,16 @@
       ]
     },
     {
+      "id": "099b211c-923b-44d6-8767-8c8c741dbc20",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the cap keeps the start of the text, so the trailing hidden block text and its opening marker are what gets cut, not the human text.",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs"
+      ]
+    },
+    {
       "id": "0b6a7734-3224-4b5e-b407-6353af651e29",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -3787,6 +3797,18 @@
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/role-policies.mjs",
         "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs"
+      ]
+    },
+    {
+      "id": "0dd36c44-87bd-4743-952c-ba90f5c85c3c",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the member access secret gate covers every /mcp request, including the no-member FULL-scope route, not only the ?member= route.",
+      "evidence_files": [
+        "src/services/http-transport.ts",
+        "src/services/member-access-secret.ts",
+        "packages/apra-fleet-client/src/client/server-resolution.mjs",
+        "tests/test-helpers.ts"
       ]
     },
     {
@@ -3900,6 +3922,16 @@
       ]
     },
     {
+      "id": "1b2df6eb-33c9-4deb-8253-2a553183fcfe",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was misleading: the pre-commit hook scans all text of the listed file types, not only PowerShell strings.",
+      "evidence_files": [
+        ".github/hooks/pre-commit",
+        "packages/apra-fleet-se/fleet-sprint/beads-lock-probe.mjs"
+      ]
+    },
+    {
       "id": "1d88c94a-47ac-4006-8d66-3be830ab3323",
       "at": "2026-12-03T05:30:42.000Z",
       "reason": "withdrawn",
@@ -3964,6 +3996,17 @@
       ]
     },
     {
+      "id": "266d51a9-b30a-4d52-bf4c-97f26de518d7",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: wrapTool keeps a thrown error's structuredContent object, so not all error fields are lost.",
+      "evidence_files": [
+        "src/services/tool-registry.ts",
+        "src/tools/code-intelligence-readiness.ts",
+        "memory-contract/v1/tests/roundtrip-harness.mjs"
+      ]
+    },
+    {
       "id": "26b8c94b-20c8-4d6e-8862-8e65bc512ba6",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -3998,6 +4041,20 @@
         "src/tools/kb-export.ts",
         "src/services/knowledge/bible-rules.ts",
         "tests/knowledge/kb-bible-commit-worktree-drift.test.ts"
+      ]
+    },
+    {
+      "id": "2d11a53b-f992-4a4a-aa83-f3670dc08959",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the queue that keeps KB ops across a 401 is the engine KB work queue, not the provider.",
+      "evidence_files": [
+        "src/services/knowledge/http-provider.ts",
+        "src/services/knowledge/kb-config.ts",
+        "src/services/knowledge/kb-http-auth-state.ts",
+        "src/tools/check-status.ts",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "tests/knowledge/kb-http-named-secret.test.ts"
       ]
     },
     {
@@ -4045,6 +4102,18 @@
       ]
     },
     {
+      "id": "2ffc0a85-7607-49d0-9e9a-f3ca9b8cfbb4",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the live execute_prompt tool registers by .shape, so the SDK strips unknown keys instead of rejecting them.",
+      "evidence_files": [
+        "src/tools/execute-prompt.ts",
+        "src/tools/execute-command.ts",
+        "src/services/tool-registry.ts",
+        "packages/apra-fleet-workflow/test/schema-validated-fake-api.mjs"
+      ]
+    },
+    {
       "id": "304fb583-7651-44f4-a038-61bf9927db8b",
       "at": "2026-12-02T20:44:27.364Z",
       "reason": "withdrawn",
@@ -4083,6 +4152,19 @@
       "evidence_files": [
         "src/tools/execute-prompt.ts",
         "tests/execute-prompt-per-provider-exec-timeout.test.ts"
+      ]
+    },
+    {
+      "id": "370cbe0c-3076-4db1-a9e3-ad7ea884e264",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the merge driver value is a POSIX sh guard with a git merge-file fallback, not the bare CLI argv.",
+      "evidence_files": [
+        "src/cli/kb-merge-driver.ts",
+        "src/services/knowledge/bible-merge.ts",
+        "src/tools/kb-setup.ts",
+        "packages/apra-fleet-se/scripts/merge-kb-canonical.mjs",
+        "tests/knowledge/bible-merge-parity.test.ts"
       ]
     },
     {
@@ -4340,6 +4422,17 @@
       ]
     },
     {
+      "id": "668bc632-0c2b-49b8-956b-9da60709ff36",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was misleading: it overstated what is set aside; a bead BLOCKED on an open in-sprint prerequisite waits via waitingIds, and liveEvidenceIds beads are only labelled.",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
+        "packages/apra-fleet-se/test/mock-sprint-doer-blocked-set-aside.test.mjs"
+      ]
+    },
+    {
       "id": "66ab34e7-0092-4be5-b77d-17453ddc46c9",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4461,6 +4554,18 @@
       ]
     },
     {
+      "id": "7c9156bf-0ba9-44c3-809c-61331ceb2a01",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: a member install exits 0 on a bd version mismatch; the cited tests do not get a non-zero exit.",
+      "evidence_files": [
+        "src/cli/beads-install.ts",
+        "src/cli/version-pin.ts",
+        "src/cli/install.ts",
+        "tests/install-member.test.ts"
+      ]
+    },
+    {
       "id": "7d7320d0-ed80-4b16-8ac8-c5df806cea55",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4490,6 +4595,28 @@
         "src/services/credential-store.ts",
         "src/tools/credential-store-set.ts",
         "src/tools/register-member.ts"
+      ]
+    },
+    {
+      "id": "81df596b-4490-4862-8cef-3ad5ee7c0785",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: fleet_status reports one KB credential block for the configured http KB URL, not one block per host.",
+      "evidence_files": [
+        "src/tools/check-status.ts",
+        "src/services/knowledge/kb-http-auth-state.ts",
+        "tests/fleet-status-kb-credential.test.ts"
+      ]
+    },
+    {
+      "id": "8313d623-f215-45d8-86d0-ec5683c9e197",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the test summaries do count the failing guarded-modules coverage test; they do not all show 0 failures.",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs",
+        "packages/apra-fleet-se/test/guarded-modules-coverage.test.mjs",
+        "scripts/run-all-tests.mjs"
       ]
     },
     {
@@ -4541,13 +4668,24 @@
       "id": "8ad25f1d-0612-4a49-b0e7-643d8a11ae42",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
-      "note": "Correct, but restates the provider-descriptor contract and raiseVcsPrForMember JSDoc; also cites only azure-devops though github/bitbucket implement the hook. Overflow essentials folded into the 9bbecb78 rewrite.",
+      "note": "Correct, but restates the provider-descriptor contract and raiseVcsPrForMember JSDoc; also cites only azure-devops though github/bitbucket implement the hook. Overflow essentials folded into the d9498c35 rewrite.",
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/vcs-module.mjs",
         "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs",
         "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs",
         "packages/apra-fleet-se/fleet-sprint/pr-body.mjs",
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/azure-devops.mjs"
+      ]
+    },
+    {
+      "id": "8be9cb68-4270-4a68-bd98-1f7e6ca74d47",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was misleading: APRA_TEST_SUITES_JSON is a test seam that replaces the whole run-all-tests suite list, not a file filter for doers.",
+      "evidence_files": [
+        "scripts/run-all-tests.mjs",
+        "tests/run-all-tests-suite-enumeration.test.ts",
+        "tests/run-all-tests-timeout.test.ts"
       ]
     },
     {
@@ -4686,6 +4824,17 @@
       ]
     },
     {
+      "id": "9bbecb78-9c2b-4e44-8410-f25064e32255",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: under a small budget the run-history frame is clipped (visible list first, then the oldest hidden entries).",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/pr-body.mjs",
+        "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs",
+        "packages/apra-fleet-se/fleet-sprint/pr-overflow-comments.mjs"
+      ]
+    },
+    {
       "id": "9d4c1147-e571-449b-9aa6-5ca32cceb995",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4709,7 +4858,7 @@
       "id": "9edc90a4-c98e-4031-b81d-89bba6345409",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
-      "note": "Duplicate of bfcfe1fe; both are folded into entry 8be9cb68. Its default-suite count is wrong: run-all-tests.mjs defaultSuites lists six suites.",
+      "note": "Duplicate of bfcfe1fe; both are folded into entry 79a89209. Its default-suite count is wrong: run-all-tests.mjs defaultSuites lists six suites.",
       "evidence_files": [
         "tests/run-all-tests-suite-enumeration.test.ts",
         "scripts/run-all-tests.mjs"
@@ -4785,6 +4934,19 @@
       ]
     },
     {
+      "id": "afbce3bc-6f3c-43e5-851d-80f681a9bda2",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: it named the wrong wrapper call for skipping use counting on engine-origin reads.",
+      "evidence_files": [
+        "src/services/knowledge/kb-usage-counting.ts",
+        "src/services/tool-registry.ts",
+        "src/services/knowledge/sqlite-provider.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/commands/kb-server.ts"
+      ]
+    },
+    {
       "id": "b03effcd-0488-452b-9b49-ab21049c0ece",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4830,7 +4992,7 @@
       "id": "bacb77ec-5713-4cbd-ad86-7435286f8e8a",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
-      "note": "Correct, but restates the raiseVcsPrForMember JSDoc; essentials folded into 9bbecb78 rewrite.",
+      "note": "Correct, but restates the raiseVcsPrForMember JSDoc; essentials folded into d9498c35 rewrite.",
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/vcs-auth.mjs",
         "packages/apra-fleet-se/fleet-sprint/phases/publish-pr.mjs",
@@ -4862,6 +5024,17 @@
       ]
     },
     {
+      "id": "bd0bd870-5516-4a99-a0da-4f9c5a6df445",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was misleading: persisted values are not exported in shell profiles; a profile carries one marked source line and the value lives in ~/.apra-fleet/env/NAME.",
+      "evidence_files": [
+        "src/os/linux.ts",
+        "src/os/os-commands.ts",
+        "src/os/macos.ts"
+      ]
+    },
+    {
       "id": "bd1b0bbc-abee-45ba-ad0f-e2b11a12f8b0",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
@@ -4877,7 +5050,7 @@
       "id": "bfcfe1fe-571d-4f3a-a0ce-04fedcd7a088",
       "at": "2026-12-11T23:19:59.077Z",
       "reason": "withdrawn",
-      "note": "Duplicate of 9edc90a4; content folded into the 8be9cb68 rewrite.",
+      "note": "Duplicate of 9edc90a4; content folded into the 79a89209 rewrite.",
       "evidence_files": [
         "scripts/run-all-tests.mjs",
         "tests/run-all-tests-suite-enumeration.test.ts"
@@ -4904,6 +5077,16 @@
         "tests/install-force.test.ts",
         "src/cli/install-guard.ts",
         "src/os/windows-executable.ts"
+      ]
+    },
+    {
+      "id": "c4fb3b10-577e-46a8-8ddb-bde2844b57c7",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: credentialResolve also keeps expired records; the real difference from lookupServerSecret is member and policy enforcement.",
+      "evidence_files": [
+        "src/services/credential-store.ts",
+        "src/tools/kb-setup.ts"
       ]
     },
     {
@@ -4959,6 +5142,15 @@
         "packages/apra-fleet-se/fleet-sprint/runner.js",
         "packages/apra-fleet-se/fleet-sprint/phases/harvest.mjs",
         "packages/apra-fleet-se/fleet-sprint/phases/publish-pr.mjs"
+      ]
+    },
+    {
+      "id": "d024a05b-a637-4c43-9d55-5dd93fa3daea",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: it prescribed MSYS_NO_PATHCONV, but member code runs schtasks inside powershell -EncodedCommand instead.",
+      "evidence_files": [
+        "src/services/member-fleet-install.ts"
       ]
     },
     {
@@ -5218,6 +5410,18 @@
         "src/tools/register-member.ts",
         "tests/member-fleet-replace-full.test.ts",
         "tests/member-replace-full-scenarios.test.ts"
+      ]
+    },
+    {
+      "id": "f462f414-06c2-4536-b1f1-0e7befe878ab",
+      "at": "2026-12-11T23:30:00.093Z",
+      "reason": "withdrawn",
+      "note": "Replaced under a fresh id because the claim was wrong: the env prefix on bd sync commands applies on every OS, not only Windows (only GOMAXPROCS is Windows-only).",
+      "evidence_files": [
+        "packages/apra-fleet-se/fleet-sprint/bd-sync-command.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs",
+        "packages/apra-fleet-se/fleet-sprint/full-db-fetch-guard.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
       ]
     },
     {
