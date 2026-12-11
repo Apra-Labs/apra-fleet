@@ -536,8 +536,8 @@ function grantAllowsCall(grant, item) {
 
 /** Longest first-line excerpt of a refused call's target in log/reason text. */
 export const REFUSED_CALL_SUMMARY_MAX = 160;
-/** Longest first-line prefix the summary masks before cutting it. */
-const REFUSED_CALL_SCAN_MAX = 4096;
+/** Longest first-line prefix the summary masks: a margin past the shown cut, never the whole line. */
+export const REFUSED_CALL_SCAN_MAX = 512;
 
 /**
  * A one-line, log-safe summary of a refused call's target (e.g. a shell

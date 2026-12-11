@@ -10,7 +10,7 @@ import { AgentDispatchError } from '@apralabs/apra-fleet-workflow';
 
 import { dispatchRole } from '../fleet-sprint/dispatch-role.mjs';
 import { MemberPermissionDeniedError } from '../fleet-sprint/errors.mjs';
-import { createPermissionDenialHeal, summarizeRefusedTarget } from '../fleet-sprint/member-provisioning.mjs';
+import { createPermissionDenialHeal, summarizeRefusedTarget, REFUSED_CALL_SCAN_MAX, REFUSED_CALL_SUMMARY_MAX } from '../fleet-sprint/member-provisioning.mjs';
 import { redactTokenShaped, prResponseExcerpt } from '../fleet-sprint/vcs-providers/index.mjs';
 import { createRecordingCtx, ROLE_CALL_OPTS, BINDINGS } from './helpers/dispatch-role-harness.mjs';
 
@@ -210,11 +210,11 @@ test('grant rules are shown as is, not masked; an exact-command rule is summariz
 
 test('an unclosed quoted secret is masked to the end: cut by the scan cap, or running onto later lines', () => {
     const w = 'w' + '1';
-    const capped = 'A'.repeat(4000) + ' PASSWORD="' + `${w} `.repeat(60) + '" tail';
+    const capped = 'A'.repeat(REFUSED_CALL_SCAN_MAX - 60) + ' PASSWORD="' + `${w} `.repeat(60) + '" tail';
     const a = summarizeRefusedTarget(capped);
     assert.ok(a.includes('PASSWORD=***'), a);
     assert.ok(!a.includes(`${w} ${w}`), a);
-    const flag = 'A'.repeat(4000) + " --token '" + `${w} `.repeat(60) + "' tail";
+    const flag = 'A'.repeat(REFUSED_CALL_SCAN_MAX - 60) + " --token '" + `${w} `.repeat(60) + "' tail";
     const b = summarizeRefusedTarget(flag);
     assert.ok(b.includes('--token ***') && !b.includes(`${w} ${w}`), b);
 
@@ -231,4 +231,18 @@ test('an unclosed quoted secret is masked to the end: cut by the scan cap, or ru
     const t0 = Date.now();
     summarizeRefusedTarget('PASSWORD="'.repeat(400) + '--token \''.repeat(400));
     assert.ok(Date.now() - t0 < 1000);
+});
+
+test('the masking window is small, and no secret fragment survives at its edge or at the shown cut', () => {
+    assert.ok(REFUSED_CALL_SCAN_MAX <= 1024 && REFUSED_CALL_SCAN_MAX > REFUSED_CALL_SUMMARY_MAX + 64);
+    const tok = 'gh' + 'p_' + 'Zq7'.repeat(12);
+    // Straddling the window edge: the partial token is dropped with its word.
+    const edge = 'ab '.repeat(Math.floor((REFUSED_CALL_SCAN_MAX - 10) / 3)) + tok + ' tail';
+    const a = summarizeRefusedTarget(edge);
+    assert.ok(!a.includes('Zq7'), a);
+    assert.ok(a.includes(`(+0 more lines, ${edge.length} chars)`), a);
+    // Straddling the 160-char cut: masked whole before the cut.
+    const cut = 'cd '.repeat(50) + tok + ' ' + 'ef '.repeat(100);
+    const b = summarizeRefusedTarget(cut);
+    assert.ok(!b.includes('Zq7') && b.includes('***'), b);
 });
