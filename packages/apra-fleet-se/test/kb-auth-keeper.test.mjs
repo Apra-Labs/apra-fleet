@@ -346,6 +346,24 @@ describe('KB auth keeper: a member whose KB is set up for something else', () =>
         });
     }
 
+    test('member-secret-exists: one push and one log line naming the remedy across several dispatches; never overwritten', async () => {
+        const f = fleet({ provisionAnswers: ['member-secret-exists', 'ok', 'ok', 'ok'] });
+        const tm = timers();
+        const { keeper, lines } = keeperFor(f, tm);
+        for (let i = 0; i < 3; i += 1) {
+            const a = agent([{ toolErrors: authReport('rejected'), sessionId: `s${i}`, during: async () => assert.equal(tm.pending.size, 0) }]);
+            await dispatchOn(keeper, 'm1', a);
+            assert.equal(a.runs.length, 1, 'never resumed');
+            f.clock.now += 2 * HOUR;
+        }
+        assert.equal(f.provisions().length, 1, 'only the one refused push');
+        assert.ok(!('overwrite_member_secret' in f.provisions()[0].args), 'never overwrites on its own');
+        const memberLines = lines.filter((l) => l.includes("'m1'"));
+        assert.equal(memberLines.length, 1, memberLines.join('\n'));
+        assert.ok(memberLines[0].includes(`already holds a secret named '${SECRET}' that a fleet push did not store`), memberLines[0]);
+        assert.ok(memberLines[0].includes("run provision_kb_auth for member 'm1' with overwrite_member_secret: true, or rename the member's own secret"), memberLines[0]);
+    });
+
     test('another member is still provisioned', async () => {
         const f = fleet({ provisionAnswers: ['member-kb-other-remote', 'ok'] });
         const { keeper } = keeperFor(f);

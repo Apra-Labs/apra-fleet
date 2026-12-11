@@ -12,7 +12,9 @@
 // - Members: every remote call passes keep_member_kb, so a member whose own KB
 //   config names another remote, uses its local store or cannot be read is
 //   refused before any mint and skipped for the run (one log line): it is
-//   never rewired.
+//   never rewired. Likewise a member that already holds a secret of the KB
+//   token's name that a fleet push did not store (member-secret-exists): it is
+//   never overwritten; the log line names the remedy.
 // - Remote member, dispatch starts: provision_kb_auth when the member's
 //   recorded refresh time has passed, or nothing is recorded yet.
 // - Remote member, dispatch running: a timer at that refresh time runs
@@ -57,8 +59,10 @@ export const KB_AUTH_RESUME_NOTE =
 
 /**
  * provision_kb_auth refusals that hold for the whole run: the member's own KB
- * config is set up for something else (never rewired), or its install cannot
- * take the token. The member is skipped for the run after the first one.
+ * config is set up for something else (never rewired), its install cannot
+ * take the token, or it holds its own secret of the token's name (never
+ * overwritten). The member is skipped for the run after the first one. A
+ * value is the reason text, or a function of (member, secret) giving it.
  */
 const PERMANENT_REFUSALS = {
     'member-kb-other-remote': 'its KB config names another remote',
@@ -68,7 +72,15 @@ const PERMANENT_REFUSALS = {
     'not-member-install': 'it runs a full fleet install, not a member install',
     'install-too-old': 'its fleet install is missing or too old (update_member fleet_install auto)',
     'relay-unsupported': 'it is a relay member, which cannot receive a secret file',
+    'member-secret-exists': (member, secret) =>
+        `it already holds a secret named '${secret}' that a fleet push did not store, and the sprint never overwrites it. ` +
+        `To replace it, run provision_kb_auth for member '${member}' with overwrite_member_secret: true, or rename the member's own secret`,
 };
+
+function refusalText(why, member, secret) {
+    const text = PERMANENT_REFUSALS[why];
+    return typeof text === 'function' ? text(member, secret) : text;
+}
 
 const TOKEN_REF_RE = /^\{\{(?:secret|secure)\.([a-zA-Z0-9_-]{1,64})\}\}$/;
 
@@ -211,7 +223,7 @@ export function createKbAuthKeeper(opts) {
                 : (sc && sc.verification && sc.verification.reason) || resultText(res) || 'no result';
             if (Object.hasOwn(PERMANENT_REFUSALS, why) && !skipped.has(member)) {
                 skipped.set(member, why);
-                log(`[kb-auth] member '${member}' is not kept: ${PERMANENT_REFUSALS[why]} (${why}). The sprint leaves it as it is: no KB token push, timer or heal for it in this run.`);
+                log(`[kb-auth] member '${member}' is not kept: ${refusalText(why, member, cfg.secret)} (${why}). The sprint leaves it as it is: no KB token push, timer or heal for it in this run.`);
             }
             return { ok: false, reason: String(why) };
         }

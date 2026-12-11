@@ -882,7 +882,11 @@ session is not covered. Log lines start with `[kb-auth]`.
   source, uses its local store or cannot be read is never rewired, token source
   included. Such a member, and one refused as `install-too-old`,
   `not-member-install` or `relay-unsupported`, is skipped for the run (no push,
-  timer or heal), with one log line naming why.
+  timer or heal), with one log line naming why. So is a member refused as
+  `member-secret-exists` (it holds a secret of the token's name that a fleet
+  push did not store): the sprint never overwrites it, and the log line names
+  the remedy (`provision_kb_auth` with `overwrite_member_secret: true` for that
+  member, or rename the member's own secret).
 - **Remote member, dispatch starts:** `provision_kb_auth` runs when the member's
   recorded `refreshAt` has passed, or nothing is recorded yet. It runs before the
   dispatch's watchdog starts, so it never uses up the dispatch's budget.
