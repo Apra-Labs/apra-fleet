@@ -447,6 +447,11 @@ export const GUARDED_MODULES = [
     // command() sites (the memory list and the per-key forget), no agent(),
     // and its push goes through an injected bracketed callback.
     'beads-memory-hygiene.mjs',
+    // The sprint-start issue-prefix check: ONE member_name-bearing command()
+    // site (its runner: the prefix read and the config-only rename-prefix
+    // repair), no agent(), and its push goes through an injected bracketed
+    // callback.
+    'beads-prefix.mjs',
     // The engine CI gate: ONE member_name-bearing command() site (the
     // origin-remote read on the git-capable member), no agent(), no push.
     'ci-gate.mjs',

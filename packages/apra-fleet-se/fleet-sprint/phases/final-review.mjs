@@ -580,6 +580,9 @@ export async function runFinalReviewPhase({
     if (finalNewTasks.length > 0) {
         const createdIds = [];
         let createdCountUnknownId = 0;
+        // Titles of findings that did NOT become beads (rejected, or bd
+        // refused the create), named in the verdict notes below.
+        const notFiledTitles = [];
         for (const newTask of finalNewTasks) {
             let validation = validateNewTask(newTask);
             if (!validation.ok) {
@@ -614,6 +617,7 @@ export async function runFinalReviewPhase({
                 } catch (noteErr) {
                     log(`[fleet-sprint] rejected-finding notes fallback FAILED (non-fatal): ${noteErr.message}; finding preserved VERBATIM in this run log: ${JSON.stringify(newTask)}`);
                 }
+                notFiledTitles.push(String((newTask && newTask.title) ?? ''));
                 continue;
             }
             const { title, description, priority } = validation;
@@ -639,10 +643,21 @@ export async function runFinalReviewPhase({
                     createdCountUnknownId += 1;
                     log(`Final Review newTasks: created a follow-up task ("${title}") under ${targetIssues[0]} (bd-derived id, not tracked by the allocator).`);
                 }
+            } else {
+                notFiledTitles.push(title);
             }
         }
         if (createdIds.length > 0 || createdCountUnknownId > 0) {
             log(`Final Review: persisted ${createdIds.length + createdCountUnknownId} finding(s) to beads as follow-up task(s) under ${targetIssues[0]}${createdIds.length > 0 ? `: ${createdIds.join(', ')}` : ''}.`);
+        }
+        // A finding that did not become a bead is invisible to the next
+        // sprint's planner; say so in the verdict notes (and so the PR), not
+        // only in the run log, so a PASS does not read as "nothing left".
+        if (finalVerdictResult && notFiledTitles.length > 0) {
+            const notFiledNote = `${notFiledTitles.length} of ${finalNewTasks.length} follow-up finding(s) could not be filed as beads and were appended to the notes of ${targetIssues[0]} instead (see the sprint log for why): ${notFiledTitles.map((t) => JSON.stringify(t)).join(', ')}.`;
+            const prior = typeof finalVerdictResult.notes === 'string' ? finalVerdictResult.notes : '';
+            finalVerdictResult = { ...finalVerdictResult, notes: prior ? `${prior}\n\n${notFiledNote}` : notFiledNote };
+            log(`Final Review: ${notFiledNote}`);
         }
     }
 

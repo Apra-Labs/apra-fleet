@@ -772,8 +772,76 @@ const TOKEN_SHAPED_RES = [
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g,
     /[A-Za-z0-9_+=-]{32,}/g,
 ];
+// The last entry, the long-opaque-run catch-all, is too broad for a command
+// line (it would hide a hyphenated id or path); commands use OPAQUE_SECRET_RE.
+const TOKEN_SHAPED_PREFIX_RES = TOKEN_SHAPED_RES.slice(0, -1);
+// A hyphen-free run of 32+ token-alphabet chars holding both a digit and a
+// letter (a key, a hash, base64), in a command line.
+const OPAQUE_SECRET_RE = /(?<![A-Za-z0-9_+=])(?=[A-Za-z_+=]*[0-9])(?=[0-9_+=]*[A-Za-z])[A-Za-z0-9_+=]{32,}/g;
+// A 32+ run that may hold - or _ but mixes upper case, lower case and digits
+// (sk-...-style and other hyphenated keys); lower-case ids and names
+// (proj-mock-sprint-1234-abc, run_all_tests) stay readable.
+const MIXED_SECRET_RE = /(?<![A-Za-z0-9_+=-])(?=[A-Za-z0-9_+=-]*[0-9])(?=[A-Za-z0-9_+=-]*[A-Z])(?=[A-Za-z0-9_+=-]*[a-z])[A-Za-z0-9_+=-]{32,}/g;
+// An AWS access key id.
+const AWS_KEY_ID_RE = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g;
 
 const EXCERPT_CUT_MARGIN = 64;
+
+/**
+ * `text` with every token-shaped run replaced by `***` (a key=value
+ * credential keeps its key: `password=***`). The one token-masking rule for
+ * engine log text.
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactTokenShaped(text) {
+    return maskTokenShapes(String(text ?? ''), TOKEN_SHAPED_RES);
+}
+
+function maskTokenShapes(text, res) {
+    let out = text;
+    for (const re of res) {
+        out = out.replace(re, (m, value) => (typeof value === 'string' ? m.slice(0, m.length - value.length) + '***' : '***'));
+    }
+    return out;
+}
+
+// Command-shaped credentials (log text naming a shell command). Every
+// repeated prefix is length-bounded so a long adversarial line stays linear.
+const SECRET_WORD = '(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)';
+const COMMAND_SECRET_RES = [
+    // A quoted value with no closing quote (cut text, or a value that runs
+    // onto later lines) is masked to the end of the text.
+    // KEY=value, KEY="value", KEY='value', where KEY ends in a secret word
+    // (GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=, DB_PASSWORD=).
+    [new RegExp(`(?<![A-Za-z0-9_])([A-Za-z0-9_]{0,64}${SECRET_WORD})(\\s*=\\s*)(?:"[^"]*"?|'[^']*'?|[^\\s"'&;|]+)`, 'gi'), (m, key, eq) => key + eq + '***'],
+    // --password x, --password=x, --token x, --api-key x ...
+    [/(--(?:password|passwd|token|secret|api-?key|access-?token|auth-?token))(=|\s+)(?:"[^"]*"?|'[^']*'?|[^\s"'&;|]+)/gi, (m, flag, sep) => flag + sep + '***'],
+    // curl -u user:pw / --user user:pw, bare or quoted
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))"([^\s:"]{1,256}):[^"]*"?/g, (m, pre, user) => pre + '"' + user + ':***"'],
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))'([^\s:']{1,256}):[^']*'?/g, (m, pre, user) => pre + "'" + user + ":***'"],
+    [/((?:^|\s)(?:-u|--user)(?:=|\s*))([^\s:"']{1,256}):[^\s"']+/g, (m, pre, user) => pre + user + ':***'],
+    // Authorization: ..., X-Api-Key: ..., Some-Token: ... (up to a quote or line end)
+    [/(?<![A-Za-z0-9-])((?:Proxy-)?Authorization|X-[A-Za-z0-9-]{0,64}(?:Key|Token|Secret)|[A-Za-z0-9-]{0,64}-Token)(\s*:\s*)[^"'\r\n]+/gi, (m, name, sep) => name + sep + '***'],
+];
+
+/**
+ * `text` (a short shell command line, for log text) with credentials masked:
+ * secret-named KEY=value pairs (quoted or not), --password/--token style
+ * flags, curl -u user:pw, credential headers, the token shapes of
+ * redactTokenShaped except its catch-all, AWS key ids, MIXED_SECRET_RE and
+ * OPAQUE_SECRET_RE. Callers bound the input length.
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactCommandSecrets(text) {
+    let out = String(text ?? '');
+    for (const [re, to] of COMMAND_SECRET_RES) out = out.replace(re, to);
+    return maskTokenShapes(out, TOKEN_SHAPED_PREFIX_RES)
+        .replace(AWS_KEY_ID_RE, '***')
+        .replace(MIXED_SECRET_RE, '***')
+        .replace(OPAQUE_SECRET_RE, '***');
+}
 
 /**
  * A short, log-safe excerpt of a response body: whitespace collapsed,
@@ -797,10 +865,7 @@ export function prResponseExcerpt(bodyText, { max = 200, redactUrl } = {}) {
         if (!/\s/.test(raw[limit + EXCERPT_CUT_MARGIN])) text = text.replace(/\S+$/, '');
     }
     if (typeof redactUrl === 'function') text = redactUrl(text);
-    text = text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
-    for (const re of TOKEN_SHAPED_RES) {
-        text = text.replace(re, (m, value) => (typeof value === 'string' ? m.slice(0, m.length - value.length) + '***' : '***'));
-    }
+    text = redactTokenShaped(text.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim());
     if (!precut && text.length <= limit) return text;
     const marker = (kept) => `...(+${Math.max(0, raw.length - kept)} chars)`;
     let kept = Math.min(text.length, limit);

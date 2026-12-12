@@ -76,9 +76,17 @@ test('mock sprint: an answer recorded while other beads run is applied at the ne
         assert.equal(scenario.logs.filter((l) => l.includes('granting one extra cycle')).length, 0,
             'applied within the cycle that raised the decision, not through an extra cycle');
         assert.ok(!scenario.logs.some((l) => /too late/.test(l)), 'nothing reported as too late');
+        // Each 'Develop C<c> R<r> streak outcomes' line ends that round: the
+        // answer must be applied after round 1 ends and before round 2 ends,
+        // and round 2 must work the released bead -- all in cycle 1.
+        const logDump = () => JSON.stringify(scenario.logs.slice(-30));
         const applied = scenario.logs.findIndex((l) => l.includes('answered via recordDecisionAnswer'));
-        const lastRound = scenario.logs.findIndex((l) => /Develop C1 R3/.test(l));
+        const r1End = scenario.logs.findIndex((l) => l.startsWith('Develop C1 R1 streak outcomes'));
+        const r2End = scenario.logs.findIndex((l) => l.startsWith('Develop C1 R2 streak outcomes'));
         assert.ok(applied >= 0, 'the recorded answer was applied');
-        assert.ok(lastRound < 0 || applied < lastRound, `applied before the last develop round of cycle 1: ${JSON.stringify(scenario.logs.slice(-30))}`);
+        assert.ok(r1End >= 0 && r2End >= 0, `cycle 1 ran at least two develop rounds: ${logDump()}`);
+        assert.ok(r1End < applied && applied < r2End, `applied at the start of develop round 2 of cycle 1: ${logDump()}`);
+        assert.ok(scenario.logs[r2End].includes(`["${x}"],"outcome":"success"`), `round 2 of cycle 1 worked the released bead: ${scenario.logs[r2End]}`);
+        assert.ok(!scenario.logs.some((l) => /Develop C2 /.test(l)), `no second cycle ran: ${logDump()}`);
     });
 });

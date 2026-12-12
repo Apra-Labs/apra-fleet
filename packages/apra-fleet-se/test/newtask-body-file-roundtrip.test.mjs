@@ -316,7 +316,7 @@ describe('createChildBeadWithAllocatedId / appendRejectedFindingToParentNotes --
         // staging, bd create, bd update (link).
         assert.strictEqual(calls.length, 4, `expected collision-probe + staging + create + parent-link dispatches, got ${JSON.stringify(calls.map((c) => c.cmd))}`);
         const probeCmd = calls[0].cmd;
-        assert.strictEqual(probeCmd, 'bd show parent-1.3 --json', 'the explicit-id path must probe for a pre-existing bead before creating');
+        assert.strictEqual(probeCmd, 'bd list --all --limit 0 --json --id parent-1.3', 'the explicit-id path must probe for a pre-existing bead before creating');
         const createCmd = calls[2].cmd;
         assert.match(createCmd, /^bd create /);
         assert.match(createCmd, /--id parent-1\.3(\s|$)/, 'the create must carry the allocator-minted explicit id');
