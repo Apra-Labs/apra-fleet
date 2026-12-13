@@ -185,7 +185,7 @@ function toCanonicalKBEntry(e: CanonicalBibleEntry, via: string = 'canonical-bib
 // Parse defensively: isError, missing content, unparseable JSON, an ambiguous
 // candidate response (no incoming/outgoing) or an answer flagged as being
 // about a different symbol (resolution_mismatch) all mean "no neighbors".
-// File nodes and symbols in test files are dropped.
+// File nodes, symbols in test files and plain lowercase words are dropped.
 function parseContextNeighbors(result: unknown): string[] {
   try {
     const parsed = splitPayload(result)?.payload as {
@@ -203,7 +203,8 @@ function parseContextNeighbors(result: unknown): string[] {
         // neighbour worth a KB lookup: on a real index they crowd out the rest.
         if (typeof uid === 'string' && uid.startsWith('File:')) continue;
         if (typeof filePath === 'string' && isTestPath(filePath)) continue;
-        if (typeof name === 'string' && name.length > 0) names.push(name);
+        // A plain lowercase word (run, context, query) matches unrelated KB entries.
+        if (typeof name === 'string' && name.length > 0 && !/^[a-z]+$/.test(name)) names.push(name);
       }
     }
     return names;
