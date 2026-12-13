@@ -42,9 +42,10 @@ flowchart TD
   or a rule from before the ledger survives a recompose. The result names the
   kept rules (Claude). `reset: true`, or a role or tag change, replaces the
   list with the composed set and names each removed rule. A ledger with no
-  `composed_as` (a member composed by an older server) counts as the same
-  role, except that a reviewer compose over a doer-shaped list (bare
-  `Write`/`Edit`) is a role change. Process-killing rules and fleet member-tool
+  `composed_as` counts as the same role, except that a claude reviewer
+  compose over a doer-shaped list (bare `Write`/`Edit`) is a role change.
+  Ledger grants are re-applied after a reset. Tags count as changed only when
+  the caller passes `tags`. Process-killing rules and fleet member-tool
   rules fleet no longer derives are never kept. Other providers replace their
   list on every compose.
 - **Reactive grant** (`grant: [...]`): adds specific permissions to what the
