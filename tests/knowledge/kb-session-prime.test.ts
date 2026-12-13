@@ -376,6 +376,54 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
     expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
   });
 
+  // gitnexus `context` text is the pretty-printed payload followed by a
+  // "\n\n---\n**Next:**..." hint; neighbours must still be read from it.
+  it('reads neighbours from a context answer that carries the hint suffix', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    const payload = {
+      status: 'found',
+      symbol: { name: 'a' },
+      incoming: { calls: [{ name: 'nbrIn' }] },
+      outgoing: { calls: [{ name: 'nbrOut' }] },
+    };
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify(payload, null, 2) +
+          '\n\n---\n**Next:** If planning changes, use impact({target: "a", direction: "upstream"}) to check blast radius.',
+      }],
+    });
+    mockProjectQuery.mockResolvedValue({ results: [entry('c')], total: 1, l1_only: true });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    const parsed = JSON.parse(await kbSessionPrime({ hint_symbols: ['a'] }));
+
+    expect(mockProjectQuery).toHaveBeenCalledWith(expect.objectContaining({ fts_terms: ['nbrIn', 'nbrOut'] }));
+    expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a', 'c']);
+  });
+
+  it('ignores the neighbours of an answer flagged as being about a different symbol', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          status: 'found',
+          symbol: { name: 'other' },
+          incoming: { calls: [{ name: 'nbrX' }] },
+          outgoing: { calls: [] },
+          resolution_mismatch: { requested: 'a', resolved: { name: 'other' } },
+        }, null, 2),
+      }],
+    });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    const parsed = JSON.parse(await kbSessionPrime({ hint_symbols: ['a'] }));
+
+    expect(mockProjectQuery).not.toHaveBeenCalled();
+    expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
+  });
+
   it('skips expansion without calling the provider when the repo has no ready index', async () => {
     mockGraphRepo.ready = false;
     try {
