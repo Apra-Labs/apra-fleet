@@ -59,6 +59,48 @@ describe('registerHttpMcp writes the secret header per provider, owner-only', ()
   }
 });
 
+describe('registerHttpMcp for agy', () => {
+  const configFile = () => path.join(tmpHome, '.gemini', 'config', 'mcp_config.json');
+
+  it('preserves existing entries in a BOM-prefixed config', () => {
+    const file = configFile();
+    const other = { url: 'http://localhost:9000/mcp' };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '\uFEFF' + JSON.stringify({ mcpServers: { other } }));
+
+    registerHttpMcp('agy', getProviderInstallConfig('agy', tmpHome), URL_, { [HEADER]: SECRET });
+
+    expect(JSON.parse(read(file)).mcpServers).toEqual({
+      other,
+      'apra-fleet': { url: URL_, headers: { [HEADER]: SECRET } },
+    });
+  });
+
+  it('reports a malformed config and leaves its original bytes untouched', () => {
+    const file = configFile();
+    const original = Buffer.from('\uFEFF{\r\n  "mcpServers": {"other": {"url": "http://localhost:9000/mcp"}, "incomplete":\r\n');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+
+    expect.soft(() => registerHttpMcp('agy', getProviderInstallConfig('agy', tmpHome), URL_, { [HEADER]: SECRET }))
+      .toThrow(`${file} is not valid JSON (Unexpected end of JSON input); it was left untouched. Fix the JSON in this file, then re-run 'apra-fleet install'`);
+    expect(fs.readFileSync(file)).toEqual(original);
+  });
+});
+
+describe('registerHttpMcp for agy: wrong-shaped mcpServers', () => {
+  it('refuses an mcpServers that is not an object instead of reporting a registration it dropped', () => {
+    const file = path.join(tmpHome, '.gemini', 'config', 'mcp_config.json');
+    const original = JSON.stringify({ mcpServers: [] });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+
+    expect(() => registerHttpMcp('agy', getProviderInstallConfig('agy', tmpHome), URL_, { [HEADER]: SECRET }))
+      .toThrow('"mcpServers" is not a JSON object');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(original);
+  });
+});
+
 describe('registerClaudeHttpMcp', () => {
   it('preserves other claude config and honours CLAUDE_CONFIG_DIR', () => {
     const dir = path.join(tmpHome, 'cc');

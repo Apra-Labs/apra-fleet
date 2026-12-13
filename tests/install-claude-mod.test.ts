@@ -272,6 +272,22 @@ describe('foreign statusLine, other providers', () => {
   });
 });
 
+it('agy install reports malformed hooks without rewriting them', async () => {
+  const file = path.join(HOME, '.gemini', 'config', 'hooks.json');
+  const original = Buffer.from('{"hooks":');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, original);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+
+  try {
+    await expect.soft(install.runInstall(['--llm', 'agy', '--skill', 'none', '--workflows', 'none']))
+      .rejects.toThrow(`${file} is not valid JSON (Unexpected end of JSON input)`);
+    expect(fs.readFileSync(file)).toEqual(original);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
 describe('uninstall: fleet-status mod', () => {
   // uninstallClaudeMod is what runUninstall calls for the claude provider
   // (under --skill all, before cleanupSettings); its wiring and --dry-run line
