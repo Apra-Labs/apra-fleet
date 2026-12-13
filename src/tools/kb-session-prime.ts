@@ -8,6 +8,7 @@ import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { extractBibleDemotions, tombstonedIds } from '../services/knowledge/bible-import.js';
 import { readyGraphFor } from './code-intelligence.js';
 import { splitPayload } from './code-intelligence-gitnexus.js';
+import { isTestPath } from './code-intelligence-tests.js';
 import type { KBEntry, MemoryProvider } from '../services/knowledge/types.js';
 import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
@@ -184,6 +185,7 @@ function toCanonicalKBEntry(e: CanonicalBibleEntry, via: string = 'canonical-bib
 // Parse defensively: isError, missing content, unparseable JSON, an ambiguous
 // candidate response (no incoming/outgoing) or an answer flagged as being
 // about a different symbol (resolution_mismatch) all mean "no neighbors".
+// File nodes and symbols in test files are dropped.
 function parseContextNeighbors(result: unknown): string[] {
   try {
     const parsed = splitPayload(result)?.payload as {
@@ -196,7 +198,11 @@ function parseContextNeighbors(result: unknown): string[] {
     for (const group of [parsed.incoming?.calls, parsed.outgoing?.calls]) {
       if (!Array.isArray(group)) continue;
       for (const call of group) {
-        const name = (call as { name?: unknown })?.name;
+        const { name, uid, filePath } = (call ?? {}) as { name?: unknown; uid?: unknown; filePath?: unknown };
+        // A whole file (uid File:...) or a symbol in a test file is not a code
+        // neighbour worth a KB lookup: on a real index they crowd out the rest.
+        if (typeof uid === 'string' && uid.startsWith('File:')) continue;
+        if (typeof filePath === 'string' && isTestPath(filePath)) continue;
         if (typeof name === 'string' && name.length > 0) names.push(name);
       }
     }

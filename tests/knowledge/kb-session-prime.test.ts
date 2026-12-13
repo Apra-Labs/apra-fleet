@@ -402,6 +402,36 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
     expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a', 'c']);
   });
 
+  it('queries only production neighbours, dropping file nodes and test-file symbols', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          status: 'found',
+          symbol: { name: 'a' },
+          incoming: { calls: [
+            { uid: 'File:tests/knowledge/a.test.ts', name: 'a.test.ts', filePath: 'tests/knowledge/a.test.ts' },
+            { uid: 'File:src/tools/entry.ts', name: 'entry.ts', filePath: 'src/tools/entry.ts' },
+            { uid: 'Function:tests/knowledge/b.test.ts:mockPrime', name: 'mockPrime', filePath: 'tests/knowledge/b.test.ts' },
+            { uid: 'Function:src/lib/c.spec.ts:helper', name: 'helper', filePath: 'src/lib/c.spec.ts' },
+            { uid: 'Function:src/tools/x.ts:prodCaller', name: 'prodCaller', filePath: 'src/tools/x.ts' },
+          ] },
+          outgoing: { calls: [
+            { uid: 'Function:src/tools/y.ts:prodCallee', name: 'prodCallee', filePath: 'src/tools/y.ts' },
+          ] },
+        }, null, 2) + '\n\n---\n**Next:** hint',
+      }],
+    });
+    mockProjectQuery.mockResolvedValue({ results: [], total: 0, l1_only: true });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    await kbSessionPrime({ hint_symbols: ['a'] });
+
+    expect(mockProjectQuery).toHaveBeenCalledTimes(1);
+    expect(mockProjectQuery.mock.calls[0][0].fts_terms).toEqual(['prodCaller', 'prodCallee']);
+  });
+
   it('ignores the neighbours of an answer flagged as being about a different symbol', async () => {
     mockPrime.mockResolvedValue(primedContext([entry('a')]));
     mockContext.mockResolvedValue({
