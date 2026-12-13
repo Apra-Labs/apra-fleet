@@ -287,6 +287,23 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
   return providerKey;
 }
 
+/**
+ * Provider and repo for an optional graph lookup made on behalf of another
+ * tool (kb_session_prime's neighbour expansion): the calling session's own
+ * repo and per-member provider, resolved as the code_* tools resolve them.
+ * Null when an answer cannot come back promptly: provider 'none', a remote
+ * member's folder, or no ready index. Unlike the code_* tools this never
+ * schedules an index build -- the caller only enriches a result, and an
+ * unscoped call with no index would start a provider child and wait on it.
+ */
+export async function readyGraphFor(self: CodeSelf = resolveCodeSelf()): Promise<{ provider: CodeIntelligenceProvider; repo: string } | null> {
+  if (self.remote) return null;
+  const key = await resolveProviderKey(self.memberId);
+  if (key !== 'gitnexus' && key !== 'codebase-memory') return null;
+  if (!codeIndexReadiness(key, self.repo).ready) return null;
+  return { provider: PROVIDERS[key], repo: self.repo };
+}
+
 export async function getProvider(memberId?: string): Promise<CodeIntelligenceProvider> {
   return PROVIDERS[await resolveProviderKey(memberId)];
 }

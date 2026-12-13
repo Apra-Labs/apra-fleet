@@ -162,8 +162,11 @@ const mockLiveConfirmedState = vi.hoisted(() => vi.fn());
 vi.mock('../../src/services/knowledge/kb-providers.js', () => ({
   getKbProviders: mockGetKbProviders,
 }));
+// readyGraphFor is the session's provider plus its repo, or null when the
+// repo has no ready index; tests drive the provider through mockGetProvider.
+const mockGraphRepo = vi.hoisted(() => ({ ready: true }));
 vi.mock('../../src/tools/code-intelligence.js', () => ({
-  getProvider: mockGetProvider,
+  readyGraphFor: async () => (mockGraphRepo.ready ? { provider: await mockGetProvider(), repo: '/fixture-repo' } : null),
 }));
 vi.mock('../../src/services/knowledge/path-validation.js', () => ({
   validateFilePaths: mockValidateFilePaths,
@@ -371,6 +374,31 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
 
     expect(mockProjectQuery).not.toHaveBeenCalled();
     expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
+  });
+
+  it('skips expansion without calling the provider when the repo has no ready index', async () => {
+    mockGraphRepo.ready = false;
+    try {
+      mockPrime.mockResolvedValue(primedContext([entry('a')]));
+      const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+      const parsed = JSON.parse(await kbSessionPrime({ hint_symbols: ['a'] }));
+      expect(mockContext).not.toHaveBeenCalled();
+      expect(mockProjectQuery).not.toHaveBeenCalled();
+      expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
+    } finally {
+      mockGraphRepo.ready = true;
+    }
+  });
+
+  it('scopes each neighbour lookup to the session repo', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    mockContext.mockResolvedValue(contextResult([]));
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    await kbSessionPrime({ hint_symbols: ['a', 'b'] });
+    expect(mockContext.mock.calls.map(c => c[0])).toEqual([
+      { name: 'a', repo: '/fixture-repo' },
+      { name: 'b', repo: '/fixture-repo' },
+    ]);
   });
 
   it('skips expansion entirely when hint_symbols is absent', async () => {

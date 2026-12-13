@@ -6,7 +6,7 @@ import { getSelfReadKb, getMemberSplitRead, mergeSplitById, type KbAnchor } from
 import { validateFilePaths } from '../services/knowledge/path-validation.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { extractBibleDemotions, tombstonedIds } from '../services/knowledge/bible-import.js';
-import { getProvider } from './code-intelligence.js';
+import { readyGraphFor } from './code-intelligence.js';
 import type { KBEntry, MemoryProvider } from '../services/knowledge/types.js';
 import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
@@ -390,10 +390,14 @@ async function primeFrom(
   // entries BELOW all direct hits. The ENTIRE block is a hard-skip: any failure
   // (graph offline, no index, unparseable response, KB query error) leaves
   // `result` exactly as prime returned it -- no throw, no error text. Also
-  // skipped when hint_symbols is empty/absent.
+  // skipped when hint_symbols is empty/absent, and when the calling session's
+  // repo has no ready index (readyGraphFor): without that check each symbol
+  // started an unscoped provider child and waited on it.
   if (input.hint_symbols?.length) {
     try {
-      const provider = await getProvider();
+      const graph = await readyGraphFor();
+      if (!graph) throw new Error('no ready code index for this session');
+      const { provider, repo } = graph;
 
       // Collect distinct neighbor names not already in hint_symbols, capped at
       // NEIGHBOR_CAP. A per-symbol try/catch keeps one bad symbol from aborting
@@ -404,7 +408,7 @@ async function primeFrom(
         if (neighbors.length >= NEIGHBOR_CAP) break;
         let ctxResult: unknown;
         try {
-          ctxResult = await provider.context({ name: symbol });
+          ctxResult = await provider.context({ name: symbol, repo });
         } catch {
           continue;
         }
