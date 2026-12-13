@@ -52,6 +52,7 @@ const kbImportSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-import.
 const kbCapabilitiesSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-capabilities.ts'), 'utf8');
 const kbCapabilitiesResponseSchema = JSON.parse(readFileSync(path.join(repoRoot, 'memory-contract', 'v1', 'schemas', 'kb_capabilities.response.json'), 'utf8'));
 const bibleImportSrc = readFileSync(path.join(repoRoot, 'src', 'services', 'knowledge', 'bible-import.ts'), 'utf8');
+const composePermissionsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'compose-permissions.ts'), 'utf8');
 
 /** Extract the text between a start marker (exclusive) and the next occurrence of an end marker. */
 function extractBlock(source, startMarker, endMarker) {
@@ -227,6 +228,17 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         assert.ok(typedefFields.has('shell'), 'sanity: UpdateMemberOptions should declare shell');
 
         assertFieldParity('UpdateMemberOptions vs updateMemberSchema', schemaFields, typedefFields);
+    });
+
+    test('ComposePermissionsOptions matches composePermissionsSchema field-for-field', () => {
+        const block = extractBlock(composePermissionsSrc, 'export const composePermissionsSchema = z.object({', '\n});');
+        const schemaFields = extractTopLevelKeys(block, 2);
+        for (const name of extractSpreadNames(block)) {
+            if (name === 'memberIdentifier') for (const f of memberIdentifierFields()) schemaFields.add(f);
+        }
+        const typedefFields = extractTypedefProperties(apiMjsSrc, 'ComposePermissionsOptions');
+        assert.ok(schemaFields.has('reset') && schemaFields.has('stacks'), 'sanity: composePermissionsSchema should declare reset and stacks');
+        assertFieldParity('ComposePermissionsOptions vs composePermissionsSchema', schemaFields, typedefFields);
     });
 
     test('KbExportOptions matches kbExportSchema field-for-field', () => {

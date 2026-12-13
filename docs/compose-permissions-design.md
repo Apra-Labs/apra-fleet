@@ -33,13 +33,38 @@ flowchart TD
 ```
 
 - **Full compose** (`role` and/or `tags`): base profile for the primary mode,
-  plus stack profiles for the detected stacks, plus tag profiles, plus the
-  project ledger's past grants. The merge is additive and order-independent.
+  plus stack profiles for the detected and declared stacks, plus tag
+  profiles, plus the ledger's past grants. The merge is additive and
+  order-independent.
+- **Keep or reset**: under the same role and tags as the ledger's
+  `composed_as`, the composed set is unioned with the member's existing allow
+  list (Claude settings.local.json; agy's project allow list), so a hand grant
+  or a rule from before the ledger survives a recompose. The result names the
+  kept rules (Claude). `reset: true`, or a role or tag change, replaces the
+  list with the composed set and names each removed rule. A ledger with no
+  `composed_as` (a member composed by an older server) counts as the same
+  role, except that a reviewer compose over a doer-shaped list (bare
+  `Write`/`Edit`) is a role change. Process-killing rules and fleet member-tool
+  rules fleet no longer derives are never kept. Other providers replace their
+  list on every compose.
 - **Reactive grant** (`grant: [...]`): adds specific permissions to what the
   member already has, typically after a permission denial. Co-occurring
-  grants are expanded (e.g. docker with docker-compose). With
-  `project_folder`, each grant is recorded in the ledger so future composes
-  include it.
+  grants are expanded (e.g. docker with docker-compose). Each grant is
+  recorded in the ledger so future composes include it.
+- **Ledger** (`permissions.json`): `project_folder`, or without it the
+  member's default ledger `<data dir>/permission-ledgers/<name>-<hash>` (the
+  folder fleet-sprint uses). Keys: `granted`, `stacks`, `declared_stacks`,
+  `composed_as` (`{mode, tags}`); unknown keys are kept.
+- **Stacks**: marker files in the work folder (or `<work>/<basename of
+  project_folder>`), plus a marker subset one folder down (package.json,
+  pyproject.toml, Cargo.toml, go.mod, pom.xml, build.gradle, composer.json,
+  .sln/.csproj; dot-folders, node_modules, vendor, dist, build, target, venv,
+  `__pycache__` and third_party skipped). Declared stacks come from the
+  `stacks` input (kept in the ledger) and a checked-in `.fleet/stacks.json`
+  (`{"stacks":["node"]}`). An unknown stack name, an unparseable
+  `.fleet/stacks.json`, or a declared stack whose main tool (node, python3 or
+  python, cargo, go, java, dotnet, cc/gcc/cl) is not on the member fails the
+  compose with `[FAIL]`.
 
 ### Never auto-granted
 
@@ -73,9 +98,10 @@ SSH):
    expansion; if it cannot be determined, delivery fails rather than writing
    to the wrong place.
 2. Read the existing file and merge the new content into it, preserving keys
-   fleet does not own. On a full compose the provider's permission arrays are
-   replaced by the composed set; on a reactive grant they are extended (Claude
-   by merging its allow list first, agy by unioning its allow/deny arrays).
+   fleet does not own. On a full compose the allow list is kept or reset as
+   described in section 1, and the deny list is merged; on a reactive grant
+   the arrays are extended (Claude by merging its allow list first, agy by
+   unioning its allow/deny arrays).
 3. Write with a shell-appropriate command (POSIX or PowerShell, by the
    member's registered shell).
 4. Read the file back and compare it structurally with the intended content.

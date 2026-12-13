@@ -1019,9 +1019,20 @@ both `base-dev.json` and `base-reviewer.json`) are checked by most recent
 installation date, then by the remaining supported providers in deterministic
 order. Options: `member_id?`, `member_name?`, `role?`
 (`"doer" | "reviewer"`), `tags?`, `project_folder?`, `grant?`,
-`grant_reason?`, `dry_run?`. `dry_run: true` returns the composed allow list
-(role/tags + detected stacks, + the ledger when `project_folder` is given) as
-JSON text `{"dry_run":true,"mode","stacks","allow"}` and writes nothing.
+`grant_reason?`, `stacks?`, `reset?`, `dry_run?`. `dry_run: true` returns the
+composed allow list (role/tags + detected and declared stacks + the ledger) as
+JSON text `{"dry_run":true,"mode","stacks","allow","current_allow"}` and
+writes nothing; `current_allow` is a claude member's delivered allow list, or
+`null` (file missing or unparseable, or another provider).
+A proactive compose under the same role keeps the member's existing allow
+rules (a `Kept N existing rules ...` line); `reset: true`, or a role or tag
+change, replaces them with the composed list plus ledger grants (a
+`Removed N rules (...)` line). Without `project_folder` the ledger is the
+member's default one in the server's data directory, so every grant persists.
+`stacks` declares stacks detection misses (also read from a checked-in
+`.fleet/stacks.json`); stacks are detected in the work folder and one folder
+down. An unknown stack, an unparseable `.fleet/stacks.json` or a declared
+stack whose main tool is missing on the member returns a `[FAIL]` line.
 For a claude member, `grant` mode merges the grants into the existing
 `.claude/settings.local.json` allow list; when that file is missing/empty,
 not valid JSON, or has no `permissions.allow` list, the base role profile
