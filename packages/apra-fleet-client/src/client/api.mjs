@@ -489,7 +489,7 @@
 
 /**
  * @typedef {Object} ReceiveFilesOptions
- * @property {string[]} remote_paths - Paths on the member to download
+ * @property {string[]} remote_paths - Paths on the member to download. Files are written by basename and a batch with duplicate basenames returns invalid-input.
  * @property {string} local_dest_dir - Local directory to write the downloaded files into
  * @property {string} [member_id] - UUID of the member
  * @property {string} [member_name] - Friendly name of the member
