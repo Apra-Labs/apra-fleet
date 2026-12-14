@@ -44,21 +44,41 @@ runs:
           packages/*/node_modules
         key: ${{ steps.nm-key.outputs.key }}
 
+    # ssh2 and cpu-features build native addons with node-gyp, which by default
+    # downloads node headers from nodejs.org, once per addon, concurrently. A
+    # failed download (or one addon's rollback deleting the shared header dir)
+    # left ssh2 without sshcrypto.node while npm ci still exited 0: ssh2's
+    # install script swallows build failures and npm hides passing scripts'
+    # output.
+    # - linux/macOS: setup-node's node ships its headers, so build against them
+    #   (npm_config_nodedir): no download at all.
+    # - Windows: node has no headers/node.lib, so node-gyp still downloads them.
+    # - CI_CHECK_FAIL=ssh2 is ssh2's own switch: a failed sshcrypto build exits
+    #   non-zero, so npm ci fails and prints the real node-gyp error.
     # Same shell npm ci ran under before this was a composite action:
     # pwsh on Windows, bash elsewhere.
     - name: Install dependencies (Windows)
       if: runner.os == 'Windows' && steps.nm-cache.outputs.cache-hit != 'true'
       shell: pwsh
+      env:
+        CI_CHECK_FAIL: ssh2
       run: npm ci
 
     - name: Install dependencies
       if: runner.os != 'Windows' && steps.nm-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: npm ci
+      env:
+        CI_CHECK_FAIL: ssh2
+      run: |
+        prefix="$(node -p "require('path').dirname(require('path').dirname(process.execPath))")"
+        for f in common.gypi node_version.h; do
+          test -f "$prefix/include/node/$f" || { echo "::error::$prefix/include/node/$f missing: this node install has no headers"; exit 1; }
+        done
+        npm_config_nodedir="$prefix" npm ci
 
-    # npm ci exits 0 even when the optional ssh2 sshcrypto.node build fails. A
-    # tree without it must fail the job BEFORE the save below, so it is never
-    # cached. Runs on fresh installs only; a cache hit was verified when saved.
+    # Second guard: a tree without a loadable sshcrypto.node must fail the job
+    # BEFORE the save below, so it is never cached. Runs on fresh installs
+    # only; a cache hit was verified when saved.
     - name: Verify ssh2 native crypto binding
       if: steps.nm-cache.outputs.cache-hit != 'true'
       shell: bash
