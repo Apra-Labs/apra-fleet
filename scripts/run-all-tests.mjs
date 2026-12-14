@@ -29,6 +29,7 @@
 // already exited, so it can never intervene mid-wait. Async spawn() plus a
 // manual timer (below) is watched concurrently instead.
 
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
 import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
@@ -346,7 +347,7 @@ for (const suite of suites) {
     }
     // Windows: a Git Bash process still alive after its suite is a test bug
     // (see scripts/msys-leak-guard.mjs); it fails the run, named.
-    const guard = reapLeakedMsys({ sinceMs: runStartMs, label: `the ${suite.name} suite` });
+    const guard = reapLeakedMsys({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
     if (guard.leaks.length || guard.error) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED the Git Bash leak guard\n`);

@@ -10,14 +10,15 @@
 // list them after each suite, print their command lines, kill them, and fail.
 //
 // Attribution: an MSYS process created after `sinceMs` is the run's when its
-// parent chain reaches `rootPid` ("child of the run"). One whose chain breaks
-// at a parent that no longer exists is an "orphan": a leaked test bash whose
-// test (or whose bin\bash.exe launcher, killed by a timeout) is gone. On a dev
-// box an orphan may also belong to another session, so orphans count (are
-// killed and fail the run) only on CI (CI=true); elsewhere they are listed as
-// unattributed. A chain that ends at a live process outside the run is not the
-// run's. Before removing the run's temp dir the runners also ask Git Bash where
-// /tmp points (msysTmpMapsInto) and keep the dir if it is still the mapping.
+// parent chain reaches `rootPid` ("child of the run"). A walk that reaches a
+// live process older than the run (not the root) stops: not the run's. A chain
+// broken by an exited parent (an orphan: its test, or the bin\bash.exe launcher
+// a timeout killed, is gone) is the run's only with positive evidence: a
+// process on the chain names the run's marker (the sandbox root's unique
+// basename, part of every temp path of the run) in its command line
+// ("orphan of the run"). Anything else is never counted, killed or printed.
+// Before removing the run's temp dir the runners also ask Git Bash where /tmp
+// points (msysTmpMapsInto) and keep the dir if it is still the mapping.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -30,30 +31,35 @@ export function isMsysProcess(p) {
 }
 
 /**
- * MSYS processes in `processes` created since `sinceMs` that are the run's or
- * orphans (pure). Each carries `how`: 'child of the run' or 'orphan'.
+ * The run's leaked MSYS processes in `processes` (pure): created since
+ * `sinceMs` and attributed to the run (see the header). Each carries `how`:
+ * 'child of the run' or 'orphan of the run'.
  * @param {{pid:number, ppid:number, name:string, path?:string, cmd?:string, created:number}[]} processes
- * @param {{ rootPid: number, sinceMs: number }} opts
+ * @param {{ rootPid: number, sinceMs: number, marker?: string }} opts
  */
-export function findLeakedMsys(processes, { rootPid, sinceMs }) {
+export function findLeakedMsys(processes, { rootPid, sinceMs, marker }) {
     const byPid = new Map(processes.map((p) => [p.pid, p]));
     const out = [];
     for (const p of processes) {
         if (p.pid === rootPid || !isMsysProcess(p) || !(p.created >= sinceMs)) continue;
-        const how = ownership(p, byPid, rootPid);
+        const how = ownership(p, byPid, rootPid, sinceMs, marker);
         if (how) out.push({ ...p, how });
     }
     return out;
 }
 
-function ownership(p, byPid, rootPid) {
+function ownership(p, byPid, rootPid, sinceMs, marker) {
+    const mark = marker ? marker.toLowerCase() : '';
+    let marked = false;
     let cur = p;
     for (let depth = 0; depth < 64; depth++) {
+        if (mark && (cur.cmd || '').toLowerCase().includes(mark)) marked = true;
         if (cur.ppid === rootPid) return 'child of the run';
         const parent = byPid.get(cur.ppid);
-        // A parent created after its child is a reused pid: the real parent is gone.
-        if (!parent || (parent.created && cur.created && parent.created > cur.created)) return 'orphan';
-        if (parent.pid === cur.pid) return null;
+        // Gone, or a reused pid (a parent created after its child): the chain is broken.
+        if (!parent || (parent.created && cur.created && parent.created > cur.created)) return marked ? 'orphan of the run' : null;
+        // A live process older than the run that is not the root: another session's.
+        if (parent.pid === cur.pid || !(parent.created >= sinceMs)) return null;
         cur = parent;
     }
     return null;
@@ -90,27 +96,21 @@ export function formatLeaks(leaks) {
 
 /**
  * Windows only: find the run's leaked MSYS processes, print them and kill them.
- * `leaks` are the ones that fail the run; `unattributed` are orphans seen off
- * CI (listed, left alone). A process table that cannot be read is returned as
- * `error`: the guard never passes silently.
- * @param {{ rootPid?: number, sinceMs: number, label: string, onCi?: boolean, log?: (s: string) => void }} opts
- * @returns {{ leaks: object[], unattributed: object[], error?: string }}
+ * Processes not attributed to the run are never killed or printed. A process
+ * table that cannot be read is returned as `error`: the guard never passes
+ * silently.
+ * @param {{ rootPid?: number, sinceMs: number, marker?: string, label: string, log?: (s: string) => void }} opts
+ * @returns {{ leaks: object[], error?: string }}
  */
-export function reapLeakedMsys({ rootPid = process.pid, sinceMs, label, onCi = process.env.CI === 'true', log = (s) => console.error(s) }) {
-    if (process.platform !== 'win32') return { leaks: [], unattributed: [] };
-    let found;
+export function reapLeakedMsys({ rootPid = process.pid, sinceMs, marker, label, log = (s) => console.error(s) }) {
+    if (process.platform !== 'win32') return { leaks: [] };
+    let leaks;
     try {
-        found = findLeakedMsys(listProcesses(), { rootPid, sinceMs });
+        leaks = findLeakedMsys(listProcesses(), { rootPid, sinceMs, marker });
     } catch (err) {
         log(`\n> Git Bash leak guard (${label}): ${err.message}\n`);
-        return { leaks: [], unattributed: [], error: err.message };
+        return { leaks: [], error: err.message };
     }
-    // Test-only: tests/msys-leak-guard.test.ts narrows the guard to its own
-    // stub's processes so it never touches another session's on a dev box.
-    const only = process.env.APRA_TEST_MSYS_GUARD_MATCH;
-    if (only) found = found.filter((p) => (p.cmd || '').includes(only));
-    const leaks = found.filter((p) => onCi || p.how !== 'orphan');
-    const unattributed = found.filter((p) => !leaks.includes(p));
     if (leaks.length) {
         log(`\n> Git Bash leak guard: ${label} left ${leaks.length} Git Bash (MSYS) process(es) running. ` +
             'A live MSYS process keeps the host /tmp mapping alive after the test temp dir is gone; ' +
@@ -118,11 +118,7 @@ export function reapLeakedMsys({ rootPid = process.pid, sinceMs, label, onCi = p
             `Killing:\n${formatLeaks(leaks)}\n`);
         for (const p of leaks) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     }
-    if (unattributed.length) {
-        log(`\n> Git Bash leak guard (${label}): orphaned MSYS process(es) started during the run; ` +
-            `not counted off CI (they may be another session's):\n${formatLeaks(unattributed)}\n`);
-    }
-    return { leaks, unattributed };
+    return { leaks };
 }
 
 /** Git for Windows' usr\bin, or null. */
@@ -159,7 +155,7 @@ export function msysTmpMapsInto(dir, fallbackTmp) {
  * @returns the reapLeakedMsys result
  */
 export function reapAndCleanup({ sandbox, sinceMs, label, log = (s) => console.error(s) }) {
-    const guard = reapLeakedMsys({ sinceMs, label, log });
+    const guard = reapLeakedMsys({ sinceMs, marker: path.basename(sandbox.root), label, log });
     if (msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root))) {
         log(`\n> kept the test sandbox ${sandbox.root}: Git Bash /tmp still maps into it (an MSYS process the run started is alive)\n`);
     } else {

@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import type { TestProject } from 'vitest/node';
 // @ts-expect-error -- plain .mjs helper shared with the node --test runners
 import { ensureTestSandbox } from '../scripts/test-sandbox.mjs';
+// @ts-expect-error -- plain .mjs helper shared with the node --test runners
+import { reapAndCleanup } from '../scripts/msys-leak-guard.mjs';
 
 // apra-fleet-2xs.9: tests/setup.ts used to point EVERY test run at the SAME fixed
 // os.tmpdir()/apra-fleet-test-data directory, never cleaned up between runs.
@@ -25,6 +27,7 @@ export default function globalSetup(project: TestProject) {
   // any worker forks, so a bare `npx vitest` is as hermetic as `npm test`
   // (scripts/test-sandbox.mjs). Reused when the runner already made one.
   const sandbox = ensureTestSandbox(process.env);
+  const startMs = Date.now();
   const dataDir = path.join(
     os.tmpdir(),
     `apra-fleet-test-data-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
@@ -33,12 +36,14 @@ export default function globalSetup(project: TestProject) {
   project.provide('APRA_FLEET_TEST_DATA_DIR', dataDir);
 
   return () => {
-    sandbox.cleanup();
     try {
       fs.rmSync(dataDir, { recursive: true, force: true });
     } catch {
       // best-effort cleanup; a leftover temp dir is not fatal
     }
+    // A sandbox made here (bare `npx vitest`): reap leaked Git Bash processes
+    // before its temp dir goes (scripts/msys-leak-guard.mjs).
+    if (sandbox.created) reapAndCleanup({ sandbox, sinceMs: startMs, label: 'vitest' });
   };
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,37 +14,62 @@ import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin } from '..
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = 100;
 const SINCE = 1_000_000;
-const proc = (pid: number, ppid: number, name: string, created: number, p = `C:\\Program Files\\Git\\usr\\bin\\${name}`) => ({ pid, ppid, name, path: p, cmd: `${name} ${pid}`, created });
+const MARK = 'aft-Ab12Cd';
+const proc = (pid: number, ppid: number, name: string, created: number, cmd = `${name} ${pid}`, p = `C:\\Program Files\\Git\\usr\\bin\\${name}`) => ({ pid, ppid, name, path: p, cmd, created });
+const node = (pid: number, ppid: number, created: number) => proc(pid, ppid, 'node.exe', created, 'node', 'C:\\node\\node.exe');
 
 describe('findLeakedMsys', () => {
+  // As on a real Windows host: explorer's parent (userinit) has exited, so
+  // every chain of the desktop session ends at a missing parent.
   const base = [
-    proc(0, 0, 'System Idle Process', 0, ''),
-    proc(4, 0, 'System', 1, ''),
-    proc(50, 4, 'explorer.exe', 10, 'C:\\Windows\\explorer.exe'),
-    proc(ROOT, 50, 'node.exe', SINCE - 10, 'C:\\node\\node.exe'),
+    proc(0, 0, 'System Idle Process', 0, '', ''),
+    proc(4, 0, 'System', 1, '', ''),
+    proc(50, 4242, 'explorer.exe', 10, 'explorer', 'C:\\Windows\\explorer.exe'),
+    node(ROOT, 50, SINCE - 10),
   ];
+  const find = (procs: object[]) => findLeakedMsys(procs, { rootPid: ROOT, sinceMs: SINCE, marker: MARK });
   const pids = (list: { pid: number }[]) => list.map((p) => p.pid).sort((a, b) => a - b);
 
-  it('counts a bash under the run and an orphan, not a shell of another session or one started before the run', () => {
-    const procs = [
+  it('counts a bash under the run, not one started before the run or a non-MSYS tool', () => {
+    const found = find([
       ...base,
-      proc(200, ROOT, 'node.exe', SINCE + 1, 'C:\\node\\node.exe'),
-      proc(201, 200, 'bash.exe', SINCE + 2), // child of the run
-      proc(202, 999, 'bash.exe', SINCE + 3), // parent gone: orphan
-      proc(203, 50, 'bash.exe', SINCE + 4), // another session's shell
-      proc(204, ROOT, 'bash.exe', SINCE - 5), // older than the run
-      proc(205, 202, 'sleep.exe', SINCE + 5), // a tool under the orphan
-      proc(206, ROOT, 'git.exe', SINCE + 6, 'C:\\Program Files\\Git\\mingw64\\bin\\git.exe'), // not MSYS
-    ];
-    const found = findLeakedMsys(procs, { rootPid: ROOT, sinceMs: SINCE });
-    expect(pids(found)).toEqual([201, 202, 205]);
-    expect(found.find((p: { pid: number }) => p.pid === 201).how).toBe('child of the run');
-    expect(found.find((p: { pid: number }) => p.pid === 205).how).toBe('orphan');
+      node(200, ROOT, SINCE + 1),
+      proc(201, 200, 'bash.exe', SINCE + 2),
+      proc(204, ROOT, 'bash.exe', SINCE - 5),
+      proc(206, ROOT, 'git.exe', SINCE + 6, 'git', 'C:\\Program Files\\Git\\mingw64\\bin\\git.exe'),
+    ]);
+    expect(pids(found)).toEqual([201]);
+    expect(found[0].how).toBe('child of the run');
+  });
+
+  it('never attributes another session: a chain through a live older process, or broken with no run marker', () => {
+    const found = find([
+      ...base,
+      // Another session's shell: bash under a live, older claude-like process whose own parent has exited.
+      node(300, 4360, SINCE - 500),
+      proc(301, 300, 'bash.exe', SINCE + 3, 'bash -c "npm run build"'),
+      proc(302, 301, 'sleep.exe', SINCE + 4, 'sleep 300'),
+      // A shell of a session started during the run, whose launcher has exited: no marker.
+      node(310, 4361, SINCE + 20),
+      proc(311, 310, 'bash.exe', SINCE + 21, 'bash /tmp/tally.sh'),
+      proc(312, 9999, 'tail.exe', SINCE + 22, 'tail -3'),
+    ]);
+    expect(found).toEqual([]);
+  });
+
+  it('attributes an orphan only with the run marker on its chain', () => {
+    const found = find([
+      ...base,
+      proc(402, 999, 'bash.exe', SINCE + 3, `bash -c "exec sleep 120 # C:\\t\\${MARK}\\t\\x"`),
+      proc(405, 402, 'sleep.exe', SINCE + 5, 'sleep 120'),
+    ]);
+    expect(pids(found)).toEqual([402, 405]);
+    expect(found.map((p: { how: string }) => p.how)).toEqual(['orphan of the run', 'orphan of the run']);
   });
 
   it('treats a parent pid reused by a newer process as gone', () => {
-    const procs = [...base, proc(300, 50, 'cmd.exe', SINCE + 50, 'C:\\Windows\\cmd.exe'), proc(301, 300, 'bash.exe', SINCE + 10)];
-    expect(findLeakedMsys(procs, { rootPid: ROOT, sinceMs: SINCE }).map((p: { how: string }) => p.how)).toEqual(['orphan']);
+    const procs = [...base, proc(300, 50, 'cmd.exe', SINCE + 50, 'cmd', 'C:\\Windows\\cmd.exe'), proc(301, 300, 'bash.exe', SINCE + 10, `bash ${MARK}`)];
+    expect(find(procs).map((p: { how: string }) => p.how)).toEqual(['orphan of the run']);
   });
 
   it('recognises Git Bash and MSYS tools by name or usr\\bin path', () => {
@@ -55,27 +80,41 @@ describe('findLeakedMsys', () => {
 });
 
 describe('run-all-tests.mjs Git Bash leak guard (Windows)', () => {
-  const marker = `APRA_MSYS_LEAK_STUB_${process.pid}_${Date.now()}`;
-  const usrBin = process.platform === 'win32' ? findMsysUsrBin() : null;
-  let dir = '';
-  afterEach(() => {
-    for (const p of listProcesses().filter((x: { cmd?: string }) => (x.cmd || '').includes(marker))) {
-      spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  const gitUsrBin = process.platform === 'win32' ? findMsysUsrBin() : null;
+  let scratch = '';
+  let bash = '';
+  beforeAll(() => {
+    if (!gitUsrBin) return;
+    // A private copy of usr\bin: its own MSYS shared state, so the stub's
+    // bash never holds the host's /tmp mapping.
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'msys-leak-'));
+    const usrBin = path.join(scratch, 'msys', 'usr', 'bin');
+    fs.mkdirSync(usrBin, { recursive: true });
+    fs.mkdirSync(path.join(scratch, 'msys', 'etc'));
+    for (const f of fs.readdirSync(gitUsrBin, { withFileTypes: true })) {
+      if (f.isFile()) fs.copyFileSync(path.join(gitUsrBin, f.name), path.join(usrBin, f.name));
     }
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    fs.copyFileSync(path.join(gitUsrBin, '..', '..', 'etc', 'fstab'), path.join(scratch, 'msys', 'etc', 'fstab'));
+    bash = path.join(usrBin, 'bash.exe');
+  });
+  const privateProcs = () => listProcesses().filter((x: { path?: string }) => scratch && (x.path || '').toLowerCase().startsWith(scratch.toLowerCase()));
+  afterAll(() => {
+    // Only this test's own private-copy processes.
+    for (const p of privateProcs()) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
   it('fails the run, names the leaked bash and kills it', async (ctx) => {
     ctx.skip(process.platform !== 'win32', 'Windows only: the guard lists Git Bash (MSYS) processes');
-    ctx.skip(!usrBin, 'Git for Windows not found');
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msys-leak-'));
-    // A suite that leaves a bash running after it exits (an orphan).
-    const stub = path.join(dir, 'leaky.cjs');
-    fs.writeFileSync(stub, `require('child_process').spawn(${JSON.stringify(path.join(usrBin, 'bash.exe'))}, ['-c', 'exec sleep 120 # ${marker}'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();\n`);
+    ctx.skip(!gitUsrBin, 'Git for Windows not found');
+    // A suite that leaves a bash running after it exits (an orphan). Like a
+    // leaked test bash, its command line names a path in the run's sandbox.
+    const stub = path.join(scratch, 'leaky.cjs');
+    fs.writeFileSync(stub, `require('child_process').spawn(${JSON.stringify(bash)}, ['-c', 'exec sleep 120 # ' + process.env.APRA_TEST_SANDBOX_ROOT], { detached: true, stdio: 'ignore', windowsHide: true }).unref();\n`);
     const suites = JSON.stringify([{ name: 'leaky', cmd: 'node', args: [stub] }]);
     const child = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'run-all-tests.mjs')], {
       cwd: repoRoot, windowsHide: true,
-      env: { ...process.env, APRA_TEST_SUITES_JSON: suites, CI: 'true', APRA_TEST_MSYS_GUARD_MATCH: marker },
+      env: { ...process.env, APRA_TEST_SUITES_JSON: suites },
     });
     let err = '';
     child.stdout.on('data', () => {});
@@ -83,8 +122,8 @@ describe('run-all-tests.mjs Git Bash leak guard (Windows)', () => {
     const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
     expect(code).toBe(1);
     expect(err).toContain('Git Bash leak guard');
-    expect(err).toContain(marker);
+    expect(err).toContain('orphan of the run');
     expect(err).toContain('leaky suite FAILED the Git Bash leak guard');
-    expect(listProcesses().filter((x: { cmd?: string }) => (x.cmd || '').includes(marker))).toEqual([]);
+    expect(privateProcs()).toEqual([]);
   }, 120_000);
 });
