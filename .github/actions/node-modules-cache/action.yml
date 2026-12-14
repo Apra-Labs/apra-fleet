@@ -6,7 +6,8 @@ description: >
 # node_modules cache (exact-key only, no restore-keys). Key covers OS, the
 # installed node's arch (process.arch, not runner.arch) and version (native
 # addon ABI), the runner label + image, and every manifest, so a hit is only
-# taken when npm ci would produce the same tree. Bump nm-v3 to bust (v3: v2 entries may hold a tree whose ssh2 native crypto build failed silently). Saved
+# taken when npm ci would produce the same tree; this file is hashed too, so a
+# change to the install recipe busts it. Bump nm-v3 to bust (v3: v2 entries may hold a tree whose ssh2 native crypto build failed silently). Saved
 # right after npm ci so the entry holds the pristine install, not
 # post-build/test state.
 # Install-time scripts audit: root `prepare` only copies git hooks into
@@ -32,7 +33,7 @@ runs:
       id: nm-key
       if: inputs.cache == 'true'
       shell: bash
-      run: echo "key=nm-v3-${{ runner.os }}-$(node -p process.arch)-${{ inputs.runner-label }}-${ImageOS}-node$(node -v)-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json') }}" >> "$GITHUB_OUTPUT"
+      run: echo "key=nm-v3-${{ runner.os }}-$(node -p process.arch)-${{ inputs.runner-label }}-${ImageOS}-node$(node -v)-${{ hashFiles('package-lock.json', 'package.json', 'packages/*/package.json', '.github/actions/node-modules-cache/action.yml') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore node_modules cache
       id: nm-cache
