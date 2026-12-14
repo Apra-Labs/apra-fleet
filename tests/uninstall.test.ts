@@ -31,6 +31,12 @@ vi.mock('../src/os/windows-command.js', () => ({
 }));
 vi.mock('../src/cli/install.js', () => ({
   isApraFleetRunning: vi.fn().mockReturnValue(false),
+  // The agent files install.ts ships into a provider's agents folder.
+  loadAgentAssets: vi.fn().mockReturnValue([
+    { relPath: 'doer.md', content: '' },
+    { relPath: '_shared/role-rules.md', content: '' },
+    { relPath: 'schemas/verdict.json', content: '' },
+  ]),
 }));
 vi.mock('node:readline/promises', () => ({
   createInterface: vi.fn(),
@@ -454,17 +460,38 @@ describe('uninstall', () => {
     expect(out).toContain(`${config.GATEWAY_HOME_DIR}: fleet-gateway settings and signing keys (kept;`);
   });
 
-  it('removes PM agent files (agentsDir) for claude PM uninstall', async () => {
+  it('removes only the shipped PM agent files for claude PM uninstall, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { claude: { skill: 'all' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
 
     await runUninstall(['--skill', 'pm', '--yes']);
 
-    expect(fs.rmSync).toHaveBeenCalledWith(
-      expect.stringMatching(/[\\/]agents$/),
-      expect.objectContaining({ recursive: true, force: true })
-    );
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.claude/agents also holds the user's own agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+    expect(rmCalls.filter(p => p.startsWith(agentsDir + path.sep))).toHaveLength(3);
+  });
+
+  it('removes an emptied _shared/ or schemas/ subfolder but keeps one with user files', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' } }
+    }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
+    const schemasDir = path.join(agentsDir, 'schemas');
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) =>
+      p.toString() === schemasDir ? ['my-schema.json'] : []) as any);
+
+    await runUninstall(['--skill', 'pm', '--yes']);
+
+    const rmdirCalls = vi.mocked(fs.rmdirSync).mock.calls.map(c => c[0].toString());
+    expect(rmdirCalls).toContain(path.join(agentsDir, '_shared'));
+    expect(rmdirCalls).not.toContain(schemasDir);
+    expect(rmdirCalls).not.toContain(agentsDir);
   });
 
   it('does not remove agentsDir for providers with no agent files (codex, copilot)', async () => {
