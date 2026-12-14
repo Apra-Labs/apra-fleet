@@ -2,12 +2,22 @@
 //
 // Git Bash maps /tmp once per Windows user, from the TMP of the first MSYS
 // process, and keeps that mapping while ANY MSYS process lives. A bash (or a
-// `sleep` it backgrounded) that outlives its test keeps whatever mapping was
-// current alive past the end of the run -- after the run's temp dir is gone --
-// and every later Git Bash on the host then fails with
-// "could not find /tmp, please create!". So a leaked MSYS process is a test
-// bug: the runners (scripts/run-all-tests.mjs, scripts/with-test-sandbox.mjs)
-// list them after each suite, print their command lines, kill them, and fail.
+// `sleep` it backgrounded) that outlives its test keeps that mapping alive
+// past the end of the run -- after the run's temp dir is gone -- and every
+// later Git Bash on the host then fails with "could not find /tmp, please
+// create!". So a leaked MSYS process is a test bug, and the runners
+// (scripts/run-all-tests.mjs, scripts/with-test-sandbox.mjs) fail on it in two
+// ways:
+//  - after each suite, the MSYS processes attributed to the run (below) are
+//    listed with their command lines; on CI (CI=true) they are also killed,
+//    elsewhere they are only reported;
+//  - at the end, Git Bash is asked where /tmp points (msysTmpMapsInto). If it
+//    still maps into the run's temp dir, an MSYS process started with the
+//    run's TMP is alive -- also one no attribution can name, such as a `sleep`
+//    backgrounded by a bash that has exited. That fails the run, and the temp
+//    dir is kept instead of deleted under it. (When the host already ran Git
+//    Bash before the run, /tmp maps to the host's temp dir and this check
+//    cannot see such a leak; it is harmless to the host then.)
 //
 // Attribution: an MSYS process created after `sinceMs` is the run's when its
 // parent chain reaches `rootPid` ("child of the run"). A walk that reaches a
@@ -17,8 +27,6 @@
 // process on the chain names the run's marker (the sandbox root's unique
 // basename, part of every temp path of the run) in its command line
 // ("orphan of the run"). Anything else is never counted, killed or printed.
-// Before removing the run's temp dir the runners also ask Git Bash where /tmp
-// points (msysTmpMapsInto) and keep the dir if it is still the mapping.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -95,34 +103,42 @@ export function formatLeaks(leaks) {
 }
 
 /**
- * Windows only: find the run's leaked MSYS processes, print them and kill them.
- * Processes not attributed to the run are never killed or printed. A process
- * table that cannot be read is returned as `error`: the guard never passes
- * silently.
- * @param {{ rootPid?: number, sinceMs: number, marker?: string, label: string, log?: (s: string) => void }} opts
- * @returns {{ leaks: object[], error?: string }}
+ * Windows only: find the run's leaked MSYS processes and print them; on CI
+ * (`kill`, default CI=true) also kill them. Processes not attributed to the
+ * run are never killed or printed. A process table that cannot be read is
+ * returned as `error`: the guard never passes silently.
+ * @param {{ rootPid?: number, sinceMs: number, marker?: string, label: string, kill?: boolean,
+ *   log?: (s: string) => void, platform?: string, list?: () => object[], killPid?: (pid: number) => void }} opts
+ * @returns {{ leaks: object[], killed: boolean, error?: string }}
  */
-export function reapLeakedMsys({ rootPid = process.pid, sinceMs, marker, label, log = (s) => console.error(s) }) {
-    if (process.platform !== 'win32') return { leaks: [] };
+export function reapLeakedMsys({
+    rootPid = process.pid, sinceMs, marker, label, kill = process.env.CI === 'true', log = (s) => console.error(s),
+    platform = process.platform, list = listProcesses, killPid = taskkillTree,
+}) {
+    if (platform !== 'win32') return { leaks: [], killed: false };
     let leaks;
     try {
-        leaks = findLeakedMsys(listProcesses(), { rootPid, sinceMs, marker });
+        leaks = findLeakedMsys(list(), { rootPid, sinceMs, marker });
     } catch (err) {
         log(`\n> Git Bash leak guard (${label}): ${err.message}\n`);
-        return { leaks: [], error: err.message };
+        return { leaks: [], killed: false, error: err.message };
     }
-    if (leaks.length) {
-        log(`\n> Git Bash leak guard: ${label} left ${leaks.length} Git Bash (MSYS) process(es) running. ` +
-            'A live MSYS process keeps the host /tmp mapping alive after the test temp dir is gone; ' +
-            'each test must wait for or kill its whole bash tree (usr\\bin\\bash.exe, not only the bin\\bash.exe launcher). ' +
-            `Killing:\n${formatLeaks(leaks)}\n`);
-        for (const p of leaks) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    }
-    return { leaks };
+    if (!leaks.length) return { leaks, killed: false };
+    log(`\n> Git Bash leak guard: ${label} left ${leaks.length} Git Bash (MSYS) process(es) running. ` +
+        'A live MSYS process keeps the host /tmp mapping alive after the test temp dir is gone; ' +
+        'each test must wait for or kill its whole bash tree (usr\\bin\\bash.exe, not only the bin\\bash.exe launcher). ' +
+        `${kill ? 'Killing' : 'Left running (killed only on CI)'}:\n${formatLeaks(leaks)}\n`);
+    if (kill) for (const p of leaks) killPid(p.pid);
+    return { leaks, killed: kill };
 }
 
-/** Git for Windows' usr\bin, or null. */
+function taskkillTree(pid) {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+}
+
+/** Git for Windows' usr\bin (APRA_TEST_MSYS_USR_BIN overrides it, for tests), or null. */
 export function findMsysUsrBin(env = process.env) {
+    if (env.APRA_TEST_MSYS_USR_BIN) return env.APRA_TEST_MSYS_USR_BIN;
     const bases = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')];
     for (const base of bases) {
         if (!base) continue;
@@ -150,16 +166,21 @@ export function msysTmpMapsInto(dir, fallbackTmp) {
 }
 
 /**
- * End of a sandboxed run: reap leaked MSYS processes, then remove the sandbox
- * unless Git Bash's /tmp still maps into it (kept, with a message).
- * @returns the reapLeakedMsys result
+ * End of a sandboxed run: reap leaked MSYS processes (see reapLeakedMsys),
+ * then check where Git Bash /tmp points. While it maps into the sandbox, an
+ * MSYS process started with the run's TMP is alive: that is a failure
+ * (`mapped`), and the sandbox is kept rather than deleted under it.
+ * @returns {{ leaks: object[], killed: boolean, mapped: boolean, error?: string }}
  */
 export function reapAndCleanup({ sandbox, sinceMs, label, log = (s) => console.error(s) }) {
     const guard = reapLeakedMsys({ sinceMs, marker: path.basename(sandbox.root), label, log });
-    if (msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root))) {
-        log(`\n> kept the test sandbox ${sandbox.root}: Git Bash /tmp still maps into it (an MSYS process the run started is alive)\n`);
+    const mapped = msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root));
+    if (mapped) {
+        log(`\n> Git Bash leak guard (${label}): Git Bash /tmp still maps into this run's temp dir, so an MSYS process ` +
+            `started with the run's TMP is still alive (for example a command a test's bash backgrounded). ` +
+            `Kept the test sandbox ${sandbox.root}.\n`);
     } else {
         sandbox.cleanup();
     }
-    return guard;
+    return { ...guard, mapped };
 }

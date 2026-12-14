@@ -17,13 +17,14 @@ const startMs = Date.now();
 
 /**
  * Remove a sandbox this process created, after the Git Bash leak guard
- * (scripts/msys-leak-guard.mjs) has killed what the command left running.
+ * (scripts/msys-leak-guard.mjs) has reported (on CI: killed) what the command
+ * left running.
  * Returns whether the guard failed.
  */
 function finish() {
     if (!sandbox.created) return false;
     const guard = reapAndCleanup({ sandbox, sinceMs: startMs, label: `${cmd} ${args.join(' ')}` });
-    return guard.leaks.length > 0 || !!guard.error;
+    return guard.leaks.length > 0 || !!guard.error || guard.mapped;
 }
 const child = spawn(cmd === 'node' ? process.execPath : cmd, args, { stdio: 'inherit', env: process.env, windowsHide: true });
 const forward = (sig) => { try { child.kill(sig); } catch { /* gone */ } };

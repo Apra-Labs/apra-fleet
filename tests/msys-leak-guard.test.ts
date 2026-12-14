@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- plain .mjs helper shared with the runners
-import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin } from '../scripts/msys-leak-guard.mjs';
+import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin, reapLeakedMsys } from '../scripts/msys-leak-guard.mjs';
 
 // The Git Bash leak guard of scripts/run-all-tests.mjs and
 // scripts/with-test-sandbox.mjs: which MSYS processes count as the run's,
@@ -79,6 +79,39 @@ describe('findLeakedMsys', () => {
   });
 });
 
+describe('reapLeakedMsys kills only on CI', () => {
+  const procs = [node(ROOT, 4242, SINCE - 10), proc(501, ROOT, 'bash.exe', SINCE + 1)];
+  const run = (kill: boolean) => {
+    const killed: number[] = [];
+    const logs: string[] = [];
+    const r = reapLeakedMsys({ rootPid: ROOT, sinceMs: SINCE, label: 'x', kill, platform: 'win32', list: () => procs, killPid: (pid: number) => killed.push(pid), log: (s: string) => logs.push(s) });
+    return { r, killed, log: logs.join('') };
+  };
+
+  it('off CI it reports the leak and kills nothing', () => {
+    const { r, killed, log } = run(false);
+    expect(r.leaks.map((p: { pid: number }) => p.pid)).toEqual([501]);
+    expect(killed).toEqual([]);
+    expect(log).toContain('killed only on CI');
+  });
+
+  it('on CI it kills the leak', () => {
+    expect(run(true).killed).toEqual([501]);
+  });
+
+  it('defaults to killing only when CI=true', () => {
+    const saved = process.env.CI;
+    try {
+      process.env.CI = 'false';
+      const killed: number[] = [];
+      reapLeakedMsys({ rootPid: ROOT, sinceMs: SINCE, label: 'x', platform: 'win32', list: () => procs, killPid: (pid: number) => killed.push(pid), log: () => {} });
+      expect(killed).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.CI; else process.env.CI = saved;
+    }
+  });
+});
+
 describe('run-all-tests.mjs Git Bash leak guard (Windows)', () => {
   const gitUsrBin = process.platform === 'win32' ? findMsysUsrBin() : null;
   let scratch = '';
@@ -104,26 +137,57 @@ describe('run-all-tests.mjs Git Bash leak guard (Windows)', () => {
     if (scratch) fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
-  it('fails the run, names the leaked bash and kills it', async (ctx) => {
-    ctx.skip(process.platform !== 'win32', 'Windows only: the guard lists Git Bash (MSYS) processes');
-    ctx.skip(!gitUsrBin, 'Git for Windows not found');
-    // A suite that leaves a bash running after it exits (an orphan). Like a
-    // leaked test bash, its command line names a path in the run's sandbox.
-    const stub = path.join(scratch, 'leaky.cjs');
-    fs.writeFileSync(stub, `require('child_process').spawn(${JSON.stringify(bash)}, ['-c', 'exec sleep 120 # ' + process.env.APRA_TEST_SANDBOX_ROOT], { detached: true, stdio: 'ignore', windowsHide: true }).unref();\n`);
-    const suites = JSON.stringify([{ name: 'leaky', cmd: 'node', args: [stub] }]);
+  afterEach(() => {
+    for (const p of privateProcs()) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  });
+
+  /** Run run-all-tests.mjs with one stub suite that starts the private bash with `script` and exits. */
+  async function runLeakySuite(script: string, ci: string) {
+    const stub = path.join(scratch, `leaky-${Date.now()}.cjs`);
+    fs.writeFileSync(stub, `require('child_process').spawn(${JSON.stringify(bash)}, ['-c', ${JSON.stringify(script)}.replace('@ROOT@', process.env.APRA_TEST_SANDBOX_ROOT)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();\n`);
+    // The runner makes its own sandbox (its own marker and temp dir): the
+    // private copy lives in this test's sandbox, so its exe path must not
+    // carry the runner's marker.
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.APRA_TEST_SANDBOX_ROOT;
     const child = spawn(process.execPath, [path.join(repoRoot, 'scripts', 'run-all-tests.mjs')], {
       cwd: repoRoot, windowsHide: true,
-      env: { ...process.env, APRA_TEST_SUITES_JSON: suites },
+      env: {
+        ...env, CI: ci,
+        APRA_TEST_SUITES_JSON: JSON.stringify([{ name: 'leaky', cmd: 'node', args: [stub] }]),
+        // The end-of-run /tmp check asks the private copy's cygpath.
+        APRA_TEST_MSYS_USR_BIN: path.dirname(bash),
+      },
     });
     let err = '';
     child.stdout.on('data', () => {});
     child.stderr.on('data', (d) => { err += d; });
     const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    return { code, err };
+  }
+
+  it('on CI: fails the run, names the leaked bash and kills it', async (ctx) => {
+    ctx.skip(process.platform !== 'win32', 'Windows only: the guard lists Git Bash (MSYS) processes');
+    ctx.skip(!gitUsrBin, 'Git for Windows not found');
+    // A leaked bash whose command line names a path in the run's sandbox.
+    // /usr/bin/sleep is the private copy's: no host MSYS process starts.
+    const { code, err } = await runLeakySuite('exec /usr/bin/sleep 120 # @ROOT@', 'true');
     expect(code).toBe(1);
-    expect(err).toContain('Git Bash leak guard');
     expect(err).toContain('orphan of the run');
+    expect(err).toContain('Killing');
     expect(err).toContain('leaky suite FAILED the Git Bash leak guard');
     expect(privateProcs()).toEqual([]);
+  }, 120_000);
+
+  it('a backgrounded sleep no chain can attribute fails the run through the /tmp check; off CI nothing is killed', async (ctx) => {
+    ctx.skip(process.platform !== 'win32', 'Windows only: the guard lists Git Bash (MSYS) processes');
+    ctx.skip(!gitUsrBin, 'Git for Windows not found');
+    const { code, err } = await runLeakySuite('/usr/bin/sleep 120 & exit 0', 'false');
+    expect(code).toBe(1);
+    expect(err).not.toContain('orphan of the run');
+    expect(err).toContain("still maps into this run's temp dir");
+    expect(err).toContain('the test run FAILED the Git Bash leak guard');
+    // Off CI the guard never kills: the private sleep is still running.
+    expect(privateProcs().map((p: { name: string }) => p.name)).toContain('sleep.exe');
   }, 120_000);
 });

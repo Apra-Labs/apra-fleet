@@ -36,12 +36,19 @@ import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
 
 // Every suite (and every process it spawns) runs against a per-run temp
 // HOME/USERPROFILE/APRA_FLEET_DATA_DIR/TMP and refuses the real profile -- see
-// scripts/test-sandbox.mjs. Removed on exit, after the Git Bash leak guard
-// (scripts/msys-leak-guard.mjs) has killed the MSYS processes the run left
-// behind; kept while Git Bash /tmp still maps into it.
+// scripts/test-sandbox.mjs. Removed at the end, after the Git Bash leak guard
+// (scripts/msys-leak-guard.mjs) has reported (on CI: killed) the MSYS
+// processes the run left behind; kept, and the run failed, while Git Bash
+// /tmp still maps into it.
 const testSandbox = ensureTestSandbox(process.env);
 const runStartMs = Date.now();
-process.on('exit', () => reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run' }));
+let sandboxFinished = false;
+const finishSandbox = () => {
+    sandboxFinished = true;
+    return reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run' });
+};
+// Signal and forced-exit paths: still reap and clean up.
+process.on('exit', () => { if (!sandboxFinished) finishSandbox(); });
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const isWindows = process.platform === 'win32';
@@ -375,5 +382,12 @@ for (const suite of suites) {
 // Falling through instead keeps the process alive on nothing but that
 // pending timer, which exits 1 as soon as it has hard-killed the tree.
 if (!deferredExitPending) {
+    // End of the run: Git Bash /tmp still mapping into the run's temp dir means
+    // an MSYS process the run started is alive (scripts/msys-leak-guard.mjs).
+    const end = finishSandbox();
+    if (end.leaks.length || end.error || end.mapped) {
+        failed = true;
+        console.error('\n> the test run FAILED the Git Bash leak guard\n');
+    }
     process.exit(failed || terminating ? 1 : 0);
 }
