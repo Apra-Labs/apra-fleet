@@ -36,6 +36,7 @@ import assert from 'node:assert/strict';
 import { runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
 import { crossMemberGapTopology, INTEG_MEMBER } from './helpers/cross-member-gap-topology.mjs';
 import { StalledSprintError } from '../fleet-sprint/errors.mjs';
+import { applyVerifyGapAccounting } from '../fleet-sprint/phases/integ-test.mjs';
 import {
     invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures,
 } from '../fleet-sprint/dolt-sync.mjs';
@@ -63,6 +64,38 @@ const closingDoer = async ({ opts, runCmd: rc, tempDir: td }) => {
 };
 const errText = (run) => (run.error ? `${run.error.constructor.name}: ${run.error.message}` : 'none');
 const MISS_RE = /^WARN: Verify-route gap-bug lookup MISSED for /;
+
+test('multiple gap bugs count as one failed verification pass per parent', async () => {
+    const verifyGapCounts = new Map();
+    const deferredVerifyIds = new Map();
+    const deferrals = [];
+    const command = async (cmd) => {
+        const lookup = /^bd show (gap-[ab])\d --json$/.exec(cmd);
+        if (lookup) return JSON.stringify([{ parent: lookup[1] === 'gap-a' ? 'feature-a' : 'feature-b' }]);
+        assert.match(cmd, /^bd update feature-a --status=deferred /);
+        deferrals.push(cmd);
+    };
+    const account = (cycle, bugsFiled) => applyVerifyGapAccounting({
+        log: () => {}, command, cycle, backlogMember: 'backlog', bugsFiled,
+        verifySetIds: ['feature-a', 'feature-b'], verifyGapCounts, deferredVerifyIds,
+        integFailures: [], parseBdJson: JSON.parse, VERIFY_GAP_LIMIT: 2,
+    });
+
+    const first = await account(1, ['gap-a1', 'gap-a2', 'gap-a3', 'gap-b1']);
+    assert.deepEqual(first, { gapParentIds: ['feature-a', 'feature-b'], lookupMisses: [] });
+    assert.equal(verifyGapCounts.get('feature-a'), 1);
+    assert.equal(verifyGapCounts.get('feature-b'), 1);
+    assert.equal(deferrals.length, 0);
+    assert.equal(deferredVerifyIds.size, 0);
+
+    await account(2, ['gap-a4']);
+    assert.equal(deferrals.length, 0);
+
+    await account(3, ['gap-a5', 'gap-a6']);
+    assert.equal(verifyGapCounts.get('feature-a'), 3);
+    assert.equal(deferrals.length, 1);
+    assert.equal(deferredVerifyIds.get('feature-a')?.bounceCap, true);
+});
 
 /**
  * An integ handler that files one gap bug under the verify-routed parent on
