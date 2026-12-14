@@ -90,6 +90,10 @@ export class CodexProvider implements ProviderAdapter {
             : String(event.content);
           if (text) lastResult = text;
         }
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message'
+          && typeof event.item.text === 'string' && event.item.text) {
+          lastResult = event.item.text;
+        }
         if (event.type === 'error') {
           isError = true;
           lastResult = event.message ?? event.error ?? lastResult;

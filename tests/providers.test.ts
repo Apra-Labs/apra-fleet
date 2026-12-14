@@ -641,6 +641,22 @@ describe('CodexProvider', () => {
     expect(resp.result).toBe('quota exceeded');
   });
 
+  it('extracts the last completed agent message from codex exec JSONL', () => {
+    const ndjson = [
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Working...' } },
+      { type: 'item.updated', item: { id: 'item_1', type: 'agent_message', text: 'Partial answer' } },
+      { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'Final answer' } },
+      { type: 'item.completed', item: { id: 'item_2', type: 'reasoning', text: 'Internal summary' } },
+      { type: 'turn.completed', usage: { input_tokens: 30, cached_input_tokens: 0, output_tokens: 6 } },
+    ].map(event => JSON.stringify(event)).join('\n');
+
+    const resp = p.parseResponse(makeResult(ndjson));
+    expect(resp.result).toBe('Final answer');
+    expect(resp.isError).toBe(false);
+    expect(resp.raw).toBe(ndjson);
+  });
+
   it('parses NDJSON with non-JSON lines gracefully', () => {
     const ndjson = 'not json\n' + JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] });
     const resp = p.parseResponse(makeResult(ndjson));
