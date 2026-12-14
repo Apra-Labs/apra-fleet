@@ -133,6 +133,13 @@ export function backupAndResetRegistry(): void {
     fs.mkdirSync(FLEET_DIR, { recursive: true });
   }
   fs.writeFileSync(REGISTRY_PATH, JSON.stringify({ version: '1.0', agents: [] }, null, 2));
+  clearPermissionLedgers();
+}
+
+/** compose_permissions keeps a default per-member ledger in the data dir,
+ *  keyed by member name: clear it so no test inherits another's grants. */
+function clearPermissionLedgers(): void {
+  fs.rmSync(path.join(FLEET_DIR, 'permission-ledgers'), { recursive: true, force: true });
 }
 
 /**
@@ -146,6 +153,7 @@ export function restoreRegistry(): void {
   } else if (fs.existsSync(REGISTRY_PATH)) {
     fs.writeFileSync(REGISTRY_PATH, JSON.stringify({ version: '1.0', agents: [] }, null, 2));
   }
+  clearPermissionLedgers();
 }
 
 /**

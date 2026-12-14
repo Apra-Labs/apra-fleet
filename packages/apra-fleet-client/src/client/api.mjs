@@ -1019,8 +1019,10 @@
  * @property {"doer" | "reviewer"} [role] - Base profile. Provide at least one of role or tags.
  * @property {string[]} [tags] - Member tags; "doer"/"reviewer" sets the primary mode
  *   and wins over role when both are given. Other tags load tag-<name>.json profiles.
- * @property {string} [project_folder] - Local project folder containing the
- *   permissions.json ledger. Omit to skip ledger merge.
+ * @property {string} [project_folder] - Local folder holding the permissions.json
+ *   ledger (grants, stacks, the role last composed); its basename is also tried as a
+ *   work-folder subfolder for stack detection. Omit to use the member's default
+ *   ledger folder in the fleet server's data directory.
  * @property {string[]} [grant] - Reactive mode: additional permissions to grant.
  *   Each entry is checked against the NEVER_AUTO_GRANT denylist, which is
  *   wildcard-matched (not exact-matched) against a normalized form of the
@@ -1035,11 +1037,33 @@
  *   processes it did not start but cannot rule it out while other
  *   interpreters (e.g. `Bash(bash:*)`) are allowed.
  * @property {string} [grant_reason] - Reason for the grant (stored in ledger)
+ * @property {string[]} [stacks] - Stacks to grant even when no marker file is detected
+ *   (profile names, e.g. node, python, rust, go, jvm, cpp, dotnet). Persisted in the
+ *   ledger. Each declared stack's main tool must exist on the member, else the call
+ *   fails with a `[FAIL] declared stack ...` line. A repo can also declare them in a
+ *   checked-in `.fleet/stacks.json` (`{"stacks":["node"]}`).
+ * @property {boolean} [reset] - Replace the member's allow list with the composed one
+ *   instead of adding to it. Without it, a compose under the same role keeps every
+ *   existing allow rule (`Kept N existing rules ...` line); a role or tag change resets
+ *   to the new policy plus ledger grants. Every removed rule is named
+ *   (`Removed N rules (...)` line).
  * @property {boolean} [dry_run] - Compose only: return the allow list the role/tags
- *   (plus detected stacks, plus the ledger when project_folder is given) would deliver, as
- *   JSON text `{"dry_run":true,"mode","stacks","allow"}`, without writing anything to the
- *   member. Ignored with `grant`. Use it to check whether a grant is within the member's
+ *   (plus detected and declared stacks, plus the ledger) would deliver, as JSON text
+ *   {@link ComposePermissionsDryRunResult}, without writing anything to the member.
+ *   Ignored with `grant`. Use it to check whether a grant is within the member's
  *   composed policy.
+ */
+
+/**
+ * @typedef {Object} ComposePermissionsDryRunResult
+ * The JSON text a `compose_permissions` `dry_run` returns.
+ * @property {true} dry_run
+ * @property {"doer" | "reviewer"} mode - The primary mode composed.
+ * @property {string[]} stacks - Detected and declared stacks.
+ * @property {string[]} allow - The allow list a proactive compose would deliver.
+ * @property {string[] | null} current_allow - A claude member's delivered allow list
+ *   (`.claude/settings.local.json`), or null when the file is missing or not valid JSON,
+ *   or the provider is not claude.
  */
 
 /**
@@ -1843,6 +1867,10 @@ export class ApraFleet {
      * with any existing deny rules. The result states why a member config was
      * not edited (tracked by git, not strict JSON, unreadable) and when a stale
      * fleetMcp unavailable status was cleared; see docs/api-reference.md.
+     * A proactive compose under the same role keeps the member's existing allow
+     * rules; `reset: true` or a role/tag change replaces them and names each
+     * removed rule. Every grant is recorded in a ledger (the member's default
+     * one without `project_folder`).
      * @param {ComposePermissionsOptions} options
      */
     async composePermissions(options) {
