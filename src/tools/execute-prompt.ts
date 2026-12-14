@@ -20,6 +20,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { getStallDetector, resolveSessionLogPath, type StallReason } from '../services/stall/index.js';
 import { getCachedMemberPathContext } from '../services/member-home.js';
 import { provisionAgents, remoteAgentsDir, loadCanonicalAgentSet } from '../services/agent-provisioner.js';
+import { installedAgentRelPath } from '../cli/agent-transform.js';
 import { ensureNoProjectAgentShadows } from '../services/agent-shadow.js';
 import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
@@ -238,10 +239,12 @@ export const executePromptSchema = z.object({
     'Optional agent name to activate. ' +
     'For Claude: invokes claude --agent <name>. ' +
     'For AGY: invokes agy --agent <name>. ' +
+    'For Codex: the session is told to load and follow the agent\'s role file first (codex exec has no --agent flag). ' +
     'Agent file must exist at the provider-specific path on the member: ' +
     'Claude: <workFolder>/.claude/agents/<name>.md or ~/.claude/agents/<name>.md; ' +
     'AGY: <workFolder>/.gemini/antigravity-cli/agents/<name>.md or ~/.gemini/antigravity-cli/agents/<name>.md; ' +
-    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md -- ' +
+    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md; ' +
+    'Codex: <workFolder>/.codex/agents/<name>.toml or ~/.codex/agents/<name>.toml -- ' +
     'the call is rejected with a clear error if neither is present.'
   ),
   sprint_id: z.string().optional().describe(
@@ -1764,7 +1767,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // found" even when the file genuinely existed (apra-fleet P0 bug, fleet-
       // sprint via a Windows remote member always failed plan-review with
       // "agent 'plan-reviewer' not found").
-      const canonicalRelPath = `${input.agent}.md`;
+      const canonicalRelPath = installedAgentRelPath(provider.name, `${input.agent}.md`);
       agentFound = remoteAgentsDir(provider.name) !== null
         && loadCanonicalAgentSet(provider.name).some((f) => f.relPath === canonicalRelPath);
 

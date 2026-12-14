@@ -760,6 +760,14 @@ export interface ProviderAdapter {
    *  Claude/AGY: '--agent "name"'. Others: ''. */
   agentNameFlag(agentName: string): string;
 
+  /** For a provider whose CLI has no way to start a session as a named agent
+   *  (no --agent flag): a sentence put in front of the dispatch instruction
+   *  that makes the session load and follow that agent's role file. Both the
+   *  POSIX command (buildPromptCommand) and the Windows one
+   *  (buildAgentPromptCommand) use it. Omitted by providers with an
+   *  agentNameFlag. */
+  roleInstruction?(agentName: string): string;
+
   // Error classification
   classifyError(output: string): PromptErrorCategory;
 
