@@ -276,18 +276,28 @@ export function withCredentialFileLock<T>(fn: () => T, waitMs: number = CREDENTI
   const deadline = Date.now() + waitMs;
   let fd: number;
   for (;;) {
+    let busy: string;
     try {
       fd = fs.openSync(lockPath, 'wx', 0o600);
       fs.writeSync(fd, `${process.pid}\n`);
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      if (credentialLockIsStale(lockPath)) {
-        try { fs.unlinkSync(lockPath); } catch { /* another process took it over */ }
-        continue;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') {
+        if (credentialLockIsStale(lockPath)) {
+          try { fs.unlinkSync(lockPath); } catch { /* another process took it over */ }
+          continue;
+        }
+        busy = 'held by another apra-fleet process';
+      } else if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+        // Windows: the lock file another process just released is still being
+        // deleted, or a scanner holds it open. Transient, like EEXIST.
+        busy = `${code} creating it`;
+      } else {
+        throw err;
       }
       if (Date.now() >= deadline) {
-        throw new Error(`credentials.json is locked by another apra-fleet process (${lockPath}). Retry; if no apra-fleet process is running, delete that lock file.`);
+        throw new Error(`credentials.json is locked by another apra-fleet process (${lockPath}: ${busy}). Retry; if no apra-fleet process is running, delete that lock file.`);
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CREDENTIAL_LOCK_POLL_MS);
     }
