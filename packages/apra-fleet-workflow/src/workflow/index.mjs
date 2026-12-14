@@ -485,9 +485,7 @@ export class FleetWorkflow extends EventEmitter {
         this._warnedPricingMembers = new Set();
         // (apra-fleet-unw.10) runId -> AbortController for every currently
         // active runWithContext() run. requestStop() aborts every entry in
-        // this map; agent()/command() default to the current run's
-        // controller.signal (via _currentSignal()) when the caller doesn't
-        // pass its own opts.signal. See runWithContext()/requestStop() below.
+        // this map so agent()/command() can stop waiting for dispatches.
         this._activeControllers = new Map();
 
         // (apra-fleet-p2to.1) Cooperative pause/resume gate. This is the
@@ -585,13 +583,18 @@ export class FleetWorkflow extends EventEmitter {
         return store ? store.runId : null;
     }
 
-    // The active run's cooperative-cancellation AbortSignal (apra-fleet-
-    // unw.10), or `undefined` outside of a runWithContext() run / when the
-    // run's controller has no signal for some reason. agent()/command()
-    // fall back to this when the caller doesn't pass its own opts.signal.
+    // The active run's stop signal, or undefined outside runWithContext().
     _currentSignal() {
         const store = this._store();
         return store ? store.signal : undefined;
+    }
+
+    _dispatchSignal(callerSignal) {
+        const runSignal = this._currentSignal();
+        if (runSignal && callerSignal && runSignal !== callerSignal) {
+            return AbortSignal.any([runSignal, callerSignal]);
+        }
+        return callerSignal ?? runSignal;
     }
 
     /**
@@ -599,9 +602,8 @@ export class FleetWorkflow extends EventEmitter {
      * (every `runWithContext()` invocation -- i.e. every in-flight
      * `WorkflowEngine.executeFile()` call -- on this `FleetWorkflow`
      * instance). Aborts each run's `AbortController`, which rejects any
-     * in-flight `agent()`/`command()` dispatch that is using that run's
-     * signal (either implicitly, via `_currentSignal()`, or because the
-     * script never overrode `opts.signal`) with a client-side `AbortError`;
+     * in-flight `agent()`/`command()` client wait with an `AbortError`,
+     * including dispatches that also have a caller-supplied signal.
      * `agent()`/`command()` re-wrap that as a typed `CancelledError` (see
      * errors.mjs) so the run unwinds as a cancellation failure rather than a
      * generic transport error.
@@ -1300,10 +1302,7 @@ export class FleetWorkflow extends EventEmitter {
                 resume: isRepair ? repairResume : (opts.resume ?? false),
                 // apra-fleet-unw.5: opts pass-through only, no control-flow change here.
                 timeoutMs: opts.timeoutMs,
-                // apra-fleet-unw.10: defaults to the active run's cooperative
-                // -cancellation signal (set up by runWithContext()/
-                // requestStop()) when the caller doesn't supply its own.
-                signal: opts.signal ?? this._currentSignal()
+                signal: this._dispatchSignal(opts.signal)
             };
 
             try {
@@ -1726,7 +1725,7 @@ export class FleetWorkflow extends EventEmitter {
         // bookkeeping -- a read-only probe a paused script issues while it
         // waits. A stop still cancels it through the run's stop signal.
         if (opts.pauseExempt) {
-            const signal = opts.signal ?? this._currentSignal();
+            const signal = this._dispatchSignal(opts.signal);
             if (signal && signal.aborted) {
                 throw signal.reason instanceof CancelledError
                     ? signal.reason
@@ -1889,8 +1888,7 @@ export class FleetWorkflow extends EventEmitter {
             long_running: opts.long_running,
             // apra-fleet-unw.5: opts pass-through only, no control-flow change here.
             timeoutMs: opts.timeoutMs,
-            // apra-fleet-unw.10: see the matching comment in agent() above.
-            signal: opts.signal ?? this._currentSignal()
+            signal: this._dispatchSignal(opts.signal)
         };
 
         try {
@@ -2364,8 +2362,8 @@ export class FleetWorkflow extends EventEmitter {
             pricingSummary: () => ({ real: budget._pricedReal, fallback: budget._pricedFallback })
         };
         // (apra-fleet-unw.10) Per-run AbortController backing cooperative
-        // cancellation: agent()/command() default to `store.signal` (via
-        // _currentSignal()) so requestStop() can abort every in-flight and
+        // cancellation: agent()/command() use `store.signal` (via
+        // _dispatchSignal()) so requestStop() can abort every in-flight and
         // future dispatch of THIS run without the workflow script having to
         // thread a signal through itself. Tracked in `_activeControllers` for
         // the lifetime of the run only -- removed in `finally` below so a
