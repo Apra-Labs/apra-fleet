@@ -1399,7 +1399,8 @@ export function createDashboard(deps = {}) {
     const listAllBeads = deps.listAllBeads ?? bdListAllBeadsWithClosed;
     // Persisted terminal run-state lookup (verdict + PR-not-opened marker for a
     // sprint that already finished); injectable for tests.
-    const hasTerminalState = deps.hasTerminalState ?? defaultHasTerminalState;
+    const hasTerminalState = deps.hasTerminalState
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, undefined, reservedAt));
     // apra-fleet-3i3.2: best-effort per-sprint metadata (branch/goal/member
     // roles). Defaults to reading branch/goal straight off the ledger entry
     // (which now persists them -- see ledger.mjs) when the caller injects
@@ -1604,7 +1605,7 @@ export function createDashboard(deps = {}) {
 
             let terminal = null;
             try {
-                const st = hasTerminalState(entry.sprintId, entry.branch ?? null);
+                const st = hasTerminalState(entry.sprintId, entry.branch ?? null, entry.reservedAt);
                 if (st && typeof st === 'object') terminal = terminalInfoFromState(st);
             } catch (err) {
                 logError(`[dashboard] terminal-state lookup failed for sprint '${entry.sprintId}':`, err);

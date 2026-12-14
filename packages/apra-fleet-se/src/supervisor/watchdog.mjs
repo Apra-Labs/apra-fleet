@@ -399,14 +399,17 @@ function readTerminalRunState(path) {
  * match the run-id the engine itself used to write its terminal state; a
  * reservation's OWN recorded `branch` (ledger.mjs's Reservation.branch) is
  * the only other identity available to look that pre-fix terminal state up
- * by. A reservation claimed AFTER k7b.1 always resolves by run-id alone
- * (branch is never consulted once the run-id lookup succeeds).
+ * by. A run-id hit takes precedence over any branch-keyed file.
+ * When the claim time is available, a branch-keyed file must have been
+ * modified at or after the claim. The viewer flushes the final state before
+ * moving it to the terminal directory, which preserves the file's mtime.
  * @param {string} sprintId
  * @param {string|null|undefined} branch
  * @param {NodeJS.ProcessEnv} env
+ * @param {string} [reservedAt] ISO-8601 timestamp of the reservation claim.
  * @returns {object|null}
  */
-export function defaultHasTerminalState(sprintId, branch, env = process.env) {
+export function defaultHasTerminalState(sprintId, branch, env = process.env, reservedAt) {
     try {
         const byRunId = getTerminalRunStatePath(sprintId, env);
         if (fs.existsSync(byRunId)) {
@@ -418,7 +421,7 @@ export function defaultHasTerminalState(sprintId, branch, env = process.env) {
     if (typeof branch === 'string' && branch.length > 0 && branch !== sprintId) {
         try {
             const byBranch = getTerminalRunStatePath(branch, env);
-            if (fs.existsSync(byBranch)) {
+            if (reservedAt === undefined || fs.statSync(byBranch).mtimeMs >= Date.parse(reservedAt)) {
                 return readTerminalRunState(byBranch);
             }
         } catch {
@@ -565,7 +568,7 @@ export function defaultRecordTerminalError({ sprintId, childPid, env, logger, de
  *   isChildAlive?: (pid: number, marker?: string|number|null) => boolean|Promise<boolean>,
  *   probeHttp?: (port: number) => Promise<boolean>|boolean,
  *   probePauseState?: (port: number) => Promise<string|null>|string|null,
- *   hasTerminalState?: (sprintId: string, branch?: string|null) => object|boolean|null,
+ *   hasTerminalState?: (sprintId: string, branch?: string|null, reservedAt?: string) => object|boolean|null,
  *   recordTerminalError?: (info: { sprintId: string, childPid: number|null, env: NodeJS.ProcessEnv, logger: object }) => void,
  *   recordFinished?: (info: { sprintId: string, state: object|null, env: NodeJS.ProcessEnv, logger: object, history: object|null }) => void,
  *   history?: { record: (entry: object) => Promise<object> },
@@ -608,7 +611,7 @@ export function createWatchdog(deps = {}) {
     // plain boolean keep working since only truthiness is checked before
     // this value is passed on for (best-effort) field reads.
     const hasTerminalState = deps.hasTerminalState
-        ?? ((sprintId, branch) => defaultHasTerminalState(sprintId, branch, env));
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, env, reservedAt));
     // apra-fleet-eft.20.3: the CRASHED-transition recorder (log line + a
     // persisted failed/lastError in the sprint's running/ state file, see
     // defaultRecordTerminalError above). Injectable so a test can assert on a
@@ -847,7 +850,7 @@ export function createWatchdog(deps = {}) {
         // (see defaultHasTerminalState()'s doc comment). Returns the parsed
         // terminal state object (or `null`/falsy for an injected boolean
         // test double), never just a boolean.
-        const terminalState = hasTerminalState(sprintId, entry.branch ?? null);
+        const terminalState = hasTerminalState(sprintId, entry.branch ?? null, entry.reservedAt);
         const finished = Boolean(terminalState);
 
         // apra-fleet-gey.1: determine if this is a launch-failed sprint
