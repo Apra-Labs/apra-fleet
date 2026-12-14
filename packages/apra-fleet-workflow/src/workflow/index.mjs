@@ -1848,9 +1848,11 @@ export class FleetWorkflow extends EventEmitter {
                     duration: 0,
                     success: true,
                     output: cached.output,
+                    ...(cached.stdout !== undefined ? { stdout: cached.stdout } : {}),
                     replayed: true
                 });
-                return cachedFailSoft ? { ok: true, output: cached.output, error: null } : cached.output;
+                const stdout = cached.stdout ?? cached.output;
+                return cachedFailSoft ? { ok: true, output: stdout, error: null } : stdout;
             }
             replay.diverged = true;
             const inParallel = !!(store && store.seqPrefix);
@@ -1948,7 +1950,15 @@ export class FleetWorkflow extends EventEmitter {
                 throw err;
             }
 
-            this.emit('activity:end', { ...activityMeta, duration, success: true, output: outText });
+            this.emit('activity:end', {
+                ...activityMeta,
+                duration,
+                success: true,
+                output: outText,
+                // Replay needs the same stdout as the live caller. Keep the
+                // display text in output and omit duplicate stdout in legacy responses.
+                ...(replayKey !== null && cleanOutput !== outText ? { stdout: cleanOutput } : {})
+            });
             return failSoft ? { ok: true, output: cleanOutput, error: null } : cleanOutput;
         } catch (error) {
             console.error(`[Command API Error]`, error.message || error);
