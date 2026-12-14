@@ -35,7 +35,7 @@
 //                        instead of `node dist/index.js`; `restart` can swap it
 //                        (an upgrade/downgrade test on one data dir)
 //   --no-supervisor      start only the fleet server
-//   --isolate-home       point HOME, USERPROFILE, APPDATA, LOCALAPPDATA, TEMP/TMP,
+//   --isolate-home       point HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
 //                        XDG_* and GIT_CONFIG_GLOBAL inside the sandbox root, and
 //                        give the Windows auth pipe its own name (it is derived
 //                        from USERNAME, src/services/auth-socket.ts), so nothing
@@ -319,7 +319,6 @@ export function sandboxHomeDirs(root) {
     home,
     appData: path.join(home, 'AppData', 'Roaming'),
     localAppData: path.join(home, 'AppData', 'Local'),
-    tmp: path.join(root, 'tmp'),
     xdgConfig: path.join(home, '.config'),
     xdgData: path.join(home, '.local', 'share'),
     xdgCache: path.join(home, '.cache'),
@@ -339,10 +338,12 @@ export function sandboxEnv(values, base = process.env, platform = process.platfo
     FLEET_SE_SWEEP_OWNER_DATA_DIR: values.FLEET_SE_SWEEP_OWNER_DATA_DIR,
   };
   if (values.ISOLATE_HOME !== '1') return env;
+  // TEMP/TMP/TMPDIR stay the caller's: the server's Git Bash dispatches would
+  // otherwise map /tmp to a dir teardown deletes, and Git Bash keeps that
+  // mapping for every later bash of the user while any bash lives.
   const d = sandboxHomeDirs(values.SANDBOX_ROOT);
   Object.assign(env, {
     HOME: d.home, USERPROFILE: d.home, APPDATA: d.appData, LOCALAPPDATA: d.localAppData,
-    TEMP: d.tmp, TMP: d.tmp, TMPDIR: d.tmp,
     XDG_CONFIG_HOME: d.xdgConfig, XDG_DATA_HOME: d.xdgData, XDG_CACHE_HOME: d.xdgCache,
     GIT_CONFIG_GLOBAL: d.gitConfig,
   });
@@ -461,7 +462,7 @@ export async function init(sprintId, { home = os.homedir(), pickPort, excludePor
   };
   if (isolateHome) {
     const d = sandboxHomeDirs(root);
-    for (const dir of [d.home, d.appData, d.localAppData, d.tmp, d.xdgConfig, d.xdgData, d.xdgCache]) fs.mkdirSync(dir, { recursive: true });
+    for (const dir of [d.home, d.appData, d.localAppData, d.xdgConfig, d.xdgData, d.xdgCache]) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(d.gitConfig, '');
   }
   const file = writeValues(sprintId, values, home);

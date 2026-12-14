@@ -59,7 +59,7 @@
 // clone, (5) fails (B re-adds X blocked-by Y, bd refuses it as a cycle) --
 // checked locally once.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one
 // temp sandbox, removed afterwards; no network. Skips (with the reason) when
 // no bd binary is on PATH. ASCII only.
 

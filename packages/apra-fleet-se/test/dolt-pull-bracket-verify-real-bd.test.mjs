@@ -25,7 +25,7 @@
 // as owing the commit + verify makes case 1 fail (the fresh clone lacks both
 // links) -- checked locally once.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one
 // temp sandbox per case, removed afterwards; no network. Skips (with the
 // reason) when no bd binary is on PATH. ASCII only.
 

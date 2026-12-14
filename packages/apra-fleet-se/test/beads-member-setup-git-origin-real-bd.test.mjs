@@ -12,7 +12,7 @@
 // refuses with 'matches the git origin' (case B fails) -- checked locally once
 // by reverting the impl change. `bd bootstrap --yes` (case C) is not guarded.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one
 // short temp sandbox (Windows MAX_PATH), removed afterwards. Skips when no bd
 // binary is on PATH. ASCII only.
 
@@ -51,22 +51,19 @@ const SHELL = process.platform === 'win32'
 function createSandbox() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'go-')));
     const home = path.join(root, 'h');
-    const tmp = path.join(root, 't');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     return { root, env, dirs: { A: path.join(root, 'A'), B: path.join(root, 'B'), C: path.join(root, 'C') }, remote: path.join(root, 'o.git') };
 }
 
@@ -145,7 +142,7 @@ describe('member beads set-up with a git+ beads remote equal to the git origin, 
     test('the sandbox owns HOME, USERPROFILE and GIT_CONFIG_GLOBAL', () => {
         const sb = createSandbox();
         sandboxes.push(sb.root);
-        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
+        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL']) {
             assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
         }
     });

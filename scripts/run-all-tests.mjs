@@ -31,12 +31,16 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
+import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
 
 // Every suite (and every process it spawns) runs against a per-run temp
-// HOME/USERPROFILE/APRA_FLEET_DATA_DIR and refuses the real profile -- see
-// scripts/test-sandbox.mjs. Removed on exit.
+// HOME/USERPROFILE/APRA_FLEET_DATA_DIR/TMP and refuses the real profile -- see
+// scripts/test-sandbox.mjs. Removed on exit, after the Git Bash leak guard
+// (scripts/msys-leak-guard.mjs) has killed the MSYS processes the run left
+// behind; kept while Git Bash /tmp still maps into it.
 const testSandbox = ensureTestSandbox(process.env);
-process.on('exit', () => testSandbox.cleanup());
+const runStartMs = Date.now();
+process.on('exit', () => reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run' }));
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const isWindows = process.platform === 'win32';
@@ -339,6 +343,13 @@ for (const suite of suites) {
     } else if (result.status !== 0) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED (exit ${result.status})\n`);
+    }
+    // Windows: a Git Bash process still alive after its suite is a test bug
+    // (see scripts/msys-leak-guard.mjs); it fails the run, named.
+    const guard = reapLeakedMsys({ sinceMs: runStartMs, label: `the ${suite.name} suite` });
+    if (guard.leaks.length || guard.error) {
+        failed = true;
+        console.error(`\n> ${suite.name} suite FAILED the Git Bash leak guard\n`);
     }
 }
 

@@ -44,7 +44,7 @@
 // the clean prune scenario 7 fail (refused: the pruned closed bead counts as
 // local work) -- checked locally once.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one temp
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one temp
 // sandbox (asserted), removed afterwards; no network. Skips when no bd binary
 // is on PATH. ASCII only.
 

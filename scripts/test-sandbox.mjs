@@ -15,6 +15,14 @@
 // developer's real beads database instead of the scratch dir the test built.
 // And it turns bd usage metrics off (see METRICS_OPT_OUT_ENV).
 //
+// TMP/TEMP/TMPDIR point at one run-wide dir inside the sandbox root, created
+// first and removed only with the root, after every child has exited. Git
+// Bash (MSYS) maps /tmp once per Windows user, from the TMP of the first MSYS
+// process, and keeps that mapping while any MSYS process lives: a test that
+// hands bash a temp dir it later deletes breaks /tmp for every later Git Bash
+// on the host. Tests that want private scratch use a subdir of this temp dir
+// and never delete a dir they handed to a child as TMP/TEMP/TMPDIR.
+//
 // Entry points: scripts/run-all-tests.mjs (npm test), scripts/with-test-sandbox.mjs
 // (package test scripts), tests/global-setup.ts (bare `npx vitest`). The
 // guard (scripts/test-sandbox-guard.mjs) is preloaded into every node process
@@ -180,7 +188,9 @@ export function ensureTestSandbox(env = process.env) {
     } catch {
         // Fall back to os.tmpdir() when realpathSync is restricted or fails
     }
-    const root = fs.mkdtempSync(path.join(baseTmp, 'apra-fleet-test-sandbox-'));
+    // Short names: the run's temp dir (<root>/t) is every test's os.tmpdir(),
+    // and some tests build deep trees there (Windows MAX_PATH).
+    const root = fs.mkdtempSync(path.join(baseTmp, 'aft-'));
     const home = path.join(root, 'home');
     const dirs = {
         home,
@@ -190,6 +200,7 @@ export function ensureTestSandbox(env = process.env) {
         xdgData: path.join(home, '.local', 'share'),
         data: path.join(root, 'fleet-data'),
         sprintLocks: path.join(root, 'sprint-locks'),
+        tmp: path.join(root, 't'),
     };
     for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
     // git and other tools read identity from the home dir: give tests a
@@ -212,6 +223,10 @@ export function ensureTestSandbox(env = process.env) {
     env.XDG_CONFIG_HOME = dirs.xdgConfig;
     env.XDG_DATA_HOME = dirs.xdgData;
     env.APRA_FLEET_DATA_DIR = dirs.data;
+    // One temp dir for the whole run (see the header): lives until cleanup.
+    env.TMP = dirs.tmp;
+    env.TEMP = dirs.tmp;
+    env.TMPDIR = dirs.tmp;
     // fleet-sprint's pidfile locks default to <os tmpdir>/apra-fleet-sprint-locks;
     // keep every test (and env-inheriting child) out of the real tmpdir.
     env.APRA_FLEET_SPRINT_LOCK_DIR = dirs.sprintLocks;
