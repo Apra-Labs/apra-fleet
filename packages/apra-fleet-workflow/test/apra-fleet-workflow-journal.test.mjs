@@ -303,6 +303,35 @@ describe('apra-fleet-unw.11 (F6): journal shape, crash+resume, and prompt-diverg
     }
 });
 
+test('command replay returns structured stdout across repeated resumes', async (t) => {
+    const tmpDir = await makeTmpDir();
+    t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const journalPath = path.join(tmpDir, 'journal.jsonl');
+    const script = fixture('test-journal-command-failsoft.mjs');
+    const stdoutByCommand = { 'test -f deploy-marker': '', 'echo plain-output': '{"ready":true}' };
+    const displayText = (stdout) => `Exit code: 0\n${stdout}`;
+    const live = new WorkflowEngine(new FleetWorkflow({
+        async executeCommand({ command }) {
+            const stdout = stdoutByCommand[command];
+            return { content: [{ text: displayText(stdout) }], structuredContent: { exitCode: 0, stdout } };
+        }
+    }));
+    const expected = await live.executeFile(script, {}, { journal: journalPath });
+    assert.strictEqual(expected.probe.output, '');
+    assert.deepStrictEqual(JSON.parse(expected.plain), { ready: true });
+
+    const wf = new FleetWorkflow({
+        async executeCommand() { assert.fail('Replay should not redispatch a completed command'); }
+    });
+    const engine = new WorkflowEngine(wf);
+    const outputs = [];
+    wf.on('activity:end', ({ output }) => outputs.push(output));
+    for (let i = 0; i < 2; i++) {
+        assert.deepStrictEqual(await engine.executeFile(script, {}, { resumeJournal: journalPath }), expected);
+        assert.deepStrictEqual(outputs.splice(0), Object.values(stdoutByCommand).map(displayText));
+    }
+});
+
 describe('apra-fleet-unw2.13 (N5): replay honors the failSoft result shape for command()', () => {
     test('a resumed run replays a failSoft probe as { ok, output, error } (matching the live shape), so a Deploy/Integ-style gate is NOT silently skipped; a non-failSoft command still replays as the raw string', async () => {
         const tmpDir = await makeTmpDir();
