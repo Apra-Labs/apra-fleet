@@ -88,6 +88,7 @@ import {
     formatVanishedBlocksLog, formatDroppedBlocksLog, restoreCommandFor, describeEdge,
     isCycleRefusal, formatCycleSkippedBlocksLog,
 } from './parent-link-guard.mjs';
+import { knownAncestors } from './verify-block.mjs';
 
 /** A logical `bd dolt pull` -- the one command whose links the scope brackets (see wrapCommand). */
 const BD_DOLT_PULL_RE = /^bd\s+dolt\s+pull\b/i;
@@ -875,10 +876,10 @@ export function hasLiveEvidenceMarker(bead) {
  *   3. has at least one child. Childless beads are leaves -- they route
  *      through the normal Plan/Develop pipeline, never verify -- EXCEPT a
  *      leaf carrying LIVE_EVIDENCE_LABEL (a verification-only leaf): it is
- *      eligible when it has no unmet prerequisite (an open 'blocks'
- *      dependency, in or out of scope, or an open lower-order lane-mate --
- *      unmetPrerequisites()), and otherwise ineligible with the reason
- *      recorded. Such a leaf is reported in `leafVerifyIds` too.
+ *      eligible when it has no open 'blocks' prerequisite on itself or any
+ *      known ancestor, in or out of scope, and no open lower-order lane-mate
+ *      of its own. Otherwise, record the reason it is ineligible. Eligible
+ *      marked leaves are reported in `leafVerifyIds` too.
  *   4. EVERY child (any issue_type) has status 'closed', checked against the
  *      FULL unfiltered `allBeads` list, not a scope-filtered subset -- an
  *      out-of-scope open child must still block eligibility. Partial closure
@@ -925,9 +926,15 @@ export function classifyVerifySet(allBeads, targetIssues) {
             if (!hasLiveEvidenceMarker(bead)) continue;
             if (!scopeBeads) scopeBeads = [...scopeIds].map((s) => byId.get(s)).filter(Boolean);
             const { inScope, outOfScope } = unmetPrerequisites(bead, { scopeBeads, allBeads: byId });
-            const unmet = [...inScope, ...outOfScope];
-            if (unmet.length > 0) {
-                ineligible.push({ id, reason: `unmet prerequisite(s): ${unmet.join(', ')}` });
+            const unmet = new Set([...inScope, ...outOfScope]);
+            for (const ancestor of knownAncestors(bead, byId)) {
+                for (const pre of blocksPrereqIds(ancestor)) {
+                    const prerequisite = byId.get(pre);
+                    if (prerequisite && prerequisite.status !== 'closed') unmet.add(pre);
+                }
+            }
+            if (unmet.size > 0) {
+                ineligible.push({ id, reason: `unmet prerequisite(s): ${[...unmet].join(', ')}` });
                 continue;
             }
             verifyIds.push(id);
