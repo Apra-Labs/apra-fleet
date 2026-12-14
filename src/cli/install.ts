@@ -796,7 +796,7 @@ function readAgyConfigForMerge(file: string): any {
   if (content === null) return {};
 
   // An empty or malformed read can be a partial write. Seeding {} would drop the user's config.
-  const refuse = (why: string) => new Error(`${file} is ${why}; it was left untouched. Fix the JSON in this file, then re-run 'apra-fleet install'`);
+  const refuse = (why: string) => new Error(`${file} is ${why}; it was left untouched. Close Antigravity, fix or remove the file, then re-run 'apra-fleet install'`);
   let settings: any;
   try {
     settings = JSON.parse(content.toString('utf-8').replace(/^\uFEFF/, ''));
@@ -1117,7 +1117,7 @@ function mcpRegistrationSnapshot(provider: LlmProvider, paths: ProviderInstallCo
 
 function readJsonOrEmpty(file: string): any {
   try {
-    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : {};
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) : {};
   } catch {
     return {};
   }

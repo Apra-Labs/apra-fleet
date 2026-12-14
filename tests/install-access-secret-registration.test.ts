@@ -76,14 +76,18 @@ describe('registerHttpMcp for agy', () => {
     });
   });
 
-  it('reports a malformed config and leaves its original bytes untouched', () => {
+  it.each([
+    ['a malformed config', '\uFEFF{\r\n  "mcpServers": {"other": {"url": "http://localhost:9000/mcp"}, "incomplete":\r\n'],
+    ['an empty config', ''],
+  ])('reports %s and leaves its original bytes untouched', (_case, content) => {
     const file = configFile();
-    const original = Buffer.from('\uFEFF{\r\n  "mcpServers": {"other": {"url": "http://localhost:9000/mcp"}, "incomplete":\r\n');
+    const original = Buffer.from(content);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, original);
 
-    expect.soft(() => registerHttpMcp('agy', getProviderInstallConfig('agy', tmpHome), URL_, { [HEADER]: SECRET }))
-      .toThrow(`${file} is not valid JSON (Unexpected end of JSON input); it was left untouched. Fix the JSON in this file, then re-run 'apra-fleet install'`);
+    const register = () => registerHttpMcp('agy', getProviderInstallConfig('agy', tmpHome), URL_, { [HEADER]: SECRET });
+    expect.soft(register).toThrow(`${file} is not valid JSON`);
+    expect.soft(register).toThrow("it was left untouched. Close Antigravity, fix or remove the file, then re-run 'apra-fleet install'");
     expect(fs.readFileSync(file)).toEqual(original);
   });
 });
@@ -258,6 +262,14 @@ describe('owner-only mode of credential-carrying config writes', () => {
 describe('registeredMcpTransport reads each provider\'s own registration', () => {
   const write = (f: string, c: string) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, c); };
   const settings = (p: LlmProvider) => getProviderInstallConfig(p, tmpHome).settingsFile;
+
+  it('detects HTTP in a BOM-prefixed agy registration', () => {
+    write(path.join(tmpHome, '.gemini', 'config', 'mcp_config.json'),
+      '\uFEFF' + JSON.stringify({ mcpServers: { 'apra-fleet': { url: URL_ } } }));
+
+    expect(registeredMcpTransport('agy', getProviderInstallConfig('agy', tmpHome))).toBe('http');
+  });
+
   it('detects stdio, http and absent entries per provider, never throwing on garbage', () => {
     const t = (p: LlmProvider) => registeredMcpTransport(p, getProviderInstallConfig(p, tmpHome));
     for (const p of ['claude', 'codex', 'copilot', 'agy', 'opencode'] as LlmProvider[]) expect(t(p), p).toBeUndefined();
