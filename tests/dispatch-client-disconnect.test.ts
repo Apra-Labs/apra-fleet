@@ -124,6 +124,11 @@ async function startLongCommand(url: string, sid: string, memberId: string) {
     jsonrpc: '2.0', id: 7, method: 'tools/call',
     params: { name: 'execute_command', arguments: { member_id: memberId, command: 'echo LONG_RUNNING_MARKER', timeout_s: 600 } },
   }, abort.signal);
+  // Most cases abort without ever awaiting `res`. If the abort lands before the
+  // response headers arrive, fetch rejects with AbortError and nothing handles
+  // it (vitest then exits 1 despite every test passing). Mark it handled here;
+  // cases that do `await res` still see the real outcome.
+  res.catch(() => {});
   await waitFor(() => ctl.settle !== null, 'dispatch running on the member');
   return { abort, res };
 }
