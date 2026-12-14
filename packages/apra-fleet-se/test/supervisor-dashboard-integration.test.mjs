@@ -67,7 +67,7 @@ after(async () => {
     spawned.killAll();
     for (const dir of tmpDirs) {
         // eslint-disable-next-line no-await-in-loop
-        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+        await fsp.rm(dir, { recursive: true, force: true });
     }
     tmpDirs.clear();
 });
@@ -246,7 +246,7 @@ describe('dashboard integration (apra-fleet-eft.6.6) -- stack, backlog, launch, 
             logger: silentLogger,
         });
 
-        supervisor = createSupervisor({ port: 0, ledger, spawner, watchdog, dashboard, logger: silentLogger });
+        supervisor = createSupervisor({ port: 0, ledger, history, spawner, watchdog, dashboard, logger: silentLogger });
         registerDashboardRoutes(supervisor, dashboard);
         registerSprintRoutes(supervisor, sprintController);
         registerLiveRoutes(supervisor, liveProxy);

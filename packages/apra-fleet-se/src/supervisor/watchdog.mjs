@@ -656,6 +656,9 @@ export function createWatchdog(deps = {}) {
     // start()'s initial prime, or a test/consumer calling it explicitly)
     // is never blocked by it.
     let intervalClassifyInFlight = false;
+    // Every classifyAll() pass still running; stop() awaits them so no ledger
+    // release or history record starts after shutdown has drained the stores.
+    const activePasses = new Set();
     // Sprint ids the CRASHED recorder has already fired for, so a wedged
     // ledger entry that stays CRASHED across many interval ticks gets
     // exactly ONE terminal-error log line + state write, not one per tick.
@@ -947,11 +950,17 @@ export function createWatchdog(deps = {}) {
      * concurrent ledger mutation cannot disturb this pass.
      * @returns {Promise<Array<object>>}
      */
-    async function classifyAll() {
-        const entries = ledger.list();
-        const results = await Promise.all(entries.map((e) => classifySprint(e)));
-        snapshot = results;
-        return results;
+    function classifyAll() {
+        const pass = (async () => {
+            const entries = ledger.list();
+            const results = await Promise.all(entries.map((e) => classifySprint(e)));
+            snapshot = results;
+            return results;
+        })();
+        activePasses.add(pass);
+        const forget = () => { activePasses.delete(pass); };
+        pass.then(forget, forget);
+        return pass;
     }
 
     return {
@@ -990,6 +999,9 @@ export function createWatchdog(deps = {}) {
                 clearIntervalFn(timer);
                 timer = null;
             }
+            // Wait out a pass already in progress (its release/record calls
+            // included) so the caller can then drain ledger and history.
+            await Promise.allSettled([...activePasses]);
         },
 
         classifySprint,

@@ -328,6 +328,10 @@ export function createSupervisor(deps = {}) {
         // process killed mid-settle, leaving a detached ephemeral
         // `dolt sql-server` holding a member's beads data-dir lock.
         doltOrphanSweep: deps.doltOrphanSweep ?? makeSeamStub('doltOrphanSweep'),
+        // The terminal-event history. Its start() is driven by the caller;
+        // only stop() is run here, to drain pending history writes (the
+        // watchdog and spawner record fire-and-forget) before the process exits.
+        history: deps.history ?? makeSeamStub('history'),
     };
 
     /** @type {Map<string, Function>} keyed by `METHOD path` (exact paths). */
@@ -602,7 +606,7 @@ export function createSupervisor(deps = {}) {
             }), seamStopTimeoutMs);
             // Stop seams in reverse of a natural start order; isolate each so
             // one failing or hung seam cannot block the others' teardown.
-            const ordered = [['doltOrphanSweep', seams.doltOrphanSweep], ['idAllocator', seams.idAllocator], ['doltMutex', seams.doltMutex], ['dashboard', seams.dashboard], ['watchdog', seams.watchdog], ['spawner', seams.spawner], ['ledger', seams.ledger]];
+            const ordered = [['doltOrphanSweep', seams.doltOrphanSweep], ['idAllocator', seams.idAllocator], ['doltMutex', seams.doltMutex], ['dashboard', seams.dashboard], ['watchdog', seams.watchdog], ['spawner', seams.spawner], ['history', seams.history], ['ledger', seams.ledger]];
             for (const [key, seam] of ordered) {
                 await boundedStop(seam.name ?? key, () => seam.stop?.(), seamStopTimeoutMs);
             }

@@ -63,15 +63,18 @@ function forceKill(child) {
     killOwned(child);
 }
 
+const stores = [];
 after(async () => {
     spawned.killAll();
+    // Drain ledger/history write chains before their dirs are deleted.
+    await Promise.all(stores.splice(0).map((s) => s.stop()));
     for (const cleanup of fixtureCleanups.splice(0)) {
         // eslint-disable-next-line no-await-in-loop
         await cleanup();
     }
     for (const dir of tmpDirs) {
         // eslint-disable-next-line no-await-in-loop
-        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+        await fsp.rm(dir, { recursive: true, force: true });
     }
     tmpDirs.clear();
 });
@@ -318,6 +321,7 @@ describe('supervisor lifecycle -- restart re-adopts a live child by PID', () => 
         // A prior supervisor persisted this child's reservation + pid to disk.
         const ledgerA = createLedger({ filePath: path.join(dir, LEDGER_FILENAME), now: () => '2026-07-18T00:00:00.000Z' });
         await ledgerA.start();
+        stores.push(ledgerA);
         await ledgerA.claim('live', { members: ['alice'], issueRoots: ['root-live'], childPid: child.pid });
 
         // Simulate a restart: a brand-new ledger reloads purely from disk.
@@ -325,6 +329,7 @@ describe('supervisor lifecycle -- restart re-adopts a live child by PID', () => 
         await ledgerB.start();
         const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME) });
         await history.start();
+        stores.push(ledgerB, history);
 
         const reconciler = createReconciler({ ledger: ledgerB, history, logger: { log() {} } });
         const spawner = createSpawner({ logger: { log() {}, error() {} } });
