@@ -130,7 +130,8 @@ describe('run-all-tests.mjs Git Bash leak guard (Windows)', () => {
     fs.copyFileSync(path.join(gitUsrBin, '..', '..', 'etc', 'fstab'), path.join(scratch, 'msys', 'etc', 'fstab'));
     bash = path.join(usrBin, 'bash.exe');
   });
-  const privateProcs = () => listProcesses().filter((x: { path?: string }) => scratch && (x.path || '').toLowerCase().startsWith(scratch.toLowerCase()));
+  // Windows only: elsewhere there is no private copy and no process table to read.
+  const privateProcs = () => (!scratch ? [] : listProcesses()).filter((x: { path?: string }) => scratch && (x.path || '').toLowerCase().startsWith(scratch.toLowerCase()));
   afterAll(() => {
     // Only this test's own private-copy processes.
     for (const p of privateProcs()) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
