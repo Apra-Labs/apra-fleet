@@ -7,7 +7,7 @@ import { serverVersion } from '../version.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { planEnv, windowsCommand } from '../os/windows-command.js';
 import type { LlmProvider } from '../types.js';
-import { isApraFleetRunning } from './install.js';
+import { isApraFleetRunning, loadAgentAssets } from './install.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
@@ -615,6 +615,37 @@ async function askConfirmation(prompt: string): Promise<string | null> {
   }
 }
 
+/**
+ * Removes the agent files install.ts writes (loadAgentAssets() relPaths) from
+ * a provider's agents folder, then any subfolder of it they leave empty. Files
+ * it does not ship -- the user's own agents -- and the folder itself are kept.
+ * Returns how many shipped files were present.
+ */
+function removeShippedAgentFiles(agentsDir: string, dryRun: boolean): number {
+  let present = 0;
+  const subdirs = new Set<string>();
+  for (const { relPath } of loadAgentAssets()) {
+    const file = path.join(agentsDir, relPath);
+    if (!fs.existsSync(file)) continue;
+    present++;
+    if (!dryRun) fs.rmSync(file, { force: true });
+    for (let dir = path.dirname(file); dir.startsWith(agentsDir + path.sep); dir = path.dirname(dir)) {
+      subdirs.add(dir);
+    }
+  }
+  if (!dryRun) {
+    // Deepest first, so a parent is checked after its children are gone.
+    for (const dir of [...subdirs].sort((a, b) => b.length - a.length)) {
+      try {
+        if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+      } catch {
+        // Missing or not empty: keep it.
+      }
+    }
+  }
+  return present;
+}
+
 export async function runUninstall(args: string[], deps: UninstallDeps = {}): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`apra-fleet uninstall
@@ -838,12 +869,14 @@ Options:
       if (llm === 'claude' && removeRetiredPmAssets(paths.configDir, dryRun).length > 0) {
         anythingRemoved = true;
       }
-      // PM agent files (role .md files, schemas/, _shared/) -- install.ts writes
-      // the whole set into paths.agentsDir wholesale, so uninstall mirrors that.
+      // PM agent files (role .md files, schemas/, _shared/). paths.agentsDir is
+      // the provider's shared agents folder (e.g. ~/.claude/agents), which also
+      // holds the user's own agents, so remove only the files install.ts ships.
       if (paths.agentsDir && fs.existsSync(paths.agentsDir)) {
-        console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
-        if (!dryRun) fs.rmSync(paths.agentsDir, { recursive: true, force: true });
-        anythingRemoved = true;
+        if (removeShippedAgentFiles(paths.agentsDir, dryRun) > 0) {
+          console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
+          anythingRemoved = true;
+        }
       }
     }
     // fleet-sprint-cli helper skill is provider-agnostic and installed outside
