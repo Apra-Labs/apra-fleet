@@ -269,14 +269,15 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     }
   }
 
-  // Fall back to the global config.
-  let providerKey = 'codebase-memory';
+  // Fall back to the global config. Without one, use gitnexus: install writes
+  // it, and the index build, reindex and "no index" remediation all use it.
+  let providerKey = 'gitnexus';
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8');
     const config = JSON.parse(raw) as { provider?: string };
     if (config.provider) providerKey = config.provider;
   } catch {
-    // Config absent -- default to codebase-memory
+    // Config absent -- default to gitnexus
   }
 
   if (!PROVIDERS[providerKey]) {
