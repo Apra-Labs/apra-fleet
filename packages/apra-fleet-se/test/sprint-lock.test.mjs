@@ -121,6 +121,47 @@ describe('acquireSprintLock', () => {
         lock.release();
     });
 
+    test('concurrent stale reclaim cannot remove the lock won by another launcher', (t) => {
+        const lockDir = freshLockDir();
+        t.after(() => fs.rmSync(lockDir, { recursive: true, force: true }));
+        const branch = 'fleet-sprint/stale-race';
+        const members = ['local'];
+        const lockPath = path.join(lockDir, `${sprintLockKey(branch, members)}.lock`);
+        const deadPid = process.pid + 1;
+        fs.writeFileSync(lockPath, String(deadPid));
+        t.mock.method(process, 'kill', (pid, signal) => {
+            assert.equal(pid, deadPid);
+            assert.equal(signal, 0);
+            throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+        });
+
+        const unlinkSync = fs.unlinkSync;
+        let contenderAttempted = false;
+        let contenderError;
+        t.mock.method(fs, 'unlinkSync', (file) => {
+            if (file === lockPath && !contenderAttempted) {
+                contenderAttempted = true;
+                // Pause the first launcher after its stale check. The second
+                // gets to run to completion before the first unlinks anything.
+                try {
+                    acquireSprintLock({ branch, members, lockDir, pid: process.pid + 2 });
+                } catch (err) {
+                    contenderError = err;
+                }
+            }
+            return unlinkSync(file);
+        });
+
+        const winner = acquireSprintLock({ branch, members, lockDir });
+        try {
+            assert.ok(contenderAttempted);
+            assert.ok(contenderError instanceof SprintLockHeldError, 'both launchers acquired the sprint lock');
+            assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid));
+        } finally {
+            winner.release();
+        }
+    });
+
     test('an unreadable/corrupt pidfile is treated as stale and reclaimed, not a false block', () => {
         const lockDir = freshLockDir();
         fs.mkdirSync(lockDir, { recursive: true });

@@ -36,10 +36,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { SprintLockHeldError } from './errors.mjs';
 import { normalizeBranchForCompare } from './sprint-args.mjs';
 
 export { SprintLockHeldError };
+
+const SQLITE_BUSY = 5;
 
 function defaultLockDir() {
     return process.env.APRA_FLEET_SPRINT_LOCK_DIR
@@ -152,8 +155,8 @@ export function classifyEngineCommandLine(cmd, branch) {
  * @param {{ branch: string, members: string[], lockDir?: string, pid?: number, readCommandLine?: (pid: number) => string | null, log?: (line: string) => void }} opts
  * @returns {{ path: string, release: () => void }}
  * @throws {SprintLockHeldError} when a live process already holds the lock
- *   for this exact (branch, members) key, or a concurrent process wins the
- *   reclaim race.
+ *   for this exact (branch, members) key, or a concurrent process is
+ *   acquiring the lock.
  */
 export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(), pid = process.pid, readCommandLine = readProcessCommandLine, log = (l) => console.error(l) }) {
     fs.mkdirSync(lockDir, { recursive: true });
@@ -234,5 +237,24 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         }
     }
 
-    return tryAcquire(true);
+    // Keep the stale check, unlink, and replacement in one critical section,
+    // including fresh acquires that could otherwise see a half-written PID.
+    // Closing the database (or process exit) releases the OS lock. Keep the
+    // sidecar in place so all launchers continue to lock the same inode.
+    const guard = new DatabaseSync(`${lockPath}.sqlite`);
+    try {
+        try {
+            guard.exec('BEGIN IMMEDIATE');
+        } catch (err) {
+            if (err?.code !== 'ERR_SQLITE_ERROR' || err.errcode !== SQLITE_BUSY) throw err;
+            throw new SprintLockHeldError(
+                `[Sprint Lock] Sprint branch "${branch}" (members: ${(members || []).join(', ')}) lock ${lockPath} ` +
+                'is being acquired by a concurrent process. Refusing to start a second engine.',
+                { branch, members },
+            );
+        }
+        return tryAcquire(true);
+    } finally {
+        guard.close();
+    }
 }
