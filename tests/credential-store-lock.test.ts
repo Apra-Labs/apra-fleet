@@ -4,7 +4,7 @@
  * add their own record and save lose one another's records (the rename keeps
  * the file whole, not the other writer's change).
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,6 +60,40 @@ describe('credentials.json lock', () => {
     expect(withCredentialFileLock(() => 'ran', 300)).toBe('ran');
   });
 
+  it('a lock file the OS refuses to create for a moment (Windows sharing error) is waited for, not fatal', () => {
+    // Windows: creating a lock file another process just deleted, or that a
+    // scanner holds open, can fail with EPERM/EACCES/EBUSY instead of EEXIST.
+    const realOpen = fs.openSync;
+    let refused = 0;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (p === lockPath() && refused < 2) {
+        refused++;
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${lockPath()}'`), { code: refused === 1 ? 'EPERM' : 'EACCES' });
+      }
+      return realOpen(p, flags, mode);
+    }) as typeof fs.openSync);
+    try {
+      expect(withCredentialFileLock(() => 'ran', 2_000)).toBe('ran');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(refused).toBe(2);
+    expect(fs.existsSync(lockPath())).toBe(false);
+  });
+
+  it('a lock file the OS keeps refusing fails after the wait, naming the lock file and the error', () => {
+    const realOpen = fs.openSync;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      if (p === lockPath()) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      return realOpen(p, flags, mode);
+    }) as typeof fs.openSync);
+    try {
+      expect(() => withCredentialFileLock(() => 'never', 200)).toThrow(/credentials\.json\.lock.*EPERM/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('writers in several processes at once keep every record', async () => {
     const bundle = path.join(dir, 'store.mjs');
     buildSync({
@@ -76,10 +110,13 @@ describe('credentials.json lock', () => {
       for (let i = 0; i < 15; i++) credentialSet('W' + id + '_' + i, 'v', true, 'allow');
     `);
     const procs = ['1', '2', '3', '4'].map((id) => {
-      const child = spawn(process.execPath, [writer, id], { env: { ...process.env, APRA_FLEET_DATA_DIR: dir }, stdio: 'ignore' });
-      return new Promise<number | null>((r) => child.on('exit', r));
+      const child = spawn(process.execPath, [writer, id], { env: { ...process.env, APRA_FLEET_DATA_DIR: dir }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr!.on('data', (d) => { stderr += d; });
+      return new Promise<{ code: number | null; stderr: string }>((r) => child.on('close', (code) => r({ code, stderr })));
     });
-    expect(await Promise.all(procs)).toEqual([0, 0, 0, 0]);
+    const results = await Promise.all(procs);
+    expect(results.map((r) => r.code), results.map((r) => r.stderr).join('\n')).toEqual([0, 0, 0, 0]);
     const names = new Set(credentialList().map((c) => c.name));
     const missing: string[] = [];
     for (const id of ['1', '2', '3', '4']) for (let i = 0; i < 15; i++) if (!names.has(`W${id}_${i}`)) missing.push(`W${id}_${i}`);

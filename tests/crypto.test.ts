@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { encryptPassword, decryptPassword } from '../src/utils/crypto.js';
@@ -52,5 +52,46 @@ describe('crypto', () => {
     const key2 = fs.readFileSync(KEY_PATH, 'utf-8').trim();
     expect(key1).toBe(key2);
     expect(decryptPassword(encrypted)).toBe('test-consistent');
+  });
+});
+
+describe('crypto key file under a transient read error', () => {
+  it('a salt read that fails with a sharing error is retried, not replaced by a new key', () => {
+    const before = encryptPassword('stored-before');
+    const key = fs.readFileSync(KEY_PATH, 'utf-8');
+    const realRead = fs.readFileSync;
+    let failed = 0;
+    // Windows: a scanner or another process holding the file open can fail a read with EBUSY/EPERM.
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+      if (p === KEY_PATH && failed < 2) {
+        failed++;
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${KEY_PATH}'`), { code: 'EBUSY' });
+      }
+      return (realRead as (p: fs.PathOrFileDescriptor, o?: unknown) => string | Buffer)(p, o);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(decryptPassword(encryptPassword('after'))).toBe('after');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failed).toBe(2);
+    expect(fs.readFileSync(KEY_PATH, 'utf-8')).toBe(key);
+    expect(decryptPassword(before)).toBe('stored-before');
+  });
+
+  it('a salt read that keeps failing throws instead of minting a new key', () => {
+    encryptPassword('init');
+    const key = fs.readFileSync(KEY_PATH, 'utf-8');
+    const realRead = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+      if (p === KEY_PATH) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return (realRead as (p: fs.PathOrFileDescriptor, o?: unknown) => string | Buffer)(p, o);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(() => encryptPassword('x')).toThrow(/salt/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(KEY_PATH, 'utf-8')).toBe(key);
   });
 });
