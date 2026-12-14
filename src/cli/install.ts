@@ -16,6 +16,7 @@ import {
   SCRIPTS_DIR,
   getProviderInstallConfig,
   readConfig,
+  readFileBytesOrNull,
   readInstallConfig,
   writeOwnerOnlyFile,
   writeConfig,
@@ -790,20 +791,42 @@ function writeAssetFile(destPath: string, content: string): void {
   fs.writeFileSync(destPath, content);
 }
 
+function readAgyConfigForMerge(file: string): any {
+  const content = readFileBytesOrNull(file);
+  if (content === null) return {};
+
+  // An empty or malformed read can be a partial write. Seeding {} would drop the user's config.
+  const refuse = (why: string) => new Error(`${file} is ${why}; it was left untouched. Close Antigravity, fix or remove the file, then re-run 'apra-fleet install'`);
+  let settings: any;
+  try {
+    settings = JSON.parse(content.toString('utf-8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw refuse(`not valid JSON (${err instanceof Error ? err.message : String(err)})`);
+  }
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) throw refuse('not a JSON object');
+  return settings;
+}
+
+/** A key the merge writes into must be absent or a plain object; anything else would be lost or corrupted. */
+function requireAgyObjectKey(file: string, settings: any, key: string): void {
+  const v = settings[key];
+  if (v === undefined || v === null) return;
+  if (typeof v !== 'object' || Array.isArray(v)) {
+    throw new Error(`${file}: "${key}" is not a JSON object; it was left untouched. Fix this key in the file, then re-run 'apra-fleet install'`);
+  }
+}
+
 function mergeHooksConfig(paths: ProviderInstallConfig, hooksConfig: any, provider: LlmProvider): void {
   let settingsFile = paths.settingsFile;
   const isAgy = provider === 'agy';
 
-  let settings: any = {};
+  let settings: any;
   if (isAgy) {
     const configDir = path.join(os.homedir(), '.gemini', 'config');
     fs.mkdirSync(configDir, { recursive: true });
     settingsFile = path.join(configDir, 'hooks.json');
-    if (fs.existsSync(settingsFile)) {
-      try {
-        settings = JSON.parse(fs.readFileSync(settingsFile, 'utf-8'));
-      } catch {}
-    }
+    settings = readAgyConfigForMerge(settingsFile);
+    requireAgyObjectKey(settingsFile, settings, 'hooks');
   } else {
     settings = readConfig(paths);
   }
@@ -967,13 +990,8 @@ function mergeAgyConfig(paths: ProviderInstallConfig, mcpConfig: any): void {
   fs.mkdirSync(configDir, { recursive: true });
   const mcpConfigFile = path.join(configDir, 'mcp_config.json');
 
-  let settings: any = {};
-  if (fs.existsSync(mcpConfigFile)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(mcpConfigFile, 'utf-8'));
-    } catch {}
-  }
-
+  const settings = readAgyConfigForMerge(mcpConfigFile);
+  requireAgyObjectKey(mcpConfigFile, settings, 'mcpServers');
   settings.mcpServers = settings.mcpServers || {};
   settings.mcpServers['apra-fleet'] = mcpConfig;
 
@@ -1110,7 +1128,7 @@ function mcpRegistrationSnapshot(provider: LlmProvider, paths: ProviderInstallCo
 
 function readJsonOrEmpty(file: string): any {
   try {
-    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : {};
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) : {};
   } catch {
     return {};
   }
