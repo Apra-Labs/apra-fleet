@@ -5,7 +5,7 @@ import { touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { markBusy } from '../services/member-busy.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
-import { isContainedInWorkFolder } from '../utils/platform.js';
+import { isContainedInWorkFolder, resolveRemotePath, toSftpPath } from '../utils/platform.js';
 import { LogScope } from '../utils/log-helpers.js';
 import type { Agent } from '../types.js';
 import { transferFailure, type TransferFailure } from './transfer-failure.js';
@@ -51,6 +51,26 @@ export async function receiveFiles(input: ReceiveFilesInput, extra?: any): Promi
         return transferFailure(`remote_path "${remotePath}" resolves outside member work_folder — read blocked`, 'path-blocked');
       }
     }
+  }
+
+  // Pre-flight: both strategies flatten downloads into local_dest_dir by
+  // basename, so files that share one would silently overwrite each other
+  // (same check as send_files).
+  const sourceByBasename = new Map<string, string>();
+  const collisionLines: string[] = [];
+  for (const remotePath of input.remote_paths) {
+    const filename = agent.agentType === 'local'
+      ? path.basename(path.resolve(agent.workFolder, remotePath))
+      : path.posix.basename(toSftpPath(resolveRemotePath(agent.workFolder, remotePath), agent.os));
+    const first = sourceByBasename.get(filename);
+    if (first !== undefined) {
+      collisionLines.push(`  ${filename}: "${first}" and "${remotePath}"`);
+    } else {
+      sourceByBasename.set(filename, remotePath);
+    }
+  }
+  if (collisionLines.length > 0) {
+    return transferFailure(`[ERR] Basename collision: these files share a name and would overwrite each other at destination:\n${collisionLines.join('\n')}\nDownload them into separate destination directories.`, 'invalid-input');
   }
 
   const strategy = getStrategy(agent);
