@@ -70,10 +70,12 @@ test('markInitFailure tolerates non-objects and frozen errors', () => {
 
 test('after an init-failed child exits, the watchdog frees the ledger and a relaunch with the same members is accepted', async () => {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'guov-'));
+    let ledger;
+    let history;
     try {
-        const ledger = createLedger({ filePath: path.join(dir, LEDGER_FILENAME) });
+        ledger = createLedger({ filePath: path.join(dir, LEDGER_FILENAME) });
         await ledger.start();
-        const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME) });
+        history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME) });
         await history.start();
         let nextPid = 7000;
         const alive = new Set();
@@ -98,6 +100,60 @@ test('after an init-failed child exits, the watchdog frees the ledger and a rela
         assert.equal(ledger.get(first.sprintId), undefined, 'reservation released');
         const second = await controller.launch({ ...req, branch: 'feat/y' });
         assert.notEqual(second.sprintId, first.sprintId);
+    } finally {
+        // The watchdog records history events without awaiting them, so a
+        // history.json write can still be in flight here; drain both stores
+        // (their stop() awaits the write chain) before deleting the dir.
+        await Promise.all([ledger?.stop(), history?.stop()]);
+        await fsp.rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('watchdog hands back with a history write in flight; history.stop() drains it before the dir is removed', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'guov-'));
+    try {
+        // Deterministic stand-in for a slow disk: the history temp-file write
+        // parks on a gate we release by hand.
+        let release;
+        const gate = new Promise((r) => { release = r; });
+        let writeStarted;
+        const started = new Promise((r) => { writeStarted = r; });
+        let inFlight = 0;
+        const gatedFs = {
+            ...fsp,
+            writeFile: async (...a) => {
+                inFlight++; writeStarted();
+                try { await gate; return await fsp.writeFile(...a); } finally { inFlight--; }
+            },
+        };
+        const ledger = createLedger({ filePath: path.join(dir, LEDGER_FILENAME) });
+        await ledger.start();
+        const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME), fs: gatedFs });
+        await history.start();
+        await ledger.claim('s1', { members: ['alice'], issueRoots: ['PROJ-1'] });
+        await ledger.setChildPid('s1', 7001);
+        const watchdog = createWatchdog({
+            ledger, history, logger: { log() {}, error() {} },
+            isChildAlive: async () => false,
+            hasTerminalState: () => null,
+            recordTerminalError: () => {},
+        });
+        await watchdog.classifyAll();
+        await started;
+        assert.equal(ledger.get('s1'), undefined, 'reservation released');
+        assert.equal(inFlight, 1, 'classifyAll returned while the history write is still outstanding');
+        let drained = false;
+        const stopping = history.stop().then(() => { drained = true; });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(drained, false, 'stop() must wait for the outstanding write');
+        release();
+        await stopping;
+        assert.equal(inFlight, 0);
+        await ledger.stop();
+        // Nothing is writing any more: a plain (non-retrying) rm succeeds and the event landed.
+        const saved = JSON.parse(await fsp.readFile(path.join(dir, HISTORY_FILENAME), 'utf-8'));
+        assert.ok(JSON.stringify(saved).includes('s1'));
+        await fsp.rm(dir, { recursive: true });
     } finally {
         await fsp.rm(dir, { recursive: true, force: true });
     }
