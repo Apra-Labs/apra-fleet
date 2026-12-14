@@ -204,6 +204,27 @@ describe('runInstall multi-provider', () => {
     const codexWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString().includes(codexConfig)).at(-1);
     expect(codexWrite).toBeDefined();
     expect(codexWrite![1].toString()).toMatch(/\[mcp_servers\.apra-fleet\]/);
+    expect(parseToml(codexWrite![1].toString())).not.toHaveProperty('permissions');
+  });
+
+  it.each([
+    { name: 'legacy allow-list only', legacy: '[permissions]\nallow = ["Agent(*)", "tracker_*"]\n', profile: '' },
+    { name: 'legacy allow-list and user profile', legacy: '[permissions]\nallow = ["Agent(*)"]\n', profile: '[permissions.myprofile]\nnetwork = { enabled = true }\n' },
+    { name: 'user profile only', legacy: '', profile: '[permissions.myprofile]\nnetwork = { enabled = true }\n' },
+  ])('installs for Codex with $name in config.toml', async ({ legacy, profile }) => {
+    const codexConfig = path.join(mockHome, '.codex', 'config.toml');
+    const userConfig = 'model = "my-model"\n' + profile;
+    vi.mocked(fs.writeFileSync)(codexConfig, 'model = "my-model"\n' + legacy + profile);
+    vi.mocked(fs.writeFileSync).mockClear();
+
+    await runInstall(['--llm', 'codex']);
+
+    const codexWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString() === codexConfig).at(-1);
+    expect(codexWrite).toBeDefined();
+    const parsed = parseToml(codexWrite![1].toString());
+    const expected = parseToml(userConfig);
+    expect(parsed.model).toBe(expected.model);
+    expect(parsed.permissions).toEqual(expected.permissions);
   });
 
   it('installs for Copilot when --llm copilot is passed', async () => {
@@ -333,52 +354,15 @@ describe('runInstall multi-provider', () => {
     );
   });
 
-  it('permissions include provider-specific skill path', async () => {
-    for (const [llm, skillsDir] of [
-      ['copilot', path.join(mockHome, '.copilot', 'skills', 'pm')],
-      ['codex', path.join(mockHome, '.codex', 'skills', 'pm')],
-    ] as [string, string][]) {
-      vi.clearAllMocks();
-      vi.mocked(os.homedir).mockReturnValue(mockHome);
+  it('Copilot permissions include the provider-specific skill path', async () => {
+    await runInstall(['--llm', 'copilot']);
 
-      const fileState = new Map<string, string>();
-      vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-        const ps = p.toString();
-        if (ps.includes('version.json')) return true;
-        if (ps.includes('hooks-config.json')) return true;
-        if (fileState.has(ps)) return true;
-        return false;
-      });
-      vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-        const ps = p.toString();
-        if (fileState.has(ps)) return fileState.get(ps)!;
-        if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
-        if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-        return '';
-      });
-      vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
-        fileState.set(p.toString(), content.toString());
-      });
-      vi.mocked(fs.readdirSync).mockReturnValue([] as any);
-
-      await runInstall(['--llm', llm]);
-
-      // Find the last write to the settings/config file for this provider
-      const allWrites = vi.mocked(fs.writeFileSync).mock.calls;
-      const settingsWrites = allWrites.filter(c => {
-        const p = c[0].toString();
-        if (llm === 'codex') {
-          return p.endsWith('config.toml');
-        }
-        return p.endsWith('settings.json');
-      });
-      expect(settingsWrites.length).toBeGreaterThan(0);
-
-      // The permissions write is the last one
-      const lastContent = settingsWrites.at(-1)![1].toString();
-      const normalizedSkillsDir = skillsDir.replace(/\\/g, '/');
-      expect(lastContent).toContain(normalizedSkillsDir);
-    }
+    const copilotSettings = path.join(mockHome, '.copilot', 'settings.json');
+    const copilotWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString() === copilotSettings).at(-1);
+    expect(copilotWrite).toBeDefined();
+    const settings = JSON.parse(copilotWrite![1].toString());
+    const skillsDir = path.join(mockHome, '.copilot', 'skills', 'pm').replace(/\\/g, '/');
+    expect(settings.permissions.allow).toContain(`Read(${skillsDir}/**)`);
   });
 
   it('writes defaultModel for Claude (bare "sonnet" alias) to settings.json', async () => {

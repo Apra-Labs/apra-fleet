@@ -875,6 +875,17 @@ export function buildRequiredPerms(paths: ProviderInstallConfig): string[] {
 function mergePermissions(paths: ProviderInstallConfig, extraPerms: string[] = []): void {
   const settings = readConfig(paths);
 
+  if (paths.name === 'Codex') {
+    // Codex reserves this table for typed profiles. Remove legacy Claude rules.
+    const allow = settings.permissions?.allow;
+    if (Array.isArray(allow) && allow.every(rule => typeof rule === 'string')) {
+      delete settings.permissions.allow;
+      if (Object.keys(settings.permissions).length === 0) delete settings.permissions;
+      writeConfig(paths, settings);
+    }
+    return;
+  }
+
   let requiredPerms = [...buildRequiredPerms(paths), ...extraPerms];
   if (paths.name === 'Antigravity') {
     // buildRequiredPerms speaks Claude's permission vocabulary. AGY accepts
