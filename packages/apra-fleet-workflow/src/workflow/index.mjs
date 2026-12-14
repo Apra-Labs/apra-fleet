@@ -1171,7 +1171,7 @@ export class FleetWorkflow extends EventEmitter {
                 this.emit('activity:start', cachedActivityMeta);
                 // (apra-fleet-unw2.14, N18) INTENTIONAL: a replayed agent
                 // activity re-debits the run's budget using the journaled
-                // (cached) cost of the ORIGINAL dispatch. This is
+                // total cost of the original call, including schema repairs. This is
                 // "total-spend-view" semantics: `budget.spent()` on a resumed
                 // run reflects the cumulative real cost of the whole logical
                 // run (original + resumed portions), NOT just what the resumed
@@ -1183,8 +1183,9 @@ export class FleetWorkflow extends EventEmitter {
                 // model some callers might naively assume; that expectation is
                 // explicitly wrong here. (See the resumed-budget test in
                 // apra-fleet-workflow-journal.test.mjs.)
-                if (typeof cached.cost === 'number') {
-                    budget._spent += cached.cost;
+                const totalCost = cached.totalCost ?? cached.cost ?? null;
+                if (typeof totalCost === 'number') {
+                    budget._spent += totalCost;
                 }
                 const cachedOutput = opts.schema ? JSON.parse(cached.output) : cached.output;
                 this.emit('activity:end', {
@@ -1193,6 +1194,7 @@ export class FleetWorkflow extends EventEmitter {
                     success: true,
                     usage: cached.usage ?? null,
                     cost: cached.cost ?? null,
+                    totalCost,
                     output: cached.output,
                     replayed: true
                 });
