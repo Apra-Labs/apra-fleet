@@ -221,6 +221,32 @@ describe('ensureCloudReady - F5 re-provisioning after start', () => {
     );
   });
 
+  it('re-provisions only after start, running and SSH, and auth before VCS auth', async () => {
+    mockGetInstanceState.mockResolvedValue('stopped');
+    const member = makeStoppedCloudAgent({
+      gitAccess: 'push',
+      gitRepos: ['Apra-Labs/apra-fleet'],
+    });
+    addAgent(member);
+
+    const { ensureCloudReady } = await import('../src/services/cloud/lifecycle.js');
+    await ensureCloudReady(member);
+
+    // invocationCallOrder is global across mocks, so the first call of each
+    // step must come strictly after the first call of the step before it.
+    const firstCall = (mock: { mock: { invocationCallOrder: number[] } }) =>
+      mock.mock.invocationCallOrder[0];
+    const order = [
+      firstCall(mockStartInstance),
+      firstCall(mockWaitForRunning),
+      firstCall(mockCreateConnection),
+      firstCall(mockProvisionAuth),
+      firstCall(mockProvisionVcsAuth),
+    ];
+    for (const step of order) expect(step).toBeTypeOf('number');
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
   it('does not throw when provisionAuth fails (best-effort)', async () => {
     mockGetInstanceState.mockResolvedValue('stopped');
     mockProvisionAuth.mockRejectedValue(new Error('auth server unavailable'));
