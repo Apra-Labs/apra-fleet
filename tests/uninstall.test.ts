@@ -251,6 +251,35 @@ describe('uninstall', () => {
     }
   });
 
+  it.each([
+    ['--skill', ['--skill', 'flet']],
+    ['--skill', ['--skill=']],
+    ['--skill', ['--skill']],
+    ['--skill', ['--skill=pm=extra']],
+    ['--skill', ['--skill', 'fleet', '--skill', 'all']],
+    ['--llm', ['--llm', 'cluade']],
+    ['--llm', ['--llm=']],
+    ['--llm', ['--llm']],
+    ['--llm', ['--llm', '--yes']],
+    ['--llm', ['--llm=claude=extra']],
+  ] as const)('rejects malformed %s in %j before uninstalling', async (flag, args) => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const prevExit = process.exitCode;
+    onTestFinished(() => { process.exitCode = prevExit; });
+    process.exitCode = undefined;
+
+    await runUninstall(['--force', '--yes', ...args]);
+
+    expect(fs.rmSync).not.toHaveBeenCalled();
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.stop).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.unregister).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining(flag));
+  });
+
   it('cleans up settings keys', async () => {
     const mockSettings = {
       mcpServers: { 'apra-fleet': {} },

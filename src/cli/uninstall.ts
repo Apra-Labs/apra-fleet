@@ -29,6 +29,7 @@ import {
   readConfig,
   writeConfig,
   readInstallConfig,
+  INSTALLABLE_LLM_PROVIDERS,
   PROVIDER_STANDARD_MODELS,
   ProviderInstallConfig
 } from './config.js';
@@ -647,38 +648,32 @@ Options:
 
   // Parse --llm: one provider, or none for all recorded providers.
   const llmValues = args.flatMap((a, i) =>
-    a.startsWith('--llm=') ? [a.slice('--llm='.length)] : a === '--llm' && i < args.length - 1 ? [args[i + 1]] : []);
+    a.startsWith('--llm=') ? [a.slice('--llm='.length)] : a === '--llm' ? [args[i + 1] ?? ''] : []);
   if (llmValues.length > 1 || llmValues.some(v => v.includes(','))) {
     console.error('Error: uninstall takes one --llm provider. Run it once per provider, or omit --llm to uninstall all recorded providers.');
     process.exitCode = 1;
     return;
   }
-  let targetLlm: LlmProvider | 'all' = 'all';
-  const llmArg = args.find(a => a.startsWith('--llm='));
-  if (llmArg) {
-    targetLlm = llmArg.split('=')[1] as LlmProvider;
-  } else {
-    const idx = args.indexOf('--llm');
-    if (idx >= 0 && idx < args.length - 1) {
-      targetLlm = args[idx + 1] as LlmProvider;
-    }
+  const [llm] = llmValues;
+  if (llm !== undefined && !INSTALLABLE_LLM_PROVIDERS.includes(llm as LlmProvider)) {
+    console.error(`Error: --llm requires one of: ${INSTALLABLE_LLM_PROVIDERS.join(', ')}.`);
+    process.exitCode = 1;
+    return;
   }
+  const targetLlm = (llm as LlmProvider | undefined) ?? 'all';
 
   // Parse --skill
   type SkillMode = 'fleet' | 'pm' | 'workflows' | 'all';
   const skillModes = ['fleet', 'pm', 'workflows', 'all'];
-  let skillMode: SkillMode = 'all';
-  const skillArg = args.find(a => a.startsWith('--skill='));
-  if (skillArg) {
-    const val = skillArg.split('=')[1];
-    if (skillModes.includes(val)) skillMode = val as SkillMode;
-  } else {
-    const idx = args.indexOf('--skill');
-    if (idx >= 0 && idx < args.length - 1) {
-      const val = args[idx + 1];
-      if (skillModes.includes(val)) skillMode = val as SkillMode;
-    }
+  const skillValues = args.flatMap((a, i) =>
+    a.startsWith('--skill=') ? [a.slice('--skill='.length)] : a === '--skill' ? [args[i + 1] ?? ''] : []);
+  const [skill = 'all'] = skillValues;
+  if (skillValues.length > 1 || !skillModes.includes(skill)) {
+    console.error(`Error: --skill requires one of: ${skillModes.join(', ')}.`);
+    process.exitCode = 1;
+    return;
   }
+  const skillMode = skill as SkillMode;
 
   // Reject unknown flags before any prompting
   const knownFlagPrefixes = ['--llm=', '--skill='];
