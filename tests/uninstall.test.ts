@@ -557,15 +557,33 @@ describe('uninstall', () => {
     expect(rmdirCalls).not.toContain(agentsDir);
   });
 
-  it('does not remove agentsDir for providers with no agent files (codex, copilot)', async () => {
+  it('removes the Codex role agents by their installed .toml names, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { codex: { skill: 'pm' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('codex').agentsDir!;
+    expect(agentsDir).toBe(path.join(path.dirname(config.getProviderInstallConfig('codex').settingsFile), 'agents'));
 
     await runUninstall(['--llm', 'codex', '--skill', 'pm', '--yes']);
 
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
-    expect(rmCalls.some(p => p.endsWith('agents'))).toBe(false);
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.toml'));
+    expect(rmCalls).not.toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.codex/agents also holds the user's own Codex agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+  });
+
+  it('does not remove agentsDir for providers with no agent files (copilot)', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { copilot: { skill: 'pm' } }
+    }));
+
+    await runUninstall(['--llm', 'copilot', '--skill', 'pm', '--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls.some(p => p.endsWith('agents') || p.includes(`agents${path.sep}`))).toBe(false);
   });
 
   it('does not remove agentsDir when only fleet skills are requested', async () => {

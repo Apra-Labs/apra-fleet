@@ -520,7 +520,7 @@ export { inFlightAgents };
 // have already been probed/refreshed this server process uptime -- the #336
 // provisioner is a real SSH round trip, so we pay that cost once per member per
 // run rather than on every dispatch. Local members share the operator's home dir
-// and never need this; providers with no remote agents dir (codex, copilot) are
+// and never need this; providers with no remote agents dir (copilot) are
 // cheap to check and also skipped.
 export const provisionedRemoteAgents = new Set<string>();
 

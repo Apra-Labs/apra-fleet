@@ -8,6 +8,7 @@ import { windowsExecutable } from '../os/windows-executable.js';
 import { planEnv, windowsCommand } from '../os/windows-command.js';
 import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
+import { installedAgentRelPath } from './agent-transform.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
@@ -621,11 +622,11 @@ async function askConfirmation(prompt: string): Promise<string | null> {
  * it does not ship -- the user's own agents -- and the folder itself are kept.
  * Returns how many shipped files were present.
  */
-function removeShippedAgentFiles(agentsDir: string, dryRun: boolean): number {
+function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
   let present = 0;
   const subdirs = new Set<string>();
   for (const { relPath } of loadAgentAssets()) {
-    const file = path.join(agentsDir, relPath);
+    const file = path.join(agentsDir, installedAgentRelPath(llm, relPath));
     if (!fs.existsSync(file)) continue;
     present++;
     if (!dryRun) fs.rmSync(file, { force: true });
@@ -873,7 +874,7 @@ Options:
       // the provider's shared agents folder (e.g. ~/.claude/agents), which also
       // holds the user's own agents, so remove only the files install.ts ships.
       if (paths.agentsDir && fs.existsSync(paths.agentsDir)) {
-        if (removeShippedAgentFiles(paths.agentsDir, dryRun) > 0) {
+        if (removeShippedAgentFiles(paths.agentsDir, llm, dryRun) > 0) {
           console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
           anythingRemoved = true;
         }

@@ -108,8 +108,11 @@ describe('remoteAgentsDir', () => {
     expect(remoteAgentsDir('opencode')).toBe('.config/opencode/agents');
   });
 
-  it('returns null for codex and copilot (no agents dir)', () => {
-    expect(remoteAgentsDir('codex')).toBeNull();
+  it('maps codex to its custom-agents dir', () => {
+    expect(remoteAgentsDir('codex')).toBe('.codex/agents');
+  });
+
+  it('returns null for copilot (no agents dir)', () => {
     expect(remoteAgentsDir('copilot')).toBeNull();
   });
 });
@@ -238,12 +241,23 @@ describe('provisionAgents', () => {
     expect(mockUploadContentToHome).not.toHaveBeenCalled();
   });
 
-  it('skips codex members (no agents dir)', async () => {
+  it('pushes codex roles as <role>.toml into .codex/agents', async () => {
     const agent = makeTestAgent({ llmProvider: 'codex', os: 'linux' });
-    const result = await provisionAgents(agent);
-    expect(result.pushed).toEqual([]);
-    expect(result.skippedReason).toContain('codex');
-    expect(mockExecCommand).not.toHaveBeenCalled();
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 }); // empty remote -> push all
+    mockUploadContentToHome.mockImplementation(async (_a: any, files: any[]) => ({
+      success: files.map((f: any) => f.relPath),
+      failed: [],
+    }));
+
+    await provisionAgents(agent);
+
+    expect(mockUploadContentToHome).toHaveBeenCalledTimes(1);
+    const [, calledFiles, calledDir] = mockUploadContentToHome.mock.calls[0];
+    expect(calledDir).toBe('.codex/agents');
+    const relPaths = calledFiles.map((f: any) => f.relPath);
+    expect(relPaths).toContain('doer.toml');
+    expect(relPaths).not.toContain('doer.md');
+    expect(relPaths.filter((p: string) => !p.includes('/')).every((p: string) => p.endsWith('.toml'))).toBe(true);
   });
 
   it('skips copilot members (no agents dir)', async () => {

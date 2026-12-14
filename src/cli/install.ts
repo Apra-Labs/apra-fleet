@@ -25,7 +25,7 @@ import {
   INSTALLABLE_LLM_PROVIDERS,
   ProviderInstallConfig
 } from './config.js';
-import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude } from './agent-transform.js';
+import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
@@ -1776,7 +1776,7 @@ Options:
 
   const installFleet = skillMode === 'fleet' || skillMode === 'pm' || skillMode === 'all';
   const installPm = skillMode === 'pm' || skillMode === 'all';
-  // Agents go to every target provider with an agents dir (codex/copilot have none).
+  // Agents go to every target provider with an agents dir (copilot has none).
   const installAgents = installPm && targets.some(t => t.paths.agentsDir !== undefined);
   const installWorkflows = workflowsMode === 'all';
 
@@ -2385,8 +2385,10 @@ ${manualStopHint(pidsAfterStop)}
           ? transformAgentForOpenCode(rawContent, relPath)
           : llm === 'agy'
           ? transformAgentForAgy(rawContent, relPath)
+          : llm === 'codex'
+          ? transformAgentForCodex(rawContent, relPath)
           : transformAgentForClaude(rawContent, relPath);
-        writeAssetFile(path.join(agentsDestDir, relPath), content);
+        writeAssetFile(path.join(agentsDestDir, installedAgentRelPath(llm, relPath)), content);
       }
     }
   }
