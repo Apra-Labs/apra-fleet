@@ -40,7 +40,7 @@ describe('test lanes: every test file runs somewhere', () => {
     for (const { file, env } of lanes.REGRESSION_ONLY_VITEST as Array<{ file: string; env: string }>) {
       expect(all, `${file} is listed as env-gated but does not exist`).toContain(file);
       expect(workflows, `${file} is gated on ${env}, but no workflow sets ${env}: '1', so it never runs`)
-        .toMatch(new RegExp(`${env}:\\s*'1'`));
+        .toContain(`${env}: '1'`);
     }
   });
 

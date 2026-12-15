@@ -163,7 +163,7 @@ function findNestedSuiteSpawnSites(file, suite) {
         const args = code.slice(start, end + 1);
         if (!LAUNCHES_NODE_TEST.test(args)) continue;
         const namesSetDirectly = patterns.some((re) => re.test(args));
-        const namesSetByBinding = [...boundNames].some((n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(args));
+        const namesSetByBinding = [...boundNames].some((n) => mentionsIdentifier(args, n));
         if (!namesSetDirectly && !namesSetByBinding) continue;
         sites.push({
             suite,
@@ -178,6 +178,15 @@ function findNestedSuiteSpawnSites(file, suite) {
 /** Every guarded-suite nested spawn site in `file`, across all guarded suites. */
 function findAllNestedSuiteSpawnSites(file) {
     return Object.keys(GUARDED_SUITES).flatMap((suite) => findNestedSuiteSpawnSites(file, suite));
+}
+
+/** True when `text` contains `name` as a whole identifier (no regex built from it). */
+function mentionsIdentifier(text, name) {
+    const isIdentChar = (ch) => ch !== undefined && /[\w$]/.test(ch);
+    for (let i = text.indexOf(name); i !== -1; i = text.indexOf(name, i + 1)) {
+        if (!isIdentChar(text[i - 1]) && !isIdentChar(text[i + name.length])) return true;
+    }
+    return false;
 }
 
 /** Writes `contents` to a throwaway .mjs in its own temp dir and scans it. */
