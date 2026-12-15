@@ -38,20 +38,27 @@ PolyForm Noncommercial License 1.0.0
 (https://github.com/abhigyanpatwari/GitNexus/blob/main/LICENSE); apra-fleet
 does not bundle it. The license covers non-commercial use, so check its terms
 before using code intelligence commercially, or turn it off as below.
-apra-fleet fetches it with `npx -y gitnexus` on first use and runs it two
-ways: `gitnexus analyze --index-only --force` builds a repo's index
+apra-fleet fetches the `gitnexus` npm package with `npx` on first use and
+runs it two ways: `gitnexus analyze --index-only --force` builds a repo's index
 (`code_reindex`, and the automatic build or heal a `code_*` call requests),
 and `gitnexus mcp` is the stdio MCP child that answers `code_*` queries.
 
 To turn code intelligence off, set `"provider": "none"` in
-`~/.apra-fleet/data/code-intelligence/config.json` (fleet-wide), or
-`update_member` with `code_intel_provider: "none"` (one member; a member's
-own value overrides the fleet-wide one). Install and update keep an existing
-valid provider value; they write `gitnexus` only when the value is missing or
-unknown. With `none`, every `code_*` tool, `code_reindex` and `code_status`
-fails with `E-CODE-INTEL-DISABLED` and its remediation, and nothing starts
-GitNexus. A GitNexus child that is already running stops when the apra-fleet
-server restarts.
+`~/.apra-fleet/data/code-intelligence/config.json`. The file is per host:
+each apra-fleet server reads its own, so set it on every machine that runs
+apra-fleet, including each remote member host (a remote member's sessions
+call the `code_*` tools on that host's server). `update_member` with
+`code_intel_provider: "none"` overrides the config.json of the server that
+answers that member's sessions; it does not reach a remote member host.
+
+Install (including `install --member`) and update keep an existing valid
+provider value and the file's other keys; they write `gitnexus` only when the
+file is missing or its provider is missing or unknown. A config.json that is
+not valid JSON is left unchanged, and install prints a warning naming the
+file. With `none`, every `code_*` tool, `code_reindex` and `code_status` fails
+with `E-CODE-INTEL-DISABLED` and its remediation, and that apra-fleet server
+does not start GitNexus. A GitNexus child that is already running stops when
+that server restarts.
 
 ## Evaluating a second provider: codebase-memory-mcp selected over Joern
 

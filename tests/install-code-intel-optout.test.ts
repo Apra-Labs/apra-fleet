@@ -93,4 +93,28 @@ describe('install: code intelligence provider config and GitNexus notice', () =>
     await runInstall([]);
     expect(writtenCiConfig()).toEqual({ provider: 'gitnexus', autoReindex: { cooldownMs: 5 } });
   });
+
+  it('provider codebase-memory: kept', async () => {
+    ciConfig = JSON.stringify({ provider: 'codebase-memory' });
+    await runInstall([]);
+    expect(writtenCiConfig()).toEqual({ provider: 'codebase-memory' });
+    expect(lines.some((l) => l.includes('Code intelligence uses GitNexus'))).toBe(false);
+  });
+
+  it.each([
+    ['a JSON syntax error', '{"provider": "none",}'],
+    ['a JSON array', '["none"]'],
+  ])('config with %s: left unchanged, loud warning naming the file and the fix, no [OK]', async (_what, body) => {
+    ciConfig = body;
+    await runInstall([]);
+    expect(vi.mocked(fs.writeFileSync).mock.calls.filter(([p]) => isCiConfig(p))).toHaveLength(0);
+    const warn = lines.find((l) => l.includes('is not valid JSON'));
+    expect(warn).toBeDefined();
+    expect(warn).toContain('[!]');
+    expect(warn!.replace(/\\/g, '/')).toContain('/mock/home/.apra-fleet/data/code-intelligence/config.json');
+    expect(warn).toContain('left unchanged');
+    expect(warn).toContain('{"provider": "none"}');
+    expect(lines.some((l) => l.includes('Code intelligence provider config'))).toBe(false);
+    expect(lines.some((l) => l.includes('Code intelligence uses GitNexus'))).toBe(false);
+  });
 });

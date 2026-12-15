@@ -41,7 +41,7 @@ import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, 
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
-import { writeCodeIntelConfig, codeIntelInstallNotice } from './code-intel-config.js';
+import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWarning } from './code-intel-config.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
@@ -2472,8 +2472,12 @@ ${manualStopHint(pidsAfterStop)}
   try {
     const ciConfigDir = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence');
     const ci = writeCodeIntelConfig(ciConfigDir);
-    console.log(`    [OK] Code intelligence provider config ${ci.kept ? 'kept' : 'written'}`);
-    console.log(`    ${codeIntelInstallNotice(ci.provider, ci.configPath)}`);
+    if (ci.invalid !== undefined) {
+      console.warn(`    [!] ${codeIntelInvalidConfigWarning(ci.configPath, ci.invalid)}`);
+    } else {
+      console.log(`    [OK] Code intelligence provider config ${ci.kept ? 'kept' : 'written'}`);
+      console.log(`    ${codeIntelInstallNotice(ci.provider, ci.configPath)}`);
+    }
   } catch (err) {
     console.warn('    [!] Code intelligence config skipped:', err instanceof Error ? err.message : String(err));
   }
