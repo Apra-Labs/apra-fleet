@@ -370,11 +370,9 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   passed through to ApraFleet.executePrompt. Not sent to the server. When omitted, a
  *   default is derived from timeout_s/max_total_s (see deriveTimeoutMs in
  *   packages/apra-fleet-client/src/client/api.mjs). (apra-fleet-unw.5)
- * @property {AbortSignal} [signal] - Optional AbortSignal, passed through to
- *   ApraFleet.executePrompt / McpClient.request. Aborting rejects the pending client-side
- *   wait for a response; it cannot cancel a job already accepted by the remote fleet-server.
- *   Groundwork for the cooperative-stop work in apra-fleet-unw.10 -- no /stop UI wiring here.
- *   (apra-fleet-unw.5)
+ * @property {AbortSignal} [signal] - Optional caller signal combined with the run's
+ *   stop signal when both are present. Either signal aborts the pending client-side wait
+ *   for a response. A job already accepted by the remote fleet-server can keep running.
  * @property {number} [schemaRetries] - Only meaningful when `schema` is set. Bounded number
  *   of repair re-asks to the SAME member after a parse/validation failure, before giving up
  *   and throwing AgentOutputError. Defaults to 2 (so up to 3 total dispatches: 1 original +
@@ -423,9 +421,8 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {number} [timeoutMs] - Client-side McpClient.request() timeout override (ms),
  *   passed through to ApraFleet.executeCommand. Not sent to the server. See AgentOptions
  *   .timeoutMs above for details. (apra-fleet-unw.5)
- * @property {AbortSignal} [signal] - Optional AbortSignal, passed through to
- *   ApraFleet.executeCommand / McpClient.request. See AgentOptions.signal above for details.
- *   (apra-fleet-unw.5)
+ * @property {AbortSignal} [signal] - Optional caller signal combined with the run's
+ *   stop signal when both are present. See AgentOptions.signal above for details.
  * @property {boolean} [failSoft] - When true, command() never throws for a
  *   command-level failure (CommandError / MemberNotFoundError /
  *   FleetTransportError); it instead resolves to
