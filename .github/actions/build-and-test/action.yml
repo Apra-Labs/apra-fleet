@@ -83,3 +83,17 @@ runs:
         APRA_TEST_SHARD: ${{ inputs.shard }}
         APRA_TEST_TIMEOUT_MS: '2400000'
       run: npm test
+
+    # The golden-transcript suites compare against committed fixtures; a run
+    # that rewrote one compared nothing. Fail if any changed.
+    - name: Golden-transcript fixtures are unchanged by the test run
+      shell: bash
+      run: |
+        dir=packages/apra-fleet-se/test/fixtures/golden-transcript
+        changed=$(git status --porcelain -- "$dir")
+        if [ -n "$changed" ]; then
+          echo "::error::the test run changed the golden-transcript fixtures:"
+          echo "$changed"
+          git diff -- "$dir" | head -50
+          exit 1
+        fi

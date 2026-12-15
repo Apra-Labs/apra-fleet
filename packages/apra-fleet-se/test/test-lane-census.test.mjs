@@ -49,4 +49,14 @@ describe('the normal package test run still includes the suites nothing else re-
         assert.match(runner, /if \(count === 0\)/, 'run-tests.mjs no longer fails a lane that selects no file');
         assert.deepEqual(seTestGlobs('full'), ['test/*.test.mjs']);
     });
+
+    test('a golden run under CI compares, never rewrites, and CI fails on a changed fixture', () => {
+        for (const f of ['golden-transcript.test.mjs', 'golden-transcript-3bead.test.mjs']) {
+            const src = fs.readFileSync(path.join(SE_DIR, 'test', f), 'utf8');
+            assert.match(src, /if \(UPDATE_GOLDEN && process\.env\.CI\) \{\n\s*throw new Error/, `${f} no longer refuses UPDATE_GOLDEN under CI`);
+        }
+        const action = fs.readFileSync(path.join(SE_DIR, '..', '..', '.github', 'actions', 'build-and-test', 'action.yml'), 'utf8');
+        assert.match(action, /git status --porcelain -- "\$dir"/, 'the build-and-test action no longer checks the golden fixtures after the run');
+        assert.match(action, /dir=packages\/apra-fleet-se\/test\/fixtures\/golden-transcript/);
+    });
 });

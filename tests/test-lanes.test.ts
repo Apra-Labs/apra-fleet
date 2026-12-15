@@ -39,7 +39,7 @@ describe('test lanes: every test file runs somewhere', () => {
     expect(discovered.size).toBeGreaterThan(500);
     const exempt = (f: string) => (lanes.NOT_RUN_BY_NPM_TEST as string[]).some((g) => path.matchesGlob(f, g));
     const explicitMoved = new Set<string>([...lanes.FULL_ONLY_VITEST, ...regression]);
-    const linuxOnly = new Set<string>(lanes.linuxOnlyInCoreFiles(repoRoot));
+    const linuxOnly = new Set<string>(lanes.linuxOnlyInCoreFiles());
     for (const platform of ['linux', 'win32', 'darwin']) {
       const coreExcludes = new Set<string>(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot }));
       const coreRuns = (f: string) => (lanes.VITEST_INCLUDE as string[]).some((g) => path.matchesGlob(f, g))
@@ -71,56 +71,61 @@ describe('test lanes: every test file runs somewhere', () => {
     for (const file of lanes.FULL_ONLY_VITEST as string[]) {
       expect(all, `FULL_ONLY_VITEST entry ${file} matches no test file`).toContain(file);
     }
-    for (const pattern of lanes.LINUX_ONLY_IN_CORE_VITEST as string[]) {
-      const hits = fs.globSync(pattern, { cwd: repoRoot });
-      expect(hits.length, `LINUX_ONLY_IN_CORE_VITEST pattern ${pattern} matches no file`).toBeGreaterThan(0);
+    for (const { file, reason } of lanes.UBUNTU_ONLY_IN_CORE_VITEST as Array<{ file: string; reason: string }>) {
+      expect(all, `UBUNTU_ONLY_IN_CORE_VITEST entry ${file} matches no test file`).toContain(file);
+      expect(reason.length, `${file} needs a reason`).toBeGreaterThan(10);
     }
   });
 
-  it('core on Linux leaves out only the full-only files; off Linux also the KB set, but not its keep-on-every-OS files', () => {
+  it('core on Linux leaves out only the full-only files; off Linux also the reviewed Ubuntu-only list, nothing else', () => {
     expect(lanes.vitestLaneExcludes({ lane: 'core', platform: 'linux', root: repoRoot })).toEqual(lanes.FULL_ONLY_VITEST);
+    const ubuntuOnly = (lanes.UBUNTU_ONLY_IN_CORE_VITEST as Array<{ file: string }>).map((e) => e.file);
+    for (const platform of ['win32', 'darwin']) {
+      expect(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot })).toEqual([...lanes.FULL_ONLY_VITEST, ...ubuntuOnly]);
+    }
+    // Security-category files stay on all 3 OS per PR.
     const win: string[] = lanes.vitestLaneExcludes({ lane: 'core', platform: 'win32', root: repoRoot });
-    expect(win).toEqual(expect.arrayContaining(lanes.FULL_ONLY_VITEST));
-    expect(win).toContain('tests/knowledge/kb-tombstone-import.test.ts');
-    expect(win).toContain('tests/memory-contract-roundtrip.test.ts');
     for (const kept of [
-      ...(lanes.KEEP_ON_EVERY_OS_VITEST as string[]),
       'tests/agy-project.test.ts',
       'tests/knowledge/kb-setup.test.ts',
       'tests/knowledge/kb-server.test.ts',
       'tests/knowledge/kb-setup-hook-outside-tree.test.ts',
       'tests/knowledge/kb-sqlite-stock-and-http-guard.test.ts',
       'tests/knowledge/kb-serve-http-refusal-pinned.test.ts',
+      'tests/knowledge/kb-server-withdraw.test.ts',
+      'tests/knowledge/kb-withdraw-http.test.ts',
+      'tests/knowledge/kb-providers-config-log.test.ts',
+      'tests/knowledge/kb-bible-commit.test.ts',
+      'tests/knowledge/kb-invalidate-ids.test.ts',
+      'tests/knowledge/kb-embedding-model-integration.test.ts',
+      'tests/knowledge/http-provider.test.ts',
+      'tests/knowledge/kb-query-cited-filter.test.ts',
       'tests/knowledge/kb-live-secret-e2e.test.ts',
-      'tests/knowledge/live-secret-windows-launch.test.ts',
-      'tests/code-index-corrupt-real-gitnexus.test.ts',
+      'tests/memory-contract-roundtrip.test.ts',
     ]) {
       expect(win, `${kept} must not be left out of the core lane off Linux`).not.toContain(kept);
     }
   });
 
-  it('every keep-on-every-OS entry is a Linux-only-pattern file that exists', () => {
-    const matched = new Set<string>();
-    for (const pattern of lanes.LINUX_ONLY_IN_CORE_VITEST as string[]) {
-      for (const f of fs.globSync(pattern, { cwd: repoRoot })) matched.add(f.split(path.sep).join('/'));
+  it('no Ubuntu-only entry tests auth, secrets, permissions, shell, install, path shape or Windows behaviour', () => {
+    // A file safe to run on Linux only today can grow such a test later; it
+    // then has to leave the list (and run on every OS) instead.
+    const titles = (src: string) => [...src.matchAll(/^\s*(?:it|test|describe)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gm)].map((m) => m[2]);
+    const bad: string[] = [];
+    for (const { file } of lanes.UBUNTU_ONLY_IN_CORE_VITEST as Array<{ file: string }>) {
+      const src = fs.readFileSync(path.join(repoRoot, file), 'utf8');
+      const code = src.match(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER);
+      const title = titles(src).find((t) => lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test(t));
+      if (code || title) bad.push(`${file}: ${code ? code[0] : title}`);
     }
-    for (const f of [...lanes.KEEP_ON_EVERY_OS_VITEST, ...lanes.SECURITY_LOOKALIKES_LINUX_ONLY] as string[]) {
-      expect(matched.has(f), `${f} is listed but is not a file under LINUX_ONLY_IN_CORE_VITEST`).toBe(true);
-    }
+    expect(bad, 'remove these from UBUNTU_ONLY_IN_CORE_VITEST').toEqual([]);
   });
 
-  it('a Linux-only file that looks like a credential, auth, shell, install or security test is reviewed', () => {
-    // Name and test titles are matched against SECURITY_SIGNAL. A hit must be
-    // kept on every OS (KEEP_ON_EVERY_OS_VITEST) or reviewed as OS-agnostic
-    // (SECURITY_LOOKALIKES_LINUX_ONLY); a listed lookalike that no longer
-    // matches is stale.
-    const titles = (src: string) => [...src.matchAll(/^\s*(?:it|test|describe)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gm)].map((m) => m[2]);
-    const lookalikes = new Set<string>(lanes.SECURITY_LOOKALIKES_LINUX_ONLY);
-    const hits = (lanes.linuxOnlyInCoreFiles(repoRoot) as string[]).filter((f) =>
-      [path.posix.basename(f), ...titles(fs.readFileSync(path.join(repoRoot, f), 'utf8'))].some((t) => lanes.SECURITY_SIGNAL.test(t)));
-    expect(hits.filter((f) => !lookalikes.has(f)), 'add each to KEEP_ON_EVERY_OS_VITEST, or, if OS-agnostic, to SECURITY_LOOKALIKES_LINUX_ONLY')
-      .toEqual([]);
-    expect([...lookalikes].filter((f) => !hits.includes(f)), 'stale SECURITY_LOOKALIKES_LINUX_ONLY entries').toEqual([]);
+  it('the disqualifiers catch a security-looking test (not vacuous)', () => {
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('refuses an absolute or .. evidence path')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('answers 401 with no token')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test("headers: { Authorization: `Bearer ${t}` }")).toBe(true);
+    expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test('path.isAbsolute(p)')).toBe(true);
   });
 
   it('the loaded vitest config excludes exactly what the lane manifest says, nothing else', async () => {
@@ -142,7 +147,8 @@ describe('test lanes: every test file runs somewhere', () => {
 
 describe('test lanes: apra-fleet-se', () => {
   const all: string[] = fs.readdirSync(path.join(seRoot, 'test')).filter((f) => f.endsWith('.test.mjs')).map((f) => `test/${f}`).sort();
-  const isFullOnly = (f: string) => (lanes.FULL_ONLY_SE_SUFFIXES as string[]).some((s) => f.endsWith(`${s}.test.mjs`));
+  const isFullOnly = (f: string) => !(lanes.SE_REAL_KEPT_IN_CORE as string[]).includes(f)
+    && (lanes.FULL_ONLY_SE_SUFFIXES as string[]).some((s) => f.endsWith(`${s}.test.mjs`));
 
   it('every apra-fleet-se test file, in any subdirectory, is in the core lane, full-only by suffix, or exempt', () => {
     const files = fs.globSync('test/**/*.test.*', { cwd: seRoot }).map((f) => f.split(path.sep).join('/'));
@@ -162,6 +168,8 @@ describe('test lanes: apra-fleet-se', () => {
     expect(fullOnly.length).toBeGreaterThan(0);
     expect(fullOnly).toContain('test/beads-flatten-recovery-real-bd.test.mjs');
     expect(fullOnly).toContain('test/dolt-push-verify-links-real-bd.test.mjs');
+    // Its shell-neutral command check must run per PR on every OS.
+    expect(core).toContain('test/retry-salvage-real-repo.test.mjs');
   });
 });
 

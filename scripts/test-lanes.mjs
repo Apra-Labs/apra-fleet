@@ -13,13 +13,13 @@
 //   - FULL_ONLY_VITEST: slow end-to-end files with unit-level coverage
 //     elsewhere (real timers, spawned servers, the runner's own kill tests).
 //   - FULL_ONLY_SE_SUFFIXES: apra-fleet-se files that drive real bd, dolt,
-//     git or a real repo (the beads data-loss guards among them).
+//     git or a real repo (the beads data-loss guards among them), except
+//     SE_REAL_KEPT_IN_CORE.
 //   - FULL_LANE_EXTRA_SUITES: the real-bd concurrent sprint launch topology
 //     run (Linux).
-// and, off Linux, LINUX_ONLY_IN_CORE_VITEST: OS-agnostic KB, memory-contract
-// and code-index logic. Credential, auth, permission, scoping, quoting,
-// install, security and Windows files among them (KEEP_ON_EVERY_OS_VITEST)
-// run on every OS in both lanes.
+// and, off Linux, UBUNTU_ONLY_IN_CORE_VITEST: an explicit, reviewed list of
+// OS-agnostic, non-security KB, memory-contract and code-index files. Every
+// other file runs on every OS in both lanes.
 //
 // Env-gated files (REGRESSION_ONLY_VITEST) run only when their variable is
 // set, in .github/workflows/regression.yml; lanes never select them.
@@ -71,92 +71,90 @@ export const FULL_ONLY_VITEST = [
     'tests/hub-service/file-transfer-e2e.test.ts',
 ];
 
-/** Core lane runs these on Linux only; the full lane runs them on every OS. */
-export const LINUX_ONLY_IN_CORE_VITEST = [
-    'tests/knowledge/**/*.test.ts',
-    'tests/memory-contract-*.test.ts',
-    'tests/code-index-*.test.ts',
-    'tests/agy-project.test.ts',
+/**
+ * Core lane runs these on Linux only; the full lane runs them on every OS.
+ * Every other test file runs on all 3 OS per PR, so a new file is safe by
+ * default. Only clearly OS-independent, non-security files belong here: each
+ * was reviewed, and its reason says what it tests. None of them tests auth,
+ * tokens or secrets, permissions or grants, shell quoting or escaping,
+ * install or hooks, path shape (absolute, relative, traversal), or
+ * Windows-specific behaviour. tests/test-lanes.test.ts fails an entry whose
+ * code or test titles show any of that (UBUNTU_ONLY_CODE_DISQUALIFIER,
+ * UBUNTU_ONLY_TITLE_DISQUALIFIER).
+ */
+export const UBUNTU_ONLY_IN_CORE_VITEST = [
+    { file: 'tests/code-index-git-exclude.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/code-index-not-ready-retry.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/embedding-notice.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/http-provider-connection-codes.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-bible-commit-admission.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-commit-http-skip.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-bible-commit-removal.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-merge-e2e.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-tombstone-entry-exclusive.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-tombstones-base.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-tombstones.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-truncation-commit.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-v2.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-v3-writers.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-bible-withdrawn-precedence.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-capture-clamp-flag.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-capture-gate.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-capture.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-claims-proof.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-commit-cli.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-confidence-default.test.ts', reason: 'contract schema and fixture checks' },
+    { file: 'tests/knowledge/kb-decay.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-demote-http.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-directives-cli.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-embedder-startup-load.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-export-autocommit-default.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-export.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-feedback.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-flagged.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-harvest.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-hash-anchor-sites.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-import-cli.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-import-withdrawals.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-invalidate.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-list.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-flagged-global.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-mixed-tier-non-sqlite.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-mixed-tier-reads.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-query-defaults.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-read-routing.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-member-unreachable-http.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-phase-probe.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-promote.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-provenance.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-provider-cache-key.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-query-hybrid-integration.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-query-hybrid-member.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-query-trust-filter.test.ts', reason: 'contract schema and fixture checks' },
+    { file: 'tests/knowledge/kb-query.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-recall-eval.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-repo-isolation.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-request-timeout-e2e.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-semantic-floor.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-session-prime.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-single-accessor.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-stats.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/knowledge/kb-supersede.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-tombstone-import.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/kb-touch.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/kb-vector-store.test.ts', reason: 'contract schema and fixture checks' },
+    { file: 'tests/knowledge/kb-vs-no-kb.test.ts', reason: 'KB/bible logic over a temp git repo' },
+    { file: 'tests/knowledge/member-bible-view.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/pre-init.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/knowledge/require-sqlite-project.test.ts', reason: 'HTTP route and error mapping against a local test server' },
+    { file: 'tests/memory-contract-fixture-volatility.test.ts', reason: 'KB logic over a temp sqlite DB' },
+    { file: 'tests/memory-contract-openapi-yaml-parse.test.ts', reason: 'contract schema and fixture checks' },
+    { file: 'tests/memory-contract-postprocess-2020-12.test.ts', reason: 'contract schema and fixture checks' },
+    { file: 'tests/memory-contract-response-envelope.test.ts', reason: 'contract schema and fixture checks' },
 ];
 
-/**
- * Files matched by LINUX_ONLY_IN_CORE_VITEST that still run on every OS in
- * the core lane: they test credentials, tokens and auth, permissions and
- * scoping, quoting and shell escaping, hook or driver install, path
- * traversal, forged identity, or Windows-specific behaviour. An explicit
- * list: tests/test-lanes.test.ts fails on a Linux-only file whose name or
- * test titles look like one of those and that is not listed here, so a new
- * one gets a decision instead of silently going Linux-only.
- */
-export const KEEP_ON_EVERY_OS_VITEST = [
-    'tests/agy-project.test.ts',
-    'tests/knowledge/bible-blob-id.test.ts',
-    'tests/knowledge/http-provider-repository-headers.test.ts',
-    'tests/knowledge/kb-bible-merge-driver.test.ts',
-    'tests/knowledge/kb-bible-withdrawals.test.ts',
-    'tests/knowledge/kb-config.test.ts',
-    'tests/knowledge/kb-demote.test.ts',
-    'tests/knowledge/kb-directive-gate.test.ts',
-    'tests/knowledge/kb-http-error-mapping.test.ts',
-    'tests/knowledge/kb-http-live-secret.test.ts',
-    'tests/knowledge/kb-http-named-secret.test.ts',
-    'tests/knowledge/kb-http-secret-policy.test.ts',
-    'tests/knowledge/kb-http-secret-repository-headers.test.ts',
-    'tests/knowledge/kb-keyword-index-upgrade.test.ts',
-    'tests/knowledge/kb-live-secret-e2e.test.ts',
-    'tests/knowledge/kb-member-own-scope-http.test.ts',
-    'tests/knowledge/kb-member-own-scope.test.ts',
-    'tests/knowledge/kb-member-read-scope-wording.test.ts',
-    'tests/knowledge/kb-named-credential-live-e2e.test.ts',
-    'tests/knowledge/kb-no-scope-params.test.ts',
-    'tests/knowledge/kb-promote-http.test.ts',
-    'tests/knowledge/kb-providers-http-selection.test.ts',
-    'tests/knowledge/kb-providers-repository-headers.test.ts',
-    'tests/knowledge/kb-remote-member-bible-view-win.test.ts',
-    'tests/knowledge/kb-remote-member-bible-view.test.ts',
-    'tests/knowledge/kb-remote-scope.test.ts',
-    'tests/knowledge/kb-serve-http-refusal-pinned.test.ts',
-    'tests/knowledge/kb-server-token-file.test.ts',
-    'tests/knowledge/kb-server.test.ts',
-    'tests/knowledge/kb-service.test.ts',
-    'tests/knowledge/kb-setup-hook-outside-tree.test.ts',
-    'tests/knowledge/kb-setup-secret-ref.test.ts',
-    'tests/knowledge/kb-setup-tool-profile.test.ts',
-    'tests/knowledge/kb-setup-worktree.test.ts',
-    'tests/knowledge/kb-setup.test.ts',
-    'tests/knowledge/kb-sqlite-stock-and-http-guard.test.ts',
-    'tests/knowledge/kb-token-and-learning.test.ts',
-    'tests/knowledge/kb-user-directive.test.ts',
-    'tests/knowledge/live-secret-runner-e2e.test.ts',
-    'tests/knowledge/live-secret-runner.test.ts',
-    'tests/knowledge/live-secret-windows-launch.test.ts',
-    'tests/knowledge/repository-header.test.ts',
-    'tests/memory-contract-bible-format.test.ts',
-    'tests/memory-contract-fixture-sanitation.test.ts',
-];
-
-/**
- * What the keep-list check looks for in a Linux-only file's name and test
- * titles. A match must be either listed in KEEP_ON_EVERY_OS_VITEST or
- * reviewed into SECURITY_LOOKALIKES_LINUX_ONLY.
- */
-export const SECURITY_SIGNAL = /secret|credential|password|token_encrypted|encrypt|\b40[13]\b|unauthori|authoriz|bearer|inject|shell|escap|quot(e|ing)\b|hook|install|permission|chmod|traversal|sanitiz|redact|forge|windows|win32/i;
-
-/**
- * Linux-only files that match SECURITY_SIGNAL but were reviewed and test
- * OS-agnostic logic only (e.g. search-token normalization, or "refuses" an
- * invalid KB state rather than an untrusted input).
- */
-export const SECURITY_LOOKALIKES_LINUX_ONLY = [
-    'tests/knowledge/bible-merge-parity.test.ts', // non-ASCII escaping in the export format
-    'tests/knowledge/embedder.test.ts', // "installed" embedding model
-    'tests/knowledge/embedding-profiles.test.ts', // "quoting" a config file in a warning
-    'tests/knowledge/kb-capabilities-http.test.ts', // 403 -> unsupported-route error mapping
-    'tests/knowledge/kb-fts-orjoin.test.ts', // full-text search term sanitizing (sqlite, OS-agnostic)
-    'tests/knowledge/kb-normalize.test.ts', // path and text normalization strings
-    'tests/knowledge/kb-remote-url-forwarding.test.ts', // "injects no default"
-    'tests/knowledge/kb-request-timeout.test.ts', // "a fresh install" of KB config
-];
+export const UBUNTU_ONLY_CODE_DISQUALIFIER = /token_encrypted|encryptPassword|authorization|bearer|isAbsolute|process\.platform|win32|\bshell\b|kb_maintainer|\bgrant/i;
+export const UBUNTU_ONLY_TITLE_DISQUALIFIER = /bearer|authoriz|grant|secret|password|encrypt|decrypt|credential|shell|inject|escap|quot(e|ing)|traversal|absolute|outside the repo|win32|windows|install|hook|chmod|permission|redact|forg|\b40[13]\b|integrity|checksum|sha256/i;
 
 /** apra-fleet-se discovery glob, relative to the package root. */
 export const SE_TEST_GLOB = 'test/*.test.mjs';
@@ -165,12 +163,20 @@ export const SE_TEST_GLOB = 'test/*.test.mjs';
 export const FULL_ONLY_SE_SUFFIXES = ['-real-bd', '-real-git', '-real-repo'];
 
 /**
+ * Real-repo apra-fleet-se files the core lane still runs on every OS: cheap
+ * (no bd, no network), and they carry a shell-quoting check.
+ */
+export const SE_REAL_KEPT_IN_CORE = [
+    'test/retry-salvage-real-repo.test.mjs', // every emitted git command is shell-neutral; ~20 s on Windows
+];
+
+/**
  * node --test glob(s) for apra-fleet-se in `lane`. A pattern, not a file
  * list: the command line stays short however many files there are.
  */
 export function seTestGlobs(lane) {
     if (lane === 'full') return [SE_TEST_GLOB];
-    return [`test/!(${FULL_ONLY_SE_SUFFIXES.map((s) => `*${s}`).join('|')}).test.mjs`];
+    return [`test/!(${FULL_ONLY_SE_SUFFIXES.map((s) => `*${s}`).join('|')}).test.mjs`, ...SE_REAL_KEPT_IN_CORE];
 }
 
 /** Extra suites the full lane adds to scripts/run-all-tests.mjs, per platform. */
@@ -204,12 +210,9 @@ export function allVitestFiles(root) {
     return globFiles(VITEST_INCLUDE, root);
 }
 
-/** The Linux-only-in-core vitest files, after KEEP_ON_EVERY_OS_VITEST and the regression set. */
-export function linuxOnlyInCoreFiles(root) {
-    const regression = new Set(REGRESSION_ONLY_VITEST.map((r) => r.file));
-    return globFiles(LINUX_ONLY_IN_CORE_VITEST, root)
-        .filter((f) => !regression.has(f))
-        .filter((f) => !KEEP_ON_EVERY_OS_VITEST.includes(f));
+/** The vitest files the core lane runs on Linux only. */
+export function linuxOnlyInCoreFiles() {
+    return UBUNTU_ONLY_IN_CORE_VITEST.map((e) => e.file);
 }
 
 /**
@@ -220,7 +223,7 @@ export function vitestLaneExcludes({ lane, platform = process.platform, root }) 
     if (lane === 'full') return [];
     return [
         ...FULL_ONLY_VITEST,
-        ...(platform === 'linux' ? [] : linuxOnlyInCoreFiles(root)),
+        ...(platform === 'linux' ? [] : linuxOnlyInCoreFiles()),
     ];
 }
 

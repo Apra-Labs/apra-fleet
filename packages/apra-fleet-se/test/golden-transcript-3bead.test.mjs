@@ -67,6 +67,11 @@ const __dirname = path.dirname(__filename);
 const GOLDEN_DIR = path.join(__dirname, 'fixtures', 'golden-transcript');
 const GOLDEN_PATH = path.join(GOLDEN_DIR, 'mock-sprint-3bead.jsonl');
 const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
+// CI only compares: a golden run that rewrites its fixture compares nothing,
+// so UPDATE_GOLDEN set under CI is a configuration error, not an update.
+if (UPDATE_GOLDEN && process.env.CI) {
+    throw new Error('UPDATE_GOLDEN=1 is set under CI: the golden suites would rewrite their fixtures instead of comparing. Unset it.');
+}
 
 // apra-fleet-ot2z.14: runner.js's main() acquires the machine-local sprint
 // pidfile mutex (fleet-sprint/sprint-lock.mjs) keyed on (branch, members)
