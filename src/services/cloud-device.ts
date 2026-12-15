@@ -269,10 +269,13 @@ function nonNegativeInt(v: number): number | undefined {
  * Returns a sampler for the health block. CPU load is the busy share of CPU
  * time between two samples, so the first sample has no cpuLoad. (Load
  * average is not used: it is always 0 on Windows.) The disk probe is one
- * statfs call, the same on Windows, macOS and Linux, capped in time.
+ * statfs call, the same on Windows, macOS and Linux, capped in time. A
+ * statfs that outlives its cap still holds a libuv worker thread, so no new
+ * one starts while it is pending: that beat omits diskFreeBytes.
  */
 export function createHealthSampler(deps: HealthProbeDeps = realHealthProbeDeps): () => Promise<DeviceHealth | undefined> {
   let prev: CpuTimes | null = null;
+  let diskPending = false;
   return async () => {
     const health: DeviceHealth = {};
     try {
@@ -289,18 +292,24 @@ export function createHealthSampler(deps: HealthProbeDeps = realHealthProbeDeps)
       if (total !== undefined) health.memTotalBytes = total;
       if (total !== undefined && free !== undefined && free <= total) health.memUsedBytes = total - free;
     } catch { /* omit memory */ }
+    // Skipped while the previous statfs is still pending.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
+    if (!diskPending) try {
+      diskPending = true;
+      const probe = deps.statfs(deps.folder());
+      probe.then(() => { diskPending = false; }, () => { diskPending = false; });
       const timeout = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), deps.diskTimeoutMs ?? DISK_PROBE_TIMEOUT_MS);
         timer.unref?.();
       });
-      const st = await Promise.race([deps.statfs(deps.folder()), timeout]);
+      const st = await Promise.race([probe, timeout]);
       if (st) {
         const free = nonNegativeInt(Number(st.bavail) * Number(st.bsize));
         if (free !== undefined) health.diskFreeBytes = free;
       }
-    } catch { /* omit diskFreeBytes */ } finally {
+    } catch {
+      diskPending = false; // statfs threw synchronously
+    } finally {
       if (timer) clearTimeout(timer);
     }
     if (Object.keys(health).length === 0) return undefined;
@@ -320,6 +329,8 @@ export interface HeartbeatDeps {
   /** Health block for this beat; omitted when absent, undefined or it throws. */
   collectHealth?(): Promise<DeviceHealth | undefined>;
   log(msg: string): void;
+  /** Informational lines (basic-body fallback, ignored fields); defaults to log. */
+  logInfo?(msg: string): void;
   setInterval(fn: () => void, ms: number): { unref?(): void };
   clearInterval(handle: unknown): void;
   now?(): number;
@@ -370,6 +381,9 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   let refusedCredential: string | null = null;
   let legacyUntil = 0;
   let lastIgnored = '';
+  // The fallback line is logged when the outcome changes, not on every hourly retry.
+  let fallbackLogged = false;
+  const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
   let inFlight = false;
   const stopped = { value: false };
@@ -440,7 +454,10 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
           legacy = true;
           legacyUntil = now() + LEGACY_RETRY_MS;
           response = await sendLegacy();
-          if (response.ok) deps.log('cloud heartbeat: the cloud refused the extended body (400); sending the basic body (providers and health omitted)');
+          if (response.ok && !fallbackLogged) {
+            fallbackLogged = true;
+            info('cloud heartbeat: the cloud refused the extended body (400); sending the basic body (providers and health omitted)');
+          }
         }
       } catch (err: any) {
         fail(err?.message ?? String(err));
@@ -459,7 +476,8 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       }
       const ignored = await readIgnored(response);
       const ignoredKey = ignored.join(',');
-      if (ignoredKey && ignoredKey !== lastIgnored) deps.log(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
+      if (!legacy) fallbackLogged = false;
+      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
       lastIgnored = ignoredKey;
       if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');

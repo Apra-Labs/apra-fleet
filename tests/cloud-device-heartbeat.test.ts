@@ -257,6 +257,8 @@ describe('heartbeat reply handling', () => {
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(bodyOf(fetchMock, 3)).toHaveProperty('health');
+    // The fallback line is not repeated on the hourly retry.
+    expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls.some((c) => /failing/.test(c[0]))).toBe(false);
     hb.stop();
   });
@@ -285,6 +287,23 @@ describe('health sampler', () => {
     const p = slow();
     await vi.advanceTimersByTimeAsync(50);
     expect(await p).toEqual({ memTotalBytes: 8000, memUsedBytes: 5000, sampledAt: 42 });
+  });
+  it('starts no new disk check while the previous statfs is still pending', async () => {
+    let release: (v: { bavail: number; bsize: number }) => void = () => {};
+    const statfs = vi.fn(() => new Promise<{ bavail: number; bsize: number }>((r) => { release = r; }));
+    const sample = createHealthSampler({ ...base, cpuTimes: () => null, diskTimeoutMs: 50, statfs });
+    const first = sample();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await first).not.toHaveProperty('diskFreeBytes');
+    // The stuck statfs still holds its worker: the next beat omits disk without a new call.
+    expect(await sample()).toEqual({ memTotalBytes: 8000, memUsedBytes: 5000, sampledAt: 42 });
+    expect(statfs).toHaveBeenCalledTimes(1);
+    // Once it settles, the next beat checks the disk again.
+    release({ bavail: 2, bsize: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    statfs.mockImplementation(async () => ({ bavail: 3, bsize: 100 }));
+    expect(await sample()).toHaveProperty('diskFreeBytes', 300);
+    expect(statfs).toHaveBeenCalledTimes(2);
   });
 });
 

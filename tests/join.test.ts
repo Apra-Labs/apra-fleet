@@ -82,6 +82,19 @@ describe('apra-fleet join --key', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('does not show the basic-body fallback to the user when the cloud refuses the extended body', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => OK_BODY })
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValue({ ok: true, status: 200 });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(err).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
   it('a failing first heartbeat never fails the join', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => OK_BODY })

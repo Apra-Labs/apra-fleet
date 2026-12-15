@@ -159,6 +159,8 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
     ...realHeartbeatDeps(() => {}),
     fetch: deps.fetch,
     log: (msg) => console.error(msg),
+    // The device is online either way; the basic-body fallback is not a problem to show.
+    logInfo: () => {},
     timeoutMs: 10_000,
   });
   console.log('A running apra-fleet server keeps this device connected (heartbeat every 2 minutes).');
