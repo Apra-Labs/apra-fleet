@@ -23,12 +23,13 @@
 //   * maxCycles and the PR source/target branches come from the ledger
 //     reservation (the launch's maxCycles, branch and base). maxCycles is
 //     null when the launch did not set it (the engine then applies its own
-//     default).
+//     default). dispatchTimeoutS (the launch's per-dispatch time budget, in
+//     seconds) comes from the reservation the same way.
 // =============================================================================
 
 /** Every top-level summary field, in documented order. */
 export const SPRINT_SUMMARY_FIELDS = Object.freeze([
-    'sprintId', 'name', 'live', 'status', 'phase', 'phaseKind', 'cycle', 'maxCycles', 'round',
+    'sprintId', 'name', 'live', 'status', 'phase', 'phaseKind', 'cycle', 'maxCycles', 'dispatchTimeoutS', 'round',
     'startedAt', 'elapsedMs', 'durationMs', 'cost', 'tokens', 'pause',
     'prSourceBranch', 'prTargetBranch',
 ]);
@@ -108,6 +109,7 @@ export function buildSprintSummary({ sprintId, live, runSummary = null, reservat
         phaseKind,
         cycle,
         maxCycles: Number.isInteger(r.maxCycles) ? r.maxCycles : null,
+        dispatchTimeoutS: Number.isInteger(r.dispatchTimeoutS) ? r.dispatchTimeoutS : null,
         round,
         startedAt: str(s.startedAt),
         elapsedMs: num(s.elapsedMs),

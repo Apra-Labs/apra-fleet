@@ -410,6 +410,7 @@ Field names, exactly as the API expects them:
 | `requirementsFile` | no | path on the supervisor's machine; a relative path resolves against the supervisor's project folder. Not found = a run-log warning only, so prefer an absolute path. |
 | `roleMap` | no | `{"doer":["m1","m2"], "reviewer":["m3"]}`. Leave out `backlog`: the supervisor injects its own backlog member; naming any other member there is a 400. `orchestrator` is the deprecated alias of `backlog` (removed in v0.5). |
 | `budget` | no | USD cap. |
+| `dispatchTimeoutS` | no | per-dispatch time budget in seconds; integer >= 60 (else 400), default 9000. Forwarded as `--dispatch-timeout-s`. Integ-test dispatches get 2x and regression-test dispatches 3x this value. |
 | `phases` | no | `{"regression": "skip"}` skips the regression pass (`"run"` is the default). Any other key or value is a 400. |
 | `kb` | no | `"on"` (default) or `"off"`: the KB switch for this sprint, forwarded as `--kb`. Off: no KNOWLEDGE BANK block, priming, KB reads/writes or bible commits, and no KB fields in role prompts. While a dispatch runs, the member's other sessions (an interactive one too) also get no `kb_*` tools. Any other value is a 400. |
 | `kbDemotionLoop` | no | `"on"` (default) or `"off"`: the reviewer KB demotion loop switch, forwarded as `--kb-demotion-loop`. Any other value is a 400. |
@@ -439,7 +440,7 @@ One sprint (live state, or its terminal record if it finished/crashed):
 ```bash
 curl -s http://localhost:8787/api/sprints/<sprintId>
 ```
-The top level carries `status`, `phase`, `cycle`, `maxCycles`, `round`,
+The top level carries `status`, `phase`, `cycle`, `maxCycles`, `dispatchTimeoutS`, `round`,
 `startedAt`, `elapsedMs`, `cost`, `tokens`, `pause`, `prSourceBranch` and
 `prTargetBranch`; the full run state tree is under `state`.
 

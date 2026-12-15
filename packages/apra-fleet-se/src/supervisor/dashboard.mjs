@@ -601,7 +601,7 @@ const SPRINT_STOP_SCRIPT = `
  * old reservation is gone either way and a further click on either would only
  * ever 404.
  */
-const SPRINT_RESTART_SCRIPT = `
+export const SPRINT_RESTART_SCRIPT = `
     ${formatStopError.toString()}
     ${formatLaunchError.toString()}
     document.addEventListener('click', function (ev) {
@@ -673,6 +673,12 @@ const SPRINT_RESTART_SCRIPT = `
             var body = { issue: issue, members: members, branch: branch, base: base };
             if (goal) body.goal = goal;
             if (sprintName) body.name = sprintName;
+            // The original launch's budgets, so the restart does not fall
+            // back to the engine defaults.
+            if (Number.isInteger(audit.maxCycles)) body.maxCycles = audit.maxCycles;
+            if (Number.isInteger(audit.dispatchTimeoutS)) body.dispatchTimeoutS = audit.dispatchTimeoutS;
+            if (typeof audit.tierPolicy === 'string' && audit.tierPolicy) body.tierPolicy = audit.tierPolicy;
+            if (audit.tierOverrides && typeof audit.tierOverrides === 'object' && !Array.isArray(audit.tierOverrides)) body.tierOverrides = audit.tierOverrides;
             fetch('/api/sprints', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
