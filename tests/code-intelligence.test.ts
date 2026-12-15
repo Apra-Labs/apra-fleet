@@ -84,11 +84,11 @@ describe('getProvider()', () => {
     vi.clearAllMocks();
   });
 
-  it('falls back to codebase-memory when config file is absent', async () => {
+  it('falls back to gitnexus, the provider install writes, when config file is absent', async () => {
     mockReadFile.mockRejectedValue(Object.assign(new Error('no such file'), { code: 'ENOENT' }));
 
     const provider = await getProvider();
-    expect(provider).toBe(PROVIDERS['codebase-memory']);
+    expect(provider).toBe(PROVIDERS.gitnexus);
   });
 
   it('reads provider key from config.json and returns matching provider', async () => {
@@ -147,7 +147,7 @@ describe('getProvider(memberId)', () => {
     mockReadFile.mockRejectedValue(Object.assign(new Error('no such file'), { code: 'ENOENT' }));
 
     const provider = await getProvider('agent-3');
-    expect(provider).toBe(PROVIDERS['codebase-memory']);
+    expect(provider).toBe(PROVIDERS.gitnexus);
   });
 
   it('falls back to global config when agent is not found in registry', async () => {
@@ -155,7 +155,7 @@ describe('getProvider(memberId)', () => {
     mockReadFile.mockRejectedValue(Object.assign(new Error('no such file'), { code: 'ENOENT' }));
 
     const provider = await getProvider('nonexistent');
-    expect(provider).toBe(PROVIDERS['codebase-memory']);
+    expect(provider).toBe(PROVIDERS.gitnexus);
   });
 
   it('throws when agent codeIntelProvider references an unknown provider', async () => {

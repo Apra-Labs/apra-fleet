@@ -252,7 +252,7 @@ export async function handleCodeStatus(_input: Record<string, unknown>, self: Co
 
 /**
  * The provider key code tools resolve to for a member: the member's own
- * override, else the global config, else 'codebase-memory'. Throws when the
+ * override, else the global config, else 'gitnexus'. Throws when the
  * resolved key names no provider.
  */
 export async function resolveProviderKey(memberId?: string): Promise<string> {
@@ -269,14 +269,15 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     }
   }
 
-  // Fall back to the global config.
-  let providerKey = 'codebase-memory';
+  // Fall back to the global config. Without one, use gitnexus: install writes
+  // it, and the index build, reindex and "no index" remediation all use it.
+  let providerKey = 'gitnexus';
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8');
     const config = JSON.parse(raw) as { provider?: string };
     if (config.provider) providerKey = config.provider;
   } catch {
-    // Config absent -- default to codebase-memory
+    // Config absent -- default to gitnexus
   }
 
   if (!PROVIDERS[providerKey]) {

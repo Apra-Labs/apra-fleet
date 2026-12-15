@@ -96,9 +96,17 @@ implementation in the tree only invited the question of why it was there.
 
 ## Current status
 
+`GitNexusProvider` is the default. `apra-fleet install` writes
+`{ "provider": "gitnexus" }` to
+`~/.apra-fleet/data/code-intelligence/config.json`, and `getProvider()` also
+falls back to gitnexus when that file is missing, so the provider in use
+matches the indexer that `/pm index`, `code_reindex` and every "no index"
+remediation message point at.
+
 `CodebaseMemoryProvider` (`src/tools/code-intelligence-codebase-memory.ts`)
-is registered in the `PROVIDERS` map and is the default provider returned by
-`getProvider()` when no config file selects another one. It follows the same
+is registered in the `PROVIDERS` map and is selected by
+`{ "provider": "codebase-memory" }` in that config file or per member with
+`code_intel_provider: 'codebase-memory'`. It follows the same
 MCP client lifecycle as `GitNexusProvider`: a shared singleton client, a
 `StdioClientTransport` over stdio, identity-guarded `onclose`/`onerror`
 handlers that reset the cached client/connection-promise so the next call
