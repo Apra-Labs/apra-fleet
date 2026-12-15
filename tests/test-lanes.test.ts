@@ -54,7 +54,7 @@ describe('test lanes: every test file runs somewhere', () => {
     }
   });
 
-  it('core on Linux leaves out only the full-only files; off Linux also the KB set, but not its credential files', () => {
+  it('core on Linux leaves out only the full-only files; off Linux also the KB set, but not its keep-on-every-OS files', () => {
     expect(lanes.vitestLaneExcludes({ lane: 'core', platform: 'linux', root: repoRoot })).toEqual(lanes.FULL_ONLY_VITEST);
     const win: string[] = lanes.vitestLaneExcludes({ lane: 'core', platform: 'win32', root: repoRoot });
     expect(win).toEqual(expect.arrayContaining(lanes.FULL_ONLY_VITEST));
@@ -66,16 +66,28 @@ describe('test lanes: every test file runs somewhere', () => {
       'tests/knowledge/live-secret-windows-launch.test.ts',
       'tests/knowledge/kb-remote-member-bible-view-win.test.ts',
       'tests/code-index-corrupt-real-gitnexus.test.ts',
+      'tests/knowledge/kb-keyword-index-upgrade.test.ts',
+      'tests/knowledge/kb-member-own-scope.test.ts',
+      'tests/memory-contract-fixture-sanitation.test.ts',
     ]) {
       expect(win, `${kept} must not be left out of the core lane off Linux`).not.toContain(kept);
     }
   });
 
-  it('the loaded vitest config excludes exactly what the lane in force says', async () => {
+  it('the loaded vitest config excludes exactly what the lane manifest says, nothing else', async () => {
+    const { defaultExclude } = await import('vitest/config');
+    const { hasNodeSqlite } = await import('./helpers/node-sqlite-capability.js');
     const config = (await import('../vitest.config.ts')).default as { test: { exclude: string[]; include: string[] } };
     expect(config.test.include).toEqual(lanes.VITEST_INCLUDE);
-    const want: string[] = lanes.vitestLaneExcludes({ lane: lanes.resolveLane(process.env), platform: process.platform, root: repoRoot });
-    expect(config.test.exclude).toEqual(expect.arrayContaining(want));
+    const lane = lanes.resolveLane(process.env);
+    const want = [
+      ...defaultExclude,
+      ...lanes.regressionExcludes(process.env),
+      ...lanes.vitestLaneExcludes({ lane, platform: process.platform, root: repoRoot }),
+    ];
+    // node:sqlite-dependent paths are excluded only on a Node without it.
+    const got = hasNodeSqlite() ? config.test.exclude : config.test.exclude.slice(0, want.length);
+    expect(got).toEqual(want);
   });
 });
 

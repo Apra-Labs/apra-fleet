@@ -823,6 +823,11 @@ jobs:
     # push only: push builds use a clean npm ci (no node_modules cache, see
     # build-binary), dispatch/PR builds may use the cache and never publish.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stabilize_'))
+    # Main runs are never cancelled (see concurrency above), so two can
+    # reach this job together: one publish-and-prune at a time per branch.
+    concurrency:
+      group: prerelease-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write

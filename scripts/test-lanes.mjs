@@ -17,8 +17,9 @@
 //   - FULL_LANE_EXTRA_SUITES: the real-bd concurrent sprint launch topology
 //     run (Linux).
 // and, off Linux, LINUX_ONLY_IN_CORE_VITEST: OS-agnostic KB, memory-contract
-// and code-index logic. Credential, token, secret and Windows-launch files
-// among them (KEEP_ON_EVERY_OS) run on every OS in both lanes.
+// and code-index logic. Credential, permission, scoping, quoting, install/
+// upgrade, security and Windows files among them (KEEP_ON_EVERY_OS) run on
+// every OS in both lanes.
 //
 // Env-gated files (REGRESSION_ONLY_VITEST) run only when their variable is
 // set, in .github/workflows/regression.yml; lanes never select them.
@@ -68,8 +69,18 @@ export const LINUX_ONLY_IN_CORE_VITEST = [
     'tests/agy-project.test.ts',
 ];
 
-/** Basename patterns kept on every OS out of LINUX_ONLY_IN_CORE_VITEST. */
-export const KEEP_ON_EVERY_OS = [/secret/i, /token/i, /credential/i, /-win\.test\.ts$/, /windows/i];
+/**
+ * Basename patterns kept on every OS out of LINUX_ONLY_IN_CORE_VITEST:
+ * credentials, permissions and scoping, quoting and shell escaping,
+ * install/upgrade, security, and Windows-specific files.
+ */
+export const KEEP_ON_EVERY_OS = [
+    /secret|token|credential|auth|vcs|ssh/i,
+    /perm|scope|secur|sanit|redact/i,
+    /quot|escap|shell|powershell|msys/i,
+    /install|upgrade/i,
+    /-win\.test\.ts$|windows/i,
+];
 
 /** apra-fleet-se discovery glob, relative to the package root. */
 export const SE_TEST_GLOB = 'test/*.test.mjs';
