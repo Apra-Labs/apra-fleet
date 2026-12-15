@@ -7,7 +7,7 @@ import { serverVersion } from '../version.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { planEnv, windowsCommand } from '../os/windows-command.js';
 import type { LlmProvider } from '../types.js';
-import { isApraFleetRunning, loadAgentAssets } from './install.js';
+import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
@@ -877,6 +877,12 @@ Options:
           console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
           anythingRemoved = true;
         }
+      }
+      const recordPath = agentInstallRecordPath(llm);
+      if (fs.existsSync(recordPath)) {
+        console.log(`  - Removing PM agent install record: ${recordPath}`);
+        if (!dryRun) fs.rmSync(recordPath, { force: true });
+        anythingRemoved = true;
       }
     }
     // fleet-sprint-cli helper skill is provider-agnostic and installed outside

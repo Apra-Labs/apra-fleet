@@ -2369,6 +2369,10 @@ ${manualStopHint(pidsAfterStop)}
       // as a fallback), preserving this branch's no-dist/agents rule, and it
       // recurses into _shared/ and schemas/ which the old flat readdir missed.
       const agentAssets = loadAgentAssets();
+      if (agentAssets.length === 0) {
+        console.warn('  [!] PM agent source not found -- agents not installed');
+        continue;
+      }
       for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => a.relPath))) {
         console.log(`    Removed retired agent file: ${removed}`);
       }
