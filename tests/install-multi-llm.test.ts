@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
-import { runInstall, parseInstallLlms, _setSeaOverride, _setManifestOverride, MEMBER_INSTALL_NEXT_STEP } from '../src/cli/install.js';
+import { agentInstallRecordPath, runInstall, parseInstallLlms, _setSeaOverride, _setManifestOverride, MEMBER_INSTALL_NEXT_STEP } from '../src/cli/install.js';
 
 // `apra-fleet install --llm a --llm b`: one install configures several LLM
 // providers. Same sandbox as install-member.test.ts: os/fs/child_process are
@@ -123,6 +123,20 @@ describe('parseInstallLlms', () => {
 });
 
 describe('install with several --llm providers', () => {
+  it('warns and preserves the previous PM agents and record when no assets are available', async () => {
+    const recordPath = agentInstallRecordPath('claude').replace(/\\/g, '/');
+    const agentPath = `${HOME}/.claude/agents/old-role.md`;
+    const previousRecord = '["old-role.md"]\n';
+    files.set(recordPath, previousRecord);
+    files.set(agentPath, 'old agent');
+
+    await runInstall(['--transport', 'http', '--llm', 'claude', '--skill', 'pm']);
+
+    expect(removed()).not.toContain(agentPath);
+    expect(files.get(recordPath)).toBe(previousRecord);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('PM agent source not found'));
+  });
+
   it('--llm claude --llm agy configures both: MCP entries, settings, skills, recorded providers and summary', async () => {
     await runInstall(['--transport', 'http', '--llm', 'claude', '--llm', 'agy']);
     expect(process.exitCode ?? 0).toBe(0);

@@ -787,6 +787,47 @@ function copyDirSync(src: string, dest: string): void {
   }
 }
 
+/**
+ * Where install records the agent files it wrote into a provider's agents
+ * folder. The folder is shared with the user's own agents, so it can never be
+ * cleared; this record is what lets the next install tell a file it shipped
+ * earlier (and may now retire) from one the user created.
+ */
+export function agentInstallRecordPath(llm: string): string {
+  return path.join(FLEET_DIR, `agent-install-record-${llm}.json`);
+}
+
+/**
+ * Removes agent files a previous install recorded for this provider that the
+ * current release no longer ships, then records the current set. A missing or
+ * unreadable record prunes nothing. Returns the files removed.
+ */
+export function pruneRetiredAgentFiles(agentsDir: string, llm: string, shipped: string[]): string[] {
+  const recordPath = agentInstallRecordPath(llm);
+  let previous: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(recordPath, 'utf-8'));
+    if (Array.isArray(parsed)) previous = parsed.filter((p): p is string => typeof p === 'string');
+  } catch {
+    // No record yet (first install, or one from before records existed).
+  }
+  const current = new Set(shipped.map(p => path.normalize(p)));
+  const removed: string[] = [];
+  for (const relPath of previous) {
+    const rel = path.normalize(relPath);
+    // Only paths inside agentsDir that this release dropped.
+    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+    const file = path.join(agentsDir, rel);
+    if (fs.existsSync(file)) {
+      fs.rmSync(file, { force: true });
+      removed.push(file);
+    }
+  }
+  fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+  fs.writeFileSync(recordPath, JSON.stringify([...current].sort(), null, 2) + '\n');
+  return removed;
+}
+
 function writeAssetFile(destPath: string, content: string): void {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, content);
@@ -2327,7 +2368,15 @@ ${manualStopHint(pidsAfterStop)}
       // dev-mode path reads packages/apra-fleet-se/apra-pm/agents directly (dist/agents only
       // as a fallback), preserving this branch's no-dist/agents rule, and it
       // recurses into _shared/ and schemas/ which the old flat readdir missed.
-      for (const { relPath, content: rawContent } of loadAgentAssets()) {
+      const agentAssets = loadAgentAssets();
+      if (agentAssets.length === 0) {
+        console.warn('  [!] PM agent source not found -- agents not installed');
+        continue;
+      }
+      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => a.relPath))) {
+        console.log(`    Removed retired agent file: ${removed}`);
+      }
+      for (const { relPath, content: rawContent } of agentAssets) {
         // Every branch runs a transform -- the default one is NOT a passthrough. Claude
         // keeps the source frontmatter and every conditional's if-branch, but the
         // conditional markers themselves still have to be stripped or they ship
