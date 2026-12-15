@@ -13,6 +13,8 @@ import {
   defaultMemberFolder,
   getOrCreateInstallId,
   readCloudError,
+  realHeartbeatDeps,
+  sendHeartbeatOnce,
   writeDeviceCredentials,
 } from '../services/cloud-device.js';
 
@@ -151,5 +153,13 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
+  // First heartbeat now, so providers, health and member status show at once
+  // instead of after the running server's next tick. Never fails the join.
+  await sendHeartbeatOnce({
+    ...realHeartbeatDeps(() => {}),
+    fetch: deps.fetch,
+    log: (msg) => console.error(msg),
+    timeoutMs: 10_000,
+  });
   console.log('A running apra-fleet server keeps this device connected (heartbeat every 2 minutes).');
 }

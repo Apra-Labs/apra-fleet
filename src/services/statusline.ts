@@ -109,6 +109,11 @@ export function readMemberStatus(agentId: string): string {
   return loadState()[agentId] ?? 'idle';
 }
 
+/** Last-known status of every member that has one, keyed by member id (one file read). */
+export function readAllMemberStatuses(): Record<string, string> {
+  return loadState();
+}
+
 /**
  * Update the statusline file.
  * - Overrides are merged into the persisted state (not a full reset).

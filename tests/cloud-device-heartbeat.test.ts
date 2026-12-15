@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   HEARTBEAT_INTERVAL_MS,
+  LEGACY_RETRY_MS,
+  collectMemberStatus,
+  createHealthSampler,
+  installedLlmProviders,
   startDeviceHeartbeat,
+  type DeviceHealth,
   type DeviceCredentials,
   type DeviceFacts,
   type HeartbeatDeps,
@@ -146,5 +151,163 @@ describe('startDeviceHeartbeat', () => {
     deps.setInterval = () => ({ unref });
     startDeviceHeartbeat(deps);
     expect(unref).toHaveBeenCalled();
+  });
+});
+
+const HEALTH: DeviceHealth = { cpuLoad: 12.5, memUsedBytes: 1000, memTotalBytes: 4000, diskFreeBytes: 9000, sampledAt: 1_700_000_000_000 };
+const FULL_FACTS: DeviceFacts = { ...FACTS, llmProviders: [{ provider: 'claude' }, { provider: 'codex' }] };
+
+function makeFullDeps(fetchImpl: ReturnType<typeof vi.fn>) {
+  const made = makeDeps(fetchImpl, () => CREDS, () => FULL_FACTS);
+  made.deps.collectHealth = async () => HEALTH;
+  made.deps.collectMemberStatus = () => ({ 'm-1': 'busy', 'm-2': 'idle' });
+  return made;
+}
+
+/** A cloud that validates heartbeats strictly: any key but facts/memberStatus, or a provider outside its list, is a 400. */
+function strictCloud() {
+  return vi.fn().mockImplementation(async (_url: string, init: any) => {
+    const body = JSON.parse(init.body);
+    const keysOk = Object.keys(body).every((k) => k === 'facts' || k === 'memberStatus');
+    const providersOk = (body.facts?.llmProviders ?? []).every((p: any) => ['claude', 'agy', 'opencode'].includes(p.provider));
+    return keysOk && providersOk && !body.memberStatus
+      ? { ok: true, status: 200 }
+      : { ok: false, status: 400 };
+  });
+}
+
+describe('heartbeat body: providers, health, member status', () => {
+  it('sends facts with llmProviders, health and memberStatus on the first beat; health and memberStatus on every beat', async () => {
+    const fetchMock = ok();
+    const { deps } = makeFullDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyOf(fetchMock, 0)).toEqual({
+      facts: FULL_FACTS,
+      health: HEALTH,
+      memberStatus: { 'm-1': 'busy', 'm-2': 'idle' },
+    });
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(bodyOf(fetchMock, 1)).toEqual({ health: HEALTH, memberStatus: { 'm-1': 'busy', 'm-2': 'idle' } });
+    hb.stop();
+  });
+
+  it('omits a field whose probe fails and still beats', async () => {
+    const fetchMock = ok();
+    const { deps, log } = makeFullDeps(fetchMock);
+    deps.collectHealth = async () => { throw new Error('probe broke'); };
+    deps.collectMemberStatus = () => { throw new Error('registry broke'); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyOf(fetchMock, 0)).toEqual({ facts: FULL_FACTS });
+    expect(log).not.toHaveBeenCalled();
+    hb.stop();
+  });
+});
+
+describe('heartbeat reply handling', () => {
+  it('ignores unknown reply fields and logs the ignored paths once', async () => {
+    const reply = { serverTime: 1, ignored: ['health.cpuLoad'], minAgentVersion: '0.4.7', somethingNew: { a: [1] } };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => reply });
+    const { deps, log } = makeFullDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toBe('cloud heartbeat: the cloud ignored health.cpuLoad');
+    hb.stop();
+  });
+
+  it('tolerates a reply that is not JSON', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } });
+    const { deps, log } = makeFullDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(log).not.toHaveBeenCalled();
+    hb.stop();
+  });
+
+  it('on a non-2xx keeps running, logs one line and retries on the next interval, never spinning', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 502 });
+    const { deps, log } = makeFullDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toMatch(/failing: HTTP 502/);
+    hb.stop();
+  });
+
+  it('a strict cloud that refuses the extended body (400) still gets a beat it accepts, then the full body is retried later', async () => {
+    const fetchMock = strictCloud();
+    let t = 0;
+    const { deps, log } = makeFullDeps(fetchMock);
+    deps.now = () => t;
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    // Full body refused, then the basic body (no providers, health or member status) accepted in the same beat.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(bodyOf(fetchMock, 1)).toEqual({ facts: { ...FULL_FACTS, llmProviders: [] } });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toMatch(/refused the extended body \(400\)/);
+    // Later beats go straight to the basic body: one request per interval.
+    t += HEARTBEAT_INTERVAL_MS;
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(bodyOf(fetchMock, 2)).toEqual({});
+    // After LEGACY_RETRY_MS the full body is tried again (the cloud may have been upgraded).
+    t += LEGACY_RETRY_MS;
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(bodyOf(fetchMock, 3)).toHaveProperty('health');
+    expect(log.mock.calls.some((c) => /failing/.test(c[0]))).toBe(false);
+    hb.stop();
+  });
+});
+
+describe('health sampler', () => {
+  const base = {
+    totalmem: () => 8000,
+    freemem: () => 3000,
+    statfs: async () => ({ bavail: 10n, bsize: 4096 }),
+    folder: () => '/x',
+    now: () => 42,
+  };
+
+  it('reports memory and disk at once, cpuLoad from the second sample on', async () => {
+    const times = [{ idle: 100, total: 200 }, { idle: 150, total: 400 }];
+    const sample = createHealthSampler({ ...base, cpuTimes: () => times.shift() ?? null });
+    expect(await sample()).toEqual({ memTotalBytes: 8000, memUsedBytes: 5000, diskFreeBytes: 40960, sampledAt: 42 });
+    expect(await sample()).toEqual({ cpuLoad: 75, memTotalBytes: 8000, memUsedBytes: 5000, diskFreeBytes: 40960, sampledAt: 42 });
+  });
+
+  it('omits disk when statfs fails or is slower than its bound', async () => {
+    const failing = createHealthSampler({ ...base, cpuTimes: () => null, statfs: async () => { throw new Error('EACCES'); } });
+    expect(await failing()).toEqual({ memTotalBytes: 8000, memUsedBytes: 5000, sampledAt: 42 });
+    const slow = createHealthSampler({ ...base, cpuTimes: () => null, diskTimeoutMs: 50, statfs: () => new Promise(() => {}) });
+    const p = slow();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await p).toEqual({ memTotalBytes: 8000, memUsedBytes: 5000, sampledAt: 42 });
+  });
+});
+
+describe('member status and providers', () => {
+  it('reports local members only, mapping the statusline status to busy, idle or unknown', () => {
+    const agents = () => [
+      { id: 'a', agentType: 'local' },
+      { id: 'b', agentType: 'local' },
+      { id: 'c', agentType: 'local' },
+      { id: 'd', agentType: 'local' },
+      { id: 'r', agentType: 'remote' },
+    ];
+    const statuses = () => ({ a: 'busy(02:14)', b: 'offline', c: 'idle', r: 'busy' });
+    expect(collectMemberStatus(agents, statuses)).toEqual({ a: 'busy', b: 'unknown', c: 'idle', d: 'idle' });
+  });
+
+  it('lists the providers apra-fleet is installed for, skipping unsafe names', () => {
+    expect(installedLlmProviders(() => ({ providers: { claude: {}, codex: {}, 'bad name': {} } })))
+      .toEqual([{ provider: 'claude' }, { provider: 'codex' }]);
+    expect(installedLlmProviders(() => { throw new Error('unreadable'); })).toEqual([]);
   });
 });
