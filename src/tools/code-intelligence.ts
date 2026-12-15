@@ -252,7 +252,7 @@ export async function handleCodeStatus(_input: Record<string, unknown>, self: Co
 
 /**
  * The provider key code tools resolve to for a member: the member's own
- * override, else the global config, else 'codebase-memory'. Throws when the
+ * override, else the global config, else 'gitnexus'. Throws when the
  * resolved key names no provider.
  */
 export async function resolveProviderKey(memberId?: string): Promise<string> {
