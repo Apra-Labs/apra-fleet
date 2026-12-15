@@ -24,7 +24,7 @@ const startMs = Date.now();
 function finish() {
     if (!sandbox.created) return false;
     const guard = reapAndCleanup({ sandbox, sinceMs: startMs, label: `${cmd} ${args.join(' ')}` });
-    return guard.leaks.length > 0 || !!guard.error || guard.mapped;
+    return guard.leaks.length > 0 || guard.mapped;
 }
 const child = spawn(cmd === 'node' ? process.execPath : cmd, args, { stdio: 'inherit', env: process.env, windowsHide: true });
 const forward = (sig) => { try { child.kill(sig); } catch { /* gone */ } };

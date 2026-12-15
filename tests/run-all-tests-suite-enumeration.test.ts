@@ -38,6 +38,13 @@ vi.mock('node:child_process', () => ({
   spawnSync: vi.fn(),
 }));
 
+// The Git Bash leak guard reads the real process table on Windows; this test
+// is about suite enumeration only, so the guard is a no-op here.
+vi.mock('../scripts/msys-leak-guard.mjs', () => ({
+  reapLeakedMsys: () => ({ leaks: [], killed: false }),
+  reapAndCleanup: ({ sandbox }: { sandbox: { cleanup: () => void } }) => { sandbox.cleanup(); return { leaks: [], killed: false, mapped: false }; },
+}));
+
 interface MockChildProcess extends EventEmitter {
   pid: number;
   kill: ReturnType<typeof vi.fn>;

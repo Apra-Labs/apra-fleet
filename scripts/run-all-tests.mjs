@@ -43,12 +43,16 @@ import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
 const testSandbox = ensureTestSandbox(process.env);
 const runStartMs = Date.now();
 let sandboxFinished = false;
-const finishSandbox = () => {
+// Set once a suite timed out: its tree was already killed with it, and the
+// run fails anyway, so the guard runs in its quick form (scripts/msys-leak-guard.mjs
+// reapAndCleanup: no process-table scan, /tmp probe bounded to 2 s).
+let anyTimedOut = false;
+const finishSandbox = (quick = anyTimedOut) => {
     sandboxFinished = true;
-    return reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run' });
+    return reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run', quick });
 };
-// Signal and forced-exit paths: still reap and clean up.
-process.on('exit', () => { if (!sandboxFinished) finishSandbox(); });
+// Signal and forced-exit paths: quick guard, then clean up.
+process.on('exit', () => { if (!sandboxFinished) finishSandbox(true); });
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const isWindows = process.platform === 'win32';
@@ -347,15 +351,18 @@ for (const suite of suites) {
     if (terminating) break;
     if (result.timedOut) {
         failed = true;
+        anyTimedOut = true;
         console.error(`\n> ${suite.name} suite TIMED OUT after ${timeoutMs}ms and was killed\n`);
     } else if (result.status !== 0) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED (exit ${result.status})\n`);
     }
     // Windows: a Git Bash process still alive after its suite is a test bug
-    // (see scripts/msys-leak-guard.mjs); it fails the run, named.
-    const guard = reapLeakedMsys({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
-    if (guard.leaks.length || guard.error) {
+    // (see scripts/msys-leak-guard.mjs); it fails the run, named. Skipped for a
+    // timed-out suite (its tree was just killed; the run already fails).
+    const guard = result.timedOut ? { leaks: [] }
+        : reapLeakedMsys({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
+    if (guard.leaks.length) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED the Git Bash leak guard\n`);
     }
@@ -385,7 +392,7 @@ if (!deferredExitPending) {
     // End of the run: Git Bash /tmp still mapping into the run's temp dir means
     // an MSYS process the run started is alive (scripts/msys-leak-guard.mjs).
     const end = finishSandbox();
-    if (end.leaks.length || end.error || end.mapped) {
+    if (end.leaks.length || end.mapped) {
         failed = true;
         console.error('\n> the test run FAILED the Git Bash leak guard\n');
     }

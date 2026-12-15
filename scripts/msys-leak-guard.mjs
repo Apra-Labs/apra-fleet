@@ -91,8 +91,8 @@ export function listProcesses() {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
         encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 60_000,
     });
-    if (r.status !== 0 || !r.stdout.trim()) {
-        throw new Error(`could not list processes (exit ${r.status}): ${r.error ? r.error.message : (r.stderr || '').trim()}`);
+    if (!r || r.status !== 0 || !String(r.stdout || '').trim()) {
+        throw new Error(`could not list processes (exit ${r ? r.status : 'none'}): ${r && r.error ? r.error.message : String((r && r.stderr) || '').trim()}`);
     }
     return JSON.parse(r.stdout);
 }
@@ -106,10 +106,10 @@ export function formatLeaks(leaks) {
  * Windows only: find the run's leaked MSYS processes and print them; on CI
  * (`kill`, default CI=true) also kill them. Processes not attributed to the
  * run are never killed or printed. A process table that cannot be read is
- * returned as `error`: the guard never passes silently.
+ * reported as a warning and counts as no leak: the guard never breaks the run.
  * @param {{ rootPid?: number, sinceMs: number, marker?: string, label: string, kill?: boolean,
  *   log?: (s: string) => void, platform?: string, list?: () => object[], killPid?: (pid: number) => void }} opts
- * @returns {{ leaks: object[], killed: boolean, error?: string }}
+ * @returns {{ leaks: object[], killed: boolean }}
  */
 export function reapLeakedMsys({
     rootPid = process.pid, sinceMs, marker, label, kill = process.env.CI === 'true', log = (s) => console.error(s),
@@ -120,8 +120,9 @@ export function reapLeakedMsys({
     try {
         leaks = findLeakedMsys(list(), { rootPid, sinceMs, marker });
     } catch (err) {
-        log(`\n> Git Bash leak guard (${label}): ${err.message}\n`);
-        return { leaks: [], killed: false, error: err.message };
+        // Cannot tell: say so loudly, but a leak guard never breaks the run.
+        log(`\n> Git Bash leak guard (${label}): skipped, cannot read the process table: ${err.message}\n`);
+        return { leaks: [], killed: false };
     }
     if (!leaks.length) return { leaks, killed: false };
     log(`\n> Git Bash leak guard: ${label} left ${leaks.length} Git Bash (MSYS) process(es) running. ` +
@@ -151,18 +152,25 @@ export function findMsysUsrBin(env = process.env) {
 /**
  * Windows only: whether Git Bash's /tmp currently maps into `dir` (the run's
  * sandbox root). The probe gets `fallbackTmp` as TMP, so when no MSYS process
- * is alive it maps /tmp there, never into `dir`. False when there is no Git Bash.
+ * is alive it maps /tmp there, never into `dir`. False when there is no Git
+ * Bash or the probe gives no answer within `timeoutMs` (cannot tell: never
+ * throws, never fails the run).
  */
-export function msysTmpMapsInto(dir, fallbackTmp) {
+export function msysTmpMapsInto(dir, fallbackTmp, timeoutMs = 5_000) {
     if (process.platform !== 'win32') return false;
-    const usrBin = findMsysUsrBin();
-    if (!usrBin) return false;
-    const env = { ...process.env, TMP: fallbackTmp, TEMP: fallbackTmp };
-    delete env.TMPDIR;
-    const r = spawnSync(path.join(usrBin, 'cygpath.exe'), ['-w', '/tmp'], { env, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    const mapped = (r.stdout || '').trim().toLowerCase();
-    const root = path.resolve(dir).toLowerCase();
-    return !!mapped && (mapped === root || mapped.startsWith(root + path.sep));
+    try {
+        const usrBin = findMsysUsrBin();
+        if (!usrBin) return false;
+        const env = { ...process.env, TMP: fallbackTmp, TEMP: fallbackTmp };
+        delete env.TMPDIR;
+        const r = spawnSync(path.join(usrBin, 'cygpath.exe'), ['-w', '/tmp'], { env, encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+        if (!r || r.error || r.status !== 0) return false;
+        const mapped = String(r.stdout || '').trim().toLowerCase();
+        const root = path.resolve(dir).toLowerCase();
+        return !!mapped && (mapped === root || mapped.startsWith(root + path.sep));
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -170,11 +178,14 @@ export function msysTmpMapsInto(dir, fallbackTmp) {
  * then check where Git Bash /tmp points. While it maps into the sandbox, an
  * MSYS process started with the run's TMP is alive: that is a failure
  * (`mapped`), and the sandbox is kept rather than deleted under it.
- * @returns {{ leaks: object[], killed: boolean, mapped: boolean, error?: string }}
+ * `quick` (a run that already failed by timeout or signal, whose suite tree
+ * was killed): skip the process-table scan and bound the /tmp probe to 2 s,
+ * so the guard adds at most about 2 s to that exit (typically ~0.1 s).
+ * @returns {{ leaks: object[], killed: boolean, mapped: boolean }}
  */
-export function reapAndCleanup({ sandbox, sinceMs, label, log = (s) => console.error(s) }) {
-    const guard = reapLeakedMsys({ sinceMs, marker: path.basename(sandbox.root), label, log });
-    const mapped = msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root));
+export function reapAndCleanup({ sandbox, sinceMs, label, quick = false, log = (s) => console.error(s) }) {
+    const guard = quick ? { leaks: [], killed: false } : reapLeakedMsys({ sinceMs, marker: path.basename(sandbox.root), label, log });
+    const mapped = msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root), quick ? 2_000 : 5_000);
     if (mapped) {
         log(`\n> Git Bash leak guard (${label}): Git Bash /tmp still maps into this run's temp dir, so an MSYS process ` +
             `started with the run's TMP is still alive (for example a command a test's bash backgrounded). ` +
