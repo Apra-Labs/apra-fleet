@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execSync } from 'node:child_process';
+import { spawn, spawnSync, execSync } from 'node:child_process';
+import { listProcesses } from '../../../scripts/msys-leak-guard.mjs';
 
 // On Windows, `child.kill('SIGTERM')` (Node emulates it via TerminateProcess)
 // only terminates the top-level bash.exe handle -- it does not propagate to
@@ -24,6 +25,61 @@ function killProcessTree(child) {
     process.kill(-child.pid, 'SIGTERM');
   } catch (e) {
     // If kill fails, the process may have already exited; that's ok
+  }
+}
+
+// Windows: pids of every live process whose command line carries `marker`,
+// plus all of their descendants. Null when the process table is unreadable.
+// A descendant counts only if it was created no earlier than its parent:
+// Windows reuses pids, so a process whose parent pid now names a newer
+// process belongs to someone else and must never be killed.
+function markedTreePids(marker) {
+  let rows;
+  try { rows = listProcesses(); } catch { return null; }
+  const byPid = new Map(rows.map((x) => [x.pid, x]));
+  const tree = new Set(rows.filter((x) => String(x.cmd || '').includes(marker)).map((x) => x.pid));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const x of rows) {
+      if (tree.has(x.pid) || !tree.has(x.ppid)) continue;
+      const parent = byPid.get(x.ppid);
+      if (!(x.created && parent.created && x.created >= parent.created)) continue;
+      tree.add(x.pid);
+      grew = true;
+    }
+  }
+  tree.delete(process.pid);
+  return [...tree];
+}
+
+// Kill the child's whole tree and wait until no process of it is left;
+// returns what is still alive at the deadline ([] on success).
+//
+// `taskkill /t` alone is not enough on Windows: it snapshots the tree, then
+// kills. The loop forks a new bash every ~0.1 s, and a fork created between
+// the snapshot and its parent's death is missed. It outlives the test as an
+// orphan Git Bash process, which the test runner's Git Bash leak guard then
+// fails. Forked bash keeps the `bash -c` command line, so every process of
+// the tree carries the script's marker: re-scan for it (and descendants) and
+// kill until none is left. On POSIX the detached child leads a process
+// group that forks inherit, so the group kill reaches them; wait until the
+// group is gone.
+async function reapTree(child, marker, timeoutMs = 20_000) {
+  killProcessTree(child);
+  const deadline = Date.now() + timeoutMs;
+  if (process.platform !== 'win32') {
+    for (;;) {
+      try { process.kill(-child.pid, 0); } catch { return []; }
+      if (Date.now() >= deadline) return [child.pid];
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  for (;;) {
+    const left = markedTreePids(marker);
+    if (left === null) return ['process table unreadable'];
+    if (left.length === 0 || Date.now() >= deadline) return left;
+    for (const pid of left) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
@@ -102,6 +158,9 @@ function waitForChildSettled(child, timeoutMs) {
 test('slow-lane log persistence', async (t) => {
   // Create a sandbox HOME directory for this test
   const sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-lane-sandbox-'));
+  // Unique per run; carried on every bash command line so reapTree finds
+  // all of the tree, forks included.
+  const marker = path.basename(sandboxHome);
   const sandboxTempDir = path.join(sandboxHome, 'temp', '.apra-fleet-tests');
   const logFilePath = path.join(sandboxTempDir, 'test-slow-lane.log');
   const posixSandboxTempDir = sandboxTempDir.split(path.sep).join('/');
@@ -138,6 +197,7 @@ test('slow-lane log persistence', async (t) => {
       // We substitute a longer echo loop for npm run test:slow (much longer than what we'll interrupt after).
       // The structure (command group, exit marker echo inside group, redirect) stays literal.
       const shellScript = `
+        : ${marker}
         mkdir -p "${posixSandboxTempDir}"
         SLOW_LANE_LOG="${posixLogFilePath}"
         {
@@ -165,8 +225,8 @@ test('slow-lane log persistence', async (t) => {
         catch { return false; }
       });
 
-      // Interrupt the process (and its whole tree -- see killProcessTree)
-      killProcessTree(child);
+      // Interrupt the process and wait until its whole tree is gone (see reapTree)
+      assert.deepEqual(await reapTree(child, marker), [], 'no process of the interrupted bash tree remains');
 
       // Wait for process to exit, event-driven with a bounded fallback
       // (apra-fleet-j918.8.13).
@@ -211,6 +271,7 @@ test('slow-lane log persistence', async (t) => {
 
       // Bare command (no redirection) - mimics what the playbook looked like before the fix
       const bareShellScript = `
+        : ${marker}
         for i in {1..100}; do
           echo "Bare output line $i"
           sleep 0.1
@@ -233,7 +294,7 @@ test('slow-lane log persistence', async (t) => {
       child.stdout.on('data', () => { sawOutput = true; });
       await waitForCondition(() => sawOutput);
 
-      killProcessTree(child);
+      assert.deepEqual(await reapTree(child, marker), [], 'no process of the interrupted bash tree remains');
 
       // Wait for exit, event-driven with a bounded fallback (apra-fleet-j918.8.13).
       await waitForChildSettled(child, 2000);
