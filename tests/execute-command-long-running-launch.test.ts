@@ -45,8 +45,9 @@ vi.mock('../src/services/cloud/lifecycle.js', () => ({
   ensureCloudReady: vi.fn((member: any) => Promise.resolve(member)),
 }));
 
+// A gitbash member's launch is prefixed with bash env assignments.
 function decodeIfEncoded(cmd: string): string {
-  const m = cmd.match(/^powershell -EncodedCommand (.+)$/);
+  const m = cmd.match(/(?:^| )powershell -EncodedCommand (\S+)$/);
   return m ? Buffer.from(m[1], 'base64').toString('utf16le') : cmd;
 }
 

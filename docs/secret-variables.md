@@ -347,7 +347,7 @@ until restarted. `monitor_task` reports it `expired` once that token's expiry pa
 
 `credential_store_list` shows a live secret's expiry as `per token: <time remaining>` from its cached token, or `per token (none cached)` before the first mint. It never shows `none`, which would read as never expiring.
 
-A long-running task's command files hold the resolved value, owner-only, while the task runs. On a POSIX member they are `main.cmd`, `restart.cmd` and the wrapper script under `~/.fleet-tasks/<id>/`; on a Windows member the only file is `run.ps1` under `%USERPROFILE%\.fleet-tasks\<id>\`. The wrapper deletes them when the task ends, and the stop step in the `monitor_task` warning deletes them after killing it. A task killed by other means (a crash, a power loss) leaves them until you delete the task directory.
+A long-running task's command files hold the resolved value, owner-only, while the task runs. On a POSIX member they are `main.cmd`, `restart.cmd` and the wrapper script under `~/.fleet-tasks/<id>/`; on a Windows member they are `run.ps1` (and, on a Git Bash member, `main.cmd` and `restart.cmd`) under `%USERPROFILE%\.fleet-tasks\<id>\`. The task's output reaches `task.log` with every form of each substituted value (raw, URL-encoded, base64, shell-escaped) replaced by `[REDACTED]`; a PowerShell parse error is logged as its positions and messages, without the command line. The wrapper deletes them when the task ends, and the stop step in the `monitor_task` warning deletes them after killing it. A task killed by other means (a crash, a power loss) leaves them until you delete the task directory.
 
 ### Managing a live secret
 

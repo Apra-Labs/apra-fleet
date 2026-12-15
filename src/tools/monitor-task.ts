@@ -8,6 +8,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
+import { redactSecretValues } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 
 export const monitorTaskSchema = z.object({
@@ -45,7 +46,7 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
       'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
       'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
-      `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1" -Force -ErrorAction SilentlyContinue`,
+      `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\main.cmd", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\restart.cmd" -Force -ErrorAction SilentlyContinue`,
       'echo stopped',
     ].join('; ');
     return {
@@ -109,7 +110,7 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   // via Invoke-CimMethod Win32_Process.Create, so these commands read the
   // same status.json/task.pid/task.log shape that script writes.
   //
-  // Shell-agnostic by construction (apra-fleet-7dir.5.2 audit): statusCmd,
+  // These readers are shell-agnostic (apra-fleet-7dir.5.2 audit): statusCmd,
   // pidCmd and logCmd below branch on `isWindows` alone -- getAgentShell(agent)
   // is intentionally NOT consulted -- because each Windows branch is already
   // wrapped in wrapPowerShellEncoded, which base64-encodes the whole script
@@ -119,7 +120,8 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   // literal powershell.exe binary with an opaque base64 argument -- nothing is
   // left for that outer shell to re-tokenize or corrupt, the same reasoning
   // execute-command.ts's long_running Windows launch documents for why it does
-  // not branch on isPosixShell either. A gitbash member therefore gets the
+  // not branch on isPosixShell for its launcher either (the command inside
+  // the task does run in the member's own shell). A gitbash member gets the
   // exact same statusCmd/pidCmd/logCmd string as a powershell5/pwsh7/unset
   // Windows member; only true POSIX members (linux/darwin) get a different,
   // byte-identical-to-before string.
@@ -204,12 +206,9 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
     ? logResult.value.stdout.trim()
     : '';
 
-  const taskCreds = getTaskCredentials(input.task_id);
-  // Longest value first: masking a shorter secret that prefixes a longer one would leak the rest.
-  const logTail = [...taskCreds].sort((a, b) => b.plaintext.length - a.plaintext.length).reduce(
-    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, "[REDACTED]") : out,
-    rawLogTail,
-  );
+  // The wrapper already redacts on write; this masks the raw value and every
+  // escaped/encoded form again, for logs written before that.
+  const logTail = redactSecretValues(rawLogTail, getTaskCredentials(input.task_id).map((c) => c.plaintext), '[REDACTED]');
 
   // Secrets bound at launch whose current value differs (read side-effect
   // free: no expired-entry deletion, no member-scope check).

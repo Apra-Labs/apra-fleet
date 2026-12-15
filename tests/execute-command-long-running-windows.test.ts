@@ -234,7 +234,7 @@ describe('generateTaskWrapperWindows: the task folder comes from the launcher', 
     const { generateTaskWrapperWindows } = await import('../src/services/cloud/task-wrapper.js');
     const script = generateTaskWrapperWindows({ taskId: 'task-x', command: 'echo hi', maxRetries: 0, activityIntervalSec: 300 });
     const lines = script.split('\n');
-    expect(lines[0]).toBe('param([string]$TaskDir)');
+    expect(lines[0]).toBe('param([string]$TaskDir, [string]$BashExe)');
     const fallback = lines.findIndex((l) => l.includes('$TaskDir = $PSScriptRoot'));
     const profile = lines.findIndex((l) => l.includes('$TaskDir = "$env:USERPROFILE'));
     expect(fallback).toBeGreaterThan(0);

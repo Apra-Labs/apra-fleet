@@ -81,6 +81,32 @@ export function redactKnownSecrets(
   return out;
 }
 
+/**
+ * Every text form of the given secret values that redactKnownSecrets masks
+ * (raw, URL-encoded, base64 and each shell-escaped form), longest first. The
+ * raw value is included at any non-zero length. Used where the forms must be
+ * matched somewhere this module cannot run (a member-side task wrapper).
+ */
+export function knownSecretForms(secrets: Array<string | undefined | null>): string[] {
+  const all = new Set<string>();
+  for (const s of secrets) {
+    if (typeof s !== 'string' || s.length === 0) continue;
+    all.add(s);
+    if (s.length >= MIN_SECRET_LENGTH) for (const f of forms(s, [])) all.add(f);
+  }
+  return [...all].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Replace every known form of the given secret values (knownSecretForms) with
+ * `mask`. Values only: no header or token-shape rules.
+ */
+export function redactSecretValues(text: string, secrets: Array<string | undefined | null>, mask = MASK): string {
+  let out = text;
+  for (const f of knownSecretForms(secrets)) out = out.split(f).join(mask);
+  return out;
+}
+
 /** Text shapes of well-known token formats; deliberately specific, so ordinary script text does not match. */
 const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/ },

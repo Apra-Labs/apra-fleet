@@ -266,8 +266,10 @@
  *   members. Windows launches the task detached via `Invoke-CimMethod Win32_Process.Create`
  *   (WMI provider host / session 0), independent of the SSH session's job object, since a plain
  *   background launch dies with the SSH channel there. darwin gets an advisory warning (the
- *   wrapper script is designed for Linux) but is not blocked. Matches
- *   src/tools/execute-command.ts's long_running branch exactly. The call returns the
+ *   wrapper script is designed for Linux) but is not blocked. The command runs in the shell a
+ *   plain execute_command uses on the member (bash on a Windows Git Bash member, PowerShell on
+ *   other Windows members); task.log has every form of each substituted secret value redacted.
+ *   Matches src/tools/execute-command.ts's long_running branch exactly. The call returns the
  *   `Task launched: task_id=...` text only after the task wrapper started on the member;
  *   otherwise it is a failure with `structuredContent.reason: 'launch_failed'` and no task_id.
  *   Poll the task with the monitor_task tool (result shape: {@link MonitorTaskResult}).
@@ -395,7 +397,7 @@
  * @property {boolean} pidAlive - Whether the task process is alive.
  * @property {string} [reason] - Present with status 'launch_failed' or 'unknown': why.
  * @property {number} [gpuUtilization] - Cloud members only.
- * @property {string|null} logTail - Last lines of task.log (credential values redacted).
+ * @property {string|null} logTail - Last lines of task.log (credential values, raw and escaped/encoded, redacted).
  * @property {boolean} [autoStopped] - Set when auto_stop stopped the cloud instance.
  * @property {Array<{name: string, change: 'rotated'|'deleted'|'expired', live?: true}>} [secretChanges] -
  *   Present only when a {{secret.NAME}} the task resolved at launch has since been rotated,
