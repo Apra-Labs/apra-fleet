@@ -376,6 +376,87 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
     expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
   });
 
+  // gitnexus `context` text is the pretty-printed payload followed by a
+  // "\n\n---\n**Next:**..." hint; neighbours must still be read from it.
+  it('reads neighbours from a context answer that carries the hint suffix', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    const payload = {
+      status: 'found',
+      symbol: { name: 'a' },
+      incoming: { calls: [{ name: 'nbrIn' }] },
+      outgoing: { calls: [{ name: 'nbrOut' }] },
+    };
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify(payload, null, 2) +
+          '\n\n---\n**Next:** If planning changes, use impact({target: "a", direction: "upstream"}) to check blast radius.',
+      }],
+    });
+    mockProjectQuery.mockResolvedValue({ results: [entry('c')], total: 1, l1_only: true });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    const parsed = JSON.parse(await kbSessionPrime({ hint_symbols: ['a'] }));
+
+    expect(mockProjectQuery).toHaveBeenCalledWith(expect.objectContaining({ fts_terms: ['nbrIn', 'nbrOut'] }));
+    expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a', 'c']);
+  });
+
+  it('queries only production neighbours, dropping file nodes, test-file symbols and plain lowercase words', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          status: 'found',
+          symbol: { name: 'a' },
+          incoming: { calls: [
+            { uid: 'File:tests/knowledge/a.test.ts', name: 'a.test.ts', filePath: 'tests/knowledge/a.test.ts' },
+            { uid: 'File:src/tools/entry.ts', name: 'entry.ts', filePath: 'src/tools/entry.ts' },
+            { uid: 'Function:tests/knowledge/b.test.ts:mockPrime', name: 'mockPrime', filePath: 'tests/knowledge/b.test.ts' },
+            { uid: 'Function:src/lib/c.spec.ts:helper', name: 'helper', filePath: 'src/lib/c.spec.ts' },
+            { uid: 'Function:src/tools/x.ts:prodCaller', name: 'prodCaller', filePath: 'src/tools/x.ts' },
+            { uid: 'Method:src/tools/x.ts:Runner.run', name: 'run', filePath: 'src/tools/x.ts' },
+            { uid: 'Function:src/tools/x.ts:kb_session_prime', name: 'kb_session_prime', filePath: 'src/tools/x.ts' },
+          ] },
+          outgoing: { calls: [
+            { uid: 'Function:src/tools/y.ts:prodCallee', name: 'prodCallee', filePath: 'src/tools/y.ts' },
+            { uid: 'Method:src/tools/y.ts:Provider.context', name: 'context', filePath: 'src/tools/y.ts' },
+          ] },
+        }, null, 2) + '\n\n---\n**Next:** hint',
+      }],
+    });
+    mockProjectQuery.mockResolvedValue({ results: [], total: 0, l1_only: true });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    await kbSessionPrime({ hint_symbols: ['a'] });
+
+    expect(mockProjectQuery).toHaveBeenCalledTimes(1);
+    expect(mockProjectQuery.mock.calls[0][0].fts_terms).toEqual(['prodCaller', 'kb_session_prime', 'prodCallee']);
+  });
+
+  it('ignores the neighbours of an answer flagged as being about a different symbol', async () => {
+    mockPrime.mockResolvedValue(primedContext([entry('a')]));
+    mockContext.mockResolvedValue({
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          status: 'found',
+          symbol: { name: 'other' },
+          incoming: { calls: [{ name: 'nbrX' }] },
+          outgoing: { calls: [] },
+          resolution_mismatch: { requested: 'a', resolved: { name: 'other' } },
+        }, null, 2),
+      }],
+    });
+
+    const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
+    const parsed = JSON.parse(await kbSessionPrime({ hint_symbols: ['a'] }));
+
+    expect(mockProjectQuery).not.toHaveBeenCalled();
+    expect(parsed.top_entries.map((e: KBEntry) => e.id)).toEqual(['a']);
+  });
+
   it('skips expansion without calling the provider when the repo has no ready index', async () => {
     mockGraphRepo.ready = false;
     try {
@@ -443,7 +524,7 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
 
   it('neighbor batch passes raw terms via fts_terms (not implicit AND)', async () => {
     mockPrime.mockResolvedValue(primedContext([]));
-    mockContext.mockResolvedValue(contextResult(['alpha', 'beta']));
+    mockContext.mockResolvedValue(contextResult(['alphaFn', 'betaFn']));
     mockProjectQuery.mockResolvedValue({ results: [], total: 0, l1_only: true });
 
     const { kbSessionPrime } = await import('../../src/tools/kb-session-prime.js');
@@ -451,7 +532,7 @@ describe('kb_session_prime graph-neighbor expansion', { timeout: GIT_HEAVY_TIMEO
 
     expect(mockProjectQuery).toHaveBeenCalledTimes(1);
     const passed = mockProjectQuery.mock.calls[0][0];
-    expect(passed.fts_terms).toEqual(['alpha', 'beta']);
+    expect(passed.fts_terms).toEqual(['alphaFn', 'betaFn']);
     expect(passed.query).toBeUndefined();
   });
 

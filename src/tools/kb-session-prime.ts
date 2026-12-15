@@ -7,6 +7,8 @@ import { validateFilePaths } from '../services/knowledge/path-validation.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { extractBibleDemotions, tombstonedIds } from '../services/knowledge/bible-import.js';
 import { readyGraphFor } from './code-intelligence.js';
+import { splitPayload } from './code-intelligence-gitnexus.js';
+import { isTestPath } from './code-intelligence-tests.js';
 import type { KBEntry, MemoryProvider } from '../services/knowledge/types.js';
 import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
@@ -175,34 +177,34 @@ function toCanonicalKBEntry(e: CanonicalBibleEntry, via: string = 'canonical-bib
 
 // Pull neighbor symbol names out of a code-intelligence `context` result.
 // The provider returns a normal MCP result object -- a `content` array of text
-// blocks plus an optional `isError` flag -- whose text block (when the symbol
-// is found) is a JSON string of shape:
+// blocks plus an optional `isError` flag -- whose first text block (when the
+// symbol is found) is a JSON string of shape:
 //   { status, symbol, incoming: { calls: [{ name }] }, outgoing: { calls: [...] } }
-// (see docs/code-intelligence-child-surface.md). Parse defensively: isError,
-// missing/!array content, no text block, unparseable JSON, or an ambiguous
-// candidate response (no incoming/outgoing) all mean "no neighbors".
+// (see docs/code-intelligence-child-surface.md), followed by the child's
+// "\n\n---\n**Next:**..." hint, which splitPayload cuts off before parsing.
+// Parse defensively: isError, missing content, unparseable JSON, an ambiguous
+// candidate response (no incoming/outgoing) or an answer flagged as being
+// about a different symbol (resolution_mismatch) all mean "no neighbors".
+// File nodes, symbols in test files and plain lowercase words are dropped.
 function parseContextNeighbors(result: unknown): string[] {
   try {
-    if (!result || typeof result !== 'object') return [];
-    const r = result as { isError?: boolean; content?: unknown };
-    if (r.isError) return [];
-    if (!Array.isArray(r.content)) return [];
-    const textBlock = r.content.find(
-      (c): c is { type: string; text: string } =>
-        !!c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' &&
-        typeof (c as { text?: unknown }).text === 'string',
-    );
-    if (!textBlock) return [];
-    const parsed = JSON.parse(textBlock.text) as {
+    const parsed = splitPayload(result)?.payload as {
       incoming?: { calls?: unknown };
       outgoing?: { calls?: unknown };
-    };
+      resolution_mismatch?: unknown;
+    } | undefined;
+    if (!parsed || parsed.resolution_mismatch) return [];
     const names: string[] = [];
     for (const group of [parsed.incoming?.calls, parsed.outgoing?.calls]) {
       if (!Array.isArray(group)) continue;
       for (const call of group) {
-        const name = (call as { name?: unknown })?.name;
-        if (typeof name === 'string' && name.length > 0) names.push(name);
+        const { name, uid, filePath } = (call ?? {}) as { name?: unknown; uid?: unknown; filePath?: unknown };
+        // A whole file (uid File:...) or a symbol in a test file is not a code
+        // neighbour worth a KB lookup: on a real index they crowd out the rest.
+        if (typeof uid === 'string' && uid.startsWith('File:')) continue;
+        if (typeof filePath === 'string' && isTestPath(filePath)) continue;
+        // A plain lowercase word (run, context, query) matches unrelated KB entries.
+        if (typeof name === 'string' && name.length > 0 && !/^[a-z]+$/.test(name)) names.push(name);
       }
     }
     return names;
@@ -392,7 +394,10 @@ async function primeFrom(
   // `result` exactly as prime returned it -- no throw, no error text. Also
   // skipped when hint_symbols is empty/absent, and when the calling session's
   // repo has no ready index (readyGraphFor): without that check each symbol
-  // started an unscoped provider child and waited on it.
+  // started an unscoped provider child and waited on it. With a ready index
+  // each context() call runs the provider's per-call checks (readyGraphFor's
+  // doc): a not-found symbol costs one extra index query, and a reindex
+  // started mid-loop makes the remaining lookups fail fast (skipped).
   if (input.hint_symbols?.length) {
     try {
       const graph = await readyGraphFor();

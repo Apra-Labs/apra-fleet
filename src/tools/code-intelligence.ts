@@ -292,9 +292,14 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
  * tool (kb_session_prime's neighbour expansion): the calling session's own
  * repo and per-member provider, resolved as the code_* tools resolve them.
  * Null when an answer cannot come back promptly: provider 'none', a remote
- * member's folder, or no ready index. Unlike the code_* tools this never
- * schedules an index build -- the caller only enriches a result, and an
- * unscoped call with no index would start a provider child and wait on it.
+ * member's folder, or no ready index. This check itself only reads config and
+ * index state: unlike the code_* tools it never schedules a build for a
+ * missing or interrupted index (the caller only enriches a result). A call the
+ * caller then makes with the returned repo runs that provider's normal
+ * per-call checks, the same as code_context: for gitnexus, a freshness check
+ * after each answer that can start a background reindex when the index lags
+ * HEAD, and an index-integrity query on each "not found" answer that can
+ * request a rebuild of a corrupt index.
  */
 export async function readyGraphFor(self: CodeSelf = resolveCodeSelf()): Promise<{ provider: CodeIntelligenceProvider; repo: string } | null> {
   if (self.remote) return null;
