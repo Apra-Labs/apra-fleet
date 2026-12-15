@@ -14,10 +14,10 @@ describe('CI npm-publish job validation', () => {
     expect(workflowContent).toMatch(/^\s*npm-publish:/m);
   });
 
-  it('npm-publish job has needs: build-and-test', () => {
+  it('npm-publish job needs the build-and-test check of every OS', () => {
     const npmPublishSection = workflowContent.match(/npm-publish:[\s\S]*?(?=\n  [a-z-]+:|$)/)?.[0];
     expect(npmPublishSection).toBeDefined();
-    expect(npmPublishSection).toMatch(/needs:\s*(build-and-test|\[build-and-test\])/);
+    expect(npmPublishSection).toMatch(/needs:\s*\[build-and-test-ubuntu, build-and-test-macos, build-and-test-windows\]/);
   });
 
   it('npm-publish job has if: startsWith(github.ref, \'refs/tags/v\')', () => {
@@ -88,8 +88,12 @@ describe('CI npm-publish job validation', () => {
     expect(npmPublishSection).toMatch(/environment:\s*npm/);
   });
 
-  it('existing jobs (build-and-test, package, build-binary, sign-windows, release) still exist', () => {
-    expect(workflowContent).toMatch(/^\s*build-and-test:/m);
+  it('existing jobs (build-and-test checks, package, build-binary, sign-windows, release) still exist', () => {
+    // The branch ruleset requires these exact check names for pull requests
+    // and the merge queue.
+    for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
+      expect(workflowContent).toContain(`    name: build-and-test (${os})\n`);
+    }
     expect(workflowContent).toMatch(/^\s*package:/m);
     expect(workflowContent).toMatch(/^\s*build-binary:/m);
     expect(workflowContent).toMatch(/^\s*sign-windows:/m);

@@ -1,5 +1,9 @@
 import { defineConfig, defaultExclude } from 'vitest/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { hasNodeSqlite } from './tests/helpers/node-sqlite-capability.js';
+// @ts-expect-error -- plain .mjs helper shared with the test runners
+import { resolveLane, regressionExcludes, vitestLaneExcludes, VITEST_INCLUDE } from './scripts/test-lanes.mjs';
 
 // apra-fleet-ytfy.6: the KB subsystem (PR #305) is built on node:sqlite, a
 // Node builtin whose FTS5 support (which the KB schema/queries depend on)
@@ -31,19 +35,12 @@ const NODE_SQLITE_DEPENDENT_TESTS = [
   'tests/category.test.ts',
 ];
 
-// Slow pack/install proof (npm pack + npm install into a scratch consumer
-// project, 2-3 min on Windows): kept out of the default `npm test` / CI run
-// to stay inside the per-suite wall-clock budget. It runs in the nightly
-// install/upgrade proof workflow (.github/workflows/regression.yml, job
-// undici-pack-install), which sets APRA_RUN_PACK_INSTALL=1 to opt it back in.
-// The corrupt-index proof against a real gitnexus index needs a large repo and
-// takes 6-10 minutes: same workflow, job code-index-real-gitnexus, which
-// sets APRA_RUN_REAL_GITNEXUS=1.
-const NIGHTLY_ONLY_TESTS = [
-  ...(process.env.APRA_RUN_PACK_INSTALL === '1'
-    ? []
-    : ['tests/undici-pack-install.test.ts', 'tests/integration/stripped-pack-install.test.ts']),
-  ...(process.env.APRA_RUN_REAL_GITNEXUS === '1' ? [] : ['tests/code-index-corrupt-real-gitnexus.test.ts']),
+// Which files run: the test lane (APRA_TEST_LANE=core|full) and the env-gated
+// regression set, all defined in scripts/test-lanes.mjs.
+const lane = resolveLane(process.env);
+const LANE_EXCLUDES = [
+  ...regressionExcludes(process.env),
+  ...vitestLaneExcludes({ lane, platform: process.platform, root: path.dirname(fileURLToPath(import.meta.url)) }),
 ];
 
 const sqliteAvailable = hasNodeSqlite();
@@ -60,10 +57,10 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['tests/**/*.test.ts', 'packages/*/tests/**/*.test.ts'],
+    include: VITEST_INCLUDE,
     exclude: [
       ...defaultExclude,
-      ...NIGHTLY_ONLY_TESTS,
+      ...LANE_EXCLUDES,
       ...(sqliteAvailable ? [] : NODE_SQLITE_DEPENDENT_TESTS),
     ],
     setupFiles: ['tests/setup.ts'],

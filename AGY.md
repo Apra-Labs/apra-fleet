@@ -10,7 +10,8 @@ Read `README.md` in this repo for the full tool reference, installation, member 
 
 ```bash
 npm install && npm run build   # Build from source
-npm test                       # Unit tests (vitest + apra-fleet-se), wall-clock bounded
+npm test                       # Unit tests (vitest + apra-fleet-se), core lane, wall-clock bounded
+APRA_TEST_LANE=full npm test   # Every test file (what CI runs on each push to main)
 npm run build:binary           # Build single-executable binary
 node dist/index.js install     # Dev-mode install
 ```
@@ -25,6 +26,16 @@ tracked task's verification step. `test:slow` in `packages/apra-fleet-se`
 is a deliberate exception: it is a manual/regression-playbook lane invoked
 directly, not part of the `npm test` chain, so it is intentionally left
 unbounded by this rule.
+
+Test lanes (`scripts/test-lanes.mjs`): pull requests and the merge queue run
+the core lane; each push to main, release tags and `workflow_dispatch` run the
+full lane on all 3 OS, red on failure. The core lane leaves to the full lane
+the apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and,
+off Linux, an explicit reviewed list of OS-agnostic, non-security KB,
+memory-contract and code-index files. A new test file runs in both lanes on
+all 3 OS unless listed there. CI splits Windows and ubuntu into 2 shards
+(`APRA_TEST_SHARD=i/n`); the required `build-and-test (<os>)` checks pass only
+when every shard of that OS passed.
 
 ## Conventions
 

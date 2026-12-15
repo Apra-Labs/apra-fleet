@@ -11,7 +11,7 @@ import { isExempt } from '../../scripts/pack-stripped.mjs';
 // apra-fleet-kc3e.4 part B (slow, gated): runs the REAL pack script on the
 // built repo and smoke-installs the tarball. Needs `npm run build` and
 // `npm run dist-pm` first. Excluded from the default run by
-// vitest.config.ts NIGHTLY_ONLY_TESTS unless APRA_RUN_PACK_INSTALL=1; it runs
+// scripts/test-lanes.mjs REGRESSION_ONLY_VITEST unless APRA_RUN_PACK_INSTALL=1; it runs
 // in .github/workflows/regression.yml (job undici-pack-install).
 // Part A (tests/integration/stripped-pack.test.ts) is the repo-sources-only
 // proof that runs in every `npm test`.

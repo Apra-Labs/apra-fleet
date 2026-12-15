@@ -14,10 +14,10 @@
 //
 // This module defines the six cases ONCE and instantiates them twice -- once
 // per tuple. Both tuples remain covered: this is a de-duplication, not a
-// deletion of one side. Gate-specific cases that are NOT shared (e.g. phase1's
-// case (d), which exercises phase1's own resolveNestedSuiteTimeoutMs, and
-// phase3's resolveNestedSuiteTimeoutBudget sections) deliberately stay in
-// their own files -- only the six genuinely-identical cases live here.
+// deletion of one side. Gate-specific cases that are NOT shared (each gate's
+// (6c) section) deliberately stay in their own files -- only the six
+// genuinely-identical cases live here. Neither gate spawns nested suites any
+// more; the tuples are kept so the shared handler stays covered under both.
 //
 // Union-of-both semantics: where one copy asserted something the other did
 // not (phase3 pinned that the budget SOURCE reaches both branches' messages;
@@ -35,10 +35,9 @@ import { handleNestedSuiteSpawnResult as canonicalHandler } from './nested-suite
  * describe() block, bound to a single gate's (envVarName, budgetSource,
  * extraTimeoutGuidance) tuple.
  *
- * The caller passes its OWN imported `handler` binding -- the same reference
- * its runNestedSuite() invokes -- so every case here exercises that file's
- * real call path, and the identity case can prove that binding is the single
- * shared definition rather than a test-only copy.
+ * The caller passes its OWN imported `handler` binding, so the identity case
+ * can prove that binding is the single shared definition rather than a
+ * test-only copy.
  *
  * @param {object} opts
  * @param {string} opts.sectionLabel - section prefix for the describe title, e.g. '(6)' or '(6b)'
@@ -243,17 +242,16 @@ export function describeHandleNestedSuiteSpawnResultCases({
             assert.equal(result, undefined, 'success case should return undefined');
         });
 
-        test('the handler is the same function runNestedSuite uses (single definition, import-proven)', () => {
-            // Proof of single-definition identity: the calling gate's
-            // runNestedSuite invokes its own module-scope
-            // handleNestedSuiteSpawnResult binding directly, and that very
-            // binding is what it handed this factory as `handler`. Asserting
+        test('the handler is the single shared definition (import-proven)', () => {
+            // Proof of single-definition identity: the calling gate handed
+            // this factory its own module-scope handleNestedSuiteSpawnResult
+            // binding as `handler`. Asserting
             // it is strictly the same reference as this module's own import
             // from helpers/nested-suite-spawn.mjs proves BOTH gates run the
             // one shared definition -- if either had a copied/duplicated
             // test-only handler, a mutation of the shared module would not
             // propagate to its real calls and this equality would fail.
-            assert.equal(typeof handler, 'function', 'handleNestedSuiteSpawnResult must be imported at module scope for runNestedSuite to use');
+            assert.equal(typeof handler, 'function', 'handleNestedSuiteSpawnResult must be imported at module scope');
             assert.equal(
                 handler,
                 canonicalHandler,

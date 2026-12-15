@@ -8,6 +8,10 @@
 // workflow steps that re-run any of these suites. Exits non-zero if any
 // suite failed.
 //
+// Which files run is decided by the test lane (APRA_TEST_LANE=core|full,
+// default core) and optional shard (APRA_TEST_SHARD=i/n), both defined in
+// scripts/test-lanes.mjs.
+//
 // apra-fleet-qe83.3: bounded by a wall-clock timeout per suite (default 20
 // minutes on POSIX, 25 minutes on Windows, override with APRA_TEST_TIMEOUT_MS) so a hung suite (e.g. a
 // vitest run that never exits -- the linked bug, observed on Windows) cannot
@@ -33,6 +37,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
 import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
+import { resolveLane, resolveShard, fullLaneExtraSuites, suitesForShard, vitestLaneExcludes } from './test-lanes.mjs';
 
 // Every suite (and every process it spawns) runs against a per-run temp
 // HOME/USERPROFILE/APRA_FLEET_DATA_DIR/TMP and refuses the real profile -- see
@@ -67,16 +72,39 @@ const defaultSuites = [
     { name: 'vitest', cmd: npmCmd, args: ['exec', '--', 'vitest', 'run'] },
     { name: 'apra-fleet-client', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-client'] },
     { name: 'apra-fleet-workflow', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-workflow'] },
-    { name: 'apra-fleet-se', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-se'] },
+    { name: 'apra-fleet-se', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-se'], shardOne: true },
     { name: 'apra-fleet-gateway', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-gateway'] },
     // packages/apra-fleet-se/apra-pm is NOT an npm workspace, so it is
     // otherwise unreached by any --workspace(s) invocation above.
     { name: 'apra-pm', cmd: npmCmd, args: ['test', '--prefix', 'packages/apra-fleet-se/apra-pm'] },
 ];
 
+// Lane (APRA_TEST_LANE) and shard (APRA_TEST_SHARD) selection: see
+// scripts/test-lanes.mjs. The lane reaches vitest.config.ts and
+// packages/apra-fleet-se/scripts/run-tests.mjs through the inherited env.
+const lane = resolveLane(process.env);
+const shard = resolveShard(process.env);
+const laneSuites = lane === 'full'
+    ? [...defaultSuites, ...fullLaneExtraSuites(process.platform).map((s) => ({ ...s, shardOne: true }))]
+    : defaultSuites;
 const suites = process.env.APRA_TEST_SUITES_JSON
     ? JSON.parse(process.env.APRA_TEST_SUITES_JSON)
-    : defaultSuites;
+    : suitesForShard(laneSuites, shard);
+if (suites.length === 0) {
+    console.error('\n> the test lane and shard select no suite: nothing would run\n');
+    process.exit(1);
+}
+{
+    const left = vitestLaneExcludes({ lane, platform: process.platform, root: path.join(import.meta.dirname, '..') }).length;
+    console.log(
+        `\n> test lane: ${lane}${shard ? `, shard ${shard.index}/${shard.count}` : ''} on ${process.platform}` +
+        (lane === 'core'
+            ? ` -- leaves ${left} vitest file(s) and the apra-fleet-se real bd/git/repo files to the full lane;` +
+              ' run APRA_TEST_LANE=full npm test to include them'
+            : ' -- every test file') +
+        `\n> suites: ${suites.map((s) => s.name).join(', ')}\n`,
+    );
+}
 
 // apra-fleet-qe83.4: test-only escape hatch that makes killTree()/child.kill()
 // no-ops, so a test can simulate "taskkill is unavailable/denied, or the

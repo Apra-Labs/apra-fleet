@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 // incremental analyze, and ask for a symbol of a file that was not edited.
 // Generated repos of 85, 2601 and 9201 nodes did not reproduce the corruption, so this
 // needs a large real repo and takes about 6-10 minutes: it is opted in with
-// APRA_RUN_REAL_GITNEXUS=1 (vitest.config.ts; the nightly regression.yml job
+// APRA_RUN_REAL_GITNEXUS=1 (scripts/test-lanes.mjs; the nightly regression.yml job
 // code-index-real-gitnexus sets it), and is out of the default `npm test`.
 //
 // Isolation: the clone lives in one scratch dir removed in afterAll; gitnexus's
