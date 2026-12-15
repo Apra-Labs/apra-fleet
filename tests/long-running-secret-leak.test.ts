@@ -12,6 +12,7 @@
  * HOME; nothing reads a real data dir.
  */
 import { execFileSync, execSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,7 +49,9 @@ import { resolveGitBashPath } from '../src/os/windows-gitbash.js';
 
 // A quote, a double quote and a space: the escaped form a shell echoes back
 // differs from the raw value.
-const FAKE = `fake-it's a "test" value-0451`;
+// MARK is unique per run, so a match can only be this value.
+const MARK = crypto.randomBytes(16).toString('hex');
+const FAKE = `fake-it's a "test" value-${MARK}`;
 
 function decodeLaunch(cmd: string): string {
   const m = cmd.match(/(?:^| )powershell -EncodedCommand (\S+)$/);
@@ -124,7 +127,7 @@ describe('long_running resolves the member shell as plain execute_command does',
     mockExecCommand.mockRejectedValueOnce(new Error(`relayed: syntax error near ${escapeShellArgInner(FAKE)}`));
     const result = await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, long_running: true, timeout_s: 5 } as any);
     const text = JSON.stringify(result);
-    expect(text).not.toContain('0451');
+    expect(text).not.toContain(MARK);
     expect(text).toContain('[REDACTED]');
   });
 
@@ -135,13 +138,15 @@ describe('long_running resolves the member shell as plain execute_command does',
     mockExecCommand.mockRejectedValue(new Error(`relayed command failed: bash: line 1: ${escapeShellArgInner(FAKE)}: command not found`));
     const result = await executeCommand({ member_id: member.id, command: `{{secret.${name}}}`, timeout_s: 5 } as any);
     const text = JSON.stringify(result);
-    expect(text).not.toContain('0451');
+    expect(text).not.toContain(MARK);
     expect(text).toContain('[REDACTED]');
   });
 
   it('no stored state holds the value after a launch: data dir, temp HOME/APPDATA/LOCALAPPDATA', async () => {
     const member = makeTestAgent({ os: 'windows', shell: 'gitbash' } as any);
     addAgent(member);
+    // Only files this test wrote or changed are scanned (the data dir is shared by the run).
+    const startedAt = Date.now() - 1000;
     await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, long_running: true, timeout_s: 5 } as any);
     // The data dir is the per-run sandbox; the others only when they are temp dirs.
     const tmp = path.resolve(os.tmpdir()).toLowerCase();
@@ -156,9 +161,11 @@ describe('long_running resolves the member shell as plain execute_command does',
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, e.name);
         if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p, depth + 1); continue; }
-        if (!e.isFile() || fs.statSync(p).size > 5_000_000) continue;
+        if (!e.isFile()) continue;
+        const st = fs.statSync(p);
+        if (st.size > 5_000_000 || st.mtimeMs < startedAt) continue;
         const body = fs.readFileSync(p, 'utf-8');
-        if (body.includes('0451')) hits.push(p);
+        if (body.includes(MARK)) hits.push(p);
       }
     };
     for (const r of roots) walk(r, 0);
@@ -194,7 +201,7 @@ describe('monitor_task logTail', () => {
     });
     const out = JSON.parse(await monitorTask({ member_id: member.id, task_id: taskId } as any));
     expect(out.logTail).toContain('[REDACTED]');
-    expect(out.logTail).not.toContain('0451');
+    expect(out.logTail).not.toContain(MARK);
   });
 });
 
@@ -239,9 +246,9 @@ describe.runIf(hasPowerShell && !!gitBash)('live: Windows wrapper, gitbash membe
     const r = runWindowsWrapper('task-lrgb' + Date.now().toString(36), cmd, 'bash', gitBash);
     expect(r.log).toMatch(/syntax error/);
     expect(r.log).toContain('[REDACTED]');
-    expect(r.log).not.toContain('0451');
+    expect(r.log).not.toContain(MARK);
     expect(JSON.parse(r.status).status).toBe('failed');
-    expect(r.status).not.toContain('0451');
+    expect(r.status).not.toContain(MARK);
     expect(r.files).not.toContain('main.cmd');
     expect(r.files).not.toContain('run.ps1');
   }, 60_000);
@@ -258,7 +265,7 @@ describe.runIf(hasPowerShell)('live: Windows wrapper, PowerShell member', () => 
     const cmd = `echo '${FAKE.replace(/'/g, "''")}' (`;
     const r = runWindowsWrapper('task-lrps' + Date.now().toString(36), cmd, 'powershell');
     expect(r.log).toMatch(/parse error at line 1/);
-    expect(r.log).not.toContain('0451');
+    expect(r.log).not.toContain(MARK);
     expect(JSON.parse(r.status).status).toBe('failed');
   }, 60_000);
 
@@ -266,7 +273,7 @@ describe.runIf(hasPowerShell)('live: Windows wrapper, PowerShell member', () => 
     const cmd = `Write-Output 'value=${FAKE.replace(/'/g, "''")}'`;
     const r = runWindowsWrapper('task-lrpo' + Date.now().toString(36), cmd, 'powershell');
     expect(r.log).toContain('value=[REDACTED]');
-    expect(r.log).not.toContain('0451');
+    expect(r.log).not.toContain(MARK);
     expect(JSON.parse(r.status).status).toBe('completed');
   }, 60_000);
 });
@@ -291,11 +298,11 @@ describe.runIf(!!posixBash)('live: POSIX wrapper', () => {
     const log = fs.readFileSync(path.join(taskDir, 'task.log'), 'utf-8');
     expect(log).toContain('v=[REDACTED]');
     expect(log).toMatch(/syntax error/);
-    expect(log).not.toContain('0451');
+    expect(log).not.toContain(MARK);
     const status = fs.readFileSync(path.join(taskDir, 'status.json'), 'utf-8');
     expect(JSON.parse(status).status).toBe('failed');
     for (const f of fs.readdirSync(taskDir)) {
-      expect(fs.readFileSync(path.join(taskDir, f), 'utf-8')).not.toContain('0451');
+      expect(fs.readFileSync(path.join(taskDir, f), 'utf-8')).not.toContain(MARK);
     }
   }, 60_000);
 });
