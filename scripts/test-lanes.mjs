@@ -77,7 +77,8 @@ export const FULL_ONLY_VITEST = [
  * default. Only clearly OS-independent, non-security files belong here: each
  * was reviewed, and its reason says what it tests. None of them tests auth,
  * tokens or secrets, permissions or grants, shell quoting or escaping,
- * install or hooks, path shape (absolute, relative, traversal), or
+ * install or hooks, scope or isolation (member, repo, tenant), path shape
+ * (absolute, relative, traversal), or
  * Windows-specific behaviour, and none touches files outside its temp
  * sqlite DB. tests/test-lanes.test.ts fails an entry whose code or test
  * titles show any of that (UBUNTU_ONLY_CODE_DISQUALIFIER,
@@ -88,10 +89,8 @@ export const UBUNTU_ONLY_IN_CORE_VITEST = [
     { file: 'tests/knowledge/http-provider-connection-codes.test.ts', reason: 'maps socket error codes to typed KB errors; no auth, no fs' },
     { file: 'tests/knowledge/kb-capture-gate.test.ts', reason: 'confidence clamp on capture; sqlite logic only' },
     { file: 'tests/knowledge/kb-capture.test.ts', reason: 'capture add/update/none decisions; sqlite logic only' },
-    { file: 'tests/knowledge/kb-commit-cli.test.ts', reason: 'argument parsing for the kb commit CLI; pure function' },
     { file: 'tests/knowledge/kb-confidence-default.test.ts', reason: 'default confidence filter on query/list/prime; sqlite logic only' },
     { file: 'tests/knowledge/kb-decay.test.ts', reason: 'confidence decay by last access; sqlite logic only' },
-    { file: 'tests/knowledge/kb-demote-http.test.ts', reason: 'demote route selection by server capabilities; local test server, no auth' },
     { file: 'tests/knowledge/kb-directives-cli.test.ts', reason: 'directives CLI list/approve output; sqlite logic only' },
     { file: 'tests/knowledge/kb-embedder-startup-load.test.ts', reason: 'background embedder load and retry timing; in-process stub model' },
     { file: 'tests/knowledge/kb-feedback.test.ts', reason: 'feedback flags and notes on an entry; sqlite logic only' },
@@ -113,10 +112,10 @@ export const UBUNTU_ONLY_IN_CORE_VITEST = [
     { file: 'tests/memory-contract-response-envelope.test.ts', reason: 'tool response envelope schema validation; schema only' },
 ];
 
-export const UBUNTU_ONLY_CODE_DISQUALIFIER = /token_encrypted|encryptPassword|\bsecret|"token"|authorization|bearer|isAbsolute|process\.platform|win32|\bshell\b|kb_maintainer|\bgrant/i;
+export const UBUNTU_ONLY_CODE_DISQUALIFIER = /GIT_HEAVY_TIMEOUT_MS|token_encrypted|encryptPassword|\bsecret|"token"|authorization|bearer|isAbsolute|process\.platform|win32|\bshell\b|kb_maintainer|\bgrant/i;
 /** Case-sensitive: a file that mentions Windows (comments included) handles it somewhere. */
 export const UBUNTU_ONLY_WINDOWS_MENTION = /\bWindows\b/;
-export const UBUNTU_ONLY_TITLE_DISQUALIFIER = /bearer|authoriz|grant|secret|password|encrypt|decrypt|credential|shell|inject|escap|quot(e|ing)|traversal|absolute|outside the repo|win32|windows|install|hook|chmod|permission|redact|forg|\b40[13]\b|integrity|checksum|sha256|never the file content/i;
+export const UBUNTU_ONLY_TITLE_DISQUALIFIER = /bearer|authoriz|grant|secret|password|encrypt|decrypt|credential|shell|inject|escap|quot(e|ing)|traversal|absolute|outside the repo|win32|windows|install|hook|chmod|permission|redact|forg|\b40[13]\b|integrity|checksum|sha256|never the file content|isolat|cross-(tenant|repo|project)|tenant|\bscop(e|ing)|member session|\bMEMBER\b|not visible from|per repo|across repos/i;
 
 /** apra-fleet-se discovery glob, relative to the package root. */
 export const SE_TEST_GLOB = 'test/*.test.mjs';

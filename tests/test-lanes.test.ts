@@ -105,6 +105,8 @@ describe('test lanes: every test file runs somewhere', () => {
       'tests/knowledge/kb-stats.test.ts',
       'tests/knowledge/kb-bible-v2.test.ts',
       'tests/knowledge/kb-hash-anchor-sites.test.ts',
+      'tests/knowledge/kb-demote-http.test.ts',
+      'tests/knowledge/kb-repo-isolation.test.ts',
     ]) {
       expect(win, `${kept} must not be left out of the core lane off Linux`).not.toContain(kept);
     }
@@ -131,6 +133,11 @@ describe('test lanes: every test file runs somewhere', () => {
     expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test('path.isAbsolute(p)')).toBe(true);
     expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test("const secret = 'sk-x'")).toBe(true);
     expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('names the path and a fixed reason, never the file content')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('project slug resolution keeps repo isolation')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('a MEMBER session read stays in its scope')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('no cross-tenant leak')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('KB provider scoping')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('an entry captured for repo A is not visible from repo B')).toBe(true);
     expect(lanes.UBUNTU_ONLY_WINDOWS_MENTION.test('// Windows cannot unlink an open file')).toBe(true);
   });
 
