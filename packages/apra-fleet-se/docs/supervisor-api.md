@@ -344,8 +344,8 @@ These are two different operator actions, easy to confuse:
   this to recover a wedged reservation whose child is
   unresponsive to the cooperative stop, or already gone but never observed
   as released. It records a `force-released` history event and echoes back
-  enough of the original launch (`branch`, `base`, `goal`, `childPid`,
-  whether the kill landed) that a dashboard "Restart" control can replay the
+  enough of the original launch (`branch`, `base`, `goal`, `maxCycles`,
+  `dispatchTimeoutS`, `childPid`, whether the kill landed) that a dashboard "Restart" control can replay the
   same `POST /api/sprints` request without a separate lookup.
 - For an id WITH a ledger entry, force-release touches only this
   supervisor's own ledger (the child, when it exits, releases its own
