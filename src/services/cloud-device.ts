@@ -8,7 +8,7 @@
  *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
- *    {facts?, health?, memberStatus?} -> {serverTime, ignored?, minAgentVersion?}.
+ *    {facts?, health?} -> {serverTime, ignored?, minAgentVersion?}.
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
  *    heartbeat then falls back to the body that cloud accepts (see
@@ -22,8 +22,6 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
-import { getAllAgents } from './registry.js';
-import { readAllMemberStatuses } from './statusline.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
@@ -184,10 +182,7 @@ export async function readCloudError(response: Response): Promise<{ code: string
 
 /** A provider name the cloud stores: 1-64 of letters, digits, dot, dash or underscore. */
 const PROVIDER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
-/** A member id the cloud stores as a memberStatus key. */
-const MEMBER_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_LLM_PROVIDERS = 20;
-const MAX_MEMBER_STATUS = 500;
 
 /**
  * The LLM providers apra-fleet was installed for on this device
@@ -314,31 +309,6 @@ export function createHealthSampler(deps: HealthProbeDeps = realHealthProbeDeps)
   };
 }
 
-export type MemberRunStatus = 'busy' | 'idle' | 'unknown';
-
-/**
- * Run status of the members that run on this device (local members), from
- * the same per-member status the statusline shows: busy, idle, or unknown
- * for anything else (offline, a stall). Remote members are reported by
- * their own device. Keyed by member id.
- */
-export function collectMemberStatus(
-  agents: () => { id: string; agentType?: string }[] = getAllAgents,
-  statuses: () => Record<string, string> = readAllMemberStatuses,
-): Record<string, MemberRunStatus> {
-  const saved = statuses();
-  const out: Record<string, MemberRunStatus> = {};
-  let n = 0;
-  for (const a of agents()) {
-    if (a.agentType !== 'local' || !MEMBER_ID_RE.test(a.id)) continue;
-    if (n >= MAX_MEMBER_STATUS) break;
-    const base = (saved[a.id] ?? 'idle').replace(/\(.*\)$/, '');
-    out[a.id] = base === 'busy' || base === 'idle' ? base : 'unknown';
-    n++;
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // Heartbeat loop.
 // ---------------------------------------------------------------------------
@@ -349,8 +319,6 @@ export interface HeartbeatDeps {
   collectFacts(): DeviceFacts;
   /** Health block for this beat; omitted when absent, undefined or it throws. */
   collectHealth?(): Promise<DeviceHealth | undefined>;
-  /** memberStatus for this beat; omitted when absent or it throws. */
-  collectMemberStatus?(): Record<string, MemberRunStatus>;
   log(msg: string): void;
   setInterval(fn: () => void, ms: number): { unref?(): void };
   clearInterval(handle: unknown): void;
@@ -386,11 +354,11 @@ async function readIgnored(response: Response): Promise<string[]> {
  * Builds the beat function shared by the server loop and `apra-fleet join`.
  *
  * Body: facts on the first accepted beat per credential and when they
- * change; health and memberStatus on every beat (latest only).
+ * change; health on every beat (latest only).
  *
  * An older cloud validates the body strictly and refuses unknown fields with
  * a 400. On a 400 the same beat is re-sent at once in that cloud's shape
- * (facts without llmProviders, no health, no memberStatus), so the device
+ * (facts without llmProviders, no health), so the device
  * stays Connected; the full body is tried again after LEGACY_RETRY_MS.
  * Every other non-2xx is logged once per failure streak and retried on the
  * next interval. A 401/403 means the credential was revoked or replaced:
@@ -438,8 +406,6 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       try { facts = deps.collectFacts(); } catch { facts = undefined; }
       let health: DeviceHealth | undefined;
       try { health = deps.collectHealth ? await deps.collectHealth() : undefined; } catch { health = undefined; }
-      let memberStatus: Record<string, MemberRunStatus> | undefined;
-      try { memberStatus = deps.collectMemberStatus?.(); } catch { memberStatus = undefined; }
 
       // The shape an older, strict cloud accepts: facts with no provider list, nothing else.
       const legacyFacts = facts ? { ...facts, llmProviders: [] } : undefined;
@@ -451,7 +417,6 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       const fullBody = {
         ...(sendFacts ? { facts } : {}),
         ...(health ? { health } : {}),
-        ...(memberStatus ? { memberStatus } : {}),
       };
 
       let legacy = now() < legacyUntil;
@@ -475,7 +440,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
           legacy = true;
           legacyUntil = now() + LEGACY_RETRY_MS;
           response = await sendLegacy();
-          if (response.ok) deps.log('cloud heartbeat: the cloud refused the extended body (400); sending the basic body (providers, health and member status omitted)');
+          if (response.ok) deps.log('cloud heartbeat: the cloud refused the extended body (400); sending the basic body (providers and health omitted)');
         }
       } catch (err: any) {
         fail(err?.message ?? String(err));
@@ -538,7 +503,6 @@ export const realHeartbeatDeps = (log: (msg: string) => void): HeartbeatDeps => 
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,
   collectHealth: createHealthSampler(),
-  collectMemberStatus: () => collectMemberStatus(),
   log,
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),

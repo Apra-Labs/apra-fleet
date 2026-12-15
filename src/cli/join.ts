@@ -153,7 +153,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
-  // First heartbeat now, so providers, health and member status show at once
+  // First heartbeat now, so providers and health show at once
   // instead of after the running server's next tick. Never fails the join.
   await sendHeartbeatOnce({
     ...realHeartbeatDeps(() => {}),

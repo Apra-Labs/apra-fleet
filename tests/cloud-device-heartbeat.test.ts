@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   HEARTBEAT_INTERVAL_MS,
   LEGACY_RETRY_MS,
-  collectMemberStatus,
   createHealthSampler,
   installedLlmProviders,
   startDeviceHeartbeat,
@@ -160,7 +159,6 @@ const FULL_FACTS: DeviceFacts = { ...FACTS, llmProviders: [{ provider: 'claude' 
 function makeFullDeps(fetchImpl: ReturnType<typeof vi.fn>) {
   const made = makeDeps(fetchImpl, () => CREDS, () => FULL_FACTS);
   made.deps.collectHealth = async () => HEALTH;
-  made.deps.collectMemberStatus = () => ({ 'm-1': 'busy', 'm-2': 'idle' });
   return made;
 }
 
@@ -170,14 +168,14 @@ function strictCloud() {
     const body = JSON.parse(init.body);
     const keysOk = Object.keys(body).every((k) => k === 'facts' || k === 'memberStatus');
     const providersOk = (body.facts?.llmProviders ?? []).every((p: any) => ['claude', 'agy', 'opencode'].includes(p.provider));
-    return keysOk && providersOk && !body.memberStatus
+    return keysOk && providersOk
       ? { ok: true, status: 200 }
       : { ok: false, status: 400 };
   });
 }
 
-describe('heartbeat body: providers, health, member status', () => {
-  it('sends facts with llmProviders, health and memberStatus on the first beat; health and memberStatus on every beat', async () => {
+describe('heartbeat body: providers and health', () => {
+  it('sends facts with llmProviders and health on the first beat, health on every beat, and no memberStatus', async () => {
     const fetchMock = ok();
     const { deps } = makeFullDeps(fetchMock);
     const hb = startDeviceHeartbeat(deps);
@@ -185,10 +183,9 @@ describe('heartbeat body: providers, health, member status', () => {
     expect(bodyOf(fetchMock, 0)).toEqual({
       facts: FULL_FACTS,
       health: HEALTH,
-      memberStatus: { 'm-1': 'busy', 'm-2': 'idle' },
     });
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
-    expect(bodyOf(fetchMock, 1)).toEqual({ health: HEALTH, memberStatus: { 'm-1': 'busy', 'm-2': 'idle' } });
+    expect(bodyOf(fetchMock, 1)).toEqual({ health: HEALTH });
     hb.stop();
   });
 
@@ -196,7 +193,6 @@ describe('heartbeat body: providers, health, member status', () => {
     const fetchMock = ok();
     const { deps, log } = makeFullDeps(fetchMock);
     deps.collectHealth = async () => { throw new Error('probe broke'); };
-    deps.collectMemberStatus = () => { throw new Error('registry broke'); };
     const hb = startDeviceHeartbeat(deps);
     await vi.advanceTimersByTimeAsync(0);
     expect(bodyOf(fetchMock, 0)).toEqual({ facts: FULL_FACTS });
@@ -246,7 +242,7 @@ describe('heartbeat reply handling', () => {
     deps.now = () => t;
     const hb = startDeviceHeartbeat(deps);
     await vi.advanceTimersByTimeAsync(0);
-    // Full body refused, then the basic body (no providers, health or member status) accepted in the same beat.
+    // Full body refused, then the basic body (no providers or health) accepted in the same beat.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(bodyOf(fetchMock, 1)).toEqual({ facts: { ...FULL_FACTS, llmProviders: [] } });
     expect(log).toHaveBeenCalledTimes(1);
@@ -292,19 +288,7 @@ describe('health sampler', () => {
   });
 });
 
-describe('member status and providers', () => {
-  it('reports local members only, mapping the statusline status to busy, idle or unknown', () => {
-    const agents = () => [
-      { id: 'a', agentType: 'local' },
-      { id: 'b', agentType: 'local' },
-      { id: 'c', agentType: 'local' },
-      { id: 'd', agentType: 'local' },
-      { id: 'r', agentType: 'remote' },
-    ];
-    const statuses = () => ({ a: 'busy(02:14)', b: 'offline', c: 'idle', r: 'busy' });
-    expect(collectMemberStatus(agents, statuses)).toEqual({ a: 'busy', b: 'unknown', c: 'idle', d: 'idle' });
-  });
-
+describe('providers', () => {
   it('lists the providers apra-fleet is installed for, skipping unsafe names', () => {
     expect(installedLlmProviders(() => ({ providers: { claude: {}, codex: {}, 'bad name': {} } })))
       .toEqual([{ provider: 'claude' }, { provider: 'codex' }]);

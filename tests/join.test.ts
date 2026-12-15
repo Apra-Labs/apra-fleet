@@ -78,7 +78,7 @@ describe('apra-fleet join --key', () => {
     const body = JSON.parse(init.body);
     expect(body.facts.llmProviders).toEqual(expect.any(Array));
     expect(body.health).toEqual(expect.objectContaining({ memTotalBytes: expect.any(Number), sampledAt: expect.any(Number) }));
-    expect(body.memberStatus).toEqual({});
+    expect(body).not.toHaveProperty('memberStatus');
     expect(process.exitCode).toBe(0);
   });
 
