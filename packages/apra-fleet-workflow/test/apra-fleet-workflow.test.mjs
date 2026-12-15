@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { FleetWorkflow } from '../src/workflow/index.mjs';
+import { CancelledError } from '../src/workflow/errors.mjs';
 import { createSchemaValidatedFakeApi } from './schema-validated-fake-api.mjs';
 
 // apra-fleet-j918.8.11: every `new FleetWorkflow({})` in THIS file passes a
@@ -269,6 +270,46 @@ describe('FleetWorkflow.createContext()', () => {
 // (not `{}`) so a rename or a newly-required/dropped field on the real
 // execute_prompt/execute_command MCP tools (src/tools/*) makes these tests
 // fail loudly instead of silently continuing to pass against a stale shape.
+describe('FleetWorkflow dispatch cancellation', () => {
+    for (const [primitive, dispatch] of [['agent', 'executePrompt'], ['command', 'executeCommand']]) {
+        for (const source of ['operator stop', 'caller abort']) {
+            test(`${primitive} with a caller signal honors ${source}`, async () => {
+                const caller = new AbortController();
+                const started = Promise.withResolvers();
+                const wf = new FleetWorkflow({
+                    [dispatch]({ signal }) {
+                        return new Promise((_resolve, reject) => {
+                            signal.addEventListener('abort', () => {
+                                reject(Object.assign(new Error('Dispatch aborted'), { code: 'ABORTED' }));
+                            }, { once: true });
+                            started.resolve(signal);
+                        });
+                    }
+                });
+                const run = wf.runWithContext({}, (ctx) => ctx[primitive]('task', {
+                    member_name: 'worker', signal: caller.signal
+                }));
+                const cancelled = assert.rejects(run, CancelledError);
+
+                try {
+                    const signal = await started.promise;
+                    assert.strictEqual(signal.aborted, false);
+                    if (source === 'operator stop') {
+                        wf.requestStop('Stopped by operator');
+                        assert.strictEqual(caller.signal.aborted, false);
+                    } else {
+                        caller.abort();
+                    }
+                    assert.strictEqual(signal.aborted, true, `${source} must abort the pending dispatch`);
+                } finally {
+                    caller.abort();
+                    await cancelled;
+                }
+            });
+        }
+    }
+});
+
 describe('FleetWorkflow.agent()/command() against a schema-validated fleetApi', () => {
     test('agent() builds a payload that still matches the real execute_prompt tool schema', async () => {
         const fakeApi = createSchemaValidatedFakeApi();
