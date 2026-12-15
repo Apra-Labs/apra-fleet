@@ -40,7 +40,8 @@
 // (process-identity.mjs); any other live pid is refused, loudly, never killed.
 //
 // apra-fleet-3i3.3: forceRelease()'s return now ALSO echoes the released
-// entry's branch/base/goal/maxCycles/dispatchTimeoutS (in addition to the members/issueRoots history.
+// entry's branch/base/goal/maxCycles/dispatchTimeoutS/tierPolicy/
+// tierOverrides (in addition to the members/issueRoots history.
 // record() already echoed) -- release() deletes the whole ledger entry, so
 // this is the last point they are readable. The Sprint Stack's new Restart
 // control (dashboard.mjs) is a client-side, two-step flow: it calls THIS
@@ -219,7 +220,8 @@ export function createReconciler(deps = {}) {
      * @returns {Promise<object>} the recorded history event, plus `childPid`,
      *   `killed` (whether the kill signal was believed to land; null when
      *   there was no recorded childPid to kill), and (apra-fleet-3i3.3) the
-     *   released entry's `branch`/`base`/`goal`/`maxCycles`/`dispatchTimeoutS`
+     *   released entry's `branch`/`base`/`goal`/`maxCycles`/`dispatchTimeoutS`/
+     *   `tierPolicy`/`tierOverrides`
      *   (each `null` when the entry never persisted it -- a pre-3i3.2 legacy
      *   entry, or an omitted launch field)
      */
@@ -253,10 +255,13 @@ export function createReconciler(deps = {}) {
         const branch = entry.branch ?? null;
         const base = entry.base ?? null;
         const goal = entry.goal ?? null;
-        // The launch's maxCycles / dispatchTimeoutS, so a Restart relaunches
-        // with them instead of the engine defaults (null when not set).
+        // The launch's maxCycles / dispatchTimeoutS / tierPolicy /
+        // tierOverrides, so a Restart relaunches with them instead of the
+        // engine defaults (null when not recorded).
         const maxCycles = entry.maxCycles ?? null;
         const dispatchTimeoutS = entry.dispatchTimeoutS ?? null;
+        const tierPolicy = entry.tierPolicy ?? null;
+        const tierOverrides = entry.tierOverrides ?? null;
         await ledger.release(sprintId);
         const recorded = await history.record({
             sprintId,
@@ -274,7 +279,7 @@ export function createReconciler(deps = {}) {
             ...(typeof killed === 'boolean' ? { killed } : {}),
             ...(killRefused ? { killRefused } : {}),
         });
-        return { ...recorded, childPid, killed, ...(killRefused ? { killRefused } : {}), branch, base, goal, maxCycles, dispatchTimeoutS, name: entry.name ?? null };
+        return { ...recorded, childPid, killed, ...(killRefused ? { killRefused } : {}), branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy, tierOverrides, name: entry.name ?? null };
     }
 
     /**

@@ -15,7 +15,8 @@ import { SPRINT_RESTART_SCRIPT } from '../src/supervisor/dashboard.mjs';
 
 // The dashboard Restart (force-release, then POST /api/sprints rebuilt from
 // the force-release response) relaunches with the original launch's
-// maxCycles and dispatchTimeoutS, not the engine defaults. Runs the real
+// maxCycles, dispatchTimeoutS, tierPolicy and tierOverrides, not the engine
+// defaults. Runs the real
 // embedded SPRINT_RESTART_SCRIPT against the real routes.
 
 function mockReq(method, url, body) {
@@ -115,12 +116,13 @@ async function clickRestart(supervisor, sprintId) {
 }
 
 describe('dashboard Restart keeps the launch budgets', () => {
-    test('a sprint launched with maxCycles and dispatchTimeoutS restarts with both', async () => {
+    test('a sprint launched with maxCycles, dispatchTimeoutS, tierPolicy and tierOverrides restarts with all four', async () => {
         const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'rst-'));
         try {
             const { ledger, supervisor, captured } = await harness(dir);
             const launched = await call(supervisor, 'POST', '/api/sprints', {
                 issue: 'PROJ-1', members: ['a'], branch: 'feat/x', base: 'main', goal: 'P1', maxCycles: 3, dispatchTimeoutS: 14400,
+                tierPolicy: 'economy', tierOverrides: { doerCeiling: 'standard' },
             });
             assert.equal(launched.status, 201, JSON.stringify(launched.json));
 
@@ -129,13 +131,19 @@ describe('dashboard Restart keeps the launch budgets', () => {
             assert.equal(posts[0].r.status, 201, JSON.stringify(posts[0].r.json));
             assert.equal(posts[0].body.maxCycles, 3);
             assert.equal(posts[0].body.dispatchTimeoutS, 14400);
+            assert.equal(posts[0].body.tierPolicy, 'economy');
+            assert.deepEqual(posts[0].body.tierOverrides, { doerCeiling: 'standard' });
 
             const args = captured[1].args;
             assert.equal(args[args.indexOf('--max-cycles') + 1], '3');
             assert.equal(args[args.indexOf('--dispatch-timeout-s') + 1], '14400');
+            assert.equal(args[args.indexOf('--tier-policy') + 1], 'economy');
+            assert.deepEqual(JSON.parse(args[args.indexOf('--tier-overrides') + 1]), { doerCeiling: 'standard' });
             const relaunched = ledger.get(posts[0].r.json.sprintId);
             assert.equal(relaunched.maxCycles, 3);
             assert.equal(relaunched.dispatchTimeoutS, 14400);
+            assert.equal(relaunched.tierPolicy, 'economy');
+            assert.deepEqual(relaunched.tierOverrides, { doerCeiling: 'standard' });
         } finally {
             await fsp.rm(dir, { recursive: true, force: true });
         }
@@ -155,6 +163,10 @@ describe('dashboard Restart keeps the launch budgets', () => {
             assert.equal('dispatchTimeoutS' in posts[0].body, false);
             assert.equal(captured[1].args.includes('--max-cycles'), false);
             assert.equal(captured[1].args.includes('--dispatch-timeout-s'), false);
+            assert.equal('tierOverrides' in posts[0].body, false);
+            assert.equal(captured[1].args.includes('--tier-overrides'), false);
+            // The default policy is resolved at launch, so the restart keeps the same one.
+            assert.equal(captured[1].args[captured[1].args.indexOf('--tier-policy') + 1], captured[0].args[captured[0].args.indexOf('--tier-policy') + 1]);
         } finally {
             await fsp.rm(dir, { recursive: true, force: true });
         }

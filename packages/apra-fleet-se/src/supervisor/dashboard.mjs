@@ -677,6 +677,8 @@ export const SPRINT_RESTART_SCRIPT = `
             // back to the engine defaults.
             if (Number.isInteger(audit.maxCycles)) body.maxCycles = audit.maxCycles;
             if (Number.isInteger(audit.dispatchTimeoutS)) body.dispatchTimeoutS = audit.dispatchTimeoutS;
+            if (typeof audit.tierPolicy === 'string' && audit.tierPolicy) body.tierPolicy = audit.tierPolicy;
+            if (audit.tierOverrides && typeof audit.tierOverrides === 'object' && !Array.isArray(audit.tierOverrides)) body.tierOverrides = audit.tierOverrides;
             fetch('/api/sprints', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
