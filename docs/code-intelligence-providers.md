@@ -27,17 +27,36 @@ provider is selected via a config file rather than being hardcoded, so a
 second implementation can be added and switched to without touching the tool
 handlers.
 
-Rationale for the abstraction: the fleet's code intelligence today depends on
-a single third-party tool (GitNexus). GitNexus is not Apache 2.0 / MIT / BSD
-licensed, which is a constraint for downstream distribution. The provider
-interface exists so an alternative, permissively-licensed backend can be
-swapped in as the default without changing any call site -- every consumer
-goes through `PROVIDERS[name]`, never through a concrete class directly.
+Every consumer goes through `PROVIDERS[name]`, never through a concrete
+class directly, so a provider can be swapped without changing any call site.
+
+## How GitNexus is used, and turning it off
+
+`apra-fleet install` selects the `gitnexus` provider. GitNexus is a separate
+third-party project (https://github.com/abhigyanpatwari/GitNexus) under the
+PolyForm Noncommercial License 1.0.0
+(https://github.com/abhigyanpatwari/GitNexus/blob/main/LICENSE); apra-fleet
+does not bundle it. The license covers non-commercial use, so check its terms
+before using code intelligence commercially, or turn it off as below.
+apra-fleet fetches it with `npx -y gitnexus` on first use and runs it two
+ways: `gitnexus analyze --index-only --force` builds a repo's index
+(`code_reindex`, and the automatic build or heal a `code_*` call requests),
+and `gitnexus mcp` is the stdio MCP child that answers `code_*` queries.
+
+To turn code intelligence off, set `"provider": "none"` in
+`~/.apra-fleet/data/code-intelligence/config.json` (fleet-wide), or
+`update_member` with `code_intel_provider: "none"` (one member; a member's
+own value overrides the fleet-wide one). Install and update keep an existing
+valid provider value; they write `gitnexus` only when the value is missing or
+unknown. With `none`, every `code_*` tool, `code_reindex` and `code_status`
+fails with `E-CODE-INTEL-DISABLED` and its remediation, and nothing starts
+GitNexus. A GitNexus child that is already running stops when the apra-fleet
+server restarts.
 
 ## Evaluating a second provider: codebase-memory-mcp selected over Joern
 
-Two Apache 2.0 / MIT candidates were evaluated as the permissively-licensed
-replacement for GitNexus, across five dimensions: ease of integration,
+Two Apache 2.0 / MIT candidates were evaluated as a second provider beside
+GitNexus, across five dimensions: ease of integration,
 dependency weight, language breadth, analysis depth, and MCP tool coverage
 against the seven provider methods.
 
@@ -88,8 +107,8 @@ Two guards run before the child process is ever touched:
   than an unhandled throw, and the shared connection state is reset so the
   next call attempts a fresh connect.
 
-`GitNexusProvider` remains registered and selectable via the `gitnexus` key
-in the provider config, but is no longer the default. Joern was evaluated and
+`GitNexusProvider` is registered under the `gitnexus` key, which
+`apra-fleet install` writes to the provider config. Joern was evaluated and
 rejected (see above); no `JoernProvider` ships.
 
 ## Per-member provider selection

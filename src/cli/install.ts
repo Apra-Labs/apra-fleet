@@ -41,6 +41,7 @@ import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, 
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
+import { writeCodeIntelConfig, codeIntelInstallNotice } from './code-intel-config.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
@@ -2466,12 +2467,13 @@ ${manualStopHint(pidsAfterStop)}
   // presence is the only gate, and the step is fully non-fatal.
   copyGlobalBible(repoCwd);
 
-  // Write code intelligence provider config (provider-agnostic; fleet serves code intelligence tools)
+  // Write code intelligence provider config (provider-agnostic; fleet serves code intelligence tools).
+  // A provider the user already chose (including 'none') is kept, then one line says what runs.
   try {
     const ciConfigDir = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence');
-    fs.mkdirSync(ciConfigDir, { recursive: true });
-    fs.writeFileSync(path.join(ciConfigDir, 'config.json'), JSON.stringify({ provider: 'gitnexus' }, null, 2));
-    console.log('    [OK] Code intelligence provider config written');
+    const ci = writeCodeIntelConfig(ciConfigDir);
+    console.log(`    [OK] Code intelligence provider config ${ci.kept ? 'kept' : 'written'}`);
+    console.log(`    ${codeIntelInstallNotice(ci.provider, ci.configPath)}`);
   } catch (err) {
     console.warn('    [!] Code intelligence config skipped:', err instanceof Error ? err.message : String(err));
   }

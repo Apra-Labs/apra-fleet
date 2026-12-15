@@ -620,6 +620,16 @@ invocation) -- so a green local run and a green CI run see the same tests.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
+## Third-party tools apra-fleet runs
+
+apra-fleet does not bundle these tools; it fetches and runs them on demand. Each is under its own license.
+
+- **GitNexus** ([repository](https://github.com/abhigyanpatwari/GitNexus)) builds and serves the code index behind the `code_*` tools, and is the default code-intelligence provider. apra-fleet fetches it with `npx -y gitnexus` the first time a code tool needs it, then runs `gitnexus analyze` to build the index and `gitnexus mcp` to answer queries.
+  - License: [PolyForm Noncommercial License 1.0.0](https://github.com/abhigyanpatwari/GitNexus/blob/main/LICENSE). It covers non-commercial use, so check its terms before using code intelligence commercially, or turn it off.
+  - Turn it off fleet-wide: set `"provider": "none"` in `~/.apra-fleet/data/code-intelligence/config.json`. `apra-fleet install` and `apra-fleet update` keep that value. The `code_*` tools then answer `E-CODE-INTEL-DISABLED` with how to turn it back on.
+  - Turn it off for one member: `update_member` with `code_intel_provider: "none"`. A member's own `code_intel_provider` overrides the fleet-wide value.
+  - A GitNexus process that is already running stops when the apra-fleet server restarts.
+
 ## License
 
 Apache 2.0 -- see [LICENSE](LICENSE).

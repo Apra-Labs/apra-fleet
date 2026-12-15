@@ -384,6 +384,6 @@ export function codeIntelDisabledError(method: string): CodeIntelError {
   return new CodeIntelError(
     'E-CODE-INTEL-DISABLED',
     `Code intelligence is disabled (provider 'none'), so ${method} cannot be answered.`,
-    `Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory') for this member, or set "provider" in the code-intelligence config.json (apra-fleet install), then retry.`,
+    `Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory') for this member, or set "provider" to 'gitnexus' in ~/.apra-fleet/data/code-intelligence/config.json (fleet-wide), then retry.`,
   );
 }
