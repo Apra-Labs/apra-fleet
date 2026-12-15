@@ -102,6 +102,9 @@ describe('test lanes: every test file runs somewhere', () => {
       'tests/knowledge/kb-query-cited-filter.test.ts',
       'tests/knowledge/kb-live-secret-e2e.test.ts',
       'tests/memory-contract-roundtrip.test.ts',
+      'tests/knowledge/kb-stats.test.ts',
+      'tests/knowledge/kb-bible-v2.test.ts',
+      'tests/knowledge/kb-hash-anchor-sites.test.ts',
     ]) {
       expect(win, `${kept} must not be left out of the core lane off Linux`).not.toContain(kept);
     }
@@ -114,7 +117,7 @@ describe('test lanes: every test file runs somewhere', () => {
     const bad: string[] = [];
     for (const { file } of lanes.UBUNTU_ONLY_IN_CORE_VITEST as Array<{ file: string }>) {
       const src = fs.readFileSync(path.join(repoRoot, file), 'utf8');
-      const code = src.match(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER);
+      const code = src.match(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER) ?? src.match(lanes.UBUNTU_ONLY_WINDOWS_MENTION);
       const title = titles(src).find((t) => lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test(t));
       if (code || title) bad.push(`${file}: ${code ? code[0] : title}`);
     }
@@ -126,6 +129,9 @@ describe('test lanes: every test file runs somewhere', () => {
     expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('answers 401 with no token')).toBe(true);
     expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test("headers: { Authorization: `Bearer ${t}` }")).toBe(true);
     expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test('path.isAbsolute(p)')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_CODE_DISQUALIFIER.test("const secret = 'sk-x'")).toBe(true);
+    expect(lanes.UBUNTU_ONLY_TITLE_DISQUALIFIER.test('names the path and a fixed reason, never the file content')).toBe(true);
+    expect(lanes.UBUNTU_ONLY_WINDOWS_MENTION.test('// Windows cannot unlink an open file')).toBe(true);
   });
 
   it('the loaded vitest config excludes exactly what the lane manifest says, nothing else', async () => {
