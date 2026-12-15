@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, execSync } from 'node:child_process';
+import { listProcesses } from '../../../scripts/msys-leak-guard.mjs';
 
 // On Windows, `child.kill('SIGTERM')` (Node emulates it via TerminateProcess)
 // only terminates the top-level bash.exe handle -- it does not propagate to
@@ -29,24 +30,22 @@ function killProcessTree(child) {
 
 // Windows: pids of every live process whose command line carries `marker`,
 // plus all of their descendants. Null when the process table is unreadable.
+// A descendant counts only if it was created no earlier than its parent:
+// Windows reuses pids, so a process whose parent pid now names a newer
+// process belongs to someone else and must never be killed.
 function markedTreePids(marker) {
-  // The marker goes in via the environment so this scanner's own command
-  // line does not match it.
-  const script = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, [int]([string]$_.CommandLine).Contains($env:SLOW_LANE_REAP_MARKER) }";
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...process.env, SLOW_LANE_REAP_MARKER: marker },
-  });
-  if (r.status !== 0) return null;
-  const rows = [];
-  for (const line of String(r.stdout || '').split(/\r?\n/)) {
-    const m = /^(\d+) (\d+) ([01])$/.exec(line.trim());
-    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), marked: m[3] === '1' });
-  }
-  const tree = new Set(rows.filter((x) => x.marked).map((x) => x.pid));
+  let rows;
+  try { rows = listProcesses(); } catch { return null; }
+  const byPid = new Map(rows.map((x) => [x.pid, x]));
+  const tree = new Set(rows.filter((x) => String(x.cmd || '').includes(marker)).map((x) => x.pid));
   for (let grew = true; grew;) {
     grew = false;
     for (const x of rows) {
-      if (!tree.has(x.pid) && tree.has(x.ppid)) { tree.add(x.pid); grew = true; }
+      if (tree.has(x.pid) || !tree.has(x.ppid)) continue;
+      const parent = byPid.get(x.ppid);
+      if (!(x.created && parent.created && x.created >= parent.created)) continue;
+      tree.add(x.pid);
+      grew = true;
     }
   }
   tree.delete(process.pid);
