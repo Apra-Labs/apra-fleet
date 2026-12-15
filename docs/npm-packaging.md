@@ -376,7 +376,7 @@ The job runs ONLY when a `v*` tag is pushed.
 
 ### 8.3 Job structure
 
-- `needs: build-and-test` (NOT `package`, `build-binary`, or `sign-windows`)
+- `needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]` (NOT `package`, `build-binary`, or `sign-windows`)
 - `runs-on: ubuntu-latest`
 - `permissions: contents: read, id-token: write` (job-level only)
 - `environment: npm`

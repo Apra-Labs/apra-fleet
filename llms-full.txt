@@ -4635,8 +4635,16 @@ npm run build
 ## Running Tests
 
 ```bash
-npm test
+npm test                       # core lane: what every pull request runs
+APRA_TEST_LANE=full npm test   # full lane: every test file
 ```
+
+`scripts/test-lanes.mjs` defines the lanes. The core lane leaves out the
+apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and, on
+Windows and macOS, the OS-agnostic KB, memory-contract and code-index files.
+CI runs the full lane on all 3 OS after each merge to main, so a break there
+shows up one merge later. To run one of those files directly, set
+`APRA_TEST_LANE=full`, or the lane excludes it.
 
 For watch mode during development:
 

@@ -9,7 +9,8 @@
 //   node scripts/run-tests.mjs record   -> real bd CLI + refresh recordings
 //
 // Extra args after the mode are passed through to `node --test` (e.g. a
-// specific test file path).
+// specific test file path). Without them, the test lane picks the files
+// (APRA_TEST_LANE, scripts/test-lanes.mjs).
 //
 // apra-fleet-qe83.3: bounded by a wall-clock timeout (default 20 minutes,
 // override with APRA_TEST_TIMEOUT_MS) so a hung test (e.g. a test file that
@@ -27,6 +28,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_CONCURRENCY } from '../test/helpers/test-concurrency.mjs';
+import { resolveLane, seTestGlobs } from '../../../scripts/test-lanes.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.join(__dirname, '..');
@@ -93,6 +95,16 @@ const FORCE_EXIT_GRACE_MS = (() => {
 })();
 
 const extraArgs = process.argv.slice(3);
+
+// With no explicit files, the test lane picks them (scripts/test-lanes.mjs):
+// mock mode follows APRA_TEST_LANE (default core, which leaves the real
+// bd/git/repo files to the full lane); real and record mode always run every
+// file, since real bd is what those files exist to drive.
+const lane = mode === 'mock' ? resolveLane(process.env) : 'full';
+const defaultFiles = seTestGlobs(lane);
+if (extraArgs.length === 0) {
+    console.log(`> apra-fleet-se test lane: ${lane} (${defaultFiles.join(' ')})`);
+}
 
 // apra-fleet-qe83.3.2 rework: this process's own `node --test` child below is
 // spawned with detached:true on POSIX (so THIS process's own killTree(-pid)
@@ -176,7 +188,7 @@ const result = await runBounded(
         '--test-reporter=./test/helpers/timestamped-reporter.mjs',
         '--test-reporter-destination=stdout',
         `--test-concurrency=${TEST_CONCURRENCY}`,
-        ...(extraArgs.length > 0 ? extraArgs : ['test/*.test.mjs']),
+        ...(extraArgs.length > 0 ? extraArgs : defaultFiles),
     ],
     {
         cwd: pkgRoot,

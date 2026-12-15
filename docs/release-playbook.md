@@ -72,7 +72,9 @@ git push origin vX.Y.Z
 gh run list --workflow=ci.yml --branch vX.Y.Z --limit 3
 ```
 
-Wait until it shows `completed / success`.
+Wait until it shows `completed / success`. A tag build runs the full test
+lane (every test file, all 3 OS). Tag only a main commit whose own push
+run, also the full lane, is green.
 
 ## 5. Clean up the release notes
 

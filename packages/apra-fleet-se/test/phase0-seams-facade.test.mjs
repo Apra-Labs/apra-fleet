@@ -1,6 +1,5 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,16 +9,15 @@ import { resultText, resolveMemberTarget } from '../fleet-sprint/runner.js';
 
 // apra-fleet-3swo.2.6: proves the two Phase 0 seams (mcp-result.mjs,
 // member-target.mjs -- apra-fleet-3swo.2.4/2.5) are behaviour-preserving:
-// runner.js's facade re-exports still resolve, the golden transcripts are
-// byte-identical without UPDATE_GOLDEN, the member_detail cache contract
-// holds, and -- crucially -- the facade assertion is provably non-vacuous
-// (it actually fails when a re-export line is missing).
+// runner.js's facade re-exports still resolve, and -- crucially -- the facade
+// assertion is provably non-vacuous (it actually fails when a re-export line
+// is missing). The golden transcripts run directly from the package's test
+// glob; they are not re-run nested here.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.join(__dirname, '..');
 const fleetSprintDir = path.join(packageRoot, 'fleet-sprint');
 const runnerPath = path.join(fleetSprintDir, 'runner.js');
-const goldenFixtureDir = path.join(__dirname, 'fixtures', 'golden-transcript');
 
 /**
  * Walk up from `startDir` to find the workspace's hoisted node_modules (the
@@ -43,69 +41,6 @@ function findWorkspaceNodeModules(startDir) {
 }
 
 describe('Phase 0 seams: mcp-result + member-target preserve runner behaviour and the facade (apra-fleet-3swo.2.6)', () => {
-    test('both golden transcript tests pass without UPDATE_GOLDEN, and the fixture directory stays clean', () => {
-        const env = { ...process.env };
-        delete env.UPDATE_GOLDEN;
-        // NODE_TEST_CONTEXT=child-v8 is set by node --test on ITS OWN
-        // process (even standalone, not just when nested under a parent
-        // node --test run). A node --test child spawned via execFileSync
-        // while that var is still in its env silently no-ops ("run() is
-        // being called recursively within a test file. skipping running
-        // files.") -- empty stdout, exit 0, no test actually run -- instead
-        // of executing the requested files. Without this delete, this whole
-        // test falsely passes in well under a second instead of genuinely
-        // exercising golden-transcript.test.mjs / golden-transcript-3bead
-        // .test.mjs. Mirrors the already-working pattern in
-        // phase1-leaf-facade-completeness.test.mjs and phase3-dispatch-
-        // engine-completeness.test.mjs.
-        delete env.NODE_TEST_CONTEXT;
-        // apra-fleet-j918.13.2: pin the env-hygiene fix itself, asserting on
-        // the actual object handed to the nested spawn below (not a
-        // source-text regex) -- `env` is the same reference passed as the
-        // spawn's `env` option two statements down.
-        assert.equal(env.NODE_TEST_CONTEXT, undefined, 'NODE_TEST_CONTEXT must be unset in the env object handed to the nested golden-transcript spawn, or the child silently no-ops instead of genuinely running');
-
-        // This duplicates the execution the package's own test/*.test.mjs
-        // glob already gives golden-transcript.test.mjs and
-        // golden-transcript-3bead.test.mjs -- worth the extra ~1-2s because
-        // it is the only place UPDATE_GOLDEN is guaranteed stripped: an
-        // outer `UPDATE_GOLDEN=1 npm test` legitimately updates the fixtures
-        // for the ambient run, which would make the git-status check below a
-        // false failure if it depended on that run instead. An explicit
-        // timeout caps the risk called out in apra-fleet-3swo.10 of an
-        // untimed spawn silently hanging the whole suite -- raised from a
-        // vacuous-run-sized budget to comfortably cover the genuine ~6776ms
-        // audit baseline now that the child actually runs.
-        // Must not throw (node --test exits non-zero on any failing subtest).
-        const childOut = execFileSync(
-            process.execPath,
-            ['--test', 'test/golden-transcript.test.mjs', 'test/golden-transcript-3bead.test.mjs'],
-            { cwd: packageRoot, env, encoding: 'utf-8', stdio: 'pipe', timeout: 120_000 },
-        );
-
-        // apra-fleet-j918.13.2: falsifiable pin against the vacuous no-op
-        // child (j918.13) recurring -- a bare non-throw/exit-0 is NOT
-        // sufficient, since the no-op child also exits 0 in well under a
-        // second. Assert on OBSERVABLE properties of the child's captured
-        // output instead: the recursive-skip warning must be absent, and the
-        // node:test TAP summary must report a positive executed-test count.
-        assert.ok(
-            !childOut.includes('is being called recursively') && !childOut.includes('skipping running files'),
-            `the nested golden-transcript child must not silently no-op (recursive-skip warning found in its output); got:\n${childOut.slice(-2000)}`,
-        );
-        const passMatch = childOut.match(/^# pass (\d+)$/m);
-        assert.ok(
-            passMatch && Number(passMatch[1]) > 0,
-            `expected the child golden-transcript run to report at least one passing test in its TAP summary; got output:\n${childOut.slice(-2000)}`,
-        );
-
-        const dirty = execFileSync('git', ['status', '--porcelain', '--', goldenFixtureDir], {
-            cwd: packageRoot,
-            encoding: 'utf-8',
-        }).trim();
-        assert.equal(dirty, '', `golden-transcript fixtures must be unmodified after a run without UPDATE_GOLDEN; git status reported:\n${dirty}`);
-    });
-
     test('runner.js still exports resolveMemberTarget and resultText (the result-text helper) by their original names', () => {
         assert.equal(typeof resolveMemberTarget, 'function', 'resolveMemberTarget must still resolve from fleet-sprint/runner.js');
         assert.equal(typeof resultText, 'function', 'resultText must still resolve from fleet-sprint/runner.js');

@@ -8,38 +8,39 @@ import { fileURLToPath } from 'node:url';
 import { skipStringLiteral, balancedCallRange } from './helpers/balanced-call-scanner.mjs';
 
 // =============================================================================
-// apra-fleet-j918.3.3 -- CENSUS: exactly ONE nested full mock-sprint run exists
-// in this package, and it is phase3-dispatch-engine-completeness.test.mjs.
+// CENSUS: ZERO nested re-runs of the mock-sprint suite or the golden-transcript
+// suites exist anywhere under test/.
 //
 // THE COST THIS GUARDS. The mock-sprint files are the most expensive thing in
-// the suite. `npm test` already runs them once directly (the package's own
-// test glob). Every additional gate that spawns a nested `node --test` child
-// over the SAME set runs them again, in full, inside that one `npm test`. At
-// its worst this package paid for three passes: the direct one, phase1's
-// section (4), and phase3's section (7) -- with a fourth, phase4's meta-check,
-// asserting ABOUT phase1's copy rather than running its own. phase1's was
-// deleted as a strictly weaker duplicate of phase3's (which caps the nested
-// child's concurrency, sandboxes its TMPDIR, and derives a backend-aware
-// budget), and phase4's meta-check went with it.
+// the suite, and the golden-transcript files are not cheap either. `npm test`
+// already runs both sets once directly (the package's own test/*.test.mjs
+// glob). A gate that spawns a nested `node --test` child over either set runs
+// it again, in full, inside that one `npm test` -- a duplicate of the direct
+// pass that costs minutes per run and adds no coverage. At its worst this
+// package paid for three mock-sprint passes and five golden-transcript passes.
+//
+// WHY ZERO IS SAFE. "Does the normal run still include these files?" is a
+// real question, but it is answered first-hand by
+// test/test-lane-census.test.mjs, which asserts the normal test run includes
+// the mock-sprint, golden-transcript and dispatch-pin files. A nested re-run
+// is not needed to prove that, and it never proved it well: it only showed
+// the files pass when spawned a second time.
 //
 // WHY A COMMITTED GUARD RATHER THAN A ONE-OFF GREP. A deletion is a fact about
-// one commit; this is a fact that has to keep holding. Re-adding a second pass
-// costs minutes of every future `npm test` while looking, in review, like a
-// perfectly reasonable "make this gate stand on its own" change -- which is
-// how the package got to three passes in the first place. The census makes the
-// second pass fail loudly at the moment it is added, naming both sites.
+// one commit; this is a fact that has to keep holding. Re-adding a nested pass
+// looks, in review, like a perfectly reasonable "make this gate stand on its
+// own" change -- which is how the package got to multiple passes in the first
+// place. The census makes it fail loudly at the moment it is added, naming
+// the site.
 //
-// WHAT THIS IS NOT. It does not assert that phase3's run is CORRECT (phase3
-// asserts its own file count, its child's real pass count, and its sandbox
-// hygiene), and it does not forbid nested spawns generally -- the golden-
-// transcript pair is deliberately spawned by two gates and is out of scope
-// here. It counts nested runs over the mock-sprint SET, nothing else.
+// WHAT THIS IS NOT. It does not forbid nested `node --test` spawns generally
+// (several tests legitimately spawn a child over a small fixture file). It
+// counts nested runs over the mock-sprint and golden-transcript SETS only.
 // =============================================================================
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TEST_DIR = __dirname;
 const SE_DIR = path.join(__dirname, '..');
-const EXPECTED_SURVIVOR = 'phase3-dispatch-engine-completeness.test.mjs';
 
 /**
  * Strips line and block comments while preserving string and template-literal
@@ -98,54 +99,60 @@ function allTestSources(dir = TEST_DIR, acc = []) {
     return acc;
 }
 
-// Anything that starts a child process, plus this package's own nested-suite
-// wrapper. A new spawn helper that matched none of these would slip past the
-// census -- which is why assertion (1) also pins that the census still FINDS
-// the one site it already knows about: if this list stops matching phase3's
-// call, the census reports zero sites and fails just as loudly as it would on
-// a second one.
+// Anything that starts a child process, plus any `runNestedSuite` wrapper a
+// gate might reintroduce. A new spawn helper that matched none of these would
+// slip past the census -- which is why (1b) proves on synthetic sources that
+// every call shape these suites were ever re-run through is still detected.
 const SPAWN_CALLEE = /\b(?:execFileSync|execFile|execSync|exec|spawnSync|spawn|forkSync|fork|runNestedSuite)\s*\(/g;
 
 // The argument text must show BOTH that a `node --test` child is being
-// launched AND that the mock-sprint file set is what it is pointed at. Four
-// spellings of "the mock-sprint set" are recognised: the readdir prefix filter
-// phase3 uses, a literal path or glob under test/, any identifier carrying the
-// suite name (e.g. `...mockSprintFiles.map(...)`), and the suite label itself.
+// launched AND that a guarded file set is what it is pointed at.
 const LAUNCHES_NODE_TEST = /['"`]--test['"`]/;
-const NAMES_MOCK_SPRINT_SET = [
-    /startsWith\(\s*['"`]mock-sprint-/,
-    /['"`][^'"`]*\btest[/\\]mock-sprint-/,
-    /\bmock[_-]?sprint\w*/i,
-];
+
+// Spellings of each guarded set: a readdir prefix filter, a literal path or
+// glob under test/, and any identifier carrying the suite name (e.g.
+// `...mockSprintFiles.map(...)` or `...NESTED_GOLDEN_SUITE_FILES`).
+const GUARDED_SUITES = Object.freeze({
+    'mock-sprint': [
+        /startsWith\(\s*['"`]mock-sprint-/,
+        /['"`][^'"`]*\btest[/\\]mock-sprint-/,
+        /\bmock[_-]?sprint\w*/i,
+    ],
+    'golden-transcript': [
+        /startsWith\(\s*['"`]golden-transcript/,
+        /['"`][^'"`]*\btest[/\\]golden-transcript/,
+        /golden/i,
+    ],
+});
 
 // A spawn does not have to name the suite in its own argument list: the file
 // set is just as often built one statement earlier and passed in by variable
 // (`const files = readdirSync(...).filter(n => n.startsWith('mock-sprint-'))`
 // ... `execFileSync(node, ['--test', ...files])`). One hop of resolution --
 // which bindings in this file are assigned from an expression that expands the
-// mock-sprint set -- is what makes the census see that form too. Without it the
-// scanner would only recognise the shape phase3 happens to use today, and (1)
-// would stay green through exactly the regression it exists to catch.
-const MOCK_SPRINT_BOUND_NAME = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g;
+// guarded set -- is what makes the census see that form too.
+const BOUND_NAME = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*)/g;
 
-function bindingsNamingMockSprintSet(code) {
+function bindingsNamingSet(code, patterns) {
     const names = new Set();
-    MOCK_SPRINT_BOUND_NAME.lastIndex = 0;
+    BOUND_NAME.lastIndex = 0;
     let m;
-    while ((m = MOCK_SPRINT_BOUND_NAME.exec(code)) !== null) {
-        if (NAMES_MOCK_SPRINT_SET.some((re) => re.test(m[2]))) names.add(m[1]);
+    while ((m = BOUND_NAME.exec(code)) !== null) {
+        if (patterns.some((re) => re.test(m[2]))) names.add(m[1]);
     }
     return names;
 }
 
 /**
  * Returns every call site in `file` that spawns a nested `node --test` child
- * over the mock-sprint file set, as { file, line, snippet }.
+ * over the guarded `suite` file set, as { suite, file, line, snippet }.
  */
-function findNestedMockSprintSpawnSites(file) {
+function findNestedSuiteSpawnSites(file, suite) {
+    const patterns = GUARDED_SUITES[suite];
+    assert.ok(patterns, `unknown guarded suite '${suite}'`);
     const { code, stringRanges } = stripComments(fs.readFileSync(file, 'utf8'));
     const insideString = (idx) => stringRanges.some(([s, e]) => idx > s && idx < e);
-    const mockSprintBindings = bindingsNamingMockSprintSet(code);
+    const boundNames = bindingsNamingSet(code, patterns);
     const sites = [];
     SPAWN_CALLEE.lastIndex = 0;
     let m;
@@ -155,10 +162,11 @@ function findNestedMockSprintSpawnSites(file) {
         const [start, end] = balancedCallRange(code, openParen);
         const args = code.slice(start, end + 1);
         if (!LAUNCHES_NODE_TEST.test(args)) continue;
-        const namesSetDirectly = NAMES_MOCK_SPRINT_SET.some((re) => re.test(args));
-        const namesSetByBinding = [...mockSprintBindings].some((n) => new RegExp(`\\b${n}\\b`).test(args));
+        const namesSetDirectly = patterns.some((re) => re.test(args));
+        const namesSetByBinding = [...boundNames].some((n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(args));
         if (!namesSetDirectly && !namesSetByBinding) continue;
         sites.push({
+            suite,
             file: path.relative(SE_DIR, file),
             line: code.slice(0, m.index).split('\n').length,
             snippet: args.replace(/\s+/g, ' ').slice(0, 200),
@@ -167,76 +175,91 @@ function findNestedMockSprintSpawnSites(file) {
     return sites;
 }
 
+/** Every guarded-suite nested spawn site in `file`, across all guarded suites. */
+function findAllNestedSuiteSpawnSites(file) {
+    return Object.keys(GUARDED_SUITES).flatMap((suite) => findNestedSuiteSpawnSites(file, suite));
+}
+
 /** Writes `contents` to a throwaway .mjs in its own temp dir and scans it. */
 function scanSyntheticSource(contents) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-sprint-census-probe-'));
     try {
         const file = path.join(dir, 'probe.mjs');
         fs.writeFileSync(file, contents);
-        return findNestedMockSprintSpawnSites(file);
+        return findAllNestedSuiteSpawnSites(file);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 }
 
-describe('census: exactly one nested full mock-sprint run remains in this package', () => {
-    test('(1) exactly one nested mock-sprint spawn site exists, and it is phase3', () => {
-        const sites = allTestSources().flatMap(findNestedMockSprintSpawnSites);
-        const described = sites.map((s) => `${s.file}:${s.line} -> ${s.snippet}`).join('\n  ');
-
+describe('census: no nested re-run of the mock-sprint or golden-transcript suites remains in this package', () => {
+    test('(1) zero nested mock-sprint or golden-transcript spawn sites exist under test/', () => {
+        const sites = allTestSources().flatMap(findAllNestedSuiteSpawnSites);
+        const described = sites.map((s) => `[${s.suite}] ${s.file}:${s.line} -> ${s.snippet}`).join('\n  ');
         assert.equal(
             sites.length,
-            1,
-            `expected EXACTLY ONE nested mock-sprint spawn site under test/, found ${sites.length}:\n  ${described}\n` +
-            'More than one means a single `npm test` runs the whole mock-sprint suite over again on top of the ' +
-            'direct pass the package glob already does. Fewer than one means the surviving run was deleted (or its ' +
-            'call shape drifted past this scanner) and nothing spawns the suite nested at all.',
-        );
-        assert.equal(
-            path.basename(sites[0].file),
-            EXPECTED_SURVIVOR,
-            `the surviving nested mock-sprint run must live in ${EXPECTED_SURVIVOR} -- the copy that caps its ` +
-            'child\'s concurrency, sandboxes its TMPDIR and derives a backend-aware budget. Found it at ' +
-            `${sites[0].file}:${sites[0].line} instead.`,
+            0,
+            `expected ZERO nested mock-sprint/golden-transcript spawn sites under test/, found ${sites.length}:\n  ${described}\n` +
+            'Each one re-runs a whole suite on top of the direct pass the package glob already does, costing ' +
+            'minutes per `npm test` for no extra coverage. That the direct pass includes these files is asserted ' +
+            'by test/test-lane-census.test.mjs, not by re-running them.',
         );
     });
 
-    test('(1b) the scanner is not vacuous: it sees the known site and a differently-written second one, and ignores prose', () => {
-        // Without this, (1) could hold for the wrong reason. A scanner that
-        // matched nothing at all would report 0 and be caught by (1) -- but a
-        // scanner that only matched phase3's exact present-day formatting
-        // would keep reporting 1 while a second run written any other way went
-        // uncounted, and (1) would stay green through the very regression it
-        // exists to catch. Both directions are exercised here against source
-        // text synthesized in a temp dir, so proving the census can see a
-        // second run costs neither a committed second run nor a repo artifact.
-        const phase3 = path.join(TEST_DIR, EXPECTED_SURVIVOR);
-        assert.equal(
-            findNestedMockSprintSpawnSites(phase3).length,
-            1,
-            `the scanner must find the known surviving site inside ${EXPECTED_SURVIVOR}`,
-        );
+    test('(1b) the scanner is not vacuous: it sees every known call shape, and ignores prose', () => {
+        // Without this, (1) could hold for the wrong reason: a scanner that
+        // matched nothing at all reports zero too. Each shape below is one a
+        // nested re-run in this package was actually written in; all are
+        // synthesized in a temp dir, so proving the census can see them costs
+        // neither a committed nested run nor a repo artifact.
+        const one = (label, lines, suite) => {
+            const sites = scanSyntheticSource([...lines, ''].join('\n'));
+            assert.equal(sites.length, 1, `${label} must be counted exactly once; got ${JSON.stringify(sites)}`);
+            assert.equal(sites[0].suite, suite, `${label} must be attributed to the ${suite} suite`);
+        };
 
-        const viaReaddirFilter = scanSyntheticSource([
+        one('a readdir-filtered nested mock-sprint spawn', [
             "import { execFileSync } from 'node:child_process';",
             "const files = fs.readdirSync('test').filter((n) => n.startsWith('mock-sprint-'));",
             "execFileSync(process.execPath, ['--test', ...files], { cwd: '.' });",
-            '',
-        ].join('\n'));
-        assert.equal(viaReaddirFilter.length, 1, 'a readdir-filtered second nested mock-sprint spawn must be counted');
+        ], 'mock-sprint');
 
-        const viaLiteralPaths = scanSyntheticSource([
+        one('a literal-path nested mock-sprint spawn', [
             "import { spawnSync } from 'node:child_process';",
             "spawnSync(process.execPath, ['--test', 'test/mock-sprint-happy-path.test.mjs'], { cwd: '.' });",
-            '',
-        ].join('\n'));
-        assert.equal(viaLiteralPaths.length, 1, 'a literal-path second nested mock-sprint spawn must be counted');
+        ], 'mock-sprint');
+
+        one('a wrapper-routed nested mock-sprint spawn over a mapped file list', [
+            "const mockSprintFiles = fs.readdirSync(testDir).filter((name) => name.startsWith('mock-sprint-'));",
+            "const out = runNestedSuite('mock-sprint', [",
+            "    '--test',",
+            "    ...mockSprintFiles.map((f) => path.join('test', f)),",
+            ']);',
+        ], 'mock-sprint');
+
+        one('a literal-path nested golden-transcript spawn', [
+            "import { execFileSync } from 'node:child_process';",
+            'const childOut = execFileSync(',
+            '    process.execPath,',
+            "    ['--test', 'test/golden-transcript.test.mjs', 'test/golden-transcript-3bead.test.mjs'],",
+            "    { cwd: packageRoot, env, encoding: 'utf-8', stdio: 'pipe', timeout: 120_000 },",
+            ');',
+        ], 'golden-transcript');
+
+        one('a nested golden-transcript spawn over a list bound one statement earlier', [
+            'const SUITE_FILES = [',
+            "    'test/golden-transcript.test.mjs',",
+            "    'test/golden-transcript-3bead.test.mjs',",
+            '];',
+            "const childOut = runNestedSuite('suite', ['--test', ...SUITE_FILES], { env });",
+        ], 'golden-transcript');
 
         const commentedOut = scanSyntheticSource([
             '// This file used to do:',
             "//   execFileSync(node, ['--test', ...mockSprintFiles]);",
             '/* and also',
-            "   runNestedSuite(SUITE, ['--test', 'test/mock-sprint-a.test.mjs']); */",
+            "   runNestedSuite(SUITE, ['--test', 'test/mock-sprint-a.test.mjs']);",
+            "   execFileSync(node, ['--test', 'test/golden-transcript.test.mjs']); */",
             'export const nothing = true;',
             '',
         ].join('\n'));
@@ -244,9 +267,17 @@ describe('census: exactly one nested full mock-sprint run remains in this packag
 
         const quotedInAString = scanSyntheticSource([
             "export const doc = \"execFileSync(node, ['--test', 'test/mock-sprint-a.test.mjs'])\";",
+            "export const doc2 = \"execFileSync(node, ['--test', 'test/golden-transcript.test.mjs'])\";",
             '',
         ].join('\n'));
         assert.deepEqual(quotedInAString, [], 'a spawn quoted inside a string literal must not be counted');
+
+        const unrelatedNestedSpawn = scanSyntheticSource([
+            "import { execFileSync } from 'node:child_process';",
+            "execFileSync(process.execPath, ['--test', 'test/fixtures/some-small-probe.test.mjs']);",
+            '',
+        ].join('\n'));
+        assert.deepEqual(unrelatedNestedSpawn, [], 'a nested spawn over an unguarded file must not be counted');
     });
 
     test('(2) phase4 carries no source-text meta-check about phase1 and the mock-sprint suite', () => {
@@ -265,9 +296,9 @@ describe('census: exactly one nested full mock-sprint run remains in this packag
         // phase4 legitimately reads the mock-sprint-happy-path.jsonl FIXTURE;
         // what it must not do is spawn the suite or assert about who spawns it.
         assert.deepEqual(
-            findNestedMockSprintSpawnSites(phase4),
+            findAllNestedSuiteSpawnSites(phase4),
             [],
-            'phase4 must not spawn the mock-sprint suite either',
+            'phase4 must not spawn the mock-sprint or golden-transcript suites either',
         );
     });
 });
