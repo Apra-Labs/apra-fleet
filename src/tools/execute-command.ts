@@ -20,7 +20,9 @@ import { markDetached, finishDetached, type DetachedDispatch } from '../services
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
+import { knownSecretForms, redactSecretValues } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
+import type { OsCommands } from '../os/index.js';
 
 export function resolveTilde(p: string): string {
   if (p === '~' || p.startsWith('~/')) {
@@ -237,17 +239,37 @@ function egressDenied(name: string): ExecuteCommandResult {
 }
 
 /**
- * Replace occurrences of credential plaintext values in output with [REDACTED] (never the secret name).
+ * Replace credential values in output with [REDACTED] (never the secret name):
+ * the raw value and every escaped/encoded form of it (knownSecretForms), so a
+ * shell that echoes the substituted command line back is masked too.
  */
 function redactOutput(output: string, credentials: ResolvedCredential[]): string {
-  let redacted = output;
-  // Longest value first: masking a shorter secret that prefixes a longer one would leak the rest.
-  for (const cred of [...credentials].sort((a, b) => b.plaintext.length - a.plaintext.length)) {
-    if (cred.plaintext.length > 0) {
-      redacted = redacted.replaceAll(cred.plaintext, `[REDACTED]`);
-    }
-  }
-  return redacted;
+  return redactSecretValues(output, credentials.map((c) => c.plaintext), '[REDACTED]');
+}
+
+/**
+ * The shell a member's commands run in: ONE resolution, from the member's
+ * os and registered shell, shared by every execute_command path (plain and
+ * long_running) -- the secret escaping, the command payload, the git env
+ * prefix and the shell that runs a long_running task all follow it.
+ */
+export function resolveCommandShell(agent: Agent): {
+  os: ReturnType<typeof getAgentOS>;
+  shell: ReturnType<typeof getAgentShell>;
+  posix: boolean;
+  cmds: OsCommands;
+} {
+  const agentOs = getAgentOS(agent);
+  const shell = getAgentShell(agent);
+  return { os: agentOs, shell, posix: isPosixShell(agentOs, shell), cmds: getOsCommands(agentOs, shell) };
+}
+
+/**
+ * The command as the member's shell runs it from `folder`. A POSIX shell gets
+ * the command as DATA (`eval '<command>'`), never spliced in as raw syntax.
+ */
+function commandInWorkFolder(sh: ReturnType<typeof resolveCommandShell>, folder: string, command: string): string {
+  return sh.cmds.wrapInWorkFolder(folder, sh.posix ? 'eval ' + escapeShellArg(command) : command);
 }
 
 export interface ExecuteCommandStructured {
@@ -363,9 +385,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const scope = new LogScope('execute_command', truncateForLog(maskSecrets(input.command), getLogPreviewChars()), agent);
     const onPidCaptured = (pid: number) => scope.info(`pid=${pid}`);
 
-  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
-  const agentOs = getAgentOS(agent);
-  const agentShell = getAgentShell(agent);
+  const memberShell = resolveCommandShell(agent);
+  const { cmds, os: agentOs, shell: agentShell } = memberShell;
     // An explicit client cancel stops the command; a caller that went away
     // (session closed or evicted) does not -- the command runs on, bounded
     // by timeout_s / max_total_s, and its outcome is kept for member_detail.
@@ -465,11 +486,14 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
     const taskId = 'task-' + Date.now().toString(36);
     registerTaskCredentials(taskId, credentials);
+    // Every form of each substituted value is redacted by the wrapper before
+    // task.log (the server-side task credentials do not survive a restart).
+    const redactForms = knownSecretForms(credentials.map((c) => c.plaintext));
 
     // The member's git credential helpers (src/services/vcs-git-env.ts),
-    // inside the wrapper so the detached task inherits them: the Windows
-    // wrapper is always PowerShell (run.ps1), the POSIX one always bash.
-    const gitEnv = vcsGitEnvPrefix(agent, agentOsVal === 'windows' ? getOsCommands('windows', 'powershell5') : cmds);
+    // inside the wrapper so the detached task inherits them, in the syntax
+    // of the shell that runs the command (resolveCommandShell).
+    const gitEnv = vcsGitEnvPrefix(agent, cmds);
 
     const readyPollMs = launchReadyPollMs(input.timeout_s ?? 120);
     let launchCmd: string;
@@ -480,21 +504,26 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
       // background launch dies with the SSH channel on Windows (verified
       // live), so `nohup ... &`'s POSIX equivalent does not exist here.
       //
-      // Intentionally PowerShell regardless of the member's registered shell
-      // (gitbash included): wrapPowerShellEncoded base64-encodes the whole
-      // script and returns a literal `powershell -EncodedCommand <blob>`
-      // invocation string, so it is shell-agnostic AS A STRING -- whatever
-      // outer shell runs it (bash.exe or powershell.exe) just execs the
-      // powershell.exe binary with an opaque argument, with nothing left for
-      // that outer shell to re-tokenize or corrupt. Win32_Process.Create has
-      // no bash equivalent, so this site stays PowerShell by design; do not
-      // branch it on isPosixShell (apra-fleet-7dir.5.1).
+      // The launcher and the run.ps1 wrapper are PowerShell for every
+      // Windows shell (Win32_Process.Create has no bash equivalent); the
+      // `powershell -EncodedCommand <blob>` launch string is opaque to
+      // whichever outer shell runs it. The COMMAND, though, runs in the
+      // member's own shell (resolveCommandShell): under Invoke-Expression for
+      // a PowerShell member, under Git Bash for a gitbash member -- the same
+      // shell plain execute_command uses, and the one its secret escaping and
+      // git env prefix were built for (apra-fleet-zbkk: running a bash
+      // command under PowerShell failed to parse and the parse error echoed
+      // the substituted secret into task.log).
+      const bashTask = memberShell.posix;
       const wrapperScript = generateTaskWrapperWindows({
         taskId,
-        command: gitEnv + resolvedCommand,
-        restartCommand: resolvedRestartCommand !== undefined ? gitEnv + resolvedRestartCommand : undefined,
+        command: bashTask ? gitEnv + commandInWorkFolder(memberShell, folder, resolvedCommand) : gitEnv + resolvedCommand,
+        restartCommand: resolvedRestartCommand === undefined ? undefined
+          : bashTask ? gitEnv + commandInWorkFolder(memberShell, folder, resolvedRestartCommand) : gitEnv + resolvedRestartCommand,
         maxRetries: input.max_retries ?? 3,
         activityIntervalSec: 300,
+        redactForms,
+        commandShell: bashTask ? 'bash' : 'powershell',
       });
       const scriptB64 = Buffer.from(wrapperScript, 'utf-8').toString('base64');
       const taskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
@@ -504,11 +533,23 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
       // gets the user's registry environment, whose USERPROFILE may differ, so
       // it must not resolve the folder itself (the launch would then wait for
       // a task.pid that appears elsewhere and report "did not start").
-      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}" -TaskDir "${taskDir}"`;
-      launchCmd = wrapPowerShellEncoded([
+      //
+      // A gitbash member's bash executable is resolved by the shell that runs
+      // its plain commands (this launch string runs in it): the Git root's
+      // bin\bash.exe, else that shell's own executable. The bash command cds
+      // to the work folder itself, so the process starts in the task folder.
+      const psCommandLine = `powershell -NoProfile -ExecutionPolicy Bypass -File "${runPs1}" -TaskDir "${taskDir}"`
+        + (bashTask ? ' -BashExe "$bashExe"' : '');
+      const encodedLaunch = wrapPowerShellEncoded([
         `New-Item -Path "${taskDir}" -ItemType Directory -Force | Out-Null`,
+        ...(bashTask ? [
+          '$bashExe = $null',
+          `if ($env:FLEET_TASK_GIT_ROOT) { $c = Join-Path $env:FLEET_TASK_GIT_ROOT 'bin\\bash.exe'; if (Test-Path -LiteralPath $c) { $bashExe = $c } }`,
+          'if (-not $bashExe -and $env:FLEET_TASK_BASH -and (Test-Path -LiteralPath $env:FLEET_TASK_BASH)) { $bashExe = $env:FLEET_TASK_BASH }',
+          `if (-not $bashExe) { Write-Error "could not resolve the Git Bash executable that runs this member's commands"; exit 1 }`,
+        ] : []),
         `[IO.File]::WriteAllBytes("${runPs1}", [Convert]::FromBase64String('${scriptB64}'))`,
-        `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "${escapeWindowsArg(psCommandLine)}"; CurrentDirectory = "${escapeWindowsArg(folder)}" }`,
+        `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "${escapeWindowsArg(psCommandLine)}"; CurrentDirectory = "${bashTask ? taskDir : escapeWindowsArg(folder)}" }`,
         `if ($result.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($result.ReturnValue)"; exit 1 }`,
         // Deliberately NOT the FLEET_PID: marker -- that label is matched by
         // ssh.ts's onPidCaptured regex, which arms killRemoteTree() to
@@ -534,6 +575,11 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         `if (-not $ready) { Stop-Process -Id $result.ProcessId -Force -ErrorAction SilentlyContinue; Write-Error "task wrapper did not start within ${readyPollMs}ms (no task.pid in ${taskDir})"; exit 1 }`,
         `Write-Output "${TASK_READY_MARKER}"`,
       ].join('; '));
+      // Runs in the member's bash (gitbash only): hands the launcher the
+      // Windows paths of that bash's Git root and of its own executable.
+      launchCmd = bashTask
+        ? `FLEET_TASK_GIT_ROOT="$(cygpath -w / 2>/dev/null)" FLEET_TASK_BASH="$(cygpath -w "$BASH" 2>/dev/null)" ${encodedLaunch}`
+        : encodedLaunch;
     } else {
       const wrapperScript = generateTaskWrapper({
         taskId,
@@ -541,6 +587,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         restartCommand: resolvedRestartCommand !== undefined ? gitEnv + resolvedRestartCommand : undefined,
         maxRetries: input.max_retries ?? 3,
         activityIntervalSec: 300,
+        redactForms,
       });
       const scriptB64 = Buffer.from(wrapperScript).toString('base64');
 
@@ -596,7 +643,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     } catch (err: any) {
       const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
       releaseBusy(isOffline ? 'offline' : 'idle');
-      return execFailureResult(`Failed to launch task on "${agent.friendlyName}": ${err.message}`, classifyExecFailure(err), err.message);
+      const message = redactOutput(String(err?.message ?? err), credentials);
+      return execFailureResult(`Failed to launch task on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
     } finally {
       releaseBusy();
     }
@@ -618,10 +666,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   // cover only the first `&`-separated list. eval is a builtin, so it adds
   // no process layer: FLEET_PID is still the parent of the user's
   // processes. PowerShell members are unchanged.
-  const payload = isPosixShell(agentOs, agentShell)
-    ? 'eval ' + escapeShellArg(resolvedCommand)
-    : resolvedCommand;
-  const wrapped = cmds.wrapPidCapture(cmds.wrapInWorkFolder(folder, payload));
+  const wrapped = cmds.wrapPidCapture(commandInWorkFolder(memberShell, folder, resolvedCommand));
 
   // Mark agent as busy in statusline; released on every exit path below.
   const releaseBusy = markBusy(agent.id);
@@ -695,8 +740,10 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
     releaseBusy(isOffline ? 'offline' : 'idle');
     detachedEnd = { outcome: 'failed', reason: classifyExecFailure(err) };
-    scope.abort(err.message);
-    return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${err.message}`, classifyExecFailure(err), err.message);
+    // A transport error can carry member output (a relayed error does).
+    const message = redactOutput(String(err?.message ?? err), credentials);
+    scope.abort(message);
+    return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
   } finally {
     releaseBusy();
     // The prefix deletes the file once loaded; a failed/aborted run may not
