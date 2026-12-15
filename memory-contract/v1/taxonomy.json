@@ -540,7 +540,7 @@
           "source": "src/tools/code-intelligence.ts (NullProvider, every method; gateOnProvider for code_reindex/code_status), src/tools/code-intelligence-readiness.ts (codeIntelDisabledError)",
           "surfaced": "thrown",
           "retryable": false,
-          "remediation": "Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory'), or set \"provider\" in the code-intelligence config.json, then retry.",
+          "remediation": "Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory'), or set \"provider\" in ~/.apra-fleet/data/code-intelligence/config.json on the host that runs the apra-fleet server, then retry.",
           "group_decision": "PROVIDER_INTERNAL: 'none' is a valid configured provider, not a request error and not a misconfiguration (that is E-CODE-PROVIDER-UNCONFIGURED). The session's configuration cannot serve the call, so it is refused as an error rather than answered with a payload a caller would read as success."
         },
         {
