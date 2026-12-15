@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { defaultExclude } from 'vitest/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,8 @@ import * as lanes from '../scripts/test-lanes.mjs';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const seRoot = path.join(repoRoot, 'packages', 'apra-fleet-se');
 
+const defaultExcludeGlobs: string[] = defaultExclude;
+
 describe('test lanes: every test file runs somewhere', () => {
   const all: string[] = lanes.allVitestFiles(repoRoot);
   const regression = new Set<string>(lanes.REGRESSION_ONLY_VITEST.map((r: { file: string }) => r.file));
@@ -22,14 +25,34 @@ describe('test lanes: every test file runs somewhere', () => {
     expect(all).toContain('tests/test-lanes.test.ts');
   });
 
-  it('on every OS, every vitest file is in the full lane or the env-gated regression set', () => {
+  it('on every OS, a test file the core lane does not run is on an explicit moved or exempt list', () => {
+    // Discovered independently of the lane manifest's own globs, so a file
+    // outside VITEST_INCLUDE, or excluded by a default or an unlisted
+    // pattern, fails here instead of silently running nowhere.
+    const discovered = new Set<string>();
+    for (const pattern of ['tests/**/*.test.*', 'packages/*/tests/**/*.test.*']) {
+      for (const f of fs.globSync(pattern, { cwd: repoRoot })) {
+        const rel = f.split(path.sep).join('/');
+        if (!rel.includes('node_modules/')) discovered.add(rel);
+      }
+    }
+    expect(discovered.size).toBeGreaterThan(500);
+    const exempt = (f: string) => (lanes.NOT_RUN_BY_NPM_TEST as string[]).some((g) => path.matchesGlob(f, g));
+    const explicitMoved = new Set<string>([...lanes.FULL_ONLY_VITEST, ...regression]);
+    const linuxOnly = new Set<string>(lanes.linuxOnlyInCoreFiles(repoRoot));
     for (const platform of ['linux', 'win32', 'darwin']) {
-      const fullExcludes = new Set<string>(lanes.vitestLaneExcludes({ lane: 'full', platform, root: repoRoot }));
-      const coreExcludes: string[] = lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot });
-      const inNoLane = all.filter((f) => fullExcludes.has(f) && !regression.has(f));
-      expect(inNoLane, `${platform}: files no lane runs`).toEqual([]);
-      const coreOnlyGap = coreExcludes.filter((f) => fullExcludes.has(f) || regression.has(f));
-      expect(coreOnlyGap, `${platform}: files the core lane leaves out that the full lane does not pick up`).toEqual([]);
+      const coreExcludes = new Set<string>(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot }));
+      const coreRuns = (f: string) => (lanes.VITEST_INCLUDE as string[]).some((g) => path.matchesGlob(f, g))
+        && !defaultExcludeGlobs.some((g) => path.matchesGlob(f, g))
+        && !coreExcludes.has(f)
+        && !regression.has(f);
+      const dropped = [...discovered].filter((f) => !coreRuns(f) && !exempt(f)
+        && !explicitMoved.has(f) && !(platform !== 'linux' && linuxOnly.has(f)));
+      expect(dropped, `${platform}: test files neither the core lane nor any explicit list covers`).toEqual([]);
+    }
+    // The full lane leaves out only the env-gated files.
+    for (const platform of ['linux', 'win32', 'darwin']) {
+      expect(lanes.vitestLaneExcludes({ lane: 'full', platform, root: repoRoot })).toEqual([]);
     }
   });
 
@@ -61,17 +84,43 @@ describe('test lanes: every test file runs somewhere', () => {
     expect(win).toContain('tests/knowledge/kb-tombstone-import.test.ts');
     expect(win).toContain('tests/memory-contract-roundtrip.test.ts');
     for (const kept of [
+      ...(lanes.KEEP_ON_EVERY_OS_VITEST as string[]),
+      'tests/agy-project.test.ts',
+      'tests/knowledge/kb-setup.test.ts',
+      'tests/knowledge/kb-server.test.ts',
+      'tests/knowledge/kb-setup-hook-outside-tree.test.ts',
+      'tests/knowledge/kb-sqlite-stock-and-http-guard.test.ts',
+      'tests/knowledge/kb-serve-http-refusal-pinned.test.ts',
       'tests/knowledge/kb-live-secret-e2e.test.ts',
-      'tests/knowledge/kb-http-live-secret.test.ts',
       'tests/knowledge/live-secret-windows-launch.test.ts',
-      'tests/knowledge/kb-remote-member-bible-view-win.test.ts',
       'tests/code-index-corrupt-real-gitnexus.test.ts',
-      'tests/knowledge/kb-keyword-index-upgrade.test.ts',
-      'tests/knowledge/kb-member-own-scope.test.ts',
-      'tests/memory-contract-fixture-sanitation.test.ts',
     ]) {
       expect(win, `${kept} must not be left out of the core lane off Linux`).not.toContain(kept);
     }
+  });
+
+  it('every keep-on-every-OS entry is a Linux-only-pattern file that exists', () => {
+    const matched = new Set<string>();
+    for (const pattern of lanes.LINUX_ONLY_IN_CORE_VITEST as string[]) {
+      for (const f of fs.globSync(pattern, { cwd: repoRoot })) matched.add(f.split(path.sep).join('/'));
+    }
+    for (const f of [...lanes.KEEP_ON_EVERY_OS_VITEST, ...lanes.SECURITY_LOOKALIKES_LINUX_ONLY] as string[]) {
+      expect(matched.has(f), `${f} is listed but is not a file under LINUX_ONLY_IN_CORE_VITEST`).toBe(true);
+    }
+  });
+
+  it('a Linux-only file that looks like a credential, auth, shell, install or security test is reviewed', () => {
+    // Name and test titles are matched against SECURITY_SIGNAL. A hit must be
+    // kept on every OS (KEEP_ON_EVERY_OS_VITEST) or reviewed as OS-agnostic
+    // (SECURITY_LOOKALIKES_LINUX_ONLY); a listed lookalike that no longer
+    // matches is stale.
+    const titles = (src: string) => [...src.matchAll(/^\s*(?:it|test|describe)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gm)].map((m) => m[2]);
+    const lookalikes = new Set<string>(lanes.SECURITY_LOOKALIKES_LINUX_ONLY);
+    const hits = (lanes.linuxOnlyInCoreFiles(repoRoot) as string[]).filter((f) =>
+      [path.posix.basename(f), ...titles(fs.readFileSync(path.join(repoRoot, f), 'utf8'))].some((t) => lanes.SECURITY_SIGNAL.test(t)));
+    expect(hits.filter((f) => !lookalikes.has(f)), 'add each to KEEP_ON_EVERY_OS_VITEST, or, if OS-agnostic, to SECURITY_LOOKALIKES_LINUX_ONLY')
+      .toEqual([]);
+    expect([...lookalikes].filter((f) => !hits.includes(f)), 'stale SECURITY_LOOKALIKES_LINUX_ONLY entries').toEqual([]);
   });
 
   it('the loaded vitest config excludes exactly what the lane manifest says, nothing else', async () => {
@@ -94,6 +143,13 @@ describe('test lanes: every test file runs somewhere', () => {
 describe('test lanes: apra-fleet-se', () => {
   const all: string[] = fs.readdirSync(path.join(seRoot, 'test')).filter((f) => f.endsWith('.test.mjs')).map((f) => `test/${f}`).sort();
   const isFullOnly = (f: string) => (lanes.FULL_ONLY_SE_SUFFIXES as string[]).some((s) => f.endsWith(`${s}.test.mjs`));
+
+  it('every apra-fleet-se test file, in any subdirectory, is in the core lane, full-only by suffix, or exempt', () => {
+    const files = fs.globSync('test/**/*.test.*', { cwd: seRoot }).map((f) => f.split(path.sep).join('/'));
+    const core = new Set<string>(lanes.seFilesForLane('core', seRoot));
+    const exempt = (f: string) => (lanes.NOT_RUN_BY_NPM_TEST as string[]).some((g) => path.matchesGlob(`packages/apra-fleet-se/${f}`, g));
+    expect(files.filter((f) => !core.has(f) && !isFullOnly(f) && !exempt(f))).toEqual([]);
+  });
 
   it('the full lane selects every test file', () => {
     expect(lanes.seFilesForLane('full', seRoot)).toEqual(all);
@@ -140,6 +196,41 @@ describe('test lanes: lane and shard selection', () => {
         seen.push(...picked.filter((s) => s.name !== 'vitest').map((s) => s.name));
       }
       expect(seen.sort(), `count ${count}`).toEqual(['a', 'b', 'c', 'extra', 'se']);
+    }
+  });
+});
+
+describe('test lanes: CI wiring', () => {
+  // The full lane is the only per-commit run of the files the core lane
+  // leaves out. If a push to main stopped resolving to it, they would run
+  // nowhere while every check stays green.
+  const ci = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
+
+  it('a push to main runs, and resolves the full lane; pull requests and the merge queue the core lane', () => {
+    expect(ci).toMatch(/^  push:\n(?:    #.*\n)*    branches: \[main, "stabilize_\*"\]$/m);
+    expect(ci).toContain(
+      "  APRA_TEST_LANE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'core' || (inputs.lane || 'full') }}\n",
+    );
+    // That expression, evaluated per event (inputs.lane is set only by workflow_dispatch).
+    const lane = (event: string, input = '') =>
+      (event === 'pull_request' || event === 'merge_group') ? 'core' : (input || 'full');
+    expect(lane('push')).toBe('full');
+    expect(lane('pull_request')).toBe('core');
+    expect(lane('merge_group')).toBe('core');
+    expect(lane('workflow_dispatch', 'full')).toBe('full');
+  });
+
+  it('main runs are never cancelled, and the test jobs run on every event', () => {
+    expect(ci).toContain("  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n");
+    expect(ci).toContain("  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n");
+    for (const job of ['test-ubuntu', 'test-macos', 'test-windows']) {
+      const start = ci.indexOf(`\n  ${job}:\n`);
+      expect(start, `${job} job missing`).toBeGreaterThan(0);
+      const rest = ci.slice(start + job.length + 5);
+      const next = rest.search(/^  [a-z-]+:$/m);
+      const body = next === -1 ? rest : rest.slice(0, next);
+      expect(body, job).toContain('uses: ./.github/actions/build-and-test');
+      expect(body, `${job} must not be skipped on any event`).not.toMatch(/^    if:/m);
     }
   });
 });

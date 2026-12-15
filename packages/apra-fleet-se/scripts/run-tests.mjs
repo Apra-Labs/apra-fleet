@@ -28,7 +28,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { TEST_CONCURRENCY } from '../test/helpers/test-concurrency.mjs';
-import { resolveLane, seTestGlobs } from '../../../scripts/test-lanes.mjs';
+import { resolveLane, seTestGlobs, seFilesForLane } from '../../../scripts/test-lanes.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.join(__dirname, '..');
@@ -103,7 +103,14 @@ const extraArgs = process.argv.slice(3);
 const lane = mode === 'mock' ? resolveLane(process.env) : 'full';
 const defaultFiles = seTestGlobs(lane);
 if (extraArgs.length === 0) {
-    console.log(`> apra-fleet-se test lane: ${lane} (${defaultFiles.join(' ')})`);
+    // node --test exits 0 when its glob matches nothing; a lane that selects
+    // no file must fail instead of passing green.
+    const count = seFilesForLane(lane, pkgRoot).length;
+    console.log(`> apra-fleet-se test lane: ${lane} (${defaultFiles.join(' ')}): ${count} file(s)`);
+    if (count === 0) {
+        console.error(`> apra-fleet-se: the ${lane} lane selects no test file (${defaultFiles.join(' ')})`);
+        process.exit(1);
+    }
 }
 
 // apra-fleet-qe83.3.2 rework: this process's own `node --test` child below is

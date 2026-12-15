@@ -46,6 +46,7 @@ describe('the normal package test run still includes the suites nothing else re-
         const runner = fs.readFileSync(path.join(SE_DIR, 'scripts', 'run-tests.mjs'), 'utf8');
         assert.match(runner, /extraArgs\.length > 0 \? extraArgs : defaultFiles/, 'run-tests.mjs no longer defaults to the lane files');
         assert.match(runner, /seTestGlobs\(lane\)/, 'run-tests.mjs no longer takes its default files from the lane manifest');
+        assert.match(runner, /if \(count === 0\)/, 'run-tests.mjs no longer fails a lane that selects no file');
         assert.deepEqual(seTestGlobs('full'), ['test/*.test.mjs']);
     });
 });

@@ -90,6 +90,10 @@ const laneSuites = lane === 'full'
 const suites = process.env.APRA_TEST_SUITES_JSON
     ? JSON.parse(process.env.APRA_TEST_SUITES_JSON)
     : suitesForShard(laneSuites, shard);
+if (suites.length === 0) {
+    console.error('\n> the test lane and shard select no suite: nothing would run\n');
+    process.exit(1);
+}
 {
     const left = vitestLaneExcludes({ lane, platform: process.platform, root: path.join(import.meta.dirname, '..') }).length;
     console.log(

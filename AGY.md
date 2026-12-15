@@ -31,9 +31,10 @@ Test lanes (`scripts/test-lanes.mjs`): pull requests and the merge queue run
 the core lane; each push to main, release tags and `workflow_dispatch` run the
 full lane on all 3 OS, red on failure. The core lane leaves to the full lane
 the apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and,
-off Linux, the OS-agnostic KB, memory-contract and code-index files
-(credential, token and secret files stay on every OS). A new test file is in
-both lanes unless listed there. CI splits Windows and ubuntu into 2 shards
+off Linux, the OS-agnostic KB, memory-contract and code-index files (an
+explicit keep list of credential, auth, permission, shell, install and
+security files among them stays on every OS). A new test file is in both
+lanes unless listed there. CI splits Windows and ubuntu into 2 shards
 (`APRA_TEST_SHARD=i/n`); the required `build-and-test (<os>)` checks pass only
 when every shard of that OS passed.
 

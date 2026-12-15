@@ -17,9 +17,9 @@
 //   - FULL_LANE_EXTRA_SUITES: the real-bd concurrent sprint launch topology
 //     run (Linux).
 // and, off Linux, LINUX_ONLY_IN_CORE_VITEST: OS-agnostic KB, memory-contract
-// and code-index logic. Credential, permission, scoping, quoting, install/
-// upgrade, security and Windows files among them (KEEP_ON_EVERY_OS) run on
-// every OS in both lanes.
+// and code-index logic. Credential, auth, permission, scoping, quoting,
+// install, security and Windows files among them (KEEP_ON_EVERY_OS_VITEST)
+// run on every OS in both lanes.
 //
 // Env-gated files (REGRESSION_ONLY_VITEST) run only when their variable is
 // set, in .github/workflows/regression.yml; lanes never select them.
@@ -49,6 +49,16 @@ export const REGRESSION_ONLY_VITEST = [
     { file: 'tests/code-index-corrupt-real-gitnexus.test.ts', env: 'APRA_RUN_REAL_GITNEXUS' },
 ];
 
+/**
+ * Test-named files no lane runs by design: fixtures other tests drive, and
+ * apra-fleet-se's manual regression lane (`npm run test:slow`).
+ */
+export const NOT_RUN_BY_NPM_TEST = [
+    'tests/fixtures/**',
+    'packages/apra-fleet-se/test/slow/**',
+    'packages/apra-fleet-se/test/fixtures/**',
+];
+
 /** Full lane only, on every OS. */
 export const FULL_ONLY_VITEST = [
     'tests/sandbox-deploy.test.ts',
@@ -70,16 +80,82 @@ export const LINUX_ONLY_IN_CORE_VITEST = [
 ];
 
 /**
- * Basename patterns kept on every OS out of LINUX_ONLY_IN_CORE_VITEST:
- * credentials, permissions and scoping, quoting and shell escaping,
- * install/upgrade, security, and Windows-specific files.
+ * Files matched by LINUX_ONLY_IN_CORE_VITEST that still run on every OS in
+ * the core lane: they test credentials, tokens and auth, permissions and
+ * scoping, quoting and shell escaping, hook or driver install, path
+ * traversal, forged identity, or Windows-specific behaviour. An explicit
+ * list: tests/test-lanes.test.ts fails on a Linux-only file whose name or
+ * test titles look like one of those and that is not listed here, so a new
+ * one gets a decision instead of silently going Linux-only.
  */
-export const KEEP_ON_EVERY_OS = [
-    /secret|token|credential|auth|vcs|ssh/i,
-    /perm|scope|secur|sanit|redact/i,
-    /quot|escap|shell|powershell|msys/i,
-    /install|upgrade/i,
-    /-win\.test\.ts$|windows/i,
+export const KEEP_ON_EVERY_OS_VITEST = [
+    'tests/agy-project.test.ts',
+    'tests/knowledge/bible-blob-id.test.ts',
+    'tests/knowledge/http-provider-repository-headers.test.ts',
+    'tests/knowledge/kb-bible-merge-driver.test.ts',
+    'tests/knowledge/kb-bible-withdrawals.test.ts',
+    'tests/knowledge/kb-config.test.ts',
+    'tests/knowledge/kb-demote.test.ts',
+    'tests/knowledge/kb-directive-gate.test.ts',
+    'tests/knowledge/kb-http-error-mapping.test.ts',
+    'tests/knowledge/kb-http-live-secret.test.ts',
+    'tests/knowledge/kb-http-named-secret.test.ts',
+    'tests/knowledge/kb-http-secret-policy.test.ts',
+    'tests/knowledge/kb-http-secret-repository-headers.test.ts',
+    'tests/knowledge/kb-keyword-index-upgrade.test.ts',
+    'tests/knowledge/kb-live-secret-e2e.test.ts',
+    'tests/knowledge/kb-member-own-scope-http.test.ts',
+    'tests/knowledge/kb-member-own-scope.test.ts',
+    'tests/knowledge/kb-member-read-scope-wording.test.ts',
+    'tests/knowledge/kb-named-credential-live-e2e.test.ts',
+    'tests/knowledge/kb-no-scope-params.test.ts',
+    'tests/knowledge/kb-promote-http.test.ts',
+    'tests/knowledge/kb-providers-http-selection.test.ts',
+    'tests/knowledge/kb-providers-repository-headers.test.ts',
+    'tests/knowledge/kb-remote-member-bible-view-win.test.ts',
+    'tests/knowledge/kb-remote-member-bible-view.test.ts',
+    'tests/knowledge/kb-remote-scope.test.ts',
+    'tests/knowledge/kb-serve-http-refusal-pinned.test.ts',
+    'tests/knowledge/kb-server-token-file.test.ts',
+    'tests/knowledge/kb-server.test.ts',
+    'tests/knowledge/kb-service.test.ts',
+    'tests/knowledge/kb-setup-hook-outside-tree.test.ts',
+    'tests/knowledge/kb-setup-secret-ref.test.ts',
+    'tests/knowledge/kb-setup-tool-profile.test.ts',
+    'tests/knowledge/kb-setup-worktree.test.ts',
+    'tests/knowledge/kb-setup.test.ts',
+    'tests/knowledge/kb-sqlite-stock-and-http-guard.test.ts',
+    'tests/knowledge/kb-token-and-learning.test.ts',
+    'tests/knowledge/kb-user-directive.test.ts',
+    'tests/knowledge/live-secret-runner-e2e.test.ts',
+    'tests/knowledge/live-secret-runner.test.ts',
+    'tests/knowledge/live-secret-windows-launch.test.ts',
+    'tests/knowledge/repository-header.test.ts',
+    'tests/memory-contract-bible-format.test.ts',
+    'tests/memory-contract-fixture-sanitation.test.ts',
+];
+
+/**
+ * What the keep-list check looks for in a Linux-only file's name and test
+ * titles. A match must be either listed in KEEP_ON_EVERY_OS_VITEST or
+ * reviewed into SECURITY_LOOKALIKES_LINUX_ONLY.
+ */
+export const SECURITY_SIGNAL = /secret|credential|password|token_encrypted|encrypt|\b40[13]\b|unauthori|authoriz|bearer|inject|shell|escap|quot(e|ing)\b|hook|install|permission|chmod|traversal|sanitiz|redact|forge|windows|win32/i;
+
+/**
+ * Linux-only files that match SECURITY_SIGNAL but were reviewed and test
+ * OS-agnostic logic only (e.g. search-token normalization, or "refuses" an
+ * invalid KB state rather than an untrusted input).
+ */
+export const SECURITY_LOOKALIKES_LINUX_ONLY = [
+    'tests/knowledge/bible-merge-parity.test.ts', // non-ASCII escaping in the export format
+    'tests/knowledge/embedder.test.ts', // "installed" embedding model
+    'tests/knowledge/embedding-profiles.test.ts', // "quoting" a config file in a warning
+    'tests/knowledge/kb-capabilities-http.test.ts', // 403 -> unsupported-route error mapping
+    'tests/knowledge/kb-fts-orjoin.test.ts', // full-text search term sanitizing (sqlite, OS-agnostic)
+    'tests/knowledge/kb-normalize.test.ts', // path and text normalization strings
+    'tests/knowledge/kb-remote-url-forwarding.test.ts', // "injects no default"
+    'tests/knowledge/kb-request-timeout.test.ts', // "a fresh install" of KB config
 ];
 
 /** apra-fleet-se discovery glob, relative to the package root. */
@@ -128,12 +204,12 @@ export function allVitestFiles(root) {
     return globFiles(VITEST_INCLUDE, root);
 }
 
-/** The Linux-only-in-core vitest files, after KEEP_ON_EVERY_OS and the regression set. */
+/** The Linux-only-in-core vitest files, after KEEP_ON_EVERY_OS_VITEST and the regression set. */
 export function linuxOnlyInCoreFiles(root) {
     const regression = new Set(REGRESSION_ONLY_VITEST.map((r) => r.file));
     return globFiles(LINUX_ONLY_IN_CORE_VITEST, root)
         .filter((f) => !regression.has(f))
-        .filter((f) => !KEEP_ON_EVERY_OS.some((re) => re.test(path.posix.basename(f))));
+        .filter((f) => !KEEP_ON_EVERY_OS_VITEST.includes(f));
 }
 
 /**
