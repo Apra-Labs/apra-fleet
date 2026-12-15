@@ -86,6 +86,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
 import { ensureTestSandbox } from './test-sandbox.mjs';
+import { reapAndCleanup } from './msys-leak-guard.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(scriptPath), '..');
@@ -497,7 +498,8 @@ async function cmdSupervise(assignedFiles) {
     isolatedExit = await runLane(isolatedFiles, ISOLATED_LANE_CONCURRENCY);
   } finally {
     clearInterval(hb);
-    sandbox.cleanup();
+    // Kill leaked Git Bash processes before the sandbox (and its TMP) goes.
+    if (sandbox.created) reapAndCleanup({ sandbox, sinceMs: startMs, label: 'the integ lanes' });
   }
 
   const exitCode = mainExit !== 0 ? mainExit : isolatedExit;

@@ -4,7 +4,7 @@
 // hermetic sandbox, command runners and the engine stub that runs every
 // member command for real in a sandbox clone.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one
 // temp sandbox; no network. ASCII only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,28 +39,25 @@ export const SHELL = process.platform === 'win32'
     ? getSeCommands({ os: 'windows', shell: 'powershell' })
     : getSeCommands({ os: process.platform === 'darwin' ? 'darwin' : 'linux', shell: 'bash' });
 
-/** A temp sandbox owning HOME/USERPROFILE/GIT_CONFIG_GLOBAL/TMPDIR, with the
+/** A temp sandbox owning HOME/USERPROFILE/GIT_CONFIG_GLOBAL, with the
  *  named clone directories (not created). The root is one short directory
  *  under the OS temp dir: dolt's git remote cache inside .beads is deep. */
 export function createSandbox(names = ['A', 'B'], prefix = 'fr-') {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     const dirs = Object.fromEntries(names.map((n) => [n, path.join(root, n)]));
     return { root, env, dirs, remote: path.join(root, 'remote.git') };
 }
@@ -68,7 +65,7 @@ export function createSandbox(names = ['A', 'B'], prefix = 'fr-') {
 /** Assert the sandbox owns every HOME-like variable, inside the OS temp dir. */
 export function assertSandboxOwnsEnv(sb) {
     const tmpRoot = fs.realpathSync(os.tmpdir());
-    for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
+    for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL']) {
         assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
         assert.ok(sb.env[key].startsWith(tmpRoot), `${key} is a temp path`);
     }

@@ -1410,8 +1410,8 @@ const NESTED_SUITE_TIMEOUT_MS = NESTED_SUITE_TIMEOUT_BUDGET.ms;
 
 /**
  * Per-nested-child record: { dir, entries }. `dir` is the private temp sandbox
- * that child ran under, `entries` is what it left there before the sandbox was
- * deleted. Asserted at the end of section (7).
+ * that child ran under, `entries` is what it left there. Asserted at the end of
+ * section (7).
  */
 const NESTED_SANDBOX_RUNS = new Map();
 
@@ -1454,6 +1454,10 @@ function runNestedSuite(suiteLabel, args, extraOpts = {}) {
         'not override it.'
     );
     const childArgs = [args[0], `--test-concurrency=${NESTED_TEST_CONCURRENCY}`, ...args.slice(1)];
+    // A subdir of the run's temp dir, kept until the run ends: the child's
+    // suites start Git Bash, which must never get a TMP that is deleted while
+    // a bash (this child's, or a sibling's sharing the host /tmp mapping) may
+    // still run (scripts/test-sandbox.mjs removes it with the run).
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), `phase3-nested-${suiteLabel}-`));
     const env = nestedChildEnv(sandbox);
     let spawnError;
@@ -1470,15 +1474,12 @@ function runNestedSuite(suiteLabel, args, extraOpts = {}) {
     } catch (err) {
         spawnError = err;
     } finally {
-        // Record what the child left in its sandbox BEFORE removing it, so
-        // section (7) can prove the sandbox was both used and cleaned up. This
-        // runs on the failure path too -- a child that dies mid-run must not
-        // strand a temp tree either.
+        // Record what the child left in its sandbox, so section (7) can prove
+        // every child ran in one. This runs on the failure path too.
         NESTED_SANDBOX_RUNS.set(suiteLabel, {
             dir: sandbox,
             entries: fs.existsSync(sandbox) ? fs.readdirSync(sandbox).sort() : [],
         });
-        fs.rmSync(sandbox, { recursive: true, force: true });
     }
     handleNestedSuiteSpawnResult(suiteLabel, spawnError, NESTED_SUITE_TIMEOUT_MS, NESTED_SUITE_TIMEOUT_BUDGET.source, PHASE3_ENV_VAR_NAME);
 }
@@ -1927,9 +1928,9 @@ describe('(7) the mock-sprint suite and both golden transcripts pass on the post
     // resolves to, and the golden 3-bead suite leaves one
     // `apra-fleet-sprint-lock-golden-3bead-*` directory. Both come from the
     // suites being run, not from anything this file writes. Every nested child
-    // here now runs with TMPDIR/TMP/TEMP pointed at a private sandbox that is
-    // deleted when the child exits, so THIS gate's children leave nothing
-    // outside their sandbox; the same leak from the package glob's own direct
+    // here now runs with TMPDIR/TMP/TEMP pointed at a private sandbox inside
+    // the run's temp dir, so THIS gate's children leave nothing outside their
+    // sandbox; the same leak from the package glob's own direct
     // run of those suites is tracked separately, at its source.
     test('every mock-sprint test file passes against the engine-driven runner', () => {
         const testDir = path.join(SE_DIR, 'test');
@@ -1958,7 +1959,8 @@ describe('(7) the mock-sprint suite and both golden transcripts pass on the post
     // with this one, so any before/after census of the REAL temp directory
     // would be measuring the siblings and would flake. Instead they assert the
     // mechanism directly -- a child's os.tmpdir() resolves into the sandbox,
-    // and no sandbox outlives its child.
+    // and every sandbox sits inside the run's temp dir, which the test runner
+    // removes once every process of the run has exited.
     test("a nested child's os.tmpdir() really resolves inside its private sandbox", () => {
         const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'phase3-nested-probe-'));
         try {
@@ -1989,21 +1991,22 @@ describe('(7) the mock-sprint suite and both golden transcripts pass on the post
         }
     });
 
-    test('every nested child this file ran left no sandbox behind', () => {
+    test('every nested child this file ran had its own sandbox inside the run temp dir', () => {
         assert.deepStrictEqual(
             [...NESTED_SANDBOX_RUNS.keys()].sort(),
             ['dispatch-behaviour-pins', 'golden-transcript', 'mock-sprint'],
             'expected every nested child this file dispatches to have been recorded -- a child spawned outside ' +
             'runNestedSuite would inherit the real TMPDIR and leak into it uncontained.'
         );
-        const survivors = [];
+        const runTmp = fs.realpathSync(os.tmpdir());
+        const outside = [];
         for (const [label, run] of NESTED_SANDBOX_RUNS) {
-            if (fs.existsSync(run.dir)) survivors.push(`${label}: ${run.dir} (${run.entries.join(', ') || 'empty'})`);
+            if (path.dirname(fs.realpathSync(run.dir)) !== runTmp) outside.push(`${label}: ${run.dir}`);
         }
         assert.deepStrictEqual(
-            survivors,
+            outside,
             [],
-            `nested sandboxes outlived their children:\n${survivors.join('\n')}`
+            `nested sandboxes outside the run temp dir ${runTmp}:\n${outside.join('\n')}`
         );
     });
 });

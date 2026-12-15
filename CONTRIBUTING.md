@@ -43,6 +43,11 @@ fleet and tool dirs; a vitest test fails even if the code caught that error. Run
 suites through their `npm test` scripts (or `node scripts/with-test-sandbox.mjs <cmd>`), never a bare
 `node --test`, so tests can never touch your real `~/.apra-fleet` (fleet.key, server.json, bin/).
 
+The sandbox also gives the whole run one TMP/TEMP/TMPDIR. Never point TMP/TEMP/TMPDIR at a
+directory that is deleted while bash may run: Git Bash maps /tmp once per Windows user and keeps
+that mapping while any bash lives. For private scratch, use a subdir of the inherited temp dir.
+On Windows the runner fails a suite that leaves a Git Bash process running.
+
 ## Branch Naming
 
 | Type | Pattern | Example |

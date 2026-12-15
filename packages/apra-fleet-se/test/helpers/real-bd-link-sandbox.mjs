@@ -3,7 +3,7 @@
 // remote and real bd clones A and B, the conflict scenario, and the engine's
 // command seam wired to a beads scope the way runner.js wires it.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into the
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into the
 // sandbox root (the caller removes it). ASCII only.
 
 import assert from 'node:assert/strict';
@@ -34,26 +34,23 @@ export function bdAvailable() {
     return false;
 }
 
-/** One sandbox: HOME/USERPROFILE/GIT_CONFIG_GLOBAL/TMPDIR inside it, a bare git remote, clones A and B. */
+/** One sandbox: HOME/USERPROFILE/GIT_CONFIG_GLOBAL inside it, a bare git remote, clones A and B. */
 export function createSandbox() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lg-')));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     const dirs = { A: path.join(root, 'A'), B: path.join(root, 'B') };
     return { root, env, dirs, remote: path.join(root, 'remote.git') };
 }

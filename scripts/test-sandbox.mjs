@@ -15,6 +15,14 @@
 // developer's real beads database instead of the scratch dir the test built.
 // And it turns bd usage metrics off (see METRICS_OPT_OUT_ENV).
 //
+// TMP/TEMP/TMPDIR point at one run-wide dir inside the sandbox root, created
+// first and removed only with the root, after every child has exited. Git
+// Bash (MSYS) maps /tmp once per Windows user, from the TMP of the first MSYS
+// process, and keeps that mapping while any MSYS process lives: a test that
+// hands bash a temp dir it later deletes breaks /tmp for every later Git Bash
+// on the host. Tests that want private scratch use a subdir of this temp dir
+// and never delete a dir they handed to a child as TMP/TEMP/TMPDIR.
+//
 // Entry points: scripts/run-all-tests.mjs (npm test), scripts/with-test-sandbox.mjs
 // (package test scripts), tests/global-setup.ts (bare `npx vitest`). The
 // guard (scripts/test-sandbox-guard.mjs) is preloaded into every node process
@@ -161,6 +169,41 @@ export function findGitCommonDir(cwd, git = runGit) {
 }
 
 /**
+ * Longest sandbox root (bytes) on POSIX. Tests bind Unix sockets under the run
+ * temp dir (<root>/t/...), and sun_path holds 104 bytes on macOS (108 on
+ * Linux); an over-long path fails as a misleading EADDRINUSE. 40 bytes leaves
+ * 60+ for the socket's own path below the root.
+ */
+export const MAX_POSIX_SANDBOX_ROOT_BYTES = 40;
+
+/**
+ * Where the sandbox root goes. Short names: the run's temp dir (<root>/t) is
+ * every test's os.tmpdir(), and some tests build deep trees (Windows MAX_PATH)
+ * or bind Unix sockets (POSIX sun_path) there. On POSIX that is /tmp when
+ * writable (macOS's per-user TMPDIR is about 50 bytes long), else os.tmpdir().
+ */
+function sandboxBaseDir() {
+    const real = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+    if (process.platform !== 'win32') {
+        try {
+            fs.accessSync('/tmp', fs.constants.W_OK);
+            return real('/tmp');
+        } catch { /* fall back to os.tmpdir() */ }
+    }
+    return real(os.tmpdir());
+}
+
+/** Fails loudly when a POSIX sandbox root leaves too little room for a Unix socket path under it. */
+export function assertUnixSocketRoom(root, platform = process.platform) {
+    if (platform === 'win32') return;
+    const bytes = Buffer.byteLength(root);
+    if (bytes > MAX_POSIX_SANDBOX_ROOT_BYTES) {
+        throw new Error(`[test-sandbox] sandbox root ${root} is ${bytes} bytes; at most ${MAX_POSIX_SANDBOX_ROOT_BYTES} leaves room ` +
+            'for a Unix socket path under it (sun_path is 104 bytes on macOS). Make /tmp writable or set TMPDIR to a short dir.');
+    }
+}
+
+/**
  * Create (or reuse, when already inside one) the per-run sandbox, point
  * `env` at it and drop the beads workspace variables. Returns { root, created, cleanup }.
  * @param {Record<string, string|undefined>} [env] mutated in place (normally process.env)
@@ -174,13 +217,8 @@ export function ensureTestSandbox(env = process.env) {
         return { root: existing, created: false, cleanup: () => {} };
     }
     const realHome = env[REAL_HOME_ENV] || os.homedir();
-    let baseTmp = os.tmpdir();
-    try {
-        baseTmp = fs.realpathSync.native(baseTmp);
-    } catch {
-        // Fall back to os.tmpdir() when realpathSync is restricted or fails
-    }
-    const root = fs.mkdtempSync(path.join(baseTmp, 'apra-fleet-test-sandbox-'));
+    const root = fs.mkdtempSync(path.join(sandboxBaseDir(), 'aft-'));
+    try { assertUnixSocketRoom(root); } catch (err) { fs.rmSync(root, { recursive: true, force: true }); throw err; }
     const home = path.join(root, 'home');
     const dirs = {
         home,
@@ -190,6 +228,7 @@ export function ensureTestSandbox(env = process.env) {
         xdgData: path.join(home, '.local', 'share'),
         data: path.join(root, 'fleet-data'),
         sprintLocks: path.join(root, 'sprint-locks'),
+        tmp: path.join(root, 't'),
     };
     for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
     // git and other tools read identity from the home dir: give tests a
@@ -212,6 +251,10 @@ export function ensureTestSandbox(env = process.env) {
     env.XDG_CONFIG_HOME = dirs.xdgConfig;
     env.XDG_DATA_HOME = dirs.xdgData;
     env.APRA_FLEET_DATA_DIR = dirs.data;
+    // One temp dir for the whole run (see the header): lives until cleanup.
+    env.TMP = dirs.tmp;
+    env.TEMP = dirs.tmp;
+    env.TMPDIR = dirs.tmp;
     // fleet-sprint's pidfile locks default to <os tmpdir>/apra-fleet-sprint-locks;
     // keep every test (and env-inheriting child) out of the real tmpdir.
     env.APRA_FLEET_SPRINT_LOCK_DIR = dirs.sprintLocks;

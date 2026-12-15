@@ -22,13 +22,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const outFile = process.argv[2] || path.join(here, 'prune-flatten-conflict.txt');
 const T = realpathSync(mkdtempSync(path.join(tmpdir(), 'pf-')));
 const home = path.join(T, 'h');
-const tmp = path.join(T, 't');
 mkdirSync(home);
-mkdirSync(tmp);
+// TMP/TEMP/TMPDIR are left as they are: bd -> git can start Git Bash, which
+// must never get a temp dir that is deleted (T is) while it may run.
 const env = {
     ...process.env,
     HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: path.join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
-    TMPDIR: tmp, TEMP: tmp, TMP: tmp,
     BD_NON_INTERACTIVE: '1', GIT_TERMINAL_PROMPT: '0',
 };
 delete env.BEADS_ACTOR;

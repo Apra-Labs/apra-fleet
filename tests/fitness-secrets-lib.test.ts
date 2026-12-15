@@ -98,12 +98,12 @@ describe('sandboxEnv (scripts/sandbox-deploy.mjs --isolate-home)', () => {
     expect(env).toMatchObject({ HOME: 'realhome', USERPROFILE: 'realprofile', USERNAME: 'alice', SESSIONNAME: 'Console', APRA_FLEET_DATA_DIR: 'd', APRA_FLEET_PORT: '1234' });
   });
 
-  it('with ISOLATE_HOME every profile dir is inside the sandbox, the pipe name is the sandbox own, and it is headless', () => {
+  it('with ISOLATE_HOME every profile dir is inside the sandbox, the temp dir is the caller own, the pipe name is the sandbox own, and it is headless', () => {
     const env = sandboxEnv({ ...values, ISOLATE_HOME: '1' }, base, 'win32');
     const d = sandboxHomeDirs(values.SANDBOX_ROOT);
-    expect(env).toMatchObject({ HOME: d.home, USERPROFILE: d.home, APPDATA: d.appData, LOCALAPPDATA: d.localAppData, TEMP: d.tmp, TMP: d.tmp, GIT_CONFIG_GLOBAL: d.gitConfig, USERNAME: 'alice-x-1', PATH: 'p' });
+    expect(env).toMatchObject({ HOME: d.home, USERPROFILE: d.home, APPDATA: d.appData, LOCALAPPDATA: d.localAppData, TEMP: 'rt', GIT_CONFIG_GLOBAL: d.gitConfig, USERNAME: 'alice-x-1', PATH: 'p' });
     expect(env.SESSIONNAME).toBeUndefined();
-    for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP']) expect(env[k].startsWith(values.SANDBOX_ROOT)).toBe(true);
+    for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) expect(env[k].startsWith(values.SANDBOX_ROOT)).toBe(true);
     expect(sandboxEnv({ ...values, ISOLATE_HOME: '1', SIMULATE_DESKTOP: '1' }, base, 'win32').SESSIONNAME).toBe('Console');
   });
 

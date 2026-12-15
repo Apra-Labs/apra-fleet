@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // @ts-expect-error -- plain .mjs helper
-import { assertNotRealProfile, dropBeadsWorkspaceEnv, findGitCommonDir, METRICS_OPT_OUT_ENV, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
+import { assertNotRealProfile, assertUnixSocketRoom, MAX_POSIX_SANDBOX_ROOT_BYTES, dropBeadsWorkspaceEnv, findGitCommonDir, METRICS_OPT_OUT_ENV, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { PROTECTED_DIRS_ENV, TEST_LOG_ENV, takeWriteGuardViolations, withWriteGuardBypass } from '../scripts/test-sandbox-write-guard.mjs';
 import { FLEET_DIR, SERVER_INFO_PATH } from '../src/paths.js';
@@ -246,3 +246,17 @@ function realRm(p: string): void {
     }
   });
 }
+
+describe('sandbox root length (Unix socket room)', () => {
+  it('refuses a POSIX root too long for a Unix socket path under it, and allows a short one', () => {
+    // The macOS per-user TMPDIR shape that made auth.sock paths exceed sun_path.
+    expect(() => assertUnixSocketRoom('/private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/aft-xzxSyi', 'darwin')).toThrow(/sun_path/);
+    expect(() => assertUnixSocketRoom('/private/tmp/aft-xzxSyi', 'darwin')).not.toThrow();
+    expect(() => assertUnixSocketRoom('C:\\Users\\someone\\AppData\\Local\\Temp\\aft-xzxSyi', 'win32')).not.toThrow();
+  });
+
+  it('this run\'s sandbox root fits', () => {
+    const root = process.env[SANDBOX_ROOT_ENV];
+    if (root && process.platform !== 'win32') expect(Buffer.byteLength(root)).toBeLessThanOrEqual(MAX_POSIX_SANDBOX_ROOT_BYTES);
+  });
+});

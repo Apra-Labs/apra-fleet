@@ -88,8 +88,10 @@ describe('stripped npm pack of the built repo (apra-fleet-kc3e.4 part B)', () =>
 
     // Smoke install: HOME/USERPROFILE/APRA_FLEET_DATA_DIR (and temp) stay inside the sandbox.
     const savedTmp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
-    const smokeTmp = path.join(sandbox, 'smoke-tmp');
-    fs.mkdirSync(smokeTmp);
+    // A subdir of the run's temp dir, never removed here: npm can start Git
+    // Bash tools, which must never get a temp dir that is deleted while they
+    // may run (scripts/test-sandbox.mjs).
+    const smokeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-tmp-'));
     process.env.TMPDIR = smokeTmp;
     process.env.TEMP = smokeTmp;
     process.env.TMP = smokeTmp;

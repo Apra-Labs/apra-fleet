@@ -24,6 +24,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { exec } from 'node:child_process';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { wirePauseReservations } from '../bin/cli.mjs';
@@ -63,10 +64,11 @@ test('a paused sprint resumes and applies an answer recorded by a separate bd hu
     process.env.APRA_FLEET_DECISION_READ_POLL_MS = String(READ_POLL_MS);
     let wf = null;
     try {
-        // The member's temp dir lives inside the sandbox, so staged bd bodies
-        // can be checked for cleanup and never land outside it.
-        const memberTmp = path.join(fx.dir, 'member-tmp');
-        fs.mkdirSync(memberTmp);
+        // The member's own temp dir, so staged bd bodies can be checked for
+        // cleanup. A subdir of the run's temp dir that this test never deletes:
+        // bd -> git can start Git Bash, which must never get a temp dir that is
+        // removed while it may run (scripts/test-sandbox.mjs).
+        const memberTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'member-tmp-'));
         const memberEnv = { ...bdChildEnv(), TMPDIR: memberTmp, TEMP: memberTmp, TMP: memberTmp };
         const bd = async (args) => {
             const r = await run(`bd ${args}`, fx.dir, memberEnv);
