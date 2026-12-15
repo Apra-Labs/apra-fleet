@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- plain .mjs helper shared with the runners
-import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin, reapLeakedMsys } from '../scripts/msys-leak-guard.mjs';
+import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin, reapLeakedMsys, parseProcessJson } from '../scripts/msys-leak-guard.mjs';
 
 // The Git Bash leak guard of scripts/run-all-tests.mjs and
 // scripts/with-test-sandbox.mjs: which MSYS processes count as the run's,
@@ -76,6 +76,14 @@ describe('findLeakedMsys', () => {
     expect(isMsysProcess({ name: 'sh.exe', path: '' })).toBe(true);
     expect(isMsysProcess({ name: 'mktemp.exe', path: 'D:\\tools\\Git\\usr\\bin\\mktemp.exe' })).toBe(true);
     expect(isMsysProcess({ name: 'node.exe', path: 'C:\\node\\node.exe' })).toBe(false);
+  });
+});
+
+describe('parseProcessJson', () => {
+  it('reads ConvertTo-Json output whose command line holds raw control characters', () => {
+    const raw = '[{"pid":7,"ppid":1,"name":"bash.exe","path":"","cmd":"bash -c \\"a\u0001b\tc\u001fd\\"","created":5}]\r\n';
+    expect(() => JSON.parse(raw)).toThrow();
+    expect(parseProcessJson(raw)[0].cmd).toBe('bash -c "a\u0001b\tc\u001fd"');
   });
 });
 

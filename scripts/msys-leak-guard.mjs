@@ -94,7 +94,16 @@ export function listProcesses() {
     if (!r || r.status !== 0 || !String(r.stdout || '').trim()) {
         throw new Error(`could not list processes (exit ${r ? r.status : 'none'}): ${r && r.error ? r.error.message : String((r && r.stderr) || '').trim()}`);
     }
-    return JSON.parse(r.stdout);
+    return parseProcessJson(r.stdout);
+}
+
+/**
+ * Parse ConvertTo-Json output. Windows PowerShell 5.1 leaves C0 control
+ * characters inside strings unescaped, which JSON.parse refuses; one such
+ * command line would otherwise disable the whole scan.
+ */
+export function parseProcessJson(text) {
+    return JSON.parse(String(text).trim().replace(/[\u0000-\u001f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 }
 
 /** One line per process, for the failure message. */
@@ -156,7 +165,7 @@ export function findMsysUsrBin(env = process.env) {
  * Bash or the probe gives no answer within `timeoutMs` (cannot tell: never
  * throws, never fails the run).
  */
-export function msysTmpMapsInto(dir, fallbackTmp, timeoutMs = 5_000) {
+export function msysTmpMapsInto(dir, fallbackTmp, timeoutMs = 5_000, log = (s) => console.error(s)) {
     if (process.platform !== 'win32') return false;
     try {
         const usrBin = findMsysUsrBin();
@@ -164,11 +173,15 @@ export function msysTmpMapsInto(dir, fallbackTmp, timeoutMs = 5_000) {
         const env = { ...process.env, TMP: fallbackTmp, TEMP: fallbackTmp };
         delete env.TMPDIR;
         const r = spawnSync(path.join(usrBin, 'cygpath.exe'), ['-w', '/tmp'], { env, encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
-        if (!r || r.error || r.status !== 0) return false;
+        if (!r || r.error || r.status !== 0) {
+            log(`\n> Git Bash leak guard: cannot tell where /tmp maps (cygpath ${r && r.error ? r.error.message : `exit ${r ? r.status : 'none'}`}); not counted\n`);
+            return false;
+        }
         const mapped = String(r.stdout || '').trim().toLowerCase();
         const root = path.resolve(dir).toLowerCase();
         return !!mapped && (mapped === root || mapped.startsWith(root + path.sep));
-    } catch {
+    } catch (err) {
+        log(`\n> Git Bash leak guard: cannot tell where /tmp maps (${err.message}); not counted\n`);
         return false;
     }
 }
@@ -185,7 +198,7 @@ export function msysTmpMapsInto(dir, fallbackTmp, timeoutMs = 5_000) {
  */
 export function reapAndCleanup({ sandbox, sinceMs, label, quick = false, log = (s) => console.error(s) }) {
     const guard = quick ? { leaks: [], killed: false } : reapLeakedMsys({ sinceMs, marker: path.basename(sandbox.root), label, log });
-    const mapped = msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root), quick ? 2_000 : 5_000);
+    const mapped = msysTmpMapsInto(sandbox.root, path.dirname(sandbox.root), quick ? 2_000 : 5_000, log);
     if (mapped) {
         log(`\n> Git Bash leak guard (${label}): Git Bash /tmp still maps into this run's temp dir, so an MSYS process ` +
             `started with the run's TMP is still alive (for example a command a test's bash backgrounded). ` +
