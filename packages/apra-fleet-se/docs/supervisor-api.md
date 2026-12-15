@@ -113,7 +113,7 @@ short-circuits before anything downstream runs:
    `target_issue`, `branch`, `base`, `base_branch`, `members`, `goal`,
    `maxCycles`, `allowMissingMembers`, `requirementsFile`, `roleMap`, `budget`,
    `phases`, `kbDemotionLoop`, `kb`, `tierPolicy`, `tierOverrides`, `decisionNotify`,
-   `overrideRelaunchGate`, `name`); any other key -> `400` naming it (field = the key).
+   `overrideRelaunchGate`, `name`, `dispatchTimeoutS`); any other key -> `400` naming it (field = the key).
    A known sprint/CLI argument the API does not take (e.g.
    `azdevops_pat_secret_name`) gets a message saying the launch API does not
    accept it. Then `issue` is
@@ -145,6 +145,12 @@ short-circuits before anything downstream runs:
    positive integer; `budget` a non-negative finite number (USD). Invalid ->
    `400`, field `goal` / `maxCycles` / `budget`, before any spawn or member
    reservation. Omitted values launch as before.
+   Optional `dispatchTimeoutS` is the per-dispatch time budget in seconds,
+   validated by `validateDispatchTimeoutS` (`fleet-sprint/sprint-args.mjs`,
+   the same check as the CLI's `--dispatch-timeout-s`): an integer >= 60,
+   else `400`, field `dispatchTimeoutS`. Forwarded to the child as
+   `--dispatch-timeout-s`; omitted, the engine default (9000) applies.
+   Integ-test dispatches get 2x and regression-test dispatches 3x this value.
    Optional `name` is the sprint's human-readable name, validated by
    `validateSprintName` (`fleet-sprint/sprint-args.mjs`, the same check as the
    CLI's `--sprint-name`): trimmed; at most 80 characters; printable ASCII
@@ -509,6 +515,7 @@ unknown:
 | `phaseKind` | the title's name part in kebab case (`develop`, `final-review`, `ensure-sprint-branch`) | parsed from `phase` |
 | `cycle` | the `C<n>` number in the title | parsed from `phase` |
 | `maxCycles` | the launch's `maxCycles`; `null` when the launch did not set it (the engine default applies) | ledger |
+| `dispatchTimeoutS` | the launch's `dispatchTimeoutS` (per-dispatch time budget, seconds); `null` when the launch did not set it (the engine default 9000 applies) | ledger |
 | `round` | the `R<n>` number in the title | parsed from `phase` |
 | `startedAt` | ISO-8601 run start (a plain string) | child summary |
 | `elapsedMs` | live milliseconds since start while running (recomputed on every read); the final duration once ended | child summary |
@@ -523,9 +530,9 @@ Where these come from (design choice): the child's small run summary
 (`GET /state?summary=1`, never lean-encoded) for a live sprint, or the summary
 persisted in the terminal run state for one that ended. The phase kind, cycle
 and round are parsed by the supervisor from the fleet-sprint phase title, so
-the workflow core never learns fleet-sprint vocabulary. `maxCycles` and the PR
-branches come from the ledger reservation, which records the launch's
-`maxCycles`, `branch` and `base`.
+the workflow core never learns fleet-sprint vocabulary. `maxCycles`,
+`dispatchTimeoutS` and the PR branches come from the ledger reservation, which
+records the launch's `maxCycles`, `dispatchTimeoutS`, `branch` and `base`.
 
 A live sprint whose child does not answer gets `504` (timed out, e.g. a
 suspended process) or `502` (unreachable), naming the sprint, never a bare

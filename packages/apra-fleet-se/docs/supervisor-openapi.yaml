@@ -451,6 +451,16 @@ paths:
                 maxCycles:
                   type: integer
                   description: positive integer (else 400, field maxCycles); forwarded into the child's --max-cycles argv
+                dispatchTimeoutS:
+                  type: integer
+                  minimum: 60
+                  description: >
+                    Per-dispatch time budget in seconds: an integer >= 60 (else
+                    400, field dispatchTimeoutS), checked by the same validator
+                    as the CLI's --dispatch-timeout-s. Forwarded into the
+                    child's --dispatch-timeout-s argv. Omitted, the engine
+                    default (9000) applies. Integ-test dispatches get 2x and
+                    regression-test dispatches 3x this value.
                 allowMissingMembers:
                   type: boolean
                   description: forwarded into the child's --allow-missing-members flag
@@ -630,9 +640,10 @@ paths:
             "orchestrator" key with different values, the "@path" file
             form, or a backlog role (or its alias) naming a member other
             than this supervisor's own backlog member (the error names it).
-            Also 400 (field goal / maxCycles / budget) for an invalid goal
-            (not one of P1, P1/P2, P1/P2/P3), a non-positive-integer
-            maxCycles, or a negative / non-finite budget -- the same
+            Also 400 (field goal / maxCycles / budget / dispatchTimeoutS)
+            for an invalid goal (not one of P1, P1/P2, P1/P2/P3), a
+            non-positive-integer maxCycles, a negative / non-finite budget,
+            or a dispatchTimeoutS that is not an integer >= 60 -- the same
             validators the sprint arg contract uses, before any spawn.
             Also 400 (field issue) when a requested issue id is absent from
             the scope guard's backlog snapshot: the message names each
@@ -1432,7 +1443,7 @@ components:
       description: >
         The stable top-level sprint summary (src/supervisor/sprint-summary.mjs).
         Every field is always present; null when unknown.
-      required: [sprintId, name, live, status, phase, phaseKind, cycle, maxCycles, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
+      required: [sprintId, name, live, status, phase, phaseKind, cycle, maxCycles, dispatchTimeoutS, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
       properties:
         sprintId: { type: string }
         name: { type: [string, "null"], description: "the sprint's human-readable name (launch name or generated default); null for a sprint launched before names existed" }
@@ -1442,6 +1453,7 @@ components:
         phaseKind: { type: [string, "null"], description: "the phase title's name part in kebab case, e.g. develop, final-review, ensure-sprint-branch" }
         cycle: { type: [integer, "null"], description: "the C<n> number in the phase title" }
         maxCycles: { type: [integer, "null"], description: "the launch's maxCycles; null when the launch did not set it (engine default applies)" }
+        dispatchTimeoutS: { type: [integer, "null"], description: "the launch's dispatchTimeoutS (per-dispatch time budget, seconds); null when the launch did not set it (engine default 9000 applies)" }
         round: { type: [integer, "null"], description: "the R<n> number in the phase title" }
         startedAt: { type: [string, "null"], format: date-time, description: "ISO-8601 run start" }
         elapsedMs: { type: [number, "null"], description: "live milliseconds since start while running; the final duration once ended" }

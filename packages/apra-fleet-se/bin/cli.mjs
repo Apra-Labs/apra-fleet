@@ -17,7 +17,7 @@ import {
 } from '@apralabs/apra-fleet-client/server-resolution';
 import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fleet-sprint/viewer-extensions.mjs';
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
+import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, validateDispatchTimeoutS, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
 import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
@@ -921,9 +921,14 @@ async function main() {
     // --max-cycles/--viewer-port above (apra-fleet-unw2.16, N14 (a)) -- this
     // mirrors, but does not duplicate/conflict with, runner.js validateArgs's
     // own budget check (non-negative finite number; see N10, apra-fleet-unw2.8).
-    if (dispatchTimeoutS !== undefined && (!Number.isInteger(dispatchTimeoutS) || dispatchTimeoutS < 60)) {
-        console.error(`Error: --dispatch-timeout-s must be an integer >= 60 (seconds), got "${values['dispatch-timeout-s']}".`);
-        process.exit(1);
+    // The shared validator (sprint-args.mjs), also used by the runner arg
+    // contract and the supervisor launch API's dispatchTimeoutS.
+    if (dispatchTimeoutS !== undefined) {
+        try { validateDispatchTimeoutS(dispatchTimeoutS); }
+        catch {
+            console.error(`Error: --dispatch-timeout-s must be an integer >= 60 (seconds), got "${values['dispatch-timeout-s']}".`);
+            process.exit(1);
+        }
     }
 
     // apra-fleet-hzeb.4.2: same strict-parsing posture as --dispatch-timeout-s

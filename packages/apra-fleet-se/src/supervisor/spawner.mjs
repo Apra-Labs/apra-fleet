@@ -206,6 +206,7 @@ export async function allocateFreePort(opts = {}) {
  *   issue: string, members: string, branch: string, base: string,
  *   goal?: string, maxCycles?: number|string, allowMissingMembers?: boolean,
  *   requirementsFile?: string, roleMap?: object|string, budget?: number|string,
+ *   dispatchTimeoutS?: number|string,
  *   viewerPort: number, serviceUrl?: string, runId?: string, expectBeads?: string,
  *   extraArgs?: string[], skipRegression?: boolean, kbDemotionLoop?: 'on'|'off', kb?: 'on'|'off',
  *   tierPolicy?: string, tierOverrides?: string|object,
@@ -215,7 +216,7 @@ export async function allocateFreePort(opts = {}) {
  */
 export function buildSprintArgv(opts = {}) {
     const { issue, members, branch, base, goal, maxCycles, allowMissingMembers,
-        requirementsFile, roleMap, budget, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, sprintName } = opts;
+        requirementsFile, roleMap, budget, dispatchTimeoutS, viewerPort, serviceUrl, runId, expectBeads, extraArgs, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, sprintName } = opts;
 
     if (!issue || !members || !branch || !base) {
         throw new Error('buildSprintArgv requires issue, members, branch, and base');
@@ -239,6 +240,7 @@ export function buildSprintArgv(opts = {}) {
         args.push('--role-map', typeof roleMap === 'string' ? roleMap : JSON.stringify(roleMap));
     }
     if (budget !== undefined) args.push('--budget', String(budget));
+    if (dispatchTimeoutS !== undefined) args.push('--dispatch-timeout-s', String(dispatchTimeoutS));
     if (skipRegression === true) args.push('--skip-regression');
     if (kbDemotionLoop !== undefined) args.push('--kb-demotion-loop', kbDemotionLoop);
     if (kb !== undefined) args.push('--kb', kb);

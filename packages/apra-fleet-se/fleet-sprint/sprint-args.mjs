@@ -270,6 +270,19 @@ export function validateMaxCycles(maxCycles) {
     return maxCycles;
 }
 
+/**
+ * Shared dispatch_timeout_s check (sprint args, the CLI's --dispatch-timeout-s
+ * and the supervisor launch request's dispatchTimeoutS): an integer >= 60
+ * (seconds). Floor 60: below that even healthy dispatches cannot complete a
+ * single turn.
+ */
+export function validateDispatchTimeoutS(dispatchTimeoutS) {
+    if (typeof dispatchTimeoutS !== 'number' || !Number.isInteger(dispatchTimeoutS) || dispatchTimeoutS < 60) {
+        throw new Error(`[Arg Contract] Invalid dispatch_timeout_s "${dispatchTimeoutS}": must be an integer >= 60 (seconds).`);
+    }
+    return dispatchTimeoutS;
+}
+
 /** Shared budget check (sprint args and the supervisor launch request). */
 export function validateBudget(budget) {
     if (typeof budget !== 'number' || !Number.isFinite(budget) || budget < 0) {
@@ -570,10 +583,7 @@ export function validateArgs(args) {
     // dispatches cannot complete a single turn. The integ-test dispatch
     // ceiling is 2x this value and the regression-test ceiling is 3x, since
     // those suites legitimately run past one budget.
-    const dispatchTimeoutS = args.dispatch_timeout_s === undefined ? 9000 : args.dispatch_timeout_s;
-    if (typeof dispatchTimeoutS !== 'number' || !Number.isInteger(dispatchTimeoutS) || dispatchTimeoutS < 60) {
-        throw new Error(`[Arg Contract] Invalid dispatch_timeout_s "${dispatchTimeoutS}": must be an integer >= 60 (seconds).`);
-    }
+    const dispatchTimeoutS = args.dispatch_timeout_s === undefined ? 9000 : validateDispatchTimeoutS(args.dispatch_timeout_s);
 
     // --- doer_worklist_mode (optional, default 'resume') -------------------
     // 'resume' walks a doer's worklist as a resumed sequence of dispatches;
