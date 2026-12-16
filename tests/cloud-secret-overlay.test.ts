@@ -120,11 +120,11 @@ describe('cloud and local: the newer wins', () => {
   const cmd = (n: string, member = 'any-member') => resolveCommandSecret(n, member);
   const plain = async (n: string) => ((await cmd(n)) as { plaintext: string }).plaintext;
 
-  it('a cloud-only secret resolves for commands, scope session (memory), allow and all members', async () => {
+  it('a cloud-only secret with no policy or scope fields (older cloud) resolves for commands: scope session (memory), confirm (runs as allow), all members', async () => {
     cloudHas(entry());
     const r = (await cmd(name)) as { plaintext: string; meta: Record<string, unknown> };
     expect(r.plaintext).toBe(CLOUD_VALUE);
-    expect(r.meta).toMatchObject({ scope: 'session', network_policy: 'allow', allowedMembers: '*', source: 'cloud' });
+    expect(r.meta).toMatchObject({ scope: 'session', network_policy: 'allow', migratedFrom: 'confirm', allowedMembers: '*', source: 'cloud' });
     expect(lookupServerSecret(name)).toMatchObject({ status: 'ok', value: CLOUD_VALUE });
   });
 

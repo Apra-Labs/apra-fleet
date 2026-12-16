@@ -9,9 +9,11 @@
  *    yet) and again right after the 201 (with the new id), so a restart goes
  *    straight to the read-back instead of uploading a second copy.
  *  - secrets.uploaded: per cloud id, the network policy and allowed members
- *    the secret was uploaded with. The manifest carries neither, so this is
- *    how a migrated secret keeps its deny or member limit after the local
- *    copy is gone (cloudPolicyFor in cloud-secret-store.ts).
+ *    the secret was uploaded with, so a migrated secret keeps its deny or
+ *    member limit after the local copy is gone even if the cloud's own policy
+ *    is looser (uploadedPolicy in cloud-secret-store.ts).
+ *  - members[].cloudId also maps the member ids a manifest scope lists to
+ *    local member names (manifestScope in cloud-secret-store.ts).
  *  - secrets.failed: a refusal (400, devices_may_not_update) for one local
  *    record, so the same record is not sent again at every signal.
  *  - members, repositories: what was created (or refused) in the cloud, so a
