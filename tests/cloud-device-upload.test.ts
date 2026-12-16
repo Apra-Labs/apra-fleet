@@ -1,0 +1,526 @@
+/**
+ * Cloud device upload (src/services/cloud-device-upload.ts) through the
+ * device sync against a local fake cloud: secrets, members and repositories
+ * go up while the workspace is unlocked; a local secret is deleted only after
+ * a matched read-back. Every failure path keeps the local copy: 403 locked,
+ * 400, 409, a lost reply, a read-back mismatch, a crash between steps, a set
+ * during the upload. And the guard: switch off, nothing is sent or written.
+ *
+ * Fake values only; the data dir is a per-test temp dir.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  startCloudSecretSync,
+  startCloudSecretSyncIfEnabled,
+  maybeStartCloudSecretSync,
+  type CloudSecretSyncDeps,
+  type CloudSecretSyncHandle,
+} from '../src/services/cloud-secret-sync.js';
+import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, type DeviceUploader } from '../src/services/cloud-device-upload.js';
+import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
+import { readUploadState } from '../src/services/cloud-upload-state.js';
+import {
+  credentialSet,
+  credentialList,
+  credentialResolve,
+  deleteLocalAfterCloudReceipt,
+  localSecretsForCloudUpload,
+  saveLiveSecret,
+  credentialSetValue,
+  credentialDelete,
+} from '../src/services/credential-store.js';
+import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
+import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import type { Agent } from '../src/types.js';
+import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
+
+const MARK = crypto.randomBytes(12).toString('hex');
+const VALUE = `fake-upload-${MARK}`;
+
+let cloud: FakeCloud;
+let tmp: string;
+let dataDir: string;
+let stateFile: string;
+let detachFile: string;
+let handle: CloudSecretSyncHandle | null;
+let store: CloudSecretStore;
+let logs: string[];
+let creds: DeviceCredentials;
+let agents: Agent[];
+
+function localAgent(name: string, over: Partial<Agent> = {}): Agent {
+  return { id: `id-${name}`, friendlyName: name, agentType: 'local', workFolder: path.join(tmp, name), createdAt: new Date().toISOString(), ...over } as Agent;
+}
+
+function uploader(over: Partial<Parameters<typeof createDeviceUploader>[0]> = {}): DeviceUploader {
+  return createDeviceUploader({
+    fetch: (...a) => globalThis.fetch(...a),
+    log: (m) => logs.push(m),
+    listLocalSecrets: () => localSecretsForCloudUpload(),
+    deleteLocal: deleteLocalAfterCloudReceipt,
+    listAgents: () => agents,
+    stateFile,
+    ...over,
+  });
+}
+
+function newStore(): CloudSecretStore {
+  return new CloudSecretStore({ detachFile, uploadStateFile: stateFile });
+}
+
+function deps(up: DeviceUploader | null, over: Partial<CloudSecretSyncDeps> = {}): CloudSecretSyncDeps {
+  return {
+    fetch: (...a) => globalThis.fetch(...a),
+    // A socket that never opens: no automatic pull, so each test drives one
+    // pull (manifest + upload pass) at a time with handle.pull().
+    openSocket: () => ({ send: () => {}, close: () => {} }),
+    readCredentials: () => creds,
+    store,
+    log: (m) => logs.push(m),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+    random: () => 0,
+    reconnectBaseMs: 20,
+    reconnectMaxMs: 80,
+    ...(up ? { upload: up.run } : {}),
+    ...over,
+  };
+}
+
+async function until(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** Starts the sync and waits for the first pull (and its upload pass) to finish. */
+async function start(up: DeviceUploader | null = uploader()): Promise<CloudSecretSyncHandle> {
+  handle = startCloudSecretSync(deps(up));
+  await until(() => cloud.hits.health >= 1);
+  await handle.pull();
+  return handle;
+}
+
+/** Simulates a process restart: stop the sync, new store and uploader, start again. */
+async function restart(up?: DeviceUploader): Promise<void> {
+  handle?.stop();
+  store = newStore();
+  cloud.hits.health = 0;
+  await start(up ?? uploader());
+}
+
+const localNames = () => credentialList().map((c) => c.name);
+const secretWrites = () => cloud.writes.filter((w) => w.route === 'secrets');
+const cloudNamed = (name: string) => [...cloud.secrets.values()].filter((s) => s.name === name);
+
+/** The files this suite writes in the (sandboxed) data dir; removed around each test. */
+function clearDataFiles(): void {
+  for (const f of ['credentials.json', 'cloud-upload-state.json', 'cloud-detached-secrets.json']) fs.rmSync(path.join(dataDir, f), { force: true });
+}
+
+beforeEach(async () => {
+  // The data dir is the per-run sandbox (APRA_FLEET_DATA_DIR, set before any
+  // import, as crypto.ts reads it at load); never the real profile.
+  expect(process.env.APRA_FLEET_DATA_DIR).toBeTruthy();
+  dataDir = process.env.APRA_FLEET_DATA_DIR as string;
+  expect(path.resolve(dataDir).startsWith(path.resolve(os.homedir(), '.apra-fleet'))).toBe(false);
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-upload-'));
+  clearDataFiles();
+  stateFile = path.join(dataDir, 'cloud-upload-state.json');
+  detachFile = path.join(dataDir, 'cloud-detached-secrets.json');
+  cloud = await startFakeCloud();
+  store = newStore();
+  logs = [];
+  handle = null;
+  agents = [];
+  creds = { server: cloud.server, workspaceId: FAKE_WS, deviceId: 'dev-1', installId: 'inst-1', credential: FAKE_CREDENTIAL };
+});
+
+afterEach(async () => {
+  handle?.stop();
+  setActiveCloudSecretStore(null);
+  await cloud.close();
+  clearDataFiles();
+  try { credentialDelete('SESSION_ONLY'); } catch { /* not set */ }
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('secret upload: the happy path', () => {
+  it('uploads a persistent secret as static with its policy, reads it back, then removes the local copy; it resolves from the cloud', async () => {
+    credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
+    await start();
+    expect(secretWrites()).toHaveLength(1);
+    const body = secretWrites()[0].body;
+    expect(body).toMatchObject({ name: 'DEPLOY_KEY', kind: 'static', value: VALUE, networkPolicy: 'allow' });
+    expect(body.members).toBeUndefined();
+    expect(cloudNamed('DEPLOY_KEY')).toHaveLength(1);
+    const id = cloudNamed('DEPLOY_KEY')[0].id;
+    expect(cloud.hits.value[id]).toBeGreaterThanOrEqual(1);
+    expect(localNames()).not.toContain('DEPLOY_KEY');
+    const r = await resolveCommandSecret('DEPLOY_KEY', 'any');
+    expect(r).toMatchObject({ plaintext: VALUE, meta: { source: 'cloud', network_policy: 'allow', allowedMembers: '*' } });
+    const state = readUploadState(stateFile);
+    expect(state.secrets.pending).toEqual({});
+    expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*' });
+  });
+
+  it('is idempotent: later signals send nothing more', async () => {
+    credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
+    await start();
+    const n = cloud.writes.length;
+    await handle!.pull();
+    await handle!.pull();
+    expect(cloud.writes.length).toBe(n);
+    expect(cloudNamed('DEPLOY_KEY')).toHaveLength(1);
+  });
+
+  it('session, live, live-bound and provisioned secrets never upload; expiry maps to expiresAt', async () => {
+    credentialSet('SESSION_ONLY', VALUE, false, 'allow');
+    credentialSet('BOUND', VALUE, true, 'allow');
+    saveLiveSecret({ kind: 'live', name: 'MINTER', inline: 'echo {{secret.BOUND}}', bindings: [{ env: 'BOUND_ENV', secret: 'BOUND' }], network_policy: 'allow', allowedMembers: '*', created_at: new Date().toISOString() });
+    credentialSetValue('PUSHED', VALUE, { persist: true, provisioned: true });
+    credentialSet('TTL', VALUE, true, 'allow', '*', 3600);
+    await start();
+    const names = secretWrites().map((w) => w.body.name);
+    expect(names).toEqual(['TTL']);
+    expect(typeof secretWrites()[0].body.expiresAt).toBe('number');
+    expect(localNames()).toEqual(expect.arrayContaining(['SESSION_ONLY', 'BOUND', 'MINTER', 'PUSHED']));
+    expect(logs.join('\n')).toContain('secret BOUND stays local: a live secret uses it');
+    expect(logs.join('\n')).toContain('secret PUSHED stays local: an orchestrator push stored it');
+  });
+});
+
+describe('failure paths keep the local copy', () => {
+  it('403 workspace_locked: nothing more is sent, everything stays; the next signal after unlock uploads', async () => {
+    agents = [localAgent('alice')];
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    credentialSet('B_KEY', VALUE, true, 'allow');
+    cloud.setLocked(true);
+    await start();
+    expect(cloud.writes).toHaveLength(1);
+    expect(cloud.writes[0].route).toBe('members');
+    expect(localNames()).toEqual(expect.arrayContaining(['A_KEY', 'B_KEY']));
+    expect(logs.filter((l) => l.includes('workspace is locked'))).toHaveLength(1);
+    cloud.setLocked(false);
+    await handle!.pull();
+    expect(localNames()).not.toContain('A_KEY');
+    expect(cloud.members.size).toBe(1);
+  });
+
+  it('400: the local copy stays, the same record is not sent again, a new value is', async () => {
+    credentialSet('BAD', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'secrets', mode: 'status', status: 400, code: 'invalid_request', field: 'usageNote' });
+    await start();
+    expect(localNames()).toContain('BAD');
+    expect(secretWrites()).toHaveLength(1);
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(1);
+    expect(logs.join('\n')).toContain('secret BAD was refused (invalid_request, field usageNote)');
+    await new Promise((r) => setTimeout(r, 5));
+    credentialSet('BAD', `${VALUE}-2`, true, 'allow');
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(2);
+    expect(localNames()).not.toContain('BAD');
+  });
+
+  it('409 for a cloud secret of that name this device did not upload: the cloud one wins, nothing is written, local stays', async () => {
+    credentialSet('TAKEN', VALUE, true, 'allow');
+    // Added after the manifest pull so the upload sees no entry and gets the 409.
+    let added = false;
+    const up = uploader();
+    await start({
+      run: async (ctx) => {
+        if (!added) { added = true; cloud.secrets.set('other', { id: 'other', name: 'TAKEN', kind: 'static', valueVersion: 1, value: `cloud-${MARK}`, updatedAt: Date.now() + 5, expiresAt: null }); }
+        return up.run(ctx);
+      },
+    });
+    expect(secretWrites()).toHaveLength(1);
+    expect(cloud.writes.some((w) => w.method === 'PATCH')).toBe(false);
+    expect(localNames()).toContain('TAKEN');
+    expect(cloud.secrets.get('other')!.value).toBe(`cloud-${MARK}`);
+    expect(logs.join('\n')).toContain('secret TAKEN stays local: this device already holds a cloud secret of that name');
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(1);
+  });
+
+  it('a lost reply (stored in the cloud, connection dropped): the next pass finds it by 409, reads it back and deletes; one cloud copy only', async () => {
+    credentialSet('LOST', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'secrets', mode: 'drop-after-store' });
+    await start();
+    expect(localNames()).toContain('LOST');
+    expect(readUploadState(stateFile).secrets.pending.LOST).toBeDefined();
+    expect(readUploadState(stateFile).secrets.pending.LOST.cloudId).toBeUndefined();
+    await handle!.pull();
+    expect(cloudNamed('LOST')).toHaveLength(1);
+    expect(localNames()).not.toContain('LOST');
+  });
+
+  it('a network error before the cloud stored it: local stays, the next pass uploads once', async () => {
+    credentialSet('NET', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'secrets', mode: 'drop-before-store' });
+    await start();
+    expect(localNames()).toContain('NET');
+    expect(cloudNamed('NET')).toHaveLength(0);
+    expect(logs.join('\n')).toContain('failed (network)');
+    await handle!.pull();
+    expect(cloudNamed('NET')).toHaveLength(1);
+    expect(localNames()).not.toContain('NET');
+  });
+
+  it('a read-back mismatch keeps the local copy and logs no value', async () => {
+    credentialSet('MISMATCH', VALUE, true, 'allow');
+    const up = uploader();
+    await start({
+      run: async (ctx) => {
+        for (const s of cloud.secrets.values()) cloud.corrupt.add(s.id);
+        cloud.corrupt.add('up-1');
+        return up.run(ctx);
+      },
+    });
+    expect(cloudNamed('MISMATCH')).toHaveLength(1);
+    expect(localNames()).toContain('MISMATCH');
+    expect(logs.join('\n')).toContain('read-back did not match');
+    expect(logs.join('\n')).not.toContain(MARK);
+  });
+
+  it('a failed read-back (503) keeps the local copy; the next pass reads back again without a second upload', async () => {
+    credentialSet('AUDIT', VALUE, true, 'allow');
+    // Every value read of this pass fails (the sync's own fetch and the read-back).
+    for (let i = 0; i < 4; i++) cloud.faults.push({ route: 'value', mode: 'status', status: 503, code: 'audit_unavailable' });
+    await start();
+    expect(cloud.faults.length).toBeLessThan(4);
+    cloud.faults.length = 0;
+    expect(localNames()).toContain('AUDIT');
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).not.toContain('AUDIT');
+  });
+
+  it('a crash between the 201 and the delete: after a restart no second upload; read back by the recorded id, then deleted', async () => {
+    credentialSet('CRASH', VALUE, true, 'allow');
+    const dying = uploader({ deleteLocal: () => { throw Object.assign(new Error('process died'), { code: 'EDIED' }); } });
+    await start(dying);
+    expect(localNames()).toContain('CRASH');
+    const pending = readUploadState(stateFile).secrets.pending.CRASH;
+    expect(pending.cloudId).toBe(cloudNamed('CRASH')[0].id);
+    await restart();
+    expect(secretWrites()).toHaveLength(1);
+    expect(cloudNamed('CRASH')).toHaveLength(1);
+    expect(localNames()).not.toContain('CRASH');
+  });
+
+  it('a crash after the POST was sent but before its answer was recorded: the restart matches by 409 + read-back, one cloud copy', async () => {
+    credentialSet('HALF', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'secrets', mode: 'drop-after-store' });
+    await start();
+    await restart();
+    expect(cloudNamed('HALF')).toHaveLength(1);
+    expect(localNames()).not.toContain('HALF');
+  });
+
+  it('a set during the upload is never lost: the new value stays, then goes up as a rotation', async () => {
+    credentialSet('RACE', VALUE, true, 'allow');
+    let raced = false;
+    const up = uploader({
+      deleteLocal: (n, c, p) => {
+        if (!raced) { raced = true; credentialSet('RACE', `${VALUE}-new`, true, 'allow'); }
+        return deleteLocalAfterCloudReceipt(n, c, p);
+      },
+    });
+    await start(up);
+    expect(localNames()).toContain('RACE');
+    await handle!.pull();
+    expect(cloud.writes.some((w) => w.method === 'PATCH')).toBe(true);
+    expect(cloudNamed('RACE')[0].value).toBe(`${VALUE}-new`);
+    expect(localNames()).not.toContain('RACE');
+  });
+
+  it('two cloud secrets of the name in the manifest: refused loudly, local stays, nothing sent', async () => {
+    credentialSet('DUP', VALUE, true, 'allow');
+    cloud.secrets.set('d1', { id: 'd1', name: 'DUP', kind: 'static', valueVersion: 1, value: 'x', updatedAt: Date.now(), expiresAt: null });
+    cloud.secrets.set('d2', { id: 'd2', name: 'DUP', kind: 'static', valueVersion: 1, value: 'y', updatedAt: Date.now(), expiresAt: null });
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('DUP');
+    expect(logs.join('\n')).toContain('two cloud secrets of that name');
+  });
+});
+
+describe('rotation', () => {
+  it('a newer local value of an uploaded secret is PATCHed, read back, and removed', async () => {
+    credentialSet('ROT', VALUE, true, 'deny');
+    await start();
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('ROT', `${VALUE}-2`, true, 'allow');
+    await handle!.pull();
+    const patch = cloud.writes.find((w) => w.method === 'PATCH');
+    expect(patch?.body).toEqual({ value: `${VALUE}-2` });
+    expect(localNames()).not.toContain('ROT');
+    const r = await resolveCommandSecret('ROT', 'any');
+    // The policy it was uploaded with (deny) stays: never loosened by the rotation.
+    expect(r).toMatchObject({ plaintext: `${VALUE}-2`, meta: { network_policy: 'deny' } });
+  });
+
+  it('403 devices_may_not_update is surfaced, the local copy stays, and it is not sent again', async () => {
+    credentialSet('LOCKED_ROT', VALUE, true, 'allow');
+    await start();
+    cloudNamed('LOCKED_ROT')[0].devicesMayUpdate = false;
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('LOCKED_ROT', `${VALUE}-2`, true, 'allow');
+    await handle!.pull();
+    await handle!.pull();
+    expect(cloud.writes.filter((w) => w.method === 'PATCH')).toHaveLength(1);
+    expect(localNames()).toContain('LOCKED_ROT');
+    expect(logs.join('\n')).toContain('turned off device updates');
+  });
+});
+
+describe('policy and members survive the migration', () => {
+  it('a deny secret scoped to one member: uploaded with the member link; after the local delete it still denies and refuses other members', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('SCOPED', VALUE, true, 'deny', ['alice']);
+    await start();
+    const body = secretWrites()[0].body;
+    const aliceId = [...cloud.members.values()].find((m) => m.friendlyName === 'alice')!.id;
+    expect(body).toMatchObject({ networkPolicy: 'deny', members: [aliceId] });
+    expect(localNames()).not.toContain('SCOPED');
+    expect(await resolveCommandSecret('SCOPED', 'alice')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny', allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('SCOPED', 'bob')).toEqual({ denied: "Credential 'SCOPED' is not accessible to member 'bob'. Allowed: alice" });
+    // And after a restart (policy read from the state file).
+    await restart();
+    expect(await resolveCommandSecret('SCOPED', 'bob')).toEqual({ denied: "Credential 'SCOPED' is not accessible to member 'bob'. Allowed: alice" });
+  });
+
+  it('a member limit naming a member not in the workspace from this device stays local', async () => {
+    agents = [localAgent('alice'), localAgent('remote1', { agentType: 'remote' })];
+    credentialSet('REMOTE_ONLY', VALUE, true, 'allow', ['remote1']);
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('REMOTE_ONLY');
+    expect(logs.join('\n')).toContain('member remote1 stays local: it runs on another host');
+    expect(logs.join('\n')).toContain('secret REMOTE_ONLY stays local: member remote1 is not in the workspace');
+  });
+
+  it('a local record stored with the removed confirm policy goes up as confirm and runs with the confirm warning marker', async () => {
+    credentialSet('OLDCONF', VALUE, true, 'allow');
+    const file = path.join(dataDir, 'credentials.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    raw.credentials.OLDCONF.network_policy = 'confirm';
+    fs.writeFileSync(file, JSON.stringify(raw));
+    await start();
+    expect(secretWrites()[0].body.networkPolicy).toBe('confirm');
+    expect(await resolveCommandSecret('OLDCONF', 'x')).toMatchObject({ meta: { network_policy: 'allow', migratedFrom: 'confirm' } });
+  });
+});
+
+describe('members and repositories', () => {
+  it('uploads local members once (never remote ones), without project or repository ids; they stay local', async () => {
+    agents = [localAgent('alice', { llmProvider: 'codex', gitAccess: 'security' } as Partial<Agent>), localAgent('far', { agentType: 'remote' })];
+    await start();
+    const w = cloud.writes.filter((x) => x.route === 'members');
+    expect(w).toHaveLength(1);
+    expect(w[0].body).toMatchObject({ friendlyName: 'alice', llmProvider: 'codex' });
+    expect(w[0].body.gitAccess).toBeUndefined();
+    for (const k of ['deviceId', 'projectId', 'repositoryId']) expect(w[0].body[k]).toBeUndefined();
+    await handle!.pull();
+    expect(cloud.writes.filter((x) => x.route === 'members')).toHaveLength(1);
+  });
+
+  it('409 name_taken for a member is recorded and not sent again', async () => {
+    cloud.members.set('m0', { id: 'm0', friendlyName: 'alice' });
+    agents = [localAgent('alice')];
+    await start();
+    await handle!.pull();
+    expect(cloud.writes.filter((x) => x.route === 'members')).toHaveLength(1);
+    expect(readUploadState(stateFile).members['id-alice'].refused).toBe('name_taken');
+  });
+
+  it('uploads repository URLs (no credential in the URL, no bare owner/repo); 200 for an existing one is recorded', async () => {
+    cloud.repositories.set('github.com/org/existing', { id: 'r-old', url: 'https://github.com/org/existing' });
+    agents = [localAgent('alice', { gitRepos: ['https://github.com/Org/Existing.git', 'git@bitbucket.org:team/app.git', 'org/bare', 'https://u:p@github.com/org/secret', '*'] })];
+    await start();
+    const w = cloud.writes.filter((x) => x.route === 'repositories');
+    expect(w.map((x) => x.body)).toEqual([
+      { url: 'https://github.com/Org/Existing.git', vcsProvider: 'github' },
+      { url: 'git@bitbucket.org:team/app.git', vcsProvider: 'bitbucket' },
+    ]);
+    const st = readUploadState(stateFile).repositories;
+    expect(st['github.com/org/existing']).toEqual({ cloudId: 'r-old' });
+    expect(st['bitbucket.org/team/app'].cloudId).toMatch(/^repo-/);
+    expect(logs.join('\n')).toContain('its URL carries a credential');
+    expect(logs.join('\n')).not.toContain('u:p@');
+  });
+
+  it('repositoryKey follows the cloud match key', () => {
+    expect(repositoryKey('https://user@GitHub.com/Org/Repo.git/')).toBe('github.com/org/repo');
+    expect(repositoryKey('git@github.com:org/repo.git')).toBe('github.com/org/repo');
+    expect(repositoryKey('ssh://git@host:2222/a/b')).toBe('host:2222/a/b');
+    expect(repositoryKey('org/repo')).toBeNull();
+    expect(repositoryBody('https://user@github.com/o/r', undefined)).toEqual({ key: 'github.com/o/r', body: { url: 'https://github.com/o/r', vcsProvider: 'github', username: 'user' } });
+    expect(repositoryBody('https://git.example.internal/o/r', undefined)).toEqual({ skip: 'its VCS provider is not known' });
+    expect(memberBody(localAgent('bad name'))).toEqual({ skip: 'its name has characters the workspace does not accept' });
+  });
+});
+
+describe('no value at rest or in logs', () => {
+  it('after uploads, failures and a crash, no file under the data dir and no log line holds the value', async () => {
+    agents = [localAgent('alice')];
+    credentialSet('G1', VALUE, true, 'allow');
+    credentialSet('G2', `${VALUE}-b`, true, 'deny', ['alice']);
+    credentialSet('G3', `${VALUE}-c`, true, 'allow');
+    cloud.faults.push({ route: 'secrets', mode: 'status', status: 400, code: 'invalid_request' });
+    await start();
+    await restart();
+    const files: string[] = [];
+    const walk = (d: string) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else files.push(p); } };
+    walk(dataDir);
+    expect(files.some((f) => f.endsWith('cloud-upload-state.json'))).toBe(true);
+    for (const f of files) {
+      if (f.endsWith('credentials.json')) continue; // the local store itself (encrypted)
+      expect(fs.readFileSync(f, 'utf-8'), f).not.toContain(MARK);
+    }
+    expect(fs.readFileSync(path.join(dataDir, 'credentials.json'), 'utf-8')).not.toContain(MARK);
+    expect(logs.join('\n')).not.toContain(MARK);
+  });
+});
+
+describe('guard off: nothing changes', () => {
+  it('switch off: no request, credentials.json byte-identical, no state file, local resolution unchanged', async () => {
+    credentialSet('STAY', VALUE, true, 'deny', ['alice']);
+    const file = path.join(dataDir, 'credentials.json');
+    const before = fs.readFileSync(file);
+    const resolvedBefore = credentialResolve('STAY', 'alice');
+    let fetches = 0;
+    const h = maybeStartCloudSecretSync({
+      enabled: () => false,
+      start: () => startCloudSecretSync(deps(uploader({ fetch: (...a) => { fetches++; return globalThis.fetch(...a); } }))),
+      log: (m) => logs.push(m),
+    });
+    expect(h).toBeNull();
+    // The real server entry point with no config.json switch: also nothing.
+    expect(startCloudSecretSyncIfEnabled((m) => logs.push(m))).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fetches).toBe(0);
+    expect(cloud.hits.health + cloud.hits.manifest + cloud.writes.length).toBe(0);
+    expect(fs.readFileSync(file).equals(before)).toBe(true);
+    expect(fs.existsSync(stateFile)).toBe(false);
+    expect(credentialResolve('STAY', 'alice')).toEqual(resolvedBefore);
+    expect(logs).toEqual([]);
+  });
+
+  it('a sync started without an upload (no upload wired) writes nothing to the cloud', async () => {
+    credentialSet('NOUP', VALUE, true, 'allow');
+    await start(null);
+    expect(cloud.writes).toHaveLength(0);
+    expect(localNames()).toContain('NOUP');
+    expect(fs.existsSync(stateFile)).toBe(false);
+  });
+});

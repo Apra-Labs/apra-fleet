@@ -172,8 +172,11 @@ server start; restart the server after changing it.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
   they are fetched again once the device reconnects.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
-  local value was set). A cloud value keeps the network policy and allowed members of a local
-  secret of the same name; with no local secret it is allow and all members.
+  local value was set). A newer cloud value never loosens a limit: its network policy is the
+  stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
+  members are those in both. The device runs allow or deny; an effective confirm runs as allow
+  with the warning given for secrets stored with the removed confirm policy. A cloud secret with
+  no local secret and no policy known to the device is allow and all members.
 - Output redaction covers cloud values the same as local ones.
 - Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
   that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
@@ -186,6 +189,32 @@ server start; restart the server after changing it.
   secrets: a name with no local secret is reported as not found; use `credential_store_delete`
   for a cloud-only name. The detached ids (no values) are kept in
   `cloud-detached-secrets.json` next to `credentials.json`.
+
+### Upload to the workspace
+
+With the same two conditions, the server also uploads this device's local secrets, members and
+repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
+It tries after each pull (on connect and on each change signal); a locked workspace refuses the
+first write, everything stays local, and the next signal or reconnect tries again.
+
+- Persistent static secrets upload with their network policy, allowed members and expiry. The
+  local copy is then removed, but only after the cloud copy was read back by its id and matched,
+  and only if the local secret was not changed meanwhile. Any failure keeps the local copy.
+  Afterwards the secret resolves from the cloud with the policy and members it was uploaded with.
+- These stay local and are reported once in the fleet log: session secrets, live secrets,
+  secrets a live secret uses, secrets an orchestrator push stored, expired secrets, values over
+  4096 bytes, and secrets whose allowed members include a member that is not in the workspace from
+  this device (or more than 20 members).
+- A cloud secret of the same name that this device did not upload wins: the local copy stays and
+  nothing is written. A newer local value of a secret this device uploaded updates the cloud copy,
+  unless the owner turned off device updates for it (reported in the fleet log).
+- Members that run on this device (not SSH members) and repository URLs from members'
+  `git_repos` upload once; both stay on the device. Bare `owner/repo` entries and URLs that carry
+  a credential do not upload.
+- Uploaded secrets no longer appear in `credential_store_list`, and tools that may keep a value in
+  a file refuse them as cloud secrets (see above).
+- What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
+  next to `credentials.json`, so an interrupted upload resumes without a second copy.
 
 ---
 

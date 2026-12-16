@@ -38,6 +38,8 @@ import {
   getTaskCredentials,
   getTaskSecretChanges,
   lookupServerSecret,
+  stricterNetworkPolicy,
+  intersectMembers,
 } from '../src/services/credential-store.js';
 import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
 import {
@@ -319,5 +321,73 @@ describe('no cloud value on disk or in logs', () => {
     const dataDir = process.env.APRA_FLEET_DATA_DIR!;
     expect(filesHolding(MARK, startedAt)).toEqual([]);
     expect(fs.existsSync(path.join(dataDir, CLOUD_DETACHED_FILE))).toBe(true);
+  });
+});
+
+describe('a newer cloud value: stricter policy of local and cloud, intersection of members', () => {
+  const POLICIES = ['allow', 'confirm', 'deny'] as const;
+
+  it('stricterNetworkPolicy: deny > confirm > allow for every combination; confirm runs as allow with the confirm marker', () => {
+    const rank = { allow: 0, confirm: 1, deny: 2 } as const;
+    const asDevice = (p: 'allow' | 'confirm' | 'deny') => (p === 'deny' ? { network_policy: 'deny' } : p === 'confirm' ? { network_policy: 'allow', migratedFrom: 'confirm' } : { network_policy: 'allow' });
+    const locals: ({ network_policy: 'allow' | 'deny'; migratedFrom?: 'confirm' } | null)[] = [null, { network_policy: 'allow' }, { network_policy: 'allow', migratedFrom: 'confirm' }, { network_policy: 'deny' }];
+    const localRank = (l: (typeof locals)[number]) => (l === null ? 'allow' : l.network_policy === 'deny' ? 'deny' : l.migratedFrom ? 'confirm' : 'allow');
+    for (const l of locals) {
+      for (const c of [undefined, ...POLICIES]) {
+        const lr = localRank(l);
+        const want = c === undefined || rank[lr] >= rank[c] ? lr : c;
+        expect(stricterNetworkPolicy(l, c), `${JSON.stringify(l)} + ${c}`).toEqual(asDevice(want));
+      }
+    }
+    expect(stricterNetworkPolicy({ network_policy: 'allow' }, 'bogus')).toEqual({ network_policy: 'allow' });
+  });
+
+  it('intersectMembers: * is everything; lists intersect', () => {
+    expect(intersectMembers('*', '*')).toBe('*');
+    expect(intersectMembers('*', ['a'])).toEqual(['a']);
+    expect(intersectMembers(['a', 'b'], '*')).toEqual(['a', 'b']);
+    expect(intersectMembers(['a', 'b'], ['b', 'c'])).toEqual(['b']);
+    expect(intersectMembers(['a'], ['c'])).toEqual([]);
+  });
+
+  it('local allow + uploaded cloud deny -> deny; local deny + cloud allow -> deny (never loosened)', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    const e = entry({ updatedAt: Date.now() + 60_000 });
+    cloudHas(e);
+    store.rememberUploaded(e.id, { name, networkPolicy: 'deny', members: '*' });
+    setActiveCloudSecretStore(store);
+    expect(((await resolveCommandSecret(name, 'x')) as { meta: { network_policy: string } }).meta.network_policy).toBe('deny');
+    credentialSet(name, LOCAL_VALUE, true, 'deny');
+    const e2 = entry({ id: 'other', updatedAt: Date.now() + 60_000 });
+    cloudHas(e2);
+    store.rememberUploaded(e2.id, { name, networkPolicy: 'allow', members: '*' });
+    expect(((await resolveCommandSecret(name, 'x')) as { meta: { network_policy: string } }).meta.network_policy).toBe('deny');
+  });
+
+  it('a manifest networkPolicy, when the cloud sends one, counts as the cloud side (confirm -> allow + marker)', async () => {
+    const e = { ...entry({ updatedAt: Date.now() + 60_000 }), networkPolicy: 'confirm' };
+    cloudHas(e);
+    setActiveCloudSecretStore(store);
+    expect((await resolveCommandSecret(name, 'x')) as unknown).toMatchObject({ meta: { network_policy: 'allow', migratedFrom: 'confirm' } });
+  });
+
+  it('members: local [a,b] and uploaded [b,c] -> only b; an empty intersection refuses everyone', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow', ['a', 'b']);
+    const e = entry({ updatedAt: Date.now() + 60_000 });
+    cloudHas(e);
+    store.rememberUploaded(e.id, { name, networkPolicy: 'allow', members: ['b', 'c'] });
+    setActiveCloudSecretStore(store);
+    expect(await resolveCommandSecret(name, 'b')).toMatchObject({ plaintext: CLOUD_VALUE, meta: { allowedMembers: ['b'] } });
+    expect(await resolveCommandSecret(name, 'a')).toEqual({ denied: `Credential '${name}' is not accessible to member 'a'. Allowed: b` });
+    expect(await resolveCommandSecret(name, 'c')).toEqual({ denied: `Credential '${name}' is not accessible to member 'c'. Allowed: b` });
+    store.rememberUploaded(e.id, { name, networkPolicy: 'allow', members: ['z'] });
+    expect(await resolveCommandSecret(name, 'b')).toEqual({ denied: `Credential '${name}' is not accessible to member 'b'. Allowed: none` });
+  });
+
+  it('local older and cloud with no policy on record: the local policy and members stay (unchanged rule)', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'deny', ['m1']);
+    cloudHas(entry({ updatedAt: Date.now() + 60_000 }));
+    setActiveCloudSecretStore(store);
+    expect(await resolveCommandSecret(name, 'm1')).toMatchObject({ meta: { network_policy: 'deny', allowedMembers: ['m1'] } });
   });
 });

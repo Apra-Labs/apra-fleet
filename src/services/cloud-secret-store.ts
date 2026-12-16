@@ -10,7 +10,9 @@
  *
  * The one file kept on disk is the list of detached secret ids (no values):
  * a local delete of a cloud secret detaches it on this device and the cloud
- * copy stays, and that must survive a restart.
+ * copy stays, and that must survive a restart. The store also reads the
+ * policies this device uploaded secrets with (cloud-upload-state.ts), so a
+ * migrated secret keeps its network policy and member limit.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +20,7 @@ import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { readDeviceCredentials } from './cloud-device.js';
+import { cloudUploadStatePath, readUploadState, type UploadedSecret } from './cloud-upload-state.js';
 
 /** One entry of GET /v1/ws/{id}/device/secrets. Metadata only. */
 export interface CloudSecretEntry {
@@ -29,6 +32,11 @@ export interface CloudSecretEntry {
   expiresAt: number | null;
   /** Epoch ms (cloud clock). */
   updatedAt: number;
+  /**
+   * The cloud's network policy, when the cloud sends one (allow, confirm or
+   * deny). Optional: a cloud that omits it is read as giving no limit.
+   */
+  networkPolicy?: string;
 }
 
 interface Held {
@@ -99,11 +107,40 @@ export class CloudSecretStore {
   private detachMtime = -1;
   private readonly detachFile: string;
   private readonly now: () => number;
+  private uploaded = new Map<string, UploadedSecret>();
 
-  constructor(opts: { detachFile?: string; now?: () => number } = {}) {
+  constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number } = {}) {
     this.detachFile = opts.detachFile ?? cloudDetachedPath();
     this.now = opts.now ?? (() => Date.now());
     this.reloadDetached(true);
+    const state = readUploadState(opts.uploadStateFile ?? cloudUploadStatePath());
+    for (const [id, rec] of Object.entries(state.secrets.uploaded)) this.uploaded.set(id, rec);
+  }
+
+  /** The policy and members this device uploaded cloud secret `id` with, if it did. */
+  uploadedPolicy(id: string): UploadedSecret | undefined {
+    return this.uploaded.get(id);
+  }
+
+  /** Records (in memory) the policy a secret was uploaded with; the upload state file holds it across restarts. */
+  rememberUploaded(id: string, rec: UploadedSecret): void {
+    this.uploaded.set(id, rec);
+  }
+
+  /** True once a manifest was applied since the last clear. */
+  manifestKnown(): boolean {
+    return this.hasManifest;
+  }
+
+  /** Every manifest entry of this name, attached or detached here (the upload checks both). */
+  manifestNamed(name: string): { entry: CloudSecretEntry; detached: boolean }[] {
+    this.reloadDetached();
+    return [...this.byId.values()].filter((h) => h.entry.name === name).map((h) => ({ entry: h.entry, detached: this.isDetached(h.entry.id) }));
+  }
+
+  /** The ids in the current manifest. */
+  manifestIds(): Set<string> {
+    return new Set(this.byId.keys());
   }
 
   /** Re-reads the detach file when another process (the CLI) changed it. */

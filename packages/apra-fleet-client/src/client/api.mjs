@@ -2063,6 +2063,9 @@ export class ApraFleet {
      * nothing is stored. A value the user enters with
      * `apra-fleet secret --set` is stored with the fields passed here; flags
      * typed on that command do not change them (docs/secret-variables.md).
+     * With cloud device sync on, a persistent value set here is later
+     * uploaded to the unlocked workspace (or updates the cloud copy this
+     * device uploaded) and then removed locally.
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'deny', members?: string,
      *           ttl_seconds?: number }} options
@@ -2162,6 +2165,10 @@ export class ApraFleet {
      * policy is set explicitly.
      * A live secret (kind: 'live') has expiry 'per token: <remaining>' from its cached
      * token, or 'per token (none cached)' before one is minted; never 'none'.
+     * On a device with cloud device sync on (joined, cloud.deviceSync=true),
+     * a persistent secret uploaded to the unlocked workspace is removed
+     * locally once its cloud copy was read back and matched, so it is no
+     * longer listed here; it still resolves as {{secret.NAME}} from the cloud.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

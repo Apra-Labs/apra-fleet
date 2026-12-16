@@ -1,7 +1,8 @@
 /**
  * A local fake of the cloud routes device sync uses: /health, the device
- * websocket, the secret manifest (ETag) and the value route. Listens on
- * 127.0.0.1 only; tests never reach a real cloud.
+ * websocket, the secret manifest (ETag), the value route, and the device
+ * write routes (secrets POST/PATCH, members, repositories) with the
+ * workspace lock. Listens on 127.0.0.1 only; tests never reach a real cloud.
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -18,7 +19,28 @@ export interface FakeSecret {
   expiresAt: number | null;
   /** The value route refuses it with this code (403). */
   refuse?: string;
+  networkPolicy?: string;
+  members?: string[];
+  /** The owner turned device updates off for it. */
+  devicesMayUpdate?: boolean;
 }
+
+/** One device write the fake received (method, route, parsed body). */
+export interface FakeWrite {
+  method: string;
+  route: string;
+  body: Record<string, unknown>;
+}
+
+/**
+ * A fault for the next matching write:
+ *  - status: answer with this status and error code, store nothing;
+ *  - drop-after-store: store the write, then drop the connection (a lost reply);
+ *  - drop-before-store: drop the connection, store nothing.
+ */
+export type FakeFault =
+  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
+  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' };
 
 export interface FakeCloud {
   server: string;
@@ -33,6 +55,15 @@ export interface FakeCloud {
   closeOnAccept: (on: boolean) => void;
   /** What /health returns as wsUrl (default: this server's ws URL). */
   setHealthWsUrl: (url: string | undefined) => void;
+  /** The workspace lock (device writes answer 403 workspace_locked while true). */
+  setLocked: (locked: boolean) => void;
+  /** Device writes received, in order. */
+  writes: FakeWrite[];
+  faults: FakeFault[];
+  /** The value route returns a different value for these ids (a corrupted copy). */
+  corrupt: Set<string>;
+  members: Map<string, { id: string; friendlyName: string }>;
+  repositories: Map<string, { id: string; url: string }>;
   signal: (scope?: string) => void;
   sendRaw: (text: string) => void;
   dropSockets: () => void;
@@ -59,6 +90,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   let closeAtOnce = false;
   let healthWsUrl: string | undefined;
   const sockets = new Set<WebSocket>();
+  let locked = false;
+  const writes: FakeWrite[] = [];
+  const faults: FakeFault[] = [];
+  const corrupt = new Set<string>();
+  const members = new Map<string, { id: string; friendlyName: string }>();
+  const repositories = new Map<string, { id: string; url: string }>();
 
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
@@ -88,12 +125,80 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       const s = secrets.get(id);
       if (!s) { res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: 'not_found', message: 'secret not found' } })); return; }
       if (s.refuse) { res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: s.refuse, message: 'refused' } })); return; }
+      const vf = takeFault('value');
+      if (vf?.mode === 'status') { res.writeHead(vf.status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: vf.code, message: vf.code } })); return; }
+      if (vf) { req.socket.destroy(); return; }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ name: s.name, kind: s.kind, valueVersion: s.valueVersion, expiresAt: s.expiresAt, value: s.value }));
+      res.end(JSON.stringify({ name: s.name, kind: s.kind, valueVersion: s.valueVersion, expiresAt: s.expiresAt, value: corrupt.has(id) ? `${s.value}-corrupted` : s.value }));
+      return;
+    }
+    const wm = url.match(new RegExp(`^/v1/ws/${FAKE_WS}/device/(secrets|members|repositories)(?:/([^/]+))?$`));
+    if (wm && (req.method === 'POST' || req.method === 'PATCH')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (d: Buffer) => chunks.push(d));
+      req.on('end', () => handleWrite(req.method as string, wm[1], wm[2] ? decodeURIComponent(wm[2]) : undefined, chunks, req, res));
       return;
     }
     res.writeHead(404).end();
   });
+
+  const json = (res: http.ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  const err = (res: http.ServerResponse, status: number, code: string, field?: string) => json(res, status, { error: { code, message: code, ...(field ? { field } : {}) } });
+  let seq = 0;
+
+  function takeFault(route: FakeFault['route']): FakeFault | undefined {
+    const i = faults.findIndex((f) => f.route === route);
+    return i === -1 ? undefined : faults.splice(i, 1)[0];
+  }
+
+  function handleWrite(method: string, kind: string, id: string | undefined, chunks: Buffer[], req: http.IncomingMessage, res: http.ServerResponse) {
+    let body: Record<string, unknown> = {};
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}'); } catch { /* empty */ }
+    const route = kind === 'secrets' && method === 'PATCH' ? 'patch' : kind as FakeFault['route'];
+    writes.push({ method, route: kind + (id ? `/${id}` : ''), body });
+    const fault = takeFault(route);
+    if (fault?.mode === 'drop-before-store') { req.socket.destroy(); return; }
+    if (fault?.mode === 'status') { err(res, fault.status, fault.code, fault.field); return; }
+    if (locked) { err(res, 403, 'workspace_locked'); return; }
+    let reply: [number, unknown];
+    if (kind === 'secrets' && method === 'POST') {
+      if (body.kind === 'live' || 'script' in body) { err(res, 400, 'invalid_request', 'kind'); return; }
+      const name = String(body.name);
+      if ([...secrets.values()].some((x) => x.name === name)) { err(res, 409, 'name_taken_on_device'); return; }
+      const ms = (body.members as string[] | undefined) ?? [];
+      if (ms.length > 20 || ms.some((m) => ![...members.values()].some((x) => x.id === m))) { err(res, 400, 'invalid_request', 'members'); return; }
+      const sid = `up-${++seq}`;
+      const s: FakeSecret = { id: sid, name, kind: 'static', valueVersion: 1, value: String(body.value), updatedAt: Date.now() + 1, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null, networkPolicy: (body.networkPolicy as string) ?? 'confirm', members: ms };
+      secrets.set(sid, s);
+      reply = [201, { id: sid, name, kind: 'static', networkPolicy: s.networkPolicy, valueVersion: 1, createdByType: 'device' }];
+    } else if (kind === 'secrets') {
+      const s = id ? secrets.get(id) : undefined;
+      if (!s) { err(res, 404, 'not_found'); return; }
+      if (s.devicesMayUpdate === false) { err(res, 403, 'devices_may_not_update'); return; }
+      s.value = String(body.value);
+      s.valueVersion++;
+      s.updatedAt = Date.now() + 1;
+      reply = [200, { id: s.id, name: s.name, valueVersion: s.valueVersion }];
+    } else if (kind === 'members') {
+      const fn = String(body.friendlyName);
+      if ('projectId' in body || 'repositoryId' in body || 'deviceId' in body) { err(res, 400, 'invalid_request', 'projectId'); return; }
+      if ([...members.values()].some((m) => m.friendlyName === fn)) { err(res, 409, 'name_taken'); return; }
+      const mid = `mem-${++seq}`;
+      members.set(mid, { id: mid, friendlyName: fn });
+      reply = [201, { id: mid, friendlyName: fn }];
+    } else {
+      const u = String(body.url);
+      const key = u.toLowerCase().replace(/^[a-z+]+:\/\//, '').replace(/^[^@/]+@/, '').replace(':', '/').replace(/\.git$/, '').replace(/\/+$/, '');
+      const existing = repositories.get(key);
+      if (existing) reply = [200, existing];
+      else { const rid = `repo-${++seq}`; repositories.set(key, { id: rid, url: u }); reply = [201, { id: rid, url: u }]; }
+    }
+    if (fault?.mode === 'drop-after-store') { req.socket.destroy(); return; }
+    json(res, reply[0], reply[1]);
+  }
 
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
@@ -124,6 +229,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     rejectUpgrade: (s) => { reject = s; },
     closeOnAccept: (on) => { closeAtOnce = on; },
     setHealthWsUrl: (u) => { healthWsUrl = u; },
+    setLocked: (l) => { locked = l; },
+    writes,
+    faults,
+    corrupt,
+    members,
+    repositories,
     signal: (scope = 'secrets') => { for (const ws of sockets) ws.send(JSON.stringify({ type: 'changed', scope })); },
     sendRaw: (text) => { for (const ws of sockets) ws.send(text); },
     dropSockets: () => { for (const ws of sockets) ws.terminate(); },

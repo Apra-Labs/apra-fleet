@@ -28,10 +28,12 @@
  * Values stay in memory (cloud-secret-store.ts). Responses are never logged:
  * log lines carry a status code, a secret's name or nothing.
  *
+ * After each successful pull the device -> cloud upload runs
+ * (cloud-device-upload.ts): local members, repositories and persistent
+ * secrets go up while the workspace is unlocked; a local secret is removed
+ * only after its cloud copy was read back and matched.
+ *
  * Not built yet (seams):
- *  - Uploading local secrets to the cloud (device -> cloud migration) needs
- *    the receipt contract (fresh nonce + HMAC) before a local copy may be
- *    removed. It would start from credentialList() and post here.
  *  - Values encrypted to a device key (X25519 keypair, private key in the OS
  *    keychain). fetchValue() is the one place a value arrives; decryption
  *    goes there.
@@ -46,6 +48,12 @@ import {
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
+import { readJsonCapped } from './cloud-http.js';
+import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
+import { deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
+import { getAllAgents } from './registry.js';
+
+export { readJsonCapped };
 
 export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_MAX_MS = 60 * 1000;
@@ -77,33 +85,6 @@ export function wsUrlRefusal(wsUrl: string, server: string): string | null {
   if (ws.protocol === 'wss:') return null;
   if (ws.protocol === 'ws:' && srv.protocol === 'http:' && LOOPBACK_HOSTS.has(srv.hostname) && LOOPBACK_HOSTS.has(ws.hostname)) return null;
   return `the cloud /health gave a websocket URL that is not wss:// (${ws.protocol}//${ws.host}); the device credential is sent only over wss:// (ws:// only for a cloud on localhost over http)`;
-}
-
-/**
- * The reply body as JSON, read up to `max` bytes. Larger (by Content-Length
- * or while streaming), unreadable or not JSON: null, and the rest is dropped.
- */
-export async function readJsonCapped(res: Response, max: number): Promise<unknown> {
-  const declared = Number(res.headers?.get?.('content-length') ?? NaN);
-  if (Number.isFinite(declared) && declared > max) { await res.body?.cancel().catch(() => {}); return null; }
-  if (!res.body) {
-    try { return await res.json(); } catch { return null; }
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel().catch(() => {}); return null; }
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-  } catch {
-    return null;
-  }
 }
 
 /** How a socket attempt ended. */
@@ -143,6 +124,11 @@ export interface CloudSecretSyncDeps {
   /** Default STABLE_OPEN_MS. */
   stableOpenMs?: number;
   now?(): number;
+  /**
+   * The device -> cloud upload (cloud-device-upload.ts), run after each
+   * successful manifest pull. Absent: nothing is uploaded.
+   */
+  upload?(ctx: DeviceUploadContext): Promise<UploadOutcome>;
 }
 
 export interface CloudSecretSyncHandle {
@@ -351,9 +337,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     store.setValue(entry.id, typeof body.valueVersion === 'number' ? body.valueVersion : entry.valueVersion, body.value);
   }
 
-  async function pullOnce(): Promise<void> {
-    const c = creds();
-    if (!c || c.credential === refusedCredential) return;
+  /** Manifest pull plus value fetches. True when the manifest is current (200 or 304). */
+  async function pullManifest(c: DeviceCredentials): Promise<boolean> {
     let res: Response;
     try {
       res = await deps.fetch(base(c), {
@@ -363,7 +348,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       });
     } catch {
       failOnce('manifest pull failed (network)');
-      return;
+      return false;
     }
     let toFetch: CloudSecretEntry[];
     if (res.status === 304) {
@@ -371,22 +356,38 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     } else if (res.status === 401 || res.status === 403) {
       await res.body?.cancel().catch(() => {});
       refused(c, res.status);
-      return;
+      return false;
     } else if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       failOnce(`manifest pull failed (HTTP ${res.status})`);
-      return;
+      return false;
     } else {
       const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { manifestVersion?: unknown; secrets?: unknown } | null;
-      if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return; }
+      if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return false; }
       toFetch = store.applyManifest(body.secrets.filter(isEntry));
       const tag = res.headers?.get?.('etag');
       etag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
     }
     for (const entry of toFetch) {
-      if (stopped || creds()?.credential === refusedCredential) return;
+      if (stopped || creds()?.credential === refusedCredential) return false;
       await fetchValue(c, entry);
     }
+    return true;
+  }
+
+  async function pullOnce(): Promise<void> {
+    const c = creds();
+    if (!c || c.credential === refusedCredential) return;
+    const current = await pullManifest(c);
+    // The upload runs inside the serialized pull, so it always sees a fresh
+    // manifest, and only when the cloud answered: a lock or a failure ends
+    // the pass and the next pull (signal or reconnect) tries again.
+    if (!current || !deps.upload || stopped || creds()?.credential !== c.credential) return;
+    await deps.upload({
+      creds: c,
+      store,
+      refreshManifest: async () => { if (!stopped) await pullManifest(c); },
+    });
   }
 
   /** One pull at a time; a signal during a pull runs one more pull after it. */
@@ -442,6 +443,13 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
 }
 
 export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecretSyncDeps => ({
+  upload: createDeviceUploader({
+    fetch: (...a) => globalThis.fetch(...a),
+    log,
+    listLocalSecrets: () => localSecretsForCloudUpload(),
+    deleteLocal: deleteLocalAfterCloudReceipt,
+    listAgents: getAllAgents,
+  }).run,
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,
