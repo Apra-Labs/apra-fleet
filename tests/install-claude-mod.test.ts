@@ -3,7 +3,8 @@
  * into a local folder marketplace (<FLEET_BASE>/claude-plugins) and registers
  * it with the claude CLI; only when that succeeds is apra-fleet's own
  * statusLine entry removed. A user's own statusLine is never touched (any
- * provider). Uninstall removes the mod.
+ * provider). The same marketplace carries fleet-kb, installed after the mod;
+ * it replaces the interim fleet-kb@apra copy. Uninstall removes both.
  *
  * Real filesystem under an isolated temp HOME (never the real profile); the
  * claude CLI is faked through _setClaudeModDeps.
@@ -38,10 +39,11 @@ function writeSettings(obj: any): void {
 }
 
 /** A fake claude CLI recording argv; `fail` makes the matching subcommand exit non-zero. */
-function fakeClaude(opts: { missing?: boolean; fail?: (args: string[]) => boolean } = {}) {
+function fakeClaude(opts: { missing?: boolean; noNode?: boolean; fail?: (args: string[]) => boolean } = {}) {
   const calls: string[][] = [];
   mod._setClaudeModDeps({
     resolveClaude: () => (opts.missing ? null : '/fake/bin/claude'),
+    resolveNode: () => (opts.noNode ? null : '/fake/bin/node'),
     exec: (file, args, timeoutMs) => {
       expect(file).toBe('/fake/bin/claude');
       expect(timeoutMs).toBeGreaterThan(0);
@@ -56,17 +58,21 @@ function fakeClaude(opts: { missing?: boolean; fail?: (args: string[]) => boolea
 
 const MARKETPLACE_ADD = ['plugin', 'marketplace', 'add', PLUGINS_DIR, '--scope', 'user'];
 const PLUGIN_INSTALL = ['plugin', 'install', 'fleet-status@apra-fleet-local', '--scope', 'user'];
+const KB_INSTALL = ['plugin', 'install', 'fleet-kb@apra-fleet-local', '--scope', 'user'];
+const INTERIM_UNINSTALL = ['plugin', 'uninstall', 'fleet-kb@apra', '--scope', 'user'];
 
 // A small manifest over the REAL repo assets the install step needs (dev mode:
 // asset keys are repo-relative paths), plus the real mod section.
-function testManifest(withMod = true): any {
+function testManifest(withMod = true, withKb = true): any {
   const real = install._buildDevManifestForTest(path.resolve(__dirname, '..'));
+  const claudePlugins = Object.fromEntries(Object.entries(real.claudePlugins ?? {})
+    .filter(([k]) => withKb || !k.startsWith('fleet-kb/')));
   return {
     version: '0.0.0-test',
     hooks: { 'hooks-config.json': 'hooks/hooks-config.json' },
     scripts: { 'fleet-statusline.sh': 'scripts/fleet-statusline.sh' },
     skills: {}, fleetSkills: {}, agents: {},
-    ...(withMod ? { claudePlugins: real.claudePlugins } : {}),
+    ...(withMod ? { claudePlugins } : {}),
   };
 }
 
@@ -101,9 +107,15 @@ afterEach(() => {
 });
 
 describe('packaging', () => {
-  it('dev manifest ships only the mod runtime files', () => {
+  it('dev manifest ships only the plugins runtime files', () => {
     const m = install._buildDevManifestForTest(path.resolve(__dirname, '..'));
     expect(Object.keys(m.claudePlugins ?? {}).sort()).toEqual([
+      'fleet-kb/.claude-plugin/plugin.json',
+      'fleet-kb/LICENSE',
+      'fleet-kb/README.md',
+      'fleet-kb/hooks/hooks.json',
+      'fleet-kb/hooks/session-start.mjs',
+      'fleet-kb/skills/kb/SKILL.md',
       'fleet-status/.claude-plugin/plugin.json',
       'fleet-status/hooks/hooks.json',
       'fleet-status/hooks/register.tsx',
@@ -147,10 +159,15 @@ describe('install --llm claude: fleet-status mod', () => {
 
     const out = await runClaudeInstall();
 
-    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL]);
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL]);
     const market = JSON.parse(fs.readFileSync(path.join(PLUGINS_DIR, '.claude-plugin', 'marketplace.json'), 'utf-8'));
     expect(market.name).toBe('apra-fleet-local');
-    expect(market.plugins).toEqual([expect.objectContaining({ name: 'fleet-status', source: './fleet-status' })]);
+    expect(market.plugins).toEqual([
+      expect.objectContaining({ name: 'fleet-status', source: './fleet-status' }),
+      expect.objectContaining({ name: 'fleet-kb', source: './fleet-kb' }),
+    ]);
+    expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-kb', 'hooks', 'session-start.mjs'))).toBe(true);
+    expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-kb', 'tests'))).toBe(false);
     expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-status', '.claude-plugin', 'plugin.json'))).toBe(true);
     expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-status', 'hooks', 'register.tsx'))).toBe(true);
     expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-status', 'tsconfig.json'))).toBe(false);
@@ -159,6 +176,8 @@ describe('install --llm claude: fleet-status mod', () => {
     expect(s.statusLine).toBeUndefined();
     expect(s.theme).toBe('dark');
     expect(out).toContain('Claude mod:  fleet-status installed');
+    expect(out).toContain('Claude KB:   fleet-kb installed');
+    expect(out).not.toContain('interim');
   });
 
   it('success with no statusLine at all: none is written', async () => {
@@ -242,7 +261,7 @@ describe('install --llm claude: fleet-status mod', () => {
 
     await runClaudeInstall();
 
-    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, MARKETPLACE_ADD, PLUGIN_INSTALL]);
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL, MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL]);
     expect(fs.existsSync(stale)).toBe(false);
     expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-status', 'hooks', 'register.tsx'))).toBe(true);
     expect(readSettings().statusLine).toBeUndefined();
@@ -256,6 +275,57 @@ describe('install --llm claude: fleet-status mod', () => {
     expect(fs.existsSync(PLUGINS_DIR)).toBe(false);
     expect(mod.isApraFleetStatusLine(readSettings().statusLine)).toBe(true);
     expect(out).not.toContain('Claude mod:');
+  });
+});
+
+describe('install --llm claude: fleet-kb', () => {
+  it('removes the interim fleet-kb@apra copy only after fleet-kb@apra-fleet-local installed', async () => {
+    writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+    const calls = fakeClaude();
+    const out = await runClaudeInstall();
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL, INTERIM_UNINSTALL]);
+    expect(out).toContain('Removed the interim fleet-kb@apra plugin');
+  });
+
+  it('a failing interim removal is reported, never fatal', async () => {
+    writeSettings({ statusLine: OUR_STATUSLINE(), enabledPlugins: { 'fleet-kb@apra': true } });
+    fakeClaude({ fail: (a) => a[1] === 'uninstall' });
+    const out = await runClaudeInstall();
+    expect(readSettings().statusLine).toBeUndefined(); // the mod still counts as installed
+    expect(out).toContain('Could not remove the interim fleet-kb@apra plugin');
+    expect(out).toContain('run: claude plugin uninstall fleet-kb@apra');
+    expect(out).toContain('Claude KB:   fleet-kb installed');
+  });
+
+  it('a failing fleet-kb install leaves the mod installed and the interim copy in place', async () => {
+    writeSettings({ statusLine: OUR_STATUSLINE(), enabledPlugins: { 'fleet-kb@apra': true } });
+    const calls = fakeClaude({ fail: (a) => a[2] === 'fleet-kb@apra-fleet-local' });
+    const out = await runClaudeInstall();
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL]);
+    expect(readSettings().statusLine).toBeUndefined();
+    expect(out).toContain('Claude mod:  fleet-status installed');
+    expect(out).toContain("Claude KB:   fleet-kb skipped: 'claude plugin install' failed");
+  });
+
+  it('node missing: fleet-kb is skipped (its hook runs with node), the mod is not', async () => {
+    const calls = fakeClaude({ noNode: true });
+    const out = await runClaudeInstall();
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL]);
+    expect(out).toContain('Claude KB:   fleet-kb skipped: Node.js was not found on PATH');
+  });
+
+  it('build without fleet-kb packaged: marketplace lists only the mod and no stale fleet-kb folder stays', async () => {
+    fakeClaude();
+    await runClaudeInstall();
+    vi.mocked(console.log).mockRestore(); // keep only the second run's output
+    install._setManifestOverride(testManifest(true, false));
+    const calls = fakeClaude();
+    const out = await runClaudeInstall();
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL]);
+    const market = JSON.parse(fs.readFileSync(path.join(PLUGINS_DIR, '.claude-plugin', 'marketplace.json'), 'utf-8'));
+    expect(market.plugins.map((p: any) => p.name)).toEqual(['fleet-status']);
+    expect(fs.existsSync(path.join(PLUGINS_DIR, 'fleet-kb'))).toBe(false);
+    expect(out).not.toContain('Claude KB:');
   });
 });
 
@@ -309,7 +379,7 @@ describe('uninstall: fleet-status mod', () => {
     fakeClaude();
     await runClaudeInstall();
     // what the real claude CLI leaves in settings after install
-    writeSettings({ ...readSettings(), enabledPlugins: { 'fleet-status@apra-fleet-local': true, 'other@x': true },
+    writeSettings({ ...readSettings(), enabledPlugins: { 'fleet-status@apra-fleet-local': true, 'fleet-kb@apra-fleet-local': true, 'other@x': true },
       extraKnownMarketplaces: { 'apra-fleet-local': { source: { source: 'directory', path: PLUGINS_DIR } } },
       statusLine: FOREIGN_STATUSLINE });
     const calls = fakeClaude();
@@ -318,6 +388,7 @@ describe('uninstall: fleet-status mod', () => {
 
     expect(calls).toEqual([
       ['plugin', 'uninstall', 'fleet-status@apra-fleet-local', '--scope', 'user'],
+      ['plugin', 'uninstall', 'fleet-kb@apra-fleet-local', '--scope', 'user'],
       ['plugin', 'marketplace', 'remove', 'apra-fleet-local'],
     ]);
     expect(fs.existsSync(PLUGINS_DIR)).toBe(false);
@@ -339,7 +410,7 @@ describe('uninstall: fleet-status mod', () => {
   it('claude CLI missing: still removes the folder and the settings keys', async () => {
     fakeClaude();
     await runClaudeInstall();
-    writeSettings({ enabledPlugins: { 'fleet-status@apra-fleet-local': true }, extraKnownMarketplaces: { 'apra-fleet-local': {} } });
+    writeSettings({ enabledPlugins: { 'fleet-status@apra-fleet-local': true, 'fleet-kb@apra-fleet-local': true }, extraKnownMarketplaces: { 'apra-fleet-local': {} } });
     const calls = fakeClaude({ missing: true });
     uninstallMod();
     expect(calls).toEqual([]);

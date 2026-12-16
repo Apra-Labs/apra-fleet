@@ -139,6 +139,9 @@ marketplace in `~/.apra-fleet/claude-plugins/` and replaces the old statusLine
 script. If the `claude` CLI is missing or too old to install plugins, install
 says why and keeps the statusLine script instead. A statusLine of your own is
 never overwritten. See [docs/install.md](docs/install.md#the-fleet-status-mod-claude-code).
+The same marketplace installs **fleet-kb**, which tells each interactive
+session its KB scope and the KB usage rules, and adds a `/fleet-kb:kb` guide
+([docs/install.md](docs/install.md#the-fleet-kb-plugin-claude-code)).
 
 **2. Connect your agent.** Load the fleet server in Claude Code with
 `/mcp` (or restart your provider CLI). Your agent now has a fleet. To check

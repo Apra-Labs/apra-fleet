@@ -46,7 +46,8 @@ import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWar
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
-  CLAUDE_MOD_PLUGIN, CLAUDE_MOD_SOURCE_DIR, claudeModRegistered, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
+  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
+  claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
 
@@ -685,12 +686,15 @@ export function buildDevManifest(root: string): AssetManifest {
     };
   }
 
-  // fleet-status Claude Code mod (mirrors scripts/gen-sea-config.mjs's
-  // claudePlugins section): runtime files only, keyed '<plugin>/<rel path>'.
+  // Claude Code plugins of the local marketplace, fleet-status and fleet-kb
+  // (mirrors scripts/gen-sea-config.mjs's claudePlugins section): runtime files
+  // only, keyed '<plugin>/<rel path>'.
   const claudePlugins: Record<string, string> = {};
-  const modRaw = collectFilesRec(path.join(root, ...CLAUDE_MOD_SOURCE_DIR.split('/')), CLAUDE_MOD_SOURCE_DIR, CLAUDE_MOD_SOURCE_DIR);
-  for (const [rel, diskPath] of Object.entries(modRaw)) {
-    if (isClaudeModRuntimeFile(rel)) claudePlugins[`${CLAUDE_MOD_PLUGIN}/${rel}`] = diskPath;
+  for (const plugin of CLAUDE_LOCAL_PLUGINS) {
+    const raw = collectFilesRec(path.join(root, ...plugin.sourceDir.split('/')), plugin.sourceDir, plugin.sourceDir);
+    for (const [rel, diskPath] of Object.entries(raw)) {
+      if (isClaudeModRuntimeFile(rel)) claudePlugins[`${plugin.name}/${rel}`] = diskPath;
+    }
   }
 
   const vf = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf-8'));
@@ -1017,11 +1021,11 @@ function configureStatusline(paths: ProviderInstallConfig, scriptPath: string, l
 }
 
 /**
- * The fleet-status mod's runtime files from the asset manifest (SEA or dev),
- * relative to the mod folder. Empty when this build does not package the mod.
+ * One local-marketplace plugin's runtime files from the asset manifest (SEA or
+ * dev), relative to its folder. Empty when this build does not package it.
  */
-function claudeModFiles(manifest: AssetManifest): Array<{ relPath: string; content: Buffer }> {
-  const prefix = `${CLAUDE_MOD_PLUGIN}/`;
+function claudePluginFiles(manifest: AssetManifest, plugin: string): Array<{ relPath: string; content: Buffer }> {
+  const prefix = `${plugin}/`;
   return Object.entries(manifest.claudePlugins ?? {})
     .filter(([key]) => key.startsWith(prefix))
     .map(([key, assetKey]) => ({ relPath: key.slice(prefix.length), content: extractAssetBuffer(assetKey) }));
@@ -2093,9 +2097,21 @@ ${manualStopHint(pidsAfterStop)}
       let modResult: ClaudeModResult | null = null;
       if (llm === 'claude' && claudeModStepEnabled()) {
         let modFiles: Array<{ relPath: string; content: Buffer }> = [];
-        try { modFiles = claudeModFiles(manifest); } catch { /* unreadable asset -> reported as not packaged */ }
-        modResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
+        try { modFiles = claudePluginFiles(manifest, CLAUDE_MOD_PLUGIN); } catch { /* unreadable asset -> reported as not packaged */ }
+        let kbFiles: Array<{ relPath: string; content: Buffer }> = [];
+        try { kbFiles = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN); } catch { /* unreadable asset -> fleet-kb not packaged */ }
+        modResult = installClaudeMod(modFiles, {
+          alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths),
+        });
         claudeModResult = modResult;
+        const kb = modResult.status === 'installed' ? modResult.kb : undefined;
+        if (kb?.status === 'installed' && kb.interim === 'removed') {
+          console.log(`    Removed the interim ${CLAUDE_KB_INTERIM_ID} plugin (apra-fleet now installs fleet-kb itself).`);
+        } else if (kb?.status === 'installed' && typeof kb.interim === 'object') {
+          console.log(`    Could not remove the interim ${CLAUDE_KB_INTERIM_ID} plugin (${kb.interim.failed}); run: claude plugin uninstall ${CLAUDE_KB_INTERIM_ID}`);
+        } else if (kb?.status === 'skipped') {
+          console.log(`    fleet-kb plugin not installed: ${kb.reason}`);
+        }
       }
       if (modResult?.status === 'installed') {
         if (removeApraFleetStatusLine(paths)) {
@@ -2758,8 +2774,10 @@ ${ACCESS_RESTART_NOTE}` : '';
     return `\n  ${paths.name}:${lines.map(l => `\n${l}`).join('')}`;
   }).join('');
   const serviceState = serviceHealthy === true ? 'registered and running' : serviceHealthy === false ? 'registered, but NOT answering /health (see the warning above)' : 'registered (health not checked)';
+  const claudeKb = claudeModResult?.status === 'installed' ? claudeModResult.kb : undefined;
   const claudeModLine = claudeModResult
-    ? `\n  Claude mod:  fleet-status ${claudeModResult.status === 'installed' ? `installed (${claudeModResult.dir}${claudeModResult.note ? `; ${claudeModResult.note}` : ''})` : `skipped: ${claudeModResult.reason}`}`
+    ? `\n  Claude mod:  fleet-status ${claudeModResult.status === 'installed' ? `installed (${claudeModResult.dir}${claudeModResult.note ? `; ${claudeModResult.note}` : ''})` : `skipped: ${claudeModResult.reason}`}` +
+      (claudeKb ? `\n  Claude KB:   fleet-kb ${claudeKb.status === 'installed' ? 'installed' : `skipped: ${claudeKb.reason}`}` : '')
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
