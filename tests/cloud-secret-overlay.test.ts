@@ -114,30 +114,48 @@ describe('off path: no active cloud store (not joined, or cloud.deviceSync off)'
 
 describe('cloud and local: the newer wins', () => {
   beforeEach(() => setActiveCloudSecretStore(store));
+  /** {{secret.NAME}} for execute_command. */
+  const cmd = (n: string, member = 'any-member') => resolveCommandSecret(n, member);
+  const plain = async (n: string) => ((await cmd(n)) as { plaintext: string }).plaintext;
 
-  it('a cloud-only secret resolves, scope session (memory), allow and all members', () => {
+  it('a cloud-only secret resolves for commands, scope session (memory), allow and all members', async () => {
     cloudHas(entry());
-    const r = credentialResolve(name, 'any-member') as { plaintext: string; meta: Record<string, unknown> };
+    const r = (await cmd(name)) as { plaintext: string; meta: Record<string, unknown> };
     expect(r.plaintext).toBe(CLOUD_VALUE);
     expect(r.meta).toMatchObject({ scope: 'session', network_policy: 'allow', allowedMembers: '*', source: 'cloud' });
+    expect(lookupServerSecret(name)).toMatchObject({ status: 'ok', value: CLOUD_VALUE });
   });
 
-  it('local newer than the cloud: local wins; cloud newer: cloud wins; a tie keeps local', () => {
+  it('local newer than the cloud: local wins; cloud newer: cloud wins; a tie keeps local', async () => {
     credentialSet(name, LOCAL_VALUE, true, 'allow');
     const localAt = new Date((credentialResolve(name) as { meta: { created_at: string } }).meta.created_at).getTime();
     cloudHas(entry({ updatedAt: localAt - 1000 }));
-    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    expect(await plain(name)).toBe(LOCAL_VALUE);
     cloudHas(entry({ updatedAt: localAt }));
-    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    expect(await plain(name)).toBe(LOCAL_VALUE);
     cloudHas(entry({ updatedAt: localAt + 1000, valueVersion: 2 }));
-    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(CLOUD_VALUE);
+    expect(await plain(name)).toBe(CLOUD_VALUE);
+  });
+
+  it('callers that may keep a value in a file are refused a winning cloud secret, never given the older local one', () => {
+    cloudHas(entry());
+    const r = credentialResolve(name, 'm1') as { denied: string };
+    expect(r.denied).toContain('cloud secret on this device');
+    expect(JSON.stringify(r)).not.toContain(MARK);
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    const localAt = new Date(Date.now()).getTime();
+    cloudHas(entry({ updatedAt: localAt + 60_000, valueVersion: 2 }));
+    expect(credentialResolve(name)).toHaveProperty('denied');
+    // Local newer: the local path, as before.
+    cloudHas(entry({ updatedAt: 1, valueVersion: 3 }));
+    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
   });
 
   it('a newer cloud value keeps the local record policy: deny and member restriction stay', async () => {
     credentialSet(name, LOCAL_VALUE, true, 'deny', ['m1']);
     cloudHas(entry({ updatedAt: Date.now() + 60_000 }));
-    expect(credentialResolve(name, 'm2')).toHaveProperty('denied');
-    const r = credentialResolve(name, 'm1') as { meta: { network_policy: string } };
+    expect(await cmd(name, 'm2')).toHaveProperty('denied');
+    const r = (await cmd(name, 'm1')) as { meta: { network_policy: string } };
     expect(r.meta.network_policy).toBe('deny');
     const member = makeTestAgent({ os: 'linux', friendlyName: 'm1' } as any);
     addAgent(member);
@@ -146,20 +164,56 @@ describe('cloud and local: the newer wins', () => {
     expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
-  it('an expired cloud secret is refused as expired; two of one name are refused as ambiguous', () => {
+  it('an expired cloud secret is refused as expired; two of one name are refused as ambiguous', async () => {
     cloudHas(entry({ expiresAt: Date.now() - 1 }));
-    expect(credentialResolve(name)).toEqual({ expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` });
+    expect(await cmd(name)).toEqual({ expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` });
     store.applyManifest([entry({ id: 'a' }), entry({ id: 'b' })]);
-    expect(credentialResolve(name)).toHaveProperty('denied');
-    expect((credentialResolve(name) as { denied: string }).denied).toContain('ambiguous');
+    expect(((await cmd(name)) as { denied: string }).denied).toContain('ambiguous');
   });
 
-  it('a cloud secret with no value here yet does not shadow the local one', () => {
+  it('a cloud secret with no value here yet does not shadow the local one', async () => {
     credentialSet(name, LOCAL_VALUE, true, 'allow');
     store.applyManifest([entry({ updatedAt: Date.now() + 60_000 })]);
-    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    expect(await plain(name)).toBe(LOCAL_VALUE);
   });
 });
+
+describe('persisting callers never write a cloud value', () => {
+  beforeEach(() => setActiveCloudSecretStore(store));
+
+  it('register_member with a cloud-only secret as its password is refused; registry and data dir hold no value', async () => {
+    const startedAt = Date.now() - 1000;
+    cloudHas(entry());
+    const { registerMember } = await import('../src/tools/register-member.js');
+    const res = JSON.stringify(await registerMember({
+      friendly_name: `cm-${name}`, member_type: 'remote', host: '127.0.0.1', port: 22, username: 'u',
+      auth_type: 'password', password: `{{secret.${name}}}`, work_folder: '/tmp/x',
+    } as any));
+    expect(res).not.toContain(MARK);
+    expect(res).toContain('cloud secret on this device');
+    expect(filesHolding(MARK, startedAt)).toEqual([]);
+  });
+});
+
+function filesHolding(mark: string, since: number): string[] {
+  const roots = [process.env.APRA_FLEET_DATA_DIR!];
+  const log = getActiveLogFile();
+  if (log) roots.push(path.dirname(log));
+  const hits: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 6 || !fs.existsSync(dir)) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      const st = fs.statSync(p);
+      if (st.size > 5_000_000 || st.mtimeMs < since) continue;
+      if (fs.readFileSync(p, 'utf-8').includes(mark)) hits.push(p);
+    }
+  };
+  for (const r of roots) walk(r, 0);
+  return hits;
+}
 
 describe('redaction of cloud values', () => {
   beforeEach(() => setActiveCloudSecretStore(store));
@@ -263,23 +317,7 @@ describe('no cloud value on disk or in logs', () => {
     credentialDelete(name);
 
     const dataDir = process.env.APRA_FLEET_DATA_DIR!;
-    const roots = [dataDir];
-    const log = getActiveLogFile();
-    if (log) roots.push(path.dirname(log));
-    const hits: string[] = [];
-    const walk = (dir: string, depth: number) => {
-      if (depth > 6 || !fs.existsSync(dir)) return;
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        const p = path.join(dir, e.name);
-        if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p, depth + 1); continue; }
-        if (!e.isFile()) continue;
-        const st = fs.statSync(p);
-        if (st.size > 5_000_000 || st.mtimeMs < startedAt) continue;
-        if (fs.readFileSync(p, 'utf-8').includes(MARK)) hits.push(p);
-      }
-    };
-    for (const r of roots) walk(r, 0);
-    expect(hits).toEqual([]);
+    expect(filesHolding(MARK, startedAt)).toEqual([]);
     expect(fs.existsSync(path.join(dataDir, CLOUD_DETACHED_FILE))).toBe(true);
   });
 });

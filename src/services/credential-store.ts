@@ -1135,7 +1135,8 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
  *   - { denied } if callingMember is not in allowedMembers, or the name is a
  *     live secret (only execute_command and the KB provider consume those:
  *     every other caller would keep the value in a file or use it where a
- *     short-lived token cannot work)
+ *     short-lived token cannot work), or a cloud secret that wins over the
+ *     local one (cloud device sync; same reason: it must stay in memory)
  *   - { expired } if the credential has passed its TTL (the entry is kept, with
  *     its policy and members; a bound one names the live secrets using it)
  *   - null if the credential does not exist
@@ -1144,9 +1145,17 @@ export function credentialResolve(
   name: string,
   callingMember?: string,
 ): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | null {
+  // A winning cloud secret is refused here, like a live secret: these callers
+  // (member registration, provisioning, email) may keep the value in a file,
+  // and a cloud value must stay in memory. execute_command and the KB
+  // provider resolve it (resolveCommandSecret, lookupServerSecret).
   const cloud = cloudSecretResolution(name, callingMember);
-  if (cloud) return cloud;
+  if (cloud) return 'plaintext' in cloud ? { denied: cloudSecretNotForFiles(name) } : cloud;
   return credentialResolveLocal(name, callingMember);
+}
+
+function cloudSecretNotForFiles(name: string): string {
+  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. Store a local secret under another name for this use.`;
 }
 
 // ---------------------------------------------------------------------------

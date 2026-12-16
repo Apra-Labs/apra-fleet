@@ -175,7 +175,10 @@ server start; restart the server after changing it.
   local value was set). A cloud value keeps the network policy and allowed members of a local
   secret of the same name; with no local secret it is allow and all members.
 - Output redaction covers cloud values the same as local ones.
-- Only static cloud secrets resolve on the device; pooled and live cloud secrets do not yet.
+- Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
+  that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
+  cloud secret, as they refuse a live secret; store a local secret under another name for those.
+- Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
 - Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
   name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
   device only; the cloud copy stays. The detached ids (no values) are kept in
