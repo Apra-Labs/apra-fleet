@@ -13,7 +13,12 @@ out by failing. This plugin adds:
       CONFIRMED and INFERRED, limit 5); capture only a trap or unenforced rule that one file does
       not reveal, after checking it is not already there; report refusals as they are; correct a
       wrong entry with `kb_feedback` (or tell the user, if the provider does not take feedback);
-      never call `kb_promote`.
+      never call `kb_promote` yourself (promotions your task's own instructions ask you to list
+      are unaffected).
+
+   It adds nothing in a non-interactive session (`claude -p`, the Agent SDK), which is how
+   apra-fleet dispatches work to members, so sprint and dispatched sessions keep only their own
+   prompts' KB procedure. Set `FLEET_KB_HEADLESS=on` to keep the note there too.
 2. **A skill, `/fleet-kb:kb`.** The detail behind the rules: how scope works, `kb_query` versus
    `kb_session_prime`, how to write a good capture and what never to capture, what each kb_*
    error and auth reason means, and how KB setup works (it only describes it; it never runs
@@ -21,17 +26,24 @@ out by failing. This plugin adds:
 
 Nothing is captured automatically. The plugin never calls a kb_* tool itself.
 
-## With apra-fleet builds that ship this plugin
+## When apra-fleet ships this plugin built in (pending)
 
-Those builds also give the rules to every client, not only Claude Code:
+No released apra-fleet ships this plugin yet; this section describes the planned hand-over, and
+holds only once the apra-fleet side lands. Those builds would also give the rules to every client,
+not only Claude Code:
 
 1. The apra-fleet MCP server sends the same rules as MCP server instructions to each interactive
    (full-scope) session, under 2,000 characters and naming no client. It does not send them to
    member sessions, which is how every session fleet dispatches connects. The text is generated
    from `serverInstructions()` in `hooks/session-start.mjs`, the same source as this hook's rules.
-2. Because the session already has the rules, the hook then prints the scope line (and the
-   interim-copy notice, if any) and no rules. It decides this locally: it is apra-fleet's copy, or
-   apra-fleet's copy is installed (`~/.apra-fleet/claude-plugins/fleet-kb`).
+2. Because the session already has the rules, apra-fleet's copy of the hook prints the scope
+   line and no rules. When this marketplace copy finds apra-fleet's copy installed
+   (`~/.apra-fleet/claude-plugins/fleet-kb`) and enabled (`fleet-kb@apra-fleet-local` set to
+   `true` in `enabledPlugins` of Claude Code's user `settings.json`), it prints only one line,
+   "apra-fleet's built-in fleet-kb is active; you can uninstall fleet-kb@apra", and no scope or
+   rules. When that copy's files are there but it is not enabled, or the settings cannot be
+   read, this copy prints the scope line and no rules, since that apra-fleet build already sends
+   them.
 3. `apra-fleet install` also installs this skill for every provider as `fleet-kb`
    (`<config>/skills/fleet-kb`), with only the frontmatter name changed. In Claude Code it does so
    only when this plugin could not be installed.
@@ -43,6 +55,11 @@ Those builds also give the rules to every client, not only Claude Code:
 
 1. **apra-fleet 0.4.6 or later** ([install](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/install.md)),
    installed on this machine with Claude Code connected to it (the `apra-fleet` MCP server).
+   The note's header says so. While the fleet server runs it records its version in
+   `<fleet data folder>/server.json` (every apra-fleet from 0.4.4 on); if that names a version
+   below 0.4.6 and its recorded process is still running, the hook adds one line saying so,
+   with no scope line and no rules. A `server.json` left behind by a server that is no longer
+   running is ignored.
    The same plugin version works on later apra-fleet builds: the skill recognises newer behaviour
    by error codes, reasons and capability fields, never by version number.
 2. **Node.js 18 or later** on PATH as `node` (the hook is a Node script with no dependencies).
@@ -50,18 +67,16 @@ Those builds also give the rules to every client, not only Claude Code:
 
 ## Install
 
-1. apra-fleet builds that ship this plugin install it with `apra-fleet install` (Claude Code), as
-   `fleet-kb@apra-fleet-local`, next to fleet-status; `apra-fleet uninstall` removes it.
-2. With an earlier apra-fleet, install it from the Apra Labs plugin marketplace:
+1. Install it from the Apra Labs plugin marketplace:
 
    ```
    /plugin marketplace add Apra-Labs/agent-marketplace
    /plugin install fleet-kb@apra
    ```
 
-   A later `apra-fleet install` that ships the plugin removes this copy (`fleet-kb@apra`) for you.
-   If it could not, the session-start note asks you to run `claude plugin uninstall fleet-kb@apra`.
-   Claude Code loads only one plugin named `fleet-kb`, so the two copies never run side by side.
+2. Pending until apra-fleet ships it built in: that `apra-fleet install` is planned to install
+   its own copy as `fleet-kb@apra-fleet-local`. Once it is installed, this copy's note says only
+   that you can remove it (`claude plugin uninstall fleet-kb@apra`).
 
 ## How the scope line is worked out
 
@@ -91,16 +106,17 @@ settings):
 |---|---|---|
 | 1 | `FLEET_KB_HOOK=off` (also `0`, `false`, `no`) | the hook prints nothing |
 | 2 | `FLEET_KB_HOOK=scope-only` | only the scope line, no rules; for people who keep their own KB rules in `CLAUDE.md` |
-| 3 | `APRA_FLEET_KB_RULES=off` | same as `off`; honoured so a fleet that sets it for dispatched sessions turns the note off there |
+| 3 | `APRA_FLEET_KB_RULES=off` | same as `off`. apra-fleet does not set it today; it is reserved for a fleet build that wants the note off in sessions it starts |
+| 4 | `FLEET_KB_HEADLESS=on` (also `1`, `true`, `yes`) | keep the note in non-interactive sessions (`claude -p`, the Agent SDK), where it is otherwise left out. The hook tells them apart by `CLAUDE_CODE_ENTRYPOINT` (`sdk-cli`, `sdk-ts`, `sdk-py`), which Claude Code sets but does not document |
 
-Or disable the plugin: `/plugin disable fleet-kb@apra-fleet-local` (or `fleet-kb@apra`, whichever
-you have).
+Or disable the plugin: `/plugin disable fleet-kb@apra`.
 
 ## Coexisting with your CLAUDE.md
 
 The first rule says: if the prompt or the user's `CLAUDE.md` gives its own KB procedure, follow
 that instead. So your own instructions, and the procedure fleet's sprint roles carry in their
-prompts, win. To avoid two copies of the rules, either remove your pasted KB block and keep only
+prompts, win. The promote rule only stops a session calling `kb_promote` itself; a task whose
+instructions ask it to list promotions (for example in a review verdict) still lists them. To avoid two copies of the rules, either remove your pasted KB block and keep only
 local policy in `CLAUDE.md` (who to ask, which repositories are accepted, data rules), or set
 `FLEET_KB_HOOK=scope-only`. The plugin never reads or edits any `CLAUDE.md`.
 
@@ -108,11 +124,14 @@ local policy in `CLAUDE.md` (who to ask, which repositories are accepted, data r
 
 1. **No network.** The hook makes no network call and does not contact the fleet server or any KB
    provider. It runs two git commands (`rev-parse --show-toplevel`, `remote get-url origin`), each
-   with a 1.5 s timeout, and checks that the fleet data folder exists.
+   with a 1.5 s timeout, checks that the fleet data folder exists, reads the fleet server's
+   `server.json` there for its version and checks that its recorded process runs, and reads
+   `enabledPlugins` from Claude Code's user `settings.json` (`$CLAUDE_CONFIG_DIR` or `~/.claude`).
 2. **No tokens.** It never reads the fleet KB config, the secret store or any credential file, and
    never prints a raw remote URL: only the normalised `host/path`, which carries no credentials.
 3. **Never blocks.** On any failure (git missing or slow, bad input, no fleet on this machine) it
-   prints nothing and exits 0. The note is capped at 2,200 characters; whole rules are dropped
+   prints nothing and exits 0. It waits at most 2 s for its input; if stdin is not closed by then
+   it goes on without it. The note is capped at 2,200 characters; whole rules are dropped
    from the end if it would be longer.
 4. On Windows git is taken only from absolute PATH entries, never from the opened folder, as fleet
    does.
@@ -122,7 +141,7 @@ local policy in `CLAUDE.md` (who to ask, which repositories are accepted, data r
 ```
 .claude-plugin/plugin.json  plugin manifest
 hooks/hooks.json            SessionStart: startup|resume|clear|compact
-hooks/session-start.mjs     the hook (Node >= 18, no dependencies)
+hooks/session-start.mjs     the hook (Node >= 18, no dependencies; runs through a symlinked or junctioned folder too)
 skills/kb/SKILL.md          /fleet-kb:kb
 tests/                      node:test or vitest; not loaded by Claude Code, not shipped by apra-fleet
 ```
@@ -133,15 +152,15 @@ The test files run under `node --test` (the plugin marketplace's `npm test`) and
 (apra-fleet's `npm test` imports them). They create git repositories in a temporary folder and
 never touch a KB or the network.
 
-## Two copies, one source
+## Two copies, one source (pending)
 
-This folder is kept identical in the Apra Labs plugin marketplace (`plugins/fleet-kb`) and in
-apra-fleet (`plugins/claude-code/fleet-kb`). The only allowed difference is the interim text: the
-block between the `interim:start` and `interim:end` markers in this README and the matching
-sentence at the end of the `plugin.json` description, which only the marketplace copy carries.
-`tests/sync-fingerprint.test.mjs` hashes everything else and pins the result; a change to either
-copy fails it until the pin is updated, and the same change and pin must then land in the other
-repository.
+Pending until apra-fleet ships it built in: this folder is meant to be kept identical in the Apra
+Labs plugin marketplace (`plugins/fleet-kb`) and in apra-fleet (`plugins/claude-code/fleet-kb`).
+The only allowed difference is the interim text: the block between the `interim:start` and
+`interim:end` markers in this README and the matching sentence at the end of the `plugin.json`
+description, which only the marketplace copy carries. `tests/sync-fingerprint.test.mjs` hashes
+everything else and pins the result. It only shows that this copy did not change without the pin
+being updated; it does not read the other copy, so it cannot show that the two match.
 
 ## License
 

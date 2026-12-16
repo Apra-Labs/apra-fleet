@@ -1,9 +1,10 @@
-// fleet-kb ships from two repositories: the Apra Labs plugin marketplace
-// (plugins/fleet-kb) and apra-fleet (plugins/claude-code/fleet-kb). Both copies
-// must stay identical except for the interim text the marketplace copy carries.
-// This test hashes the plugin with that text removed and pins the result. The
-// same pin is in both repositories: when it fails, make the same change in the
-// other copy and update the pin in both.
+// Pending until apra-fleet ships fleet-kb built in (plugins/claude-code/fleet-kb
+// there). The two copies are meant to stay identical except for the interim
+// text this marketplace copy carries. This test hashes the plugin with that text
+// removed and pins the result. It proves only that this copy did not change
+// without the pin being updated; it does not read the apra-fleet copy and cannot
+// show that the two match. When it fails, update the pin here and make the same
+// change, and pin, in the apra-fleet copy.
 //
 // Runs under node:test and under vitest, like session-start.test.mjs.
 const runner = process.env.VITEST ? await import('vitest') : await import('node:test');
@@ -16,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = 'tests/sync-fingerprint.test.mjs';
-export const INTERIM_SENTENCE = ' Interim until apra-fleet 0.4.7 ships this plugin built in; then `apra-fleet install` replaces it.';
-const PINNED = '4bf775207e353b7c';
+export const INTERIM_SENTENCE = ' Interim, until apra-fleet ships it built in.';
+const PINNED = 'df8959bfa2dbfd7d';
 
 function files(dir, base = '') {
   const out = [];
@@ -56,7 +57,7 @@ export function fingerprint(dir = PLUGIN) {
   return h.digest('hex').slice(0, 16);
 }
 
-test('fleet-kb matches the copy in the other repository (sync fingerprint)', () => {
+test('fleet-kb content matches the pinned fingerprint (pending: the apra-fleet copy is not checked here)', () => {
   assert.equal(fingerprint(), PINNED);
 });
 

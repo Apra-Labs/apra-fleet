@@ -17,8 +17,9 @@ them its own way; in Claude Code, for example, `kb_query` is `mcp__apra-fleet__k
 ## Check apra-fleet first
 
 **Requires apra-fleet 0.4.6 or later.** Call apra-fleet's `version` tool once. It answers like
-`apra-fleet v0.4.6_<build>`. If the tool is missing, or the version is below 0.4.6, stop: tell the
-user to install or upgrade apra-fleet
+`apra-fleet v0.4.6_<build>`. Compare versions numerically, part by part, after dropping a leading
+`v` and any `_<build>` suffix: 0.4.10 is later than 0.4.9. If the tool is missing, or the version
+is below 0.4.6, stop: tell the user to install or upgrade apra-fleet
 (https://github.com/Apra-Labs/apra-fleet/blob/main/docs/install.md) and do not work around it.
 
 Everything below holds on every apra-fleet build from 0.4.6 on. Where newer builds add something,
@@ -26,17 +27,15 @@ this guide says how to recognise it (an error code or reason, a field in a tool'
 that exists), never a version number. When a fleet error message ends with a `Remediation:`
 sentence, that sentence is written for the installed build: relay it as it is.
 
-## Claude Code only: two copies of the fleet-kb plugin
+## Claude Code only: when apra-fleet's own copy is installed
 
 Skip this section in any other client, and in Claude Code when this skill is not `/fleet-kb:kb`.
-The fleet-kb plugin is published in a plugin marketplace as `fleet-kb@apra` and is also installed
-by `apra-fleet install` as `fleet-kb@apra-fleet-local`. Claude Code loads only one plugin of a
-given name, so when both are installed the one installed first wins. This skill's folder is
-`${CLAUDE_SKILL_DIR}`. If that folder is not inside `~/.apra-fleet/claude-plugins/`, has no
-`apra-fleet-local` folder in its path, and `~/.apra-fleet/claude-plugins/fleet-kb/` exists,
-apra-fleet's own copy is installed and this interim copy is shadowing it: tell the user once to
-run `claude plugin uninstall fleet-kb@apra` in their terminal. The session-start note says the
-same. Never run it yourself.
+Pending until apra-fleet ships fleet-kb built in. This skill's folder is `${CLAUDE_SKILL_DIR}`.
+If that folder is not inside `~/.apra-fleet/claude-plugins/`, has no `apra-fleet-local` folder in
+its path, `~/.apra-fleet/claude-plugins/fleet-kb/` exists, and the user's Claude Code settings
+enable `fleet-kb@apra-fleet-local` (`enabledPlugins`), tell the user once: apra-fleet's
+built-in fleet-kb is active; you can uninstall fleet-kb@apra (`claude plugin uninstall
+fleet-kb@apra` in their terminal). The session-start note says the same. Never run it yourself.
 
 ## Scope: which KB a call uses
 
@@ -50,7 +49,8 @@ No kb_* tool takes a repository or path argument. Passing `repo`, `repo_path` or
    repository without `origin` fails with `E-SELF-NO-REMOTE`. A parent folder that is itself
    inside a repository is scoped, without any error, to that outer repository.
 3. `cd` inside the session does not change the scope. One session serves one repository; to work
-   on several, open one session per repository (in Claude Code, `claude agents` shows them side by side).
+   on several, open one session per repository (in Claude Code, `claude agents` manages your
+   sessions from one view).
 4. Over a remote HTTP KB provider, fleet sends the repository as its normalised origin
    (`host/path`, no credentials), plus the current commit and branch. Reads are usually limited to
    that repository by the provider.
@@ -135,12 +135,14 @@ files, or reword the entry to get it admitted.
    or `E-MEMBER-VIEW-READ-ONLY` (a member session), tell the user the entry id and the correction
    instead.
 4. Never flag an entry only because it is incomplete.
-5. Never call `kb_promote`: trust is raised by review, not by the session that wrote or used the
-   entry.
+5. Never call `kb_promote` yourself: trust is raised by review, not by the session that wrote or
+   used the entry. This does not change any promotions your task's own instructions ask you to
+   list (for example in a review verdict): list them as asked.
 
 ## Leave to the user
 
-Never call these yourself, even when an error message suggests them: `kb_promote`, `kb_demote`,
+Never call these yourself, even when an error message suggests them (listing promotions your
+task's own instructions ask for is fine; calling the tool is not): `kb_promote`, `kb_demote`,
 `kb_invalidate {ids}`, `kb_resolve_contradiction`, `kb_import`, `kb_setup`, and, on fleet builds
 that have it, `provision_kb_auth`. Never run `apra-fleet kb-setup` or any `apra-fleet secret`
 command either: tell the user the command to run in their own terminal.
