@@ -2170,6 +2170,10 @@ export class ApraFleet {
     /**
      * Delete a named credential from the store. A live secret, or a secret
      * bound to one, is refused with an MCP error result (isError).
+     * On a device with cloud device sync on (joined, cloud.deviceSync=true),
+     * deleting the name of a cloud secret attached to this device detaches it
+     * here (it stops resolving on this device) and reports it deleted; the
+     * cloud copy stays.
      * @param {{ name: string }} options
      */
     async credentialStoreDelete(options) {

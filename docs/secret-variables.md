@@ -154,6 +154,39 @@ cat ~/.token | apra-fleet secret --set deploy_key -y
 
 The `-y` flag bypasses OOB terminal launch entirely - the value is read from stdin and stored directly. This is safe in CI because stdin is already a controlled, non-LLM channel. The same success message is returned: `[OK] github_pat stored [persistent]. Use {{secret.github_pat}} in commands.`
 
+## Cloud secrets on a joined device
+
+A device joined to the cloud (`apra-fleet join`) can also resolve `{{secret.NAME}}` from the
+workspace secrets the cloud attaches to it. This is off unless the fleet `config.json` turns it on:
+
+```json
+{ "cloud": { "deviceSync": true } }
+```
+
+Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the server opens no
+connection to the cloud and resolves secrets from the local store only. The switch is read at
+server start; restart the server after changing it.
+
+- The server keeps a websocket open to the cloud and pulls the list of attached secrets when it
+  connects and when the cloud signals a change; there is no polling.
+- Values are held in the server's memory only: never written to disk or logged. After a restart
+  they are fetched again once the device reconnects.
+- A name in both places resolves to the newer one (the cloud's last update against the time the
+  local value was set). A cloud value keeps the network policy and allowed members of a local
+  secret of the same name; with no local secret it is allow and all members.
+- Output redaction covers cloud values the same as local ones.
+- Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
+  that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
+  cloud secret, as they refuse a live secret; store a local secret under another name for those.
+- Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
+- Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
+  name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
+  device only; the cloud copy stays. Deleting a local secret also detaches a cloud secret of the
+  same name, so neither resolves here afterwards. `apra-fleet secret --delete` cannot see the cloud
+  secrets: a name with no local secret is reported as not found; use `credential_store_delete`
+  for a cloud-only name. The detached ids (no values) are kept in
+  `cloud-detached-secrets.json` next to `credentials.json`.
+
 ---
 
 ## Live secrets
