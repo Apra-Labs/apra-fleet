@@ -1,0 +1,272 @@
+/**
+ * In-memory store of the workspace secrets the cloud attaches to this device
+ * (device sync, filled by src/services/cloud-secret-sync.ts).
+ *
+ * Values live in this process's memory only: never written to disk, never
+ * logged, never returned to a tool caller. The store exists only while the
+ * sync runs, which needs a joined device AND cloud.deviceSync=true in
+ * config.json. With no active store every reader in credential-store.ts takes
+ * its local path unchanged.
+ *
+ * The one file kept on disk is the list of detached secret ids (no values):
+ * a local delete of a cloud secret detaches it on this device and the cloud
+ * copy stays, and that must survive a restart.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { FLEET_DIR } from '../paths.js';
+import { enforceOwnerOnly } from '../utils/file-permissions.js';
+import { cloudDeviceSyncSwitchOn } from './user-config.js';
+import { readDeviceCredentials } from './cloud-device.js';
+
+/** One entry of GET /v1/ws/{id}/device/secrets. Metadata only. */
+export interface CloudSecretEntry {
+  id: string;
+  name: string;
+  kind: string;
+  valueVersion: number;
+  /** Epoch ms, or null for no expiry. */
+  expiresAt: number | null;
+  /** Epoch ms (cloud clock). */
+  updatedAt: number;
+}
+
+interface Held {
+  entry: CloudSecretEntry;
+  value?: string;
+  valueVersion?: number;
+}
+
+/** A detach record: by id once known; a CLI delete records the name only (bound to ids at the next read). */
+interface DetachRecord {
+  id?: string;
+  name: string;
+  at: number;
+}
+
+export const CLOUD_DETACHED_FILE = 'cloud-detached-secrets.json';
+
+/** Same folder as credentials.json. */
+export function cloudDetachedPath(): string {
+  return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_DETACHED_FILE);
+}
+
+/** The {{secret.NAME}} grammar: a cloud name outside it can never be referenced. */
+const TOKEN_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/**
+ * Value kinds this device resolves. pooled and live are listed in the
+ * manifest but their values are not fetched: a live secret is a script, and
+ * running a cloud-supplied script is a separate, later step.
+ */
+export const RESOLVABLE_KINDS = new Set(['static']);
+
+export type CloudLookup =
+  | { status: 'none' }
+  | { status: 'ambiguous'; updatedAt: number }
+  | { status: 'found'; entry: CloudSecretEntry; value?: string };
+
+function readDetachFile(file: string): DetachRecord[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { detached?: unknown };
+    if (!Array.isArray(parsed?.detached)) return [];
+    return parsed.detached.filter((r): r is DetachRecord =>
+      !!r && typeof r === 'object'
+      && typeof (r as DetachRecord).name === 'string'
+      && typeof (r as DetachRecord).at === 'number'
+      && ((r as DetachRecord).id === undefined || typeof (r as DetachRecord).id === 'string'));
+  } catch {
+    return [];
+  }
+}
+
+function writeDetachFile(file: string, records: DetachRecord[]): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, detached: records }, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    enforceOwnerOnly(file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+export class CloudSecretStore {
+  private byId = new Map<string, Held>();
+  private hasManifest = false;
+  private detached: DetachRecord[] = [];
+  private detachMtime = -1;
+  private readonly detachFile: string;
+  private readonly now: () => number;
+
+  constructor(opts: { detachFile?: string; now?: () => number } = {}) {
+    this.detachFile = opts.detachFile ?? cloudDetachedPath();
+    this.now = opts.now ?? (() => Date.now());
+    this.reloadDetached(true);
+  }
+
+  /** Re-reads the detach file when another process (the CLI) changed it. */
+  private reloadDetached(force = false): void {
+    let mtime = 0;
+    try { mtime = fs.statSync(this.detachFile).mtimeMs; } catch { mtime = 0; }
+    if (!force && mtime === this.detachMtime) return;
+    this.detachMtime = mtime;
+    this.detached = mtime === 0 ? [] : readDetachFile(this.detachFile);
+    this.bindDetached();
+  }
+
+  private saveDetached(): void {
+    writeDetachFile(this.detachFile, this.detached);
+    try { this.detachMtime = fs.statSync(this.detachFile).mtimeMs; } catch { /* re-read next time */ }
+  }
+
+  /**
+   * Once a manifest is known: a name-only record becomes one record per id of
+   * that name, and a record whose id left the manifest is dropped (a cloud
+   * delete or detach ends it; a later attach of the same secret is the
+   * owner's explicit choice).
+   */
+  private bindDetached(): void {
+    if (!this.hasManifest) return;
+    const next: DetachRecord[] = [];
+    for (const r of this.detached) {
+      if (r.id !== undefined) {
+        if (this.byId.has(r.id)) next.push(r);
+        continue;
+      }
+      for (const h of this.byId.values()) {
+        if (h.entry.name === r.name) next.push({ id: h.entry.id, name: r.name, at: r.at });
+      }
+    }
+    const changed = JSON.stringify(next) !== JSON.stringify(this.detached);
+    this.detached = next;
+    for (const r of next) if (r.id) this.dropValue(r.id);
+    if (changed) {
+      try { this.saveDetached(); } catch { /* kept in memory; written at the next change */ }
+    }
+  }
+
+  private isDetached(id: string): boolean {
+    return this.detached.some((r) => r.id === id);
+  }
+
+  /**
+   * Replaces the manifest. Values of ids that left it are dropped. Returns
+   * the entries whose value must be fetched (resolvable kind, not detached,
+   * value missing or of another valueVersion).
+   */
+  applyManifest(entries: CloudSecretEntry[]): CloudSecretEntry[] {
+    const next = new Map<string, Held>();
+    for (const e of entries) {
+      const prev = this.byId.get(e.id);
+      const keep = prev && prev.valueVersion === e.valueVersion && prev.value !== undefined;
+      next.set(e.id, keep ? { entry: e, value: prev.value, valueVersion: prev.valueVersion } : { entry: e });
+    }
+    this.byId = next;
+    this.hasManifest = true;
+    this.reloadDetached(true);
+    return this.missingValues();
+  }
+
+  /** Entries whose value should be here but is not. */
+  missingValues(): CloudSecretEntry[] {
+    const out: CloudSecretEntry[] = [];
+    for (const h of this.byId.values()) {
+      if (!RESOLVABLE_KINDS.has(h.entry.kind) || this.isDetached(h.entry.id) || !TOKEN_NAME_RE.test(h.entry.name)) continue;
+      if (h.value === undefined || h.valueVersion !== h.entry.valueVersion) out.push(h.entry);
+    }
+    return out;
+  }
+
+  setValue(id: string, valueVersion: number, value: string): void {
+    const h = this.byId.get(id);
+    if (!h || this.isDetached(id)) return;
+    h.value = value;
+    h.valueVersion = valueVersion;
+  }
+
+  dropValue(id: string): void {
+    const h = this.byId.get(id);
+    if (h) { delete h.value; delete h.valueVersion; }
+  }
+
+  /** The attached (not detached) cloud secret of this name. */
+  lookup(name: string): CloudLookup {
+    this.reloadDetached();
+    const hits = [...this.byId.values()].filter((h) => h.entry.name === name && !this.isDetached(h.entry.id));
+    if (hits.length === 0) return { status: 'none' };
+    if (hits.length > 1) return { status: 'ambiguous', updatedAt: Math.max(...hits.map((h) => h.entry.updatedAt)) };
+    return { status: 'found', entry: hits[0].entry, value: hits[0].value };
+  }
+
+  /** A local delete: detaches every attached cloud secret of this name here. True when one was attached. */
+  detachName(name: string): boolean {
+    this.reloadDetached();
+    const hits = [...this.byId.values()].filter((h) => h.entry.name === name && !this.isDetached(h.entry.id));
+    if (hits.length === 0) return false;
+    const at = this.now();
+    for (const h of hits) {
+      this.detached.push({ id: h.entry.id, name, at });
+      this.dropValue(h.entry.id);
+    }
+    this.saveDetached();
+    return true;
+  }
+
+  /** Forgets every value (the sync stopped or the credential was refused). */
+  clear(): void {
+    this.byId.clear();
+    this.hasManifest = false;
+  }
+
+  /** Test helper: how many values are held in memory. */
+  heldValueCount(): number {
+    let n = 0;
+    for (const h of this.byId.values()) if (h.value !== undefined) n++;
+    return n;
+  }
+}
+
+let active: CloudSecretStore | null = null;
+
+/** The store of the running sync, or null (not joined, switch off, or not started). */
+export function activeCloudSecretStore(): CloudSecretStore | null {
+  return active;
+}
+
+export function setActiveCloudSecretStore(store: CloudSecretStore | null): void {
+  active = store;
+}
+
+/**
+ * True when cloud device sync applies to this device: cloud.deviceSync is on
+ * AND the device is joined. The switch is read first, so a device with it off
+ * never reads the device credential file.
+ */
+export function cloudDeviceSyncEnabled(
+  switchOn: () => boolean = cloudDeviceSyncSwitchOn,
+  joined: () => boolean = () => readDeviceCredentials() !== null,
+): boolean {
+  return switchOn() && joined();
+}
+
+/**
+ * A local delete of `name`. In the server (sync running) it detaches the
+ * cloud secret of that name and answers whether one was attached. In another
+ * process (the CLI), when sync applies to this device, it records a
+ * name-only detach that the server binds at its next read, and answers false
+ * (it cannot know the cloud manifest). Otherwise it does nothing.
+ */
+export function cloudDetachOnLocalDelete(name: string): boolean {
+  const store = activeCloudSecretStore();
+  if (store) return store.detachName(name);
+  if (!cloudDeviceSyncEnabled()) return false;
+  const file = cloudDetachedPath();
+  const records = readDetachFile(file);
+  if (!records.some((r) => r.id === undefined && r.name === name)) {
+    records.push({ name, at: Date.now() });
+    writeDetachFile(file, records);
+  }
+  return false;
+}

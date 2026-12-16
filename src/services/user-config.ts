@@ -32,6 +32,14 @@ export interface UserConfig {
     refreshFraction?: number;
     refreshMaxSeconds?: number;
   };
+  /**
+   * Cloud device sync of workspace secrets. Off unless deviceSync is true;
+   * it also needs this device joined to the cloud (apra-fleet join).
+   * See src/services/cloud-secret-sync.ts.
+   */
+  cloud?: {
+    deviceSync?: boolean;
+  };
 }
 
 export const DEFAULT_LIVE_SECRET_REFRESH_FRACTION = 0.1;
@@ -204,6 +212,19 @@ export function loadUserConfig(): UserConfig {
     console.error('[fleet] user config: liveSecrets must be an object, using the defaults');
   }
 
+  if (obj.cloud && typeof obj.cloud === 'object' && !Array.isArray(obj.cloud)) {
+    const cl = obj.cloud as Record<string, unknown>;
+    if (cl.deviceSync !== undefined) {
+      if (typeof cl.deviceSync === 'boolean') {
+        result.cloud = { deviceSync: cl.deviceSync };
+      } else {
+        console.error('[fleet] user config: cloud.deviceSync must be true or false, using false');
+      }
+    }
+  } else if (obj.cloud !== undefined) {
+    console.error('[fleet] user config: cloud must be an object, using the defaults');
+  }
+
   cached = result;
   return cached;
 }
@@ -225,6 +246,11 @@ export function getLiveSecretRefreshConfig(): { refreshFraction: number; refresh
     refreshFraction: ls?.refreshFraction ?? DEFAULT_LIVE_SECRET_REFRESH_FRACTION,
     refreshMaxSeconds: ls?.refreshMaxSeconds ?? DEFAULT_LIVE_SECRET_REFRESH_MAX_SECONDS,
   };
+}
+
+/** True only when config.json sets cloud.deviceSync to true. */
+export function cloudDeviceSyncSwitchOn(): boolean {
+  return loadUserConfig().cloud?.deviceSync === true;
 }
 
 /** Reset the cached config -- for testing only. */

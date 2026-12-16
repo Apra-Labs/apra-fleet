@@ -22,6 +22,7 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -71,6 +72,8 @@ export interface CredentialMeta {
    * network_policy, or a set that names the policy).
    */
   migratedFrom?: 'confirm';
+  /** The value came from the cloud device sync (memory only), not this machine's store. */
+  source?: 'cloud';
 }
 
 interface SessionEntry extends CredentialMeta {
@@ -955,7 +958,11 @@ export function credentialList(): CredentialMeta[] {
  * nothing, while a live secret is bound to it.
  */
 export function credentialDelete(name: string): boolean {
-  return withCredentialFileLock(() => credentialDeleteLocked(name));
+  const found = withCredentialFileLock(() => credentialDeleteLocked(name));
+  // A local delete of a cloud secret detaches it on this device; the cloud copy stays.
+  // A no-op unless cloud device sync applies (see cloud-secret-store.ts).
+  const detached = cloudDetachOnLocalDelete(name);
+  return found || detached;
 }
 
 function credentialDeleteLocked(name: string): boolean {
@@ -1137,6 +1144,106 @@ export function credentialResolve(
   name: string,
   callingMember?: string,
 ): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | null {
+  const cloud = cloudSecretResolution(name, callingMember);
+  if (cloud) return cloud;
+  return credentialResolveLocal(name, callingMember);
+}
+
+// ---------------------------------------------------------------------------
+// Cloud device sync overlay. Every function here returns undefined at once
+// when no cloud store is active (device not joined, cloud.deviceSync off, or
+// the sync not started), so callers then run their local path unchanged.
+// ---------------------------------------------------------------------------
+
+/** The local record of `name` (persistent static or live, else session) a cloud value is compared with. */
+function localRecordForCloud(name: string): { createdAtMs: number; network_policy: NetworkPolicy; allowedMembers: string[] | '*' } | null {
+  const rec: StoredRecord | SessionEntry | undefined = loadCredentialFile().credentials[name] ?? sessionStore.get(name);
+  if (!rec) return null;
+  const t = new Date(rec.created_at).getTime();
+  return { createdAtMs: Number.isFinite(t) ? t : 0, network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*' };
+}
+
+type CloudWinner =
+  | { kind: 'value'; plaintext: string; meta: CredentialMeta }
+  | { kind: 'expired'; meta: CredentialMeta; expiresAt: string }
+  | { kind: 'ambiguous' };
+
+/**
+ * The cloud secret of `name` when it wins over the local one: newer wins
+ * (cloud updatedAt against the local record's created_at, which every set
+ * refreshes; a tie keeps the local one). The network policy and allowed
+ * members are those of a local record of the same name, so a newer cloud
+ * value never loosens a local deny or member restriction; with no local
+ * record they are allow and all members (the cloud decides which devices get
+ * the secret). A cloud secret whose value is not here (not fetched yet, or a
+ * kind this device does not resolve) never wins.
+ */
+function cloudWinner(name: string): CloudWinner | undefined {
+  const store = activeCloudSecretStore();
+  if (!store) return undefined;
+  const hit = store.lookup(name);
+  if (hit.status === 'none') return undefined;
+  const local = localRecordForCloud(name);
+  if (hit.status === 'ambiguous') {
+    if (local && local.createdAtMs >= hit.updatedAt) return undefined;
+    return { kind: 'ambiguous' };
+  }
+  const { entry, value } = hit;
+  if (local && local.createdAtMs >= entry.updatedAt) return undefined;
+  const meta: CredentialMeta = {
+    name,
+    scope: 'session',
+    network_policy: local?.network_policy ?? 'allow',
+    created_at: new Date(entry.updatedAt).toISOString(),
+    allowedMembers: local?.allowedMembers ?? '*',
+    ...(entry.expiresAt !== null ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
+    source: 'cloud',
+  };
+  if (entry.expiresAt !== null && Date.now() >= entry.expiresAt) {
+    return { kind: 'expired', meta, expiresAt: new Date(entry.expiresAt).toISOString() };
+  }
+  if (value === undefined) return undefined;
+  return { kind: 'value', plaintext: value, meta };
+}
+
+/**
+ * credentialResolve's answer for a winning cloud secret, or undefined (the
+ * local path decides). Same member check and refusal text as a local record.
+ */
+export function cloudSecretResolution(
+  name: string,
+  callingMember?: string,
+): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | undefined {
+  const win = cloudWinner(name);
+  if (!win) return undefined;
+  if (win.kind === 'ambiguous') {
+    return { denied: `Credential '${name}' is ambiguous: two cloud secrets of that name are attached to this device. Detach one of them in the cloud console.` };
+  }
+  const allowedMembers = win.meta.allowedMembers;
+  if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
+    return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
+  }
+  if (win.kind === 'expired') {
+    return { expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` };
+  }
+  return { plaintext: win.plaintext, meta: win.meta };
+}
+
+/** lookupServerSecret's answer for a winning cloud secret, or undefined (the local path decides). */
+function cloudServerLookup(name: string): ServerSecretLookup | undefined {
+  const win = cloudWinner(name);
+  if (!win || win.kind === 'ambiguous') return undefined;
+  const m = win.meta;
+  const meta: ServerSecretMeta = { name: m.name, scope: m.scope, created_at: m.created_at, expiresAt: m.expiresAt, network_policy: m.network_policy, allowedMembers: m.allowedMembers };
+  if (win.kind === 'expired') return { status: 'expired', expiresAt: win.expiresAt, meta };
+  return { status: 'ok', value: win.plaintext, meta };
+}
+
+/** The local-store resolution (persistent, then session): credentialResolve without the cloud overlay. */
+function credentialResolveLocal(
+  name: string,
+  callingMember?: string,
+): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | null {
   // Persistent wins
   const file = loadCredentialFile();
   const stored = file.credentials[name];
@@ -1229,6 +1336,8 @@ function isExpired(expiresAt: string | undefined): expiresAt is string {
  * returned for a caller that applies them, as the KB provider does.
  */
 export function lookupServerSecretMeta(name: string): ServerSecretStatus {
+  const cloud = cloudServerLookup(name);
+  if (cloud) return cloud.status === 'ok' ? { status: 'ok', meta: cloud.meta } : cloud;
   const stored = loadCredentialFile().credentials[name];
   // Live secrets are not static secrets; lookupLiveSecret reads them.
   if (isLiveRecord(stored)) return { status: 'missing' };
@@ -1253,6 +1362,8 @@ export function lookupServerSecretMeta(name: string): ServerSecretStatus {
  * from meta. Never deletes a record, never logs the value.
  */
 export function lookupServerSecret(name: string): ServerSecretLookup {
+  const cloud = cloudServerLookup(name);
+  if (cloud) return cloud;
   const found = lookupServerSecretMeta(name);
   if (found.status !== 'ok') return found;
   const stored = loadCredentialFile().credentials[name];

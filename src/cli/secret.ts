@@ -355,6 +355,12 @@ async function handleDelete(args: string[]): Promise<void> {
       return;
     }
     if (!deleted) {
+      const { cloudDeviceSyncEnabled } = await import('../services/cloud-secret-store.js');
+      if (cloudDeviceSyncEnabled()) {
+        // The detach was recorded by credentialDelete; the server binds it to the cloud secret.
+        console.log(`No local secret ${name}. Cloud device sync is on: a cloud secret of that name attached to this device is detached here; the cloud copy stays.`);
+        return;
+      }
       console.error(`✗ Credential not found: ${name}`);
       process.exit(1);
     }

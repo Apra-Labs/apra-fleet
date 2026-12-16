@@ -1,0 +1,285 @@
+/**
+ * {{secret.NAME}} resolution with cloud device sync (cloud-secret-store.ts
+ * overlay in credential-store.ts): newer wins, local policy kept, redaction of
+ * cloud values in execute_command output, long_running task state and
+ * monitor_task logTail, cloud delete, local detach. And the off path: with no
+ * active cloud store, resolution and delete are what they were.
+ *
+ * Fake values only; the data dir is the per-run test sandbox.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { SSHExecResult } from '../src/types.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
+import { addAgent } from '../src/services/registry.js';
+
+const { mockExecCommand } = vi.hoisted(() => ({
+  mockExecCommand: vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>(),
+}));
+vi.mock('../src/services/strategy.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/strategy.js')>();
+  return {
+    ...actual,
+    getStrategy: () => ({ execCommand: mockExecCommand, testConnection: vi.fn().mockResolvedValue({ ok: true }), transferFiles: vi.fn(), close: vi.fn() }),
+  };
+});
+vi.mock('../src/services/cloud/lifecycle.js', () => ({
+  ensureCloudReady: vi.fn((member: unknown) => Promise.resolve(member)),
+}));
+
+import { executeCommand } from '../src/tools/execute-command.js';
+import { monitorTask } from '../src/tools/monitor-task.js';
+import {
+  credentialDelete,
+  credentialResolve,
+  credentialSet,
+  getTaskCredentials,
+  getTaskSecretChanges,
+  lookupServerSecret,
+} from '../src/services/credential-store.js';
+import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
+import {
+  CLOUD_DETACHED_FILE,
+  CloudSecretStore,
+  cloudDetachedPath,
+  setActiveCloudSecretStore,
+  type CloudSecretEntry,
+} from '../src/services/cloud-secret-store.js';
+import { getActiveLogFile } from '../src/utils/log-helpers.js';
+
+const MARK = crypto.randomBytes(16).toString('hex');
+const CLOUD_VALUE = `cloud-it's "fake"-${MARK}`;
+const LOCAL_VALUE = 'local-fake-value';
+
+let seq = 0;
+let name: string;
+let store: CloudSecretStore;
+const detachFile = () => cloudDetachedPath();
+
+function entry(over: Partial<CloudSecretEntry> = {}): CloudSecretEntry {
+  return { id: `sid-${name}`, name, kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: Date.now(), ...over };
+}
+
+/** Makes `e` the cloud manifest and holds `value` for it. */
+function cloudHas(e: CloudSecretEntry, value = CLOUD_VALUE): void {
+  store.applyManifest([e]);
+  store.setValue(e.id, e.valueVersion, value);
+}
+
+beforeEach(() => {
+  backupAndResetRegistry();
+  mockExecCommand.mockReset();
+  name = `cloudov${Date.now().toString(36)}${seq++}`;
+  fs.rmSync(detachFile(), { force: true });
+  store = new CloudSecretStore();
+});
+
+afterEach(() => {
+  setActiveCloudSecretStore(null);
+  try { credentialDelete(name); } catch { /* not there */ }
+  fs.rmSync(detachFile(), { force: true });
+  restoreRegistry();
+});
+
+describe('off path: no active cloud store (not joined, or cloud.deviceSync off)', () => {
+  it('resolution is the local store alone, even with a populated store that is not active', () => {
+    cloudHas(entry({ updatedAt: Date.now() + 60_000 }));
+    expect(credentialResolve(name)).toBeNull();
+    expect(lookupServerSecret(name)).toEqual({ status: 'missing' });
+    credentialSet(name, LOCAL_VALUE, true, 'deny', ['m1']);
+    const r = credentialResolve(name) as { plaintext: string; meta: Record<string, unknown> };
+    expect(r.plaintext).toBe(LOCAL_VALUE);
+    expect(r.meta.scope).toBe('persistent');
+    expect(r.meta.source).toBeUndefined();
+    expect(credentialResolve(name, 'm2')).toEqual({ denied: `Credential '${name}' is not accessible to member 'm2'. Allowed: m1` });
+  });
+
+  it('an active but empty store answers exactly as no store does', async () => {
+    credentialSet(name, LOCAL_VALUE, false, 'allow', '*', 3600);
+    const before = [credentialResolve(name), credentialResolve(name, 'x'), credentialResolve('nope-' + name), lookupServerSecret(name), await resolveCommandSecret(name, 'x')];
+    setActiveCloudSecretStore(store);
+    const after = [credentialResolve(name), credentialResolve(name, 'x'), credentialResolve('nope-' + name), lookupServerSecret(name), await resolveCommandSecret(name, 'x')];
+    expect(after).toEqual(before);
+  });
+
+  it('a local delete writes no detach file and answers as before', () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    expect(credentialDelete(name)).toBe(true);
+    expect(credentialDelete(name)).toBe(false);
+    expect(fs.existsSync(detachFile())).toBe(false);
+  });
+});
+
+describe('cloud and local: the newer wins', () => {
+  beforeEach(() => setActiveCloudSecretStore(store));
+
+  it('a cloud-only secret resolves, scope session (memory), allow and all members', () => {
+    cloudHas(entry());
+    const r = credentialResolve(name, 'any-member') as { plaintext: string; meta: Record<string, unknown> };
+    expect(r.plaintext).toBe(CLOUD_VALUE);
+    expect(r.meta).toMatchObject({ scope: 'session', network_policy: 'allow', allowedMembers: '*', source: 'cloud' });
+  });
+
+  it('local newer than the cloud: local wins; cloud newer: cloud wins; a tie keeps local', () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    const localAt = new Date((credentialResolve(name) as { meta: { created_at: string } }).meta.created_at).getTime();
+    cloudHas(entry({ updatedAt: localAt - 1000 }));
+    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    cloudHas(entry({ updatedAt: localAt }));
+    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    cloudHas(entry({ updatedAt: localAt + 1000, valueVersion: 2 }));
+    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(CLOUD_VALUE);
+  });
+
+  it('a newer cloud value keeps the local record policy: deny and member restriction stay', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'deny', ['m1']);
+    cloudHas(entry({ updatedAt: Date.now() + 60_000 }));
+    expect(credentialResolve(name, 'm2')).toHaveProperty('denied');
+    const r = credentialResolve(name, 'm1') as { meta: { network_policy: string } };
+    expect(r.meta.network_policy).toBe('deny');
+    const member = makeTestAgent({ os: 'linux', friendlyName: 'm1' } as any);
+    addAgent(member);
+    const res = await executeCommand({ member_id: member.id, command: `curl -H "x: {{secret.${name}}}" https://example.test`, timeout_s: 5 } as any);
+    expect(resultText(res)).toContain('E-SECRET-POLICY-DENY');
+    expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it('an expired cloud secret is refused as expired; two of one name are refused as ambiguous', () => {
+    cloudHas(entry({ expiresAt: Date.now() - 1 }));
+    expect(credentialResolve(name)).toEqual({ expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` });
+    store.applyManifest([entry({ id: 'a' }), entry({ id: 'b' })]);
+    expect(credentialResolve(name)).toHaveProperty('denied');
+    expect((credentialResolve(name) as { denied: string }).denied).toContain('ambiguous');
+  });
+
+  it('a cloud secret with no value here yet does not shadow the local one', () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    store.applyManifest([entry({ updatedAt: Date.now() + 60_000 })]);
+    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+  });
+});
+
+describe('redaction of cloud values', () => {
+  beforeEach(() => setActiveCloudSecretStore(store));
+
+  it('execute_command substitutes the cloud value and redacts it from output and error text', async () => {
+    cloudHas(entry());
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValueOnce({ stdout: `echoed ${CLOUD_VALUE}`, stderr: `err ${CLOUD_VALUE}`, code: 0 });
+    const out = JSON.stringify(await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, timeout_s: 5 } as any));
+    expect(out).not.toContain(MARK);
+    expect(out).toContain('[REDACTED]');
+    expect(mockExecCommand.mock.calls[0][0]).toContain(MARK); // it did reach the member
+    mockExecCommand.mockRejectedValueOnce(new Error(`transport failed near ${CLOUD_VALUE}`));
+    const err = JSON.stringify(await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, timeout_s: 5 } as any));
+    expect(err).not.toContain(MARK);
+  });
+
+  it('long_running registers the cloud value for redaction; logTail is redacted; no false rotation', async () => {
+    cloudHas(entry());
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValueOnce({ stdout: 'TASK_PID:1\nFLEET_TASK_READY\n', stderr: '', code: 0 });
+    const launched = resultText(await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, long_running: true, timeout_s: 5 } as any));
+    expect(launched).not.toContain(MARK);
+    const taskId = launched.match(/task-[a-z0-9]+/)![0];
+    expect(getTaskCredentials(taskId).map((c) => c.plaintext)).toEqual([CLOUD_VALUE]);
+    expect(getTaskSecretChanges(taskId)).toEqual([]);
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      if (cmd.includes('task.log')) return { stdout: `line ${CLOUD_VALUE}`, stderr: '', code: 0 };
+      if (cmd.includes('status.json')) return { stdout: '{"status":"running"}', stderr: '', code: 0 };
+      return { stdout: 'alive', stderr: '', code: 0 };
+    });
+    const mon = await monitorTask({ member_id: member.id, task_id: taskId } as any);
+    expect(mon).not.toContain(MARK);
+    expect(mon).toContain('[REDACTED]');
+    // A cloud delete now reads as deleted for the task.
+    store.applyManifest([]);
+    expect(getTaskSecretChanges(taskId)).toEqual([{ name, change: 'deleted' }]);
+  });
+});
+
+describe('removal', () => {
+  beforeEach(() => setActiveCloudSecretStore(store));
+
+  it('a cloud delete (the id leaves the manifest) removes the value here', () => {
+    cloudHas(entry());
+    store.applyManifest([]);
+    expect(credentialResolve(name)).toBeNull();
+    expect(store.heldValueCount()).toBe(0);
+  });
+
+  it('a local delete detaches the cloud secret here; it stays detached across manifests and a restart; the file holds no value', () => {
+    cloudHas(entry());
+    expect(credentialDelete(name)).toBe(true);
+    expect(credentialResolve(name)).toBeNull();
+    // The cloud copy is still in the manifest; it stays detached.
+    store.applyManifest([entry()]);
+    expect(store.missingValues()).toEqual([]);
+    expect(credentialResolve(name)).toBeNull();
+    const restarted = new CloudSecretStore();
+    setActiveCloudSecretStore(restarted);
+    restarted.applyManifest([entry()]);
+    expect(restarted.missingValues()).toEqual([]);
+    expect(credentialResolve(name)).toBeNull();
+    const file = fs.readFileSync(detachFile(), 'utf-8');
+    expect(file).toContain(`sid-${name}`);
+    expect(file).not.toContain(MARK);
+    // Once the cloud drops the id, the detach record goes with it.
+    restarted.applyManifest([]);
+    expect(fs.readFileSync(detachFile(), 'utf-8')).not.toContain(`sid-${name}`);
+  });
+
+  it('a local delete of a name held locally and in the cloud removes both here', () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    cloudHas(entry());
+    expect(credentialDelete(name)).toBe(true);
+    expect(credentialResolve(name)).toBeNull();
+  });
+
+  it('a name-only detach (written by the CLI) binds to the cloud id at the next manifest', () => {
+    fs.writeFileSync(detachFile(), JSON.stringify({ version: 1, detached: [{ name, at: Date.now() }] }));
+    cloudHas(entry());
+    expect(store.lookup(name).status).toBe('none');
+    expect(credentialResolve(name)).toBeNull();
+    expect(JSON.parse(fs.readFileSync(detachFile(), 'utf-8')).detached).toEqual([expect.objectContaining({ id: `sid-${name}`, name })]);
+  });
+});
+
+describe('no cloud value on disk or in logs', () => {
+  it('after resolve, execute_command, long_running and delete, no file under the data dir holds the value', async () => {
+    const startedAt = Date.now() - 1000;
+    setActiveCloudSecretStore(store);
+    cloudHas(entry());
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValue({ stdout: `out ${CLOUD_VALUE}`, stderr: '', code: 0 });
+    await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, timeout_s: 5 } as any);
+    mockExecCommand.mockResolvedValue({ stdout: 'TASK_PID:1\nFLEET_TASK_READY\n', stderr: '', code: 0 });
+    await executeCommand({ member_id: member.id, command: `echo {{secret.${name}}}`, long_running: true, timeout_s: 5 } as any);
+    credentialDelete(name);
+
+    const dataDir = process.env.APRA_FLEET_DATA_DIR!;
+    const roots = [dataDir];
+    const log = getActiveLogFile();
+    if (log) roots.push(path.dirname(log));
+    const hits: string[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 6 || !fs.existsSync(dir)) return;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p, depth + 1); continue; }
+        if (!e.isFile()) continue;
+        const st = fs.statSync(p);
+        if (st.size > 5_000_000 || st.mtimeMs < startedAt) continue;
+        if (fs.readFileSync(p, 'utf-8').includes(MARK)) hits.push(p);
+      }
+    };
+    for (const r of roots) walk(r, 0);
+    expect(hits).toEqual([]);
+    expect(fs.existsSync(path.join(dataDir, CLOUD_DETACHED_FILE))).toBe(true);
+  });
+});
