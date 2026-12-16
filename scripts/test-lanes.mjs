@@ -2,7 +2,8 @@
 //
 //   core (default)  every pull request and merge-queue run.
 //   full            every push to main, a release tag, and workflow_dispatch:
-//                   every test file, on every OS.
+//                   every test file, on every OS (macOS on Intel), plus the
+//                   nightly Apple silicon run (macos-arm-nightly.yml).
 //
 // Select with APRA_TEST_LANE=core|full (any other value fails loudly). Read by
 // vitest.config.ts, scripts/run-all-tests.mjs and

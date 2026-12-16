@@ -1,0 +1,59 @@
+name: macOS capacity loss - re-run
+
+# Companion of macos-arm-nightly.yml and of ci.yml's pushes to main. When such
+# a run ends failed or cancelled and a macOS job in it was cancelled before any
+# step started (no runner picked it up), re-run the failed jobs, up to attempt
+# 3. Any other failure (a failed step, a timeout, a cancel after a step
+# started) blocks the re-run, so a real failure stays red. ci.yml's
+# build-and-test (<os>) aggregators fail only because a job they need did not
+# succeed, so they do not block it. The decision is scripts/ci/capacity-retry.mjs
+# (tests/capacity-retry.test.ts).
+#
+# Fork-safe: runs from the default branch's copy of this file, checks out only
+# the default branch (never the triggering run's code), and reads job metadata
+# through the API with a token limited to actions: write.
+on:
+  workflow_run:
+    workflows: ['macOS Apple silicon - full lane nightly', 'CI - Build & Test']
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-capacity:
+    name: re-run if lost to macOS runner capacity
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 3 &&
+      (github.event.workflow_run.name != 'CI - Build & Test' ||
+        (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Checkout the default branch (decision script only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Decide
+        id: decide
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" --jq '.jobs[]' \
+            | jq -s '.' | node scripts/ci/capacity-retry.mjs --attempt "$ATTEMPT"
+
+      - name: Re-run the failed jobs
+        if: steps.decide.outputs.rerun == 'true'
+        shell: bash
+        run: |
+          gh run rerun "$RUN_ID" --failed
+          echo "Requested a re-run of the failed jobs of run $RUN_ID (after attempt $ATTEMPT)."
