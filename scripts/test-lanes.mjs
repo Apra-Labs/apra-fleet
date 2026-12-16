@@ -128,6 +128,7 @@ export const SERIAL_VITEST = [
     { file: 'tests/auth-socket.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+    { file: 'tests/msys-tmp-mapping.test.ts', reason: 'copies all of Git usr/bin in a 10 s beforeAll, like msys-leak-guard, whose copy timed out under parallel load on Windows' },
     { file: 'tests/msys-leak-guard.test.ts', reason: 'copies all of Git usr/bin in a 10 s beforeAll; under parallel load on Windows that copy timed out' },
     { file: 'tests/strategy-gitbash-local-exec.test.ts', reason: 'kills a Git Bash loop by process tree; under parallel load an MSYS fork child escaped the kill and outlived the run' },
     { file: 'tests/knowledge/embedder.test.ts', reason: 'a 150 ms real-time watchdog on a CPU-bound worker thread; CPU contention from parallel files trips it' },
