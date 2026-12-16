@@ -42,6 +42,7 @@ vi.mock('node:child_process', () => ({
 // is about suite enumeration only, so the guard is a no-op here.
 vi.mock('../scripts/msys-leak-guard.mjs', () => ({
   reapLeakedMsys: () => ({ leaks: [], killed: false }),
+  reapLeftoverChildren: () => ({ leftovers: [], killed: false }),
   reapAndCleanup: ({ sandbox }: { sandbox: { cleanup: () => void } }) => { sandbox.cleanup(); return { leaks: [], killed: false, mapped: false }; },
 }));
 

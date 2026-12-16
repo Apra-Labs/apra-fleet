@@ -102,7 +102,7 @@ describe('stall timeout (no overall deadline)', () => {
     const started = Date.now();
     const state = await store.ensure({ kind: 'enabled', profile: pinnedProfile(bodies) });
     expect(Date.now() - started).toBeGreaterThan(120 * 3);
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
   });
 
   it('a download seam that ignores the abort signal is still bounded by the stall timeout', async () => {
@@ -140,7 +140,7 @@ describe('interrupted downloads', () => {
     // A later run with a store that would treat any existing folder as complete never sees a half folder.
     const good = serveDownload(bodies);
     const second = await new ModelStore({ modelsDir: tmp, download: good }).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     // The two verified files survived in the resume folder; only the broken one is fetched again.
     expect(good).toHaveBeenCalledTimes(1);
     expect(good.mock.calls[0][0]).toMatch(/model_quantized\.onnx$/);
@@ -156,7 +156,7 @@ describe('interrupted downloads', () => {
     fs.writeFileSync(path.join(owner, `tiny-model@${REV}.partial.lock`), String(process.ppid));
     const good = serveDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download: good }).ensure({ kind: 'enabled', profile });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(good).toHaveBeenCalledTimes(3);
     expect(fs.readFileSync(path.join(owner, `tiny-model@${REV}.partial`, 'config.json'), 'utf-8')).toBe('theirs');
     expect(fs.readdirSync(owner).sort()).toEqual([`tiny-model@${REV}`, `tiny-model@${REV}.partial`, `tiny-model@${REV}.partial.lock`]);
@@ -171,7 +171,7 @@ describe('interrupted downloads', () => {
     fs.writeFileSync(path.join(owner, `tiny-model@${REV}.partial.lock`), '99999999');
     const good = serveDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download: good }).ensure({ kind: 'enabled', profile });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(good).toHaveBeenCalledTimes(2);
     expect(good.mock.calls.map((c) => c[0]).some((u) => u.endsWith('config.json'))).toBe(false);
     expect(fs.readdirSync(owner)).toEqual([`tiny-model@${REV}`]);
@@ -194,7 +194,7 @@ describe('interrupted downloads', () => {
     fs.writeFileSync(path.join(staging, 'config.json'), bodies['config.json']);
     const good = serveDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download: good }).ensure({ kind: 'enabled', profile });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(good).toHaveBeenCalledTimes(3);
     expect(fs.readdirSync(path.join(tmp, 'Test'))).toEqual([`tiny-model@${REV}`]);
   });
@@ -210,7 +210,7 @@ describe('models folder path contract', () => {
     }
     const download = serveDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download }).ensure({ kind: 'enabled', profile });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -221,7 +221,7 @@ describe('models folder path contract', () => {
     fs.writeFileSync(path.join(modelDir(), 'onnx', 'model_quantized.onnx'), bodies['onnx/model_quantized.onnx']);
     const download = serveDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download }).ensure({ kind: 'enabled', profile });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(download).toHaveBeenCalledTimes(1);
     expect(download.mock.calls[0][0]).toMatch(/tokenizer\.json$/);
     expect(fs.readdirSync(path.join(tmp, 'Test'))).toEqual([`tiny-model@${REV}`]);

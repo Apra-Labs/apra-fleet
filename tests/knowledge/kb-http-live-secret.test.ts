@@ -159,6 +159,7 @@ describe('HttpKbProvider with a credential helper', () => {
     expect(routes().every(r => r.authorized)).toBe(true);
   });
 
+  // Explicit timeout: 3.0 s serially, 3.2 s in parallel on the 4-core macOS Intel CI runner.
   it('a token past its refresh point is replaced before the request; the server never sees an expired token', async () => {
     helper.setControl({ lifetimeMs: 3_000 }); // refresh point: 300 ms before expiry
     await query();
@@ -170,7 +171,7 @@ describe('HttpKbProvider with a credential helper', () => {
     for (const r of routes()) {
       expect(r.atMs).toBeLessThan(helper.expiresAtOf(helperRunOf(r.token, PREFIX)));
     }
-  });
+  }, 20_000);
 
   it('a failing helper raises E-KB-HTTP-AUTH and is not run again inside the backoff window; re-registering clears it', async () => {
     helper.setControl({ mode: 'fail' });

@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import net from 'node:net';
 import fs from 'node:fs';
+import path from 'node:path';
+import { FLEET_DIR } from '../src/paths.js';
 import {
   getSocketPath,
   ensureAuthSocket,
@@ -28,7 +30,7 @@ describe('auth-socket', () => {
     it.skipIf(process.platform === 'win32')('returns a path under FLEET_DIR on non-Windows', () => {
       const p = getSocketPath();
       expect(p).toContain('auth.sock');
-      expect(p).toContain('apra-fleet');
+      expect(p).toBe(path.join(FLEET_DIR, 'auth.sock'));
     });
 
     it('returns a named pipe path on Windows', () => {

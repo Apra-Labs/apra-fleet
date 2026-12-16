@@ -190,6 +190,10 @@ jobs:
 
       - name: Build and test
         uses: ./.github/actions/build-and-test
+        # 2 vitest workers, not 3: with 3 on this 4-core runner, tests that
+        # spawn a real CLI or server ran 5-8x slower than alone and timed out.
+        env:
+          APRA_TEST_MAX_WORKERS: '2'
         with:
           runner-label: macos-15-intel
 
@@ -211,6 +215,11 @@ jobs:
 
       - name: Build and test
         uses: ./.github/actions/build-and-test
+        # 2 vitest workers, not 3: process spawns are slow here, and with 3 on
+        # this 4-core runner spawn-heavy tests timed out; macOS stays the
+        # longer job either way.
+        env:
+          APRA_TEST_MAX_WORKERS: '2'
         with:
           runner-label: windows-2022
           shard: ${{ matrix.shard }}/2

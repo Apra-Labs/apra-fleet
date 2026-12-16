@@ -36,7 +36,7 @@
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
-import { reapLeakedMsys, reapAndCleanup } from './msys-leak-guard.mjs';
+import { reapLeakedMsys, reapLeftoverChildren, reapAndCleanup } from './msys-leak-guard.mjs';
 import { resolveLane, resolveShard, fullLaneExtraSuites, suitesForShard, vitestLaneExcludes } from './test-lanes.mjs';
 
 // Every suite (and every process it spawns) runs against a per-run temp
@@ -394,6 +394,10 @@ for (const suite of suites) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED the Git Bash leak guard\n`);
     }
+    // Windows CI: also kill node/PowerShell/cmd processes the suite left
+    // behind (only ones attributed to this run), so the next suite does not
+    // start on a loaded machine. Reported, never a failure.
+    if (!result.timedOut) reapLeftoverChildren({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
 }
 
 // apra-fleet-qe83.3.5.1: an outer terminating signal must always end this

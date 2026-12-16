@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- plain .mjs helper shared with the runners
-import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin, reapLeakedMsys, parseProcessJson } from '../scripts/msys-leak-guard.mjs';
+import { findLeakedMsys, isMsysProcess, listProcesses, findMsysUsrBin, reapLeakedMsys, parseProcessJson, findLeftoverChildren, reapLeftoverChildren } from '../scripts/msys-leak-guard.mjs';
 
 // The Git Bash leak guard of scripts/run-all-tests.mjs and
 // scripts/with-test-sandbox.mjs: which MSYS processes count as the run's,
@@ -117,6 +117,38 @@ describe('reapLeakedMsys kills only on CI', () => {
     } finally {
       if (saved === undefined) delete process.env.CI; else process.env.CI = saved;
     }
+  });
+});
+
+describe('leftover node/PowerShell/cmd processes between suites', () => {
+  const ps = (pid: number, ppid: number, created: number, cmd = 'powershell -NoProfile') => proc(pid, ppid, 'powershell.exe', created, cmd, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  const procs = [
+    proc(50, 4242, 'explorer.exe', 10, 'explorer', 'C:\\Windows\\explorer.exe'),
+    node(ROOT, 50, SINCE - 10),
+    node(600, ROOT, SINCE + 1), // a child of the run
+    ps(601, 9999, SINCE + 2, `powershell -File C:\\t\\${MARK}\\t\\x.ps1`), // an orphan naming the run
+    ps(602, 9998, SINCE + 3), // an orphan with no marker: not the run's
+    node(603, 50, SINCE + 4), // another session's
+    node(604, ROOT, SINCE - 5), // older than the run
+    proc(605, ROOT, 'bash.exe', SINCE + 6), // MSYS: the Git Bash guard's
+  ];
+
+  it('attributes like the Git Bash guard and never counts MSYS processes', () => {
+    const found = findLeftoverChildren(procs, { rootPid: ROOT, sinceMs: SINCE, marker: MARK });
+    expect(found.map((p: { pid: number }) => p.pid).sort()).toEqual([600, 601]);
+  });
+
+  it('kills them only on CI, and never fails the run', () => {
+    const run = (kill: boolean) => {
+      const killed: number[] = [];
+      const r = reapLeftoverChildren({ rootPid: ROOT, sinceMs: SINCE, marker: MARK, label: 'x', kill, platform: 'win32', list: () => procs, killPid: (pid: number) => killed.push(pid), log: () => {} });
+      return { r, killed };
+    };
+    expect(run(false)).toEqual({ r: { leftovers: [], killed: false }, killed: [] });
+    const onCi = run(true);
+    expect(onCi.killed.sort()).toEqual([600, 601]);
+    expect(onCi.r.killed).toBe(true);
+    expect(reapLeftoverChildren({ sinceMs: SINCE, label: 'x', kill: true, platform: 'linux', list: () => procs, killPid: () => { throw new Error('no'); } })).toEqual({ leftovers: [], killed: false });
   });
 });
 

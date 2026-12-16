@@ -46,10 +46,29 @@ export function isMsysProcess(p) {
  * @param {{ rootPid: number, sinceMs: number, marker?: string }} opts
  */
 export function findLeakedMsys(processes, { rootPid, sinceMs, marker }) {
+    return findRunProcesses(processes, { rootPid, sinceMs, marker }, isMsysProcess);
+}
+
+/** Interpreters and shells a test may leave behind that are not MSYS (node, PowerShell, cmd). */
+const LEFTOVER_NAMES = new Set(['node.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe']);
+export function isLeftoverCandidate(p) {
+    return LEFTOVER_NAMES.has((p.name || '').toLowerCase()) && !isMsysProcess(p);
+}
+
+/**
+ * The run's leftover node/PowerShell/cmd processes in `processes` (pure),
+ * attributed exactly like findLeakedMsys: created since `sinceMs`, and a child
+ * of the run or an orphan whose chain names the run's marker.
+ */
+export function findLeftoverChildren(processes, { rootPid, sinceMs, marker }) {
+    return findRunProcesses(processes, { rootPid, sinceMs, marker }, isLeftoverCandidate);
+}
+
+function findRunProcesses(processes, { rootPid, sinceMs, marker }, wanted) {
     const byPid = new Map(processes.map((p) => [p.pid, p]));
     const out = [];
     for (const p of processes) {
-        if (p.pid === rootPid || !isMsysProcess(p) || !(p.created >= sinceMs)) continue;
+        if (p.pid === rootPid || !wanted(p) || !(p.created >= sinceMs)) continue;
         const how = ownership(p, byPid, rootPid, sinceMs, marker);
         if (how) out.push({ ...p, how });
     }
@@ -77,7 +96,8 @@ function ownership(p, byPid, rootPid, sinceMs, marker) {
 const PS_LIST = [
     "$ErrorActionPreference = 'Stop'",
     '$epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)',
-    '$rows = Get-CimInstance Win32_Process | ForEach-Object {',
+    // Not this listing's own powershell (it would look like a child of the run).
+    '$rows = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {',
     '  [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = [string]$_.Name;',
     '    path = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine;',
     '    created = $(if ($_.CreationDate) { [int64]($_.CreationDate.ToUniversalTime() - $epoch).TotalMilliseconds } else { [int64]0 }) }',
@@ -140,6 +160,33 @@ export function reapLeakedMsys({
         `${kill ? 'Killing' : 'Left running (killed only on CI)'}:\n${formatLeaks(leaks)}\n`);
     if (kill) for (const p of leaks) killPid(p.pid);
     return { leaks, killed: kill };
+}
+
+/**
+ * Windows CI only: kill the node/PowerShell/cmd processes a suite left
+ * running (findLeftoverChildren), so the next suite starts on a quiet
+ * machine. Unlike Git Bash leaks these break nothing on the host, so they
+ * are reported and killed but never fail the run. Off CI nothing is killed.
+ * @param {{ rootPid?: number, sinceMs: number, marker?: string, label: string, kill?: boolean,
+ *   log?: (s: string) => void, platform?: string, list?: () => object[], killPid?: (pid: number) => void }} opts
+ * @returns {{ leftovers: object[], killed: boolean }}
+ */
+export function reapLeftoverChildren({
+    rootPid = process.pid, sinceMs, marker, label, kill = process.env.CI === 'true', log = (s) => console.error(s),
+    platform = process.platform, list = listProcesses, killPid = taskkillTree,
+}) {
+    if (platform !== 'win32' || !kill) return { leftovers: [], killed: false };
+    let leftovers;
+    try {
+        leftovers = findLeftoverChildren(list(), { rootPid, sinceMs, marker });
+    } catch (err) {
+        log(`\n> leftover process reap (${label}): skipped, cannot read the process table: ${err.message}\n`);
+        return { leftovers: [], killed: false };
+    }
+    if (!leftovers.length) return { leftovers, killed: false };
+    log(`\n> ${label} left ${leftovers.length} node/PowerShell/cmd process(es) running; killing them before the next suite:\n${formatLeaks(leftovers)}\n`);
+    for (const p of leftovers) killPid(p.pid);
+    return { leftovers, killed: true };
 }
 
 function taskkillTree(pid) {
