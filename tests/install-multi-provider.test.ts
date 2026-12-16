@@ -916,6 +916,11 @@ describe('runInstall multi-provider', () => {
     for (const agentFile of ALL_8_AGENTS) {
       expect(agentNames).toContain(agentFile.replace(/\.md$/, '.toml'));
     }
+
+    // The record must hold the installed names, or retired roles are never pruned.
+    const recordWrite = vi.mocked(fs.writeFileSync).mock.calls
+      .find(c => path.basename(c[0].toString()) === 'agent-install-record-codex.json');
+    expect(JSON.parse(recordWrite![1].toString()).sort()).toEqual([...agentNames].sort());
   });
 
   it('all 8 agents land for opencode with mode:subagent frontmatter', async () => {

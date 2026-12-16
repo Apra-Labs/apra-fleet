@@ -2373,7 +2373,7 @@ ${manualStopHint(pidsAfterStop)}
         console.warn('  [!] PM agent source not found -- agents not installed');
         continue;
       }
-      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => a.relPath))) {
+      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => installedAgentRelPath(llm, a.relPath)))) {
         console.log(`    Removed retired agent file: ${removed}`);
       }
       for (const { relPath, content: rawContent } of agentAssets) {
