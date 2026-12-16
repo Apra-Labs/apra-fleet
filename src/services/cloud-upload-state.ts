@@ -39,12 +39,20 @@ export interface PendingUpload {
   members: string[] | '*';
   /** 'patch': a rotation of a secret this device uploaded; resent until read back. */
   op?: 'post' | 'patch';
+  /** cloudId is a secret this device created (from its own 201). */
+  own?: boolean;
 }
 
 export interface UploadedSecret {
   name: string;
   networkPolicy: CloudNetworkPolicy;
   members: string[] | '*';
+  /**
+   * True only when this device created the cloud secret (it saw the 201). A
+   * same-named cloud secret found by 409 or the manifest is not its own: the
+   * device never updates it, and keeps only its limits here.
+   */
+  own?: boolean;
 }
 
 export interface FailedUpload {
@@ -97,23 +105,45 @@ function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 }
 
-/** Reads the file; a missing or unreadable file is an empty state. Malformed entries are dropped. */
+/** The upload state file exists but cannot be read or parsed. */
+export class UploadStateUnreadableError extends Error {
+  readonly code = 'E-CLOUD-UPLOAD-STATE';
+  constructor(readonly file: string, cause: string) {
+    super(`cloud upload state ${file} could not be read (${cause}). It holds the network policy and members of secrets already moved to the cloud, so cloud secrets are not used and nothing is uploaded until it reads again. Restore the file (fix its JSON, or close the program holding it); do not delete it.`);
+    this.name = 'UploadStateUnreadableError';
+  }
+}
+
+/**
+ * Reads the file. Only a missing file (ENOENT) is an empty state. Any other
+ * read or parse failure throws UploadStateUnreadableError: an empty state
+ * would forget the limits of migrated secrets, so the callers fail closed.
+ * Malformed entries inside a readable file are dropped.
+ */
 export function readUploadState(file: string = cloudUploadStatePath()): CloudUploadState {
   const out = emptyUploadState();
-  let raw: Record<string, unknown>;
-  try { raw = obj(JSON.parse(fs.readFileSync(file, 'utf-8'))); } catch { return out; }
+  let text: string;
+  try { text = fs.readFileSync(file, 'utf-8'); } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return out;
+    throw new UploadStateUnreadableError(file, code ?? 'read error');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new UploadStateUnreadableError(file, 'not valid JSON'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new UploadStateUnreadableError(file, 'not a JSON object');
+  const raw = obj(parsed);
   const secrets = obj(raw.secrets);
   for (const [name, v] of Object.entries(obj(secrets.pending))) {
     const p = obj(v);
     if (typeof p.createdAt === 'string' && POLICIES.has(p.networkPolicy as string) && isMembers(p.members)
       && (p.cloudId === undefined || typeof p.cloudId === 'string')) {
-      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(p.cloudId ? { cloudId: p.cloudId as string } : {}), ...(p.op === 'patch' || p.op === 'post' ? { op: p.op } : {}) };
+      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(p.cloudId ? { cloudId: p.cloudId as string } : {}), ...(p.op === 'patch' || p.op === 'post' ? { op: p.op } : {}), ...(p.own === true ? { own: true } : {}) };
     }
   }
   for (const [id, v] of Object.entries(obj(secrets.uploaded))) {
     const u = obj(v);
     if (typeof u.name === 'string' && POLICIES.has(u.networkPolicy as string) && isMembers(u.members)) {
-      out.secrets.uploaded[id] = { name: u.name, networkPolicy: u.networkPolicy as CloudNetworkPolicy, members: u.members };
+      out.secrets.uploaded[id] = { name: u.name, networkPolicy: u.networkPolicy as CloudNetworkPolicy, members: u.members, ...(u.own === true ? { own: true } : {}) };
     }
   }
   for (const [name, v] of Object.entries(obj(secrets.failed))) {
@@ -139,9 +169,24 @@ export function writeUploadState(state: CloudUploadState, file: string = cloudUp
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
     enforceOwnerOnly(file);
   } finally {
     fs.rmSync(tmp, { force: true });
+  }
+}
+
+// Windows: renaming over a file another process (a scanner) has open can fail
+// for a moment with EPERM, EACCES or EBUSY.
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!(code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') || attempt >= 10) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
   }
 }

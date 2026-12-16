@@ -180,7 +180,9 @@ server start; restart the server after changing it.
 - Output redaction covers cloud values the same as local ones.
 - Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
   that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
-  cloud secret, as they refuse a live secret; store a local secret under another name for those.
+  cloud secret, as they refuse a live secret. To use such a value with them, store it as a session
+  secret under another name (`persist: false`: never uploaded, gone after a server restart), or
+  turn `cloud.deviceSync` off, restart the server, and set it again as a local secret.
 - Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
 - Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
   name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
@@ -208,13 +210,22 @@ first write, everything stays local, and the next signal or reconnect tries agai
 - A cloud secret of the same name that this device did not upload wins: the local copy stays and
   nothing is written. A newer local value of a secret this device uploaded updates the cloud copy,
   unless the owner turned off device updates for it (reported in the fleet log).
+- A same-named cloud secret found when uploading (the cloud answers that this device already holds
+  one) wins and is never updated from this device; the local copy is removed only if that cloud
+  copy reads back equal, and the local limits stay recorded for it.
 - Members that run on this device (not SSH members) and repository URLs from members'
-  `git_repos` upload once; both stay on the device. Bare `owner/repo` entries and URLs that carry
-  a credential do not upload.
+  `git_repos` upload once; both stay on the device. Only the location of a URL is sent: any user
+  name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
+- A migrated secret's policy and members can only get stricter on this device. When a local value
+  is newer than the cloud copy, the local value is used with its own policy.
+- Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
+  workspace stops it resolving here until it is set again locally.
 - Uploaded secrets no longer appear in `credential_store_list`, and tools that may keep a value in
   a file refuse them as cloud secrets (see above).
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
-  next to `credentials.json`, so an interrupted upload resumes without a second copy.
+  next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
+  exists but cannot be read, cloud secrets are not used and nothing is uploaded until it reads
+  again; restore it rather than deleting it (deleting it forgets the limits of migrated secrets).
 
 ---
 

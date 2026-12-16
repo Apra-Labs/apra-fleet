@@ -1155,7 +1155,7 @@ export function credentialResolve(
 }
 
 function cloudSecretNotForFiles(name: string): string {
-  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. Store a local secret under another name for this use.`;
+  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. To use it here, store the value as a session secret under another name (credential_store_set with persist false; session secrets stay on this device and are never uploaded, but are gone after a server restart), or turn cloud.deviceSync off in config.json, restart the server, and set it again as a local secret.`;
 }
 
 // ---------------------------------------------------------------------------

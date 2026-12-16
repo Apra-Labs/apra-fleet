@@ -57,6 +57,7 @@ import {
   cloudUploadStatePath,
   readUploadState,
   writeUploadState,
+  UploadStateUnreadableError,
   type CloudNetworkPolicy,
   type CloudUploadState,
 } from './cloud-upload-state.js';
@@ -149,25 +150,39 @@ function providerForHost(host: string): string | undefined {
   return undefined;
 }
 
-/** The repository body for a gitRepos entry, or the reason it stays local. */
-export function repositoryBody(entry: string, vcsProvider: string | undefined): { key: string; body: { url: string; vcsProvider: string; username?: string } } | { skip: string } {
+/**
+ * The repository body for a gitRepos entry, or the reason it stays local.
+ * Only the location is sent: userinfo (a token as the user name, user:pass@),
+ * a query and a fragment are removed from an https/ssh URL, and no username
+ * is sent (a URL user name may be a token). An scp-style entry goes up only
+ * with the conventional user git@, which carries no secret.
+ */
+export function repositoryBody(entry: string, vcsProvider: string | undefined): { key: string; body: { url: string; vcsProvider: string } } | { skip: string } {
   if (entry === '*' || !(entry.includes('://') || /^[^@/\s]+@[^:/\s]+:/.test(entry))) return { skip: 'not a URL (an access entry such as owner/repo)' };
   const key = repositoryKey(entry);
   if (!key) return { skip: 'not a URL the cloud can match' };
-  let url = entry;
-  let username: string | undefined;
-  let host = key.split('/')[0];
+  let url: string;
+  let host: string;
   if (entry.includes('://')) {
-    const u = new URL(entry);
-    if (u.password) return { skip: 'its URL carries a credential' };
-    if (u.username) username = decodeURIComponent(u.username);
+    let u: URL;
+    try { u = new URL(entry); } catch { return { skip: 'not a URL the cloud can match' }; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:' && u.protocol !== 'ssh:') return { skip: 'not an https or ssh URL' };
     u.username = '';
+    u.password = '';
+    u.search = '';
+    u.hash = '';
     url = u.toString();
     host = u.host;
+  } else {
+    const scp = /^([^@/\s]+)@([^:/\s]+):(.+)$/.exec(entry);
+    if (!scp || scp[1] !== 'git') return { skip: 'its scp-style URL names a user other than git' };
+    if (/[?#]/.test(scp[3])) return { skip: 'not a URL the cloud can match' };
+    url = entry;
+    host = scp[2];
   }
   const provider = vcsProvider && CLOUD_VCS.has(vcsProvider) ? vcsProvider : providerForHost(host.replace(/:\d+$/, ''));
   if (!provider) return { skip: 'its VCS provider is not known' };
-  return { key, body: { url, vcsProvider: provider, ...(username ? { username } : {}) } };
+  return { key, body: { url, vcsProvider: provider } };
 }
 
 /** The member body for a local member, or the reason it stays local. */
@@ -333,11 +348,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
    */
   async function confirmAndDelete(c: DeviceCredentials, ctx: DeviceUploadContext, state: CloudUploadState, cand: LocalUploadCandidate, id: string): Promise<UploadOutcome | 'kept'> {
     const p = state.secrets.pending[cand.name];
-    const hits = await entriesNamed(ctx, cand.name, id);
-    const hit = hits.find((h) => h.entry.id === id);
-    if (!hit) { deps.log(`cloud upload: secret ${cand.name} (cloud id ${id}) is not listed for this device yet; the local copy stays and is checked again at the next signal`); return 'kept'; }
-    if (hit.detached) { once(`det:${cand.name}:${id}`, `cloud upload: secret ${cand.name} (cloud id ${id}) is detached on this device; the local copy stays`); return 'kept'; }
-    if (hits.length > 1) { once(`amb:${cand.name}`, `cloud upload: secret ${cand.name}: the manifest lists two cloud secrets of that name for this device; refusing both, the local copy stays`); return 'kept'; }
+    // Pulls again when the id is not listed yet (index lag).
+    await entriesNamed(ctx, cand.name, id);
     const rb = await readBack(c, ctx, id, cand.plaintext);
     if (rb !== 'match') {
       deps.log(`cloud upload: secret ${cand.name} (cloud id ${id}) read-back ${rb === 'mismatch' ? 'did not match; this value is not checked again' : rb === 'gone' ? 'found no secret' : 'failed; checked again at the next signal'}; the local copy stays`);
@@ -345,6 +357,14 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (rb === 'mismatch') { state.secrets.failed[cand.name] = { createdAt: cand.created_at, code: 'read_back_mismatch' }; save(state); }
       return 'kept';
     }
+    // Checked after the last await, so nothing changes before the delete: the
+    // cloud copy must be the one usable copy of this name here. Not listed,
+    // detached here, or two of the name: deleting would leave no usable copy.
+    const now = ctx.store.manifestNamed(cand.name);
+    const hit = now.find((h) => h.entry.id === id);
+    if (!hit) { deps.log(`cloud upload: secret ${cand.name} (cloud id ${id}) is not listed for this device yet; the local copy stays and is checked again at the next signal`); return 'kept'; }
+    if (hit?.detached) { once(`det:${cand.name}:${id}`, `cloud upload: secret ${cand.name} (cloud id ${id}) is detached on this device; the local copy stays`); return 'kept'; }
+    if (now.length > 1) { once(`amb:${cand.name}`, `cloud upload: secret ${cand.name}: the manifest lists two cloud secrets of that name for this device; refusing both, the local copy stays`); return 'kept'; }
     // The limit the secret resolves with once the local copy is gone: never
     // looser than the local record or what was recorded before (a rotation
     // carries no policy to the cloud, so this record is where it lives).
@@ -352,7 +372,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     let networkPolicy = stricter(cloudPolicyOf(cand), p?.networkPolicy ?? 'allow');
     let members = intersectMembers(cand.allowedMembers, p?.members ?? '*');
     if (prev) { networkPolicy = stricter(networkPolicy, prev.networkPolicy); members = intersectMembers(members, prev.members); }
-    const rec = { name: cand.name, networkPolicy, members };
+    const own = p?.cloudId === id ? p.own === true : prev?.own === true;
+    const rec = { name: cand.name, networkPolicy, members, ...(own ? { own: true } : {}) };
     state.secrets.uploaded[id] = rec;
     ctx.store.rememberUploaded(id, rec);
     if (!save(state)) return 'stopped';
@@ -388,7 +409,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
     const policy = cloudPolicyOf(cand);
     let pending = state.secrets.pending[name];
-    const uploadedId = (id: string) => pending?.cloudId === id || !!state.secrets.uploaded[id];
+    // Only a cloud secret this device created (its own 201) is updated from here.
+    const uploadedId = (id: string) => (pending?.cloudId === id && pending.own === true) || state.secrets.uploaded[id]?.own === true;
 
     // An existing cloud secret of this name for this device.
     let hits = ctx.store.manifestNamed(name);
@@ -404,7 +426,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           // A rotation not yet read back (lost reply, network error) is sent again.
           if ((!sameRecord && localMs > entry.updatedAt) || (sameRecord && pending?.op === 'patch')) {
             // Rotation of a secret this device uploaded: the later write wins.
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, op: 'patch' };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, op: 'patch', own: true };
             if (!save(state)) return 'stopped';
             const r = await send(c, 'PATCH', `/device/secrets/${encodeURIComponent(entry.id)}`, { value: cand.plaintext });
             const end = passEnd(r, `secret ${name} update`);
@@ -427,17 +449,21 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
               return 'kept';
             }
           } else if (!sameRecord) {
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, own: true };
             if (!save(state)) return 'stopped';
           }
           return confirmAndDelete(c, ctx, state, cand, entry.id);
         }
         if (pending && !pending.cloudId && pending.createdAt === cand.created_at) {
           // An upload of this record was sent but its answer never recorded (a
-          // crash or lost reply): the entry is it only if its value matches.
+          // crash or lost reply), or another writer holds the name. Either way
+          // the cloud copy wins (409 name_taken_on_device): this device never
+          // takes it over (no update from here, not its own). The local copy
+          // goes only when that cloud copy reads back equal, and the local
+          // limits stay recorded for it, so nothing is lost or loosened.
           const rb = await readBack(c, ctx, entry.id, cand.plaintext);
           if (rb === 'match') {
-            state.secrets.pending[name] = { ...pending, cloudId: entry.id };
+            state.secrets.pending[name] = { ...pending, cloudId: entry.id, own: false };
             if (!save(state)) return 'stopped';
             return confirmAndDelete(c, ctx, state, cand, entry.id);
           }
@@ -467,13 +493,13 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const id = r.body?.id;
       if (r.status === 201 && typeof id === 'string') {
         const sentPolicy = r.body?.networkPolicy;
-        pending = { ...pending, cloudId: id, ...(sentPolicy === 'allow' || sentPolicy === 'confirm' || sentPolicy === 'deny' ? { networkPolicy: stricter(policy, sentPolicy) } : {}) };
+        pending = { ...pending, cloudId: id, own: true, ...(sentPolicy === 'allow' || sentPolicy === 'confirm' || sentPolicy === 'deny' ? { networkPolicy: stricter(policy, sentPolicy) } : {}) };
         state.secrets.pending[name] = pending;
         if (!save(state)) return 'stopped';
         return confirmAndDelete(c, ctx, state, cand, id);
       }
       if (r.status === 409) {
-        // Already held for this device (often our own earlier upload): find it by name.
+        // The device already holds a cloud secret of this name; it wins. Find it by name.
         hits = await entriesNamed(ctx, name);
         if (hits.length === 0) { deps.log(`cloud upload: secret ${name}: the workspace says this device holds a secret of that name, but it is not listed yet; the local copy stays`); return 'kept'; }
         continue;
@@ -512,7 +538,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         if (names.has(name)) continue;
         // Keep the policy of an id that reached the cloud, so it never resolves looser.
         if (p.cloudId && !state.secrets.uploaded[p.cloudId]) {
-          state.secrets.uploaded[p.cloudId] = { name, networkPolicy: p.networkPolicy, members: p.members };
+          state.secrets.uploaded[p.cloudId] = { name, networkPolicy: p.networkPolicy, members: p.members, ...(p.own === true ? { own: true } : {}) };
           ctx.store.rememberUploaded(p.cloudId, state.secrets.uploaded[p.cloudId]);
         }
         delete state.secrets.pending[name];
@@ -525,6 +551,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       return 'done';
     } catch (err: any) {
+      if (err instanceof UploadStateUnreadableError) { once(`state:${err.message}`, `cloud upload stopped: ${err.message}`); return 'stopped'; }
       deps.log(`cloud upload: pass failed (${err?.code ?? err?.name ?? 'error'}); nothing more was deleted`);
       return 'stopped';
     }

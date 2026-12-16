@@ -111,11 +111,11 @@ async function start(up: DeviceUploader | null = uploader()): Promise<CloudSecre
 }
 
 /** Simulates a process restart: stop the sync, new store and uploader, start again. */
-async function restart(up?: DeviceUploader): Promise<void> {
+async function restart(up?: DeviceUploader | null): Promise<void> {
   handle?.stop();
   store = newStore();
   cloud.hits.health = 0;
-  await start(up ?? uploader());
+  await start(up === undefined ? uploader() : up);
 }
 
 const localNames = () => credentialList().map((c) => c.name);
@@ -170,7 +170,7 @@ describe('secret upload: the happy path', () => {
     expect(r).toMatchObject({ plaintext: VALUE, meta: { source: 'cloud', network_policy: 'allow', allowedMembers: '*' } });
     const state = readUploadState(stateFile);
     expect(state.secrets.pending).toEqual({});
-    expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*' });
+    expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*', own: true });
   });
 
   it('is idempotent: later signals send nothing more', async () => {
@@ -262,6 +262,15 @@ describe('failure paths keep the local copy', () => {
     await handle!.pull();
     expect(cloudNamed('LOST')).toHaveLength(1);
     expect(localNames()).not.toContain('LOST');
+    // Found by name, so the cloud copy wins: it is not this device's own and is never updated from here.
+    const id = cloudNamed('LOST')[0].id;
+    expect(readUploadState(stateFile).secrets.uploaded[id].own).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('LOST', `${VALUE}-2`, true, 'allow');
+    await handle!.pull();
+    expect(cloud.writes.some((x) => x.method === 'PATCH')).toBe(false);
+    expect(localNames()).toContain('LOST');
+    expect(cloudNamed('LOST')[0].value).toBe(VALUE);
   });
 
   it('a network error before the cloud stored it: local stays, the next pass uploads once', async () => {
@@ -390,6 +399,52 @@ describe('failure paths keep the local copy', () => {
     expect(localNames()).not.toContain('PLOST');
   });
 
+  it('the delete waits until the new id is listed for this device (index lag): until then the local copy stays and resolves', async () => {
+    credentialSet('LISTED', VALUE, true, 'allow');
+    cloud.setManifestLag(2);
+    await start();
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).toContain('LISTED');
+    expect(await resolveCommandSecret('LISTED', 'x')).toMatchObject({ plaintext: VALUE });
+    expect(logs.join('\n')).toContain('is not listed for this device yet');
+    await handle!.pull();
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).not.toContain('LISTED');
+    expect(await resolveCommandSecret('LISTED', 'x')).toMatchObject({ plaintext: VALUE, meta: { source: 'cloud' } });
+  });
+
+  it('a cloud copy detached here during the upload: the local copy stays, so the name still resolves', async () => {
+    credentialSet('DETACHED', VALUE, true, 'allow');
+    // Detached here (as a local delete of the name does) right after the new id is listed.
+    const base = uploader();
+    const up: DeviceUploader = {
+      run: (ctx) => base.run({
+        ...ctx,
+        refreshManifest: async () => {
+          await ctx.refreshManifest();
+          if (ctx.store.manifestNamed('DETACHED').length > 0) ctx.store.detachName('DETACHED');
+        },
+      }),
+    };
+    await start(up);
+    expect(cloudNamed('DETACHED')).toHaveLength(1);
+    expect(localNames()).toContain('DETACHED');
+    expect(await resolveCommandSecret('DETACHED', 'x')).toMatchObject({ plaintext: VALUE });
+    expect(logs.join('\n')).toContain('is detached on this device; the local copy stays');
+  });
+
+  it('a crash right after the local delete: the policy was saved first, so after a restart the scoped deny secret still refuses other members', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('SAVED', VALUE, true, 'deny', ['alice']);
+    const dying = uploader({ deleteLocal: (cand) => { const r = deleteLocalAfterCloudReceipt(cand); throw Object.assign(new Error(`died after ${r}`), { code: 'EDIED' }); } });
+    await start(dying);
+    expect(localNames()).not.toContain('SAVED');
+    await restart(null);
+    expect(await resolveCommandSecret('SAVED', 'bob')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('SAVED', 'alice')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny' } });
+  });
+
   it('two cloud secrets of the name in the manifest: refused loudly, local stays, nothing sent', async () => {
     credentialSet('DUP', VALUE, true, 'allow');
     cloud.secrets.set('d1', { id: 'd1', name: 'DUP', kind: 'static', valueVersion: 1, value: 'x', updatedAt: Date.now(), expiresAt: null });
@@ -502,20 +557,38 @@ describe('members and repositories', () => {
     expect(readUploadState(stateFile).members['id-alice'].refused).toBe('name_taken');
   });
 
-  it('uploads repository URLs (no credential in the URL, no bare owner/repo); 200 for an existing one is recorded', async () => {
+  it('uploads repository URLs with userinfo, query and fragment removed (a token in the URL never leaves), no bare owner/repo; 200 for an existing one is recorded', async () => {
     cloud.repositories.set('github.com/org/existing', { id: 'r-old', url: 'https://github.com/org/existing' });
-    agents = [localAgent('alice', { gitRepos: ['https://github.com/Org/Existing.git', 'git@bitbucket.org:team/app.git', 'org/bare', 'https://u:p@github.com/org/secret', '*'] })];
+    const TOKEN = `ghp_FAKE${MARK}`;
+    agents = [localAgent('alice', { gitRepos: [
+      'https://github.com/Org/Existing.git',
+      'git@bitbucket.org:team/app.git',
+      'org/bare',
+      `https://${TOKEN}@github.com/org/tok.git`,
+      `https://user:${TOKEN}@github.com/org/pass.git`,
+      `https://github.com/org/q.git?access_token=${TOKEN}#${TOKEN}`,
+      `ssh://${TOKEN}@github.com/org/ssh.git`,
+      `${TOKEN}@github.com:org/scp.git`,
+      '*',
+    ] })];
     await start();
     const w = cloud.writes.filter((x) => x.route === 'repositories');
     expect(w.map((x) => x.body)).toEqual([
       { url: 'https://github.com/Org/Existing.git', vcsProvider: 'github' },
       { url: 'git@bitbucket.org:team/app.git', vcsProvider: 'bitbucket' },
+      { url: 'https://github.com/org/tok.git', vcsProvider: 'github' },
+      { url: 'https://github.com/org/pass.git', vcsProvider: 'github' },
+      { url: 'https://github.com/org/q.git', vcsProvider: 'github' },
+      { url: 'ssh://github.com/org/ssh.git', vcsProvider: 'github' },
     ]);
+    // The token never leaves: not in any request body, the state file or a log line.
+    expect(JSON.stringify(cloud.writes)).not.toContain(MARK);
+    expect(fs.readFileSync(stateFile, 'utf-8')).not.toContain(MARK);
+    expect(logs.join('\n')).not.toContain(MARK);
+    expect(logs.join('\n')).toContain('its scp-style URL names a user other than git');
     const st = readUploadState(stateFile).repositories;
     expect(st['github.com/org/existing']).toEqual({ cloudId: 'r-old' });
     expect(st['bitbucket.org/team/app'].cloudId).toMatch(/^repo-/);
-    expect(logs.join('\n')).toContain('its URL carries a credential');
-    expect(logs.join('\n')).not.toContain('u:p@');
   });
 
   it('repositoryKey follows the cloud match key', () => {
@@ -523,9 +596,58 @@ describe('members and repositories', () => {
     expect(repositoryKey('git@github.com:org/repo.git')).toBe('github.com/org/repo');
     expect(repositoryKey('ssh://git@host:2222/a/b')).toBe('host:2222/a/b');
     expect(repositoryKey('org/repo')).toBeNull();
-    expect(repositoryBody('https://user@github.com/o/r', undefined)).toEqual({ key: 'github.com/o/r', body: { url: 'https://github.com/o/r', vcsProvider: 'github', username: 'user' } });
+    expect(repositoryBody('https://user@github.com/o/r', undefined)).toEqual({ key: 'github.com/o/r', body: { url: 'https://github.com/o/r', vcsProvider: 'github' } });
     expect(repositoryBody('https://git.example.internal/o/r', undefined)).toEqual({ skip: 'its VCS provider is not known' });
     expect(memberBody(localAgent('bad name'))).toEqual({ skip: 'its name has characters the workspace does not accept' });
+  });
+});
+
+describe('an unreadable upload state file fails closed', () => {
+  it('at startup: the sync does not start, no cloud value resolves, a migrated scoped deny secret reaches no member', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('SCOPED', VALUE, true, 'deny', ['alice']);
+    await start();
+    expect(localNames()).not.toContain('SCOPED');
+    handle!.stop();
+    handle = null;
+    fs.writeFileSync(stateFile, '{"version":1,"secrets":');
+    const before = fs.readFileSync(stateFile);
+    const h = maybeStartCloudSecretSync({
+      enabled: () => true,
+      start: () => { store = newStore(); return startCloudSecretSync(deps(uploader())); },
+      log: (m) => logs.push(m),
+    });
+    expect(h).toBeNull();
+    expect(logs.join('\n')).toContain(`cloud upload state ${stateFile} could not be read (not valid JSON)`);
+    for (const m of ['bob', 'alice', 'any']) {
+      const r = await resolveCommandSecret('SCOPED', m);
+      expect(r === null || !('plaintext' in (r as object))).toBe(true);
+    }
+    expect(fs.readFileSync(stateFile).equals(before)).toBe(true);
+  });
+
+  it('during a run: the pass writes nothing (no upload, the file is not overwritten); the policy already in memory still holds', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('SCOPED', VALUE, true, 'deny', ['alice']);
+    await start();
+    fs.writeFileSync(stateFile, 'not json');
+    credentialSet('LATER', VALUE, true, 'allow');
+    const n = cloud.writes.length;
+    await handle!.pull();
+    expect(cloud.writes.length).toBe(n);
+    expect(fs.readFileSync(stateFile, 'utf-8')).toBe('not json');
+    expect(localNames()).toContain('LATER');
+    expect(logs.join('\n')).toContain('could not be read (not valid JSON)');
+    expect(await resolveCommandSecret('SCOPED', 'bob')).toHaveProperty('denied');
+  });
+
+  it('a missing file is an empty state; any other read error throws naming the file', () => {
+    expect(readUploadState(path.join(tmp, 'absent.json')).secrets.uploaded).toEqual({});
+    const dir = path.join(tmp, 'is-a-dir');
+    fs.mkdirSync(dir);
+    expect(() => readUploadState(dir)).toThrow(dir);
+    fs.writeFileSync(path.join(tmp, 'arr.json'), '[]');
+    expect(() => readUploadState(path.join(tmp, 'arr.json'))).toThrow('not a JSON object');
   });
 });
 
