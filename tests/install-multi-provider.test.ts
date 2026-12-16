@@ -923,6 +923,51 @@ describe('runInstall multi-provider', () => {
     expect(JSON.parse(recordWrite![1].toString()).sort()).toEqual([...agentNames].sort());
   });
 
+  it('codex reinstall removes the .toml file of a retired role and keeps the shipped ones', async () => {
+    const codexAgentsDir = path.join(mockHome, '.codex', 'agents');
+    const shipped = ALL_8_AGENTS.map(name => name.replace(/\.md$/, '.toml'));
+
+    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('agents')) {
+        return ALL_8_AGENTS.map(name => ({ name, isDirectory: () => false })) as any;
+      }
+      if (ps.includes('skills') && ps.includes('pm')) {
+        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
+      }
+      return [];
+    });
+
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return true;
+      if (ps.includes('hooks-config.json')) return true;
+      if (ps.includes('apra-pm') && ps.includes('agents')) return true;
+      return path.dirname(ps) === codexAgentsDir;
+    });
+
+    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
+      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
+      // What the previous install recorded: the current roles plus one since retired.
+      if (path.basename(ps) === 'agent-install-record-codex.json') {
+        return JSON.stringify([...shipped, 'old-role.toml']);
+      }
+      if (ps.includes('agents') && ps.endsWith('.md')) {
+        return '---\nname: test\ndescription: Test agent.\ntools: [Read, Write, Bash]\n---\n\n# Body';
+      }
+      return '';
+    });
+
+    await runInstall(['--llm', 'codex']);
+
+    const removedAgents = vi.mocked(fs.rmSync).mock.calls
+      .map(c => c[0].toString())
+      .filter(p => path.dirname(p) === codexAgentsDir);
+    expect(removedAgents).toEqual([path.join(codexAgentsDir, 'old-role.toml')]);
+  });
+
   it('all 8 agents land for opencode with mode:subagent frontmatter', async () => {
     vi.mocked(fs.readdirSync).mockImplementation((p: any, opts?: any) => {
       const ps = p.toString();
