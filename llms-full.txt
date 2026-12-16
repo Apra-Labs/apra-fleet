@@ -3397,6 +3397,8 @@ The returned agent object has the fresh public IP. All subsequent SSH calls use 
 
 The idle manager runs in the background and checks all cloud members every 60 seconds.
 
+It stops only the EC2 instances of members registered with cloud settings. It never stops the apra-fleet server it runs in, so a device joined to a cloud workspace (`apra-fleet join`) stays up and keeps its heartbeat.
+
 **Stop conditions (all must be true):**
 1. Member has been idle longer than `cloud_idle_timeout_min` (per-agent) or the global fallback
 2. Instance is currently `running`

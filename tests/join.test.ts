@@ -67,6 +67,46 @@ describe('parseJoinArgs', () => {
 });
 
 describe('apra-fleet join --key', () => {
+  it('sends the first heartbeat right after storing the credential, with the new credential', async () => {
+    const fetchMock = okFetch();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe('https://cloud.example.com/v1/ws/ws-1/device/heartbeat');
+    expect(init.headers.Authorization).toBe('Bearer device-credential-jwt');
+    const body = JSON.parse(init.body);
+    expect(body.facts.llmProviders).toEqual(expect.any(Array));
+    expect(body.health).toEqual(expect.objectContaining({ memTotalBytes: expect.any(Number), sampledAt: expect.any(Number) }));
+    expect(body).not.toHaveProperty('memberStatus');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('does not show the basic-body fallback to the user when the cloud refuses the extended body', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => OK_BODY })
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValue({ ok: true, status: 200 });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(err).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('a failing first heartbeat never fails the join', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => OK_BODY })
+      .mockRejectedValue(new Error('ECONNRESET'));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
+    expect(process.exitCode).toBe(0);
+    expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(/cloud heartbeat failing: ECONNRESET/);
+    expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(true);
+  });
+
   it('prints usage and exits non-zero without a key, making no request', async () => {
     const fetchMock = vi.fn();
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -81,7 +121,8 @@ describe('apra-fleet join --key', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     await joinMod.runJoin(['--key', KEY, '--server', 'https://cloud.example.com'], { fetch: fetchMock });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The join, then the device's first heartbeat.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://cloud.example.com/v1/devices/join');
     expect(init.method).toBe('POST');
