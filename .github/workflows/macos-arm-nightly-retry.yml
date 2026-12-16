@@ -1,0 +1,52 @@
+name: macOS Apple silicon nightly - re-run on capacity loss
+
+# Companion of macos-arm-nightly.yml. When a run of it ends cancelled and every
+# job that did not succeed was cancelled before any step started (no runner
+# picked it up), re-run it, up to attempt 3. A failed job, a timeout, or a job
+# cancelled after a step started is never re-run, so a test failure stays red.
+# The decision is scripts/ci/capacity-retry.mjs (tests/capacity-retry.test.ts).
+#
+# Fork-safe: runs from the default branch's copy of this file, checks out only
+# the default branch (never the triggering run's code), and reads job metadata
+# through the API with a token limited to actions: write.
+on:
+  workflow_run:
+    workflows: ['macOS Apple silicon - full lane nightly']
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-capacity:
+    name: re-run if lost to runner capacity
+    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Checkout the default branch (decision script only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Decide
+        id: decide
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" --jq '.jobs[]' \
+            | jq -s '.' | node scripts/ci/capacity-retry.mjs --attempt "$ATTEMPT"
+
+      - name: Re-run the whole run
+        if: steps.decide.outputs.rerun == 'true'
+        shell: bash
+        run: |
+          gh run rerun "$RUN_ID"
+          echo "Requested a re-run of run $RUN_ID (after attempt $ATTEMPT)."

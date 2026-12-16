@@ -32,8 +32,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
-# queue; full (every test file, every OS) for pushes to main, stabilize_*
-# and tags; the chosen input for workflow_dispatch.
+# queue; full (every test file, every OS; macOS on Intel) for pushes to main,
+# stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
+# on Apple silicon runs nightly in macos-arm-nightly.yml.
 env:
   APRA_TEST_LANE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'core' || (inputs.lane || 'full') }}
 
@@ -170,9 +171,14 @@ jobs:
             exit 1
           fi
 
+  # macOS runs on Intel for every event (pull requests, the merge queue,
+  # pushes to main): Apple silicon hosted runners are scarce, and a job
+  # cancelled for want of one ejects a PR from the merge queue. The full lane
+  # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
+  # keeps its name, build-and-test (macos-latest), below.
   test-macos:
-    name: test (macos-latest)
-    runs-on: macos-latest
+    name: test (macos-15-intel)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -183,7 +189,7 @@ jobs:
       - name: Build and test
         uses: ./.github/actions/build-and-test
         with:
-          runner-label: macos-latest
+          runner-label: macos-15-intel
 
   test-windows:
     name: test (windows-latest, shard ${{ matrix.shard }}/2)
@@ -349,7 +355,8 @@ jobs:
           # an arm64 node, so package-sea.mjs names the output linux-arm64.
           - os: ubuntu-24.04-arm
             binary: apra-fleet-installer-linux-arm64
-          - os: macos-latest
+          # Apple silicon, pinned to macos-15 rather than the moving macos-latest.
+          - os: macos-15
             binary: apra-fleet-installer-darwin-arm64
           # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
           # is retired). The runner's own setup-node installs an x64 node, which

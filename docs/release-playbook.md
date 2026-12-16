@@ -76,6 +76,10 @@ Wait until it shows `completed / success`. A tag build runs the full test
 lane (every test file, all 3 OS). Tag only a main commit whose own push
 run, also the full lane, is green.
 
+The release also requires a green Apple silicon full-lane run
+(`macos-arm-nightly.yml`) on the release commit; if the nightly has not run
+on it, dispatch it: `gh workflow run macos-arm-nightly.yml --ref vX.Y.Z`.
+
 ## 5. Clean up the release notes
 
 `generate_release_notes: true` makes GitHub auto-write draft notes from the

@@ -38,6 +38,10 @@ CI runs the full lane on all 3 OS after each merge to main, so a break there
 shows up one merge later. To run one of those files directly, set
 `APRA_TEST_LANE=full`, or the lane excludes it.
 
+CI's macOS test job (pull requests, the merge queue, main) runs on Intel
+(`macos-15-intel`). The full lane runs on Apple silicon (`macos-15`) nightly
+and on demand in `macos-arm-nightly.yml`; a test failure there fails the run.
+
 For watch mode during development:
 
 ```bash
