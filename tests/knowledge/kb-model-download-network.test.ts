@@ -18,7 +18,7 @@
  *   (200); sha256 is checked either way, and a mismatch after resume leaves no
  *   model folder and discards the bad file.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -245,27 +245,49 @@ describe('stall and slow links', () => {
   });
 
   it('a slow but steady server that takes longer than the stall timeout in total succeeds', async () => {
+    // Deterministic: the stall watchdog's clock (Date and setInterval) is
+    // faked, and the server sends the next piece only after the previous one
+    // reached the file. Between pieces the clock moves 300 ms, under the
+    // 400 ms stall timeout, so CPU load cannot make a gap look like a stall.
+    // Sockets, streams and setTimeout stay real.
     const stallMs = 400;
+    const pieces = 10;
+    let onRequest!: (res: http.ServerResponse) => void;
+    const requested = new Promise<http.ServerResponse>((r) => { onRequest = r; });
     const server = await modelServer((file, body, _req, res) => {
       if (file !== ONNX) return false;
       res.writeHead(200, { 'content-length': String(body.length) });
-      // 10 pieces, one every 150 ms: ~1.5 s in total, never a pause near 400 ms.
-      const pieces = 10;
-      const size = Math.ceil(body.length / pieces);
-      let i = 0;
-      const t = setInterval(() => {
-        res.write(body.slice(i * size, (i + 1) * size));
-        i += 1;
-        if (i === pieces) { clearInterval(t); res.end(); }
-      }, 150);
-      res.on('close', () => clearInterval(t));
+      res.flushHeaders();
+      onRequest(res);
       return true;
     });
-    const started = Date.now();
-    const state = await store(server.port, stallMs).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
-    expect(Date.now() - started).toBeGreaterThan(stallMs * 2);
-    expectModelFiles();
+    const body = bodies[ONNX];
+    const size = Math.ceil(body.length / pieces);
+    const sizeOfTarget = () => { try { return fs.statSync(resumeFile(ONNX)).size; } catch { return 0; } };
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const started = Date.now();
+      let settled = false;
+      const pending = store(server.port, stallMs).ensure({ kind: 'enabled', profile: profileFor(bodies) })
+        .finally(() => { settled = true; });
+      const res = await requested;
+      // All pieces but the last: once the last lands the file is complete
+      // and moves into place, so there is nothing left to wait on.
+      for (let i = 0; i < pieces - 1; i++) {
+        res.write(body.slice(i * size, (i + 1) * size));
+        while (!settled && sizeOfTarget() < (i + 1) * size) await sleep(5);
+        if (settled) break; // failed early: the assertion below shows why
+        vi.advanceTimersByTime(300);
+      }
+      res.end(body.slice((pieces - 1) * size));
+      const state = await pending;
+      expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
+      expect(Date.now() - started).toBeGreaterThan(stallMs * 2);
+      expectModelFiles();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
