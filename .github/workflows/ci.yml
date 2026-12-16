@@ -27,6 +27,8 @@ on:
 # Each push to main gets its own group and is never cancelled: its full test
 # lane is the check that catches what the per-PR core lane leaves out, so a
 # later merge must not cancel (or, as a pending run, replace) it.
+# A push-to-main run that lost a macOS job to runner capacity (cancelled
+# before any step ran) is re-run by macos-capacity-retry.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

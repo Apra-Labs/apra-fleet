@@ -11,7 +11,7 @@ name: macOS Apple silicon - full lane nightly
 #
 # Never cancelled by a newer run: the concurrency group is unique per run.
 # A run cancelled before any step started (no runner) is re-run by
-# macos-arm-nightly-retry.yml; a test failure never is.
+# macos-capacity-retry.yml; a test failure never is.
 #
 # A separate workflow rather than a schedule in ci.yml: a schedule there would
 # run every ci.yml job nightly, and ci.yml cancels in-progress runs per ref.
@@ -19,9 +19,6 @@ on:
   schedule:
     - cron: '23 1 * * *'
   workflow_dispatch:
-  # TEMPORARY proof trigger: workflow_dispatch needs the file on main first.
-  push:
-    branches: [chore/ci-macos-intel-arm-nightly, scratch/arm-nightly-red]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.run_id }}
