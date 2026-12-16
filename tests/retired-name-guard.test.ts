@@ -6,6 +6,9 @@ import path from 'node:path';
 const PARTS = ['auto', 'sprint'];
 const SPELLINGS = [PARTS.join('-'), PARTS.join('_'), PARTS.join(' '), PARTS.join('')];
 const PATTERN = SPELLINGS.join('|');
+// git grep as fixed strings (-F, one -e per spelling): a case-insensitive -E
+// alternation goes through the platform regex engine, which is slow on macOS.
+const GREP_PATTERNS = SPELLINGS.flatMap(s => ['-e', s]);
 
 // Paths the guard skips:
 //   CHANGELOG.md            release history, never rewritten
@@ -14,6 +17,11 @@ const PATTERN = SPELLINGS.join('|');
 //                           frozen bible snapshot the recall floors are measured on
 const EXEMPT = ['CHANGELOG.md', '.beads/', 'tests/fixtures/kb-recall-eval/bible-bare-live.json'];
 const isExempt = (p: string) => EXEMPT.some(e => (e.endsWith('/') ? p.startsWith(e) : p === e));
+// The same paths as pathspec excludes, so git grep never reads them.
+const EXCLUDES = EXEMPT.map(e => ':(exclude)' + (e.endsWith('/') ? e.slice(0, -1) : e));
+// The content scan reads every tracked file (tens of MB); vitest's 5s default
+// is not a budget for that on a loaded runner (seen at 5.7s on macOS CI).
+const SCAN_TIMEOUT_MS = 30_000;
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -28,14 +36,13 @@ function git(args: string[]): string {
 }
 
 describe('retired workflow name guard', () => {
-  // Explicit timeout: 2.3 s serially and over 5 s in parallel on the 4-core macOS Intel CI runner (git grep of the whole tree).
-  it('no tracked file content mentions the retired name', () => {
-    const hits = git(['grep', '-I', '-n', '-i', '-E', PATTERN])
+  it('no tracked file content mentions the retired name', { timeout: SCAN_TIMEOUT_MS }, () => {
+    const hits = git(['grep', '-I', '-n', '-i', '-F', ...GREP_PATTERNS, '--', '.', ...EXCLUDES])
       .split('\n')
       .filter(Boolean)
       .filter(line => !isExempt(line.slice(0, line.indexOf(':'))));
     expect(hits, 'the removed sprint workflow is gone: delete these mentions, do not maintain it').toEqual([]);
-  }, 20_000);
+  });
 
   it('no tracked file path contains the retired name', () => {
     const re = new RegExp(PATTERN, 'i');

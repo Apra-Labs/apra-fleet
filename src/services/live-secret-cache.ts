@@ -11,6 +11,7 @@ import {
 import {
   credentialDataDir,
   credentialResolve,
+  cloudSecretResolution,
   liveMemberExcludedByBoundText,
   lookupLiveSecret,
   readBoundSecret,
@@ -395,6 +396,9 @@ export function liveSecretAllowsMember(record: LiveSecretRecord, member: string)
  * caller checks network policy before calling, for the same reason.
  */
 export async function resolveCommandSecret(name: string, callingMember: string): Promise<CommandSecretResolution> {
+  // A newer cloud secret of this name (cloud device sync only; undefined otherwise).
+  const cloud = cloudSecretResolution(name, callingMember);
+  if (cloud) return cloud;
   const live = lookupLiveSecret(name);
   if (!live) return credentialResolve(name, callingMember);
   const allowedMembers = live.allowedMembers;
