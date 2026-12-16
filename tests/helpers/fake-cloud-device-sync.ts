@@ -44,7 +44,8 @@ export interface FakeWrite {
  */
 export type FakeFault =
   | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
-  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' };
+  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
+  | { route: 'bootstrap'; mode: 'status'; status: number; code: string };
 
 export interface FakeCloud {
   server: string;
@@ -70,7 +71,8 @@ export interface FakeCloud {
   faults: FakeFault[];
   /** The value route returns a different value for these ids (a corrupted copy). */
   corrupt: Set<string>;
-  members: Map<string, { id: string; friendlyName: string }>;
+  /** Workspace members (a device POST adds one on FAKE_DEVICE); a test may add rows for other devices. */
+  members: Map<string, FakeMember>;
   repositories: Map<string, { id: string; url: string }>;
   signal: (scope?: string) => void;
   sendRaw: (text: string) => void;
@@ -81,6 +83,10 @@ export interface FakeCloud {
 
 export const FAKE_CREDENTIAL = 'fake-device-credential';
 export const FAKE_WS = 'ws-fake';
+/** The device id the fake gives a member a device creates (the tests' device). */
+export const FAKE_DEVICE = 'dev-1';
+
+export interface FakeMember { id: string; friendlyName: string; deviceId: string; workFolder?: string }
 
 function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false, legacy = false) {
   const entries = [...secrets.values()].filter((x) => !hidden(x.id))
@@ -94,7 +100,7 @@ function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => bo
 
 export async function startFakeCloud(): Promise<FakeCloud> {
   const secrets = new Map<string, FakeSecret>();
-  const hits = { health: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[] };
+  const hits = { health: 0, bootstrap: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[] };
   let ifNoneMatch: string | undefined;
   let reject = 0;
   let closeAtOnce = false;
@@ -107,7 +113,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   const writes: FakeWrite[] = [];
   const faults: FakeFault[] = [];
   const corrupt = new Set<string>();
-  const members = new Map<string, { id: string; friendlyName: string }>();
+  const members = new Map<string, FakeMember>();
   const repositories = new Map<string, { id: string; url: string }>();
 
   const server = http.createServer((req, res) => {
@@ -121,6 +127,13 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       return;
     }
     if (!authed) { res.writeHead(401).end(); return; }
+    if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/bootstrap`) {
+      hits.bootstrap++;
+      const f = faults.findIndex((x) => x.route === 'bootstrap');
+      if (f >= 0) { const [fault] = faults.splice(f, 1); json(res, (fault as { status: number }).status, { error: { code: 'internal' } }); return; }
+      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()], projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now() });
+      return;
+    }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
       hits.manifest++;
       ifNoneMatch = req.headers['if-none-match'] as string | undefined;
@@ -201,7 +214,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       if ('projectId' in body || 'repositoryId' in body || 'deviceId' in body) { err(res, 400, 'invalid_request', 'projectId'); return; }
       if ([...members.values()].some((m) => m.friendlyName === fn)) { err(res, 409, 'name_taken'); return; }
       const mid = `mem-${++seq}`;
-      members.set(mid, { id: mid, friendlyName: fn });
+      members.set(mid, { id: mid, friendlyName: fn, deviceId: FAKE_DEVICE, workFolder: String(body.workFolder) });
       reply = [201, { id: mid, friendlyName: fn }];
     } else {
       const u = String(body.url);

@@ -11,8 +11,13 @@
  *    The device cannot read the lock: the first 403 ends the pass, everything
  *    stays local, and the next pull (changed signal or reconnect) tries again.
  *  - POST /v1/ws/{id}/device/members MemberInput (no deviceId, projectId or
- *    repositoryId) -> 201 Member. 409 name_taken/folder_taken: recorded, not
- *    sent again until the member's name or folder changes.
+ *    repositoryId) -> 201 Member. 409 name_taken/folder_taken/
+ *    name_taken_on_device: recorded, not sent again until the member's name
+ *    or folder changes. The 409 carries no id, so the member's cloud id is
+ *    read from GET /v1/ws/{id}/bootstrap (members of THIS device matched by
+ *    name, or by folder for folder_taken; exactly one match or nothing).
+ *    That list is cached and read again only after a reconnect or a members
+ *    changed signal, or at a new 409 (once per pass); never on a timer.
  *  - POST /v1/ws/{id}/device/repositories {url, vcsProvider, username?} ->
  *    201 (new) or 200 (the URL already exists).
  *  - POST /v1/ws/{id}/device/secrets {name, kind: static, value,
@@ -60,6 +65,7 @@ import {
   UploadStateUnreadableError,
   type CloudNetworkPolicy,
   type CloudUploadState,
+  type UploadedMember,
 } from './cloud-upload-state.js';
 import { intersectMembers, type LocalUploadCandidate } from './credential-store.js';
 import crypto from 'node:crypto';
@@ -76,12 +82,26 @@ const CLOUD_LLM_PROVIDERS = new Set(['claude', 'codex', 'copilot', 'agy', 'openc
 const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 'full']);
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
 
+/** A member of THIS device as the cloud's bootstrap lists it. */
+interface CloudMemberRow { id: string; name: string | null; folder: string | null }
+
+const TAKEN_CODES = new Set(['name_taken', 'folder_taken', 'name_taken_on_device']);
+
+/** The 409 code of a member record refused as already taken and not mapped yet, else null. */
+function takenCode(rec: UploadedMember | undefined): string | null {
+  if (!rec || rec.cloudId || !rec.refused) return null;
+  const code = rec.refused.split(':')[0];
+  return TAKEN_CODES.has(code) ? code : null;
+}
+
 /** What the sync hands the upload for one pass. */
 export interface DeviceUploadContext {
   creds: DeviceCredentials;
   store: CloudSecretStore;
   /** Pulls the manifest again (after a 409, or when a new id is not listed yet). */
   refreshManifest(): Promise<void>;
+  /** True after a reconnect or a members changed signal: the cached workspace member list is out of date. */
+  membersStale?: boolean;
 }
 
 export type UploadOutcome = 'done' | 'locked' | 'stopped';
@@ -220,6 +240,9 @@ export interface DeviceUploader {
 export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   const stateFile = deps.stateFile ?? cloudUploadStatePath();
   const logged = new Set<string>();
+  /** This device's members as the cloud lists them (bootstrap); null until read. */
+  let cloudMembers: CloudMemberRow[] | null = null;
+  let cloudMembersStale = true;
   const once = (key: string, msg: string) => {
     if (logged.has(key)) return;
     logged.add(key);
@@ -262,7 +285,63 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
   }
 
+  /** Reads this device's members from the bootstrap route. null (logged) when it cannot be read. */
+  async function readCloudMembers(c: DeviceCredentials): Promise<CloudMemberRow[] | null> {
+    const r = await send(c, 'GET', '/bootstrap');
+    const rows = r.kind === 'http' && r.status === 200 && Array.isArray(r.body?.members) ? r.body!.members as unknown[] : null;
+    if (!rows) {
+      const why = r.kind === 'http' ? `HTTP ${r.status}` : 'network';
+      once(`bootstrap:${why}`, `cloud upload: could not read the workspace members (${why}); a member the cloud already had stays unmapped, so member-scoped cloud secrets stay denied to it until the next signal or reconnect`);
+      return null;
+    }
+    const mine: CloudMemberRow[] = [];
+    for (const m of rows) {
+      if (!m || typeof m !== 'object') continue;
+      const o = m as Record<string, unknown>;
+      if (o.deviceId !== c.deviceId || typeof o.id !== 'string') continue;
+      const name = typeof o.friendlyName === 'string' ? o.friendlyName : typeof o.name === 'string' ? o.name : null;
+      const folder = typeof o.workFolder === 'string' ? o.workFolder : typeof o.folder === 'string' ? o.folder : null;
+      mine.push({ id: o.id, name, folder });
+    }
+    cloudMembers = mine;
+    cloudMembersStale = false;
+    return mine;
+  }
+
+  /**
+   * A member the cloud refused as taken: find its cloud id among this
+   * device's cloud members, by name (by folder for folder_taken). Exactly one
+   * match is recorded; none or several keep it unmapped (member-scoped
+   * secrets stay denied to it), logged once. Never guesses.
+   */
+  async function resolveTaken(c: DeviceCredentials, state: CloudUploadState, a: Agent, sig: string, code: string, pass: { read: boolean }, fresh: boolean, memberAdded: (cloudId: string, name: string) => void): Promise<boolean> {
+    if ((fresh || cloudMembersStale || cloudMembers === null) && !pass.read) {
+      pass.read = true;
+      await readCloudMembers(c);
+    }
+    if (cloudMembers === null) return false;
+    const byFolder = code === 'folder_taken';
+    const hits = cloudMembers.filter((m) => (byFolder ? m.folder === a.workFolder : m.name === a.friendlyName));
+    if (hits.length !== 1) {
+      once(`unmapped:${a.id}:${code}:${hits.length === 0 ? 'none' : 'many'}`, `cloud upload: member ${a.friendlyName}: the cloud has it already (${code}) but ${hits.length === 0 ? 'no' : 'more than one'} member of this device in the workspace matches its ${byFolder ? 'folder' : 'name'}; it stays unmapped, so member-scoped cloud secrets stay denied to it`);
+      return false;
+    }
+    state.members[a.id] = { name: a.friendlyName, sig, cloudId: hits[0].id };
+    memberAdded(hits[0].id, a.friendlyName);
+    deps.log(`cloud upload: member ${a.friendlyName} is already in the workspace on this device (${code}); its cloud id is recorded`);
+    return true;
+  }
+
   async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, name: string) => void): Promise<UploadOutcome> {
+    const pass = { read: false };
+    // Members refused as taken earlier: map them first (a read, so it works while locked too).
+    for (const a of agents) {
+      const sig = `${a.friendlyName}\n${a.workFolder}`;
+      const rec = state.members[a.id];
+      const code = takenCode(rec);
+      if (!code || rec!.sig !== sig) continue;
+      if (await resolveTaken(c, state, a, sig, code, pass, false, memberAdded) && !save(state)) return 'stopped';
+    }
     for (const a of agents) {
       const sig = `${a.friendlyName}\n${a.workFolder}`;
       const rec = state.members[a.id];
@@ -282,6 +361,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         const e = errorOf(r);
         state.members[a.id] = { name: a.friendlyName, sig, refused: e.field ? `${e.code}:${e.field}` : e.code };
         deps.log(`cloud upload: member ${a.friendlyName} was not added (${e.code}${e.field ? `, field ${e.field}` : ''}); it stays local`);
+        const code = r.status === 409 ? takenCode(state.members[a.id]) : null;
+        if (code) await resolveTaken(c, state, a, sig, code, pass, true, memberAdded);
       }
       if (!save(state)) return 'stopped';
     }
@@ -527,6 +608,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const state = readUploadState(stateFile);
       let agents: Agent[] = [];
       try { agents = deps.listAgents(); } catch { agents = []; }
+      if (ctx.membersStale) cloudMembersStale = true;
       let out = await uploadMembers(c, state, agents, (id, n) => ctx.store.rememberMember(id, n));
       if (out !== 'done') return out;
       out = await uploadRepositories(c, state, agents);

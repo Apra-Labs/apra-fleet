@@ -38,7 +38,7 @@ import {
 import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import type { Agent } from '../src/types.js';
-import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
+import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, FAKE_DEVICE, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
 const MARK = crypto.randomBytes(12).toString('hex');
 const VALUE = `fake-upload-${MARK}`;
@@ -590,7 +590,7 @@ describe('members and repositories', () => {
   });
 
   it('409 name_taken for a member is recorded and not sent again', async () => {
-    cloud.members.set('m0', { id: 'm0', friendlyName: 'alice' });
+    cloud.members.set('m0', { id: 'm0', friendlyName: 'alice', deviceId: 'dev-other' });
     agents = [localAgent('alice')];
     await start();
     await handle!.pull();
@@ -778,6 +778,99 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     expect(logs.join('\n')).not.toContain('block-everything');
     expect(await resolveCommandSecret('BADSCOPE', 'x')).toHaveProperty('denied');
     expect(logs.join('\n')).toContain('cloud secret BADSCOPE: the cloud sent a member scope this device cannot read');
+  });
+});
+
+describe('a member the cloud already has: its id comes from bootstrap', () => {
+  /** A cloud secret only the given cloud member ids may use. */
+  function memberScoped(name: string, ids: string[]): void {
+    cloud.secrets.set(`s-${name}`, { id: `s-${name}`, name, kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now() + 60_000, expiresAt: null, networkPolicy: 'allow', deviceLinked: false, members: ids } as any);
+  }
+  const rec = () => readUploadState(stateFile).members['id-alice'];
+
+  it('409 name_taken: bootstrap gives this device\'s id, recorded; a member-scoped secret now allows that member and no other', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    cloud.members.set('m-bob', { id: 'm-bob', friendlyName: 'bob', deviceId: FAKE_DEVICE });
+    memberScoped('SCOPED_M', ['m-alice']);
+    await start();
+    expect(rec()).toMatchObject({ name: 'alice', cloudId: 'm-alice' });
+    expect(cloud.hits.bootstrap).toBe(1);
+    expect(await resolveCommandSecret('SCOPED_M', 'alice')).toMatchObject({ plaintext: VALUE, meta: { allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('SCOPED_M', 'bob')).toHaveProperty('denied');
+    expect(logs.join('\n')).toContain('member alice is already in the workspace on this device (name_taken); its cloud id is recorded');
+    // Recorded once: later passes neither POST it again nor read bootstrap again.
+    await handle!.pull();
+    expect(cloud.writes.filter((x) => x.route === 'members')).toHaveLength(1);
+    expect(cloud.hits.bootstrap).toBe(1);
+    // Survives a restart (from the journal).
+    await restart();
+    expect(await resolveCommandSecret('SCOPED_M', 'alice')).toMatchObject({ plaintext: VALUE });
+  });
+
+  it('a member of the same name on another device is never matched: stays unmapped and denied', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other' });
+    memberScoped('FAR_M', ['m-far']);
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(rec().refused).toBe('name_taken');
+    expect(await resolveCommandSecret('FAR_M', 'alice')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('member alice: the cloud has it already (name_taken) but no member of this device in the workspace matches its name'))).toHaveLength(1);
+  });
+
+  it('ambiguous (two of the name on this device) stays denied, logged once; never picks one', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-a1', { id: 'm-a1', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    cloud.members.set('m-a2', { id: 'm-a2', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    memberScoped('AMB_M', ['m-a1', 'm-a2']);
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(await resolveCommandSecret('AMB_M', 'alice')).toHaveProperty('denied');
+    expect(logs.join('\n')).toContain('but more than one member of this device in the workspace matches its name');
+  });
+
+  it('bootstrap unreadable (503): stays denied with one log line; the next reconnect reads it again', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    memberScoped('MISS_M', ['m-alice']);
+    cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 503, code: 'internal' });
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(await resolveCommandSecret('MISS_M', 'alice')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('could not read the workspace members (HTTP 503)'))).toHaveLength(1);
+    await restart();
+    expect(rec().cloudId).toBe('m-alice');
+    expect(await resolveCommandSecret('MISS_M', 'alice')).toMatchObject({ plaintext: VALUE });
+  });
+
+  it('folder_taken matches by folder on this device', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    await start();
+    expect(rec().cloudId).toBe('m-f');
+  });
+
+  it('a members changed signal refreshes the list (no restart); a secrets signal does not read it', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other' });
+    memberScoped('LATER_M', ['m-new']);
+    handle = startCloudSecretSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await until(() => cloud.hits.bootstrap === 1 && rec()?.refused === 'name_taken');
+    await until(() => store.lookup('LATER_M').status === 'found');
+    expect(await resolveCommandSecret('LATER_M', 'alice')).toHaveProperty('denied');
+    const manifests = cloud.hits.manifest;
+    cloud.signal('secrets');
+    await until(() => cloud.hits.manifest > manifests);
+    await handle.pull();
+    expect(cloud.hits.bootstrap).toBe(1);
+    cloud.members.set('m-new', { id: 'm-new', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    cloud.signal('members');
+    await until(() => rec()?.cloudId === 'm-new');
+    expect(cloud.hits.bootstrap).toBe(2);
+    expect(await resolveCommandSecret('LATER_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    expect(cloud.hits.health).toBe(1);
   });
 });
 

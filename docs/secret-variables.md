@@ -221,6 +221,11 @@ first write, everything stays local, and the next signal or reconnect tries agai
 - Members that run on this device (not SSH members) and repository URLs from members'
   `git_repos` upload once; both stay on the device. Only the location of a URL is sent: any user
   name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
+- A member the workspace already has on this device (same name, or same folder) is not added
+  again: its cloud id is looked up in the workspace's member list, so cloud secrets scoped to that
+  member reach it. The list is read again only after a reconnect or a member change signal. If no
+  member of this device matches, or more than one does, the member stays unmapped and cloud
+  secrets scoped to members are denied to it (reported once in the fleet log).
 - A migrated secret's policy and members can only get stricter on this device. When a local value
   is newer than the cloud copy, the local value is used with its own policy.
 - Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
@@ -232,7 +237,7 @@ first write, everything stays local, and the next signal or reconnect tries agai
   exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.
   Fix or restore the file named in the fleet log; it is read again at the next cloud signal or
   reconnect (or restart the server). Removing it also recovers, but forgets the policies and
-  members of migrated secrets, which then resolve as allow for all members.
+  members of migrated secrets, which then resolve with the cloud's policy and scope alone.
 
 ---
 

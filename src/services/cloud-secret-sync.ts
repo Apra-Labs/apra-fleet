@@ -16,7 +16,8 @@
  *    upgrade; the workspace is the credential's ws claim. Frames and replies
  *    are size-capped; authenticated requests refuse redirects. Frames
  *    {"type":"changed","scope":...} mean "pull again"; unknown frames are
- *    ignored. The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
+ *    ignored (a scope other than "secrets" also marks the cached workspace
+ *    member list stale for the upload). The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
  *    the gateway does not close an idle socket.
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
  *    {manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
@@ -195,6 +196,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let connectedLogged = false;
   let failingLogged = false;
   let pulling: Promise<void> | null = null;
+  /** Set on (re)connect and on a changed signal not limited to secrets; handed to the upload once. */
+  let membersStale = true;
   const policyWarned = new Set<string>();
   const scopeWarned = new Set<string>();
   let pullAgain = false;
@@ -278,6 +281,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         failingLogged = false;
         if (!connectedLogged) deps.log('cloud secret sync connected');
         connectedLogged = true;
+        membersStale = true;
         stopKeepalive();
         keepalive = deps.setInterval(() => mine.send(JSON.stringify({ action: 'heartbeat' })), KEEPALIVE_MS);
         void pull();
@@ -286,7 +290,11 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         if (socket !== mine || stopped) return;
         let frame: unknown;
         try { frame = JSON.parse(text); } catch { return; }
-        if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'changed') void pull();
+        if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'changed') {
+          // Any scope but secrets may mean a member changed: the cached member list is read again.
+          if ((frame as { scope?: unknown }).scope !== 'secrets') membersStale = true;
+          void pull();
+        }
       },
       onEnd: (end) => {
         if (socket !== mine) return;
@@ -406,10 +414,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     // manifest, and only when the cloud answered: a lock or a failure ends
     // the pass and the next pull (signal or reconnect) tries again.
     if (!current || !deps.upload || stopped || creds()?.credential !== c.credential) return;
+    const stale = membersStale;
+    membersStale = false;
     await deps.upload({
       creds: c,
       store,
       refreshManifest: async () => { if (!stopped) await pullManifest(c); },
+      membersStale: stale,
     });
   }
 
