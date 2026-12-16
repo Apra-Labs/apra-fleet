@@ -129,6 +129,13 @@ export const SERIAL_VITEST = [
     { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/knowledge/embedder.test.ts', reason: 'a 150 ms real-time watchdog on a CPU-bound worker thread; CPU contention from parallel files trips it' },
+    { file: 'tests/knowledge/embedding-profiles-store.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-download-network.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-release-assets-script.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-release-fallback-network.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-release-source.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-store-diagnostics.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
+    { file: 'tests/knowledge/kb-model-store-download.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
 ];
 
 /** The serial vitest files (SERIAL_VITEST). */

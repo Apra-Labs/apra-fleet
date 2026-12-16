@@ -183,7 +183,7 @@ describe('kb model import', () => {
     const download = seam();
     const s = store(download);
     const out = io();
-    expect(await runKbModel(['import', src], out, { store: s, profile: profile() })).toBe(0);
+    expect(await runKbModel(['import', src], out, { store: s, profile: profile() }), out.error.mock.calls.join('\n')).toBe(0);
     const state = await s.ensure({ kind: 'enabled', profile: profile() });
     expect(state.state).toBe('ready');
     expect(download).not.toHaveBeenCalled();
@@ -193,7 +193,8 @@ describe('kb model import', () => {
     const archive = path.join(tmp, 'model.tar.gz');
     fs.writeFileSync(archive, makeTar(Object.fromEntries(Object.entries(bodies).map(([p, b]) => [`rel-model/${p}`, b])), { gzip: true }));
     const s = store(seam());
-    expect(await runKbModel(['import', archive], io(), { store: s, profile: profile() })).toBe(0);
+    const out = io();
+    expect(await runKbModel(['import', archive], out, { store: s, profile: profile() }), out.error.mock.calls.join('\n')).toBe(0);
     expect((await s.ensure({ kind: 'enabled', profile: profile() })).state).toBe('ready');
   });
 

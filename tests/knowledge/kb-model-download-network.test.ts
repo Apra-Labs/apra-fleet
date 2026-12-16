@@ -184,7 +184,7 @@ describe('proxy', () => {
     process.env.HTTP_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
     const state = await store(server.port).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     // Every model file request was carried by the proxy to this server.
     expect(server.hits.map((h) => h.file).sort()).toEqual(Object.keys(bodies).sort());
@@ -199,7 +199,7 @@ describe('proxy', () => {
     process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.NO_PROXY = 'localhost,127.0.0.1';
     const state = await store(server.port).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     expect(server.hits.length).toBe(3);
     expect(proxy.log).toEqual([]);
@@ -263,7 +263,7 @@ describe('stall and slow links', () => {
     });
     const started = Date.now();
     const state = await store(server.port, stallMs).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(Date.now() - started).toBeGreaterThan(stallMs * 2);
     expectModelFiles();
   });
@@ -286,7 +286,7 @@ describe('resume', () => {
     expect(partial).toBeLessThan(bodies[ONNX].length);
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     const onnxHits = server.hits.filter((h) => h.file === ONNX);
     expect(onnxHits.map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`]);
@@ -307,7 +307,7 @@ describe('resume', () => {
     expect(partial).toBeGreaterThan(0);
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     const onnxHits = server.hits.filter((h) => h.file === ONNX);
     expect(onnxHits.map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`]);
@@ -327,7 +327,7 @@ describe('resume', () => {
     const partial = fs.statSync(resumeFile(ONNX)).size;
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(server.hits.filter((h) => h.file === ONNX).map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`, undefined]);
     expectModelFiles();
   });
@@ -354,7 +354,7 @@ describe('resume', () => {
 
     // The discarded file is fetched afresh (no Range) next time.
     const third = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(third).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(third, JSON.stringify(third)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(server.hits.filter((h) => h.file === ONNX).map((h) => h.range)[3]).toBeUndefined();
     expectModelFiles();
   });
