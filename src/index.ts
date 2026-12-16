@@ -339,6 +339,7 @@ async function startStdioServer() {
   // Load onboarding state once at server startup (in-memory singleton)
   const { loadOnboardingState, resetSessionFlags } = await import('./services/onboarding.js');
   const { VERBATIM_INSTRUCTIONS } = await import('./onboarding/text.js');
+  const { sessionInstructions } = await import('./services/knowledge/kb-session-instructions.js');
   const { getAllAgents: getAgentsForStartup } = await import('./services/registry.js');
   // Pass current member count so upgrade detection works: existing registry + no onboarding.json -> skip banner
   loadOnboardingState(getAgentsForStartup().length);
@@ -359,7 +360,8 @@ async function startStdioServer() {
     { name: `apra fleet server ${serverVersion}`, version: versionNum },
     {
       capabilities: { logging: {} },
-      instructions: VERBATIM_INSTRUCTIONS,
+      // The stdio server is only ever the operator's own (member sessions connect over HTTP).
+      instructions: sessionInstructions({ memberSession: false, base: VERBATIM_INSTRUCTIONS }),
     },
   );
 

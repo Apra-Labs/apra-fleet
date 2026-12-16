@@ -1,0 +1,168 @@
+/**
+ * The fleet-kb skill (KB usage guide) is installed for every provider into
+ * <configDir>/skills/fleet-kb, from the fleet-kb plugin's skills/kb/SKILL.md
+ * with only the frontmatter name changed. In Claude Code the plugin already
+ * carries it (/fleet-kb:kb), so a Claude install whose plugin installed writes
+ * no standalone copy and removes an old one. Uninstall removes it per provider
+ * (its dry-run line is pinned by tests/uninstall.test.ts's fixture).
+ *
+ * For the Antigravity CLI (agy), whose global hooks.json fleet already writes
+ * and which has a SessionStart event, install also adds the fleet-kb scope
+ * hook under its own hook name; uninstall removes it.
+ *
+ * Real filesystem under an isolated temp HOME; the claude CLI is faked.
+ */
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { applyIsolatedHome } from './helpers/isolated-home.mjs';
+
+const iso = await applyIsolatedHome('apra-fleet-kb-skill-');
+vi.resetModules();
+const mod = await import('../src/cli/claude-mod.js');
+const config = await import('../src/cli/config.js');
+const install = await import('../src/cli/install.js');
+// Each test runs one or two whole installs: too slow for the 5 s default under the full parallel suite.
+vi.setConfig({ testTimeout: 30_000 });
+const uninstall = await import('../src/cli/uninstall.js');
+
+const HOME = iso.tempHome;
+const PLUGIN_SKILL = path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'skills', 'kb', 'SKILL.md');
+const PROVIDERS = ['claude', 'agy', 'codex', 'copilot', 'opencode'] as const;
+const skillFile = (llm: string) => path.join(config.getProviderInstallConfig(llm as any).configDir, 'skills', 'fleet-kb', 'SKILL.md');
+
+function testManifest(withKb = true): any {
+  const real = install._buildDevManifestForTest(path.resolve(__dirname, '..'));
+  const claudePlugins = Object.fromEntries(Object.entries(real.claudePlugins ?? {})
+    .filter(([k]) => withKb || !k.startsWith('fleet-kb/')));
+  return {
+    version: '0.0.0-test',
+    hooks: { 'hooks-config.json': 'hooks/hooks-config.json' },
+    scripts: { 'fleet-statusline.sh': 'scripts/fleet-statusline.sh' },
+    skills: {}, fleetSkills: {}, agents: {}, claudePlugins,
+  };
+}
+
+async function runInstall(llm: string, skill = 'fleet'): Promise<string> {
+  const warn = vi.mocked(console.warn);
+  await install.runInstall(['--llm', llm, '--skill', skill, '--workflows', 'none']);
+  return warn.mock.calls.map((c) => c.join(' ')).join('\n');
+}
+
+beforeAll(() => { expect(config.FLEET_BASE).toBe(path.join(HOME, '.apra-fleet')); });
+afterAll(async () => { await iso.restore(); });
+
+beforeEach(() => {
+  install._setSeaOverride(false);
+  install._setManifestOverride(testManifest());
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  delete process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP;
+  mod._resetClaudeModDeps();
+  install._setSeaOverride(null);
+  install._setManifestOverride(null);
+  vi.restoreAllMocks();
+  for (const d of ['.claude', '.gemini', '.codex', '.copilot', '.config', '.apra-fleet']) {
+    fs.rmSync(path.join(HOME, d), { recursive: true, force: true });
+  }
+});
+
+describe('fleet-kb skill content', () => {
+  it('is the plugin skill with only the frontmatter name changed', () => {
+    const plugin = fs.readFileSync(PLUGIN_SKILL, 'utf-8');
+    const standalone = install.fleetKbSkillContent(testManifest())!;
+    expect(standalone).toMatch(/^---\r?\nname: fleet-kb\r?\n/);
+    expect(standalone.replace(/^(---\r?\n)name: fleet-kb/, '$1name: kb')).toBe(plugin);
+  });
+
+  it('a build without the plugin packaged has no skill to install', () => {
+    expect(install.fleetKbSkillContent(testManifest(false))).toBeNull();
+  });
+});
+
+describe('install: fleet-kb skill for every provider', () => {
+  it.each(PROVIDERS)('%s: written to <configDir>/skills/fleet-kb', async (llm) => {
+    await runInstall(llm);
+    expect(fs.readFileSync(skillFile(llm), 'utf-8')).toBe(install.fleetKbSkillContent(testManifest()));
+  });
+
+  it('--skill none writes no skill', async () => {
+    await runInstall('codex', 'none');
+    expect(fs.existsSync(skillFile('codex'))).toBe(false);
+  });
+
+  it('a build without it warns and writes nothing', async () => {
+    install._setManifestOverride(testManifest(false));
+    const warnings = await runInstall('opencode');
+    expect(fs.existsSync(skillFile('opencode'))).toBe(false);
+    expect(warnings).toContain('fleet-kb skill not in this build');
+  });
+
+  function fakeClaude(opts: { noNode?: boolean } = {}) {
+    mod._setClaudeModDeps({
+      resolveClaude: () => '/fake/bin/claude',
+      resolveNode: () => (opts.noNode ? null : '/fake/bin/node'),
+      exec: () => {},
+    });
+  }
+
+  it('claude with the fleet-kb plugin installed: no standalone copy, and an old one is removed', async () => {
+    await runInstall('claude');
+    expect(fs.existsSync(skillFile('claude'))).toBe(true);
+    process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
+    fakeClaude();
+    await runInstall('claude');
+    expect(fs.existsSync(path.dirname(skillFile('claude')))).toBe(false);
+    expect(fs.existsSync(path.join(config.FLEET_BASE, 'claude-plugins', 'fleet-kb', 'skills', 'kb', 'SKILL.md'))).toBe(true);
+  });
+
+  it('claude whose fleet-kb plugin was skipped (no node): the standalone copy is written', async () => {
+    process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
+    fakeClaude({ noNode: true });
+    await runInstall('claude');
+    expect(fs.existsSync(skillFile('claude'))).toBe(true);
+  });
+});
+
+describe('agy: fleet-kb SessionStart hook', () => {
+  const hooksFile = () => path.join(HOME, '.gemini', 'config', 'hooks.json');
+  const readHooks = () => JSON.parse(fs.readFileSync(hooksFile(), 'utf-8'));
+  const script = () => path.join(config.HOOKS_DIR, 'fleet-kb-session-start.mjs');
+
+  it('adds the apra-fleet-kb SessionStart hook beside fleet\'s own hooks, running the plugin hook with --format=agy', async () => {
+    await runInstall('agy', 'none');
+    const hooks = readHooks();
+    expect(hooks.hooks.PostToolUse).toBeDefined(); // fleet's existing hook stays
+    expect(hooks['apra-fleet-kb']).toEqual({
+      SessionStart: [{ type: 'command', command: `node "${script().replace(/\\/g, '/')}" --format=agy` }],
+    });
+    const plugin = fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs'));
+    expect(fs.readFileSync(script())).toEqual(plugin);
+  });
+
+  it('is skipped without node on PATH', async () => {
+    mod._setClaudeModDeps({ resolveNode: () => null });
+    await runInstall('agy', 'none');
+    expect(readHooks()['apra-fleet-kb']).toBeUndefined();
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('fleet-kb SessionStart hook not installed: Node.js was not found');
+  });
+
+  it('no other provider gets it', async () => {
+    for (const llm of ['codex', 'copilot', 'opencode']) await runInstall(llm, 'none');
+    expect(fs.existsSync(hooksFile())).toBe(false);
+  });
+
+  it('uninstall removes it and leaves the rest of hooks.json', async () => {
+    await runInstall('agy', 'none');
+    const before = readHooks();
+    before['my-own-hook'] = { Stop: [{ type: 'command', command: 'echo bye' }] };
+    fs.writeFileSync(hooksFile(), JSON.stringify(before));
+    uninstall.cleanupSettings(config.getProviderInstallConfig('agy'), false);
+    const after = readHooks();
+    expect(after['apra-fleet-kb']).toBeUndefined();
+    expect(after['my-own-hook']).toEqual(before['my-own-hook']);
+  });
+});

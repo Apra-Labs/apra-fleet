@@ -5,9 +5,19 @@
  * tool. `apra-fleet install --llm claude` installs it in place of the
  * statusLine script; uninstall removes it.
  *
+ * The same marketplace also carries the fleet-kb plugin
+ * (plugins/claude-code/fleet-kb/): a SessionStart hook with the session's KB
+ * scope and usage rules, and a /fleet-kb:kb skill. It is installed after
+ * fleet-status; its failure never affects fleet-status or the statusLine.
+ * fleet-kb was first published as an interim copy in the public plugin
+ * marketplace (fleet-kb@apra). Claude Code loads only one plugin of a given
+ * name -- the one enabled first -- so a leftover interim copy would shadow this
+ * one: install removes it.
+ *
  * Layout on disk -- a local folder marketplace under the apra-fleet home:
  *   <FLEET_BASE>/claude-plugins/.claude-plugin/marketplace.json  (apra-fleet-local)
- *   <FLEET_BASE>/claude-plugins/fleet-status/...                  (the plugin)
+ *   <FLEET_BASE>/claude-plugins/fleet-status/...                  (the status plugin)
+ *   <FLEET_BASE>/claude-plugins/fleet-kb/...                      (the KB plugin)
  * A plugin installed from a folder marketplace whose entry is a relative path
  * is read from that folder, so an upgrade only re-copies the files.
  *
@@ -27,6 +37,19 @@ export const CLAUDE_MOD_PLUGIN = 'fleet-status';
 export const CLAUDE_MOD_ID = `${CLAUDE_MOD_PLUGIN}@${CLAUDE_MOD_MARKETPLACE}`;
 /** Repo-relative source folder of the mod (packaged as the claudePlugins manifest section). */
 export const CLAUDE_MOD_SOURCE_DIR = 'plugins/claude-code/fleet-status';
+
+export const CLAUDE_KB_PLUGIN = 'fleet-kb';
+export const CLAUDE_KB_ID = `${CLAUDE_KB_PLUGIN}@${CLAUDE_MOD_MARKETPLACE}`;
+/** Repo-relative source folder of the KB plugin (packaged in the same claudePlugins manifest section). */
+export const CLAUDE_KB_SOURCE_DIR = 'plugins/claude-code/fleet-kb';
+/** The interim copy of fleet-kb from the public plugin marketplace, which this one replaces. */
+export const CLAUDE_KB_INTERIM_ID = `${CLAUDE_KB_PLUGIN}@apra`;
+
+/** Every plugin apra-fleet ships into its local marketplace, in install order. */
+export const CLAUDE_LOCAL_PLUGINS: ReadonlyArray<{ name: string; sourceDir: string; description: string }> = [
+  { name: CLAUDE_MOD_PLUGIN, sourceDir: CLAUDE_MOD_SOURCE_DIR, description: 'apra-fleet member status in the status line and a /fleet-status pane.' },
+  { name: CLAUDE_KB_PLUGIN, sourceDir: CLAUDE_KB_SOURCE_DIR, description: 'KB scope and usage rules at session start, and a /fleet-kb:kb guide.' },
+];
 
 /**
  * Paths (relative to the mod folder, forward slashes) that are authoring-time
@@ -51,19 +74,17 @@ export function claudePluginsDir(): string {
   return path.join(FLEET_BASE, 'claude-plugins');
 }
 
-/** The marketplace manifest written next to the plugin folder. */
-export function claudeModMarketplaceJson(): string {
+/** The marketplace manifest written next to the plugin folders; lists only the plugins written. */
+export function claudeModMarketplaceJson(names: readonly string[] = CLAUDE_LOCAL_PLUGINS.map((p) => p.name)): string {
   return JSON.stringify({
     name: CLAUDE_MOD_MARKETPLACE,
     owner: { name: 'Apra Labs' },
     description: 'Claude Code plugins installed locally by apra-fleet.',
-    plugins: [
-      {
-        name: CLAUDE_MOD_PLUGIN,
-        source: `./${CLAUDE_MOD_PLUGIN}`,
-        description: 'apra-fleet member status in the status line and a /fleet-status pane.',
-      },
-    ],
+    plugins: CLAUDE_LOCAL_PLUGINS.filter((p) => names.includes(p.name)).map((p) => ({
+      name: p.name,
+      source: `./${p.name}`,
+      description: p.description,
+    })),
   }, null, 2) + '\n';
 }
 
@@ -98,6 +119,8 @@ export function removeApraFleetStatusLine(paths: ProviderInstallConfig): boolean
 export interface ClaudeModDeps {
   /** Absolute path of the claude executable, or null when it is not on PATH. */
   resolveClaude: () => string | null;
+  /** Absolute path of node, or null when it is not on PATH (fleet-kb's hook needs it). */
+  resolveNode: () => string | null;
   /** Run `file args...`; resolves on exit 0, throws (with stderr/stdout attached) otherwise. */
   exec: (file: string, args: string[], timeoutMs: number) => void;
 }
@@ -154,6 +177,7 @@ function resolveClaudeOnPath(): string | null {
 
 const realClaudeModDeps: ClaudeModDeps = {
   resolveClaude: resolveClaudeOnPath,
+  resolveNode: () => findExecutableOnPath('node'),
   exec: realExec,
 };
 let claudeModDeps: ClaudeModDeps = realClaudeModDeps;
@@ -183,13 +207,23 @@ function failureText(err: unknown): string {
   return typeof e?.status === 'number' ? `exit ${e.status}: ${detail}` : detail;
 }
 
+/** The fleet-kb part of an install: its own outcome, never the mod's. */
+export type ClaudeKbResult =
+  | { status: 'installed'; interim?: 'removed' | { failed: string } }
+  | { status: 'skipped'; reason: string };
+
 export type ClaudeModResult =
-  | { status: 'installed'; dir: string; note?: string }
+  | { status: 'installed'; dir: string; note?: string; kb?: ClaudeKbResult }
   | { status: 'skipped'; reason: string };
 
 /** True when Claude's settings already have the mod enabled (an earlier install registered it). */
 export function claudeModRegistered(paths: ProviderInstallConfig): boolean {
   return hasKey(readConfig(paths).enabledPlugins, CLAUDE_MOD_ID);
+}
+
+/** True when Claude's user settings list the interim marketplace copy of fleet-kb. */
+export function claudeKbInterimInstalled(paths: ProviderInstallConfig): boolean {
+  return hasKey(readConfig(paths).enabledPlugins, CLAUDE_KB_INTERIM_ID);
 }
 
 /**
@@ -200,15 +234,25 @@ export function claudeModRegistered(paths: ProviderInstallConfig): boolean {
  *   claude plugin marketplace add <dir> --scope user
  *   claude plugin install fleet-status@apra-fleet-local --scope user
  * exited 0 (both are idempotent: re-running them on an existing install exits 0).
+ *
+ * `opts.kbFiles` are the fleet-kb plugin's files (relative to its folder). When
+ * packaged, they are written beside the mod and, once the mod is installed,
+ * `claude plugin install fleet-kb@apra-fleet-local` runs; after that succeeds and
+ * `opts.kbInterimInstalled` says the interim copy is enabled,
+ * `claude plugin uninstall fleet-kb@apra --scope user` removes it. Both report in
+ * `kb` and never change the mod's own result. fleet-kb's hook runs `node`, so
+ * it is skipped when node is not on PATH.
  */
 export function installClaudeMod(
   files: Array<{ relPath: string; content: Buffer | string }>,
-  opts: { alreadyRegistered?: boolean } = {},
+  opts: { alreadyRegistered?: boolean; kbFiles?: Array<{ relPath: string; content: Buffer | string }>; kbInterimInstalled?: boolean } = {},
 ): ClaudeModResult {
   const runtime = files.filter((f) => isClaudeModRuntimeFile(f.relPath));
-  if (!runtime.some((f) => f.relPath.replace(/\\/g, '/') === '.claude-plugin/plugin.json')) {
+  if (!hasManifest(runtime)) {
     return { status: 'skipped', reason: 'the mod files are not packaged in this apra-fleet build' };
   }
+  const kbRuntime = (opts.kbFiles ?? []).filter((f) => isClaudeModRuntimeFile(f.relPath));
+  const kbPackaged = hasManifest(kbRuntime);
   const deps = claudeModDeps;
   let claude: string | null;
   try { claude = deps.resolveClaude(); } catch { claude = null; }
@@ -221,16 +265,13 @@ export function installClaudeMod(
   if (!claude && !refreshOnly) return { status: 'skipped', reason: "the 'claude' CLI was not found on PATH" };
 
   try {
-    const pluginDir = path.join(dir, CLAUDE_MOD_PLUGIN);
-    // Clear first so files dropped by a newer mod version do not linger.
-    fs.rmSync(pluginDir, { recursive: true, force: true });
-    for (const f of runtime) {
-      const dest = path.join(pluginDir, ...f.relPath.replace(/\\/g, '/').split('/'));
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, f.content);
-    }
+    writePluginFolder(path.join(dir, CLAUDE_MOD_PLUGIN), runtime);
+    // A build without fleet-kb leaves no stale copy behind.
+    if (kbPackaged) writePluginFolder(path.join(dir, CLAUDE_KB_PLUGIN), kbRuntime);
+    else fs.rmSync(path.join(dir, CLAUDE_KB_PLUGIN), { recursive: true, force: true });
     fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
-    fs.writeFileSync(path.join(dir, '.claude-plugin', 'marketplace.json'), claudeModMarketplaceJson());
+    fs.writeFileSync(path.join(dir, '.claude-plugin', 'marketplace.json'),
+      claudeModMarketplaceJson(kbPackaged ? [CLAUDE_MOD_PLUGIN, CLAUDE_KB_PLUGIN] : [CLAUDE_MOD_PLUGIN]));
   } catch (err) {
     return { status: 'skipped', reason: `could not write ${dir}: ${(err as Error).message}` };
   }
@@ -251,7 +292,45 @@ export function installClaudeMod(
       return { status: 'skipped', reason: `'claude ${args.slice(0, 3).join(' ')}' failed (${failureText(err)})` };
     }
   }
-  return { status: 'installed', dir };
+  if (!kbPackaged) return { status: 'installed', dir };
+  return { status: 'installed', dir, kb: installClaudeKb(claude, opts.kbInterimInstalled === true) };
+}
+
+function hasManifest(files: Array<{ relPath: string }>): boolean {
+  return files.some((f) => f.relPath.replace(/\\/g, '/') === '.claude-plugin/plugin.json');
+}
+
+/** Replace one plugin folder with `files`; clearing first drops files a newer version no longer ships. */
+function writePluginFolder(pluginDir: string, files: Array<{ relPath: string; content: Buffer | string }>): void {
+  fs.rmSync(pluginDir, { recursive: true, force: true });
+  for (const f of files) {
+    const dest = path.join(pluginDir, ...f.relPath.replace(/\\/g, '/').split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, f.content);
+  }
+}
+
+/** Absolute path of node on PATH, or null (the fleet-kb hook runs with node, in every client). */
+export function nodeOnPath(): string | null {
+  try { return claudeModDeps.resolveNode(); } catch { return null; }
+}
+
+/** Register fleet-kb with the claude CLI, then remove the interim copy it replaces. Never throws. */
+function installClaudeKb(claude: string, interimInstalled: boolean): ClaudeKbResult {
+  const deps = claudeModDeps;
+  if (!nodeOnPath()) return { status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" };
+  try {
+    deps.exec(claude, ['plugin', 'install', CLAUDE_KB_ID, '--scope', 'user'], CLAUDE_CLI_TIMEOUT_MS);
+  } catch (err) {
+    return { status: 'skipped', reason: `'claude plugin install' failed (${failureText(err)})` };
+  }
+  if (!interimInstalled) return { status: 'installed' };
+  try {
+    deps.exec(claude, ['plugin', 'uninstall', CLAUDE_KB_INTERIM_ID, '--scope', 'user'], CLAUDE_CLI_TIMEOUT_MS);
+    return { status: 'installed', interim: 'removed' };
+  } catch (err) {
+    return { status: 'installed', interim: { failed: failureText(err) } };
+  }
 }
 
 function hasKey(obj: unknown, key: string): boolean {
@@ -259,7 +338,7 @@ function hasKey(obj: unknown, key: string): boolean {
 }
 
 /**
- * Remove the fleet-status mod: best-effort `claude plugin uninstall` and
+ * Remove the fleet-status mod and fleet-kb: best-effort `claude plugin uninstall` and
  * `claude plugin marketplace remove` (non-zero exits mean "already gone"),
  * then the claude-plugins folder, and finally any leftover plugin/marketplace
  * keys in Claude's settings (for when the claude CLI is unavailable). Prints
@@ -268,7 +347,8 @@ function hasKey(obj: unknown, key: string): boolean {
 export function uninstallClaudeMod(paths: ProviderInstallConfig, dryRun: boolean): boolean {
   const dir = claudePluginsDir();
   const settings = readConfig(paths);
-  const inSettings = hasKey(settings.enabledPlugins, CLAUDE_MOD_ID) || hasKey(settings.extraKnownMarketplaces, CLAUDE_MOD_MARKETPLACE);
+  const inSettings = hasKey(settings.enabledPlugins, CLAUDE_MOD_ID) || hasKey(settings.enabledPlugins, CLAUDE_KB_ID) ||
+    hasKey(settings.extraKnownMarketplaces, CLAUDE_MOD_MARKETPLACE);
   const onDisk = fs.existsSync(dir);
   if (!onDisk && !inSettings) return false;
 
@@ -281,6 +361,7 @@ export function uninstallClaudeMod(paths: ProviderInstallConfig, dryRun: boolean
     if (claude) {
       for (const args of [
         ['plugin', 'uninstall', CLAUDE_MOD_ID, '--scope', 'user'],
+        ['plugin', 'uninstall', CLAUDE_KB_ID, '--scope', 'user'],
         ['plugin', 'marketplace', 'remove', CLAUDE_MOD_MARKETPLACE],
       ]) {
         try { claudeModDeps.exec(claude, args, CLAUDE_CLI_TIMEOUT_MS); } catch { /* already removed */ }
@@ -293,9 +374,11 @@ export function uninstallClaudeMod(paths: ProviderInstallConfig, dryRun: boolean
   // Re-read: the claude CLI above edits the same settings file.
   const after = readConfig(paths);
   let changed = false;
-  if (hasKey(after.enabledPlugins, CLAUDE_MOD_ID)) {
-    delete after.enabledPlugins[CLAUDE_MOD_ID];
-    changed = true;
+  for (const id of [CLAUDE_MOD_ID, CLAUDE_KB_ID]) {
+    if (hasKey(after.enabledPlugins, id)) {
+      delete after.enabledPlugins[id];
+      changed = true;
+    }
   }
   if (hasKey(after.extraKnownMarketplaces, CLAUDE_MOD_MARKETPLACE)) {
     delete after.extraKnownMarketplaces[CLAUDE_MOD_MARKETPLACE];

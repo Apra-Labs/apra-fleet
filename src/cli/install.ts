@@ -46,7 +46,8 @@ import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWar
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
-  CLAUDE_MOD_PLUGIN, CLAUDE_MOD_SOURCE_DIR, claudeModRegistered, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
+  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
+  claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
 
@@ -310,6 +311,50 @@ function getSeaAssetBuffer(key: string): Buffer {
 const FLEET_SPRINT_CLI_SKILL_NAME = 'fleet-sprint-cli';
 const FLEET_SPRINT_CLI_SKILL_VENDOR_BASE =
   'packages/apra-fleet-se/fleet-sprint/skills/fleet-sprint-cli';
+
+// KB usage guide, installed into <configDir>/skills/fleet-kb for every LLM
+// provider. Its one source is the fleet-kb Claude Code plugin's skill
+// (claudePlugins manifest section); only the frontmatter name differs, since a
+// standalone skill's name must match its folder. In Claude Code the plugin
+// carries the same guide as /fleet-kb:kb, so this copy is written there only
+// when the plugin was not installed.
+export const FLEET_KB_SKILL_NAME = 'fleet-kb';
+const FLEET_KB_SKILL_SOURCE = 'skills/kb/SKILL.md';
+
+/** The standalone fleet-kb skill from the plugin's SKILL.md, or null when this build does not package it. */
+export function fleetKbSkillContent(manifest: AssetManifest): string | null {
+  const file = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === FLEET_KB_SKILL_SOURCE);
+  if (!file) return null;
+  const text = file.content.toString('utf-8');
+  const renamed = text.replace(/^(---\r?\n(?:[^\n]*\n)*?)name: kb(\r?\n)/, `$1name: ${FLEET_KB_SKILL_NAME}$2`);
+  if (renamed === text) throw new Error(`fleet-kb skill: no 'name: kb' in the frontmatter of ${FLEET_KB_SKILL_SOURCE}`);
+  return renamed;
+}
+
+// Antigravity CLI SessionStart hook: the fleet-kb plugin's hook script run with
+// --format=agy, which tells each agy session its KB scope (the rules arrive as
+// MCP server instructions). agy reads global hooks from ~/.gemini/config/hooks.json,
+// whose top-level keys are hook names; this one is AGY_KB_HOOK_NAME.
+export const AGY_KB_HOOK_NAME = 'apra-fleet-kb';
+export const KB_HOOK_SCRIPT = 'fleet-kb-session-start.mjs';
+
+/** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
+export function installAgyKbHook(manifest: AssetManifest): string | null {
+  const script = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === 'hooks/session-start.mjs');
+  if (!script) return 'not in this build';
+  if (!nodeOnPath()) return "Node.js was not found on PATH (the hook runs with node)";
+  const dest = path.join(HOOKS_DIR, KB_HOOK_SCRIPT);
+  fs.mkdirSync(HOOKS_DIR, { recursive: true });
+  fs.writeFileSync(dest, script.content);
+  const hooksFile = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
+  fs.mkdirSync(path.dirname(hooksFile), { recursive: true });
+  const hooks = readAgyConfigForMerge(hooksFile);
+  hooks[AGY_KB_HOOK_NAME] = {
+    SessionStart: [{ type: 'command', command: `node "${dest.replace(/\\/g, '/')}" --format=agy` }],
+  };
+  fs.writeFileSync(hooksFile, JSON.stringify(hooks, null, 2) + '\n', { mode: 0o600 });
+  return null;
+}
 
 // Helper skill for driving fleet-sprints via the supervisor HTTP API
 // (start/check/kill), as opposed to FLEET_SPRINT_CLI_SKILL_NAME above (direct
@@ -685,12 +730,15 @@ export function buildDevManifest(root: string): AssetManifest {
     };
   }
 
-  // fleet-status Claude Code mod (mirrors scripts/gen-sea-config.mjs's
-  // claudePlugins section): runtime files only, keyed '<plugin>/<rel path>'.
+  // Claude Code plugins of the local marketplace, fleet-status and fleet-kb
+  // (mirrors scripts/gen-sea-config.mjs's claudePlugins section): runtime files
+  // only, keyed '<plugin>/<rel path>'.
   const claudePlugins: Record<string, string> = {};
-  const modRaw = collectFilesRec(path.join(root, ...CLAUDE_MOD_SOURCE_DIR.split('/')), CLAUDE_MOD_SOURCE_DIR, CLAUDE_MOD_SOURCE_DIR);
-  for (const [rel, diskPath] of Object.entries(modRaw)) {
-    if (isClaudeModRuntimeFile(rel)) claudePlugins[`${CLAUDE_MOD_PLUGIN}/${rel}`] = diskPath;
+  for (const plugin of CLAUDE_LOCAL_PLUGINS) {
+    const raw = collectFilesRec(path.join(root, ...plugin.sourceDir.split('/')), plugin.sourceDir, plugin.sourceDir);
+    for (const [rel, diskPath] of Object.entries(raw)) {
+      if (isClaudeModRuntimeFile(rel)) claudePlugins[`${plugin.name}/${rel}`] = diskPath;
+    }
   }
 
   const vf = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf-8'));
@@ -1017,11 +1065,11 @@ function configureStatusline(paths: ProviderInstallConfig, scriptPath: string, l
 }
 
 /**
- * The fleet-status mod's runtime files from the asset manifest (SEA or dev),
- * relative to the mod folder. Empty when this build does not package the mod.
+ * One local-marketplace plugin's runtime files from the asset manifest (SEA or
+ * dev), relative to its folder. Empty when this build does not package it.
  */
-function claudeModFiles(manifest: AssetManifest): Array<{ relPath: string; content: Buffer }> {
-  const prefix = `${CLAUDE_MOD_PLUGIN}/`;
+function claudePluginFiles(manifest: AssetManifest, plugin: string): Array<{ relPath: string; content: Buffer }> {
+  const prefix = `${plugin}/`;
   return Object.entries(manifest.claudePlugins ?? {})
     .filter(([key]) => key.startsWith(prefix))
     .map(([key, assetKey]) => ({ relPath: key.slice(prefix.length), content: extractAssetBuffer(assetKey) }));
@@ -2082,6 +2130,10 @@ ${manualStopHint(pidsAfterStop)}
         fs.readFileSync(path.join(HOOKS_DIR, 'hooks-config.json'), 'utf-8')
       );
       mergeHooksConfig(paths, installedHooksConfig, llm);
+      if (llm === 'agy') {
+        const skipped = installAgyKbHook(manifest);
+        if (skipped) console.log(`    fleet-kb SessionStart hook not installed: ${skipped}`);
+      }
 
       // Claude: install the fleet-status mod (status line entry + /fleet-status
       // pane). Only when it installed does the statusLine script go away (and
@@ -2093,9 +2145,21 @@ ${manualStopHint(pidsAfterStop)}
       let modResult: ClaudeModResult | null = null;
       if (llm === 'claude' && claudeModStepEnabled()) {
         let modFiles: Array<{ relPath: string; content: Buffer }> = [];
-        try { modFiles = claudeModFiles(manifest); } catch { /* unreadable asset -> reported as not packaged */ }
-        modResult = installClaudeMod(modFiles, { alreadyRegistered: claudeModRegistered(paths) });
+        try { modFiles = claudePluginFiles(manifest, CLAUDE_MOD_PLUGIN); } catch { /* unreadable asset -> reported as not packaged */ }
+        let kbFiles: Array<{ relPath: string; content: Buffer }> = [];
+        try { kbFiles = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN); } catch { /* unreadable asset -> fleet-kb not packaged */ }
+        modResult = installClaudeMod(modFiles, {
+          alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths),
+        });
         claudeModResult = modResult;
+        const kb = modResult.status === 'installed' ? modResult.kb : undefined;
+        if (kb?.status === 'installed' && kb.interim === 'removed') {
+          console.log(`    Removed the interim ${CLAUDE_KB_INTERIM_ID} plugin (apra-fleet now installs fleet-kb itself).`);
+        } else if (kb?.status === 'installed' && typeof kb.interim === 'object') {
+          console.log(`    Could not remove the interim ${CLAUDE_KB_INTERIM_ID} plugin (${kb.interim.failed}); run: claude plugin uninstall ${CLAUDE_KB_INTERIM_ID}`);
+        } else if (kb?.status === 'skipped') {
+          console.log(`    fleet-kb plugin not installed: ${kb.reason}`);
+        }
       }
       if (modResult?.status === 'installed') {
         if (removeApraFleetStatusLine(paths)) {
@@ -2351,6 +2415,27 @@ ${manualStopHint(pidsAfterStop)}
         }
       } else {
         console.warn(`  [!] ${FLEET_GATEWAY_SETUP_SKILL_NAME} skill not in this build -- skill not installed`);
+      }
+    }
+
+    // --- fleet-kb skill (all providers) ---
+    // Same gating as the helper skills above. Claude with the fleet-kb plugin
+    // installed already has the guide (/fleet-kb:kb): a copy left by an earlier
+    // install there is removed so the guide is not listed twice.
+    if (installFleet || installPm) {
+      const kbSkillDest = path.join(paths.configDir, 'skills', FLEET_KB_SKILL_NAME);
+      const viaPlugin = llm === 'claude' && claudeModResult?.status === 'installed' && claudeModResult.kb?.status === 'installed';
+      let kbSkill: string | null = null;
+      try { kbSkill = viaPlugin ? null : fleetKbSkillContent(manifest); } catch (err) {
+        console.warn(`  [!] ${FLEET_KB_SKILL_NAME} skill not installed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (viaPlugin) {
+        fs.rmSync(kbSkillDest, { recursive: true, force: true });
+      } else if (kbSkill !== null) {
+        clearDirSync(kbSkillDest);
+        writeAssetFile(path.join(kbSkillDest, 'SKILL.md'), kbSkill);
+      } else {
+        console.warn(`  [!] ${FLEET_KB_SKILL_NAME} skill not in this build -- skill not installed`);
       }
     }
 
@@ -2758,8 +2843,10 @@ ${ACCESS_RESTART_NOTE}` : '';
     return `\n  ${paths.name}:${lines.map(l => `\n${l}`).join('')}`;
   }).join('');
   const serviceState = serviceHealthy === true ? 'registered and running' : serviceHealthy === false ? 'registered, but NOT answering /health (see the warning above)' : 'registered (health not checked)';
+  const claudeKb = claudeModResult?.status === 'installed' ? claudeModResult.kb : undefined;
   const claudeModLine = claudeModResult
-    ? `\n  Claude mod:  fleet-status ${claudeModResult.status === 'installed' ? `installed (${claudeModResult.dir}${claudeModResult.note ? `; ${claudeModResult.note}` : ''})` : `skipped: ${claudeModResult.reason}`}`
+    ? `\n  Claude mod:  fleet-status ${claudeModResult.status === 'installed' ? `installed (${claudeModResult.dir}${claudeModResult.note ? `; ${claudeModResult.note}` : ''})` : `skipped: ${claudeModResult.reason}`}` +
+      (claudeKb ? `\n  Claude KB:   fleet-kb ${claudeKb.status === 'installed' ? 'installed' : `skipped: ${claudeKb.reason}`}` : '')
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`

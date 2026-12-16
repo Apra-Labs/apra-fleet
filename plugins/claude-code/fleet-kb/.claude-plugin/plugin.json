@@ -1,0 +1,19 @@
+{
+  "name": "fleet-kb",
+  "version": "0.1.0",
+  "description": "Helps interactive Claude Code sessions use apra-fleet's knowledge bank (kb_* tools) well: a session-start note with the session's KB scope (or a warning that kb_* will fail in this folder) and short usage rules (recall once at task start, capture rarely and well, never promote), plus a /fleet-kb:kb guide for capture and errors. No network calls; never touches tokens. Requires apra-fleet 0.4.6+ and Node.js 18+.",
+  "author": {
+    "name": "Apra Labs",
+    "url": "https://apralabs.com"
+  },
+  "homepage": "https://github.com/Apra-Labs/agent-marketplace/tree/main/plugins/fleet-kb",
+  "license": "Apache-2.0",
+  "keywords": [
+    "apra-fleet",
+    "knowledge-bank",
+    "kb",
+    "memory",
+    "hooks",
+    "session-start"
+  ]
+}

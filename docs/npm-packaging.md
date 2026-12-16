@@ -215,18 +215,24 @@ codebase. The `--help` text does not list them.
   "version.json",
   "plugins/claude-code/fleet-status/.claude-plugin/plugin.json",
   "plugins/claude-code/fleet-status/hooks/",
-  "plugins/claude-code/fleet-status/types/"
+  "plugins/claude-code/fleet-status/types/",
+  "plugins/claude-code/fleet-kb/.claude-plugin/plugin.json",
+  "plugins/claude-code/fleet-kb/hooks/",
+  "plugins/claude-code/fleet-kb/skills/",
+  "plugins/claude-code/fleet-kb/README.md",
+  "plugins/claude-code/fleet-kb/LICENSE"
 ]
 ```
 
 The `plugins/claude-code/fleet-status/` entries ship only the fleet-status
 Claude Code mod's runtime files (its generated type stubs, tests and tsconfig
 are authoring-only); `install --llm claude` copies them into
-`~/.apra-fleet/claude-plugins/`. The SEA binary embeds the same files as the
+`~/.apra-fleet/claude-plugins/`. The `plugins/claude-code/fleet-kb/` entries
+do the same for the fleet-kb plugin (its tests are authoring-only). The SEA binary embeds the same files as the
 `claudePlugins` manifest section (scripts/gen-sea-config.mjs).
 
 **What is shipped:** compiled JS (`dist/`), hooks config, three runtime scripts,
-skills (fleet + pm), `version.json`, and the fleet-status Claude Code mod.
+skills (fleet + pm), `version.json`, the fleet-status Claude Code mod and the fleet-kb plugin.
 
 **Workspace packages are intentionally private** (apra-fleet-3ns.4):
 `packages/apra-fleet-se`, `packages/apra-fleet-workflow`, and

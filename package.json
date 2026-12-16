@@ -67,7 +67,12 @@
     "packages/apra-fleet-gateway/skills/",
     "plugins/claude-code/fleet-status/.claude-plugin/plugin.json",
     "plugins/claude-code/fleet-status/hooks/",
-    "plugins/claude-code/fleet-status/types/"
+    "plugins/claude-code/fleet-status/types/",
+    "plugins/claude-code/fleet-kb/.claude-plugin/plugin.json",
+    "plugins/claude-code/fleet-kb/hooks/",
+    "plugins/claude-code/fleet-kb/skills/",
+    "plugins/claude-code/fleet-kb/README.md",
+    "plugins/claude-code/fleet-kb/LICENSE"
   ],
   "publishConfig": {
     "access": "public"
