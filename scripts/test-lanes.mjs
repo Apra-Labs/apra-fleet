@@ -18,8 +18,10 @@
 //   - FULL_LANE_EXTRA_SUITES: the real-bd concurrent sprint launch topology
 //     run (Linux).
 // and, off Linux, UBUNTU_ONLY_IN_CORE_VITEST: an explicit, reviewed list of
-// OS-agnostic, non-security KB, memory-contract and code-index files. Every
-// other file runs on every OS in both lanes.
+// OS-agnostic, non-security KB, memory-contract and code-index files; and,
+// on macOS only, MACOS_SKIP_IN_CORE_VITEST: a reviewed list of pure-logic
+// files that cannot behave differently on macOS than on Linux. Every other
+// file runs on every OS in both lanes.
 //
 // Env-gated files (REGRESSION_ONLY_VITEST) run only when their variable is
 // set, in .github/workflows/regression.yml; lanes never select them.
@@ -117,6 +119,34 @@ export const UBUNTU_ONLY_CODE_DISQUALIFIER = /GIT_HEAVY_TIMEOUT_MS|token_encrypt
 export const UBUNTU_ONLY_WINDOWS_MENTION = /\bWindows\b/;
 export const UBUNTU_ONLY_TITLE_DISQUALIFIER = /bearer|authoriz|grant|secret|password|encrypt|decrypt|credential|shell|inject|escap|quot(e|ing)|traversal|absolute|outside the repo|win32|windows|install|hook|chmod|permission|redact|forg|\b40[13]\b|integrity|checksum|sha256|never the file content|isolat|cross-(tenant|repo|project)|tenant|\bscop(e|ing)|member session|\bMEMBER\b|not visible from|per repo|across repos/i;
 
+/**
+ * Core lane skips these on macOS only: they run per PR on Linux and Windows,
+ * and on macOS in the full lane. Only files where macOS cannot plausibly
+ * differ from Linux belong here: pure logic, in-memory state or parsing,
+ * with no fs, process, shell, network, platform, native-module, security or
+ * timezone dependency in the test or in any module it loads un-mocked. Each
+ * was read; its reason says what it tests. tests/test-lanes.test.ts fails an
+ * entry whose test file matches MACOS_SKIP_TEST_DISQUALIFIER, or whose test
+ * file or any relative import it loads (followed transitively, skipping
+ * vi.mock'd modules) matches MACOS_SKIP_CODE_DISQUALIFIER.
+ */
+export const MACOS_SKIP_IN_CORE_VITEST = [
+    { file: 'tests/pending-responses.test.ts', reason: 'in-memory msgid wait map with setTimeout expiry; no I/O' },
+    { file: 'tests/respond-to-message.test.ts', reason: 'reply_to lookup against the in-memory pending map; no I/O' },
+    { file: 'tests/relay-request.test.ts', reason: 'relay correlation map and timeouts with an injected submit stub; no I/O' },
+    { file: 'tests/cost.test.ts', reason: 'instance hourly-rate table and cost/uptime warning text; pure function' },
+    { file: 'tests/skill-matrix.test.ts', reason: 'member tags plus VCS to required skill names; pure function' },
+    { file: 'tests/code-intelligence-tests.test.ts', reason: 'test-path classification of path strings; pure function' },
+    { file: 'tests/code-intelligence-freshness.test.ts', reason: 'index-behind-HEAD note from two sha strings; pure function' },
+    { file: 'tests/gpu-parser.test.ts', reason: 'parses a utilization percentage string; pure function' },
+];
+
+// Deliberately broad: a false match keeps a file on macOS, the safe side.
+/** Matched against an entry's test file and every module it loads un-mocked. */
+export const MACOS_SKIP_CODE_DISQUALIFIER = /\bnode:(fs|os|net|https?|http2|dgram|tls|child_process|worker_threads|cluster|readline|tty|sqlite)\b|(from|import\(|require\()\s*['"](fs|fs\/promises|os|net|http|https|child_process|worker_threads)['"]|process\.(platform|arch|kill)\b|process\.env\.(HOME|USERPROFILE|SHELL|TMPDIR|APPDATA|LOCALAPPDATA)\b|\bspawn(Sync)?\b|\bexec(File|Sync|FileSync)?\(|sqlite|onnx|ssh2|node-pty|keytar|\.listen\(|\bSIG(TERM|KILL|INT|HUP)\b|\bfetch\(|WebSocket/i;
+/** Matched against an entry's test file: security, shell, install, OS, encoding, timezone and file-semantics terms. */
+export const MACOS_SKIP_TEST_DISQUALIFIER = /secret|token|credential|password|auth(?!or)|bearer|encrypt|decrypt|redact|permission|\bgrant|travers|isAbsolute|escap|quot(e|ing)|inject|shell|bash|zsh|powershell|install|upgrade|keychain|launchd|systemd|darwin|linux|win32|windows|macos|CRLF|\\r\\n|encoding|\btmp\b|tmpdir|mkdtemp|chmod|symlink|realpath|lock|\bTZ\b|timezone/i;
+
 /** apra-fleet-se discovery glob, relative to the package root. */
 export const SE_TEST_GLOB = 'test/*.test.mjs';
 
@@ -176,6 +206,11 @@ export function linuxOnlyInCoreFiles() {
     return UBUNTU_ONLY_IN_CORE_VITEST.map((e) => e.file);
 }
 
+/** The vitest files the core lane skips on macOS only. */
+export function macosSkipInCoreFiles() {
+    return MACOS_SKIP_IN_CORE_VITEST.map((e) => e.file);
+}
+
 /**
  * Files vitest must exclude for `lane` on `platform` (paths relative to
  * `root`), beyond the env-gated regression set.
@@ -185,6 +220,7 @@ export function vitestLaneExcludes({ lane, platform = process.platform, root }) 
     return [
         ...FULL_ONLY_VITEST,
         ...(platform === 'linux' ? [] : linuxOnlyInCoreFiles()),
+        ...(platform === 'darwin' ? macosSkipInCoreFiles() : []),
     ];
 }
 

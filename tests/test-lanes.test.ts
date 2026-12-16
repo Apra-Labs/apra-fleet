@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultExclude } from 'vitest/config';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- plain .mjs helper shared with the test runners
@@ -15,6 +16,44 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const seRoot = path.join(repoRoot, 'packages', 'apra-fleet-se');
 
 const defaultExcludeGlobs: string[] = defaultExclude;
+
+// MACOS_SKIP_IN_CORE_VITEST guard: `file: match` for every disqualifier hit
+// in the test file and in each module it loads through a relative import,
+// transitively, except modules the test vi.mock()s.
+const importSpecRe = /(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm;
+const mockSpecRe = /\bvi\.(?:mock|doMock)\(\s*['"]([^'"]+)['"]/g;
+function resolveRelative(fromFile: string, spec: string): string | null {
+  if (!spec.startsWith('.')) return null;
+  const base = path.resolve(path.dirname(fromFile), spec);
+  for (const c of [base, base.replace(/\.(m?)js$/, '.$1ts'), `${base}.ts`, `${base}.mjs`, `${base}.js`, path.join(base, 'index.ts')]) {
+    if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+  }
+  return null;
+}
+function macosSkipViolations(file: string, root = repoRoot): string[] {
+  const abs = path.join(root, file);
+  const testSrc = fs.readFileSync(abs, 'utf8');
+  const rel = (f: string) => path.relative(root, f).split(path.sep).join('/');
+  const out: string[] = [];
+  const t = testSrc.match(lanes.MACOS_SKIP_TEST_DISQUALIFIER);
+  if (t) out.push(`${file}: ${t[0]}`);
+  const mocked = new Set([...testSrc.matchAll(mockSpecRe)].map((m) => resolveRelative(abs, m[1])).filter(Boolean));
+  const seen = new Set<string>();
+  const stack = [abs];
+  while (stack.length) {
+    const f = stack.pop()!;
+    if (seen.has(f)) continue;
+    seen.add(f);
+    const src = fs.readFileSync(f, 'utf8');
+    const m = src.match(lanes.MACOS_SKIP_CODE_DISQUALIFIER);
+    if (m) out.push(`${rel(f)}: ${m[0]}`);
+    for (const s of src.matchAll(importSpecRe)) {
+      const r = resolveRelative(f, s[1]);
+      if (r && !mocked.has(r)) stack.push(r);
+    }
+  }
+  return out;
+}
 
 describe('test lanes: every test file runs somewhere', () => {
   const all: string[] = lanes.allVitestFiles(repoRoot);
@@ -40,6 +79,7 @@ describe('test lanes: every test file runs somewhere', () => {
     const exempt = (f: string) => (lanes.NOT_RUN_BY_NPM_TEST as string[]).some((g) => path.matchesGlob(f, g));
     const explicitMoved = new Set<string>([...lanes.FULL_ONLY_VITEST, ...regression]);
     const linuxOnly = new Set<string>(lanes.linuxOnlyInCoreFiles());
+    const macosSkip = new Set<string>(lanes.macosSkipInCoreFiles());
     for (const platform of ['linux', 'win32', 'darwin']) {
       const coreExcludes = new Set<string>(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot }));
       const coreRuns = (f: string) => (lanes.VITEST_INCLUDE as string[]).some((g) => path.matchesGlob(f, g))
@@ -47,7 +87,8 @@ describe('test lanes: every test file runs somewhere', () => {
         && !coreExcludes.has(f)
         && !regression.has(f);
       const dropped = [...discovered].filter((f) => !coreRuns(f) && !exempt(f)
-        && !explicitMoved.has(f) && !(platform !== 'linux' && linuxOnly.has(f)));
+        && !explicitMoved.has(f) && !(platform !== 'linux' && linuxOnly.has(f))
+        && !(platform === 'darwin' && macosSkip.has(f)));
       expect(dropped, `${platform}: test files neither the core lane nor any explicit list covers`).toEqual([]);
     }
     // The full lane leaves out only the env-gated files.
@@ -75,14 +116,18 @@ describe('test lanes: every test file runs somewhere', () => {
       expect(all, `UBUNTU_ONLY_IN_CORE_VITEST entry ${file} matches no test file`).toContain(file);
       expect(reason.length, `${file} needs a reason`).toBeGreaterThan(10);
     }
+    for (const { file, reason } of lanes.MACOS_SKIP_IN_CORE_VITEST as Array<{ file: string; reason: string }>) {
+      expect(all, `MACOS_SKIP_IN_CORE_VITEST entry ${file} matches no test file`).toContain(file);
+      expect(reason.length, `${file} needs a reason`).toBeGreaterThan(10);
+    }
   });
 
   it('core on Linux leaves out only the full-only files; off Linux also the reviewed Ubuntu-only list, nothing else', () => {
     expect(lanes.vitestLaneExcludes({ lane: 'core', platform: 'linux', root: repoRoot })).toEqual(lanes.FULL_ONLY_VITEST);
     const ubuntuOnly = (lanes.UBUNTU_ONLY_IN_CORE_VITEST as Array<{ file: string }>).map((e) => e.file);
-    for (const platform of ['win32', 'darwin']) {
-      expect(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot })).toEqual([...lanes.FULL_ONLY_VITEST, ...ubuntuOnly]);
-    }
+    const macosSkip = (lanes.MACOS_SKIP_IN_CORE_VITEST as Array<{ file: string }>).map((e) => e.file);
+    expect(lanes.vitestLaneExcludes({ lane: 'core', platform: 'win32', root: repoRoot })).toEqual([...lanes.FULL_ONLY_VITEST, ...ubuntuOnly]);
+    expect(lanes.vitestLaneExcludes({ lane: 'core', platform: 'darwin', root: repoRoot })).toEqual([...lanes.FULL_ONLY_VITEST, ...ubuntuOnly, ...macosSkip]);
     // Security-category files stay on all 3 OS per PR.
     const win: string[] = lanes.vitestLaneExcludes({ lane: 'core', platform: 'win32', root: repoRoot });
     for (const kept of [
@@ -124,6 +169,60 @@ describe('test lanes: every test file runs somewhere', () => {
       if (code || title) bad.push(`${file}: ${code ? code[0] : title}`);
     }
     expect(bad, 'remove these from UBUNTU_ONLY_IN_CORE_VITEST').toEqual([]);
+  });
+
+  it('the macOS skip list is disjoint from the other lists, and Linux and Windows run it per PR', () => {
+    const macosSkip: string[] = lanes.macosSkipInCoreFiles();
+    expect(macosSkip.length).toBeGreaterThan(0);
+    expect(new Set(macosSkip).size).toBe(macosSkip.length);
+    const other = new Set<string>([
+      ...lanes.FULL_ONLY_VITEST,
+      ...lanes.linuxOnlyInCoreFiles(),
+      ...(lanes.REGRESSION_ONLY_VITEST as Array<{ file: string }>).map((r) => r.file),
+    ]);
+    expect(macosSkip.filter((f) => other.has(f)), 'listed twice').toEqual([]);
+    for (const platform of ['linux', 'win32']) {
+      const excl = new Set<string>(lanes.vitestLaneExcludes({ lane: 'core', platform, root: repoRoot }));
+      expect(macosSkip.filter((f) => excl.has(f)), `${platform} core must run these`).toEqual([]);
+    }
+  });
+
+  it('no macOS-skip entry, or code it loads un-mocked, touches fs, processes, shells, network, platform, native modules or security', () => {
+    // A file pure today can grow an fs or spawn dependency later, directly or
+    // through a module it imports; it then has to leave the list.
+    const bad: string[] = [];
+    for (const { file } of lanes.MACOS_SKIP_IN_CORE_VITEST as Array<{ file: string }>) {
+      bad.push(...macosSkipViolations(file));
+    }
+    expect(bad, 'remove these from MACOS_SKIP_IN_CORE_VITEST').toEqual([]);
+  });
+
+  it('the macOS-skip guard catches a direct and a transitive fs dependency (not vacuous)', () => {
+    // Direct: the test file itself uses node:fs.
+    expect(macosSkipViolations('tests/test-lanes.test.ts').join('\n')).toMatch(/^tests\/test-lanes\.test\.ts: (fs|node:fs|')/m);
+    // Transitive: tags.test.ts imports update-member.ts, which reaches
+    // registry.ts and its node:fs only through further imports.
+    const tags = macosSkipViolations('tests/tags.test.ts');
+    expect(tags.some((v) => v.startsWith('tests/tags.test.ts:')), 'tags.test.ts is clean by its own text').toBe(false);
+    expect(tags.some((v) => v.startsWith('src/services/registry.ts:') && /node:fs/i.test(v))).toBe(true);
+    // A vi.mock'd module is not followed; everything else is, to any depth.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'macos-skip-guard-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'x.test.ts'), "vi.mock('./io.js');\nimport { a } from './io.js';\nimport { b } from './pure.js';\n");
+      fs.writeFileSync(path.join(dir, 'io.ts'), "import fs from 'node:fs';\nexport const a = fs;\n");
+      fs.writeFileSync(path.join(dir, 'pure.ts'), "export { c as b } from './deep.js';\n");
+      fs.writeFileSync(path.join(dir, 'deep.ts'), "import { execFile } from 'node:child_process';\nexport const c = execFile;\n");
+      expect(macosSkipViolations('x.test.ts', dir)).toEqual(['deep.ts: node:child_process']);
+      fs.writeFileSync(path.join(dir, 'x.test.ts'), "import { b } from './pure.js';\nimport { readFileSync } from 'node:fs';\n");
+      expect(macosSkipViolations('x.test.ts', dir)).toEqual(['x.test.ts: node:fs', 'deep.ts: node:child_process']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(lanes.MACOS_SKIP_TEST_DISQUALIFIER.test("it('redacts the token')")).toBe(true);
+    expect(lanes.MACOS_SKIP_TEST_DISQUALIFIER.test("vi.stubEnv('TZ', 'Asia/Tokyo')")).toBe(true);
+    expect(lanes.MACOS_SKIP_CODE_DISQUALIFIER.test("import { spawn } from 'node:child_process'")).toBe(true);
+    expect(lanes.MACOS_SKIP_CODE_DISQUALIFIER.test('if (process.platform === "darwin")')).toBe(true);
+    expect(lanes.MACOS_SKIP_CODE_DISQUALIFIER.test("const db = new DatabaseSync(':memory:') // node:sqlite")).toBe(true);
   });
 
   it('the disqualifiers catch a security-looking test (not vacuous)', () => {
