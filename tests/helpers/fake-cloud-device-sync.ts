@@ -57,6 +57,8 @@ export interface FakeCloud {
   setHealthWsUrl: (url: string | undefined) => void;
   /** The workspace lock (device writes answer 403 workspace_locked while true). */
   setLocked: (locked: boolean) => void;
+  /** A secret a device creates is left out of the next `pulls` manifest pulls (index lag). */
+  setManifestLag: (pulls: number) => void;
   /** Device writes received, in order. */
   writes: FakeWrite[];
   faults: FakeFault[];
@@ -74,8 +76,8 @@ export interface FakeCloud {
 export const FAKE_CREDENTIAL = 'fake-device-credential';
 export const FAKE_WS = 'ws-fake';
 
-function manifestOf(secrets: Map<string, FakeSecret>) {
-  const entries = [...secrets.values()]
+function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false) {
+  const entries = [...secrets.values()].filter((x) => !hidden(x.id))
     .map(({ id, name, kind, valueVersion, expiresAt, updatedAt }) => ({ id, name, kind, valueVersion, expiresAt, updatedAt }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const manifestVersion = crypto.createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 32);
@@ -91,6 +93,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   let healthWsUrl: string | undefined;
   const sockets = new Set<WebSocket>();
   let locked = false;
+  let lag = 0;
+  const visibleAfter = new Map<string, number>();
   const writes: FakeWrite[] = [];
   const faults: FakeFault[] = [];
   const corrupt = new Set<string>();
@@ -111,7 +115,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
       hits.manifest++;
       ifNoneMatch = req.headers['if-none-match'] as string | undefined;
-      const m = manifestOf(secrets);
+      const m = manifestOf(secrets, (sid) => (visibleAfter.get(sid) ?? 0) >= hits.manifest);
       const etag = `"${m.manifestVersion}"`;
       if (ifNoneMatch === etag) { hits.manifest304++; res.writeHead(304, { etag }).end(); return; }
       res.writeHead(200, { 'content-type': 'application/json', etag });
@@ -173,6 +177,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       const sid = `up-${++seq}`;
       const s: FakeSecret = { id: sid, name, kind: 'static', valueVersion: 1, value: String(body.value), updatedAt: Date.now() + 1, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null, networkPolicy: (body.networkPolicy as string) ?? 'confirm', members: ms };
       secrets.set(sid, s);
+      if (lag > 0) visibleAfter.set(sid, hits.manifest + lag);
       reply = [201, { id: sid, name, kind: 'static', networkPolicy: s.networkPolicy, valueVersion: 1, createdByType: 'device' }];
     } else if (kind === 'secrets') {
       const s = id ? secrets.get(id) : undefined;
@@ -230,6 +235,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     closeOnAccept: (on) => { closeAtOnce = on; },
     setHealthWsUrl: (u) => { healthWsUrl = u; },
     setLocked: (l) => { locked = l; },
+    setManifestLag: (n) => { lag = n; },
     writes,
     faults,
     corrupt,

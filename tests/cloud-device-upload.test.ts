@@ -32,6 +32,7 @@ import {
   saveLiveSecret,
   credentialSetValue,
   credentialDelete,
+  credentialUpdate,
 } from '../src/services/credential-store.js';
 import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
@@ -330,9 +331,9 @@ describe('failure paths keep the local copy', () => {
     credentialSet('RACE', VALUE, true, 'allow');
     let raced = false;
     const up = uploader({
-      deleteLocal: (n, c, p) => {
+      deleteLocal: (cand) => {
         if (!raced) { raced = true; credentialSet('RACE', `${VALUE}-new`, true, 'allow'); }
-        return deleteLocalAfterCloudReceipt(n, c, p);
+        return deleteLocalAfterCloudReceipt(cand);
       },
     });
     await start(up);
@@ -341,6 +342,52 @@ describe('failure paths keep the local copy', () => {
     expect(cloud.writes.some((w) => w.method === 'PATCH')).toBe(true);
     expect(cloudNamed('RACE')[0].value).toBe(`${VALUE}-new`);
     expect(localNames()).not.toContain('RACE');
+  });
+
+  it('a lost reply while the manifest lags: POST, then 409 with the entry still unlisted keeps the local copy; once listed it is read back and deleted; one cloud copy', async () => {
+    credentialSet('LAG', VALUE, true, 'allow');
+    cloud.setManifestLag(2);
+    cloud.faults.push({ route: 'secrets', mode: 'drop-after-store' });
+    await start();
+    expect(localNames()).toContain('LAG');
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(2);
+    expect(logs.join('\n')).toContain('secret LAG: the workspace says this device holds a secret of that name, but it is not listed yet');
+    expect(localNames()).toContain('LAG');
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(2);
+    expect(cloudNamed('LAG')).toHaveLength(1);
+    expect(localNames()).not.toContain('LAG');
+  });
+
+  it('a policy change during the upload (created_at kept) keeps the local record; the stricter policy is what it resolves with after', async () => {
+    credentialSet('UPD', VALUE, true, 'allow');
+    let changed = false;
+    const up = uploader({
+      deleteLocal: (cand) => {
+        if (!changed) { changed = true; credentialUpdate('UPD', { network_policy: 'deny' }); }
+        return deleteLocalAfterCloudReceipt(cand);
+      },
+    });
+    await start(up);
+    expect(localNames()).toContain('UPD');
+    await handle!.pull();
+    expect(localNames()).not.toContain('UPD');
+    expect(await resolveCommandSecret('UPD', 'x')).toMatchObject({ meta: { network_policy: 'deny' } });
+  });
+
+  it('a rotation whose PATCH was lost is sent again at the next pass, then read back and deleted', async () => {
+    credentialSet('PLOST', VALUE, true, 'allow');
+    await start();
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('PLOST', `${VALUE}-2`, true, 'allow');
+    cloud.faults.push({ route: 'patch', mode: 'drop-before-store' });
+    await handle!.pull();
+    expect(localNames()).toContain('PLOST');
+    await handle!.pull();
+    expect(cloud.writes.filter((w) => w.method === 'PATCH')).toHaveLength(2);
+    expect(cloudNamed('PLOST')[0].value).toBe(`${VALUE}-2`);
+    expect(localNames()).not.toContain('PLOST');
   });
 
   it('two cloud secrets of the name in the manifest: refused loudly, local stays, nothing sent', async () => {
@@ -367,6 +414,18 @@ describe('rotation', () => {
     const r = await resolveCommandSecret('ROT', 'any');
     // The policy it was uploaded with (deny) stays: never loosened by the rotation.
     expect(r).toMatchObject({ plaintext: `${VALUE}-2`, meta: { network_policy: 'deny' } });
+  });
+
+  it('a rotation to a stricter local policy and narrower members is kept after the local delete', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('TIGHTEN', VALUE, true, 'allow');
+    await start();
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('TIGHTEN', `${VALUE}-2`, true, 'deny', ['alice']);
+    await handle!.pull();
+    expect(localNames()).not.toContain('TIGHTEN');
+    expect(await resolveCommandSecret('TIGHTEN', 'alice')).toMatchObject({ plaintext: `${VALUE}-2`, meta: { network_policy: 'deny', allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('TIGHTEN', 'bob')).toHaveProperty('denied');
   });
 
   it('403 devices_may_not_update is surfaced, the local copy stays, and it is not sent again', async () => {

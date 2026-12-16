@@ -37,6 +37,8 @@ export interface PendingUpload {
   networkPolicy: CloudNetworkPolicy;
   /** Local member names, or '*' for every member of this device. */
   members: string[] | '*';
+  /** 'patch': a rotation of a secret this device uploaded; resent until read back. */
+  op?: 'post' | 'patch';
 }
 
 export interface UploadedSecret {
@@ -105,7 +107,7 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
     const p = obj(v);
     if (typeof p.createdAt === 'string' && POLICIES.has(p.networkPolicy as string) && isMembers(p.members)
       && (p.cloudId === undefined || typeof p.cloudId === 'string')) {
-      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(p.cloudId ? { cloudId: p.cloudId as string } : {}) };
+      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(p.cloudId ? { cloudId: p.cloudId as string } : {}), ...(p.op === 'patch' || p.op === 'post' ? { op: p.op } : {}) };
     }
   }
   for (const [id, v] of Object.entries(obj(secrets.uploaded))) {

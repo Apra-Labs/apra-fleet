@@ -1352,14 +1352,15 @@ function sameSecretValue(a: string, b: string): boolean {
 }
 
 /**
- * Removes the local copy of `name` after the cloud's read-back matched, and
- * only if the stored record is still the one that was uploaded (same
- * created_at and value) and no live secret uses it: a set during the upload
- * keeps the new value. Unlike credentialDelete it never detaches the cloud
+ * Removes the local copy after the cloud's read-back matched, and only if
+ * the stored record is still the one that was uploaded (same created_at,
+ * value, policy, members and expiry) and no live secret uses it: a change
+ * during the upload keeps the record. Unlike credentialDelete it never detaches the cloud
  * secret of that name (that is the copy just uploaded) and leaves session
  * values alone.
  */
-export function deleteLocalAfterCloudReceipt(name: string, createdAt: string, plaintext: string): 'deleted' | 'changed' | 'gone' | 'bound' {
+export function deleteLocalAfterCloudReceipt(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound' {
+  const name = uploaded.name;
   return withCredentialFileLock(() => {
     const file = loadCredentialFile();
     const rec = file.credentials[name];
@@ -1367,7 +1368,15 @@ export function deleteLocalAfterCloudReceipt(name: string, createdAt: string, pl
     if (consumersOf(file, name).length > 0) return 'bound';
     let current: string;
     try { current = decryptPassword(rec.encryptedValue); } catch { return 'changed'; }
-    if (rec.created_at !== createdAt || !sameSecretValue(current, plaintext)) return 'changed';
+    // Any change since the upload (a set, or credential_store_update of the
+    // policy, members or expiry, which keeps created_at) keeps the record.
+    const same = rec.created_at === uploaded.created_at
+      && rec.network_policy === uploaded.network_policy
+      && (rec.migratedFrom ?? null) === (uploaded.migratedFrom ?? null)
+      && JSON.stringify(rec.allowedMembers ?? '*') === JSON.stringify(uploaded.allowedMembers)
+      && (rec.expiresAt ?? null) === (uploaded.expiresAt ?? null)
+      && !rec.provisioned;
+    if (!same || !sameSecretValue(current, uploaded.plaintext)) return 'changed';
     delete file.credentials[name];
     saveCredentialFile(file);
     return 'deleted';

@@ -60,7 +60,7 @@ import {
   type CloudNetworkPolicy,
   type CloudUploadState,
 } from './cloud-upload-state.js';
-import type { LocalUploadCandidate } from './credential-store.js';
+import { intersectMembers, type LocalUploadCandidate } from './credential-store.js';
 import crypto from 'node:crypto';
 
 /** The cloud's static value limit. */
@@ -89,7 +89,7 @@ export interface DeviceUploadDeps {
   fetch: typeof fetch;
   log(msg: string): void;
   listLocalSecrets(): { candidates: LocalUploadCandidate[]; skipped: { name: string; reason: string }[] };
-  deleteLocal(name: string, createdAt: string, plaintext: string): 'deleted' | 'changed' | 'gone' | 'bound';
+  deleteLocal(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound';
   listAgents(): Agent[];
   /** Default cloud-upload-state.json in the data dir. */
   stateFile?: string;
@@ -345,12 +345,19 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (rb === 'mismatch') { state.secrets.failed[cand.name] = { createdAt: cand.created_at, code: 'read_back_mismatch' }; save(state); }
       return 'kept';
     }
-    const rec = { name: cand.name, networkPolicy: p?.networkPolicy ?? cloudPolicyOf(cand), members: p?.members ?? cand.allowedMembers };
+    // The limit the secret resolves with once the local copy is gone: never
+    // looser than the local record or what was recorded before (a rotation
+    // carries no policy to the cloud, so this record is where it lives).
+    const prev = state.secrets.uploaded[id];
+    let networkPolicy = stricter(cloudPolicyOf(cand), p?.networkPolicy ?? 'allow');
+    let members = intersectMembers(cand.allowedMembers, p?.members ?? '*');
+    if (prev) { networkPolicy = stricter(networkPolicy, prev.networkPolicy); members = intersectMembers(members, prev.members); }
+    const rec = { name: cand.name, networkPolicy, members };
     state.secrets.uploaded[id] = rec;
     ctx.store.rememberUploaded(id, rec);
     if (!save(state)) return 'stopped';
     let gone: ReturnType<DeviceUploadDeps['deleteLocal']>;
-    try { gone = deps.deleteLocal(cand.name, cand.created_at, cand.plaintext); } catch (err: any) {
+    try { gone = deps.deleteLocal(cand); } catch (err: any) {
       deps.log(`cloud upload: secret ${cand.name}: the local copy could not be removed (${err?.code ?? 'error'}); it stays`);
       return 'kept';
     }
@@ -394,9 +401,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         const localMs = new Date(cand.created_at).getTime();
         if (uploadedId(entry.id)) {
           const sameRecord = pending?.cloudId === entry.id && pending.createdAt === cand.created_at;
-          if (!sameRecord && localMs > entry.updatedAt) {
+          // A rotation not yet read back (lost reply, network error) is sent again.
+          if ((!sameRecord && localMs > entry.updatedAt) || (sameRecord && pending?.op === 'patch')) {
             // Rotation of a secret this device uploaded: the later write wins.
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: state.secrets.uploaded[entry.id]?.networkPolicy ?? policy, members: state.secrets.uploaded[entry.id]?.members ?? cand.allowedMembers };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, op: 'patch' };
             if (!save(state)) return 'stopped';
             const r = await send(c, 'PATCH', `/device/secrets/${encodeURIComponent(entry.id)}`, { value: cand.plaintext });
             const end = passEnd(r, `secret ${name} update`);
@@ -419,7 +427,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
               return 'kept';
             }
           } else if (!sameRecord) {
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: state.secrets.uploaded[entry.id]?.networkPolicy ?? policy, members: state.secrets.uploaded[entry.id]?.members ?? cand.allowedMembers };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers };
             if (!save(state)) return 'stopped';
           }
           return confirmAndDelete(c, ctx, state, cand, entry.id);
@@ -446,7 +454,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (round === 1) break;
 
       // No cloud secret of this name is listed: upload a new one.
-      pending = { createdAt: cand.created_at, networkPolicy: policy, members: cand.allowedMembers };
+      pending = { createdAt: cand.created_at, networkPolicy: policy, members: cand.allowedMembers, op: 'post' };
       state.secrets.pending[name] = pending;
       if (!save(state)) return 'stopped';
       const body: Record<string, unknown> = { name, kind: 'static', value: cand.plaintext, networkPolicy: policy };
@@ -482,6 +490,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
 
   async function run(ctx: DeviceUploadContext): Promise<UploadOutcome> {
     const c = ctx.creds;
+    // Duplicate detection needs the manifest: no manifest, no write.
+    if (!ctx.store.manifestKnown()) return 'stopped';
     try {
       const state = readUploadState(stateFile);
       let agents: Agent[] = [];
