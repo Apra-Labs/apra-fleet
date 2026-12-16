@@ -22,7 +22,7 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, manifestPolicy } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -1218,10 +1218,10 @@ type CloudWinner =
  * refreshes; a tie keeps the local one). A winning cloud value never loosens
  * a limit: its network policy is the stricter of the local record's and the
  * cloud's, and its members are the intersection of both. The cloud side is
- * the policy and members this device uploaded the secret with (the manifest
- * carries neither), or a networkPolicy the manifest entry carries; a side
- * that is absent sets no limit, so a cloud-only secret this device did not
- * upload is allow and all members (the cloud decides which devices get it).
+ * the manifest entry's networkPolicy (absent: confirm; unknown: deny) and
+ * scope (deviceLinked: every member; otherwise the listed members, none when
+ * empty), tightened by the policy and members this device uploaded it with.
+ * With no local record the cloud side alone applies.
  * A cloud secret whose value is not here (not fetched yet, or a kind this
  * device does not resolve) never wins.
  */
@@ -1237,17 +1237,20 @@ function cloudWinner(name: string): CloudWinner | undefined {
   }
   const { entry, value } = hit;
   if (local && local.createdAtMs >= entry.updatedAt) return undefined;
+  // The cloud side: the manifest's policy and scope (absent policy -> confirm,
+  // unknown -> deny), tightened further by what this device uploaded it with.
   const uploaded = store.uploadedPolicy(entry.id);
-  const cloudPolicy = POLICY_RANK[asPolicyRank(uploaded?.networkPolicy) ?? 'allow'] >= POLICY_RANK[asPolicyRank(entry.networkPolicy) ?? 'allow']
-    ? uploaded?.networkPolicy
-    : entry.networkPolicy;
+  const fromManifest = manifestPolicy(entry);
+  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
+  const cloudPolicy = POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest;
   const policy = stricterNetworkPolicy(local, cloudPolicy);
+  const cloudScope = intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*');
   const meta: CredentialMeta = {
     name,
     scope: 'session',
     network_policy: policy.network_policy,
     created_at: new Date(entry.updatedAt).toISOString(),
-    allowedMembers: intersectMembers(local?.allowedMembers ?? '*', uploaded?.members ?? '*'),
+    allowedMembers: intersectMembers(local?.allowedMembers ?? '*', cloudScope),
     ...(entry.expiresAt !== null ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
     ...(policy.migratedFrom ? { migratedFrom: policy.migratedFrom } : {}),
     source: 'cloud',

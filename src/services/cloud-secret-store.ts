@@ -33,10 +33,36 @@ export interface CloudSecretEntry {
   /** Epoch ms (cloud clock). */
   updatedAt: number;
   /**
-   * The cloud's network policy, when the cloud sends one (allow, confirm or
-   * deny). Optional: a cloud that omits it is read as giving no limit.
+   * The secret's policy as the dashboard saved it: allow, confirm or deny.
+   * Absent (an older cloud): read as confirm. Any other value: deny.
    */
-  networkPolicy?: string;
+  networkPolicy?: unknown;
+  /** True: linked to this device, every member of it may use the secret. */
+  deviceLinked?: unknown;
+  /** Cloud ids of this device's members the secret reaches; the allowed set when deviceLinked is false. */
+  members?: unknown;
+}
+
+export type ManifestPolicy = 'allow' | 'confirm' | 'deny';
+
+/** The policy a manifest entry gives: absent -> confirm (older cloud), unknown -> deny (fail closed). */
+export function manifestPolicy(entry: Pick<CloudSecretEntry, 'networkPolicy'>): ManifestPolicy {
+  const p = entry.networkPolicy;
+  if (p === undefined) return 'confirm';
+  return p === 'allow' || p === 'confirm' || p === 'deny' ? p : 'deny';
+}
+
+/** True when the entry carries a networkPolicy this device does not know (logged by the sync). */
+export function manifestPolicyUnknown(entry: Pick<CloudSecretEntry, 'networkPolicy'>): boolean {
+  const p = entry.networkPolicy;
+  return p !== undefined && p !== 'allow' && p !== 'confirm' && p !== 'deny';
+}
+
+/** True when the entry's scope fields are present but malformed (scope then allows nobody). */
+export function manifestScopeMalformed(entry: Pick<CloudSecretEntry, 'deviceLinked' | 'members'>): boolean {
+  const { deviceLinked: d, members: m } = entry;
+  if (d === undefined && m === undefined) return false;
+  return typeof d !== 'boolean' || !(Array.isArray(m) && m.every((x) => typeof x === 'string'));
 }
 
 interface Held {
@@ -108,6 +134,8 @@ export class CloudSecretStore {
   private readonly detachFile: string;
   private readonly now: () => number;
   private uploaded = new Map<string, UploadedSecret>();
+  /** Cloud member id -> local member name, for the members this device uploaded. */
+  private memberNames = new Map<string, string>();
   private readonly uploadStateFile: string;
   /** Set while the upload state file exists but cannot be read: no cloud value resolves (fail closed). */
   private stateError: UploadStateUnreadableError | null = null;
@@ -125,6 +153,7 @@ export class CloudSecretStore {
     try {
       const state = readUploadState(this.uploadStateFile);
       this.uploaded = new Map(Object.entries(state.secrets.uploaded));
+      this.memberNames = new Map(Object.values(state.members).filter((m) => m.cloudId).map((m) => [m.cloudId as string, m.name]));
       this.stateError = null;
     } catch (err) {
       if (!(err instanceof UploadStateUnreadableError)) throw err;
@@ -150,6 +179,30 @@ export class CloudSecretStore {
   /** Records (in memory) the policy a secret was uploaded with; the upload state file holds it across restarts. */
   rememberUploaded(id: string, rec: UploadedSecret): void {
     this.uploaded.set(id, rec);
+  }
+
+  /** Records (in memory) a member this device uploaded; the upload state file holds it across restarts. */
+  rememberMember(cloudId: string, name: string): void {
+    this.memberNames.set(cloudId, name);
+  }
+
+  /**
+   * The member scope the cloud gives an entry, as local member names:
+   * deviceLinked true -> every member ('*'); false -> the listed members this
+   * device can name (an id it cannot map is left out, so it allows fewer, not
+   * more; an empty list allows nobody). Malformed fields allow nobody. An
+   * older cloud that sends neither field: every member of this device.
+   */
+  manifestScope(entry: CloudSecretEntry): string[] | '*' {
+    if (entry.deviceLinked === undefined && entry.members === undefined) return '*';
+    if (manifestScopeMalformed(entry)) return [];
+    if (entry.deviceLinked === true) return '*';
+    const names: string[] = [];
+    for (const id of entry.members as string[]) {
+      const n = this.memberNames.get(id);
+      if (n !== undefined && !names.includes(n)) names.push(n);
+    }
+    return names;
   }
 
   /** True once a manifest was applied since the last clear. */

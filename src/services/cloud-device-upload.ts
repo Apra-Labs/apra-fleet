@@ -262,7 +262,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
   }
 
-  async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[]): Promise<UploadOutcome> {
+  async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, name: string) => void): Promise<UploadOutcome> {
     for (const a of agents) {
       const sig = `${a.friendlyName}\n${a.workFolder}`;
       const rec = state.members[a.id];
@@ -276,6 +276,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const id = r.body?.id;
       if ((r.status === 201 || r.status === 200) && typeof id === 'string') {
         state.members[a.id] = { name: a.friendlyName, sig, cloudId: id };
+        memberAdded(id, a.friendlyName);
         deps.log(`cloud upload: member ${a.friendlyName} added to the workspace (it stays on this device)`);
       } else {
         const e = errorOf(r);
@@ -526,7 +527,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const state = readUploadState(stateFile);
       let agents: Agent[] = [];
       try { agents = deps.listAgents(); } catch { agents = []; }
-      let out = await uploadMembers(c, state, agents);
+      let out = await uploadMembers(c, state, agents, (id, n) => ctx.store.rememberMember(id, n));
       if (out !== 'done') return out;
       out = await uploadRepositories(c, state, agents);
       if (out !== 'done') return out;

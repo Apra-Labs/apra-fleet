@@ -19,8 +19,12 @@ export interface FakeSecret {
   expiresAt: number | null;
   /** The value route refuses it with this code (403). */
   refuse?: string;
+  /** The dashboard policy (default confirm, as a legacy row reports). Any string, to test unknown values. */
   networkPolicy?: string;
-  members?: string[];
+  /** Default true. */
+  deviceLinked?: unknown;
+  /** This device's member ids the secret reaches. */
+  members?: unknown;
   /** The owner turned device updates off for it. */
   devicesMayUpdate?: boolean;
 }
@@ -59,6 +63,8 @@ export interface FakeCloud {
   setLocked: (locked: boolean) => void;
   /** A secret a device creates is left out of the next `pulls` manifest pulls (index lag). */
   setManifestLag: (pulls: number) => void;
+  /** The manifest leaves out networkPolicy, deviceLinked and members (an older cloud). */
+  setLegacyManifest: (on: boolean) => void;
   /** Device writes received, in order. */
   writes: FakeWrite[];
   faults: FakeFault[];
@@ -76,9 +82,11 @@ export interface FakeCloud {
 export const FAKE_CREDENTIAL = 'fake-device-credential';
 export const FAKE_WS = 'ws-fake';
 
-function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false) {
+function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false, legacy = false) {
   const entries = [...secrets.values()].filter((x) => !hidden(x.id))
-    .map(({ id, name, kind, valueVersion, expiresAt, updatedAt }) => ({ id, name, kind, valueVersion, expiresAt, updatedAt }))
+    .map(({ id, name, kind, valueVersion, expiresAt, updatedAt, networkPolicy, deviceLinked, members }) => (legacy
+      ? { id, name, kind, valueVersion, expiresAt, updatedAt }
+      : { id, name, kind, networkPolicy: networkPolicy ?? 'confirm', deviceLinked: deviceLinked ?? true, members: members ?? [], valueVersion, expiresAt, updatedAt }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const manifestVersion = crypto.createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 32);
   return { manifestVersion, secrets: entries };
@@ -94,6 +102,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   const sockets = new Set<WebSocket>();
   let locked = false;
   let lag = 0;
+  let legacyManifest = false;
   const visibleAfter = new Map<string, number>();
   const writes: FakeWrite[] = [];
   const faults: FakeFault[] = [];
@@ -115,7 +124,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
       hits.manifest++;
       ifNoneMatch = req.headers['if-none-match'] as string | undefined;
-      const m = manifestOf(secrets, (sid) => (visibleAfter.get(sid) ?? 0) >= hits.manifest);
+      const m = manifestOf(secrets, (sid) => (visibleAfter.get(sid) ?? 0) >= hits.manifest, legacyManifest);
       const etag = `"${m.manifestVersion}"`;
       if (ifNoneMatch === etag) { hits.manifest304++; res.writeHead(304, { etag }).end(); return; }
       res.writeHead(200, { 'content-type': 'application/json', etag });
@@ -175,7 +184,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       const ms = (body.members as string[] | undefined) ?? [];
       if (ms.length > 20 || ms.some((m) => ![...members.values()].some((x) => x.id === m))) { err(res, 400, 'invalid_request', 'members'); return; }
       const sid = `up-${++seq}`;
-      const s: FakeSecret = { id: sid, name, kind: 'static', valueVersion: 1, value: String(body.value), updatedAt: Date.now() + 1, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null, networkPolicy: (body.networkPolicy as string) ?? 'confirm', members: ms };
+      const s: FakeSecret = { id: sid, name, kind: 'static', valueVersion: 1, value: String(body.value), updatedAt: Date.now() + 1, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null, networkPolicy: (body.networkPolicy as string) ?? 'confirm', deviceLinked: true, members: ms };
       secrets.set(sid, s);
       if (lag > 0) visibleAfter.set(sid, hits.manifest + lag);
       reply = [201, { id: sid, name, kind: 'static', networkPolicy: s.networkPolicy, valueVersion: 1, createdByType: 'device' }];
@@ -236,6 +245,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     setHealthWsUrl: (u) => { healthWsUrl = u; },
     setLocked: (l) => { locked = l; },
     setManifestLag: (n) => { lag = n; },
+    setLegacyManifest: (on) => { legacyManifest = on; },
     writes,
     faults,
     corrupt,

@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+  realOpenSocket,
   startCloudSecretSync,
   startCloudSecretSyncIfEnabled,
   maybeStartCloudSecretSync,
@@ -22,7 +23,7 @@ import {
 } from '../src/services/cloud-secret-sync.js';
 import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, type DeviceUploader } from '../src/services/cloud-device-upload.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import { readUploadState } from '../src/services/cloud-upload-state.js';
+import { readUploadState, writeUploadState, emptyUploadState } from '../src/services/cloud-upload-state.js';
 import {
   credentialSet,
   credentialList,
@@ -693,6 +694,90 @@ describe('an unreadable upload state file fails closed', () => {
     expect(() => readUploadState(dir)).toThrow(dir);
     fs.writeFileSync(path.join(tmp, 'arr.json'), '[]');
     expect(() => readUploadState(path.join(tmp, 'arr.json'))).toThrow('not a JSON object');
+  });
+});
+
+describe('manifest policy and scope apply to every cloud secret', () => {
+  /** This device's members as the cloud knows them (as recorded when they were uploaded). */
+  function knownMembers(map: Record<string, string>): void {
+    const st = emptyUploadState();
+    for (const [name, cloudId] of Object.entries(map)) st.members[`id-${name}`] = { name, sig: name, cloudId };
+    writeUploadState(st, stateFile);
+    store = newStore();
+  }
+  function dash(id: string, name: string, over: Record<string, unknown> = {}): void {
+    cloud.secrets.set(id, { id, name, kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now() + 60_000, expiresAt: null, ...over } as any);
+  }
+
+  it('a dashboard-created deny secret is denied (network policy deny)', async () => {
+    dash('d1', 'DASH_DENY', { networkPolicy: 'deny' });
+    await start(null);
+    expect(await resolveCommandSecret('DASH_DENY', 'x')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny', allowedMembers: '*' } });
+  });
+
+  it('deviceLinked false: only the listed members; an unlisted or unknown member is refused', async () => {
+    knownMembers({ alice: 'c-alice', bob: 'c-bob' });
+    dash('d2', 'SCOPED_CLOUD', { networkPolicy: 'allow', deviceLinked: false, members: ['c-alice', 'c-unknown'] });
+    await start(null);
+    expect(await resolveCommandSecret('SCOPED_CLOUD', 'alice')).toMatchObject({ plaintext: VALUE, meta: { allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('SCOPED_CLOUD', 'bob')).toEqual({ denied: "Credential 'SCOPED_CLOUD' is not accessible to member 'bob'. Allowed: alice" });
+  });
+
+  it('deviceLinked false with an empty member list: nobody may use it', async () => {
+    knownMembers({ alice: 'c-alice' });
+    dash('d3', 'NOBODY', { networkPolicy: 'allow', deviceLinked: false, members: [] });
+    await start(null);
+    expect(await resolveCommandSecret('NOBODY', 'alice')).toEqual({ denied: "Credential 'NOBODY' is not accessible to member 'alice'. Allowed: none" });
+  });
+
+  it('deviceLinked true: every member, whatever members lists', async () => {
+    knownMembers({ alice: 'c-alice' });
+    dash('d4', 'LINKED', { networkPolicy: 'allow', deviceLinked: true, members: ['c-alice'] });
+    await start(null);
+    expect(await resolveCommandSecret('LINKED', 'anyone')).toMatchObject({ plaintext: VALUE, meta: { allowedMembers: '*', network_policy: 'allow' } });
+  });
+
+  it('intersection with a local scope: local [alice, bob] and cloud [alice, carol] -> alice only; local deny beats cloud allow', async () => {
+    knownMembers({ alice: 'c-alice', bob: 'c-bob', carol: 'c-carol' });
+    credentialSet('BOTH', 'local-older', true, 'deny', ['alice', 'bob']);
+    dash('d5', 'BOTH', { networkPolicy: 'allow', deviceLinked: false, members: ['c-alice', 'c-carol'] });
+    await start(null);
+    expect(await resolveCommandSecret('BOTH', 'alice')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny', allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('BOTH', 'bob')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('BOTH', 'carol')).toHaveProperty('denied');
+  });
+
+  it('a policy tightened in the dashboard takes effect at the changed signal, without a restart', async () => {
+    dash('d6', 'TIGHTEN_CLOUD', { networkPolicy: 'allow' });
+    handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
+    await until(() => store.lookup('TIGHTEN_CLOUD').status === 'found' && (store.lookup('TIGHTEN_CLOUD') as { value?: string }).value !== undefined);
+    expect(await resolveCommandSecret('TIGHTEN_CLOUD', 'x')).toMatchObject({ meta: { network_policy: 'allow' } });
+    (cloud.secrets.get('d6') as any).networkPolicy = 'deny';
+    (cloud.secrets.get('d6') as any).deviceLinked = false;
+    (cloud.secrets.get('d6') as any).members = [];
+    cloud.signal();
+    await until(() => (store.manifestNamed('TIGHTEN_CLOUD')[0]?.entry as any)?.networkPolicy === 'deny');
+    expect(await resolveCommandSecret('TIGHTEN_CLOUD', 'x')).toHaveProperty('denied');
+    expect(cloud.hits.health).toBe(1);
+  });
+
+  it('an older cloud without the fields: confirm (runs as allow with the confirm marker), every member', async () => {
+    cloud.setLegacyManifest(true);
+    dash('d7', 'LEGACY', {});
+    await start(null);
+    expect(await resolveCommandSecret('LEGACY', 'x')).toMatchObject({ meta: { network_policy: 'allow', migratedFrom: 'confirm', allowedMembers: '*' } });
+  });
+
+  it('an unknown policy value is deny and logged once (the value not printed); a malformed scope allows nobody', async () => {
+    dash('d8', 'ODD', { networkPolicy: 'block-everything' });
+    dash('d9', 'BADSCOPE', { networkPolicy: 'allow', deviceLinked: 'yes', members: [] });
+    await start(null);
+    await handle!.pull();
+    expect(await resolveCommandSecret('ODD', 'x')).toMatchObject({ meta: { network_policy: 'deny' } });
+    expect(logs.filter((l) => l.includes('cloud secret ODD: the cloud sent a network policy this device does not know; treated as deny'))).toHaveLength(1);
+    expect(logs.join('\n')).not.toContain('block-everything');
+    expect(await resolveCommandSecret('BADSCOPE', 'x')).toHaveProperty('denied');
+    expect(logs.join('\n')).toContain('cloud secret BADSCOPE: the cloud sent a member scope this device cannot read');
   });
 });
 

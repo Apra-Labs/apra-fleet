@@ -174,9 +174,14 @@ server start; restart the server after changing it.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
   local value was set). A newer cloud value never loosens a limit: its network policy is the
   stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
-  members are those in both. The device runs allow or deny; an effective confirm runs as allow
-  with the warning given for secrets stored with the removed confirm policy. A cloud secret with
-  no local secret and no policy known to the device is allow and all members.
+  members are those in both. With no local secret the cloud's alone apply. The device runs allow
+  or deny; an effective confirm runs as allow with the warning given for secrets stored with the
+  removed confirm policy.
+- The cloud's side comes with the list of attached secrets: the policy saved in the dashboard
+  (none sent by an older cloud: confirm; a value the device does not know: deny, reported in the
+  fleet log), and the member scope. A secret linked to the device may be used by every member; one
+  that reaches the device only through members may be used by those members only (none when the
+  list is empty). A dashboard edit takes effect at the next change signal, without a restart.
 - Output redaction covers cloud values the same as local ones.
 - Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
   that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a

@@ -19,7 +19,8 @@
  *    ignored. The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
  *    the gateway does not close an idle socket.
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
- *    {manifestVersion, secrets:[{id,name,kind,valueVersion,expiresAt,updatedAt}]}
+ *    {manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
+ *    valueVersion,expiresAt,updatedAt}]}
  *    with an ETag. Pulled once per (re)connect and on each changed signal;
  *    never on a timer.
  *  - POST {server}/v1/ws/{id}/device/secrets/{sid}/value -> {kind, value,
@@ -45,6 +46,8 @@ import { readDeviceCredentials, readCloudError } from './cloud-device.js';
 import {
   CloudSecretStore,
   cloudDeviceSyncEnabled,
+  manifestPolicyUnknown,
+  manifestScopeMalformed,
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
@@ -192,6 +195,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let connectedLogged = false;
   let failingLogged = false;
   let pulling: Promise<void> | null = null;
+  const policyWarned = new Set<string>();
+  const scopeWarned = new Set<string>();
   let pullAgain = false;
 
   const creds = () => deps.readCredentials();
@@ -364,7 +369,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     } else {
       const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { manifestVersion?: unknown; secrets?: unknown } | null;
       if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return false; }
-      toFetch = store.applyManifest(body.secrets.filter(isEntry));
+      const entries = body.secrets.filter(isEntry);
+      for (const e of entries) {
+        // Logged once per secret; the unknown value itself is not printed.
+        if (manifestPolicyUnknown(e) && !policyWarned.has(e.id)) { policyWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a network policy this device does not know; treated as deny`); }
+        if (manifestScopeMalformed(e) && !scopeWarned.has(e.id)) { scopeWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a member scope this device cannot read; no member may use it`); }
+      }
+      toFetch = store.applyManifest(entries);
       const tag = res.headers?.get?.('etag');
       etag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
     }
