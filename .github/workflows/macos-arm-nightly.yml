@@ -1,0 +1,53 @@
+name: macOS Apple silicon - full lane nightly
+
+# The full test lane (scripts/test-lanes.mjs) on an Apple silicon runner,
+# pinned to macos-15. ci.yml runs macOS on Intel for pull requests, the merge
+# queue and main, because Apple silicon hosted runners are scarce; this run is
+# where an Apple-silicon-only failure shows up.
+#
+# Not advisory: a test failure fails the run (red). The release cut requires
+# a green run on the release commit (docs/release-playbook.md); dispatch it
+# there with `gh workflow run macos-arm-nightly.yml --ref <tag or branch>`.
+#
+# Never cancelled by a newer run: the concurrency group is unique per run.
+# A run cancelled before any step started (no runner) is re-run by
+# macos-capacity-retry.yml; a test failure never is.
+#
+# A separate workflow rather than a schedule in ci.yml: a schedule there would
+# run every ci.yml job nightly, and ci.yml cancels in-progress runs per ref.
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  APRA_TEST_LANE: full
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos-arm:
+    name: test (macos-15 arm64, full lane)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Runner is Apple silicon
+        shell: bash
+        run: |
+          echo "uname -m: $(uname -m), RUNNER_ARCH: $RUNNER_ARCH"
+          [ "$(uname -m)" = arm64 ] || { echo "::error::expected an arm64 runner"; exit 1; }
+
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
+        with:
+          runner-label: macos-15

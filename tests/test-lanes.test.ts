@@ -254,4 +254,60 @@ describe('test lanes: CI wiring', () => {
       expect(body, `${job} must not be skipped on any event`).not.toMatch(/^    if:/m);
     }
   });
+
+  // Apple silicon hosted runners are scarce: per PR, in the merge queue and on
+  // main macOS runs on Intel; the full lane runs on Apple silicon nightly.
+  const jobBody = (src: string, job: string) => {
+    const start = src.indexOf(`\n  ${job}:\n`);
+    expect(start, `${job} job missing`).toBeGreaterThan(0);
+    const rest = src.slice(start + job.length + 5);
+    const next = rest.search(/^  [a-z-]+:$/m);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it('the macOS test job runs on Intel for every event (core and full lane), under the unchanged required check name', () => {
+    const body = jobBody(ci, 'test-macos');
+    // A literal label, not an expression: the same Intel runner for pull
+    // requests, the merge queue, pushes to main and workflow_dispatch.
+    expect(body).toMatch(/^    runs-on: macos-15-intel$/m);
+    expect(body).toContain('runner-label: macos-15-intel');
+    expect(ci).toContain('    name: build-and-test (macos-latest)\n    needs: test-macos\n    if: always()\n');
+    expect(jobBody(ci, 'build-and-test-macos')).toContain('[ "$RESULT" = success ] ||');
+  });
+
+  it('build-binary builds darwin-arm64 on macos-15 and darwin-x64 on macos-15-intel; regression.yml macOS legs pin macos-15', () => {
+    const bb = jobBody(ci, 'build-binary');
+    expect(bb).toContain('          - os: macos-15\n            binary: apra-fleet-installer-darwin-arm64\n');
+    expect(bb).toContain('          - os: macos-15-intel\n            binary: apra-fleet-installer-darwin-x64\n');
+    const reg = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'regression.yml'), 'utf8');
+    const macLabels = [...reg.matchAll(/\bmacos-[a-z0-9-]+/g)].map((m) => m[0]);
+    expect(macLabels.length).toBeGreaterThan(0);
+    expect(new Set(macLabels.filter((l) => !l.startsWith('macos-retry')))).toEqual(new Set(['macos-15']));
+    for (const src of [ci, reg]) expect(src).not.toMatch(/(?:os|runs-on): macos-latest\b/);
+  });
+
+  it('a re-run of an older run never publishes or prunes prereleases once the branch has moved on', () => {
+    const pre = jobBody(ci, 'prerelease');
+    const guard = pre.indexOf('      - name: This commit is still the branch head\n        id: head\n');
+    expect(guard).toBeGreaterThan(0);
+    expect(pre).toContain('gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha');
+    expect(pre).toContain('if [ "$HEAD_SHA" = "$GITHUB_SHA" ]; then');
+    for (const step of ['Publish the prerelease (draft, upload, then publish)', 'Prune older prereleases and stale drafts of this branch']) {
+      const at = pre.indexOf(`      - name: ${step}\n        if: steps.head.outputs.current == 'true'\n`);
+      expect(at, `${step} must be gated on the head check`).toBeGreaterThan(guard);
+    }
+  });
+
+  it('the nightly runs the full lane on Apple silicon macos-15, on a schedule and on dispatch, never cancelled', () => {
+    const nightly = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'macos-arm-nightly.yml'), 'utf8');
+    expect(nightly).toMatch(/^on:\n  schedule:\n    - cron: '[^']+'\n  workflow_dispatch:\n/m);
+    expect(nightly).toMatch(/^env:\n  APRA_TEST_LANE: full\n/m);
+    expect(nightly).toContain('  group: ${{ github.workflow }}-${{ github.run_id }}\n  cancel-in-progress: false\n');
+    const body = jobBody(nightly, 'test-macos-arm');
+    expect(body).toMatch(/^    runs-on: macos-15$/m);
+    expect(body).toContain('uses: ./.github/actions/build-and-test');
+    expect(body).toContain('[ "$(uname -m)" = arm64 ]');
+    // Not advisory: a test failure fails the run.
+    expect(nightly).not.toContain('continue-on-error');
+  });
 });

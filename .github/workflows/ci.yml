@@ -27,13 +27,16 @@ on:
 # Each push to main gets its own group and is never cancelled: its full test
 # lane is the check that catches what the per-PR core lane leaves out, so a
 # later merge must not cancel (or, as a pending run, replace) it.
+# A push-to-main run that lost a macOS job to runner capacity (cancelled
+# before any step ran) is re-run by macos-capacity-retry.yml.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
-# queue; full (every test file, every OS) for pushes to main, stabilize_*
-# and tags; the chosen input for workflow_dispatch.
+# queue; full (every test file, every OS; macOS on Intel) for pushes to main,
+# stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
+# on Apple silicon runs nightly in macos-arm-nightly.yml.
 env:
   APRA_TEST_LANE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'core' || (inputs.lane || 'full') }}
 
@@ -170,9 +173,14 @@ jobs:
             exit 1
           fi
 
+  # macOS runs on Intel for every event (pull requests, the merge queue,
+  # pushes to main): Apple silicon hosted runners are scarce, and a job
+  # cancelled for want of one ejects a PR from the merge queue. The full lane
+  # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
+  # keeps its name, build-and-test (macos-latest), below.
   test-macos:
-    name: test (macos-latest)
-    runs-on: macos-latest
+    name: test (macos-15-intel)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -183,7 +191,7 @@ jobs:
       - name: Build and test
         uses: ./.github/actions/build-and-test
         with:
-          runner-label: macos-latest
+          runner-label: macos-15-intel
 
   test-windows:
     name: test (windows-latest, shard ${{ matrix.shard }}/2)
@@ -349,7 +357,8 @@ jobs:
           # an arm64 node, so package-sea.mjs names the output linux-arm64.
           - os: ubuntu-24.04-arm
             binary: apra-fleet-installer-linux-arm64
-          - os: macos-latest
+          # Apple silicon, pinned to macos-15 rather than the moving macos-latest.
+          - os: macos-15
             binary: apra-fleet-installer-darwin-arm64
           # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
           # is retired). The runner's own setup-node installs an x64 node, which
@@ -893,7 +902,25 @@ jobs:
           cat BUILD_INFO SHA256SUMS
           ls -l
 
+      # A re-run of an older run (macos-capacity-retry.yml, or by hand) can
+      # reach this point after a newer commit's run: it must not publish a
+      # stale prerelease or prune the newer ones. Publish only while this
+      # commit is still the head of its branch.
+      - name: This commit is still the branch head
+        id: head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [ "$HEAD_SHA" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_REF_NAME has moved on to $HEAD_SHA; not publishing a prerelease of $GITHUB_SHA"
+          fi
+
       - name: Publish the prerelease (draft, upload, then publish)
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -937,6 +964,7 @@ jobs:
           echo "Published prerelease $TAG"
 
       - name: Prune older prereleases and stale drafts of this branch
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -14,6 +14,9 @@ name: Regression - install/upgrade proof
 # the idle supervisor itself) and RBS (the rollback's reinstall refuses with
 # E-FLEET-SE-RUNNING under a supervisor, then succeeds once it is stopped).
 #
+# macOS legs run on Apple silicon pinned to macos-15, the image ci.yml builds
+# the shipped darwin-arm64 installer on.
+#
 # Runner-minute caps: every job that can land on a macOS runner has an explicit
 # timeout-minutes, because macOS runners starved on the nightlies of 11-18,
 # 11-19 and 11-23 and an uncapped job holds the whole run open (the default
@@ -63,7 +66,7 @@ jobs:
         include:
           - os: ubuntu-latest
             binary: apra-fleet-installer-linux-x64
-          - os: macos-latest
+          - os: macos-15
             binary: apra-fleet-installer-darwin-arm64
           # windows-2022 (VS 17), not windows-latest (VS 18): node-gyp can't
           # detect VS 18. Same pin as ci.yml build-binary.
@@ -137,12 +140,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022, macos-latest]
+        os: [ubuntu-latest, windows-2022, macos-15]
         pass: [A, B, U, U2]
         include:
           - os: ubuntu-latest
             binary: apra-fleet-installer-linux-x64
-          - os: macos-latest
+          - os: macos-15
             binary: apra-fleet-installer-darwin-arm64
           - os: windows-2022
             binary: apra-fleet-installer-win-x64.exe
@@ -356,7 +359,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022, macos-latest]
+        os: [ubuntu-latest, windows-2022, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
