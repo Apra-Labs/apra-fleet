@@ -116,8 +116,9 @@ export const UBUNTU_ONLY_IN_CORE_VITEST = [
 /**
  * vitest files that never run alongside another file. vitest runs every other
  * file in parallel, each with its own HOME and fleet data dir (tests/setup.ts);
- * these share something per-file isolation cannot separate. They run one at a
- * time, after the parallel files (vitest.config.ts, project "serial").
+ * these share something per-file isolation cannot separate, or time a
+ * real-time deadline that CPU contention breaks. They run one at a time, after
+ * the parallel files (vitest.config.ts, project "serial").
  * tests/test-lanes.test.ts fails an entry that matches no file.
  */
 export const SERIAL_VITEST = [
@@ -127,6 +128,7 @@ export const SERIAL_VITEST = [
     { file: 'tests/auth-socket.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+    { file: 'tests/knowledge/embedder.test.ts', reason: 'a 150 ms real-time watchdog on a CPU-bound worker thread; CPU contention from parallel files trips it' },
 ];
 
 /** The serial vitest files (SERIAL_VITEST). */
