@@ -128,6 +128,8 @@ export const SERIAL_VITEST = [
     { file: 'tests/auth-socket.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+    { file: 'tests/msys-leak-guard.test.ts', reason: 'copies all of Git usr/bin in a 10 s beforeAll; under parallel load on Windows that copy timed out' },
+    { file: 'tests/strategy-gitbash-local-exec.test.ts', reason: 'kills a Git Bash loop by process tree; under parallel load an MSYS fork child escaped the kill and outlived the run' },
     { file: 'tests/knowledge/embedder.test.ts', reason: 'a 150 ms real-time watchdog on a CPU-bound worker thread; CPU contention from parallel files trips it' },
     { file: 'tests/knowledge/embedding-profiles-store.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
     { file: 'tests/knowledge/kb-model-download-network.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },
