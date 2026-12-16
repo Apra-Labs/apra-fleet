@@ -275,6 +275,29 @@ describe('test lanes: CI wiring', () => {
     expect(jobBody(ci, 'build-and-test-macos')).toContain('[ "$RESULT" = success ] ||');
   });
 
+  it('build-binary builds darwin-arm64 on macos-15 and darwin-x64 on macos-15-intel; regression.yml macOS legs pin macos-15', () => {
+    const bb = jobBody(ci, 'build-binary');
+    expect(bb).toContain('          - os: macos-15\n            binary: apra-fleet-installer-darwin-arm64\n');
+    expect(bb).toContain('          - os: macos-15-intel\n            binary: apra-fleet-installer-darwin-x64\n');
+    const reg = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'regression.yml'), 'utf8');
+    const macLabels = [...reg.matchAll(/\bmacos-[a-z0-9-]+/g)].map((m) => m[0]);
+    expect(macLabels.length).toBeGreaterThan(0);
+    expect(new Set(macLabels.filter((l) => !l.startsWith('macos-retry')))).toEqual(new Set(['macos-15']));
+    for (const src of [ci, reg]) expect(src).not.toMatch(/(?:os|runs-on): macos-latest\b/);
+  });
+
+  it('a re-run of an older run never publishes or prunes prereleases once the branch has moved on', () => {
+    const pre = jobBody(ci, 'prerelease');
+    const guard = pre.indexOf('      - name: This commit is still the branch head\n        id: head\n');
+    expect(guard).toBeGreaterThan(0);
+    expect(pre).toContain('gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha');
+    expect(pre).toContain('if [ "$HEAD_SHA" = "$GITHUB_SHA" ]; then');
+    for (const step of ['Publish the prerelease (draft, upload, then publish)', 'Prune older prereleases and stale drafts of this branch']) {
+      const at = pre.indexOf(`      - name: ${step}\n        if: steps.head.outputs.current == 'true'\n`);
+      expect(at, `${step} must be gated on the head check`).toBeGreaterThan(guard);
+    }
+  });
+
   it('the nightly runs the full lane on Apple silicon macos-15, on a schedule and on dispatch, never cancelled', () => {
     const nightly = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'macos-arm-nightly.yml'), 'utf8');
     expect(nightly).toMatch(/^on:\n  schedule:\n    - cron: '[^']+'\n  workflow_dispatch:\n/m);

@@ -902,7 +902,25 @@ jobs:
           cat BUILD_INFO SHA256SUMS
           ls -l
 
+      # A re-run of an older run (macos-capacity-retry.yml, or by hand) can
+      # reach this point after a newer commit's run: it must not publish a
+      # stale prerelease or prune the newer ones. Publish only while this
+      # commit is still the head of its branch.
+      - name: This commit is still the branch head
+        id: head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [ "$HEAD_SHA" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_REF_NAME has moved on to $HEAD_SHA; not publishing a prerelease of $GITHUB_SHA"
+          fi
+
       - name: Publish the prerelease (draft, upload, then publish)
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -946,6 +964,7 @@ jobs:
           echo "Published prerelease $TAG"
 
       - name: Prune older prereleases and stale drafts of this branch
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
