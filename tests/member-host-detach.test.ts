@@ -15,6 +15,10 @@ import {
   supervisorTaskCreateRunCommand, SUPERVISOR_TASK_NAME, supervisorStartCommand, detachedLaunchCommand, launchedPid, SUPERVISOR_START_MAX_CHARS,
 } from './integration/member-host/lib/commands.mjs';
 
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
 describe('member-host detach pass (DS)', () => {
   const node = 'C:\\node\\node.exe';
   const home = 'C:\\Users\\mh';
@@ -55,12 +59,14 @@ describe('member-host detach pass (DS)', () => {
   // serve.mjs that prints the started line: the evidence file must receive it.
   it.runIf(process.platform === 'win32')('the DS launch writes the launcher output to the evidence file (real launch, stub serve.mjs)', async () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mh-ds-')));
+    let launched: number | null = null;
     try {
       const serve = path.join(dir, 'serve.mjs');
       fs.writeFileSync(serve, "console.log('supervisor started: pid 4242, port ' + process.argv.slice(2).join(' '));\n");
       const launch = detachedLaunchCommand(detachSupervisorCommandLine({ node: process.execPath, serve, home: dir }), dir);
       const r = spawnSync(launch, { shell: true, encoding: 'utf8' });
-      expect(launchedPid(r.stdout)).not.toBeNull();
+      launched = launchedPid(r.stdout);
+      expect(launched).not.toBeNull();
       const file = path.join(dir, DETACH_LAUNCH_OUT);
       let text = '';
       for (let i = 0; i < 100 && !/supervisor started/.test(text); i += 1) {
@@ -71,6 +77,10 @@ describe('member-host detach pass (DS)', () => {
       expect(text).toContain('--detach --port 8787');
       expect(parseDetachEvidence(`LAUNCHER-OUTPUT-BEGIN\n${text}\nLAUNCHER-OUTPUT-END`).childPid).toBe(4242);
     } finally {
+      // The detached launcher (cwd = dir) can still be running after the file
+      // has its text, most often on a loaded host: wait for it to exit, or
+      // Windows refuses to remove its cwd (EBUSY).
+      for (let i = 0; launched && i < 150 && alive(launched); i += 1) await new Promise(res => setTimeout(res, 200));
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);

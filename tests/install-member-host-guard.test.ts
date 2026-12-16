@@ -256,10 +256,12 @@ describe('deploy on a member host keeps a member install of the deployed build',
     expect(kills).toEqual([]);
 
     // 4. Nothing was written outside the sandbox: this test's sandbox root, or
-    // the per-run temp data dir tests/setup.ts provides (paths that modules
-    // resolve at load time, e.g. the service notice, land there).
+    // the per-file temp data dir tests/setup.ts provides inside the run
+    // sandbox (paths that modules resolve at load time, e.g. the service
+    // notice, land there).
     const runDataDir = key(savedEnv.APRA_FLEET_DATA_DIR!);
-    expect(runDataDir).toContain('apra-fleet-test-data');
+    expect(runDataDir.startsWith(`${key(process.env.APRA_TEST_SANDBOX_ROOT!)}/`)).toBe(true);
+    expect(runDataDir.endsWith('/fleet-data')).toBe(true);
     const touched = touchedPaths();
     expect(touched.length).toBeGreaterThan(0);
     const outside = touched.filter(p => !p.startsWith(`${SANDBOX}/`) && p !== runDataDir && !p.startsWith(`${runDataDir}/`));
