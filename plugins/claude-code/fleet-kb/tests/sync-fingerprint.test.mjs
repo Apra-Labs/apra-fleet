@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = 'tests/sync-fingerprint.test.mjs';
 export const INTERIM_SENTENCE = ' Interim until apra-fleet 0.4.7 ships this plugin built in; then `apra-fleet install` replaces it.';
-const PINNED = '71b4b91595404df6';
+const PINNED = '4bf775207e353b7c';
 
 function files(dir, base = '') {
   const out = [];

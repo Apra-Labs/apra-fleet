@@ -1,17 +1,22 @@
 ---
 name: kb
-description: "How to use apra-fleet's knowledge bank (the mcp__apra-fleet__kb_* tools) well in an interactive session: when to kb_query, kb_query versus kb_session_prime, how to write a good kb_capture and what never to capture, what to do when an entry is wrong, and what each kb_* error means (E-SELF-NOT-A-REPO, E-SELF-NO-REMOTE, E-KB-HTTP-AUTH and its reasons, E-KB-HTTP-UNREACHABLE, E-KB-HTTP-UNSUPPORTED, E-KB-OFF, E-NO-BASIS, E-BASIS-MISSING-FILES and others). Also explains KB setup and KB scope. Use when the user asks about the knowledge bank, KB recall or capture, a kb_* tool fails, or before capturing an entry."
+description: "How to use apra-fleet's knowledge bank (its kb_* MCP tools) well in an interactive session: when to kb_query, kb_query versus kb_session_prime, how to write a good kb_capture and what never to capture, what to do when an entry is wrong, and what each kb_* error means (E-SELF-NOT-A-REPO, E-SELF-NO-REMOTE, E-KB-HTTP-AUTH and its reasons, E-KB-HTTP-UNREACHABLE, E-KB-HTTP-UNSUPPORTED, E-KB-OFF, E-NO-BASIS, E-BASIS-MISSING-FILES and others). Also explains KB setup and KB scope. Use when the user asks about the knowledge bank, KB recall or capture, a kb_* tool fails, or before capturing an entry."
 ---
 
 # Using the apra-fleet knowledge bank
 
-The session-start note from this plugin gives the short rules and this session's KB scope. This
-guide is the detail behind them. If the user's own instructions (CLAUDE.md or the prompt) give a
-KB procedure, that procedure wins.
+The short rules may already be in this session's context: apra-fleet sends them as MCP server
+instructions to interactive sessions (on builds that have it), and in Claude Code the fleet-kb plugin's session-start note
+adds this session's KB scope. This guide is the detail behind them. If the user's own instructions
+(their agent instructions file, such as AGENTS.md or CLAUDE.md, or the prompt) give a KB procedure,
+that procedure wins.
+
+Tool names below are the apra-fleet MCP server's (`kb_query`, `version`, ...). Each client shows
+them its own way; in Claude Code, for example, `kb_query` is `mcp__apra-fleet__kb_query`.
 
 ## Check apra-fleet first
 
-**Requires apra-fleet 0.4.6 or later.** Call `mcp__apra-fleet__version` once. It answers like
+**Requires apra-fleet 0.4.6 or later.** Call apra-fleet's `version` tool once. It answers like
 `apra-fleet v0.4.6_<build>`. If the tool is missing, or the version is below 0.4.6, stop: tell the
 user to install or upgrade apra-fleet
 (https://github.com/Apra-Labs/apra-fleet/blob/main/docs/install.md) and do not work around it.
@@ -21,29 +26,31 @@ this guide says how to recognise it (an error code or reason, a field in a tool'
 that exists), never a version number. When a fleet error message ends with a `Remediation:`
 sentence, that sentence is written for the installed build: relay it as it is.
 
-## Two copies of this plugin
+## Claude Code only: two copies of the fleet-kb plugin
 
-This plugin is published in a plugin marketplace as `fleet-kb@apra` and is also installed by
-`apra-fleet install` as `fleet-kb@apra-fleet-local`. Claude Code loads only one plugin of a given
-name, so when both are installed the one installed first wins. This skill's folder is
-`${CLAUDE_SKILL_DIR}`. If that folder is not inside `~/.apra-fleet/claude-plugins/` and
-`~/.apra-fleet/claude-plugins/fleet-kb/` exists, apra-fleet's own copy is installed and this
-interim copy is shadowing it: tell the user once to run `claude plugin uninstall fleet-kb@apra`
-in their terminal. The session-start note says the same. Never run it yourself.
+Skip this section in any other client, and in Claude Code when this skill is not `/fleet-kb:kb`.
+The fleet-kb plugin is published in a plugin marketplace as `fleet-kb@apra` and is also installed
+by `apra-fleet install` as `fleet-kb@apra-fleet-local`. Claude Code loads only one plugin of a
+given name, so when both are installed the one installed first wins. This skill's folder is
+`${CLAUDE_SKILL_DIR}`. If that folder is not inside `~/.apra-fleet/claude-plugins/`, has no
+`apra-fleet-local` folder in its path, and `~/.apra-fleet/claude-plugins/fleet-kb/` exists,
+apra-fleet's own copy is installed and this interim copy is shadowing it: tell the user once to
+run `claude plugin uninstall fleet-kb@apra` in their terminal. The session-start note says the
+same. Never run it yourself.
 
 ## Scope: which KB a call uses
 
 No kb_* tool takes a repository or path argument. Passing `repo`, `repo_path` or
 `repo_remote_url` is refused with `E-SCOPE-KEY-REMOVED`. Fleet decides the scope from the session:
 
-1. An interactive session is scoped to the folder Claude Code was opened in: the git repository
+1. An interactive session is scoped to the folder the agent CLI was opened in: the git repository
    that folder sits in, at its top level, which must have an `origin` remote. A subfolder of a
    repository works.
 2. A folder that is in no git repository fails every kb_* call with `E-SELF-NOT-A-REPO`. A
    repository without `origin` fails with `E-SELF-NO-REMOTE`. A parent folder that is itself
    inside a repository is scoped, without any error, to that outer repository.
 3. `cd` inside the session does not change the scope. One session serves one repository; to work
-   on several, open one session per repository (`claude agents` shows them side by side).
+   on several, open one session per repository (in Claude Code, `claude agents` shows them side by side).
 4. Over a remote HTTP KB provider, fleet sends the repository as its normalised origin
    (`host/path`, no credentials), plus the current commit and branch. Reads are usually limited to
    that repository by the provider.
@@ -144,7 +151,7 @@ Fleet's messages end with a `Remediation:` sentence. Relay it; do not try to wor
 
 | # | Code | Meaning | What to do |
 |---|---|---|---|
-| 1 | `E-SELF-NOT-A-REPO` | The session's folder is in no git repository | Stop using kb_* here; the user opens Claude Code inside the repository |
+| 1 | `E-SELF-NOT-A-REPO` | The session's folder is in no git repository | Stop using kb_* here; the user opens the agent CLI inside the repository |
 | 2 | `E-SELF-NO-REMOTE` | The repository has no `origin` remote | Stop using kb_* here; tell the user. Code tools still work |
 | 3 | `E-SELF-NO-WORKFOLDER` | Fleet could not read the session's folders, or none is on this machine | If the message says asking the client failed, retry once; otherwise tell the user |
 | 4 | `E-SCOPE-KEY-REMOVED` | A call passed `repo`, `repo_path` or `repo_remote_url` | Drop the key; scope comes from the session |

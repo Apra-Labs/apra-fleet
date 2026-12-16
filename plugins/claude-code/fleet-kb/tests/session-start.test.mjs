@@ -17,7 +17,8 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   normaliseRepositoryRemote, resolveScope, renderContext, buildOutput, runGit, findGit, hookMode,
-  isBuiltinCopy, builtinInstalled, interimNotice, builtinPluginsDir,
+  isBuiltinCopy, builtinInstalled, interimNotice, builtinPluginsDir, serverSendsRules,
+  kbRules, serverInstructions, SERVER_INSTRUCTIONS_MAX,
   PLUGIN_VERSION, RULES_VERSION, MAX_CHARS, INTERIM_NOTICE,
 } from '../hooks/session-start.mjs';
 
@@ -433,6 +434,76 @@ describe('skill (version-neutral)', () => {
 // ---------------------------------------------------------------------------
 // Interim marketplace copy versus apra-fleet's built-in copy.
 // ---------------------------------------------------------------------------
+describe('entry guard', () => {
+  test('the hook runs when started through a symlink or junction to its folder', () => {
+    const link = path.join(tmp, 'linked-hooks');
+    fs.symlinkSync(path.dirname(HOOK), link, process.platform === 'win32' ? 'junction' : 'dir');
+    const r = spawnSync(process.execPath, [path.join(link, 'session-start.mjs')], {
+      input: JSON.stringify({ cwd: dirs.repo }), env: cleanEnv(), cwd: tmp, encoding: 'utf8', timeout: 20000, windowsHide: true,
+    });
+    assert.equal(r.status, 0);
+    assert.match(contextOf(r.stdout), /^KB scope for this session: /m);
+  });
+});
+
+describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart hook)', () => {
+  const steps = (out) => JSON.parse(out).injectSteps;
+  test('says the scope only, as an injectSteps system message, from the input cwd', () => {
+    const out = buildOutput({ cwd: dirs.repo, hookEventName: 'SessionStart' }, cleanEnv(), {}, 'agy');
+    const text = steps(out)[0].systemMessage.systemMessage;
+    assert.match(text, /^KB scope for this session: example\.invalid\/acme\/widgets/m);
+    assert.doesNotMatch(text, /^[1-6]\. /m);
+    assert.doesNotMatch(text, /claude/i);
+  });
+
+  test('falls back to workspacePaths, and its no-scope warnings name no client', () => {
+    const text = steps(buildOutput({ workspacePaths: [dirs.plain] }, cleanEnv(), {}, 'agy'))[0].systemMessage.systemMessage;
+    assert.match(text, /E-SELF-NOT-A-REPO/);
+    assert.match(text, /open the agent CLI inside the repository/);
+    assert.doesNotMatch(text, /claude/i);
+  });
+
+  test('off switches and a missing fleet data dir still silence it', () => {
+    assert.equal(buildOutput({ cwd: dirs.repo }, cleanEnv({ FLEET_KB_HOOK: 'off' }), {}, 'agy'), '');
+    assert.equal(buildOutput({ cwd: dirs.repo }, cleanEnv({ APRA_FLEET_DATA_DIR: path.join(tmp, 'absent') }), {}, 'agy'), '');
+  });
+
+  test('the hook process honours --format=agy', () => {
+    const r = spawnSync(process.execPath, [HOOK, '--format=agy'], { input: JSON.stringify({ cwd: dirs.repo }), env: cleanEnv(), cwd: tmp, encoding: 'utf8', timeout: 20000, windowsHide: true });
+    assert.equal(r.status, 0);
+    assert.match(steps(r.stdout)[0].systemMessage.systemMessage, /^KB scope for this session: /m);
+  });
+});
+
+describe('server instructions (sent by apra-fleet to every interactive session)', () => {
+  test('stay under the cap with every rule, and name no client or plugin command', () => {
+    const text = serverInstructions();
+    assert.ok(text.length <= SERVER_INSTRUCTIONS_MAX, `${text.length} chars`);
+    assert.equal(SERVER_INSTRUCTIONS_MAX, 2000);
+    assert.match(text, /^6\. Never call kb_promote/m);
+    assert.doesNotMatch(text, /shortened/);
+    assert.doesNotMatch(text, /claude|codex|copilot|gemini|antigravity|opencode|mcp__|\/fleet-kb:/i);
+    assert.match(text, /the fleet-kb skill/);
+  });
+
+  test('carry the same rules as the hook: only the instructions file and skill names differ', () => {
+    const hook = kbRules();
+    const server = kbRules({ instructionsFile: 'X', skill: 'Y' });
+    assert.deepEqual(server.core.slice(1), hook.core.slice(1));
+    assert.deepEqual(server.optional.slice(0, -1), hook.optional.slice(0, -1));
+    const hookText = renderContext({ kind: 'repo', folder: '/r', repository: 'h/o/r' });
+    for (const rule of hook.core.slice(1)) assert.ok(hookText.includes(rule));
+    for (const rule of hook.core.slice(1)) assert.ok(serverInstructions().includes(rule));
+  });
+
+  test('a tight cap drops optional rules first and says so', () => {
+    const text = serverInstructions(1600);
+    assert.ok(text.length <= 1600);
+    assert.match(text, /^3\. Capture/m);
+    assert.match(text, /rules shortened to fit; the fleet-kb skill has all of them/);
+  });
+});
+
 describe('interim copy hand-over', () => {
   function layBuiltin(home, { listed = true } = {}) {
     const dir = builtinPluginsDir(home);
@@ -475,18 +546,33 @@ describe('interim copy hand-over', () => {
     assert.match(INTERIM_NOTICE, /claude plugin uninstall fleet-kb@apra$/);
   });
 
-  test('the notice keeps the scope and rules, is not dropped by the cap, and appears in the no-scope warning too', () => {
+  test('the notice keeps the scope, is not dropped by the cap, and appears in the no-scope warning too', () => {
     const home = mkdir('home-output');
     layBuiltin(home);
-    const withRules = contextOf(buildOutput({ cwd: dirs.repo }, cleanEnv(), { pluginRoot: interimRoot(), home }));
-    assert.ok(withRules.includes(INTERIM_NOTICE));
-    assert.match(withRules, /^6\. /m);
+    const withScope = contextOf(buildOutput({ cwd: dirs.repo }, cleanEnv(), { pluginRoot: interimRoot(), home }));
+    assert.ok(withScope.includes(INTERIM_NOTICE));
+    assert.match(withScope, /^KB scope for this session: example\.invalid\/acme\/widgets/m);
     const capped = renderContext({ kind: 'repo', folder: '/r', repository: 'h/o/r' }, { notice: INTERIM_NOTICE, cap: 1200 });
     assert.ok(capped.includes(INTERIM_NOTICE));
     const warn = contextOf(buildOutput({ cwd: dirs.plain }, cleanEnv(), { pluginRoot: interimRoot(), home }));
     assert.ok(warn.includes(INTERIM_NOTICE));
     const builtin = contextOf(buildOutput({ cwd: dirs.repo }, cleanEnv(), { pluginRoot: path.join(builtinPluginsDir(home), 'fleet-kb'), home }));
     assert.ok(!builtin.includes(INTERIM_NOTICE));
+  });
+
+  test('once apra-fleet sends the rules as server instructions, the hook says the scope but never the rules', () => {
+    const home = mkdir('home-dedupe');
+    const interimAlone = contextOf(buildOutput({ cwd: dirs.repo }, cleanEnv(), { pluginRoot: interimRoot(), home }));
+    assert.match(interimAlone, /^2\. Recall/m); // an older apra-fleet: the hook is the only source of the rules
+    const builtinRoot = layBuiltin(home);
+    assert.equal(serverSendsRules(interimRoot(), home), true);
+    const builtinCache = path.join(tmp, 'claude', 'plugins', 'cache', 'apra-fleet-local', 'fleet-kb', '0.1.0');
+    assert.equal(serverSendsRules(builtinCache, mkdir('home-empty')), true);
+    for (const pluginRoot of [interimRoot(), builtinRoot]) {
+      const text = contextOf(buildOutput({ cwd: dirs.repo }, cleanEnv(), { pluginRoot, home }));
+      assert.match(text, /^KB scope for this session: /m);
+      assert.doesNotMatch(text, /^[1-6]\. /m);
+    }
   });
 
   test('the hook process finds the built-in copy under the user home and adds the notice', () => {

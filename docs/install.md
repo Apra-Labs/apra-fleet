@@ -113,6 +113,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
 | `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
+| `~/.claude/skills/fleet-kb/` | KB usage guide (all providers, same gating as fleet-sprint-cli; on Claude only when the fleet-kb plugin was not installed, since the plugin carries it as `/fleet-kb:kb`) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod and the fleet-kb plugin (Claude only; see below) |
@@ -264,7 +265,7 @@ remove apra-fleet-local` (best-effort), then deletes
 The same marketplace carries **fleet-kb**
 ([plugins/claude-code/fleet-kb](../plugins/claude-code/fleet-kb/README.md)):
 a SessionStart hook that tells each interactive session its KB scope
-(repository, branch, provider) and the KB usage rules, and a `/fleet-kb:kb`
+(its repository) and the KB usage rules, and a `/fleet-kb:kb`
 skill. After the mod installs, install runs:
 
 ```bash
@@ -284,6 +285,31 @@ fleet-kb@apra-fleet-local installs. A failure is printed with the command to
 run by hand and never fails the install. The two copies are kept identical
 apart from the interim note; a fingerprint test in the plugin fails when they
 drift.
+
+### KB usage rules for every client
+
+The rules the fleet-kb hook prints reach every provider, not only Claude Code:
+
+1. **MCP server instructions.** The apra-fleet MCP server sends the KB usage rules as the MCP
+   `instructions` of each full-scope session (the operator's own interactive or orchestrator
+   session, over HTTP or stdio), under 2,000 characters and naming no client. Member sessions --
+   every session fleet dispatches with `execute_prompt`, sprint roles included, connects with a
+   member token or `?member=` -- get none: their prompts carry their own KB procedure. An
+   interactive session on a machine whose MCP entry is a member entry gets none either. The text
+   is generated from the plugin's `serverInstructions()` by
+   `node scripts/gen-kb-usage-instructions.mjs` into
+   `src/services/knowledge/kb-usage-instructions.generated.ts`;
+   `tests/kb-usage-instructions.test.ts` fails when it is stale.
+2. **No duplicates in Claude Code.** When this build's fleet-kb plugin is installed, its hook
+   prints the session's KB scope (and any interim-copy notice) but not the rules, which the
+   server already sent.
+3. **The `fleet-kb` skill** is installed for every provider (see the table above).
+4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
+   global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
+   `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
+   (the plugin's hook script). It tells each agy session its KB scope only. It is skipped when
+   Node.js is not on PATH, and `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)
 

@@ -20,6 +20,8 @@ vi.resetModules();
 const mod = await import('../src/cli/claude-mod.js');
 const config = await import('../src/cli/config.js');
 const install = await import('../src/cli/install.js');
+// Each test runs one or two whole installs: too slow for the 5 s default under the full parallel suite.
+vi.setConfig({ testTimeout: 30_000 });
 
 const HOME = iso.tempHome;
 const FLEET_BASE = path.join(HOME, '.apra-fleet');

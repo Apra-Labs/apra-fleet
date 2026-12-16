@@ -1,0 +1,99 @@
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+
+// The KB usage rules apra-fleet sends as MCP server `instructions`: generated
+// from the fleet-kb plugin's rule source (the same rules its Claude Code
+// SessionStart hook prints), capped, provider-neutral, and sent over real HTTP
+// only to full-scope sessions -- never to a member session, which is how every
+// session fleet dispatches (sprint roles included) connects.
+
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
+import { registerAllTools } from '../src/services/tool-registry.js';
+import { getTokenIssuer, localWorkspaceId } from '../src/services/token-issuer.js';
+import { sessionRegistry } from '../src/services/session-registry.js';
+import { addAgent } from '../src/services/registry.js';
+import { KB_USAGE_INSTRUCTIONS, KB_USAGE_RULES_VERSION } from '../src/services/knowledge/kb-usage-instructions.generated.js';
+import { sessionInstructions } from '../src/services/knowledge/kb-session-instructions.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from './test-helpers.js';
+
+const ROOT = path.resolve(__dirname, '..');
+const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
+
+describe('KB usage instructions text', () => {
+  it('is the current output of the plugin rule source (re-run scripts/gen-kb-usage-instructions.mjs when not)', async () => {
+    const gen = await import(pathToFileURL(path.join(ROOT, 'scripts', 'gen-kb-usage-instructions.mjs')).href);
+    const onDisk = readFileSync(path.join(ROOT, 'src', 'services', 'knowledge', 'kb-usage-instructions.generated.ts'), 'utf-8');
+    expect(onDisk.replace(/\r\n/g, '\n')).toBe(await gen.render());
+  });
+
+  it('carries every rule under 2,000 characters, ASCII only, naming no client', async () => {
+    const hook = await import(pathToFileURL(path.join(ROOT, 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs')).href);
+    expect(KB_USAGE_INSTRUCTIONS.length).toBeLessThanOrEqual(2000);
+    expect(KB_USAGE_RULES_VERSION).toBe(hook.RULES_VERSION);
+    for (const rule of [...hook.kbRules().core.slice(1), ...hook.kbRules().optional.slice(0, -1)]) {
+      expect(KB_USAGE_INSTRUCTIONS).toContain(rule);
+    }
+    expect(KB_USAGE_INSTRUCTIONS).toMatch(/^6\. Never call kb_promote/m);
+    expect(KB_USAGE_INSTRUCTIONS).not.toMatch(/claude|codex|copilot|gemini|antigravity|opencode|mcp__/i);
+    expect(/^[\x20-\x7e\n]*$/.test(KB_USAGE_INSTRUCTIONS)).toBe(true);
+  });
+
+  it('sessionInstructions: base then the rules for a full-scope session; the base alone, or nothing, for a member', () => {
+    expect(sessionInstructions({ memberSession: false })).toBe(KB_USAGE_INSTRUCTIONS);
+    expect(sessionInstructions({ memberSession: false, base: 'B' })).toBe(`B\n\n${KB_USAGE_INSTRUCTIONS}`);
+    expect(sessionInstructions({ memberSession: true, base: 'B' })).toBe('B');
+    expect(sessionInstructions({ memberSession: true })).toBeUndefined();
+  });
+});
+
+// The first session pays for loading every tool module.
+describe('KB usage instructions over HTTP', { timeout: 30_000 }, () => {
+  const handles: HttpTransportHandle[] = [];
+  const clients: Client[] = [];
+  let memberId: string;
+
+  beforeEach(() => {
+    backupAndResetRegistry();
+    const agent = makeTestAgent({ friendlyName: 'kb-rules-member', workFolder: '/tmp/kb-rules-work' });
+    addAgent(agent);
+    memberId = agent.id;
+  });
+  afterEach(async () => {
+    for (const c of clients.splice(0)) { try { await c.close(); } catch { /* ignore */ } }
+    for (const h of handles.splice(0)) { try { await h.close(); } catch { /* ignore */ } }
+    sessionRegistry.unregister(localWorkspaceId(), memberId);
+    sessionRegistry.unregister(getTokenIssuer().workspaceId(), memberId);
+    restoreRegistry();
+  });
+
+  async function instructionsFor(opts: { member?: string; bearer?: string } = {}): Promise<string | undefined> {
+    const handle = await createHttpTransport({ registerTools: registerAllTools, preferredPort: 0 });
+    handles.push(handle);
+    const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
+    if (opts.member) url.searchParams.set('member', opts.member);
+    const client = new Client({ name: 'kb-rules-client', version: '1.0.0' }, { capabilities: {} });
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(url, {
+      reconnectionOptions: RECONNECT,
+      requestInit: opts.bearer ? { headers: { Authorization: `Bearer ${opts.bearer}` } } : memberSecretRequestInit(),
+    }));
+    return client.getInstructions();
+  }
+
+  it('a full-scope (operator) session receives the KB usage rules', async () => {
+    expect(await instructionsFor()).toBe(KB_USAGE_INSTRUCTIONS);
+  });
+
+  it('a ?member= session receives none', async () => {
+    expect(await instructionsFor({ member: memberId })).toBeUndefined();
+  });
+
+  it('a dispatched role session (member JWT) receives none', async () => {
+    const token = getTokenIssuer().issue({ member_id: memberId, role: 'doer', work_folder: '/tmp/kb-rules-work' });
+    expect(await instructionsFor({ bearer: token })).toBeUndefined();
+  });
+});

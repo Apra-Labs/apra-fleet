@@ -21,6 +21,24 @@ out by failing. This plugin adds:
 
 Nothing is captured automatically. The plugin never calls a kb_* tool itself.
 
+## With apra-fleet builds that ship this plugin
+
+Those builds also give the rules to every client, not only Claude Code:
+
+1. The apra-fleet MCP server sends the same rules as MCP server instructions to each interactive
+   (full-scope) session, under 2,000 characters and naming no client. It does not send them to
+   member sessions, which is how every session fleet dispatches connects. The text is generated
+   from `serverInstructions()` in `hooks/session-start.mjs`, the same source as this hook's rules.
+2. Because the session already has the rules, the hook then prints the scope line (and the
+   interim-copy notice, if any) and no rules. It decides this locally: it is apra-fleet's copy, or
+   apra-fleet's copy is installed (`~/.apra-fleet/claude-plugins/fleet-kb`).
+3. `apra-fleet install` also installs this skill for every provider as `fleet-kb`
+   (`<config>/skills/fleet-kb`), with only the frontmatter name changed. In Claude Code it does so
+   only when this plugin could not be installed.
+4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
+   (`node <script> --format=agy`), which prints the scope line only, as an `injectSteps` system
+   message.
+
 ## Requirements
 
 1. **apra-fleet 0.4.6 or later** ([install](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/install.md)),

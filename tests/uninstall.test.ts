@@ -153,6 +153,7 @@ describe('uninstall', () => {
       RETIRED_SKILL_DIR: retiredPmAssetPaths(claudePaths.configDir).skillDir,
       CLI_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-sprint-cli'),
       SUPERVISOR_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-supervisor'),
+      KB_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-kb'),
       GATEWAY_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-gateway-setup'),
       GATEWAY_DIR: config.GATEWAY_DIR,
       AGENTS_DIR: claudePaths.agentsDir!,

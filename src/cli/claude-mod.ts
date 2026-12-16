@@ -310,12 +310,15 @@ function writePluginFolder(pluginDir: string, files: Array<{ relPath: string; co
   }
 }
 
+/** Absolute path of node on PATH, or null (the fleet-kb hook runs with node, in every client). */
+export function nodeOnPath(): string | null {
+  try { return claudeModDeps.resolveNode(); } catch { return null; }
+}
+
 /** Register fleet-kb with the claude CLI, then remove the interim copy it replaces. Never throws. */
 function installClaudeKb(claude: string, interimInstalled: boolean): ClaudeKbResult {
   const deps = claudeModDeps;
-  let node: string | null;
-  try { node = deps.resolveNode(); } catch { node = null; }
-  if (!node) return { status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" };
+  if (!nodeOnPath()) return { status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" };
   try {
     deps.exec(claude, ['plugin', 'install', CLAUDE_KB_ID, '--scope', 'user'], CLAUDE_CLI_TIMEOUT_MS);
   } catch (err) {
