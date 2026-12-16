@@ -26,15 +26,15 @@ vi.mock('../src/version.js', async (importOriginal) => ({
 
 import { _setSeaOverride } from '../src/cli/install.js';
 import { clearMemberInstallMarker, writeMemberInstallMarker } from '../src/cli/install-guard.js';
-import { runUpdate } from '../src/cli/update.js';
+import { installerAssetName, runUpdate } from '../src/cli/update.js';
 import { memberInstallArgs } from '../src/services/member-fleet-install.js';
 
 const savedDataDir = process.env.APRA_FLEET_DATA_DIR;
 let dataDir: string;
 
 function stubRelease(): void {
-  const platform = process.platform === 'win32' ? 'win-x64' : process.platform === 'darwin' ? 'darwin-arm64' : 'linux-x64';
-  const assetName = `apra-fleet-installer-${platform}${process.platform === 'win32' ? '.exe' : ''}`;
+  // This host's OS and CPU arch (an Intel Mac gets darwin-x64, not darwin-arm64).
+  const assetName = installerAssetName(process.platform, process.arch);
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.includes('api.github.com')) {
       return { ok: true, json: async () => ({ tag_name: 'v99.0.0', assets: [{ name: assetName, browser_download_url: 'https://example.test/installer' }] }) };

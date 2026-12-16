@@ -57,6 +57,11 @@ empty. Only the release cut edits this file: feature PRs and sprints never do
 
 ## 3. Tag and push
 
+Before tagging, the release commit needs a green Apple silicon full-lane run
+(`macos-arm-nightly.yml`): dispatch it on main (`gh workflow run
+macos-arm-nightly.yml --ref main`) and check that the run's headSha is the
+release commit (`gh run list --workflow=macos-arm-nightly.yml --limit 1 --json headSha,conclusion`).
+
 Releases are tag-triggered. Pushing a `v*` tag kicks off the `release` job
 in `.github/workflows/ci.yml`, which builds the binaries and creates the
 GitHub release.
