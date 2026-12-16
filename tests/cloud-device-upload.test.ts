@@ -262,15 +262,55 @@ describe('failure paths keep the local copy', () => {
     await handle!.pull();
     expect(cloudNamed('LOST')).toHaveLength(1);
     expect(localNames()).not.toContain('LOST');
-    // Found by name, so the cloud copy wins: it is not this device's own and is never updated from here.
+    // The answer to this device's earlier POST: its own again, so a rotation uploads.
     const id = cloudNamed('LOST')[0].id;
-    expect(readUploadState(stateFile).secrets.uploaded[id].own).toBeUndefined();
+    expect(readUploadState(stateFile).secrets.uploaded[id].own).toBe(true);
     await new Promise((r) => setTimeout(r, 10));
     credentialSet('LOST', `${VALUE}-2`, true, 'allow');
     await handle!.pull();
+    expect(cloud.writes.filter((x) => x.method === 'PATCH')).toHaveLength(1);
+    expect(cloudNamed('LOST')[0].value).toBe(`${VALUE}-2`);
+    expect(localNames()).not.toContain('LOST');
+  });
+
+  it('a 409 for this pass\'s own POST is a secret someone else made first: even with the same value it is never taken over', async () => {
+    credentialSet('SAMEVAL', VALUE, true, 'allow');
+    let added = false;
+    const up = uploader();
+    await start({
+      run: async (ctx) => {
+        if (!added) { added = true; cloud.secrets.set('theirs', { id: 'theirs', name: 'SAMEVAL', kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now() + 5, expiresAt: null }); }
+        return up.run(ctx);
+      },
+    });
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).not.toContain('SAMEVAL');
+    expect(readUploadState(stateFile).secrets.uploaded.theirs.own).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 10));
+    credentialSet('SAMEVAL', `${VALUE}-2`, true, 'allow');
+    await handle!.pull();
     expect(cloud.writes.some((x) => x.method === 'PATCH')).toBe(false);
-    expect(localNames()).toContain('LOST');
-    expect(cloudNamed('LOST')[0].value).toBe(VALUE);
+    expect(localNames()).toContain('SAMEVAL');
+    expect(cloud.secrets.get('theirs')!.value).toBe(VALUE);
+  });
+
+  it('a second cloud secret of the name appearing during the read-back: the local copy stays', async () => {
+    credentialSet('TWICE', VALUE, true, 'allow');
+    const up = uploader({
+      fetch: async (...a) => {
+        const res = await globalThis.fetch(...a);
+        const [url] = a as [string];
+        if (String(url).endsWith('/value') && !cloud.secrets.has('dupe')) {
+          cloud.secrets.set('dupe', { id: 'dupe', name: 'TWICE', kind: 'static', valueVersion: 1, value: 'other', updatedAt: Date.now(), expiresAt: null });
+          store.applyManifest([...cloud.secrets.values()].map(({ id, name, kind, valueVersion, expiresAt, updatedAt }) => ({ id, name, kind, valueVersion, expiresAt, updatedAt })));
+        }
+        return res;
+      },
+    });
+    await start(up);
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).toContain('TWICE');
+    expect(logs.join('\n')).toContain('two cloud secrets of that name');
   });
 
   it('a network error before the cloud stored it: local stays, the next pass uploads once', async () => {
@@ -603,27 +643,32 @@ describe('members and repositories', () => {
 });
 
 describe('an unreadable upload state file fails closed', () => {
-  it('at startup: the sync does not start, no cloud value resolves, a migrated scoped deny secret reaches no member', async () => {
+  it('at startup: no cloud value resolves and nothing is uploaded, so a migrated scoped deny secret reaches no member; fixing the file recovers at the next pull, no restart', async () => {
     agents = [localAgent('alice'), localAgent('bob')];
     credentialSet('SCOPED', VALUE, true, 'deny', ['alice']);
     await start();
     expect(localNames()).not.toContain('SCOPED');
-    handle!.stop();
-    handle = null;
+    const good = fs.readFileSync(stateFile, 'utf-8');
     fs.writeFileSync(stateFile, '{"version":1,"secrets":');
     const before = fs.readFileSync(stateFile);
-    const h = maybeStartCloudSecretSync({
-      enabled: () => true,
-      start: () => { store = newStore(); return startCloudSecretSync(deps(uploader())); },
-      log: (m) => logs.push(m),
-    });
-    expect(h).toBeNull();
+    credentialSet('LATER', VALUE, true, 'allow');
+    const writes = cloud.writes.length;
+    await restart();
     expect(logs.join('\n')).toContain(`cloud upload state ${stateFile} could not be read (not valid JSON)`);
+    expect(logs.join('\n')).toContain('To recover, fix that file');
     for (const m of ['bob', 'alice', 'any']) {
       const r = await resolveCommandSecret('SCOPED', m);
       expect(r === null || !('plaintext' in (r as object))).toBe(true);
     }
+    expect(cloud.writes.length).toBe(writes);
+    expect(localNames()).toContain('LATER');
     expect(fs.readFileSync(stateFile).equals(before)).toBe(true);
+    // Fixed: read again at the next pull.
+    fs.writeFileSync(stateFile, good);
+    await handle!.pull();
+    expect(logs.join('\n')).toContain('the upload state file reads again');
+    expect(await resolveCommandSecret('SCOPED', 'bob')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('SCOPED', 'alice')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny' } });
   });
 
   it('during a run: the pass writes nothing (no upload, the file is not overwritten); the policy already in memory still holds', async () => {

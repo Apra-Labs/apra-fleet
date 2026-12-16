@@ -109,7 +109,7 @@ function obj(v: unknown): Record<string, unknown> {
 export class UploadStateUnreadableError extends Error {
   readonly code = 'E-CLOUD-UPLOAD-STATE';
   constructor(readonly file: string, cause: string) {
-    super(`cloud upload state ${file} could not be read (${cause}). It holds the network policy and members of secrets already moved to the cloud, so cloud secrets are not used and nothing is uploaded until it reads again. Restore the file (fix its JSON, or close the program holding it); do not delete it.`);
+    super(`cloud upload state ${file} could not be read (${cause}). It holds the network policy and members of secrets already moved to the cloud, so no cloud secret resolves on this device and nothing is uploaded until it reads again. To recover, fix that file (valid JSON, not held open by another program) or restore it from a backup; it is read again at the next cloud signal or reconnect, or restart the server. Removing the file also recovers, but forgets those policies and members (migrated secrets then resolve as allow for all members).`);
     this.name = 'UploadStateUnreadableError';
   }
 }

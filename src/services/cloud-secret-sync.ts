@@ -375,9 +375,21 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     return true;
   }
 
+  let stateErrorLogged: string | null = null;
+
   async function pullOnce(): Promise<void> {
     const c = creds();
     if (!c || c.credential === refusedCredential) return;
+    // An unreadable upload state file blocks cloud values (fail closed); it is
+    // read again here, so fixing it needs no restart.
+    const stateError = store.retryUploadState();
+    if (stateError) {
+      if (stateErrorLogged !== stateError.message) deps.log(`cloud secret sync: ${stateError.message}`);
+      stateErrorLogged = stateError.message;
+    } else if (stateErrorLogged !== null) {
+      stateErrorLogged = null;
+      deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
+    }
     const current = await pullManifest(c);
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends

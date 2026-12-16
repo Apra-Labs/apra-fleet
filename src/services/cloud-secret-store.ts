@@ -20,7 +20,7 @@ import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { readDeviceCredentials } from './cloud-device.js';
-import { cloudUploadStatePath, readUploadState, type UploadedSecret } from './cloud-upload-state.js';
+import { cloudUploadStatePath, readUploadState, UploadStateUnreadableError, type UploadedSecret } from './cloud-upload-state.js';
 
 /** One entry of GET /v1/ws/{id}/device/secrets. Metadata only. */
 export interface CloudSecretEntry {
@@ -108,13 +108,38 @@ export class CloudSecretStore {
   private readonly detachFile: string;
   private readonly now: () => number;
   private uploaded = new Map<string, UploadedSecret>();
+  private readonly uploadStateFile: string;
+  /** Set while the upload state file exists but cannot be read: no cloud value resolves (fail closed). */
+  private stateError: UploadStateUnreadableError | null = null;
 
   constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number } = {}) {
     this.detachFile = opts.detachFile ?? cloudDetachedPath();
     this.now = opts.now ?? (() => Date.now());
+    this.uploadStateFile = opts.uploadStateFile ?? cloudUploadStatePath();
     this.reloadDetached(true);
-    const state = readUploadState(opts.uploadStateFile ?? cloudUploadStatePath());
-    for (const [id, rec] of Object.entries(state.secrets.uploaded)) this.uploaded.set(id, rec);
+    this.loadUploadState();
+  }
+
+  /** Reads the upload state; an unreadable file blocks every cloud value until it reads again. */
+  private loadUploadState(): void {
+    try {
+      const state = readUploadState(this.uploadStateFile);
+      this.uploaded = new Map(Object.entries(state.secrets.uploaded));
+      this.stateError = null;
+    } catch (err) {
+      if (!(err instanceof UploadStateUnreadableError)) throw err;
+      this.stateError = err;
+    }
+  }
+
+  /**
+   * While blocked by an unreadable upload state file, tries it again (the
+   * sync calls this before each pull, so a fixed file needs no restart).
+   * Returns the error while still blocked, else null.
+   */
+  retryUploadState(): UploadStateUnreadableError | null {
+    if (this.stateError) this.loadUploadState();
+    return this.stateError;
   }
 
   /** The policy and members this device uploaded cloud secret `id` with, if it did. */
@@ -209,6 +234,7 @@ export class CloudSecretStore {
   /** Entries whose value should be here but is not. */
   missingValues(): CloudSecretEntry[] {
     const out: CloudSecretEntry[] = [];
+    if (this.stateError) return out;
     for (const h of this.byId.values()) {
       if (!RESOLVABLE_KINDS.has(h.entry.kind) || this.isDetached(h.entry.id) || !TOKEN_NAME_RE.test(h.entry.name)) continue;
       if (h.value === undefined || h.valueVersion !== h.entry.valueVersion) out.push(h.entry);
@@ -230,6 +256,8 @@ export class CloudSecretStore {
 
   /** The attached (not detached) cloud secret of this name. */
   lookup(name: string): CloudLookup {
+    // The limits of migrated secrets are unknown: resolve no cloud value.
+    if (this.stateError) return { status: 'none' };
     this.reloadDetached();
     const hits = [...this.byId.values()].filter((h) => h.entry.name === name && !this.isDetached(h.entry.id));
     if (hits.length === 0) return { status: 'none' };

@@ -409,6 +409,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
     const policy = cloudPolicyOf(cand);
     let pending = state.secrets.pending[name];
+    // A POST of this very record sent in an earlier pass whose 201 never came
+    // back (crash or lost reply): a same-named entry that reads back equal is
+    // that upload, so it is this device's own. A 409 for this pass's own POST
+    // is someone else's secret (it existed first) and is never taken over.
+    const earlierPost = !!pending && pending.op === 'post' && !pending.cloudId && pending.createdAt === cand.created_at;
     // Only a cloud secret this device created (its own 201) is updated from here.
     const uploadedId = (id: string) => (pending?.cloudId === id && pending.own === true) || state.secrets.uploaded[id]?.own === true;
 
@@ -455,15 +460,14 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           return confirmAndDelete(c, ctx, state, cand, entry.id);
         }
         if (pending && !pending.cloudId && pending.createdAt === cand.created_at) {
-          // An upload of this record was sent but its answer never recorded (a
-          // crash or lost reply), or another writer holds the name. Either way
-          // the cloud copy wins (409 name_taken_on_device): this device never
-          // takes it over (no update from here, not its own). The local copy
-          // goes only when that cloud copy reads back equal, and the local
-          // limits stay recorded for it, so nothing is lost or loosened.
+          // The cloud copy of this name wins (409 name_taken_on_device). It is
+          // this device's own only when it is the answer to an earlier pass's
+          // POST (earlierPost); otherwise it is never updated from here. The
+          // local copy goes only when that cloud copy reads back equal, and the
+          // local limits stay recorded for it, so nothing is lost or loosened.
           const rb = await readBack(c, ctx, entry.id, cand.plaintext);
           if (rb === 'match') {
-            state.secrets.pending[name] = { ...pending, cloudId: entry.id, own: false };
+            state.secrets.pending[name] = { ...pending, cloudId: entry.id, own: earlierPost };
             if (!save(state)) return 'stopped';
             return confirmAndDelete(c, ctx, state, cand, entry.id);
           }

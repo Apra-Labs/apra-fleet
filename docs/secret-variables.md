@@ -224,8 +224,10 @@ first write, everything stays local, and the next signal or reconnect tries agai
   a file refuse them as cloud secrets (see above).
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
-  exists but cannot be read, cloud secrets are not used and nothing is uploaded until it reads
-  again; restore it rather than deleting it (deleting it forgets the limits of migrated secrets).
+  exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.
+  Fix or restore the file named in the fleet log; it is read again at the next cloud signal or
+  reconnect (or restart the server). Removing it also recovers, but forgets the policies and
+  members of migrated secrets, which then resolve as allow for all members.
 
 ---
 
