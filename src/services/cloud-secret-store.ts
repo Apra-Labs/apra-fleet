@@ -254,14 +254,20 @@ export function cloudDeviceSyncEnabled(
 /**
  * A local delete of `name`. In the server (sync running) it detaches the
  * cloud secret of that name and answers whether one was attached. In another
- * process (the CLI), when sync applies to this device, it records a
- * name-only detach that the server binds at its next read, and answers false
- * (it cannot know the cloud manifest). Otherwise it does nothing.
+ * process (the CLI), which cannot see the cloud manifest, it records a
+ * name-only detach (bound by the server at its next read) only when a local
+ * secret of that name was deleted and sync applies to this device, and
+ * answers false. A name that exists nowhere locally records nothing, so a
+ * mistyped name is reported as not found. Otherwise it does nothing.
  */
-export function cloudDetachOnLocalDelete(name: string): boolean {
+export function cloudDetachOnLocalDelete(
+  name: string,
+  deletedLocally: boolean,
+  enabled: () => boolean = () => cloudDeviceSyncEnabled(),
+): boolean {
   const store = activeCloudSecretStore();
   if (store) return store.detachName(name);
-  if (!cloudDeviceSyncEnabled()) return false;
+  if (!deletedLocally || !enabled()) return false;
   const file = cloudDetachedPath();
   const records = readDetachFile(file);
   if (!records.some((r) => r.id === undefined && r.name === name)) {

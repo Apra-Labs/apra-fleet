@@ -181,7 +181,10 @@ server start; restart the server after changing it.
 - Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
 - Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
   name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
-  device only; the cloud copy stays. The detached ids (no values) are kept in
+  device only; the cloud copy stays. Deleting a local secret also detaches a cloud secret of the
+  same name, so neither resolves here afterwards. `apra-fleet secret --delete` cannot see the cloud
+  secrets: a name with no local secret is reported as not found; use `credential_store_delete`
+  for a cloud-only name. The detached ids (no values) are kept in
   `cloud-detached-secrets.json` next to `credentials.json`.
 
 ---

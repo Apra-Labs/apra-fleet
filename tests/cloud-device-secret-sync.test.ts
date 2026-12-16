@@ -11,15 +11,18 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   HEALTH_REREAD_AFTER,
+  MAX_REPLY_BYTES,
   maybeStartCloudSecretSync,
+  readJsonCapped,
   realOpenSocket,
+  wsUrlRefusal,
   startCloudSecretSync,
   startCloudSecretSyncIfEnabled,
   type CloudSecretSyncDeps,
   type CloudSecretSyncHandle,
   type SocketHandlers,
 } from '../src/services/cloud-secret-sync.js';
-import { CloudSecretStore, activeCloudSecretStore, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
+import { CloudSecretStore, activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDetachedPath, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
@@ -216,6 +219,88 @@ describe('socket', () => {
     expect(activeCloudSecretStore()).toBeNull();
     expect(store.heldValueCount()).toBe(0);
     await until(() => cloud.openSockets() === 0);
+  });
+});
+
+describe('transport hardening', () => {
+  it('wsUrl must be wss://; ws:// only when the server is http on loopback and so is the socket', () => {
+    expect(wsUrlRefusal('wss://ws.example.test/', 'https://api.example.test')).toBeNull();
+    expect(wsUrlRefusal('ws://127.0.0.1:9/', 'http://127.0.0.1:8')).toBeNull();
+    expect(wsUrlRefusal('ws://localhost:9/', 'http://localhost:8')).toBeNull();
+    expect(wsUrlRefusal('ws://ws.example.test/', 'https://api.example.test')).toContain('not wss://');
+    expect(wsUrlRefusal('ws://ws.example.test/', 'http://127.0.0.1:8')).toContain('not wss://');
+    expect(wsUrlRefusal('ws://127.0.0.1:9/', 'https://api.example.test')).toContain('not wss://');
+    expect(wsUrlRefusal('http://ws.example.test/', 'https://api.example.test')).toContain('not wss://');
+  });
+
+  it('a ws:// URL from a non-local cloud is refused loudly and the credential is never sent', async () => {
+    const opened: string[] = [];
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith('/health')) return new Response(JSON.stringify({ wsUrl: 'ws://ws.example.test/' }), { status: 200 });
+      return new Response('{}', { status: 500 });
+    });
+    creds = { ...creds, server: 'https://api.example.test' };
+    handle = startCloudSecretSync(deps({
+      fetch: fetchSpy as unknown as typeof fetch,
+      openSocket: (url: string) => { opened.push(url); return { send: () => {}, close: () => {} }; },
+    }));
+    await until(() => fetchSpy.mock.calls.length >= 3);
+    expect(opened).toEqual([]);
+    expect(fetchSpy.mock.calls.every(([u]) => String(u).endsWith('/health'))).toBe(true);
+    expect(logs.filter((l) => l.includes('refused to connect') && l.includes('not wss://'))).toHaveLength(1);
+  });
+
+  it('a gateway that accepts and then closes at once is retried with growing backoff, not in a tight loop', async () => {
+    cloud.closeOnAccept(true);
+    handle = startCloudSecretSync(deps({ reconnectBaseMs: 50, reconnectMaxMs: 5000 }));
+    await new Promise((r) => setTimeout(r, 700));
+    // Delays 25, 50, 100, 200, 400 ms (jitter 0): at most about 5 upgrades; a reset on open would give 20+.
+    expect(cloud.hits.upgrades).toBeGreaterThanOrEqual(2);
+    expect(cloud.hits.upgrades).toBeLessThanOrEqual(6);
+  });
+
+  it('every authenticated request refuses redirects', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    const seen: Array<{ url: string; redirect?: string }> = [];
+    handle = startCloudSecretSync(deps({
+      fetch: (async (url: string, init?: RequestInit) => { seen.push({ url, redirect: init?.redirect }); return globalThis.fetch(url, init); }) as unknown as typeof fetch,
+    }));
+    await until(() => valueOf('DB_PASS') !== undefined);
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(seen.every((r) => r.redirect === 'error')).toBe(true);
+  });
+
+  it('replies above the cap are not parsed: an oversized manifest changes nothing', async () => {
+    const big = JSON.stringify({ manifestVersion: 'x', secrets: [{ id: 'a', name: 'BIG', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: 1, pad: 'p'.repeat(MAX_REPLY_BYTES) }] });
+    expect(await readJsonCapped(new Response(big), MAX_REPLY_BYTES)).toBeNull();
+    expect(await readJsonCapped(new Response('{"a":1}'), MAX_REPLY_BYTES)).toEqual({ a: 1 });
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith('/health')) return new Response(JSON.stringify({ wsUrl: cloud.wsUrl }), { status: 200 });
+      return new Response(big, { status: 200 });
+    });
+    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    await until(() => logs.some((l) => l.includes('manifest reply was not understood')));
+    expect(store.lookup('BIG').status).toBe('none');
+  });
+
+  it('a websocket frame above the cap closes the socket instead of being read', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    handle = startCloudSecretSync(deps());
+    await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
+    cloud.sendRaw('x'.repeat(70 * 1024));
+    await until(() => cloud.hits.upgrades === 2);
+  });
+});
+
+describe('CLI delete (no running sync)', () => {
+  afterEach(() => fs.rmSync(cloudDetachedPath(), { force: true }));
+
+  it('a name with no local secret records no detach; a deleted local secret does', () => {
+    fs.rmSync(cloudDetachedPath(), { force: true });
+    expect(cloudDetachOnLocalDelete('TYPO_NAME', false, () => true)).toBe(false);
+    expect(fs.existsSync(cloudDetachedPath())).toBe(false);
+    expect(cloudDetachOnLocalDelete('REAL_NAME', true, () => true)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(cloudDetachedPath(), 'utf-8')).detached).toEqual([expect.objectContaining({ name: 'REAL_NAME' })]);
   });
 });
 

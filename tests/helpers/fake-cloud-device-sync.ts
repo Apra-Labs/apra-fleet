@@ -29,9 +29,12 @@ export interface FakeCloud {
   lastIfNoneMatch: () => string | undefined;
   /** Status to refuse the next upgrades with (0 = accept). */
   rejectUpgrade: (status: number) => void;
+  /** Accept each upgrade and close it at once. */
+  closeOnAccept: (on: boolean) => void;
   /** What /health returns as wsUrl (default: this server's ws URL). */
   setHealthWsUrl: (url: string | undefined) => void;
   signal: (scope?: string) => void;
+  sendRaw: (text: string) => void;
   dropSockets: () => void;
   openSockets: () => number;
   close: () => Promise<void>;
@@ -53,6 +56,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   const hits = { health: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[] };
   let ifNoneMatch: string | undefined;
   let reject = 0;
+  let closeAtOnce = false;
   let healthWsUrl: string | undefined;
   const sockets = new Set<WebSocket>();
 
@@ -100,6 +104,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (closeAtOnce) { ws.close(); return; }
       sockets.add(ws);
       ws.on('close', () => sockets.delete(ws));
     });
@@ -117,8 +122,10 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     hits,
     lastIfNoneMatch: () => ifNoneMatch,
     rejectUpgrade: (s) => { reject = s; },
+    closeOnAccept: (on) => { closeAtOnce = on; },
     setHealthWsUrl: (u) => { healthWsUrl = u; },
     signal: (scope = 'secrets') => { for (const ws of sockets) ws.send(JSON.stringify({ type: 'changed', scope })); },
+    sendRaw: (text) => { for (const ws of sockets) ws.send(text); },
     dropSockets: () => { for (const ws of sockets) ws.terminate(); },
     openSockets: () => sockets.size,
     close: async () => {

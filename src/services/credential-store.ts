@@ -961,7 +961,7 @@ export function credentialDelete(name: string): boolean {
   const found = withCredentialFileLock(() => credentialDeleteLocked(name));
   // A local delete of a cloud secret detaches it on this device; the cloud copy stays.
   // A no-op unless cloud device sync applies (see cloud-secret-store.ts).
-  const detached = cloudDetachOnLocalDelete(name);
+  const detached = cloudDetachOnLocalDelete(name, found);
   return found || detached;
 }
 

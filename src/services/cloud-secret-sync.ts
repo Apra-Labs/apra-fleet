@@ -11,8 +11,10 @@
  *    not per workspace). Read at start, and again only after a run of
  *    HEALTH_REREAD_AFTER failed connects that point at a wrong URL (DNS
  *    failure, or a 4xx other than 401/403 on the upgrade).
- *  - websocket {wsUrl}, Authorization: Bearer <device credential> on the
- *    upgrade; the workspace is the credential's ws claim. Frames
+ *  - websocket {wsUrl} (wss:// only; ws:// only for a cloud on loopback over
+ *    http, see wsUrlRefusal), Authorization: Bearer <device credential> on the
+ *    upgrade; the workspace is the credential's ws claim. Frames and replies
+ *    are size-capped; authenticated requests refuse redirects. Frames
  *    {"type":"changed","scope":...} mean "pull again"; unknown frames are
  *    ignored. The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
  *    the gateway does not close an idle socket.
@@ -51,7 +53,58 @@ export const RECONNECT_MAX_MS = 60 * 1000;
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
 export const HEALTH_REREAD_AFTER = 3;
 export const KEEPALIVE_MS = 5 * 60 * 1000;
+/** A socket must stay open this long before the reconnect backoff starts over. */
+export const STABLE_OPEN_MS = 30 * 1000;
+/** Largest websocket frame accepted (a changed signal is a few dozen bytes). */
+export const MAX_FRAME_BYTES = 64 * 1024;
+/** Largest manifest or value reply read; a bigger one is refused unread. */
+export const MAX_REPLY_BYTES = 1024 * 1024;
+const MAX_HEALTH_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * The device credential goes only over TLS: wsUrl must be wss://. ws:// is
+ * accepted only for a local cloud, when the server itself is http on a
+ * loopback host and so is the websocket (the rule apra-fleet join applies to
+ * --server). Returns the refusal text, or null when the URL may be used.
+ */
+export function wsUrlRefusal(wsUrl: string, server: string): string | null {
+  let ws: URL;
+  let srv: URL;
+  try { ws = new URL(wsUrl); srv = new URL(server); } catch { return 'the websocket URL from the cloud /health is not a valid URL'; }
+  if (ws.protocol === 'wss:') return null;
+  if (ws.protocol === 'ws:' && srv.protocol === 'http:' && LOOPBACK_HOSTS.has(srv.hostname) && LOOPBACK_HOSTS.has(ws.hostname)) return null;
+  return `the cloud /health gave a websocket URL that is not wss:// (${ws.protocol}//${ws.host}); the device credential is sent only over wss:// (ws:// only for a cloud on localhost over http)`;
+}
+
+/**
+ * The reply body as JSON, read up to `max` bytes. Larger (by Content-Length
+ * or while streaming), unreadable or not JSON: null, and the rest is dropped.
+ */
+export async function readJsonCapped(res: Response, max: number): Promise<unknown> {
+  const declared = Number(res.headers?.get?.('content-length') ?? NaN);
+  if (Number.isFinite(declared) && declared > max) { await res.body?.cancel().catch(() => {}); return null; }
+  if (!res.body) {
+    try { return await res.json(); } catch { return null; }
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+  } catch {
+    return null;
+  }
+}
 
 /** How a socket attempt ended. */
 export type SocketEnd =
@@ -87,6 +140,9 @@ export interface CloudSecretSyncDeps {
   /** Backoff base and cap (default RECONNECT_BASE_MS, RECONNECT_MAX_MS). */
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /** Default STABLE_OPEN_MS. */
+  stableOpenMs?: number;
+  now?(): number;
 }
 
 export interface CloudSecretSyncHandle {
@@ -101,7 +157,7 @@ const DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_NODATA']
 export function realOpenSocket(url: string, headers: Record<string, string>, h: SocketHandlers): SocketHandle {
   let ended = false;
   const end = (e: SocketEnd) => { if (!ended) { ended = true; h.onEnd(e); } };
-  const ws = new WebSocket(url, { headers, handshakeTimeout: REQUEST_TIMEOUT_MS });
+  const ws = new WebSocket(url, { headers, handshakeTimeout: REQUEST_TIMEOUT_MS, maxPayload: MAX_FRAME_BYTES, followRedirects: false });
   ws.on('open', () => h.onOpen());
   ws.on('message', (data) => h.onMessage(data.toString()));
   ws.on('unexpected-response', (req, res) => {
@@ -141,6 +197,9 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let retryTimer: unknown = null;
   let keepalive: unknown = null;
   let attempt = 0;
+  let openedAt: number | null = null;
+  let refusedUrlLogged: string | null = null;
+  const now = () => (deps.now ? deps.now() : Date.now());
   let wrongUrlRun = 0;
   let refusedCredential: string | null = null;
   let etag: string | null = null;
@@ -170,7 +229,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     return Math.round(exp / 2 + (exp / 2) * random());
   }
 
+  function stopKeepalive(): void {
+    if (keepalive !== null) { deps.clearInterval(keepalive); keepalive = null; }
+  }
+
   function refused(c: DeviceCredentials, status: number): void {
+    stopKeepalive();
     refusedCredential = c.credential;
     etag = null;
     store.clear();
@@ -182,9 +246,9 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   async function readWsUrl(c: DeviceCredentials): Promise<string | null> {
     try {
-      const res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      const res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/health`, { redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
       if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
-      const body = await res.json().catch(() => null) as { wsUrl?: unknown } | null;
+      const body = await readJsonCapped(res, MAX_HEALTH_BYTES) as { wsUrl?: unknown } | null;
       const url = body?.wsUrl;
       return typeof url === 'string' && /^wss?:\/\//.test(url) ? url : null;
     } catch {
@@ -204,14 +268,26 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       if (wsUrl === null) { failOnce('the cloud /health gave no websocket URL'); schedule(backoffMs()); return; }
     }
     const url = wsUrl;
+    const why = wsUrlRefusal(url, c.server);
+    if (why) {
+      // Loud, once per URL; the credential is never sent. /health is read again after the backoff.
+      if (refusedUrlLogged !== url) deps.log(`cloud secret sync refused to connect: ${why}`);
+      refusedUrlLogged = url;
+      wsUrl = null;
+      schedule(backoffMs());
+      return;
+    }
     const mine = deps.openSocket(url, { Authorization: `Bearer ${c.credential}` }, {
       onOpen: () => {
         if (socket !== mine || stopped) return;
-        attempt = 0;
+        // The backoff starts over only after the socket stays open (onEnd), so a
+        // gateway that accepts and then closes at once still backs off.
+        openedAt = now();
         wrongUrlRun = 0;
         failingLogged = false;
         if (!connectedLogged) deps.log('cloud secret sync connected');
         connectedLogged = true;
+        stopKeepalive();
         keepalive = deps.setInterval(() => mine.send(JSON.stringify({ action: 'heartbeat' })), KEEPALIVE_MS);
         void pull();
       },
@@ -224,7 +300,9 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       onEnd: (end) => {
         if (socket !== mine) return;
         socket = null;
-        if (keepalive !== null) { deps.clearInterval(keepalive); keepalive = null; }
+        stopKeepalive();
+        if (openedAt !== null && now() - openedAt >= (deps.stableOpenMs ?? STABLE_OPEN_MS)) attempt = 0;
+        openedAt = null;
         if (stopped) return;
         connectedLogged = false;
         if (end.kind === 'http' && (end.status === 401 || end.status === 403)) { refused(c, end.status); return; }
@@ -245,6 +323,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       res = await deps.fetch(`${base(c)}/${encodeURIComponent(entry.id)}/value`, {
         method: 'POST',
         headers: auth(c),
+        redirect: 'error',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
@@ -264,9 +343,9 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log(`cloud secret ${entry.name}: value fetch failed (HTTP ${res.status}); retried at the next pull`);
       return;
     }
-    const body = await res.json().catch(() => null) as { kind?: unknown; value?: unknown; valueVersion?: unknown } | null;
+    const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { kind?: unknown; value?: unknown; valueVersion?: unknown } | null;
     if (!body || body.kind !== 'static' || typeof body.value !== 'string') {
-      deps.log(`cloud secret ${entry.name}: the value reply was not a static value; skipped`);
+      deps.log(`cloud secret ${entry.name}: the value reply was not a static value (or was too large); skipped`);
       return;
     }
     store.setValue(entry.id, typeof body.valueVersion === 'number' ? body.valueVersion : entry.valueVersion, body.value);
@@ -279,6 +358,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     try {
       res = await deps.fetch(base(c), {
         headers: { ...auth(c), ...(etag ? { 'If-None-Match': etag } : {}) },
+        redirect: 'error',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch {
@@ -297,7 +377,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       failOnce(`manifest pull failed (HTTP ${res.status})`);
       return;
     } else {
-      const body = await res.json().catch(() => null) as { manifestVersion?: unknown; secrets?: unknown } | null;
+      const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { manifestVersion?: unknown; secrets?: unknown } | null;
       if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return; }
       toFetch = store.applyManifest(body.secrets.filter(isEntry));
       const tag = res.headers?.get?.('etag');
@@ -329,7 +409,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     if (retryTimer !== null) deps.clearTimeout(retryTimer);
-    if (keepalive !== null) deps.clearInterval(keepalive);
+    stopKeepalive();
     socket?.close();
     socket = null;
     store.clear();
