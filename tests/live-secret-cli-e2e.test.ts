@@ -425,6 +425,7 @@ describe('secret --live (real CLI)', () => {
       expect(readRecords().consumer.kind).toBe('live');
     });
 
+    // Explicit timeout: 3.0 s serially, 3.7 s in parallel on the 4-core macOS Intel CI runner (spawns the CLI).
     it('secret --update on an expired bound secret fails loudly, changes nothing, and --set fixes it', async () => {
       bind();
       expect(cli(['--update', 'R', '--ttl', '1']).status).toBe(0);
@@ -443,7 +444,7 @@ describe('secret --live (real CLI)', () => {
       setStatic('R', 'rotated-value');
       expect(cli(['--update', 'R', '--deny']).status).toBe(0);
       expect(readRecords().R.network_policy).toBe('deny');
-    });
+    }, 20_000);
 
     it('session-tier: the CLI cannot see a session secret and says how to store it', () => {
       const r = cli(['--live', 'L', '--inline', 'echo {{secret.session_only}}']);

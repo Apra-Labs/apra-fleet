@@ -79,6 +79,7 @@ describe('crypto key file under a transient read error', () => {
     expect(decryptPassword(before)).toBe('stored-before');
   });
 
+  // Explicit timeout: 2.2 s serially (bounded retry budget), 1.5 s in parallel on the 4-core macOS Intel CI runner.
   it('a salt read that keeps failing throws instead of minting a new key', () => {
     encryptPassword('init');
     const key = fs.readFileSync(KEY_PATH, 'utf-8');
@@ -93,5 +94,5 @@ describe('crypto key file under a transient read error', () => {
       spy.mockRestore();
     }
     expect(fs.readFileSync(KEY_PATH, 'utf-8')).toBe(key);
-  });
+  }, 20_000);
 });

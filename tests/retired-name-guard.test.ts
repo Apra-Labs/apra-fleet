@@ -28,13 +28,14 @@ function git(args: string[]): string {
 }
 
 describe('retired workflow name guard', () => {
+  // Explicit timeout: 2.3 s serially and over 5 s in parallel on the 4-core macOS Intel CI runner (git grep of the whole tree).
   it('no tracked file content mentions the retired name', () => {
     const hits = git(['grep', '-I', '-n', '-i', '-E', PATTERN])
       .split('\n')
       .filter(Boolean)
       .filter(line => !isExempt(line.slice(0, line.indexOf(':'))));
     expect(hits, 'the removed sprint workflow is gone: delete these mentions, do not maintain it').toEqual([]);
-  });
+  }, 20_000);
 
   it('no tracked file path contains the retired name', () => {
     const re = new RegExp(PATTERN, 'i');

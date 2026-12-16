@@ -115,7 +115,8 @@ export function makeTestLocalAgent(overrides: Partial<Agent> = {}): Agent {
     username: undefined,
     authType: undefined,
     encryptedPassword: undefined,
-    workFolder: path.join(os.tmpdir(), `fleet-test-${Date.now()}`),
+    // Random suffix: test files run in parallel and share the run's temp dir.
+    workFolder: path.join(os.tmpdir(), `fleet-test-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`),
     os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
     ...overrides,
   });

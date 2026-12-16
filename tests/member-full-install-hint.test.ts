@@ -122,6 +122,7 @@ function psParseErrors(code: string): string[] | null {
 const hasPs = psParseErrors('1') !== null;
 
 describe.skipIf(!hasPs)('windows hint: every emitted PowerShell step parses', () => {
+  // Explicit timeout: up to 1.6 s serially, 4.6 s in parallel on the 4-core macOS Intel CI runner.
   it.each([{ label: 'staged', opts: {} }, { label: 'staging failed', opts: { transferFails: true } }])('$label', async ({ opts }) => {
     const { detail } = await refusal(WINDOWS, opts);
     const steps = [...detail.matchAll(/\((\d)\)[^:]*: (.*?)(?=; \(\d|\.$)/g)].filter((m) => ['0', '1', '2', '3', '4'].includes(m[1]));
@@ -130,7 +131,7 @@ describe.skipIf(!hasPs)('windows hint: every emitted PowerShell step parses', ()
       const stepText = m[1] === '0' ? m[2].slice(m[2].indexOf('fetch it with: ') + 'fetch it with: '.length) : m[2];
       expect(psParseErrors(stepText), `step (${m[1]}): ${stepText}`).toEqual([]);
     }
-  });
+  }, 20_000);
 });
 
 describe('full-install-running stages the current installer first', () => {
