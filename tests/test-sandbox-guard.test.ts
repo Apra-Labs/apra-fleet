@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // @ts-expect-error -- plain .mjs helper
-import { assertNotRealProfile, assertUnixSocketRoom, MAX_POSIX_SANDBOX_ROOT_BYTES, dropBeadsWorkspaceEnv, findGitCommonDir, METRICS_OPT_OUT_ENV, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
+import { assertNotRealProfile, assertUnixSocketRoom, isolateTestFile, MAX_POSIX_SANDBOX_ROOT_BYTES, dropBeadsWorkspaceEnv, findGitCommonDir, METRICS_OPT_OUT_ENV, REAL_HOME_ENV, SANDBOX_ROOT_ENV } from '../scripts/test-sandbox.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { PROTECTED_DIRS_ENV, TEST_LOG_ENV, takeWriteGuardViolations, withWriteGuardBypass } from '../scripts/test-sandbox-write-guard.mjs';
 import { FLEET_DIR, SERVER_INFO_PATH } from '../src/paths.js';
@@ -40,6 +40,37 @@ describe('test sandbox', () => {
     for (const p of [FLEET_DIR, SERVER_INFO_PATH, FLEET_BASE, BIN_DIR, path.join(os.homedir(), '.apra-fleet', 'fleet.key')]) {
       expect(under(p, realFleet), `${p} is inside the real ${realFleet}`).toBe(false);
     }
+  });
+
+  it('this test file has its own profile inside the run sandbox (tests/setup.ts isolateTestFile)', () => {
+    const root = process.env[SANDBOX_ROOT_ENV] as string;
+    const fileDir = path.dirname(process.env.HOME as string);
+    expect(path.dirname(fileDir)).toBe(root);
+    expect(path.basename(fileDir)).toMatch(/^f/);
+    expect(os.homedir()).toBe(path.join(fileDir, 'home'));
+    expect(process.env.USERPROFILE).toBe(path.join(fileDir, 'home'));
+    expect(process.env.APRA_FLEET_DATA_DIR).toBe(path.join(fileDir, 'fleet-data'));
+    expect(FLEET_DIR).toBe(path.join(fileDir, 'fleet-data'));
+    expect(process.env.APRA_FLEET_SPRINT_LOCK_DIR).toBe(path.join(fileDir, 'sprint-locks'));
+    for (const k of ['APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+      expect(under(process.env[k] as string, path.join(fileDir, 'home')), `${k} is outside this file's home`).toBe(true);
+    }
+    expect(fs.readFileSync(path.join(fileDir, 'home', '.gitconfig'), 'utf8')).toContain('defaultBranch = main');
+  });
+
+  it('isolateTestFile gives each call a fresh profile under the sandbox root, and refuses without a sandbox', () => {
+    const root = process.env[SANDBOX_ROOT_ENV] as string;
+    const a: Record<string, string | undefined> = { [SANDBOX_ROOT_ENV]: root, [REAL_HOME_ENV]: REAL };
+    const b: Record<string, string | undefined> = { [SANDBOX_ROOT_ENV]: root, [REAL_HOME_ENV]: REAL };
+    const da = isolateTestFile(a);
+    const db = isolateTestFile(b);
+    expect(da).not.toBe(db);
+    for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'APRA_FLEET_DATA_DIR', 'APRA_FLEET_SPRINT_LOCK_DIR']) {
+      expect(under(a[k] as string, da), `${k}`).toBe(true);
+      expect(under(b[k] as string, db), `${k}`).toBe(true);
+      expect(a[k]).not.toBe(b[k]);
+    }
+    expect(() => isolateTestFile({})).toThrow(/needs the run sandbox/);
   });
 
   it('assertNotRealProfile trips on the real home or a data dir inside the real profile', () => {

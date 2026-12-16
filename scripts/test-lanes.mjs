@@ -112,6 +112,41 @@ export const UBUNTU_ONLY_IN_CORE_VITEST = [
     { file: 'tests/memory-contract-response-envelope.test.ts', reason: 'tool response envelope schema validation; schema only' },
 ];
 
+/**
+ * vitest files that never run alongside another file. vitest runs every other
+ * file in parallel, each with its own HOME and fleet data dir (tests/setup.ts);
+ * these share something per-file isolation cannot separate. They run one at a
+ * time, after the parallel files (vitest.config.ts, project "serial").
+ * tests/test-lanes.test.ts fails an entry that matches no file.
+ */
+export const SERIAL_VITEST = [
+    { file: 'tests/integ-test-playbook-reset-portclean.test.ts', reason: 'kills whatever listens on the literal port 3001' },
+    { file: 'tests/regression-playbook-port3001-guard.test.ts', reason: 'kills whatever listens on the literal port 3001' },
+    { file: 'tests/regression-playbook-sandbox-lifecycle.test.ts', reason: 'kills whatever listens on the literal port 18700' },
+    { file: 'tests/auth-socket.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+    { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+    { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
+];
+
+/** The serial vitest files (SERIAL_VITEST). */
+export function serialVitestFiles() {
+    return SERIAL_VITEST.map((e) => e.file);
+}
+
+/**
+ * vitest worker count: APRA_TEST_MAX_WORKERS (a positive integer) when set,
+ * else undefined (vitest's default: available cores minus one). Throws on a
+ * malformed value instead of guessing.
+ */
+export function resolveMaxWorkers(env = process.env) {
+    const raw = env.APRA_TEST_MAX_WORKERS;
+    if (raw === undefined || raw === '') return undefined;
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+        throw new Error(`APRA_TEST_MAX_WORKERS must be a positive integer; got ${JSON.stringify(raw)}`);
+    }
+    return Number(raw);
+}
+
 export const UBUNTU_ONLY_CODE_DISQUALIFIER = /GIT_HEAVY_TIMEOUT_MS|token_encrypted|encryptPassword|\bsecret|"token"|authorization|bearer|isAbsolute|process\.platform|win32|\bshell\b|kb_maintainer|\bgrant/i;
 /** Case-sensitive: a file that mentions Windows (comments included) handles it somewhere. */
 export const UBUNTU_ONLY_WINDOWS_MENTION = /\bWindows\b/;

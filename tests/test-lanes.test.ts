@@ -156,6 +156,38 @@ describe('test lanes: every test file runs somewhere', () => {
     const got = hasNodeSqlite() ? config.test.exclude : config.test.exclude.slice(0, want.length);
     expect(got).toEqual(want);
   });
+
+  it('every serial vitest file exists, has a reason, and is not also left to a narrower lane', () => {
+    const all = new Set<string>(lanes.allVitestFiles(repoRoot));
+    for (const e of lanes.SERIAL_VITEST as { file: string; reason: string }[]) {
+      expect(all.has(e.file), `${e.file} matches no test file`).toBe(true);
+      expect(e.reason.trim().length, `${e.file} has no reason`).toBeGreaterThan(10);
+    }
+    expect(new Set(lanes.serialVitestFiles()).size).toBe(lanes.SERIAL_VITEST.length);
+  });
+
+  it('the vitest projects split the selection: parallel takes all but the serial files, serial runs one at a time', async () => {
+    type P = { test: { name: string; include: string[]; exclude: string[]; fileParallelism?: boolean } };
+    const config = (await import('../vitest.config.ts')).default as { test: { exclude: string[]; projects: P[] } };
+    const byName = Object.fromEntries(config.test.projects.map((p) => [p.test.name, p.test]));
+    expect(Object.keys(byName).sort()).toEqual(['parallel', 'serial']);
+    const serial: string[] = lanes.serialVitestFiles();
+    expect(byName.parallel.include).toEqual(lanes.VITEST_INCLUDE);
+    expect(byName.parallel.exclude).toEqual([...config.test.exclude, ...serial]);
+    expect(byName.parallel.fileParallelism).toBeUndefined();
+    expect(byName.serial.include).toEqual(serial);
+    expect(byName.serial.exclude).toEqual(config.test.exclude);
+    expect(byName.serial.fileParallelism).toBe(false);
+  });
+
+  it('APRA_TEST_MAX_WORKERS: unset keeps the vitest default, a positive integer sets it, anything else fails loudly', () => {
+    expect(lanes.resolveMaxWorkers({})).toBeUndefined();
+    expect(lanes.resolveMaxWorkers({ APRA_TEST_MAX_WORKERS: '' })).toBeUndefined();
+    expect(lanes.resolveMaxWorkers({ APRA_TEST_MAX_WORKERS: '4' })).toBe(4);
+    for (const bad of ['0', '-1', '2.5', 'four', '50%']) {
+      expect(() => lanes.resolveMaxWorkers({ APRA_TEST_MAX_WORKERS: bad })).toThrow(/APRA_TEST_MAX_WORKERS/);
+    }
+  });
 });
 
 describe('test lanes: apra-fleet-se', () => {

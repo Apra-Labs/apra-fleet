@@ -7,11 +7,11 @@ import path from 'node:path';
 // <data dir>/knowledge/config.json, which selects the http provider and the
 // kb_export auto-commit mode.
 //
-// Why: tests/setup.ts hands every worker of one vitest run the SAME data dir
-// (unique per run, not per file). With files running in parallel
-// (--fileParallelism), another file's KB config -- an http url pointing at its
-// own kb-server, or bible.autoCommit -- is read by this file mid-test: observed
-// as E-KB-HTTP-PROJECT-MISMATCH in kb-withdrawal-round-trip scenario 3.
+// Why: with files running in parallel, another file's KB config -- an http
+// url pointing at its own kb-server, or bible.autoCommit -- read by this file
+// mid-test showed up as E-KB-HTTP-PROJECT-MISMATCH in kb-withdrawal-round-trip
+// scenario 3. tests/setup.ts now gives every file its own data dir; a claim
+// here keeps that explicit for the suite, and fileDataDirViolations checks it.
 //
 // Call it from vi.hoisted, so it runs before any src module (src/paths.ts
 // computes FLEET_DIR once, at import):

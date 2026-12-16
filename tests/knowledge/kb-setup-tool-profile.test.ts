@@ -13,9 +13,9 @@ import { KB_CONFIG_PATH as ISOLATED_KB_CONFIG_PATH } from '../../src/services/kn
 import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
 // This file's OWN fleet data dir, claimed before any src module loads
-// (src/paths.ts fixes FLEET_DIR at import). The per-run data dir tests/setup.ts
-// provides is shared by every file of the run, and so is the KB config file
-// in it (<data dir>/knowledge/config.json), which this file writes and the
+// (src/paths.ts fixes FLEET_DIR at import). tests/setup.ts already gives each
+// file its own data dir; this claim keeps that explicit, and checked, for the
+// KB config file in it (<data dir>/knowledge/config.json), which this file writes and the
 // code under test reads.
 const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-setup-tool-profile'));

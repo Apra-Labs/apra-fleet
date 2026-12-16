@@ -204,6 +204,70 @@ export function assertUnixSocketRoom(root, platform = process.platform) {
 }
 
 /**
+ * A profile under `base`: a home with AppData and XDG dirs and a neutral
+ * .gitconfig, a fleet data dir and a sprint lock dir. Used for the run
+ * (base = the sandbox root) and for each vitest test file (isolateTestFile).
+ * @param {string} base
+ */
+function createProfileDirs(base) {
+    const home = path.join(base, 'home');
+    const dirs = {
+        home,
+        appdata: path.join(home, 'AppData', 'Roaming'),
+        localappdata: path.join(home, 'AppData', 'Local'),
+        xdgConfig: path.join(home, '.config'),
+        xdgData: path.join(home, '.local', 'share'),
+        data: path.join(base, 'fleet-data'),
+        sprintLocks: path.join(base, 'sprint-locks'),
+    };
+    for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
+    // git and other tools read identity from the home dir: give tests a
+    // neutral one instead of the developer's.
+    fs.writeFileSync(path.join(home, '.gitconfig'),
+        '[user]\n\tname = apra-fleet test\n\temail = test@apra-fleet.invalid\n[safe]\n\tdirectory = *\n[init]\n\tdefaultBranch = main\n');
+    return dirs;
+}
+
+/** Point `env`'s home, per-user and fleet dirs at `dirs` (createProfileDirs). */
+function pointEnvAtProfile(env, dirs) {
+    env.HOME = dirs.home;
+    env.USERPROFILE = dirs.home;
+    if (process.platform === 'win32') {
+        const parsed = path.parse(dirs.home);
+        env.HOMEDRIVE = parsed.root.replace(/\\$/, '');
+        env.HOMEPATH = dirs.home.slice(env.HOMEDRIVE.length);
+    }
+    env.APPDATA = dirs.appdata;
+    env.LOCALAPPDATA = dirs.localappdata;
+    env.XDG_CONFIG_HOME = dirs.xdgConfig;
+    env.XDG_DATA_HOME = dirs.xdgData;
+    env.APRA_FLEET_DATA_DIR = dirs.data;
+    // fleet-sprint's pidfile locks default to <os tmpdir>/apra-fleet-sprint-locks;
+    // keep every test (and env-inheriting child) out of the real tmpdir.
+    env.APRA_FLEET_SPRINT_LOCK_DIR = dirs.sprintLocks;
+}
+
+/**
+ * Give one test file its own profile inside the run's sandbox: a fresh
+ * <root>/f<random> with its own home, per-user dirs, fleet data dir and
+ * sprint lock dir, so test files can run in parallel without sharing
+ * registry.json, fleet.key, ~/.claude.json or git config. TMP stays the
+ * run's (see the header). Never deleted before the run ends: the sandbox
+ * cleanup removes it with the root. Returns the profile dir.
+ * @param {Record<string, string|undefined>} [env] mutated in place (normally process.env)
+ */
+export function isolateTestFile(env = process.env) {
+    const root = env[SANDBOX_ROOT_ENV];
+    if (!root || !fs.existsSync(root)) {
+        throw new Error('[test-sandbox] isolateTestFile needs the run sandbox (ensureTestSandbox) first');
+    }
+    const base = fs.mkdtempSync(path.join(root, 'f'));
+    pointEnvAtProfile(env, createProfileDirs(base));
+    assertNotRealProfile(env);
+    return base;
+}
+
+/**
  * Create (or reuse, when already inside one) the per-run sandbox, point
  * `env` at it and drop the beads workspace variables. Returns { root, created, cleanup }.
  * @param {Record<string, string|undefined>} [env] mutated in place (normally process.env)
@@ -219,45 +283,18 @@ export function ensureTestSandbox(env = process.env) {
     const realHome = env[REAL_HOME_ENV] || os.homedir();
     const root = fs.mkdtempSync(path.join(sandboxBaseDir(), 'aft-'));
     try { assertUnixSocketRoom(root); } catch (err) { fs.rmSync(root, { recursive: true, force: true }); throw err; }
-    const home = path.join(root, 'home');
-    const dirs = {
-        home,
-        appdata: path.join(home, 'AppData', 'Roaming'),
-        localappdata: path.join(home, 'AppData', 'Local'),
-        xdgConfig: path.join(home, '.config'),
-        xdgData: path.join(home, '.local', 'share'),
-        data: path.join(root, 'fleet-data'),
-        sprintLocks: path.join(root, 'sprint-locks'),
-        tmp: path.join(root, 't'),
-    };
-    for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
-    // git and other tools read identity from the home dir: give tests a
-    // neutral one instead of the developer's.
-    fs.writeFileSync(path.join(home, '.gitconfig'),
-        '[user]\n\tname = apra-fleet test\n\temail = test@apra-fleet.invalid\n[safe]\n\tdirectory = *\n[init]\n\tdefaultBranch = main\n');
+    const tmp = path.join(root, 't');
+    fs.mkdirSync(tmp, { recursive: true });
+    const dirs = createProfileDirs(root);
 
     env[REAL_HOME_ENV] = realHome;
     env[SANDBOX_ROOT_ENV] = root;
-    env.HOME = home;
-    env.USERPROFILE = home;
-    if (process.platform === 'win32') {
-        const parsed = path.parse(home);
-        env.HOMEDRIVE = parsed.root.replace(/\\$/, '');
-        env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
-    }
     env[PROTECTED_DIRS_ENV] = JSON.stringify(protectedDirs(realHome, env.APRA_FLEET_DATA_DIR));
-    env.APPDATA = dirs.appdata;
-    env.LOCALAPPDATA = dirs.localappdata;
-    env.XDG_CONFIG_HOME = dirs.xdgConfig;
-    env.XDG_DATA_HOME = dirs.xdgData;
-    env.APRA_FLEET_DATA_DIR = dirs.data;
+    pointEnvAtProfile(env, dirs);
     // One temp dir for the whole run (see the header): lives until cleanup.
-    env.TMP = dirs.tmp;
-    env.TEMP = dirs.tmp;
-    env.TMPDIR = dirs.tmp;
-    // fleet-sprint's pidfile locks default to <os tmpdir>/apra-fleet-sprint-locks;
-    // keep every test (and env-inheriting child) out of the real tmpdir.
-    env.APRA_FLEET_SPRINT_LOCK_DIR = dirs.sprintLocks;
+    env.TMP = tmp;
+    env.TEMP = tmp;
+    env.TMPDIR = tmp;
     const opt = `--import=${GUARD_URL}`;
     if (!(env.NODE_OPTIONS || '').includes(opt)) env.NODE_OPTIONS = `${env.NODE_OPTIONS ? env.NODE_OPTIONS + ' ' : ''}${opt}`;
     assertNotRealProfile(env);

@@ -4666,6 +4666,14 @@ directory that is deleted while bash may run: Git Bash maps /tmp once per Window
 that mapping while any bash lives. For private scratch, use a subdir of the inherited temp dir.
 On Windows the runner fails a suite that leaves a Git Bash process running.
 
+vitest runs test files in parallel, by default on all cores but one (`APRA_TEST_MAX_WORKERS=<n>`
+overrides it). Each file gets its own HOME, USERPROFILE, APPDATA/LOCALAPPDATA, XDG dirs and
+`APRA_FLEET_DATA_DIR` inside the run sandbox (`tests/setup.ts`), so files never share
+registry.json, fleet.key or git config. Use OS-assigned ports (`listen(0)`). A file that shares
+something per-file isolation cannot separate (a literal port, a per-user named pipe) goes on
+`SERIAL_VITEST` in `scripts/test-lanes.mjs` with its reason; those files run one at a time, after
+the rest.
+
 ## Branch Naming
 
 | Type | Pattern | Example |

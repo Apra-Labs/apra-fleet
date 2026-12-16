@@ -1,14 +1,19 @@
-import path from 'node:path';
-import os from 'node:os';
-import { afterEach, beforeEach, inject, vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 // @ts-expect-error -- plain .mjs helper shared with the node --test runners
-import { assertNotRealProfile } from '../scripts/test-sandbox.mjs';
+import { assertNotRealProfile, isolateTestFile } from '../scripts/test-sandbox.mjs';
 // @ts-expect-error -- plain .mjs helper shared with the node --test runners
 import { beginWriteGuardTest, takeWriteGuardViolations } from '../scripts/test-sandbox-write-guard.mjs';
 
 // Fail fast if this worker would resolve the real user profile (fleet.key,
 // ~/.apra-fleet/bin, ~/.apra-fleet/data): see scripts/test-sandbox.mjs.
 assertNotRealProfile();
+
+// Test files run in parallel (vitest.config.ts): each file gets its own HOME,
+// USERPROFILE, APPDATA, LOCALAPPDATA, XDG dirs, APRA_FLEET_DATA_DIR and sprint
+// lock dir inside the run's sandbox, so no two files share registry.json,
+// fleet.key, ~/.claude.json or git config. Set here, before the test file
+// imports any src module (src/paths.ts reads APRA_FLEET_DATA_DIR at import).
+isolateTestFile(process.env);
 
 // A write into the real checkout's git dir or the real profile was refused by
 // the preloaded guard. Product code may have caught that error, so fail the test
@@ -50,10 +55,3 @@ process.env.APRA_FLEET_MODEL_RELEASE_URL = 'off';
 // install's post-start /health wait: off unless a test opts in
 // (_setServiceHealthWaitOverride) -- no test may wait on a real server.
 process.env.APRA_FLEET_INSTALL_HEALTH_TIMEOUT_MS ??= '0';
-// apra-fleet-2xs.9: unique-per-run directory computed once in tests/global-setup.ts
-// and handed to every worker via provide/inject, so concurrent `vitest run`
-// invocations never share (and corrupt) the same registry.json. Falls back to the
-// old fixed path only if globalSetup somehow did not run (e.g. a future ad hoc
-// vitest invocation that omits globalSetup).
-process.env.APRA_FLEET_DATA_DIR =
-  inject('APRA_FLEET_TEST_DATA_DIR') ?? path.join(os.tmpdir(), 'apra-fleet-test-data');

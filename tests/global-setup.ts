@@ -9,19 +9,17 @@ import { ensureTestSandbox } from '../scripts/test-sandbox.mjs';
 import { reapAndCleanup } from '../scripts/msys-leak-guard.mjs';
 
 // apra-fleet-2xs.9: tests/setup.ts used to point EVERY test run at the SAME fixed
-// os.tmpdir()/apra-fleet-test-data directory, never cleaned up between runs.
-// `fileParallelism: false` in vitest.config.ts only serializes test FILES within one
-// vitest process -- it does nothing to stop two concurrent vitest processes (e.g. two
-// overlapping orchestrator-dispatched sessions in the same checkout) from reading and
-// writing the exact same registry.json at once, which is what caused the
+// os.tmpdir()/apra-fleet-test-data directory, never cleaned up between runs, so two
+// concurrent vitest processes (e.g. two overlapping orchestrator-dispatched sessions
+// in the same checkout) read and wrote the exact same registry.json at once: the
 // non-deterministic suite failures during the 2026-07-02 git-loss incident.
 //
 // Fix: globalSetup runs once in the MAIN vitest process (before any per-file worker is
 // forked) and computes ONE unique directory per `vitest run` invocation
-// (pid + random suffix), then hands it to every worker via `provide`/`inject` so all
-// test files in this run agree on the same path (required -- tests share
-// registry.json across files within a single run) while two concurrent `npm test`
-// invocations never collide. The directory is removed in the returned teardown hook.
+// (pid + random suffix), handed to every worker via `provide`/`inject`. No test file
+// uses it as its data dir: tests/setup.ts gives each file its own profile (HOME, data
+// dir) inside the run sandbox, so files run in parallel. KB suites compare their own
+// data dir against it (tests/helpers/file-kb-data-dir.ts). Removed in the teardown hook.
 export default function globalSetup(project: TestProject) {
   // Sandbox HOME/USERPROFILE/APRA_FLEET_DATA_DIR in the MAIN process before
   // any worker forks, so a bare `npx vitest` is as hermetic as `npm test`
