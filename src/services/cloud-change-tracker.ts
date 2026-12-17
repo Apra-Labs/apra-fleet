@@ -16,9 +16,10 @@
  *  3. The handled value is recorded only after the pulled manifest was
  *     applied, and it is the manifest's own changeSeq. A failed pull leaves
  *     the old value, so the next announcement pulls again.
- *  4. A manifest whose changeSeq is lower than the announced value was built
- *     before the change: pulled again after STALE_RETRY_MIN_MS to
- *     STALE_RETRY_MAX_MS, at most STALE_RETRY_MAX times.
+ *  4. A manifest whose changeSeq is lower than the value announced when the
+ *     pull started was built before the change: pulled again after
+ *     STALE_RETRY_MIN_MS to STALE_RETRY_MAX_MS, at most STALE_RETRY_MAX times.
+ *     (A value announced during the pull is rule 2's follow-up.)
  *  5. A pull triggered by a changeSeq difference waits a random 0 to
  *     CHANGE_PULL_JITTER_MS first.
  *  6. An unconditional pull every PERIODIC_PULL_MIN_MS to PERIODIC_PULL_MAX_MS.
@@ -142,15 +143,16 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     }, ms);
   }
 
-  function handle(res: PullResult): void {
+  /** `target`: the announced value when the pull started. */
+  function handle(res: PullResult, target: number | null): void {
     if (res.kind === 'failed') return;
     if (res.kind === 'applied') {
       if (res.seq !== null) handled = res.seq;
-      if (res.seq !== null && announced !== null && res.seq < announced) {
+      if (res.seq !== null && target !== null && res.seq < target) {
         if (staleTries < STALE_RETRY_MAX && staleTimer === null && !res.throttled) {
           staleTries++;
           const ms = STALE_RETRY_MIN_MS + Math.floor(random() * (STALE_RETRY_MAX_MS - STALE_RETRY_MIN_MS));
-          deps.log(`cloud secret sync: the manifest (changeSeq ${res.seq}) is older than the announced changeSeq ${announced}; pulling again in ${secs(ms)} (try ${staleTries} of ${STALE_RETRY_MAX})`);
+          deps.log(`cloud secret sync: the manifest (changeSeq ${res.seq}) is older than the announced changeSeq ${target}; pulling again in ${secs(ms)} (try ${staleTries} of ${STALE_RETRY_MAX})`);
           staleTimer = deps.setTimeout(() => { staleTimer = null; void pullNow('stale'); }, ms);
         }
       } else {
@@ -177,10 +179,11 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
         for (;;) {
           followUp = false;
           manualAgain = false;
+          const target = announced;
           let res: PullResult;
           try { res = await deps.pull(why); } catch { res = { kind: 'failed' }; }
           if (stopped) return;
-          handle(res);
+          handle(res, target);
           // Rule 2: one follow-up for whatever was announced during the pull;
           // not when a backoff or stale retry owns the next pull, nor when the
           // pull already handled the latest announced value.

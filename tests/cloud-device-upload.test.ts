@@ -880,6 +880,39 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(await resolveCommandSecret('MISS_M', 'alice')).toMatchObject({ plaintext: VALUE });
   });
 
+  it('bootstrap reply over the size cap: logged as too large, not as HTTP 200; stays denied', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    memberScoped('BIG_M', ['m-alice']);
+    cloud.faults.push({ route: 'bootstrap', mode: 'oversize' });
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(await resolveCommandSecret('BIG_M', 'alice')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('could not read the workspace members (the reply was larger than 1048576 bytes)'))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('could not read the workspace members (HTTP 200)'))).toBe(false);
+  });
+
+  it('a member renamed or removed here loses its cloud id at the next pull: a new member of the old name gets no scope', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    memberScoped('PRUNE_M', ['m-alice']);
+    await start();
+    expect(rec()).toMatchObject({ name: 'alice', cloudId: 'm-alice' });
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    // Renamed locally: the record keeps the old name, so the id no longer maps.
+    agents = [localAgent('alice', { friendlyName: 'alice-renamed' } as Partial<Agent>)];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toHaveProperty('denied');
+    // Removed: same.
+    agents = [localAgent('alice')];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    agents = [];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+  });
+
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
@@ -926,6 +959,7 @@ describe('no value at rest or in logs', () => {
     }
     expect(fs.readFileSync(path.join(dataDir, 'credentials.json'), 'utf-8')).not.toContain(MARK);
     expect(logs.join('\n')).not.toContain(MARK);
+    expect(logs.join('\n')).not.toContain(FAKE_CREDENTIAL);
   });
 });
 

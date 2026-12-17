@@ -48,6 +48,7 @@ export type FakeFault =
   | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
   | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
   | { route: 'bootstrap'; mode: 'status'; status: number; code: string }
+  | { route: 'bootstrap'; mode: 'oversize' }
   | { route: 'manifest'; mode: 'status'; status: number; code: string };
 
 export interface FakeCloud {
@@ -152,7 +153,13 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/bootstrap`) {
       hits.bootstrap++;
       const f = faults.findIndex((x) => x.route === 'bootstrap');
-      if (f >= 0) { const [fault] = faults.splice(f, 1); json(res, (fault as { status: number }).status, { error: { code: 'internal' } }); return; }
+      if (f >= 0) {
+        const [fault] = faults.splice(f, 1);
+        // A 200 whose body is over the device's 1 MiB reply cap.
+        if (fault.mode === 'oversize') { json(res, 200, { members: [], pad: 'p'.repeat(1024 * 1024 + 16) }); return; }
+        json(res, (fault as { status: number }).status, { error: { code: 'internal' } });
+        return;
+      }
       json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()], projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now() });
       return;
     }
