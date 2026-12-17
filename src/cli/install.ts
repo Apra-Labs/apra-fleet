@@ -46,7 +46,7 @@ import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWar
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
-  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
+  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
   claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
@@ -314,46 +314,30 @@ const FLEET_SPRINT_CLI_SKILL_VENDOR_BASE =
 
 // KB usage guide, installed into <configDir>/skills/fleet-kb for every LLM
 // provider. Its one source is the fleet-kb Claude Code plugin's skill
-// (claudePlugins manifest section); only the frontmatter name differs, since a
-// standalone skill's name must match its folder. In Claude Code the plugin
-// carries the same guide as /fleet-kb:kb, so this copy is written there only
-// when the plugin was not installed.
+// (claudePlugins manifest section). Two things differ: the frontmatter name,
+// since a standalone skill's name must match its folder, and the section about
+// the plugin's own copies, which only applies to /fleet-kb:kb. In Claude Code
+// the plugin carries the same guide as /fleet-kb:kb, so this copy is written
+// there only when the plugin was not installed.
 export const FLEET_KB_SKILL_NAME = 'fleet-kb';
 const FLEET_KB_SKILL_SOURCE = 'skills/kb/SKILL.md';
+const FLEET_KB_PLUGIN_ONLY_SECTION = "## Claude Code only: when apra-fleet's own copy is installed";
 
 /** The standalone fleet-kb skill from the plugin's SKILL.md, or null when this build does not package it. */
 export function fleetKbSkillContent(manifest: AssetManifest): string | null {
   const file = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === FLEET_KB_SKILL_SOURCE);
   if (!file) return null;
-  const text = file.content.toString('utf-8');
-  const renamed = text.replace(/^(---\r?\n(?:[^\n]*\n)*?)name: kb(\r?\n)/, `$1name: ${FLEET_KB_SKILL_NAME}$2`);
-  if (renamed === text) throw new Error(`fleet-kb skill: no 'name: kb' in the frontmatter of ${FLEET_KB_SKILL_SOURCE}`);
-  return renamed;
+  return toStandaloneFleetKbSkill(file.content.toString('utf-8'));
 }
 
-// Antigravity CLI SessionStart hook: the fleet-kb plugin's hook script run with
-// --format=agy, which tells each agy session its KB scope (the rules arrive as
-// MCP server instructions). agy reads global hooks from ~/.gemini/config/hooks.json,
-// whose top-level keys are hook names; this one is AGY_KB_HOOK_NAME.
-export const AGY_KB_HOOK_NAME = 'apra-fleet-kb';
-export const KB_HOOK_SCRIPT = 'fleet-kb-session-start.mjs';
-
-/** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
-export function installAgyKbHook(manifest: AssetManifest): string | null {
-  const script = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === 'hooks/session-start.mjs');
-  if (!script) return 'not in this build';
-  if (!nodeOnPath()) return "Node.js was not found on PATH (the hook runs with node)";
-  const dest = path.join(HOOKS_DIR, KB_HOOK_SCRIPT);
-  fs.mkdirSync(HOOKS_DIR, { recursive: true });
-  fs.writeFileSync(dest, script.content);
-  const hooksFile = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
-  fs.mkdirSync(path.dirname(hooksFile), { recursive: true });
-  const hooks = readAgyConfigForMerge(hooksFile);
-  hooks[AGY_KB_HOOK_NAME] = {
-    SessionStart: [{ type: 'command', command: `node "${dest.replace(/\\/g, '/')}" --format=agy` }],
-  };
-  fs.writeFileSync(hooksFile, JSON.stringify(hooks, null, 2) + '\n', { mode: 0o600 });
-  return null;
+/** The plugin's SKILL.md text as the standalone fleet-kb skill; throws when its shape has drifted. */
+export function toStandaloneFleetKbSkill(text: string): string {
+  const renamed = text.replace(/^(---\r?\n(?:[^\n]*\n)*?)name: kb(\r?\n)/, `$1name: ${FLEET_KB_SKILL_NAME}$2`);
+  if (renamed === text) throw new Error(`fleet-kb skill: no 'name: kb' in the frontmatter of ${FLEET_KB_SKILL_SOURCE}`);
+  const start = renamed.indexOf(`\n${FLEET_KB_PLUGIN_ONLY_SECTION}`);
+  const end = start < 0 ? -1 : renamed.indexOf('\n## ', start + 1);
+  if (end < 0) throw new Error(`fleet-kb skill: no '${FLEET_KB_PLUGIN_ONLY_SECTION}' section followed by another in ${FLEET_KB_SKILL_SOURCE}`);
+  return renamed.slice(0, start) + renamed.slice(end);
 }
 
 // Helper skill for driving fleet-sprints via the supervisor HTTP API
@@ -2130,10 +2114,6 @@ ${manualStopHint(pidsAfterStop)}
         fs.readFileSync(path.join(HOOKS_DIR, 'hooks-config.json'), 'utf-8')
       );
       mergeHooksConfig(paths, installedHooksConfig, llm);
-      if (llm === 'agy') {
-        const skipped = installAgyKbHook(manifest);
-        if (skipped) console.log(`    fleet-kb SessionStart hook not installed: ${skipped}`);
-      }
 
       // Claude: install the fleet-status mod (status line entry + /fleet-status
       // pane). Only when it installed does the statusLine script go away (and

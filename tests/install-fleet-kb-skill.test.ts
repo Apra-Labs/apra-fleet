@@ -1,14 +1,10 @@
 /**
  * The fleet-kb skill (KB usage guide) is installed for every provider into
  * <configDir>/skills/fleet-kb, from the fleet-kb plugin's skills/kb/SKILL.md
- * with only the frontmatter name changed. In Claude Code the plugin already
+ * with the frontmatter name changed and the plugin-only section dropped. In Claude Code the plugin already
  * carries it (/fleet-kb:kb), so a Claude install whose plugin installed writes
  * no standalone copy and removes an old one. Uninstall removes it per provider
  * (its dry-run line is pinned by tests/uninstall.test.ts's fixture).
- *
- * For the Antigravity CLI (agy), whose global hooks.json fleet already writes
- * and which has a SessionStart event, install also adds the fleet-kb scope
- * hook under its own hook name; uninstall removes it.
  *
  * Real filesystem under an isolated temp HOME; the claude CLI is faked.
  */
@@ -24,7 +20,6 @@ const config = await import('../src/cli/config.js');
 const install = await import('../src/cli/install.js');
 // Each test runs one or two whole installs: too slow for the 5 s default under the full parallel suite.
 vi.setConfig({ testTimeout: 30_000 });
-const uninstall = await import('../src/cli/uninstall.js');
 
 const HOME = iso.tempHome;
 const PLUGIN_SKILL = path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'skills', 'kb', 'SKILL.md');
@@ -71,11 +66,26 @@ afterEach(() => {
 });
 
 describe('fleet-kb skill content', () => {
-  it('is the plugin skill with only the frontmatter name changed', () => {
+  const PLUGIN_ONLY = "## Claude Code only: when apra-fleet's own copy is installed";
+
+  it('is the plugin skill with the frontmatter name changed and the plugin-only section dropped', () => {
     const plugin = fs.readFileSync(PLUGIN_SKILL, 'utf-8');
     const standalone = install.fleetKbSkillContent(testManifest())!;
     expect(standalone).toMatch(/^---\r?\nname: fleet-kb\r?\n/);
-    expect(standalone.replace(/^(---\r?\n)name: fleet-kb/, '$1name: kb')).toBe(plugin);
+    expect(standalone).not.toContain(PLUGIN_ONLY);
+    expect(standalone).not.toContain('apra-fleet-local');
+    const start = plugin.indexOf(`\n${PLUGIN_ONLY}`);
+    const end = plugin.indexOf('\n## ', start + 1);
+    expect(start).toBeGreaterThan(0);
+    const expected = plugin.slice(0, start) + plugin.slice(end);
+    expect(standalone.replace(/^(---\r?\n)name: fleet-kb/, '$1name: kb')).toBe(expected);
+    expect(standalone).toContain('\n## Scope: which KB a call uses');
+  });
+
+  it('refuses a plugin skill whose plugin-only section is missing, rather than copying it unchecked', () => {
+    const plugin = fs.readFileSync(PLUGIN_SKILL, 'utf-8');
+    expect(() => install.toStandaloneFleetKbSkill(plugin.replace(PLUGIN_ONLY, '## Renamed'))).toThrow(/no '## Claude Code only/);
+    expect(() => install.toStandaloneFleetKbSkill(plugin.replace('name: kb', 'name: other'))).toThrow(/no 'name: kb'/);
   });
 
   it('a build without the plugin packaged has no skill to install', () => {
@@ -119,50 +129,19 @@ describe('install: fleet-kb skill for every provider', () => {
     expect(fs.existsSync(path.join(config.FLEET_BASE, 'claude-plugins', 'fleet-kb', 'skills', 'kb', 'SKILL.md'))).toBe(true);
   });
 
+  it('claude and codex in one install: the plugin replaces only claude\'s copy, codex still gets its own', async () => {
+    process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
+    fakeClaude();
+    await install.runInstall(['--llm', 'claude', '--llm', 'codex', '--skill', 'fleet', '--workflows', 'none']);
+    expect(fs.existsSync(path.join(config.FLEET_BASE, 'claude-plugins', 'fleet-kb', 'skills', 'kb', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.dirname(skillFile('claude')))).toBe(false);
+    expect(fs.readFileSync(skillFile('codex'), 'utf-8')).toBe(install.fleetKbSkillContent(testManifest()));
+  });
+
   it('claude whose fleet-kb plugin was skipped (no node): the standalone copy is written', async () => {
     process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
     fakeClaude({ noNode: true });
     await runInstall('claude');
     expect(fs.existsSync(skillFile('claude'))).toBe(true);
-  });
-});
-
-describe('agy: fleet-kb SessionStart hook', () => {
-  const hooksFile = () => path.join(HOME, '.gemini', 'config', 'hooks.json');
-  const readHooks = () => JSON.parse(fs.readFileSync(hooksFile(), 'utf-8'));
-  const script = () => path.join(config.HOOKS_DIR, 'fleet-kb-session-start.mjs');
-
-  it('adds the apra-fleet-kb SessionStart hook beside fleet\'s own hooks, running the plugin hook with --format=agy', async () => {
-    await runInstall('agy', 'none');
-    const hooks = readHooks();
-    expect(hooks.hooks.PostToolUse).toBeDefined(); // fleet's existing hook stays
-    expect(hooks['apra-fleet-kb']).toEqual({
-      SessionStart: [{ type: 'command', command: `node "${script().replace(/\\/g, '/')}" --format=agy` }],
-    });
-    const plugin = fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs'));
-    expect(fs.readFileSync(script())).toEqual(plugin);
-  });
-
-  it('is skipped without node on PATH', async () => {
-    mod._setClaudeModDeps({ resolveNode: () => null });
-    await runInstall('agy', 'none');
-    expect(readHooks()['apra-fleet-kb']).toBeUndefined();
-    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('fleet-kb SessionStart hook not installed: Node.js was not found');
-  });
-
-  it('no other provider gets it', async () => {
-    for (const llm of ['codex', 'copilot', 'opencode']) await runInstall(llm, 'none');
-    expect(fs.existsSync(hooksFile())).toBe(false);
-  });
-
-  it('uninstall removes it and leaves the rest of hooks.json', async () => {
-    await runInstall('agy', 'none');
-    const before = readHooks();
-    before['my-own-hook'] = { Stop: [{ type: 'command', command: 'echo bye' }] };
-    fs.writeFileSync(hooksFile(), JSON.stringify(before));
-    uninstall.cleanupSettings(config.getProviderInstallConfig('agy'), false);
-    const after = readHooks();
-    expect(after['apra-fleet-kb']).toBeUndefined();
-    expect(after['my-own-hook']).toEqual(before['my-own-hook']);
   });
 });

@@ -30,8 +30,8 @@ sentence, that sentence is written for the installed build: relay it as it is.
 ## Claude Code only: when apra-fleet's own copy is installed
 
 Skip this section in any other client, and in Claude Code when this skill is not `/fleet-kb:kb`.
-Pending until apra-fleet ships fleet-kb built in. This skill's folder is `${CLAUDE_SKILL_DIR}`.
-If that folder is not inside `~/.apra-fleet/claude-plugins/`, has no `apra-fleet-local` folder in
+apra-fleet builds that ship fleet-kb install their own copy as `fleet-kb@apra-fleet-local`.
+This skill's folder is `${CLAUDE_SKILL_DIR}`. If that folder is not inside `~/.apra-fleet/claude-plugins/`, has no `apra-fleet-local` folder in
 its path, `~/.apra-fleet/claude-plugins/fleet-kb/` exists, and the user's Claude Code settings
 enable `fleet-kb@apra-fleet-local` (`enabledPlugins`), tell the user once: apra-fleet's
 built-in fleet-kb is active; you can uninstall fleet-kb@apra (`claude plugin uninstall
@@ -150,6 +150,11 @@ command either: tell the user the command to run in their own terminal.
 ## Errors
 
 Fleet's messages end with a `Remediation:` sentence. Relay it; do not try to work around it.
+
+Codes 5 to 12 come only from a remote (HTTP) KB provider. The local KB refuses the same things
+as 5 to 7 with a plain message instead of a code (`kb capture rejected: an entry must cite at
+least one source file`, `kb capture rejected: source file(s) do not exist`, `Path traversal
+rejected`); treat those the same way.
 
 | # | Code | Meaning | What to do |
 |---|---|---|---|

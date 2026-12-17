@@ -3,10 +3,11 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 // The KB usage rules apra-fleet sends as MCP server `instructions`: generated
 // from the fleet-kb plugin's rule source (the same rules its Claude Code
 // SessionStart hook prints), capped, provider-neutral, and sent over real HTTP
-// only to full-scope sessions -- never to a member session, which is how every
-// session fleet dispatches (sprint roles included) connects.
+// only to full-scope sessions on an install with a KB config -- never to a
+// member session, which is how every session fleet dispatches (sprint roles
+// included) connects.
 
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,6 +19,7 @@ import { sessionRegistry } from '../src/services/session-registry.js';
 import { addAgent } from '../src/services/registry.js';
 import { KB_USAGE_INSTRUCTIONS, KB_USAGE_RULES_VERSION } from '../src/services/knowledge/kb-usage-instructions.generated.js';
 import { sessionInstructions } from '../src/services/knowledge/kb-session-instructions.js';
+import { KB_CONFIG_PATH } from '../src/services/knowledge/kb-config.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from './test-helpers.js';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -42,11 +44,13 @@ describe('KB usage instructions text', () => {
     expect(/^[\x20-\x7e\n]*$/.test(KB_USAGE_INSTRUCTIONS)).toBe(true);
   });
 
-  it('sessionInstructions: base then the rules for a full-scope session; the base alone, or nothing, for a member', () => {
-    expect(sessionInstructions({ memberSession: false })).toBe(KB_USAGE_INSTRUCTIONS);
-    expect(sessionInstructions({ memberSession: false, base: 'B' })).toBe(`B\n\n${KB_USAGE_INSTRUCTIONS}`);
-    expect(sessionInstructions({ memberSession: true, base: 'B' })).toBe('B');
-    expect(sessionInstructions({ memberSession: true })).toBeUndefined();
+  it('sessionInstructions: base then the rules for a full-scope session with a KB config; the base alone, or nothing, otherwise', () => {
+    expect(sessionInstructions({ memberSession: false, kbConfigured: true })).toBe(KB_USAGE_INSTRUCTIONS);
+    expect(sessionInstructions({ memberSession: false, kbConfigured: true, base: 'B' })).toBe(`B\n\n${KB_USAGE_INSTRUCTIONS}`);
+    expect(sessionInstructions({ memberSession: false, kbConfigured: false, base: 'B' })).toBe('B');
+    expect(sessionInstructions({ memberSession: false, kbConfigured: false })).toBeUndefined();
+    expect(sessionInstructions({ memberSession: true, kbConfigured: true, base: 'B' })).toBe('B');
+    expect(sessionInstructions({ memberSession: true, kbConfigured: true })).toBeUndefined();
   });
 });
 
@@ -55,8 +59,17 @@ describe('KB usage instructions over HTTP', { timeout: 30_000 }, () => {
   const handles: HttpTransportHandle[] = [];
   const clients: Client[] = [];
   let memberId: string;
+  let savedConfig: string | null;
+
+  function setKbConfig(present: boolean): void {
+    if (!present) { fs.rmSync(KB_CONFIG_PATH, { force: true }); return; }
+    fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify({ provider: 'sqlite' }));
+  }
 
   beforeEach(() => {
+    savedConfig = fs.existsSync(KB_CONFIG_PATH) ? readFileSync(KB_CONFIG_PATH, 'utf-8') : null;
+    setKbConfig(true);
     backupAndResetRegistry();
     const agent = makeTestAgent({ friendlyName: 'kb-rules-member', workFolder: '/tmp/kb-rules-work' });
     addAgent(agent);
@@ -68,6 +81,8 @@ describe('KB usage instructions over HTTP', { timeout: 30_000 }, () => {
     sessionRegistry.unregister(localWorkspaceId(), memberId);
     sessionRegistry.unregister(getTokenIssuer().workspaceId(), memberId);
     restoreRegistry();
+    if (savedConfig === null) fs.rmSync(KB_CONFIG_PATH, { force: true });
+    else fs.writeFileSync(KB_CONFIG_PATH, savedConfig);
   });
 
   async function instructionsFor(opts: { member?: string; bearer?: string } = {}): Promise<string | undefined> {
@@ -86,6 +101,28 @@ describe('KB usage instructions over HTTP', { timeout: 30_000 }, () => {
 
   it('a full-scope (operator) session receives the KB usage rules', async () => {
     expect(await instructionsFor()).toBe(KB_USAGE_INSTRUCTIONS);
+  });
+
+  it('a full-scope session on an install with no KB config receives none', async () => {
+    setKbConfig(false);
+    expect(await instructionsFor()).toBeUndefined();
+  });
+
+  it('the KB config is checked per session: one written after the server started reaches the next session', async () => {
+    setKbConfig(false);
+    const handle = await createHttpTransport({ registerTools: registerAllTools, preferredPort: 0 });
+    handles.push(handle);
+    const connect = async (): Promise<string | undefined> => {
+      const client = new Client({ name: 'kb-rules-client', version: '1.0.0' }, { capabilities: {} });
+      clients.push(client);
+      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${handle.port}/mcp`), {
+        reconnectionOptions: RECONNECT, requestInit: memberSecretRequestInit(),
+      }));
+      return client.getInstructions();
+    };
+    expect(await connect()).toBeUndefined();
+    setKbConfig(true);
+    expect(await connect()).toBe(KB_USAGE_INSTRUCTIONS);
   });
 
   it('a ?member= session receives none', async () => {

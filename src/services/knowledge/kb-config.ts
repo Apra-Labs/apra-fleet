@@ -60,6 +60,16 @@ export interface KbConfigFile {
 export const KB_CONFIG_PATH = path.join(FLEET_DIR, 'knowledge', 'config.json');
 
 /**
+ * True when this install has a KB config (kb_setup, `apra-fleet kb profile` or
+ * `apra-fleet kb embedding` wrote one). The file is not read: an unreadable one
+ * still means the user set up the KB, and the kb_* tools report what is wrong
+ * with it.
+ */
+export function kbConfigPresent(): boolean {
+  return fs.existsSync(KB_CONFIG_PATH);
+}
+
+/**
  * The raw embedding.model value from the KB config, resolved to a profile or
  * the disabled state by resolveEmbeddingModel (embedding/profiles.ts). Kept
  * apart from readKbConfigFromDisk (which throws on a broken http config) so a

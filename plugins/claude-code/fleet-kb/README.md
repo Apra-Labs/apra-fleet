@@ -26,16 +26,18 @@ out by failing. This plugin adds:
 
 Nothing is captured automatically. The plugin never calls a kb_* tool itself.
 
-## When apra-fleet ships this plugin built in (pending)
+## When apra-fleet installs this plugin itself
 
-No released apra-fleet ships this plugin yet; this section describes the planned hand-over, and
-holds only once the apra-fleet side lands. Those builds would also give the rules to every client,
-not only Claude Code:
+apra-fleet builds that ship this plugin install their own copy with `apra-fleet install`, and
+also give the rules to every client, not only Claude Code:
 
 1. The apra-fleet MCP server sends the same rules as MCP server instructions to each interactive
-   (full-scope) session, under 2,000 characters and naming no client. It does not send them to
-   member sessions, which is how every session fleet dispatches connects. The text is generated
-   from `serverInstructions()` in `hooks/session-start.mjs`, the same source as this hook's rules.
+   (full-scope) session, under 2,000 characters and naming no client, when the install has a KB
+   config (`<fleet data folder>/knowledge/config.json`, written by KB setup). Without one it
+   sends no rules, so a machine that never set up a KB is not told to use it. It never sends
+   them to member sessions, which is how every session fleet dispatches connects. The text is
+   generated from `serverInstructions()` in `hooks/session-start.mjs`, the same source as this
+   hook's rules.
 2. Because the session already has the rules, apra-fleet's copy of the hook prints the scope
    line and no rules. When this marketplace copy finds apra-fleet's copy installed
    (`~/.apra-fleet/claude-plugins/fleet-kb`) and enabled (`fleet-kb@apra-fleet-local` set to
@@ -45,11 +47,9 @@ not only Claude Code:
    read, this copy prints the scope line and no rules, since that apra-fleet build already sends
    them.
 3. `apra-fleet install` also installs this skill for every provider as `fleet-kb`
-   (`<config>/skills/fleet-kb`), with only the frontmatter name changed. In Claude Code it does so
-   only when this plugin could not be installed.
-4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
-   (`node <script> --format=agy`), which prints the scope line only, as an `injectSteps` system
-   message.
+   (`<config>/skills/fleet-kb`), with the frontmatter name changed and the section about this
+   plugin's own copies left out. In Claude Code it does so only when this plugin could not be
+   installed.
 
 ## Requirements
 
@@ -74,9 +74,9 @@ not only Claude Code:
    /plugin install fleet-kb@apra
    ```
 
-2. Pending until apra-fleet ships it built in: that `apra-fleet install` is planned to install
-   its own copy as `fleet-kb@apra-fleet-local`. Once it is installed, this copy's note says only
-   that you can remove it (`claude plugin uninstall fleet-kb@apra`).
+2. apra-fleet builds that ship this plugin install their own copy as `fleet-kb@apra-fleet-local`
+   and uninstall `fleet-kb@apra`. If both are still installed, the `fleet-kb@apra` copy's note
+   says only that you can remove it (`claude plugin uninstall fleet-kb@apra`).
 
 ## How the scope line is worked out
 
@@ -152,10 +152,10 @@ The test files run under `node --test` (the plugin marketplace's `npm test`) and
 (apra-fleet's `npm test` imports them). They create git repositories in a temporary folder and
 never touch a KB or the network.
 
-## Two copies, one source (pending)
+## Two copies, one source
 
-Pending until apra-fleet ships it built in: this folder is meant to be kept identical in the Apra
-Labs plugin marketplace (`plugins/fleet-kb`) and in apra-fleet (`plugins/claude-code/fleet-kb`).
+This folder is kept identical in the Apra Labs plugin marketplace (`plugins/fleet-kb`) and in
+apra-fleet (`plugins/claude-code/fleet-kb`).
 The only allowed difference is the interim text: the block between the `interim:start` and
 `interim:end` markers in this README and the matching sentence at the end of the `plugin.json`
 description, which only the marketplace copy carries. `tests/sync-fingerprint.test.mjs` hashes

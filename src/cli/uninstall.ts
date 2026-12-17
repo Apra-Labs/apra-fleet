@@ -62,7 +62,7 @@ function run(cmd: string, opts?: Record<string, unknown>): void {
   execSync(cmd, { stdio: 'inherit', windowsHide: true, ...shellOpt, ...opts });
 }
 
-export function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
+function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
   const providerKey = paths.name === 'Antigravity' ? 'agy' : (paths.name.toLowerCase() as LlmProvider);
   const settings = readConfig(paths);
   let changed = false;
@@ -148,15 +148,8 @@ export function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): 
             }
           }
         }
-        // The fleet-kb SessionStart hook is its own top-level hook name.
-        if (hooksConfig['apra-fleet-kb'] !== undefined) {
-          console.log('  - Removing the fleet-kb SessionStart hook (apra-fleet-kb) from hooks.json');
-          if (!dryRun) delete hooksConfig['apra-fleet-kb'];
-          hooksChanged = true;
-          changed = true;
-        }
         if (hooksChanged && !dryRun) {
-          if (hooksConfig.hooks !== undefined || Object.keys(hooksObj).length > 0) hooksConfig.hooks = hooksObj;
+          hooksConfig.hooks = hooksObj;
           fs.writeFileSync(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
         }
       } catch {}
