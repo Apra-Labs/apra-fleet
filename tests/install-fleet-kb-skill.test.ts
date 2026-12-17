@@ -6,6 +6,10 @@
  * no standalone copy and removes an old one. Uninstall removes it per provider
  * (its dry-run line is pinned by tests/uninstall.test.ts's fixture).
  *
+ * For the Antigravity CLI (agy), whose global hooks.json fleet already writes
+ * and which has a SessionStart event, install also adds the fleet-kb scope
+ * hook under its own hook name; uninstall removes it.
+ *
  * Real filesystem under an isolated temp HOME; the claude CLI is faked.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
@@ -20,6 +24,7 @@ const config = await import('../src/cli/config.js');
 const install = await import('../src/cli/install.js');
 // Each test runs one or two whole installs: too slow for the 5 s default under the full parallel suite.
 vi.setConfig({ testTimeout: 30_000 });
+const uninstall = await import('../src/cli/uninstall.js');
 
 const HOME = iso.tempHome;
 const PLUGIN_SKILL = path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'skills', 'kb', 'SKILL.md');
@@ -143,5 +148,45 @@ describe('install: fleet-kb skill for every provider', () => {
     fakeClaude({ noNode: true });
     await runInstall('claude');
     expect(fs.existsSync(skillFile('claude'))).toBe(true);
+  });
+});
+
+describe('agy: fleet-kb SessionStart hook', () => {
+  const hooksFile = () => path.join(HOME, '.gemini', 'config', 'hooks.json');
+  const readHooks = () => JSON.parse(fs.readFileSync(hooksFile(), 'utf-8'));
+  const script = () => path.join(config.HOOKS_DIR, 'fleet-kb-session-start.mjs');
+
+  it('adds the apra-fleet-kb SessionStart hook beside fleet\'s own hooks, running the plugin hook with --format=agy', async () => {
+    await runInstall('agy', 'none');
+    const hooks = readHooks();
+    expect(hooks.hooks.PostToolUse).toBeDefined(); // fleet's existing hook stays
+    expect(hooks['apra-fleet-kb']).toEqual({
+      SessionStart: [{ type: 'command', command: `node "${script().replace(/\\/g, '/')}" --format=agy` }],
+    });
+    const plugin = fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs'));
+    expect(fs.readFileSync(script())).toEqual(plugin);
+  });
+
+  it('is skipped without node on PATH', async () => {
+    mod._setClaudeModDeps({ resolveNode: () => null });
+    await runInstall('agy', 'none');
+    expect(readHooks()['apra-fleet-kb']).toBeUndefined();
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('fleet-kb SessionStart hook not installed: Node.js was not found');
+  });
+
+  it('no other provider gets it', async () => {
+    for (const llm of ['codex', 'copilot', 'opencode']) await runInstall(llm, 'none');
+    expect(fs.existsSync(hooksFile())).toBe(false);
+  });
+
+  it('uninstall removes it and leaves the rest of hooks.json', async () => {
+    await runInstall('agy', 'none');
+    const before = readHooks();
+    before['my-own-hook'] = { Stop: [{ type: 'command', command: 'echo bye' }] };
+    fs.writeFileSync(hooksFile(), JSON.stringify(before));
+    uninstall.cleanupSettings(config.getProviderInstallConfig('agy'), false);
+    const after = readHooks();
+    expect(after['apra-fleet-kb']).toBeUndefined();
+    expect(after['my-own-hook']).toEqual(before['my-own-hook']);
   });
 });

@@ -555,6 +555,44 @@ describe('entry guard', () => {
   });
 });
 
+describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart hook)', () => {
+  const steps = (out) => JSON.parse(out).injectSteps;
+  test('says the scope only, as an injectSteps system message, from the input cwd', () => {
+    const out = build({ cwd: dirs.repo, hookEventName: 'SessionStart' }, cleanEnv(), {}, 'agy');
+    const text = steps(out)[0].systemMessage.systemMessage;
+    assert.match(text, /^KB scope for this session: example\.invalid\/acme\/widgets/m);
+    assert.doesNotMatch(text, /^[1-6]\. /m);
+    assert.doesNotMatch(text, /claude/i);
+  });
+
+  test('falls back to workspacePaths, and its no-scope warnings name no client', () => {
+    const text = steps(build({ workspacePaths: [dirs.plain] }, cleanEnv(), {}, 'agy'))[0].systemMessage.systemMessage;
+    assert.match(text, /E-SELF-NOT-A-REPO/);
+    assert.match(text, /open the agent CLI in a repository/);
+    assert.doesNotMatch(text, /claude/i);
+  });
+
+  test('off switches and a missing fleet data dir still silence it', () => {
+    assert.equal(build({ cwd: dirs.repo }, cleanEnv({ FLEET_KB_HOOK: 'off' }), {}, 'agy'), '');
+    assert.equal(build({ cwd: dirs.repo }, cleanEnv({ APRA_FLEET_DATA_DIR: path.join(tmp, 'absent') }), {}, 'agy'), '');
+  });
+
+  test('skips the Claude Code headless check and the version gate (installed only on builds past 0.4.6)', () => {
+    const data = mkdir('fleet-data-agy-old');
+    fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.5' }));
+    const env = cleanEnv({ APRA_FLEET_DATA_DIR: data, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
+    assert.equal(build({ cwd: dirs.repo }, env), ''); // the claude format honours both
+    const text = steps(build({ cwd: dirs.repo }, env, {}, 'agy'))[0].systemMessage.systemMessage;
+    assert.match(text, /^KB scope for this session: example\.invalid\/acme\/widgets/m);
+  });
+
+  test('the hook process honours --format=agy', () => {
+    const r = spawnSync(process.execPath, [HOOK, '--format=agy'], { input: JSON.stringify({ cwd: dirs.repo }), env: cleanEnv(), cwd: tmp, encoding: 'utf8', timeout: 20000, windowsHide: true });
+    assert.equal(r.status, 0);
+    assert.match(steps(r.stdout)[0].systemMessage.systemMessage, /^KB scope for this session: /m);
+  });
+});
+
 describe('server instructions (sent by apra-fleet to every interactive session)', () => {
   test('stay under the cap with every rule, and name no client or plugin command', () => {
     const text = serverInstructions();

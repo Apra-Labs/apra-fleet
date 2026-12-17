@@ -46,7 +46,7 @@ import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWar
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
-  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
+  CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
   claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
@@ -338,6 +338,31 @@ export function toStandaloneFleetKbSkill(text: string): string {
   const end = start < 0 ? -1 : renamed.indexOf('\n## ', start + 1);
   if (end < 0) throw new Error(`fleet-kb skill: no '${FLEET_KB_PLUGIN_ONLY_SECTION}' section followed by another in ${FLEET_KB_SKILL_SOURCE}`);
   return renamed.slice(0, start) + renamed.slice(end);
+}
+
+// Antigravity CLI SessionStart hook: the fleet-kb plugin's hook script run with
+// --format=agy, which tells each agy session its KB scope (the rules arrive as
+// MCP server instructions). agy reads global hooks from ~/.gemini/config/hooks.json,
+// whose top-level keys are hook names; this one is AGY_KB_HOOK_NAME.
+export const AGY_KB_HOOK_NAME = 'apra-fleet-kb';
+export const KB_HOOK_SCRIPT = 'fleet-kb-session-start.mjs';
+
+/** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
+export function installAgyKbHook(manifest: AssetManifest): string | null {
+  const script = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === 'hooks/session-start.mjs');
+  if (!script) return 'not in this build';
+  if (!nodeOnPath()) return "Node.js was not found on PATH (the hook runs with node)";
+  const dest = path.join(HOOKS_DIR, KB_HOOK_SCRIPT);
+  fs.mkdirSync(HOOKS_DIR, { recursive: true });
+  fs.writeFileSync(dest, script.content);
+  const hooksFile = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
+  fs.mkdirSync(path.dirname(hooksFile), { recursive: true });
+  const hooks = readAgyConfigForMerge(hooksFile);
+  hooks[AGY_KB_HOOK_NAME] = {
+    SessionStart: [{ type: 'command', command: `node "${dest.replace(/\\/g, '/')}" --format=agy` }],
+  };
+  fs.writeFileSync(hooksFile, JSON.stringify(hooks, null, 2) + '\n', { mode: 0o600 });
+  return null;
 }
 
 // Helper skill for driving fleet-sprints via the supervisor HTTP API
@@ -2114,6 +2139,10 @@ ${manualStopHint(pidsAfterStop)}
         fs.readFileSync(path.join(HOOKS_DIR, 'hooks-config.json'), 'utf-8')
       );
       mergeHooksConfig(paths, installedHooksConfig, llm);
+      if (llm === 'agy') {
+        const skipped = installAgyKbHook(manifest);
+        if (skipped) console.log(`    fleet-kb SessionStart hook not installed: ${skipped}`);
+      }
 
       // Claude: install the fleet-status mod (status line entry + /fleet-status
       // pane). Only when it installed does the statusLine script go away (and

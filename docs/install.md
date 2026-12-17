@@ -309,6 +309,12 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
    prints the session's KB scope (and any interim-copy notice) but not the rules, which the
    server already sent.
 3. **The `fleet-kb` skill** is installed for every provider (see the table above).
+4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
+   global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
+   `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
+   (the plugin's hook script). It tells each agy session its KB scope only. It is skipped when
+   Node.js is not on PATH, and `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)
 

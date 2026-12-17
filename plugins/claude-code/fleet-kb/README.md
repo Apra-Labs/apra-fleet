@@ -50,6 +50,9 @@ also give the rules to every client, not only Claude Code:
    (`<config>/skills/fleet-kb`), with the frontmatter name changed and the section about this
    plugin's own copies left out. In Claude Code it does so only when this plugin could not be
    installed.
+4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
+   (`node <script> --format=agy`), which prints the scope line only, as an `injectSteps` system
+   message.
 
 ## Requirements
 

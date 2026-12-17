@@ -269,7 +269,13 @@ export function serverInstructions(cap = SERVER_INSTRUCTIONS_MAX) {
 
 const HOOK_RULES = kbRules();
 
-export function scopeLines(scope) {
+/** Who the scope lines tell the user to open, per client the hook runs in. */
+export const CLIENTS = {
+  claude: { opener: 'Claude Code' },
+  agy: { opener: 'the agent CLI' },
+};
+
+export function scopeLines(scope, client = CLIENTS.claude) {
   const where = (f) => f.replace(/\\/g, '/');
   switch (scope.kind) {
     case 'repo':
@@ -277,9 +283,9 @@ export function scopeLines(scope) {
         ? `KB scope for this session: ${scope.repository} (repository folder ${where(scope.folder)}). It is fixed for the session: cd does not change it.`
         : `KB scope for this session: the repository at ${where(scope.folder)}. Its origin is not a network remote, so a remote HTTP KB provider gets no repository identity for it; a local KB works. It is fixed for the session: cd does not change it.`];
     case 'not-a-repo':
-      return [`[fleet-kb] KB scope: none, not a git repository: kb_* calls fail (E-SELF-NOT-A-REPO); skip them, never git init. For the KB, open Claude Code in a repository.`];
+      return [`[fleet-kb] KB scope: none, not a git repository: kb_* calls fail (E-SELF-NOT-A-REPO); skip them, never git init. For the KB, open ${client.opener} in a repository.`];
     case 'no-remote':
-      return [`KB scope: none. The repository at ${where(scope.folder)} has no origin remote, so every kb_* call in this session will fail with E-SELF-NO-REMOTE. Do not call kb_* tools, and do not add a remote to get past it. Code tools still work. If the user asks about the knowledge bank, tell them to open Claude Code inside a repository that has an origin remote.`];
+      return [`KB scope: none. The repository at ${where(scope.folder)} has no origin remote, so every kb_* call in this session will fail with E-SELF-NO-REMOTE. Do not call kb_* tools, and do not add a remote to get past it. Code tools still work. If the user asks about the knowledge bank, tell them to open ${client.opener} inside a repository that has an origin remote.`];
     default:
       return [];
   }
@@ -289,8 +295,8 @@ export function scopeLines(scope) {
  * The additionalContext text, at most `cap` characters, or '' when there is
  * nothing worth saying. mode: 'full' (default) or 'scope-only'.
  */
-export function renderContext(scope, { mode = 'full', cap = MAX_CHARS } = {}) {
-  const scopePart = scopeLines(scope);
+export function renderContext(scope, { mode = 'full', cap = MAX_CHARS, client } = {}) {
+  const scopePart = scopeLines(scope, client);
   if (scopePart.length === 0) return '';
   // Outside a repository the one short line is all a session needs.
   if (scope.kind === 'not-a-repo') return fit(scopePart.join('\n'), cap);
@@ -457,13 +463,27 @@ const OWN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 /**
  * The hook's stdout for one invocation ('' for nothing). Pure apart from git and
  * a few local file checks; `deps` (git, gitPath, pluginRoot, home) replace them in tests.
+ * `format` 'agy': run by apra-fleet as an Antigravity CLI SessionStart hook
+ * (input `cwd`, output `injectSteps`). apra-fleet installs it only on builds
+ * that send the rules as server instructions, so it says the scope only, and
+ * skips the headless check (CLAUDE_CODE_ENTRYPOINT is Claude Code's) and the
+ * version gate (such a build is past 0.4.6).
  */
-export function buildOutput(input, env = process.env, deps = {}) {
+export function buildOutput(input, env = process.env, deps = {}, format = 'claude') {
   const mode = hookMode(env);
   if (mode === 'off') return '';
   // No fleet data dir on this machine: no local fleet server, so no kb_* scope.
   const dataDir = fleetDataDir(env);
   if (!fs.existsSync(dataDir)) return '';
+  if (format === 'agy') {
+    const dir = (typeof input?.cwd === 'string' && input.cwd) ||
+      (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0]) || process.cwd();
+    const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);
+    const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
+    const context = renderContext(resolveScope(dir, git), { mode: 'scope-only', client: CLIENTS.agy });
+    return context ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] }) : '';
+  }
+
   if (skipHeadless(env)) return '';
   const say = (context) => (context
     ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } })
@@ -520,7 +540,8 @@ export function readStdin(stream = process.stdin, timeoutMs = STDIN_TIMEOUT_MS) 
 
 async function main() {
   try {
-    const out = buildOutput(await readStdin(), process.env);
+    const format = process.argv.includes('--format=agy') ? 'agy' : 'claude';
+    const out = buildOutput(await readStdin(), process.env, {}, format);
     if (out) process.stdout.write(out + '\n');
   } catch {
     // Never block or disturb a session.
