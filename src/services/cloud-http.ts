@@ -50,7 +50,6 @@ const MAX_LOG_TEXT = 128;
  */
 export function logSafe(v: unknown): string {
   const s = typeof v === 'string' ? v : String(v);
-  // eslint-disable-next-line no-control-regex
   const clean = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?');
   return clean.length > MAX_LOG_TEXT ? `${clean.slice(0, MAX_LOG_TEXT)}...` : clean;
 }
