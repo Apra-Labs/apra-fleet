@@ -16,10 +16,12 @@
  *    upgrade; the workspace is the credential's ws claim. Frames and replies
  *    are size-capped; authenticated requests refuse redirects. Frames
  *    {"type":"changed","scope":...} mean "pull again"; unknown frames are
- *    ignored. The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
+ *    ignored (a scope other than "secrets" also marks the cached workspace
+ *    member list stale for the upload). The device sends {"action":"heartbeat"} every KEEPALIVE_MS so
  *    the gateway does not close an idle socket.
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
- *    {manifestVersion, secrets:[{id,name,kind,valueVersion,expiresAt,updatedAt}]}
+ *    {manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
+ *    valueVersion,expiresAt,updatedAt}]}
  *    with an ETag. Pulled once per (re)connect and on each changed signal;
  *    never on a timer.
  *  - POST {server}/v1/ws/{id}/device/secrets/{sid}/value -> {kind, value,
@@ -28,10 +30,12 @@
  * Values stay in memory (cloud-secret-store.ts). Responses are never logged:
  * log lines carry a status code, a secret's name or nothing.
  *
+ * After each successful pull the device -> cloud upload runs
+ * (cloud-device-upload.ts): local members, repositories and persistent
+ * secrets go up while the workspace is unlocked; a local secret is removed
+ * only after its cloud copy was read back and matched.
+ *
  * Not built yet (seams):
- *  - Uploading local secrets to the cloud (device -> cloud migration) needs
- *    the receipt contract (fresh nonce + HMAC) before a local copy may be
- *    removed. It would start from credentialList() and post here.
  *  - Values encrypted to a device key (X25519 keypair, private key in the OS
  *    keychain). fetchValue() is the one place a value arrives; decryption
  *    goes there.
@@ -43,11 +47,37 @@ import { readDeviceCredentials, readCloudError } from './cloud-device.js';
 import {
   CloudSecretStore,
   cloudDeviceSyncEnabled,
+  manifestPolicy,
+  manifestPolicyUnknown,
+  manifestScopeMalformed,
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
+import { readJsonCapped } from './cloud-http.js';
+import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
+import { deleteLocalAfterCloudReceipt, intersectMembers, localSecretsForCloudUpload } from './credential-store.js';
+import { getAllAgents } from './registry.js';
+
+export { readJsonCapped };
 
 export const RECONNECT_BASE_MS = 1000;
+/** Most per-secret change lines logged for one manifest; the rest are counted. */
+const MAX_CHANGE_LINES = 20;
+/** A changed signal's scope is logged only when it looks like a scope name. */
+const SCOPE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+interface CloudView { name: string; policy: 'allow' | 'confirm' | 'deny'; members: string }
+
+function membersText(m: string[] | '*'): string {
+  return m === '*' ? 'all' : m.length === 0 ? 'none' : m.join(', ');
+}
+
+/** A manifest version for a log line: printable characters only, at most 64. */
+function versionText(etag: string | null): string {
+  if (!etag) return 'without a version';
+  const v = etag.replace(/^W\//, '').replace(/^"|"$/g, '');
+  return /^[\x21-\x7e]{1,64}$/.test(v) ? v : 'with an unreadable version';
+}
 export const RECONNECT_MAX_MS = 60 * 1000;
 /** After a refused credential (401/403), the local credential file is re-checked this often. */
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
@@ -77,33 +107,6 @@ export function wsUrlRefusal(wsUrl: string, server: string): string | null {
   if (ws.protocol === 'wss:') return null;
   if (ws.protocol === 'ws:' && srv.protocol === 'http:' && LOOPBACK_HOSTS.has(srv.hostname) && LOOPBACK_HOSTS.has(ws.hostname)) return null;
   return `the cloud /health gave a websocket URL that is not wss:// (${ws.protocol}//${ws.host}); the device credential is sent only over wss:// (ws:// only for a cloud on localhost over http)`;
-}
-
-/**
- * The reply body as JSON, read up to `max` bytes. Larger (by Content-Length
- * or while streaming), unreadable or not JSON: null, and the rest is dropped.
- */
-export async function readJsonCapped(res: Response, max: number): Promise<unknown> {
-  const declared = Number(res.headers?.get?.('content-length') ?? NaN);
-  if (Number.isFinite(declared) && declared > max) { await res.body?.cancel().catch(() => {}); return null; }
-  if (!res.body) {
-    try { return await res.json(); } catch { return null; }
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel().catch(() => {}); return null; }
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-  } catch {
-    return null;
-  }
 }
 
 /** How a socket attempt ended. */
@@ -143,6 +146,11 @@ export interface CloudSecretSyncDeps {
   /** Default STABLE_OPEN_MS. */
   stableOpenMs?: number;
   now?(): number;
+  /**
+   * The device -> cloud upload (cloud-device-upload.ts), run after each
+   * successful manifest pull. Absent: nothing is uploaded.
+   */
+  upload?(ctx: DeviceUploadContext): Promise<UploadOutcome>;
 }
 
 export interface CloudSecretSyncHandle {
@@ -206,6 +214,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let connectedLogged = false;
   let failingLogged = false;
   let pulling: Promise<void> | null = null;
+  /** Set on (re)connect and on a changed signal not limited to secrets; handed to the upload once. */
+  let membersStale = true;
+  const policyWarned = new Set<string>();
+  const scopeWarned = new Set<string>();
   let pullAgain = false;
 
   const creds = () => deps.readCredentials();
@@ -287,6 +299,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         failingLogged = false;
         if (!connectedLogged) deps.log('cloud secret sync connected');
         connectedLogged = true;
+        membersStale = true;
         stopKeepalive();
         keepalive = deps.setInterval(() => mine.send(JSON.stringify({ action: 'heartbeat' })), KEEPALIVE_MS);
         void pull();
@@ -295,7 +308,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         if (socket !== mine || stopped) return;
         let frame: unknown;
         try { frame = JSON.parse(text); } catch { return; }
-        if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'changed') void pull();
+        if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'changed') {
+          const sc = (frame as { scope?: unknown }).scope;
+          deps.log(`cloud secret sync: changed signal received (scope ${typeof sc === 'string' && SCOPE_RE.test(sc) ? sc : sc === undefined ? 'none' : 'other'})`);
+          // Any scope but secrets may mean a member changed: the cached member list is read again.
+          if ((frame as { scope?: unknown }).scope !== 'secrets') membersStale = true;
+          void pull();
+        }
       },
       onEnd: (end) => {
         if (socket !== mine) return;
@@ -351,9 +370,37 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     store.setValue(entry.id, typeof body.valueVersion === 'number' ? body.valueVersion : entry.valueVersion, body.value);
   }
 
-  async function pullOnce(): Promise<void> {
-    const c = creds();
-    if (!c || c.credential === refusedCredential) return;
+  /** Manifest pull plus value fetches. True when the manifest is current (200 or 304). */
+  /** What the cloud side gives each listed secret now: policy and member scope (local limits not included). */
+  function cloudView(): Map<string, CloudView> {
+    const out = new Map<string, CloudView>();
+    for (const e of store.manifestEntries()) {
+      const up = store.uploadedPolicy(e.id);
+      const m = manifestPolicy(e);
+      const u = up?.networkPolicy;
+      const eff = m === 'deny' || u === 'deny' ? 'deny' : m === 'confirm' || u === 'confirm' ? 'confirm' : 'allow';
+      out.set(e.id, { name: e.name, policy: eff, members: membersText(intersectMembers(store.manifestScope(e), up?.members ?? '*')) });
+    }
+    return out;
+  }
+
+  /** One line per added, removed or changed secret (names, ids and policies only), capped. */
+  function logChanges(before: Map<string, CloudView>, after: Map<string, CloudView>): void {
+    const lines: string[] = [];
+    for (const [id, a] of after) {
+      const b = before.get(id);
+      if (!b) { lines.push(`cloud secret ${a.name} (${id}) added: policy ${a.policy}, members ${a.members}`); continue; }
+      const parts: string[] = [];
+      if (b.policy !== a.policy) parts.push(`policy changed from ${b.policy} to ${a.policy}`);
+      if (b.members !== a.members) parts.push(`members changed from ${b.members} to ${a.members}`);
+      if (parts.length) lines.push(`cloud secret ${a.name} (${id}): ${parts.join(', ')}`);
+    }
+    for (const [id, b] of before) if (!after.has(id)) lines.push(`cloud secret ${b.name} (${id}) removed`);
+    for (const l of lines.slice(0, MAX_CHANGE_LINES)) deps.log(l);
+    if (lines.length > MAX_CHANGE_LINES) deps.log(`cloud secret sync: ${lines.length - MAX_CHANGE_LINES} more secret changes not listed`);
+  }
+
+  async function pullManifest(c: DeviceCredentials, report = false): Promise<boolean> {
     let res: Response;
     try {
       res = await deps.fetch(base(c), {
@@ -363,30 +410,72 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       });
     } catch {
       failOnce('manifest pull failed (network)');
-      return;
+      return false;
     }
     let toFetch: CloudSecretEntry[];
     if (res.status === 304) {
+      if (report) deps.log('cloud secret sync: manifest unchanged (304)');
       toFetch = store.missingValues();
     } else if (res.status === 401 || res.status === 403) {
       await res.body?.cancel().catch(() => {});
       refused(c, res.status);
-      return;
+      return false;
     } else if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       failOnce(`manifest pull failed (HTTP ${res.status})`);
-      return;
+      return false;
     } else {
       const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { manifestVersion?: unknown; secrets?: unknown } | null;
-      if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return; }
-      toFetch = store.applyManifest(body.secrets.filter(isEntry));
+      if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return false; }
+      const entries = body.secrets.filter(isEntry);
+      for (const e of entries) {
+        // Logged once per secret; the unknown value itself is not printed.
+        if (manifestPolicyUnknown(e) && !policyWarned.has(e.id)) { policyWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a network policy this device does not know; treated as deny`); }
+        if (manifestScopeMalformed(e) && !scopeWarned.has(e.id)) { scopeWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a member scope this device cannot read; no member may use it`); }
+      }
+      const before = cloudView();
+      toFetch = store.applyManifest(entries);
       const tag = res.headers?.get?.('etag');
-      etag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
+      const newEtag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
+      if (newEtag !== etag) deps.log(`cloud secret sync: new manifest ${versionText(newEtag)} (${entries.length} secrets)`);
+      etag = newEtag;
+      logChanges(before, cloudView());
     }
     for (const entry of toFetch) {
-      if (stopped || creds()?.credential === refusedCredential) return;
+      if (stopped || creds()?.credential === refusedCredential) return false;
       await fetchValue(c, entry);
     }
+    return true;
+  }
+
+  let stateErrorLogged: string | null = null;
+
+  async function pullOnce(): Promise<void> {
+    const c = creds();
+    if (!c || c.credential === refusedCredential) return;
+    // An unreadable upload state file blocks cloud values (fail closed); it is
+    // read again here, so fixing it needs no restart.
+    const stateError = store.retryUploadState();
+    if (stateError) {
+      if (stateErrorLogged !== stateError.message) deps.log(`cloud secret sync: ${stateError.message}`);
+      stateErrorLogged = stateError.message;
+    } else if (stateErrorLogged !== null) {
+      stateErrorLogged = null;
+      deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
+    }
+    const current = await pullManifest(c, true);
+    // The upload runs inside the serialized pull, so it always sees a fresh
+    // manifest, and only when the cloud answered: a lock or a failure ends
+    // the pass and the next pull (signal or reconnect) tries again.
+    if (!current || !deps.upload || stopped || creds()?.credential !== c.credential) return;
+    const stale = membersStale;
+    membersStale = false;
+    await deps.upload({
+      creds: c,
+      store,
+      refreshManifest: async () => { if (!stopped) await pullManifest(c); },
+      membersStale: stale,
+    });
   }
 
   /** One pull at a time; a signal during a pull runs one more pull after it. */
@@ -442,6 +531,13 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
 }
 
 export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecretSyncDeps => ({
+  upload: createDeviceUploader({
+    fetch: (...a) => globalThis.fetch(...a),
+    log,
+    listLocalSecrets: () => localSecretsForCloudUpload(),
+    deleteLocal: deleteLocalAfterCloudReceipt,
+    listAgents: getAllAgents,
+  }).run,
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,

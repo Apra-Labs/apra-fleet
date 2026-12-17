@@ -22,7 +22,7 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, manifestPolicy } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -1155,7 +1155,7 @@ export function credentialResolve(
 }
 
 function cloudSecretNotForFiles(name: string): string {
-  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. Store a local secret under another name for this use.`;
+  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. To use it here, store the value as a session secret under another name (credential_store_set with persist false; session secrets stay on this device and are never uploaded, but are gone after a server restart), or turn cloud.deviceSync off in config.json, restart the server, and set it again as a local secret.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,11 +1165,46 @@ function cloudSecretNotForFiles(name: string): string {
 // ---------------------------------------------------------------------------
 
 /** The local record of `name` (persistent static or live, else session) a cloud value is compared with. */
-function localRecordForCloud(name: string): { createdAtMs: number; network_policy: NetworkPolicy; allowedMembers: string[] | '*' } | null {
+function localRecordForCloud(name: string): { createdAtMs: number; network_policy: NetworkPolicy; allowedMembers: string[] | '*'; migratedFrom?: 'confirm' } | null {
   const rec: StoredRecord | SessionEntry | undefined = loadCredentialFile().credentials[name] ?? sessionStore.get(name);
   if (!rec) return null;
   const t = new Date(rec.created_at).getTime();
-  return { createdAtMs: Number.isFinite(t) ? t : 0, network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*' };
+  return { createdAtMs: Number.isFinite(t) ? t : 0, network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*', ...(rec.migratedFrom ? { migratedFrom: rec.migratedFrom } : {}) };
+}
+
+type PolicyRank = 'allow' | 'confirm' | 'deny';
+const POLICY_RANK: Record<PolicyRank, number> = { allow: 0, confirm: 1, deny: 2 };
+
+function asPolicyRank(p: unknown): PolicyRank | undefined {
+  return p === 'allow' || p === 'confirm' || p === 'deny' ? p : undefined;
+}
+
+/**
+ * The effective policy of a winning cloud secret: the stricter of the local
+ * record's and the cloud's (deny > confirm > allow); an absent side sets no
+ * limit. The device runs allow or deny only: an effective confirm runs as
+ * allow and carries migratedFrom 'confirm', the treatment a local record
+ * stored with the removed confirm policy gets (a one-time warning per use).
+ */
+export function stricterNetworkPolicy(
+  local: { network_policy: NetworkPolicy; migratedFrom?: 'confirm' } | null,
+  cloud: unknown,
+): { network_policy: NetworkPolicy; migratedFrom?: 'confirm' } {
+  const sides: PolicyRank[] = [];
+  if (local) sides.push(local.network_policy === 'allow' && local.migratedFrom === 'confirm' ? 'confirm' : local.network_policy);
+  const c = asPolicyRank(cloud);
+  if (c) sides.push(c);
+  const eff = sides.reduce<PolicyRank>((a, b) => (POLICY_RANK[b] > POLICY_RANK[a] ? b : a), 'allow');
+  if (eff === 'deny') return { network_policy: 'deny' };
+  if (eff === 'confirm') return { network_policy: 'allow', migratedFrom: 'confirm' };
+  return { network_policy: 'allow' };
+}
+
+/** Member scope of a winning cloud secret: the intersection of local and cloud ('*' is every member). */
+export function intersectMembers(a: string[] | '*', b: string[] | '*'): string[] | '*' {
+  if (a === '*') return b === '*' ? '*' : [...b];
+  if (b === '*') return [...a];
+  return a.filter((m) => b.includes(m));
 }
 
 type CloudWinner =
@@ -1180,12 +1215,15 @@ type CloudWinner =
 /**
  * The cloud secret of `name` when it wins over the local one: newer wins
  * (cloud updatedAt against the local record's created_at, which every set
- * refreshes; a tie keeps the local one). The network policy and allowed
- * members are those of a local record of the same name, so a newer cloud
- * value never loosens a local deny or member restriction; with no local
- * record they are allow and all members (the cloud decides which devices get
- * the secret). A cloud secret whose value is not here (not fetched yet, or a
- * kind this device does not resolve) never wins.
+ * refreshes; a tie keeps the local one). A winning cloud value never loosens
+ * a limit: its network policy is the stricter of the local record's and the
+ * cloud's, and its members are the intersection of both. The cloud side is
+ * the manifest entry's networkPolicy (absent: confirm; unknown: deny) and
+ * scope (deviceLinked: every member; otherwise the listed members, none when
+ * empty), tightened by the policy and members this device uploaded it with.
+ * With no local record the cloud side alone applies.
+ * A cloud secret whose value is not here (not fetched yet, or a kind this
+ * device does not resolve) never wins.
  */
 function cloudWinner(name: string): CloudWinner | undefined {
   const store = activeCloudSecretStore();
@@ -1199,13 +1237,22 @@ function cloudWinner(name: string): CloudWinner | undefined {
   }
   const { entry, value } = hit;
   if (local && local.createdAtMs >= entry.updatedAt) return undefined;
+  // The cloud side: the manifest's policy and scope (absent policy -> confirm,
+  // unknown -> deny), tightened further by what this device uploaded it with.
+  const uploaded = store.uploadedPolicy(entry.id);
+  const fromManifest = manifestPolicy(entry);
+  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
+  const cloudPolicy = POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest;
+  const policy = stricterNetworkPolicy(local, cloudPolicy);
+  const cloudScope = intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*');
   const meta: CredentialMeta = {
     name,
     scope: 'session',
-    network_policy: local?.network_policy ?? 'allow',
+    network_policy: policy.network_policy,
     created_at: new Date(entry.updatedAt).toISOString(),
-    allowedMembers: local?.allowedMembers ?? '*',
+    allowedMembers: intersectMembers(local?.allowedMembers ?? '*', cloudScope),
     ...(entry.expiresAt !== null ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
+    ...(policy.migratedFrom ? { migratedFrom: policy.migratedFrom } : {}),
     source: 'cloud',
   };
   if (entry.expiresAt !== null && Date.now() >= entry.expiresAt) {
@@ -1230,7 +1277,7 @@ export function cloudSecretResolution(
   }
   const allowedMembers = win.meta.allowedMembers;
   if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
-    return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ')}` };
+    return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ') || 'none'}` };
   }
   if (win.kind === 'expired') {
     return { expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` };
@@ -1246,6 +1293,97 @@ function cloudServerLookup(name: string): ServerSecretLookup | undefined {
   const meta: ServerSecretMeta = { name: m.name, scope: m.scope, created_at: m.created_at, expiresAt: m.expiresAt, network_policy: m.network_policy, allowedMembers: m.allowedMembers };
   if (win.kind === 'expired') return { status: 'expired', expiresAt: win.expiresAt, meta };
   return { status: 'ok', value: win.plaintext, meta };
+}
+
+// ---------------------------------------------------------------------------
+// Cloud device upload (src/services/cloud-device-upload.ts). Called only by
+// the running device sync (joined AND cloud.deviceSync on).
+// ---------------------------------------------------------------------------
+
+/** A persistent static secret that may upload. The value stays in memory. */
+export interface LocalUploadCandidate {
+  name: string;
+  plaintext: string;
+  network_policy: NetworkPolicy;
+  migratedFrom?: 'confirm';
+  allowedMembers: string[] | '*';
+  expiresAt?: string;
+  created_at: string;
+}
+
+/**
+ * The local secrets the upload considers, and the ones that stay local with
+ * a reason. Session secrets (persist=false) and live secrets are never
+ * listed: they never upload. A secret bound to a live secret stays (the live
+ * secret reads it from this store only), and so does one an orchestrator
+ * push stored (provisioned: the next push owns it).
+ */
+export function localSecretsForCloudUpload(now: number = Date.now()): { candidates: LocalUploadCandidate[]; skipped: { name: string; reason: string }[] } {
+  const file = loadCredentialFile();
+  const candidates: LocalUploadCandidate[] = [];
+  const skipped: { name: string; reason: string }[] = [];
+  for (const rec of Object.values(file.credentials)) {
+    if (isLiveRecord(rec)) continue;
+    if (consumersOf(file, rec.name).length > 0) { skipped.push({ name: rec.name, reason: 'a live secret uses it' }); continue; }
+    if (rec.provisioned) { skipped.push({ name: rec.name, reason: 'an orchestrator push stored it' }); continue; }
+    if (rec.expiresAt && new Date(rec.expiresAt).getTime() <= now) { skipped.push({ name: rec.name, reason: 'it has expired' }); continue; }
+    let plaintext: string;
+    try { plaintext = decryptPassword(rec.encryptedValue); } catch { skipped.push({ name: rec.name, reason: 'its value could not be read' }); continue; }
+    candidates.push({
+      name: rec.name,
+      plaintext,
+      network_policy: rec.network_policy,
+      ...(rec.migratedFrom ? { migratedFrom: rec.migratedFrom } : {}),
+      allowedMembers: rec.allowedMembers ?? '*',
+      ...(rec.expiresAt ? { expiresAt: rec.expiresAt } : {}),
+      created_at: rec.created_at,
+    });
+  }
+  return { candidates, skipped };
+}
+
+/** The local record's created_at, or null when `name` has no persistent static record. */
+export function localSecretCreatedAt(name: string): string | null {
+  const rec = loadCredentialFile().credentials[name];
+  return rec && !isLiveRecord(rec) ? rec.created_at : null;
+}
+
+function sameSecretValue(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+/**
+ * Removes the local copy after the cloud's read-back matched, and only if
+ * the stored record is still the one that was uploaded (same created_at,
+ * value, policy, members and expiry) and no live secret uses it: a change
+ * during the upload keeps the record. Unlike credentialDelete it never detaches the cloud
+ * secret of that name (that is the copy just uploaded) and leaves session
+ * values alone.
+ */
+export function deleteLocalAfterCloudReceipt(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound' {
+  const name = uploaded.name;
+  return withCredentialFileLock(() => {
+    const file = loadCredentialFile();
+    const rec = file.credentials[name];
+    if (!rec || isLiveRecord(rec)) return 'gone';
+    if (consumersOf(file, name).length > 0) return 'bound';
+    let current: string;
+    try { current = decryptPassword(rec.encryptedValue); } catch { return 'changed'; }
+    // Any change since the upload (a set, or credential_store_update of the
+    // policy, members or expiry, which keeps created_at) keeps the record.
+    const same = rec.created_at === uploaded.created_at
+      && rec.network_policy === uploaded.network_policy
+      && (rec.migratedFrom ?? null) === (uploaded.migratedFrom ?? null)
+      && JSON.stringify(rec.allowedMembers ?? '*') === JSON.stringify(uploaded.allowedMembers)
+      && (rec.expiresAt ?? null) === (uploaded.expiresAt ?? null)
+      && !rec.provisioned;
+    if (!same || !sameSecretValue(current, uploaded.plaintext)) return 'changed';
+    delete file.credentials[name];
+    saveCredentialFile(file);
+    return 'deleted';
+  });
 }
 
 /** The local-store resolution (persistent, then session): credentialResolve without the cloud overlay. */
