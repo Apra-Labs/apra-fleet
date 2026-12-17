@@ -228,6 +228,11 @@ export class WindowsCommands implements OsCommands {
     if (nameFlag.startsWith('@')) {
       instruction = `${nameFlag}${instruction}`;
     }
+    // Providers with no way to start a session as an agent (Codex) load the
+    // role file from the instruction instead.
+    if (agentName && !nameFlag && provider.roleInstruction) {
+      instruction = `${provider.roleInstruction(agentName)} ${instruction}`;
+    }
 
     // Setup: working directory + PATH so the CLI executable is resolvable
     // GOMAXPROCS default (only when the member has none) for bd/dolt the agent

@@ -9,16 +9,17 @@
  *
  * Before dispatch (and on register_member/update_member) this module lists the
  * project-level agents dir on the member, finds files that collide with a
- * managed role (same frontmatter `name:` -- the CLI's agent identity; the
- * basename is only a fallback when a file has no `name:`), and:
+ * managed role, and:
  *   - untracked (not in the git index, or the work folder is not a git repo):
  *     QUARANTINES them into <workFolder>/.claude/agents-shadowed-by-fleet/<stamp>/
  *     (outside the dir the CLI loads agents from; never deleted) with a
  *     `*` .gitignore so the moved files cannot be swept into a commit;
  *   - tracked: leaves them untouched and reports them loudly on every dispatch.
  *
- * The listing is recursive: the CLI discovers agent files in subdirectories of
- * the agents dir too, so a nested file with a colliding `name:` also shadows.
+ * Markdown agent discovery is recursive and matches by frontmatter `name:`,
+ * falling back to the basename when `name:` is absent. Codex role dispatch
+ * reads the top-level `<role>.toml` by filename, so the Codex probe checks
+ * only those paths.
  *
  * Probe + quarantine are at most two member commands, built per OS/shell
  * (POSIX sh, or PowerShell delivered via -EncodedCommand). Nothing here ever
@@ -105,14 +106,15 @@ function cleanName(raw: string): string {
   return raw.replace(/\r/g, '').trim().replace(/^["']|["']$/g, '').trim();
 }
 
-/** Managed role set: the top-level .md files of the canonical agent set. */
-export function managedRolesFrom(canonical: Array<{ relPath: string; content: string }>): ManagedRoles {
+/** Managed role set: the top-level role files of the canonical agent set. */
+export function managedRolesFrom(canonical: Array<{ relPath: string; content: string }>, extension: '.md' | '.toml' = '.md'): ManagedRoles {
   const basenames = new Set<string>();
   const names = new Set<string>();
   for (const f of canonical) {
-    if (f.relPath.includes('/') || !f.relPath.toLowerCase().endsWith('.md')) continue;
-    basenames.add(f.relPath.toLowerCase());
-    names.add((frontmatterName(f.content) || f.relPath.replace(/\.md$/i, '')).toLowerCase());
+    const basename = f.relPath.toLowerCase();
+    if (basename.includes('/') || !basename.endsWith(extension)) continue;
+    basenames.add(basename);
+    if (extension === '.md') names.add((frontmatterName(f.content) || basename.slice(0, -extension.length)).toLowerCase());
   }
   return { basenames, names };
 }
@@ -149,7 +151,8 @@ export function memberJoin(windowsNative: boolean, ...parts: string[]): string {
 // `linkPaths`: the work-folder-relative prefixes of the agents dir (e.g.
 // .claude, .claude/agents). If any is a symlink/junction the listing is
 // skipped (FLEETSHADOW_LINK) -- it may point at the managed user-level dir.
-export function buildShadowProbeCommand(posix: boolean, agentsDir: string, workFolder: string, linkPaths: string[] = [agentsDir]): string {
+export function buildShadowProbeCommand(posix: boolean, agentsDir: string, workFolder: string, linkPaths: string[] = [agentsDir], extension: '.md' | '.toml' = '.md'): string {
+  const codex = extension === '.toml';
   if (posix) {
     return [
       `d=${escapeShellArg(agentsDir)}; w=${escapeShellArg(workFolder)}`,
@@ -169,9 +172,9 @@ export function buildShadowProbeCommand(posix: boolean, agentsDir: string, workF
       ...linkPaths.map(lp => `if [ -L ${escapeShellArg(lp)} ]; then lnk=1; printf 'FLEETSHADOW_LINK\\t%s\\n' ${escapeShellArg(lp)}; fi`),
       'if [ "$lnk" = 0 ] && [ -d "$d" ]; then',
       // -P: never follow symlinks (a linked subdir could lead into the managed user-level dir).
-      "  find -P \"$d\" -type f -name '*.md' 2>/dev/null | while IFS= read -r f; do",
+      `  find -P "$d"${codex ? ' -maxdepth 1' : ''} -type f -name '*${extension}' 2>/dev/null | while IFS= read -r f; do`,
       // `name:` only inside the leading --- frontmatter block.
-      "    n=$(awk 'NR>40{exit} NR==1{if ($0 !~ /^---[ \\t\\r]*$/) exit; next} /^---[ \\t\\r]*$/{exit} /^name:/{sub(/^name:[ \\t]*/,\"\"); print; exit}' \"$f\" 2>/dev/null)",
+      codex ? "    n=''" : "    n=$(awk 'NR>40{exit} NR==1{if ($0 !~ /^---[ \\t\\r]*$/) exit; next} /^---[ \\t\\r]*$/{exit} /^name:/{sub(/^name:[ \\t]*/,\"\"); print; exit}' \"$f\" 2>/dev/null)",
       '    t=U',
       '    if [ "$g" = repo ] && git -C "$w" ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then t=T; fi',
       "    printf 'FLEETSHADOW\\t%s\\t%s\\t%s\\n' \"$t\" \"${f#\"$d\"/}\" \"$n\"",
@@ -206,8 +209,9 @@ export function buildShadowProbeCommand(posix: boolean, agentsDir: string, workF
     '  while ($stack.Count -gt 0) {',
     '    $cur = $stack.Pop()',
     "    foreach ($c in @(Get-ChildItem -LiteralPath $cur -ErrorAction SilentlyContinue)) {",
-    "      if ($c.PSIsContainer) { if (-not ($c.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($c.FullName) } }",
-    "      elseif ($c.Name -like '*.md') { [void]$mds.Add($c) }",
+    codex ? '      if ($c.PSIsContainer) { continue }'
+      : "      if ($c.PSIsContainer) { if (-not ($c.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($c.FullName) } }",
+    `      elseif ($c.Name -like '*${extension}') { [void]$mds.Add($c) }`,
     '    }',
     '  }',
     '  $mds | ForEach-Object {',
@@ -215,8 +219,10 @@ export function buildShadowProbeCommand(posix: boolean, agentsDir: string, workF
     "    $rel = $f.Substring($root.Length).TrimStart('\\', '/') -replace '\\\\', '/'",
     "    $n = ''",
     // `name:` only inside the leading --- frontmatter block.
-    "    $ls = @(Get-Content -LiteralPath $f -TotalCount 40 -ErrorAction SilentlyContinue)",
-    "    if ($ls.Count -gt 0 -and $ls[0] -match '^---\\s*$') { for ($k = 1; $k -lt $ls.Count; $k++) { if ($ls[$k] -match '^---\\s*$') { break }; if ($ls[$k] -match '^name:\\s*(.*)$') { $n = $Matches[1]; break } } }",
+    ...(codex ? [] : [
+      "    $ls = @(Get-Content -LiteralPath $f -TotalCount 40 -ErrorAction SilentlyContinue)",
+      "    if ($ls.Count -gt 0 -and $ls[0] -match '^---\\s*$') { for ($k = 1; $k -lt $ls.Count; $k++) { if ($ls[$k] -match '^---\\s*$') { break }; if ($ls[$k] -match '^name:\\s*(.*)$') { $n = $Matches[1]; break } } }",
+    ]),
     "    $t = 'U'",
     "    if ($g -eq 'repo') { & git -C $w ls-files --error-unmatch -- $f *> $null; if ($LASTEXITCODE -eq 0) { $t = 'T' } }",
     "    [Console]::Out.Write('FLEETSHADOW' + $TAB + $t + $TAB + $rel + $TAB + $n + $LF)",
@@ -386,7 +392,8 @@ export async function checkProjectAgentShadows(agent: Agent, now: Date = new Dat
   const agentsDir = memberJoin(windowsNative, wf, relDir);
   const where = `${wf.replace(/\\/g, '/')}/${relDir}`;
 
-  const roles = managedRolesFrom(loadCanonicalAgentSet(provider));
+  const extension = provider === 'codex' ? '.toml' : '.md';
+  const roles = managedRolesFrom(loadCanonicalAgentSet(provider), extension);
 
   // Guard: when the work folder IS the member's home dir, the project-level dir
   // is the user-level dir fleet itself provisions -- nothing there is a shadow.
@@ -404,7 +411,7 @@ export async function checkProjectAgentShadows(agent: Agent, now: Date = new Dat
     // Every prefix of the agents dir under the work folder (.claude, .claude/agents).
     const segs = relDir.split('/');
     const linkPaths = segs.map((_, i) => memberJoin(windowsNative, wf, segs.slice(0, i + 1).join('/')));
-    const r = await strategy.execCommand(buildShadowProbeCommand(posix, agentsDir, wf, linkPaths), PROBE_TIMEOUT_MS);
+    const r = await strategy.execCommand(buildShadowProbeCommand(posix, agentsDir, wf, linkPaths, extension), PROBE_TIMEOUT_MS);
     if (r.code !== 0) failDetail = `exit ${r.code}${r.stderr.trim() ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`;
     else {
       probe = parseShadowProbeOutput(r.stdout);
@@ -474,7 +481,10 @@ export async function checkProjectAgentShadows(agent: Agent, now: Date = new Dat
 
   if (cls.tracked.length > 0) {
     const why = probe.gitState === 'unknown' ? 'could not be verified as untracked (git state unknown)' : 'are tracked in git';
-    persistent.push(`Project-level agent file(s) on "${agent.friendlyName}" shadow fleet's managed role prompts and ${why}, so fleet left them in place: ${describeFiles(cls.tracked)} in ${where}. The member's CLI loads these INSTEAD of the role prompts fleet delivers, because their frontmatter name: matches a managed role (renaming the file does not help) -- remove them from the repo or change their name: to one fleet does not manage.`);
+    const remedy = provider === 'codex'
+      ? 'their filename matches a managed role -- remove them from the repo or rename them to a filename fleet does not manage.'
+      : 'their frontmatter name: matches a managed role (renaming the file does not help) -- remove them from the repo or change their name: to one fleet does not manage.';
+    persistent.push(`Project-level agent file(s) on "${agent.friendlyName}" shadow fleet's managed role prompts and ${why}, so fleet left them in place: ${describeFiles(cls.tracked)} in ${where}. The member's CLI loads these INSTEAD of the role prompts fleet delivers, because ${remedy}`);
   }
 
   if (cls.untracked.length > 0 || cls.tracked.length > 0) result.status = 'shadowed';

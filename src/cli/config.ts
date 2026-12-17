@@ -110,7 +110,7 @@ export function getProviderInstallConfig(provider: LlmProvider, homeDir = home):
         settingsFile: path.join(homeDir, '.codex', 'config.toml'),
         skillsDir: path.join(homeDir, '.codex', 'skills', 'pm'),
         fleetSkillsDir: path.join(homeDir, '.codex', 'skills', 'fleet'),
-        agentsDir: undefined,
+        agentsDir: path.join(homeDir, '.codex', 'agents'),
         name: 'Codex',
       };
     case 'copilot':
@@ -146,7 +146,7 @@ export function getProviderInstallConfig(provider: LlmProvider, homeDir = home):
 
 /**
  * Home-relative agents dir for a provider (e.g. '.claude/agents'), or undefined
- * when the provider has no agents dir (codex, copilot). Derived from
+ * when the provider has no agents dir (copilot). Derived from
  * getProviderInstallConfig() so install and remote provisioning cannot drift.
  */
 export function getAgentsDirRelative(provider: LlmProvider): string | undefined {
