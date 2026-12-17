@@ -924,6 +924,17 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
   });
 
+  it('a 429 on the bootstrap read ends the pass as throttled: no repository or secret is sent after it', async () => {
+    agents = [localAgent('alice', { gitRepos: ['https://github.com/example-org/example-repo.git'] } as Partial<Agent>)];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    credentialSet('AFTER_429', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 429, code: 'throttled' });
+    await start();
+    expect(cloud.writes.filter((w) => w.route === 'repositories' || w.route === 'secrets')).toHaveLength(0);
+    expect(localNames()).toContain('AFTER_429');
+    expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
+  });
+
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
