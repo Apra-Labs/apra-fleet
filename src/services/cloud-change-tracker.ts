@@ -125,6 +125,10 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
   let periodicTimer: unknown = null;
   let attempt429 = 0;
   let staleTries = 0;
+  /** The announced value the stale retries were spent on; a new one gets a fresh budget. */
+  let staleFor: number | null = null;
+  /** The last changeSeq logged as triggering a pull; the same value is not logged again. */
+  let lastLogged: number | null = null;
 
   const clear = (t: unknown) => { if (t !== null) deps.clearTimeout(t); };
   const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
@@ -149,6 +153,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     if (res.kind === 'applied') {
       if (res.seq !== null) handled = res.seq;
       if (res.seq !== null && target !== null && res.seq < target) {
+        if (staleFor !== target) { staleFor = target; staleTries = 0; }
         if (staleTries < STALE_RETRY_MAX && staleTimer === null && !res.throttled) {
           staleTries++;
           const ms = STALE_RETRY_MIN_MS + Math.floor(random() * (STALE_RETRY_MAX_MS - STALE_RETRY_MIN_MS));
@@ -157,6 +162,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
         }
       } else {
         staleTries = 0;
+        staleFor = null;
       }
       if (!res.throttled) { attempt429 = 0; return; }
     }
@@ -206,14 +212,23 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     if (running) { followUp = true; return; }
     if (changeTimer !== null || backoffTimer !== null || staleTimer !== null) return;
     const ms = changePullDelayMs(random);
-    deps.log(`cloud secret sync: changeSeq ${seq} (from the ${source}) differs from the last handled ${handled ?? 'none'}; pulling in ${secs(ms)}`);
-    changeTimer = deps.setTimeout(() => { changeTimer = null; void pullNow('change'); }, ms);
+    // Logged once per value: a pull that keeps failing does not log at every heartbeat.
+    if (lastLogged !== seq) deps.log(`cloud secret sync: changeSeq ${seq} (from the ${source}) differs from the last handled ${handled ?? 'none'}; pulling in ${secs(ms)}`);
+    lastLogged = seq;
+    changeTimer = deps.setTimeout(() => {
+      changeTimer = null;
+      // Another pull (periodic, manual) may have handled it during the wait.
+      if (announced === handled) return;
+      void pullNow('change');
+    }, ms);
   }
 
   function reset(): void {
     handled = null;
     announced = null;
     staleTries = 0;
+    staleFor = null;
+    lastLogged = null;
     clear(changeTimer); changeTimer = null;
     clear(staleTimer); staleTimer = null;
   }

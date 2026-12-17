@@ -236,6 +236,43 @@ describe('rule 4: a manifest older than announced is pulled again after a short 
   });
 });
 
+describe('rule 4: budget per announced value', () => {
+  it('a later change gets its own stale retries after an earlier one gave up', async () => {
+    await started(0);
+    h.results.splice(0, h.results.length, { kind: 'applied', seq: 4 });
+    h.tracker.announce(5, 'pong');
+    await tick(0);
+    await tick(STALE_RETRY_MAX_MS * (STALE_RETRY_MAX + 3));
+    expect(h.pulls).toHaveLength(1 + STALE_RETRY_MAX);
+    h.pulls.length = 0;
+    h.results.splice(0, h.results.length, { kind: 'applied', seq: 6 });
+    h.tracker.announce(7, 'heartbeat');
+    await tick(0);
+    await tick(STALE_RETRY_MAX_MS * (STALE_RETRY_MAX + 3));
+    expect(h.pulls).toHaveLength(1 + STALE_RETRY_MAX);
+  });
+});
+
+describe('quiet waits and logs', () => {
+  it('a triggered pull is skipped when another pull handled the value during the wait', async () => {
+    await started(0);
+    rnd = 0.5;
+    h.results[0] = { kind: 'applied', seq: 1 };
+    h.tracker.announce(1, 'pong');
+    await h.tracker.pullNow('periodic');
+    await tick(CHANGE_PULL_JITTER_MS);
+    expect(h.pulls).toEqual(['periodic']);
+  });
+
+  it('the same changeSeq is logged once even when its pull keeps failing', async () => {
+    await started(0);
+    h.results[0] = { kind: 'failed' };
+    for (let i = 0; i < 5; i++) { h.tracker.announce(1, 'heartbeat'); await tick(0); }
+    expect(h.pulls).toHaveLength(5);
+    expect(h.logs.filter((l) => l.includes('changeSeq 1 (from the heartbeat)'))).toHaveLength(1);
+  });
+});
+
 describe('rule 5: a random 0 to 30 s wait before a triggered pull', () => {
   it('waits random * 30 s; announcements while waiting do not add pulls', async () => {
     await started(0);

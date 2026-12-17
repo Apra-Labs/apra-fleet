@@ -202,6 +202,17 @@ describe('secret upload: the happy path', () => {
 });
 
 describe('failure paths keep the local copy', () => {
+  it('a 429 on a value call during the pass (refresh or read-back) ends it as throttled: nothing more is sent, the next local copy stays, the sync backs off', async () => {
+    credentialSet('T429_A', `${VALUE}-a`, true, 'allow');
+    credentialSet('T429_B', `${VALUE}-b`, true, 'allow');
+    cloud.faults.push({ route: 'value', mode: 'status', status: 429, code: 'throttled' });
+    await start();
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).toContain('T429_B');
+    expect(logs).toContain('cloud upload: the cloud answered 429; the rest waits for the backoff');
+    expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
+  });
+
   it('403 workspace_locked: nothing more is sent, everything stays; the next pull after unlock uploads', async () => {
     agents = [localAgent('alice')];
     credentialSet('A_KEY', VALUE, true, 'allow');

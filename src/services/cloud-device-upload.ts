@@ -104,6 +104,8 @@ export interface DeviceUploadContext {
   refreshManifest(): Promise<void>;
   /** True when the pull was started by a changeSeq difference or the periodic pull: the cached workspace member list may be out of date. */
   membersStale?: boolean;
+  /** True once a manifest refresh in this pass got a 429. */
+  throttled?(): boolean;
 }
 
 /** throttled: a 429 ended the pass; the sync backs off before the next pull. */
@@ -252,6 +254,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     deps.log(msg);
   };
 
+  /** Set by any 429 in this pass (including read-backs and the bootstrap read); the pass then ends as throttled. */
+  let throttledThisPass = false;
+
   async function send(c: DeviceCredentials, method: string, route: string, body?: unknown): Promise<Reply> {
     let res: Response;
     try {
@@ -265,6 +270,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     } catch {
       return { kind: 'network' };
     }
+    if (res.status === 429) throttledThisPass = true;
     const read = await readJsonCappedResult(res, MAX_UPLOAD_REPLY_BYTES);
     if (!read.ok) return { kind: 'http', status: res.status, body: null, bodyError: read.why };
     const parsed = read.value;
@@ -614,6 +620,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     const c = ctx.creds;
     // Duplicate detection needs the manifest: no manifest, no write.
     if (!ctx.store.manifestKnown()) return 'stopped';
+    throttledThisPass = false;
     try {
       const state = readUploadState(stateFile);
       let agents: Agent[] = [];
@@ -629,8 +636,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       ctx.store.replaceMembers(live);
       if (out !== 'done') return out;
+      if (throttledThisPass) return 'throttled';
       out = await uploadRepositories(c, state, agents);
       if (out !== 'done') return out;
+      if (throttledThisPass) return 'throttled';
 
       const memberIds = new Map<string, string>();
       for (const m of Object.values(state.members)) if (m.cloudId) memberIds.set(m.name, m.cloudId);
@@ -653,6 +662,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       for (const cand of candidates) {
         const r = await uploadSecret(c, ctx, state, cand, memberIds);
         if (r === 'locked' || r === 'stopped' || r === 'throttled') return r;
+        // A 429 anywhere in this pass (a read-back, a refresh) ends it: the sync backs off.
+        if (throttledThisPass || ctx.throttled?.()) { deps.log('cloud upload: the cloud answered 429; the rest waits for the backoff'); return 'throttled'; }
       }
       return 'done';
     } catch (err: any) {

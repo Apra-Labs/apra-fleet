@@ -561,15 +561,20 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     const stale = membersStale;
     membersStale = false;
     let outcome: UploadOutcome = 'done';
+    let refreshThrottled = false;
     try {
       outcome = await deps.upload({
         creds: c,
         store,
-        refreshManifest: async () => { if (!stopped) await pullManifest(c); },
+        refreshManifest: async () => {
+          if (stopped) return;
+          if ((await pullManifest(c)).kind === 'throttled') refreshThrottled = true;
+        },
         membersStale: stale,
+        throttled: () => refreshThrottled,
       });
     } catch { /* the uploader never throws; a throw ends its pass only */ }
-    return outcome === 'throttled' ? { ...result, throttled: true } : result;
+    return outcome === 'throttled' || refreshThrottled ? { ...result, throttled: true } : result;
   }
 
   const tracker = createChangeTracker({
