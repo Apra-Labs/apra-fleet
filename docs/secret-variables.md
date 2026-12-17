@@ -174,6 +174,9 @@ server start; restart the server after changing it.
   to 30 seconds. It also pulls at start, and every 25 to 35 minutes whatever the marker says. A
   cloud that answers 429 is retried after a growing wait (5 seconds, doubling, at most 5 minutes).
   Each of these (a marker change, the periodic pull, a 429 wait) is one line in the fleet log.
+- Where the marker is read from is set by `cloud.changeChannel` in `config.json`: `"ws"` (the
+  websocket ping only), `"heartbeat"` (the cloud heartbeat only, no websocket) or `"both"` (the
+  default). Any other value is reported in the fleet log and the default is used.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
   they are fetched again at the first pull.
 - A name in both places resolves to the newer one (the cloud's last update against the time the

@@ -99,8 +99,8 @@ export interface ChangeTrackerDeps {
 export interface ChangeTracker {
   /** Starts the periodic pull and pulls once now (no jitter: nothing changed, the device just started); resolves when that pull is done. */
   start(): Promise<void>;
-  /** An announced changeSeq (heartbeat reply or pong). */
-  announce(seq: number, source: 'heartbeat' | 'pong'): void;
+  /** An announced changeSeq, from any change channel (source: a label for the log). */
+  announce(seq: number, source: string): void;
   /** Pulls now, single-flight; resolves when the pull (and any follow-up) is done. */
   pullNow(reason: PullReason): Promise<void>;
   /** Forgets the handled and announced values and pending pulls (a refused credential); the periodic pull stays. */
@@ -205,7 +205,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     return running;
   }
 
-  function announce(seq: number, source: 'heartbeat' | 'pong'): void {
+  function announce(seq: number, source: string): void {
     if (stopped) return;
     announced = seq;
     if (seq === handled) return;

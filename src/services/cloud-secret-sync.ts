@@ -7,23 +7,12 @@
  * {{secret.NAME}} from its local store exactly as before.
  *
  * Cloud contract:
- *  - GET {server}/health -> {wsUrl?}: the stage's websocket URL (per stage,
- *    not per workspace). Read at start, and again only after a run of
- *    HEALTH_REREAD_AFTER failed connects that point at a wrong URL (DNS
- *    failure, or a 4xx other than 401/403 on the upgrade).
- *  - websocket {wsUrl} (wss:// only; ws:// only for a cloud on loopback over
- *    http, see wsUrlRefusal), Authorization: Bearer <device credential> on the
- *    upgrade; the workspace is the credential's ws claim. Frames and replies
- *    are size-capped; authenticated requests refuse redirects. The device
- *    sends {"type":"ping"} once at every (re)connect and then every
- *    PING_INTERVAL_MS (cloud-change-tracker.ts), never faster than
- *    MIN_PING_GAP_MS on one socket; the cloud answers
- *    {"type":"pong","changeSeq":N}. Every other frame is ignored (the cloud
- *    pushes nothing). The socket is bound to the credential that opened it:
- *    when the stored credential changes, the device reconnects with the new
- *    one (checked at each ping and each pull).
- *  - POST {server}/v1/ws/{id}/device/heartbeat (cloud-device.ts) answers
- *    with changeSeq too; the server hands it to announce().
+ *  - Change hints come from the change channels (cloud-change-channel.ts),
+ *    chosen by cloud.changeChannel: the websocket ping/pong
+ *    (cloud-change-channel-ws.ts) and the HTTP heartbeat reply
+ *    (cloud-device.ts, handed in through heartbeatFeed). Each hint is a
+ *    changeSeq for cloud-change-tracker.ts; nothing here knows the transport.
+ *    The refusal state is kept here and shared with the channels (ChannelGate).
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
  *    {changeSeq, manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
  *    valueVersion,expiresAt,updatedAt}]}
@@ -33,7 +22,7 @@
  *    backoff.
  *  - POST {server}/v1/ws/{id}/device/secrets/{sid}/value -> {kind, value,
  *    valueVersion, ...} for a static secret. 403/404 drops the value.
-
+ *
  * Values stay in memory (cloud-secret-store.ts). Responses are never logged:
  * log lines carry a status code, a changeSeq, a secret's name and id (with
  * control characters replaced, logSafe) or nothing.
@@ -62,26 +51,11 @@ import {
 import { logSafe, readJsonCapped } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
-import {
-  MIN_PING_GAP_MS,
-  PING_INTERVAL_MS,
-  createChangeTracker,
-  readChangeSeq,
-  type PullReason,
-  type PullResult,
-} from './cloud-change-tracker.js';
+import { createChangeTracker, readChangeSeq, type PullReason, type PullResult } from './cloud-change-tracker.js';
+import { createHeartbeatChannel, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
+import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
+import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
-import {
-  HEALTH_REREAD_AFTER,
-  RECONNECT_BASE_MS,
-  RECONNECT_MAX_MS,
-  REFUSED_RECHECK_MS,
-  STABLE_OPEN_MS,
-  realOpenSocket,
-  wsUrlRefusal,
-  type SocketHandle,
-  type SocketHandlers,
-} from './cloud-change-channel-ws.js';
 
 export { readJsonCapped };
 export {
@@ -97,7 +71,6 @@ export {
   type SocketHandle,
   type SocketHandlers,
 } from './cloud-change-channel-ws.js';
-
 /** Most per-secret change lines logged for one manifest; the rest are counted. */
 export const MAX_CHANGE_LINES = 20;
 
@@ -115,7 +88,6 @@ function versionText(etag: string | null): string {
 }
 /** Largest manifest or value reply read; a bigger one is refused unread. */
 export const MAX_REPLY_BYTES = 1024 * 1024;
-const MAX_HEALTH_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 export interface CloudSecretSyncDeps {
@@ -138,6 +110,10 @@ export interface CloudSecretSyncDeps {
   /** Default PING_INTERVAL_MS (tests only). */
   pingIntervalMs?: number;
   now?(): number;
+  /** cloud.changeChannel from config.json: "ws", "heartbeat" or "both" (default). */
+  changeChannel?: unknown;
+  /** The change channels to use instead of the built-in ones (tests, other transports). */
+  channels?: ChangeChannel[];
   /**
    * The device -> cloud upload (cloud-device-upload.ts), run after each
    * successful manifest pull. Absent: nothing is uploaded.
@@ -151,8 +127,10 @@ export interface CloudSecretSyncHandle {
   pull(): Promise<void>;
   /** Resolves when the pull made at start (and its upload pass) is done. */
   firstPull: Promise<void>;
-  /** A changeSeq the device read elsewhere (the HTTP heartbeat reply). */
-  announce(changeSeq: unknown, source: 'heartbeat' | 'pong'): void;
+  /** A changeSeq hint from any source, as a channel would deliver it (tests). */
+  announce(changeSeq: unknown, source: string): void;
+  /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
+  heartbeatFeed?(changeSeq: unknown): void;
 }
 
 function isEntry(e: unknown): e is CloudSecretEntry {
@@ -173,20 +151,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   const random = deps.random ?? Math.random;
 
   let stopped = false;
-  let wsUrl: string | null = null;
-  let socket: SocketHandle | null = null;
-  let retryTimer: unknown = null;
-  let pingTimer: unknown = null;
-  /** The credential the current socket was opened with. */
-  let socketCredential: string | null = null;
-  let attempt = 0;
-  let openedAt: number | null = null;
-  let refusedUrlLogged: string | null = null;
-  const now = () => (deps.now ? deps.now() : Date.now());
-  let wrongUrlRun = 0;
   let refusedCredential: string | null = null;
   let etag: string | null = null;
-  let connectedLogged = false;
   let failingLogged = false;
   /** Set at start and by each changeSeq-triggered or periodic pull; handed to the upload once. */
   let membersStale = true;
@@ -200,42 +166,6 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function failOnce(msg: string): void {
     if (!failingLogged) deps.log(`cloud secret sync: ${msg}; retrying with backoff`);
     failingLogged = true;
-  }
-
-  function schedule(ms: number): void {
-    if (stopped) return;
-    if (retryTimer !== null) deps.clearTimeout(retryTimer);
-    retryTimer = deps.setTimeout(() => { retryTimer = null; void connect(); }, ms);
-  }
-
-  function backoffMs(): number {
-    const exp = Math.min(deps.reconnectMaxMs ?? RECONNECT_MAX_MS, (deps.reconnectBaseMs ?? RECONNECT_BASE_MS) * 2 ** Math.min(attempt, 16));
-    attempt++;
-    return Math.round(exp / 2 + (exp / 2) * random());
-  }
-
-  function stopPing(): void {
-    if (pingTimer !== null) { deps.clearInterval(pingTimer); pingTimer = null; }
-  }
-
-  /**
-   * The socket is bound to the credential that opened it: when the stored
-   * credential changed (a new join or a renew), reconnect with the new one at
-   * once; the new socket pings at open. True when it swapped.
-   */
-  function swapIfCredentialChanged(): boolean {
-    if (stopped || socket === null) return false;
-    const c = creds();
-    if (!c || c.credential === socketCredential || c.credential === refusedCredential) return false;
-    deps.log('cloud secret sync: the device credential changed; reconnecting with the new one');
-    stopPing();
-    socket.close();
-    socket = null;
-    socketCredential = null;
-    openedAt = null;
-    attempt = 0;
-    schedule(0);
-    return true;
   }
 
   /** The credential the held manifest and values were pulled with. */
@@ -258,116 +188,15 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   }
 
   function refused(c: DeviceCredentials, status: number): void {
-    stopPing();
     refusedCredential = c.credential;
     etag = null;
     tracker.reset();
     store.clear();
     deps.log(`cloud secret sync stopped: the device credential was refused (${status}); cloud secrets are not available until apra-fleet join stores a new credential`);
-    socket?.close();
-    socket = null;
-    schedule(REFUSED_RECHECK_MS);
+    for (const ch of channels) ch.refresh?.();
   }
 
-  async function readWsUrl(c: DeviceCredentials): Promise<string | null> {
-    try {
-      const res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/health`, { redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
-      const body = await readJsonCapped(res, MAX_HEALTH_BYTES) as { wsUrl?: unknown } | null;
-      const url = body?.wsUrl;
-      return typeof url === 'string' && /^wss?:\/\//.test(url) ? url : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function connect(): Promise<void> {
-    if (stopped) return;
-    const c = creds();
-    if (!c) { schedule(REFUSED_RECHECK_MS); return; }
-    if (c.credential === refusedCredential) { schedule(REFUSED_RECHECK_MS); return; }
-    if (refusedCredential !== null) {
-      // A new credential after a refusal: pull at once, as at start.
-      refusedCredential = null; attempt = 0; wsUrl = null;
-      void tracker.pullNow('start');
-    }
-    if (wsUrl === null) {
-      wsUrl = await readWsUrl(c);
-      if (stopped) return;
-      if (wsUrl === null) { failOnce('the cloud /health gave no websocket URL'); schedule(backoffMs()); return; }
-    }
-    const url = wsUrl;
-    const why = wsUrlRefusal(url, c.server);
-    if (why) {
-      // Loud, once per URL; the credential is never sent. /health is read again after the backoff.
-      if (refusedUrlLogged !== url) deps.log(`cloud secret sync refused to connect: ${why}`);
-      refusedUrlLogged = url;
-      wsUrl = null;
-      schedule(backoffMs());
-      return;
-    }
-    let lastPingAt = -Infinity;
-    const ping = () => {
-      // At most one ping per MIN_PING_GAP_MS on a socket: the cloud answers no
-      // faster and closes a socket that keeps sending unanswered pings.
-      if (now() - lastPingAt < MIN_PING_GAP_MS) return;
-      lastPingAt = now();
-      mine.send(JSON.stringify({ type: 'ping' }));
-    };
-    const mine = deps.openSocket(url, { Authorization: `Bearer ${c.credential}` }, {
-      onOpen: () => {
-        if (socket !== mine || stopped) return;
-        // The backoff starts over only after the socket stays open (onEnd), so a
-        // gateway that accepts and then closes at once still backs off.
-        openedAt = now();
-        wrongUrlRun = 0;
-        failingLogged = false;
-        if (!connectedLogged) deps.log('cloud secret sync connected');
-        connectedLogged = true;
-        stopPing();
-        // Ping once at every (re)connect; the pong carries changeSeq. No pull
-        // here: a reconnect is not a change, so a cloud-wide reconnect does
-        // not make every device pull at once.
-        ping();
-        pingTimer = deps.setInterval(() => {
-          // A new credential: reconnect, and pull now with it (the pull drops what the old one pulled).
-          if (swapIfCredentialChanged()) { void tracker.pullNow('start'); return; }
-          if (socket === mine) ping();
-        }, deps.pingIntervalMs ?? PING_INTERVAL_MS);
-      },
-      onMessage: (text) => {
-        if (socket !== mine || stopped) return;
-        let frame: unknown;
-        try { frame = JSON.parse(text); } catch { return; }
-        // Only a pong is read; every other frame (including the old changed
-        // frame, which the cloud no longer sends) is ignored.
-        if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'pong') {
-          announce((frame as { changeSeq?: unknown }).changeSeq, 'pong');
-        }
-      },
-      onEnd: (end) => {
-        if (socket !== mine) return;
-        socket = null;
-        socketCredential = null;
-        stopPing();
-        if (openedAt !== null && now() - openedAt >= (deps.stableOpenMs ?? STABLE_OPEN_MS)) attempt = 0;
-        openedAt = null;
-        if (stopped) return;
-        connectedLogged = false;
-        if (end.kind === 'http' && (end.status === 401 || end.status === 403)) { refused(c, end.status); return; }
-        if (end.kind === 'dns' || (end.kind === 'http' && end.status >= 400 && end.status < 500)) {
-          wrongUrlRun++;
-          if (wrongUrlRun >= HEALTH_REREAD_AFTER) { wrongUrlRun = 0; wsUrl = null; }
-        }
-        failOnce(end.kind === 'http' ? `websocket upgrade refused (HTTP ${end.status})` : end.kind === 'closed' ? 'websocket closed' : `websocket ${end.kind} failure`);
-        schedule(backoffMs());
-      },
-    });
-    socket = mine;
-    socketCredential = c.credential;
-  }
-
-  function announce(v: unknown, source: 'heartbeat' | 'pong'): void {
+  function announce(v: unknown, source: string): void {
     if (stopped) return;
     const seq = readChangeSeq(v);
     if (seq === null) return;
@@ -524,7 +353,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   async function pullOnce(reason: PullReason): Promise<PullResult> {
     if (stopped) return { kind: 'failed' };
-    swapIfCredentialChanged();
+    // A channel bound to a credential (the socket) reconnects when it changed.
+    for (const ch of channels) ch.refresh?.();
     const c = creds();
     if (!c || c.credential === refusedCredential) return { kind: 'failed' };
     forgetIfCredentialChanged(c);
@@ -573,20 +403,40 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     random,
   });
 
+  // The change channels: hints in, nothing else. The refusal state stays here.
+  const gate: ChannelGate = {
+    creds,
+    isRefused: (credential) => credential === refusedCredential,
+    refuse: (c, status) => refused(c, status),
+    credentialChanged: () => { void tracker.pullNow('start'); },
+  };
+  let heartbeatFeed: ((changeSeq: unknown) => void) | undefined;
+  let channels: ChangeChannel[];
+  if (deps.channels) {
+    channels = deps.channels;
+  } else {
+    const names = resolveChangeChannels(deps.changeChannel, deps.log);
+    channels = [];
+    if (names.includes('ws')) channels.push(createWsChannel({ ...deps, gate }));
+    if (names.includes('heartbeat')) {
+      const hb = createHeartbeatChannel(deps.now);
+      channels.push(hb.channel);
+      heartbeatFeed = hb.feed;
+    }
+  }
+  for (const ch of channels) ch.onHint((seq) => announce(seq, ch.name));
+
   function stop(): void {
     stopped = true;
-    if (retryTimer !== null) deps.clearTimeout(retryTimer);
     tracker.stop();
-    stopPing();
-    socket?.close();
-    socket = null;
+    for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
     store.clear();
     setActiveCloudSecretStore(null);
   }
 
   const firstPull = tracker.start();
-  void connect();
-  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull };
+  for (const ch of channels) ch.start();
+  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
 }
 
 export interface MaybeStartDeps {
@@ -622,6 +472,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecret
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,
   store: new CloudSecretStore(),
+  changeChannel: loadUserConfig().cloud?.changeChannel,
   log,
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),

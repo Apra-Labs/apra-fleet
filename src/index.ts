@@ -582,7 +582,7 @@ async function startHttpServer() {
   const { startDeviceHeartbeat, realHeartbeatDeps } = await import('./services/cloud-device.js');
   const heartbeat = startDeviceHeartbeat(realHeartbeatDeps(
     (msg) => logLine('cloud', msg),
-    cloudSecretSync ? (seq) => cloudSecretSync.announce(seq, 'heartbeat') : undefined,
+    cloudSecretSync?.heartbeatFeed,
   ));
 
   // GitHub #562: leave a trace when the event loop freezes.
