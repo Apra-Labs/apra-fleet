@@ -346,7 +346,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       if (r === 'retry') complete = false;
     }
     // A value still missing leaves the old changeSeq, so the next announcement pulls again.
-    return complete ? { kind: 'applied', seq } : { kind: 'failed' };
+    if (!complete) return { kind: 'failed' };
+    // A pull that worked ends the failing run, so the next failure is logged again.
+    failingLogged = false;
+    return { kind: 'applied', seq };
   }
 
   let stateErrorLogged: string | null = null;

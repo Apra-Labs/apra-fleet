@@ -115,6 +115,22 @@ describe('any channel drives the tracker', () => {
   });
 });
 
+describe('manifest failure log', () => {
+  it('failure, success, failure: each failure run is logged', async () => {
+    const f = fakeChannel();
+    cloud.faults.push({ route: 'manifest', mode: 'status', status: 500, code: 'boom' });
+    handle = startCloudSecretSync(deps({ channels: [f.channel] }));
+    await handle.firstPull;
+    const line = 'cloud secret sync: manifest pull failed (HTTP 500); retrying with backoff';
+    expect(logs.filter((l) => l === line)).toHaveLength(1);
+    await handle.pull();
+    expect(store.heldValueCount()).toBe(1);
+    cloud.faults.push({ route: 'manifest', mode: 'status', status: 500, code: 'boom' });
+    await handle.pull();
+    expect(logs.filter((l) => l === line)).toHaveLength(2);
+  });
+});
+
 describe('selection by cloud.changeChannel', () => {
   it('resolves ws, heartbeat, both and absent; anything else is logged and falls back to both', () => {
     const out: string[] = [];
@@ -189,6 +205,43 @@ describe('channel health', () => {
     ws.stop();
     expect(ws.health().state).toBe('stopped');
     hints = [];
+  });
+
+  it('ws: drops a socket whose credential was refused, and reconnects only with a new credential', async () => {
+    let refusedCred: string | null = null;
+    const opened: string[] = [];
+    let closed = 0;
+    const handlers: SocketHandlers[] = [];
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const ws = createWsChannel({
+      gate: gate({ isRefused: (c) => c === refusedCred }),
+      fetch: (...a: Parameters<typeof fetch>) => globalThis.fetch(...a),
+      log: (m: string) => logs.push(m),
+      setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      random: () => 0,
+      openSocket: (_u, hd, h) => { opened.push(hd.Authorization); handlers.push(h); return { send: () => {}, close: () => { closed++; } }; },
+    });
+    ws.start();
+    await until(() => handlers.length === 1);
+    handlers[0].onOpen();
+    expect(ws.health().state).toBe('connected');
+    refusedCred = FAKE_CREDENTIAL;
+    ws.refresh!();
+    expect(closed).toBe(1);
+    expect(ws.health().state).toBe('refused');
+    expect(timers.at(-1)!.ms).toBe(5 * 60 * 1000);
+    // Still the refused credential at the re-check: no new socket.
+    timers.at(-1)!.fn();
+    await settle();
+    expect(handlers).toHaveLength(1);
+    creds = { ...creds, credential: 'renewed' };
+    timers.at(-1)!.fn();
+    await until(() => handlers.length === 2);
+    expect(opened).toEqual([`Bearer ${FAKE_CREDENTIAL}`, 'Bearer renewed']);
+    ws.stop();
   });
 
   it('heartbeat: passes hints only while started; lastHintAt is set by a hint', () => {
