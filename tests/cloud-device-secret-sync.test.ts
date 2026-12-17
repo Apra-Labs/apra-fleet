@@ -371,6 +371,87 @@ describe('change detection (changeSeq)', () => {
   });
 });
 
+describe('change detection: jitter and re-join', () => {
+  it('a pong with a new changeSeq pulls only after the random 0-30 s wait, never at once', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    // Timers of 1 s or more (the change wait, the periodic pull) are held and fired by hand.
+    const held: Array<{ fn: () => void; ms: number; done: boolean }> = [];
+    handle = startCloudSecretSync(deps({
+      random: () => 0.99,
+      setTimeout: (fn, ms) => { if (ms >= 1000) { const t = { fn, ms, done: false }; held.push(t); return t; } return setTimeout(fn, ms); },
+      clearTimeout: (h) => { if (h && typeof h === 'object' && 'done' in (h as object)) (h as { done: boolean }).done = true; else clearTimeout(h as ReturnType<typeof setTimeout>); },
+    }));
+    await until(() => valueOf('DB_PASS') !== undefined && cloud.hits.pongs === 1);
+    await handle.pull();
+    const m = cloud.hits.manifest;
+    cloud.signal();
+    await until(() => held.some((t) => t.ms === Math.floor(0.99 * 30_000)));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(cloud.hits.manifest).toBe(m);
+    const wait = held.find((t) => t.ms === Math.floor(0.99 * 30_000) && !t.done)!;
+    expect(wait.ms).toBeGreaterThan(25_000);
+    wait.done = true;
+    wait.fn();
+    await until(() => cloud.hits.manifest === m + 1);
+  });
+
+  it('a re-join (new credential, other workspace) drops the old values at once and pulls with the new credential', async () => {
+    cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    handle = startCloudSecretSync(deps({ pingIntervalMs: 40 }));
+    await until(() => valueOf('DB_PASS') !== undefined && cloud.hits.pongs === 1);
+    const m = cloud.hits.manifest;
+    // The new workspace's manifest route is unknown to the fake (404): nothing
+    // from the old workspace may keep resolving even though that pull fails.
+    creds = { ...creds, workspaceId: 'ws-other', deviceId: 'dev-2', credential: 'rejoined-credential' };
+    await until(() => cloud.hits.upgrades === 2);
+    await until(() => valueOf('DB_PASS') === undefined);
+    expect(store.heldValueCount()).toBe(0);
+    expect(logs).toContain('cloud secret sync: the device credential changed; cloud secrets pulled with the old one were dropped and are pulled again');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.manifest).toBe(m);
+    expect(logs.join('\n')).not.toContain('rejoined-credential');
+  });
+
+  it('a re-join without an open socket also drops the old values at the next pull', async () => {
+    cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    await handle.firstPull;
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    creds = { ...creds, workspaceId: 'ws-other', credential: 'rejoined-credential' };
+    handle.announce(cloud.changeSeq(), 'heartbeat');
+    await until(() => valueOf('DB_PASS') === undefined);
+  });
+
+  it('a value reply that is not a static value is definitive: the pull counts as handled, no re-pull at every announcement', async () => {
+    addSecret('s1', 'POOLISH', 'x', { kind: 'static' });
+    const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/value')) return new Response(JSON.stringify({ kind: 'pooled', values: ['a'] }), { status: 200 });
+      return globalThis.fetch(url, init);
+    });
+    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch, openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    await handle.firstPull;
+    const m = cloud.hits.manifest;
+    for (let i = 0; i < 3; i++) handle.announce(cloud.changeSeq(), 'heartbeat');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(cloud.hits.manifest).toBe(m);
+    expect(logs.filter((l) => l.includes('POOLISH: the value reply was not a static value'))).toHaveLength(1);
+  });
+
+  it('a cloud error code with CR/LF is logged safely', async () => {
+    addSecret('s1', 'CODED', 'x', { refuse: 'not_linked' });
+    const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/value')) return new Response(JSON.stringify({ error: { code: 'expired\r\ncloud secret FORGED' } }), { status: 404 });
+      return globalThis.fetch(url, init);
+    });
+    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    await until(() => logs.some((l) => l.includes('CODED: value refused')));
+    for (const l of logs) expect(l).not.toMatch(/[\r\n]/);
+    expect(logs.some((l) => l.startsWith('cloud secret FORGED'))).toBe(false);
+  });
+});
+
 describe('log hygiene', () => {
   it(`per-secret change lines are capped at ${MAX_CHANGE_LINES}, then one count line`, async () => {
     for (let i = 0; i < MAX_CHANGE_LINES + 5; i++) addSecret(`c${i}`, `CAP_${i}`, `v-${MARK}`);

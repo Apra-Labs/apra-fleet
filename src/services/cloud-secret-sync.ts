@@ -266,12 +266,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   /**
    * The socket is bound to the credential that opened it: when the stored
    * credential changed (a new join or a renew), reconnect with the new one at
-   * once; the new socket pings at open.
+   * once; the new socket pings at open. True when it swapped.
    */
-  function swapIfCredentialChanged(): void {
-    if (stopped || socket === null) return;
+  function swapIfCredentialChanged(): boolean {
+    if (stopped || socket === null) return false;
     const c = creds();
-    if (!c || c.credential === socketCredential || c.credential === refusedCredential) return;
+    if (!c || c.credential === socketCredential || c.credential === refusedCredential) return false;
     deps.log('cloud secret sync: the device credential changed; reconnecting with the new one');
     stopPing();
     socket.close();
@@ -280,6 +280,26 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     openedAt = null;
     attempt = 0;
     schedule(0);
+    return true;
+  }
+
+  /** The credential the held manifest and values were pulled with. */
+  let heldFor: string | null = null;
+
+  /**
+   * Values pulled with another credential (a re-join, possibly to another
+   * device or workspace) are dropped before the pull with the new one, and
+   * the handled changeSeq with them, so nothing from before resolves while
+   * the new pull runs and the new device's marker is compared from scratch.
+   */
+  function forgetIfCredentialChanged(c: DeviceCredentials): void {
+    if (heldFor !== null && heldFor !== c.credential) {
+      deps.log('cloud secret sync: the device credential changed; cloud secrets pulled with the old one were dropped and are pulled again');
+      tracker.reset();
+      etag = null;
+      store.clear();
+    }
+    heldFor = c.credential;
   }
 
   function refused(c: DeviceCredentials, status: number): void {
@@ -354,7 +374,11 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         // here: a reconnect is not a change, so a cloud-wide reconnect does
         // not make every device pull at once.
         ping();
-        pingTimer = deps.setInterval(() => { swapIfCredentialChanged(); if (socket === mine) ping(); }, deps.pingIntervalMs ?? PING_INTERVAL_MS);
+        pingTimer = deps.setInterval(() => {
+          // A new credential: reconnect, and pull now with it (the pull drops what the old one pulled).
+          if (swapIfCredentialChanged()) { void tracker.pullNow('start'); return; }
+          if (socket === mine) ping();
+        }, deps.pingIntervalMs ?? PING_INTERVAL_MS);
       },
       onMessage: (text) => {
         if (socket !== mine || stopped) return;
@@ -392,6 +416,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     if (stopped) return;
     const seq = readChangeSeq(v);
     if (seq === null) return;
+    // An announcement read with a new credential (the heartbeat re-reads the
+    // file): its marker belongs to another device, so pull now whatever it says.
+    const c = creds();
+    if (c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) { void tracker.pullNow('start'); return; }
     tracker.announce(seq, source);
   }
 
@@ -415,7 +443,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       // 403 not_linked/expired and 404 are about this secret; any other 401/403 is the credential.
       if (res.status !== 404 && why.code !== 'not_linked' && why.code !== 'expired') { refused(c, res.status); return 'refused'; }
       store.dropValue(entry.id);
-      deps.log(`cloud secret ${name}: value refused (${why.code ?? res.status})`);
+      deps.log(`cloud secret ${name}: value refused (${why.code !== undefined ? logSafe(why.code) : res.status})`);
       return 'ok';
     }
     if (res.status === 429) {
@@ -429,8 +457,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     }
     const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { kind?: unknown; value?: unknown; valueVersion?: unknown } | null;
     if (!body || body.kind !== 'static' || typeof body.value !== 'string') {
-      deps.log(`cloud secret ${name}: the value reply was not a static value (or was too large); skipped`);
-      return 'retry';
+      // Definitive: asking again gets the same reply, so the pull counts as
+      // applied and the value is tried again only at the next pull (a changeSeq
+      // move or the periodic pull), not at every heartbeat.
+      store.dropValue(entry.id);
+      deps.log(`cloud secret ${name}: the value reply was not a static value (or was too large); skipped until the next pull`);
+      return 'ok';
     }
     store.setValue(entry.id, typeof body.valueVersion === 'number' ? body.valueVersion : entry.valueVersion, body.value);
     return 'ok';
@@ -540,6 +572,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     swapIfCredentialChanged();
     const c = creds();
     if (!c || c.credential === refusedCredential) return { kind: 'failed' };
+    forgetIfCredentialChanged(c);
     // Anything a changeSeq or the periodic pull reports may include a member change.
     if (reason === 'change' || reason === 'follow-up' || reason === 'periodic') membersStale = true;
     // An unreadable upload state file blocks cloud values (fail closed); it is
