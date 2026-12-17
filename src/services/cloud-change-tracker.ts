@@ -1,0 +1,228 @@
+/**
+ * Cloud device change detection: when the device pulls its secret manifest.
+ *
+ * The cloud never pushes. Every device has a change marker, changeSeq, that
+ * the cloud moves whenever what the device is given changes. The device reads
+ * it from its HTTP heartbeat reply and from the websocket pong (the sync
+ * announces each value here) and from the manifest itself (the pull reports
+ * it back). The device rules this module implements, from the cloud contract
+ * "Device change detection":
+ *
+ *  1. Pull when an announced changeSeq is ANY different from the last handled
+ *     value (lower too, not only higher).
+ *  2. One pull at a time. A value announced during a pull runs one follow-up
+ *     pull after it ends, however many values arrived meanwhile (skipped when
+ *     the pull already handled the latest announced value).
+ *  3. The handled value is recorded only after the pulled manifest was
+ *     applied, and it is the manifest's own changeSeq. A failed pull leaves
+ *     the old value, so the next announcement pulls again.
+ *  4. A manifest whose changeSeq is lower than the announced value was built
+ *     before the change: pulled again after STALE_RETRY_MIN_MS to
+ *     STALE_RETRY_MAX_MS, at most STALE_RETRY_MAX times.
+ *  5. A pull triggered by a changeSeq difference waits a random 0 to
+ *     CHANGE_PULL_JITTER_MS first.
+ *  6. An unconditional pull every PERIODIC_PULL_MIN_MS to PERIODIC_PULL_MAX_MS.
+ *  7. A 429 backs off exponentially from RETRY_429_BASE_MS, doubling, capped
+ *     at RETRY_429_CAP_MS (a random wait between half and the whole step).
+ *     While backing off, announcements only update the announced value.
+ *
+ * Log lines carry changeSeq numbers, delays and reasons; never a value.
+ */
+
+/**
+ * Websocket keep-alive ping period. Each ping is answered with a pong that
+ * carries changeSeq. PENDING: the owner is choosing between 30 to 60 s (what
+ * the cloud contract recommends) and 5 minutes; 5 minutes is the default
+ * until then. It must stay under the gateway's 10-minute idle disconnect.
+ * This is the one place the interval is set.
+ */
+export const PING_INTERVAL_MS = 5 * 60 * 1000;
+/** The cloud answers at most one ping per connection per 10 s; no path pings faster. */
+export const MIN_PING_GAP_MS = 10 * 1000;
+/** Rule 5: the random wait before a changeSeq-triggered pull is 0 to this. */
+export const CHANGE_PULL_JITTER_MS = 30 * 1000;
+/** Rule 6: the unconditional pull runs every 25 to 35 minutes. */
+export const PERIODIC_PULL_MIN_MS = 25 * 60 * 1000;
+export const PERIODIC_PULL_MAX_MS = 35 * 60 * 1000;
+/** Rule 7: 429 backoff. */
+export const RETRY_429_BASE_MS = 5 * 1000;
+export const RETRY_429_CAP_MS = 5 * 60 * 1000;
+/** Rule 4: a manifest older than the announced value is pulled again this soon, this many times. */
+export const STALE_RETRY_MIN_MS = 1000;
+export const STALE_RETRY_MAX_MS = 2000;
+export const STALE_RETRY_MAX = 3;
+
+/** Rule 7: the wait before retry number `attempt` (0-based) after a 429. */
+export function backoff429Ms(attempt: number, random: () => number = Math.random): number {
+  const step = Math.min(RETRY_429_CAP_MS, RETRY_429_BASE_MS * 2 ** Math.min(Math.max(attempt, 0), 16));
+  return Math.round(step / 2 + random() * (step / 2));
+}
+
+/** Rule 5: the random wait before a changeSeq-triggered pull. */
+export function changePullDelayMs(random: () => number = Math.random): number {
+  return Math.floor(random() * CHANGE_PULL_JITTER_MS);
+}
+
+/** A changeSeq as the cloud sends it: a non-negative safe integer; anything else is ignored. */
+export function readChangeSeq(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? v : null;
+  if (typeof v === 'string' && /^[0-9]{1,15}$/.test(v.trim())) return Number(v.trim());
+  return null;
+}
+
+/** Why a pull runs (log lines and the sync's members refresh). */
+export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual';
+
+/**
+ * How a pull ended:
+ *  - applied: the manifest (and the values it needed) was applied; seq is the
+ *    manifest's own changeSeq, or null when the cloud sent none. throttled:
+ *    a later step (the upload) got a 429, so the next pull backs off.
+ *  - throttled: a 429; nothing recorded.
+ *  - failed: anything else; nothing recorded.
+ */
+export type PullResult =
+  | { kind: 'applied'; seq: number | null; throttled?: boolean }
+  | { kind: 'throttled' }
+  | { kind: 'failed' };
+
+export interface ChangeTrackerDeps {
+  pull(reason: PullReason): Promise<PullResult>;
+  log(msg: string): void;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  /** 0..1 (default Math.random). */
+  random?(): number;
+}
+
+export interface ChangeTracker {
+  /** Starts the periodic pull and pulls once now (no jitter: nothing changed, the device just started). */
+  start(): void;
+  /** An announced changeSeq (heartbeat reply or pong). */
+  announce(seq: number, source: 'heartbeat' | 'pong'): void;
+  /** Pulls now, single-flight; resolves when the pull (and any follow-up) is done. */
+  pullNow(reason: PullReason): Promise<void>;
+  /** Forgets the handled and announced values and pending pulls (a refused credential); the periodic pull stays. */
+  reset(): void;
+  stop(): void;
+  /** For tests and logs. */
+  state(): { handled: number | null; announced: number | null };
+}
+
+export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
+  const random = deps.random ?? Math.random;
+  let handled: number | null = null;
+  let announced: number | null = null;
+  let running: Promise<void> | null = null;
+  let followUp = false;
+  let stopped = false;
+  let changeTimer: unknown = null;
+  let staleTimer: unknown = null;
+  let backoffTimer: unknown = null;
+  let periodicTimer: unknown = null;
+  let attempt429 = 0;
+  let staleTries = 0;
+
+  const clear = (t: unknown) => { if (t !== null) deps.clearTimeout(t); };
+  const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
+
+  function armPeriodic(): void {
+    if (stopped) return;
+    clear(periodicTimer);
+    const ms = PERIODIC_PULL_MIN_MS + Math.floor(random() * (PERIODIC_PULL_MAX_MS - PERIODIC_PULL_MIN_MS));
+    periodicTimer = deps.setTimeout(() => {
+      periodicTimer = null;
+      armPeriodic();
+      // A 429 backoff already owns the next pull.
+      if (backoffTimer !== null) return;
+      deps.log('cloud secret sync: periodic pull (every 25 to 35 minutes, whatever changeSeq says)');
+      void pullNow('periodic');
+    }, ms);
+  }
+
+  function handle(res: PullResult): void {
+    if (res.kind === 'failed') return;
+    if (res.kind === 'applied') {
+      if (res.seq !== null) handled = res.seq;
+      if (res.seq !== null && announced !== null && res.seq < announced) {
+        if (staleTries < STALE_RETRY_MAX && staleTimer === null && !res.throttled) {
+          staleTries++;
+          const ms = STALE_RETRY_MIN_MS + Math.floor(random() * (STALE_RETRY_MAX_MS - STALE_RETRY_MIN_MS));
+          deps.log(`cloud secret sync: the manifest (changeSeq ${res.seq}) is older than the announced changeSeq ${announced}; pulling again in ${secs(ms)} (try ${staleTries} of ${STALE_RETRY_MAX})`);
+          staleTimer = deps.setTimeout(() => { staleTimer = null; void pullNow('stale'); }, ms);
+        }
+      } else {
+        staleTries = 0;
+      }
+      if (!res.throttled) { attempt429 = 0; return; }
+    }
+    // A 429: back off; the backoff timer owns the next pull.
+    const ms = backoff429Ms(attempt429, random);
+    attempt429++;
+    clear(changeTimer); changeTimer = null;
+    clear(staleTimer); staleTimer = null;
+    clear(backoffTimer);
+    deps.log(`cloud secret sync: the cloud answered 429 (too many requests); next pull in ${secs(ms)}`);
+    backoffTimer = deps.setTimeout(() => { backoffTimer = null; void pullNow('retry-429'); }, ms);
+  }
+
+  function pullNow(reason: PullReason): Promise<void> {
+    if (stopped) return Promise.resolve();
+    if (running) { followUp = true; return running; }
+    running = (async () => {
+      let why = reason;
+      try {
+        for (;;) {
+          followUp = false;
+          let res: PullResult;
+          try { res = await deps.pull(why); } catch { res = { kind: 'failed' }; }
+          if (stopped) return;
+          handle(res);
+          // Rule 2: one follow-up for whatever was announced during the pull;
+          // not when a backoff or stale retry owns the next pull, nor when the
+          // pull already handled the latest announced value.
+          if (!followUp || backoffTimer !== null || staleTimer !== null) return;
+          if (res.kind !== 'applied' || announced === handled) return;
+          why = 'follow-up';
+        }
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
+  }
+
+  function announce(seq: number, source: 'heartbeat' | 'pong'): void {
+    if (stopped) return;
+    announced = seq;
+    if (seq === handled) return;
+    if (running) { followUp = true; return; }
+    if (changeTimer !== null || backoffTimer !== null || staleTimer !== null) return;
+    const ms = changePullDelayMs(random);
+    deps.log(`cloud secret sync: changeSeq ${seq} (from the ${source}) differs from the last handled ${handled ?? 'none'}; pulling in ${secs(ms)}`);
+    changeTimer = deps.setTimeout(() => { changeTimer = null; void pullNow('change'); }, ms);
+  }
+
+  function reset(): void {
+    handled = null;
+    announced = null;
+    staleTries = 0;
+    clear(changeTimer); changeTimer = null;
+    clear(staleTimer); staleTimer = null;
+  }
+
+  function stop(): void {
+    stopped = true;
+    for (const t of [changeTimer, staleTimer, backoffTimer, periodicTimer]) clear(t);
+    changeTimer = staleTimer = backoffTimer = periodicTimer = null;
+  }
+
+  return {
+    start: () => { armPeriodic(); void pullNow('start'); },
+    announce,
+    pullNow,
+    reset,
+    stop,
+    state: () => ({ handled, announced }),
+  };
+}

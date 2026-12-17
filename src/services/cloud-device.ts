@@ -8,7 +8,9 @@
  *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
- *    {facts?, health?} -> {serverTime, ignored?, minAgentVersion?}.
+ *    {facts?, health?} -> {serverTime, changeSeq?, ignored?, minAgentVersion?}.
+ *    changeSeq goes to the cloud device sync (onChangeSeq), which uses it
+ *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
  *    heartbeat then falls back to the body that cloud accepts (see
@@ -336,6 +338,8 @@ export interface HeartbeatDeps {
   now?(): number;
   /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
   timeoutMs?: number;
+  /** The reply's changeSeq, raw (the cloud device sync validates it). Never sends anything itself. */
+  onChangeSeq?(changeSeq: unknown): void;
 }
 
 export interface HeartbeatHandle {
@@ -349,15 +353,20 @@ async function discardBody(response: Response): Promise<void> {
   try { await response.body?.cancel(); } catch { /* already consumed or none */ }
 }
 
-/** The `ignored` list of a tolerant cloud's reply, or [] (any other field is ignored). */
-async function readIgnored(response: Response): Promise<string[]> {
+/**
+ * The reply fields the device reads, from one read of the body: the `ignored`
+ * list of a tolerant cloud ([] when absent) and changeSeq (raw). Any other
+ * field is ignored.
+ */
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown }> {
   try {
-    if (typeof response.json !== 'function') return [];
+    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined };
     const body = await response.json();
-    const ignored = body && typeof body === 'object' ? (body as { ignored?: unknown }).ignored : undefined;
-    return Array.isArray(ignored) ? ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown } : {};
+    const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    return { ignored, changeSeq: o.changeSeq };
   } catch {
-    return [];
+    return { ignored: [], changeSeq: undefined };
   }
 }
 
@@ -474,7 +483,10 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(`HTTP ${response.status}`);
         return;
       }
-      const ignored = await readIgnored(response);
+      const { ignored, changeSeq } = await readReply(response);
+      if (changeSeq !== undefined && deps.onChangeSeq) {
+        try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
+      }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
       if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
@@ -516,7 +528,8 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
   try { await beat(); } catch { /* never fails the caller */ }
 }
 
-export const realHeartbeatDeps = (log: (msg: string) => void): HeartbeatDeps => ({
+export const realHeartbeatDeps = (log: (msg: string) => void, onChangeSeq?: (changeSeq: unknown) => void): HeartbeatDeps => ({
+  ...(onChangeSeq ? { onChangeSeq } : {}),
   fetch: (...a) => globalThis.fetch(...a),
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,

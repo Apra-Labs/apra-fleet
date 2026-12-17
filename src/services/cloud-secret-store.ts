@@ -34,7 +34,7 @@ export interface CloudSecretEntry {
   updatedAt: number;
   /**
    * The secret's policy as the dashboard saved it: allow, confirm or deny.
-   * Absent (an older cloud): read as confirm. Any other value: deny.
+   * Absent or any other value: deny (fail closed; the cloud always sends it).
    */
   networkPolicy?: unknown;
   /** True: linked to this device, every member of it may use the secret. */
@@ -45,23 +45,21 @@ export interface CloudSecretEntry {
 
 export type ManifestPolicy = 'allow' | 'confirm' | 'deny';
 
-/** The policy a manifest entry gives: absent -> confirm (older cloud), unknown -> deny (fail closed). */
+/** The policy a manifest entry gives: allow, confirm or deny; absent or unknown -> deny (fail closed). */
 export function manifestPolicy(entry: Pick<CloudSecretEntry, 'networkPolicy'>): ManifestPolicy {
   const p = entry.networkPolicy;
-  if (p === undefined) return 'confirm';
   return p === 'allow' || p === 'confirm' || p === 'deny' ? p : 'deny';
 }
 
-/** True when the entry carries a networkPolicy this device does not know (logged by the sync). */
+/** True when the entry carries no networkPolicy, or one this device does not know (logged by the sync). */
 export function manifestPolicyUnknown(entry: Pick<CloudSecretEntry, 'networkPolicy'>): boolean {
   const p = entry.networkPolicy;
-  return p !== undefined && p !== 'allow' && p !== 'confirm' && p !== 'deny';
+  return p !== 'allow' && p !== 'confirm' && p !== 'deny';
 }
 
-/** True when the entry's scope fields are present but malformed (scope then allows nobody). */
+/** True when the entry's scope fields are missing or malformed (scope then allows nobody). */
 export function manifestScopeMalformed(entry: Pick<CloudSecretEntry, 'deviceLinked' | 'members'>): boolean {
   const { deviceLinked: d, members: m } = entry;
-  if (d === undefined && m === undefined) return false;
   return typeof d !== 'boolean' || !(Array.isArray(m) && m.every((x) => typeof x === 'string'));
 }
 
@@ -187,14 +185,22 @@ export class CloudSecretStore {
   }
 
   /**
+   * Replaces the cloud member id -> local name map (each upload pass, with
+   * only the members that still exist here under the name they were mapped
+   * with), so a removed or renamed member's cloud id no longer names anyone.
+   */
+  replaceMembers(map: Map<string, string>): void {
+    this.memberNames = new Map(map);
+  }
+
+  /**
    * The member scope the cloud gives an entry, as local member names:
    * deviceLinked true -> every member ('*'); false -> the listed members this
    * device can name (an id it cannot map is left out, so it allows fewer, not
-   * more; an empty list allows nobody). Malformed fields allow nobody. An
-   * older cloud that sends neither field: every member of this device.
+   * more; an empty list allows nobody). Missing or malformed fields allow
+   * nobody (fail closed; the cloud always sends both).
    */
   manifestScope(entry: CloudSecretEntry): string[] | '*' {
-    if (entry.deviceLinked === undefined && entry.members === undefined) return '*';
     if (manifestScopeMalformed(entry)) return [];
     if (entry.deviceLinked === true) return '*';
     const names: string[] = [];
