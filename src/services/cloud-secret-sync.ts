@@ -443,7 +443,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       // 403 not_linked/expired and 404 are about this secret; any other 401/403 is the credential.
       if (res.status !== 404 && why.code !== 'not_linked' && why.code !== 'expired') { refused(c, res.status); return 'refused'; }
       store.dropValue(entry.id);
-      deps.log(`cloud secret ${name}: value refused (${why.code !== undefined ? logSafe(why.code) : res.status})`);
+      deps.log(`cloud secret ${name}: value refused (${typeof why.code === 'string' && why.code ? logSafe(why.code) : `HTTP ${res.status}`})`);
       return 'ok';
     }
     if (res.status === 429) {

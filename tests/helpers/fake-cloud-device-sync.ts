@@ -68,6 +68,8 @@ export interface FakeCloud {
   setAcceptedCredentials: (c: string[]) => void;
   /** Last If-None-Match the manifest route saw. */
   lastIfNoneMatch: () => string | undefined;
+  /** Every manifest request: its Authorization header and If-None-Match. */
+  manifestRequests: Array<{ auth: string; ifNoneMatch?: string }>;
   /** Status to refuse the next upgrades with (0 = accept). */
   rejectUpgrade: (status: number) => void;
   /** Accept each upgrade and close it at once. */
@@ -125,6 +127,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   const upgradeAuth: string[] = [];
   let accepted = [FAKE_CREDENTIAL];
   let ifNoneMatch: string | undefined;
+  const manifestRequests: Array<{ auth: string; ifNoneMatch?: string }> = [];
   let reject = 0;
   let closeAtOnce = false;
   let healthWsUrl: string | undefined;
@@ -166,6 +169,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
       hits.manifest++;
       ifNoneMatch = req.headers['if-none-match'] as string | undefined;
+      manifestRequests.push({ auth: String(req.headers.authorization), ...(ifNoneMatch ? { ifNoneMatch } : {}) });
       const mf = takeFault('manifest');
       if (mf?.mode === 'status') { err(res, mf.status, mf.code); return; }
       // Read BEFORE the manifest is built, as the real cloud does.
@@ -305,6 +309,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     secrets,
     hits,
     lastIfNoneMatch: () => ifNoneMatch,
+    manifestRequests,
     rejectUpgrade: (s) => { reject = s; },
     closeOnAccept: (on) => { closeAtOnce = on; },
     setHealthWsUrl: (u) => { healthWsUrl = u; },

@@ -413,6 +413,20 @@ describe('change detection: jitter and re-join', () => {
     expect(logs.join('\n')).not.toContain('rejoined-credential');
   });
 
+  it('the first manifest request under a new credential sends no If-None-Match, and the new marker is compared from scratch', async () => {
+    cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'renewed-credential']);
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    handle = startCloudSecretSync(deps({ pingIntervalMs: 40 }));
+    await until(() => valueOf('DB_PASS') !== undefined && cloud.hits.pongs === 1);
+    await handle.pull();
+    expect(cloud.manifestRequests.at(-1)?.ifNoneMatch).toMatch(/^"/);
+    creds = { ...creds, credential: 'renewed-credential' };
+    await until(() => cloud.manifestRequests.some((r) => r.auth === 'Bearer renewed-credential'));
+    const first = cloud.manifestRequests.find((r) => r.auth === 'Bearer renewed-credential')!;
+    expect(first.ifNoneMatch).toBeUndefined();
+    await until(() => valueOf('DB_PASS') === `v1-${MARK}`);
+  });
+
   it('a re-join without an open socket also drops the old values at the next pull', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
@@ -437,6 +451,18 @@ describe('change detection: jitter and re-join', () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(cloud.hits.manifest).toBe(m);
     expect(logs.filter((l) => l.includes('POOLISH: the value reply was not a static value'))).toHaveLength(1);
+  });
+
+  it('a refusal without an error code logs the HTTP status, never "null"', async () => {
+    addSecret('s1', 'NOCODE', 'x');
+    const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/value')) return new Response('', { status: 404 });
+      return globalThis.fetch(url, init);
+    });
+    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    await until(() => logs.some((l) => l.includes('NOCODE: value refused')));
+    expect(logs).toContain('cloud secret NOCODE: value refused (HTTP 404)');
+    expect(logs.some((l) => l.includes('(null)'))).toBe(false);
   });
 
   it('a cloud error code with CR/LF is logged safely', async () => {
