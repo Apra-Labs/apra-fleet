@@ -167,10 +167,15 @@ Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the se
 connection to the cloud and resolves secrets from the local store only. The switch is read at
 server start; restart the server after changing it.
 
-- The server keeps a websocket open to the cloud and pulls the list of attached secrets when it
-  connects and when the cloud signals a change; there is no polling.
+- The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
+  device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
+  the answer to a websocket ping (at every connect and every 5 minutes), and pulls the list of
+  attached secrets when the marker differs from the last one it handled, after a random wait of up
+  to 30 seconds. It also pulls at start, and every 25 to 35 minutes whatever the marker says. A
+  cloud that answers 429 is retried after a growing wait (5 seconds, doubling, at most 5 minutes).
+  Each of these (a marker change, the periodic pull, a 429 wait) is one line in the fleet log.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
-  they are fetched again once the device reconnects.
+  they are fetched again at the first pull.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
   local value was set). A newer cloud value never loosens a limit: its network policy is the
   stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
@@ -178,10 +183,10 @@ server start; restart the server after changing it.
   or deny; an effective confirm runs as allow with the warning given for secrets stored with the
   removed confirm policy.
 - The cloud's side comes with the list of attached secrets: the policy saved in the dashboard
-  (none sent by an older cloud: confirm; a value the device does not know: deny, reported in the
-  fleet log), and the member scope. A secret linked to the device may be used by every member; one
-  that reaches the device only through members may be used by those members only (none when the
-  list is empty). A dashboard edit takes effect at the next change signal, without a restart.
+  (none sent, or a value the device does not know: deny, reported in the fleet log), and the member
+  scope. A secret linked to the device may be used by every member; one that reaches the device only
+  through members may be used by those members only (none when the list is empty, and none when the
+  cloud sends no scope). A dashboard edit takes effect at the next pull, without a restart.
 - Output redaction covers cloud values the same as local ones.
 - Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
   that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
@@ -201,8 +206,8 @@ server start; restart the server after changing it.
 
 With the same two conditions, the server also uploads this device's local secrets, members and
 repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull (on connect and on each change signal); a locked workspace refuses the
-first write, everything stays local, and the next signal or reconnect tries again.
+It tries after each pull; a locked workspace refuses the first write, everything stays local, and
+the next pull tries again.
 
 - Persistent static secrets upload with their network policy, allowed members and expiry. The
   local copy is then removed, but only after the cloud copy was read back by its id and matched,
@@ -223,7 +228,8 @@ first write, everything stays local, and the next signal or reconnect tries agai
   name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
 - A member the workspace already has on this device (same name, or same folder) is not added
   again: its cloud id is looked up in the workspace's member list, so cloud secrets scoped to that
-  member reach it. The list is read again only after a reconnect or a member change signal. If no
+  member reach it. The list is read again after a pull the change marker or the periodic pull
+  started. A member removed or renamed on this device loses its cloud id at the next pull. If no
   member of this device matches, or more than one does, the member stays unmapped and cloud
   secrets scoped to members are denied to it (reported once in the fleet log).
 - A migrated secret's policy and members can only get stricter on this device. When a local value
@@ -235,8 +241,8 @@ first write, everything stays local, and the next signal or reconnect tries agai
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
   exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.
-  Fix or restore the file named in the fleet log; it is read again at the next cloud signal or
-  reconnect (or restart the server). Removing it also recovers, but forgets the policies and
+  Fix or restore the file named in the fleet log; it is read again at the next pull (or restart
+  the server). Removing it also recovers, but forgets the policies and
   members of migrated secrets, which then resolve with the cloud's policy and scope alone.
 
 ---

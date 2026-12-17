@@ -96,8 +96,8 @@ export interface ChangeTrackerDeps {
 }
 
 export interface ChangeTracker {
-  /** Starts the periodic pull and pulls once now (no jitter: nothing changed, the device just started). */
-  start(): void;
+  /** Starts the periodic pull and pulls once now (no jitter: nothing changed, the device just started); resolves when that pull is done. */
+  start(): Promise<void>;
   /** An announced changeSeq (heartbeat reply or pong). */
   announce(seq: number, source: 'heartbeat' | 'pong'): void;
   /** Pulls now, single-flight; resolves when the pull (and any follow-up) is done. */
@@ -115,6 +115,8 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
   let announced: number | null = null;
   let running: Promise<void> | null = null;
   let followUp = false;
+  /** A manual pull (tests) asked for during a pull always gets its own pass after it. */
+  let manualAgain = false;
   let stopped = false;
   let changeTimer: unknown = null;
   let staleTimer: unknown = null;
@@ -168,12 +170,13 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
 
   function pullNow(reason: PullReason): Promise<void> {
     if (stopped) return Promise.resolve();
-    if (running) { followUp = true; return running; }
+    if (running) { followUp = true; if (reason === 'manual') manualAgain = true; return running; }
     running = (async () => {
       let why = reason;
       try {
         for (;;) {
           followUp = false;
+          manualAgain = false;
           let res: PullResult;
           try { res = await deps.pull(why); } catch { res = { kind: 'failed' }; }
           if (stopped) return;
@@ -181,6 +184,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
           // Rule 2: one follow-up for whatever was announced during the pull;
           // not when a backoff or stale retry owns the next pull, nor when the
           // pull already handled the latest announced value.
+          if (manualAgain && backoffTimer === null) { why = 'manual'; continue; }
           if (!followUp || backoffTimer !== null || staleTimer !== null) return;
           if (res.kind !== 'applied' || announced === handled) return;
           why = 'follow-up';
@@ -218,7 +222,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
   }
 
   return {
-    start: () => { armPeriodic(); void pullNow('start'); },
+    start: () => { armPeriodic(); return pullNow('start'); },
     announce,
     pullNow,
     reset,

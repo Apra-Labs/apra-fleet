@@ -1,6 +1,6 @@
 /**
  * Cloud device sync engine (src/services/cloud-secret-sync.ts) against a
- * local fake cloud: manifest ETag, the changed signal, value fetch and drop,
+ * local fake cloud: manifest ETag, a changeSeq announcement, value fetch and drop,
  * reconnect, the /health re-read rule, a refused credential, and the guard.
  * Fake values only; nothing reaches a real cloud.
  */
@@ -112,7 +112,7 @@ describe('manifest and values', () => {
     expect(cloud.hits.value.s1).toBe(1);
   });
 
-  it('a changed signal pulls again: a new valueVersion is fetched, a new secret too', async () => {
+  it('a new changeSeq in a pong pulls again: a new valueVersion is fetched, a new secret too', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startCloudSecretSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
@@ -124,7 +124,7 @@ describe('manifest and values', () => {
     expect(cloud.hits.value.s1).toBe(2);
   });
 
-  it('does not poll: with no signal and no reconnect there is no second pull', async () => {
+  it('no second pull while changeSeq does not move (the periodic pull is 25 to 35 minutes away)', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startCloudSecretSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
@@ -157,14 +157,20 @@ describe('manifest and values', () => {
 });
 
 describe('socket', () => {
-  it('reconnects after the socket drops and pulls once more; /health is not re-read', async () => {
+  it('reconnects after the socket drops and pings at once; no pull while changeSeq is unchanged; /health is not re-read', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startCloudSecretSync(deps());
-    await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
+    await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1 && cloud.hits.pongs === 1);
     cloud.dropSockets();
-    await until(() => cloud.hits.manifest === 2 && cloud.openSockets() === 1);
+    await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.manifest).toBe(1);
     expect(cloud.hits.upgrades).toBe(2);
     expect(cloud.hits.health).toBe(1);
+    // A change made while the socket was down is seen at the reconnect ping.
+    cloud.bump();
+    cloud.dropSockets();
+    await until(() => cloud.hits.manifest === 2);
   });
 
   it(`re-reads /health only after ${HEALTH_REREAD_AFTER} upgrades refused with a 4xx in a row`, async () => {
@@ -204,10 +210,14 @@ describe('socket', () => {
     creds = { ...creds, credential: 'revoked' };
     handle = startCloudSecretSync(deps());
     await until(() => logs.some((l) => l.includes('refused (401)')));
+    await new Promise((r) => setTimeout(r, 50));
     const upgrades = cloud.hits.upgrades;
+    const manifests = cloud.hits.manifest;
     await new Promise((r) => setTimeout(r, 200));
     expect(cloud.hits.upgrades).toBe(upgrades);
-    expect(cloud.hits.manifest).toBe(0);
+    // At most the one start pull (refused too); nothing after.
+    expect(manifests).toBeLessThanOrEqual(1);
+    expect(cloud.hits.manifest).toBe(manifests);
   });
 
   it('stop() closes the socket and forgets every value', async () => {
@@ -244,9 +254,10 @@ describe('transport hardening', () => {
       fetch: fetchSpy as unknown as typeof fetch,
       openSocket: (url: string) => { opened.push(url); return { send: () => {}, close: () => {} }; },
     }));
-    await until(() => fetchSpy.mock.calls.length >= 3);
+    await until(() => fetchSpy.mock.calls.filter(([u]) => String(u).endsWith('/health')).length >= 3);
     expect(opened).toEqual([]);
-    expect(fetchSpy.mock.calls.every(([u]) => String(u).endsWith('/health'))).toBe(true);
+    // The only other request is the start pull, over https.
+    expect(fetchSpy.mock.calls.every(([u]) => String(u).endsWith('/health') || String(u).startsWith('https://api.example.test/'))).toBe(true);
     expect(logs.filter((l) => l.includes('refused to connect') && l.includes('not wss://'))).toHaveLength(1);
   });
 

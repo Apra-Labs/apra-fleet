@@ -171,6 +171,8 @@ export interface CloudSecretSyncHandle {
   stop(): void;
   /** Pulls the manifest now (tests); resolves when the pull and its value fetches are done. */
   pull(): Promise<void>;
+  /** Resolves when the pull made at start (and its upload pass) is done. */
+  firstPull: Promise<void>;
   /** A changeSeq the device read elsewhere (the HTTP heartbeat reply). */
   announce(changeSeq: unknown, source: 'heartbeat' | 'pong'): void;
 }
@@ -589,9 +591,9 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setActiveCloudSecretStore(null);
   }
 
-  tracker.start();
+  const firstPull = tracker.start();
   void connect();
-  return { stop, pull: () => tracker.pullNow('manual'), announce };
+  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull };
 }
 
 export interface MaybeStartDeps {

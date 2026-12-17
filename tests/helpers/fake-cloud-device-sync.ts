@@ -1,6 +1,8 @@
 /**
  * A local fake of the cloud routes device sync uses: /health, the device
- * websocket, the secret manifest (ETag), the value route, and the device
+ * websocket (ping -> pong with changeSeq, the 10 s pong limit, the close
+ * after 5 unanswered pings in a minute), the secret manifest (ETag,
+ * changeSeq in the body and X-Change-Seq), the value route, and the device
  * write routes (secrets POST/PATCH, members, repositories) with the
  * workspace lock. Listens on 127.0.0.1 only; tests never reach a real cloud.
  */
@@ -45,13 +47,24 @@ export interface FakeWrite {
 export type FakeFault =
   | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
   | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
-  | { route: 'bootstrap'; mode: 'status'; status: number; code: string };
+  | { route: 'bootstrap'; mode: 'status'; status: number; code: string }
+  | { route: 'manifest'; mode: 'status'; status: number; code: string };
 
 export interface FakeCloud {
   server: string;
   wsUrl: string;
   secrets: Map<string, FakeSecret>;
-  hits: { health: number; manifest: number; manifest304: number; value: Record<string, number>; upgrades: number; upgradesAtHealth: number[] };
+  hits: { health: number; manifest: number; manifest304: number; value: Record<string, number>; upgrades: number; upgradesAtHealth: number[]; pings: number; pongs: number; bootstrap: number };
+  /** The device's change marker (0 until moved). */
+  changeSeq: () => number;
+  /** Moves the marker (a write that changes what the device is given); returns the new value. */
+  bump: () => number;
+  /** The manifest reports a changeSeq this much lower than the marker (built before the change). */
+  setManifestSeqLag: (n: number) => void;
+  /** Authorization headers of each accepted upgrade, in order. */
+  upgradeAuth: string[];
+  /** The credential the fake accepts (default FAKE_CREDENTIAL). */
+  setAcceptedCredentials: (c: string[]) => void;
   /** Last If-None-Match the manifest route saw. */
   lastIfNoneMatch: () => string | undefined;
   /** Status to refuse the next upgrades with (0 = accept). */
@@ -74,7 +87,12 @@ export interface FakeCloud {
   /** Workspace members (a device POST adds one on FAKE_DEVICE); a test may add rows for other devices. */
   members: Map<string, FakeMember>;
   repositories: Map<string, { id: string; url: string }>;
-  signal: (scope?: string) => void;
+  /**
+   * Moves the marker and sends each open socket the pong its next keep-alive
+   * ping would get (the cloud never pushes; this stands in for the ping
+   * interval, so tests need not wait for it).
+   */
+  signal: () => void;
   sendRaw: (text: string) => void;
   dropSockets: () => void;
   openSockets: () => number;
@@ -100,7 +118,11 @@ function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => bo
 
 export async function startFakeCloud(): Promise<FakeCloud> {
   const secrets = new Map<string, FakeSecret>();
-  const hits = { health: 0, bootstrap: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[] };
+  const hits = { health: 0, bootstrap: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[], pings: 0, pongs: 0 };
+  let changeSeq = 0;
+  let manifestSeqLag = 0;
+  const upgradeAuth: string[] = [];
+  let accepted = [FAKE_CREDENTIAL];
   let ifNoneMatch: string | undefined;
   let reject = 0;
   let closeAtOnce = false;
@@ -118,7 +140,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
 
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
-    const authed = req.headers.authorization === `Bearer ${FAKE_CREDENTIAL}`;
+    const authed = accepted.some((c) => req.headers.authorization === `Bearer ${c}`);
     if (req.method === 'GET' && url === '/health') {
       hits.health++;
       hits.upgradesAtHealth.push(hits.upgrades);
@@ -137,11 +159,15 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
       hits.manifest++;
       ifNoneMatch = req.headers['if-none-match'] as string | undefined;
+      const mf = takeFault('manifest');
+      if (mf?.mode === 'status') { err(res, mf.status, mf.code); return; }
+      // Read BEFORE the manifest is built, as the real cloud does.
+      const seqNow = Math.max(0, changeSeq - manifestSeqLag);
       const m = manifestOf(secrets, (sid) => (visibleAfter.get(sid) ?? 0) >= hits.manifest, legacyManifest);
       const etag = `"${m.manifestVersion}"`;
-      if (ifNoneMatch === etag) { hits.manifest304++; res.writeHead(304, { etag }).end(); return; }
-      res.writeHead(200, { 'content-type': 'application/json', etag });
-      res.end(JSON.stringify(m));
+      if (ifNoneMatch === etag) { hits.manifest304++; res.writeHead(304, { etag, 'x-change-seq': String(seqNow) }).end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json', etag, 'x-change-seq': String(seqNow) });
+      res.end(JSON.stringify({ changeSeq: seqNow, ...m }));
       return;
     }
     const vm = url.match(new RegExp(`^/v1/ws/${FAKE_WS}/device/secrets/([^/]+)/value$`));
@@ -230,7 +256,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     hits.upgrades++;
-    const status = reject || (req.headers.authorization === `Bearer ${FAKE_CREDENTIAL}` ? 0 : 401);
+    const status = reject || (accepted.some((c) => req.headers.authorization === `Bearer ${c}`) ? 0 : 401);
     if (status) {
       socket.end(`HTTP/1.1 ${status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
       return;
@@ -238,6 +264,25 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (closeAtOnce) { ws.close(); return; }
       sockets.add(ws);
+      upgradeAuth.push(String(req.headers.authorization));
+      let lastPong = -Infinity;
+      const refusedAt: number[] = [];
+      ws.on('message', (data) => {
+        let f: { type?: unknown } | null = null;
+        try { f = JSON.parse(data.toString()); } catch { return; }
+        if (f?.type !== 'ping') return;
+        hits.pings++;
+        const t = Date.now();
+        if (t - lastPong < 10_000) {
+          refusedAt.push(t);
+          while (refusedAt.length && t - refusedAt[0] > 60_000) refusedAt.shift();
+          if (refusedAt.length >= 5) ws.close();
+          return;
+        }
+        lastPong = t;
+        hits.pongs++;
+        ws.send(JSON.stringify({ type: 'pong', changeSeq }));
+      });
       ws.on('close', () => sockets.delete(ws));
     });
   });
@@ -264,7 +309,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     corrupt,
     members,
     repositories,
-    signal: (scope = 'secrets') => { for (const ws of sockets) ws.send(JSON.stringify({ type: 'changed', scope })); },
+    changeSeq: () => changeSeq,
+    bump: () => ++changeSeq,
+    setManifestSeqLag: (n) => { manifestSeqLag = n; },
+    upgradeAuth,
+    setAcceptedCredentials: (c) => { accepted = c; },
+    signal: () => { changeSeq++; for (const ws of sockets) ws.send(JSON.stringify({ type: 'pong', changeSeq })); },
     sendRaw: (text) => { for (const ws of sockets) ws.send(text); },
     dropSockets: () => { for (const ws of sockets) ws.terminate(); },
     openSockets: () => sockets.size,
