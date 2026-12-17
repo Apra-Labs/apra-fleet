@@ -216,6 +216,11 @@ export class CloudSecretStore {
     return [...this.byId.values()].filter((h) => h.entry.name === name).map((h) => ({ entry: h.entry, detached: this.isDetached(h.entry.id) }));
   }
 
+  /** Every entry of the current manifest. */
+  manifestEntries(): CloudSecretEntry[] {
+    return [...this.byId.values()].map((h) => h.entry);
+  }
+
   /** The ids in the current manifest. */
   manifestIds(): Set<string> {
     return new Set(this.byId.keys());

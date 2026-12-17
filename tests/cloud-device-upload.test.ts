@@ -761,6 +761,36 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     expect(cloud.hits.health).toBe(1);
   });
 
+  it('logs the signal, the new manifest and each secret change (names, ids, policies; never the value); nothing per-secret when unchanged', async () => {
+    dash('d10', 'OBSERVED', { networkPolicy: 'allow' });
+    handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
+    await until(() => logs.some((l) => l.startsWith('cloud secret OBSERVED (d10) added: policy allow, members all')));
+    expect(logs.some((l) => /^cloud secret sync: new manifest [0-9a-f]{32} \(1 secrets\)$/.test(l))).toBe(true);
+    const mark = logs.length;
+    (cloud.secrets.get('d10') as any).networkPolicy = 'deny';
+    cloud.signal('secrets');
+    await until(() => logs.some((l) => l === 'cloud secret OBSERVED (d10): policy changed from allow to deny'));
+    const after = logs.slice(mark);
+    expect(after[0]).toBe('cloud secret sync: changed signal received (scope secrets)');
+    expect(after.filter((l) => l.startsWith('cloud secret sync: new manifest '))).toHaveLength(1);
+    // A signal with nothing changed: one 304 line, no per-secret lines.
+    const mark2 = logs.length;
+    cloud.signal('secrets');
+    await until(() => logs.slice(mark2).includes('cloud secret sync: manifest unchanged (304)'));
+    await handle.pull();
+    expect(logs.slice(mark2).filter((l) => l.startsWith('cloud secret OBSERVED'))).toHaveLength(0);
+    // Members and removal.
+    (cloud.secrets.get('d10') as any).deviceLinked = false;
+    (cloud.secrets.get('d10') as any).members = [];
+    cloud.signal('secrets');
+    await until(() => logs.includes('cloud secret OBSERVED (d10): members changed from all to none'));
+    cloud.secrets.delete('d10');
+    cloud.signal('weird scope!');
+    await until(() => logs.includes('cloud secret OBSERVED (d10) removed'));
+    expect(logs).toContain('cloud secret sync: changed signal received (scope other)');
+    expect(logs.join('\n')).not.toContain(VALUE);
+  });
+
   it('an older cloud without the fields: confirm (runs as allow with the confirm marker), every member', async () => {
     cloud.setLegacyManifest(true);
     dash('d7', 'LEGACY', {});

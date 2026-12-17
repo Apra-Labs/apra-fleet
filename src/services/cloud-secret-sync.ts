@@ -47,6 +47,7 @@ import { readDeviceCredentials, readCloudError } from './cloud-device.js';
 import {
   CloudSecretStore,
   cloudDeviceSyncEnabled,
+  manifestPolicy,
   manifestPolicyUnknown,
   manifestScopeMalformed,
   setActiveCloudSecretStore,
@@ -54,12 +55,29 @@ import {
 } from './cloud-secret-store.js';
 import { readJsonCapped } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
-import { deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
+import { deleteLocalAfterCloudReceipt, intersectMembers, localSecretsForCloudUpload } from './credential-store.js';
 import { getAllAgents } from './registry.js';
 
 export { readJsonCapped };
 
 export const RECONNECT_BASE_MS = 1000;
+/** Most per-secret change lines logged for one manifest; the rest are counted. */
+const MAX_CHANGE_LINES = 20;
+/** A changed signal's scope is logged only when it looks like a scope name. */
+const SCOPE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+interface CloudView { name: string; policy: 'allow' | 'confirm' | 'deny'; members: string }
+
+function membersText(m: string[] | '*'): string {
+  return m === '*' ? 'all' : m.length === 0 ? 'none' : m.join(', ');
+}
+
+/** A manifest version for a log line: printable characters only, at most 64. */
+function versionText(etag: string | null): string {
+  if (!etag) return 'without a version';
+  const v = etag.replace(/^W\//, '').replace(/^"|"$/g, '');
+  return /^[\x21-\x7e]{1,64}$/.test(v) ? v : 'with an unreadable version';
+}
 export const RECONNECT_MAX_MS = 60 * 1000;
 /** After a refused credential (401/403), the local credential file is re-checked this often. */
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
@@ -291,6 +309,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         let frame: unknown;
         try { frame = JSON.parse(text); } catch { return; }
         if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'changed') {
+          const sc = (frame as { scope?: unknown }).scope;
+          deps.log(`cloud secret sync: changed signal received (scope ${typeof sc === 'string' && SCOPE_RE.test(sc) ? sc : sc === undefined ? 'none' : 'other'})`);
           // Any scope but secrets may mean a member changed: the cached member list is read again.
           if ((frame as { scope?: unknown }).scope !== 'secrets') membersStale = true;
           void pull();
@@ -351,7 +371,36 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   }
 
   /** Manifest pull plus value fetches. True when the manifest is current (200 or 304). */
-  async function pullManifest(c: DeviceCredentials): Promise<boolean> {
+  /** What the cloud side gives each listed secret now: policy and member scope (local limits not included). */
+  function cloudView(): Map<string, CloudView> {
+    const out = new Map<string, CloudView>();
+    for (const e of store.manifestEntries()) {
+      const up = store.uploadedPolicy(e.id);
+      const m = manifestPolicy(e);
+      const u = up?.networkPolicy;
+      const eff = m === 'deny' || u === 'deny' ? 'deny' : m === 'confirm' || u === 'confirm' ? 'confirm' : 'allow';
+      out.set(e.id, { name: e.name, policy: eff, members: membersText(intersectMembers(store.manifestScope(e), up?.members ?? '*')) });
+    }
+    return out;
+  }
+
+  /** One line per added, removed or changed secret (names, ids and policies only), capped. */
+  function logChanges(before: Map<string, CloudView>, after: Map<string, CloudView>): void {
+    const lines: string[] = [];
+    for (const [id, a] of after) {
+      const b = before.get(id);
+      if (!b) { lines.push(`cloud secret ${a.name} (${id}) added: policy ${a.policy}, members ${a.members}`); continue; }
+      const parts: string[] = [];
+      if (b.policy !== a.policy) parts.push(`policy changed from ${b.policy} to ${a.policy}`);
+      if (b.members !== a.members) parts.push(`members changed from ${b.members} to ${a.members}`);
+      if (parts.length) lines.push(`cloud secret ${a.name} (${id}): ${parts.join(', ')}`);
+    }
+    for (const [id, b] of before) if (!after.has(id)) lines.push(`cloud secret ${b.name} (${id}) removed`);
+    for (const l of lines.slice(0, MAX_CHANGE_LINES)) deps.log(l);
+    if (lines.length > MAX_CHANGE_LINES) deps.log(`cloud secret sync: ${lines.length - MAX_CHANGE_LINES} more secret changes not listed`);
+  }
+
+  async function pullManifest(c: DeviceCredentials, report = false): Promise<boolean> {
     let res: Response;
     try {
       res = await deps.fetch(base(c), {
@@ -365,6 +414,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     }
     let toFetch: CloudSecretEntry[];
     if (res.status === 304) {
+      if (report) deps.log('cloud secret sync: manifest unchanged (304)');
       toFetch = store.missingValues();
     } else if (res.status === 401 || res.status === 403) {
       await res.body?.cancel().catch(() => {});
@@ -383,9 +433,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         if (manifestPolicyUnknown(e) && !policyWarned.has(e.id)) { policyWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a network policy this device does not know; treated as deny`); }
         if (manifestScopeMalformed(e) && !scopeWarned.has(e.id)) { scopeWarned.add(e.id); deps.log(`cloud secret ${e.name}: the cloud sent a member scope this device cannot read; no member may use it`); }
       }
+      const before = cloudView();
       toFetch = store.applyManifest(entries);
       const tag = res.headers?.get?.('etag');
-      etag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
+      const newEtag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
+      if (newEtag !== etag) deps.log(`cloud secret sync: new manifest ${versionText(newEtag)} (${entries.length} secrets)`);
+      etag = newEtag;
+      logChanges(before, cloudView());
     }
     for (const entry of toFetch) {
       if (stopped || creds()?.credential === refusedCredential) return false;
@@ -409,7 +463,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       stateErrorLogged = null;
       deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
     }
-    const current = await pullManifest(c);
+    const current = await pullManifest(c, true);
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
     // the pass and the next pull (signal or reconnect) tries again.
