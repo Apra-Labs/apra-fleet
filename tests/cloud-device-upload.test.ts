@@ -894,7 +894,7 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
   it('ambiguous (two members of this device in the folder) stays unlinked, logged loudly once; never picks one', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-a1', { id: 'm-a1', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
-    cloud.members.set('m-a2', { id: 'm-a2', friendlyName: 'alice2', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder.toUpperCase() });
+    cloud.members.set('m-a2', { id: 'm-a2', friendlyName: 'alice2', deviceId: FAKE_DEVICE, workFolder: `${agents[0].workFolder}/` });
     memberScoped('AMB_M', ['m-a1', 'm-a2']);
     await start();
     expect(rec().cloudId).toBeUndefined();
