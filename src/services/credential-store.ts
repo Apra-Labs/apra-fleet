@@ -965,6 +965,64 @@ export function credentialDelete(name: string): boolean {
   return found || detached;
 }
 
+// ---------------------------------------------------------------------------
+// Git-backing secret names (git-secret-names.json, names only, never values).
+// A secret named here backs, or once backed, a git credential: a
+// provision_vcs_auth {{secret.NAME}} token or a setup_git_app private key.
+// The cloud device upload keeps these local (provisioning refuses a cloud
+// secret, and GitHub App keys stay on the device). Revoking a label or
+// removing a member keeps the name; only an explicit delete of the secret
+// (credentialDelete: credential_store_delete or the secret CLI) clears it.
+// ---------------------------------------------------------------------------
+function gitSecretNamesPath(): string {
+  return path.join(credentialDataDir(), 'git-secret-names.json');
+}
+
+/** The recorded names; [] when the file is missing. Throws when it is unreadable or malformed. */
+export function readGitSecretNames(): string[] {
+  const p = gitSecretNamesPath();
+  let raw: string;
+  try { raw = fs.readFileSync(p, 'utf-8'); } catch (err: any) {
+    if (err?.code === 'ENOENT') return [];
+    throw err;
+  }
+  const parsed = JSON.parse(raw) as { names?: unknown };
+  if (!parsed || !Array.isArray(parsed.names) || parsed.names.some((n) => typeof n !== 'string')) {
+    throw new Error(`${p} is not a list of secret names`);
+  }
+  return parsed.names as string[];
+}
+
+function writeGitSecretNames(names: string[]): void {
+  const p = gitSecretNamesPath();
+  if (!fs.existsSync(path.dirname(p))) fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+  const tmpPath = `${p}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify({ names }, null, 2), { mode: 0o600 });
+    enforceOwnerOnly(tmpPath);
+    renameWithRetry(tmpPath, p);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* temp may not exist */ }
+    throw err;
+  }
+}
+
+/** Adds names to the git-backing set (written only when it changes). Throws when the file is unreadable: it is never overwritten then. */
+export function rememberGitSecretNames(names: string[]): void {
+  if (names.length === 0) return;
+  withCredentialFileLock(() => {
+    const current = new Set(readGitSecretNames());
+    const size = current.size;
+    for (const n of names) current.add(n);
+    if (current.size !== size) writeGitSecretNames([...current].sort());
+  });
+}
+
+function forgetGitSecretName(name: string): void {
+  const current = readGitSecretNames();
+  if (current.includes(name)) writeGitSecretNames(current.filter((n) => n !== name));
+}
+
 function credentialDeleteLocked(name: string): boolean {
   const file = loadCredentialFile();
   const consumers = consumersOf(file, name);
@@ -978,6 +1036,8 @@ function credentialDeleteLocked(name: string): boolean {
     delete file.credentials[name];
     saveCredentialFile(file);
     found = true;
+    // An explicit delete of the persistent secret: it no longer backs git.
+    try { forgetGitSecretName(name); } catch { /* unreadable file: the name stays kept local */ }
   }
   return found;
 }

@@ -40,9 +40,10 @@
  *    the recorded id, or finds the entry by name (manifest or 409) and checks
  *    its value before using it.
  *  - Members and repositories upload but are never deleted locally.
- *  - A secret that backs a git credential never uploads and is never
- *    deleted (gitCredentialSecretNames): provision_vcs_auth refuses a cloud
- *    secret, so moving it would break re-provisioning.
+ *  - A secret that backs, or once backed, a git credential never uploads
+ *    and is never deleted (gitCredentialSecretNames): provision_vcs_auth and
+ *    setup_git_app refuse a cloud secret, and GitHub App keys stay on the
+ *    device.
  *  - Session secrets, live secrets and secrets a live secret uses never
  *    upload; nor does anything that cannot map exactly (a member limit naming
  *    a member the workspace does not have from this device, more than 20
@@ -70,7 +71,7 @@ import {
   type CloudUploadState,
   type UploadedMember,
 } from './cloud-upload-state.js';
-import { intersectMembers, type LocalUploadCandidate } from './credential-store.js';
+import { intersectMembers, readGitSecretNames, rememberGitSecretNames, type LocalUploadCandidate } from './credential-store.js';
 import crypto from 'node:crypto';
 
 /** The cloud's static value limit. */
@@ -90,20 +91,29 @@ const MEMBER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
  */
 export const DEFAULT_GIT_SECRET_NAMES: readonly string[] = ['bitbucket_api_token', 'azdevops_pat'];
 
-/**
- * The local secrets that back a git credential: every name a member's VCS
- * label recorded at provision (VcsCredentialRecord.secretNames), plus the
- * default names. Re-provisioning resolves {{secret.NAME}} only from the local
- * store, so these must never move to the cloud.
- */
-export function gitCredentialSecretNames(agents: Agent[]): Set<string> {
-  const names = new Set<string>(DEFAULT_GIT_SECRET_NAMES);
+/** Every secret name a member's VCS label recorded at provision (VcsCredentialRecord.secretNames). */
+export function labelSecretNames(agents: Agent[]): string[] {
+  const names = new Set<string>();
   for (const a of agents) {
     for (const rec of Object.values(a.vcsCredentials ?? {})) {
       for (const n of rec?.secretNames ?? []) if (typeof n === 'string') names.add(n);
     }
   }
-  return names;
+  return [...names];
+}
+
+/**
+ * The local secrets that back, or once backed, a git credential: the names
+ * labels record now, the persistent git-backing set (provision_vcs_auth and
+ * setup_git_app add to it; revoke and member removal never clear it), and
+ * the default names. Label names are added to the persistent set first, so
+ * a later revoke does not make the secret uploadable. Throws when the set
+ * cannot be read or written: the caller then uploads no secret.
+ */
+export function gitCredentialSecretNames(agents: Agent[]): Set<string> {
+  const fromLabels = labelSecretNames(agents);
+  rememberGitSecretNames(fromLabels);
+  return new Set<string>([...DEFAULT_GIT_SECRET_NAMES, ...fromLabels, ...readGitSecretNames()]);
 }
 const CLOUD_LLM_PROVIDERS = new Set(['claude', 'codex', 'copilot', 'agy', 'opencode', 'none']);
 const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 'full']);
@@ -646,11 +656,14 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       for (const m of Object.values(state.members)) if (m.cloudId) memberIds.set(m.name, m.cloudId);
       // Without the member list the git-backing secrets are unknown: upload no secret.
       if (!agentsRead) { once('secrets:no-members', 'cloud upload: secrets stay local this pass: the member list could not be read'); return 'done'; }
+      let gitNames: Set<string>;
+      try { gitNames = gitCredentialSecretNames(agents); } catch {
+        once('secrets:no-git-names', 'cloud upload: secrets stay local this pass: the git-backing secret list could not be read');
+        return 'done';
+      }
       const listed = deps.listLocalSecrets();
-      const gitNames = gitCredentialSecretNames(agents);
       const candidates = listed.candidates.filter((x) => !gitNames.has(x.name));
-      // Logged every pass (passes run only on connect and changed signals).
-      for (const x of listed.candidates) if (gitNames.has(x.name)) deps.log(`cloud upload: secret ${x.name} kept local: backs a git credential`);
+      for (const x of listed.candidates) if (gitNames.has(x.name)) once(`git:${x.name}`, `cloud upload: secret ${x.name} kept local: backs a git credential`);
       const skipped = listed.skipped;
       for (const s of skipped) once(`skip:${s.name}:${s.reason}`, `cloud upload: secret ${s.name} stays local: ${s.reason}`);
       // A pending record whose local secret is gone needs no more work.

@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR } from './test-helpers.js';
 import { addAgent, getAgent } from '../src/services/registry.js';
-import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, readGitSecretNames } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { githubProvider } from '../src/services/vcs/github.js';
@@ -552,6 +552,7 @@ describe('provisionVcsAuth', () => {
     expect(result).toContain('[OK]');
     const rec = getAgent(member.id)!.vcsCredentials!.az;
     expect(rec.secretNames).toEqual(['AZ_PAT_REC']);
+    expect(readGitSecretNames()).toContain('AZ_PAT_REC');
     expect(JSON.stringify(getAgent(member.id))).not.toContain('az_pat_value_sentinel');
 
     await provisionVcsAuth({

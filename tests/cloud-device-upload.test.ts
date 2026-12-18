@@ -34,6 +34,7 @@ import {
   credentialSetValue,
   credentialDelete,
   credentialUpdate,
+  rememberGitSecretNames,
 } from '../src/services/credential-store.js';
 import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
@@ -125,7 +126,7 @@ const cloudNamed = (name: string) => [...cloud.secrets.values()].filter((s) => s
 
 /** The files this suite writes in the (sandboxed) data dir; removed around each test. */
 function clearDataFiles(): void {
-  for (const f of ['credentials.json', 'cloud-upload-state.json', 'cloud-detached-secrets.json']) fs.rmSync(path.join(dataDir, f), { force: true });
+  for (const f of ['credentials.json', 'cloud-upload-state.json', 'cloud-detached-secrets.json', 'git-secret-names.json']) fs.rmSync(path.join(dataDir, f), { force: true });
 }
 
 beforeEach(async () => {
@@ -218,7 +219,8 @@ describe('a secret that backs a git credential stays local', () => {
     const kept = logs.filter((l) => l.includes('GIT_PAT'));
     expect(kept).toEqual(['cloud upload: secret GIT_PAT kept local: backs a git credential']);
     await handle!.pull();
-    expect(logs.filter((l) => l.includes('GIT_PAT'))).toEqual([kept[0], kept[0]]);
+    // Once per secret per process, not every pass.
+    expect(logs.filter((l) => l.includes('GIT_PAT'))).toEqual([kept[0]]);
     expect(secretWrites().map((w) => w.body.name)).toEqual(['DEPLOY_KEY']);
     expect(localNames()).toContain('GIT_PAT');
     expect(logs.join('\n')).not.toContain(MARK);
@@ -231,6 +233,39 @@ describe('a secret that backs a git credential stays local', () => {
     await start();
     expect(secretWrites()).toHaveLength(0);
     expect(localNames()).toEqual(expect.arrayContaining(['bitbucket_api_token', 'azdevops_pat']));
+  });
+
+  it('a revoked label (or removed member) does not make its secret uploadable; only an explicit delete clears it', async () => {
+    credentialSet('CUSTOM_PAT', VALUE, true, 'allow');
+    agents = [localAgent('alice', { vcsCredentials: { gh: { provider: 'github', scopeUrl: 'https://github.com', memberScoped: true, secretNames: ['CUSTOM_PAT'] } } })];
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    agents = [localAgent('alice')];
+    await handle!.pull();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('CUSTOM_PAT');
+    // An explicit delete, then a new secret of that name: it no longer backs git.
+    credentialDelete('CUSTOM_PAT');
+    credentialSet('CUSTOM_PAT', VALUE, true, 'allow');
+    await handle!.pull();
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['CUSTOM_PAT']);
+  });
+
+  it('a name recorded by setup_git_app or provisioning (with no label left) stays local', async () => {
+    credentialSet('APP_KEY_PEM', VALUE, true, 'allow');
+    rememberGitSecretNames(['APP_KEY_PEM']);
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('APP_KEY_PEM');
+  });
+
+  it('an unreadable git-backing secret list uploads no secret', async () => {
+    credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
+    fs.writeFileSync(path.join(dataDir, 'git-secret-names.json'), '{not json');
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('DEPLOY_KEY');
+    expect(logs.join('\n')).toContain('the git-backing secret list could not be read');
   });
 
   it('when the member list cannot be read, no secret uploads', async () => {

@@ -9,7 +9,7 @@ import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-cr
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { isSafeGitCredentialScope } from '../os/os-commands.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, rememberGitSecretNames } from '../services/credential-store.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { githubProvider } from '../services/vcs/github.js';
@@ -528,6 +528,10 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     // Names only: the cloud device upload keeps these secrets local.
     ...(secretNames.size > 0 ? { secretNames: [...secretNames].sort() } : {}),
   }) ?? agent;
+  // The device-level git-backing set outlives this label (revoke, member removal).
+  try { rememberGitSecretNames([...secretNames]); } catch (err: any) {
+    logWarn('provision_vcs_auth', `could not record the git-backing secret names (${err?.code ?? err?.name ?? 'error'}); cloud upload keeps all secrets local until it is readable`, agent);
+  }
 
   // Migration of a LEGACY entry this label held (a release that wrote the
   // shared per-OS-user file and the global git config key): only now, after
