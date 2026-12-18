@@ -259,6 +259,26 @@ describe('a secret that backs a git credential stays local', () => {
     expect(localNames()).toContain('APP_KEY_PEM');
   });
 
+  it('a secret holding a PEM private key stays local (a GitHub App key from before names were recorded); its name is recorded, so a later value change stays local too', async () => {
+    const fakeKeys = [
+      ['APP_PEM', `-----BEGIN RSA PRIVATE KEY-----\nfake-${MARK}\n-----END RSA PRIVATE KEY-----\n`],
+      ['PKCS8_PEM', `-----BEGIN PRIVATE KEY-----\nfake-${MARK}\n-----END PRIVATE KEY-----`],
+      ['EC_PEM', `-----BEGIN EC PRIVATE KEY-----\nfake-${MARK}\n-----END EC PRIVATE KEY-----`],
+      ['SSH_PEM', `-----BEGIN OPENSSH PRIVATE KEY-----\nfake-${MARK}\n-----END OPENSSH PRIVATE KEY-----`],
+    ];
+    for (const [n, v] of fakeKeys) credentialSet(n, v, true, 'allow');
+    credentialSet('CERT', `-----BEGIN CERTIFICATE-----\nfake-${MARK}\n-----END CERTIFICATE-----`, true, 'allow');
+    await start();
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['CERT']);
+    expect(localNames()).toEqual(expect.arrayContaining(fakeKeys.map(([n]) => n)));
+    expect(logs.join('\n')).toContain('cloud upload: secret APP_PEM kept local: holds a private key');
+    expect(logs.join('\n')).not.toContain(MARK);
+    credentialSet('APP_PEM', VALUE, true, 'allow');
+    await handle!.pull();
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['CERT']);
+    expect(localNames()).toContain('APP_PEM');
+  });
+
   it('an unreadable git-backing secret list uploads no secret', async () => {
     credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
     fs.writeFileSync(path.join(dataDir, 'git-secret-names.json'), '{not json');

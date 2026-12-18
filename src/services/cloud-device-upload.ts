@@ -43,7 +43,8 @@
  *  - A secret that backs, or once backed, a git credential never uploads
  *    and is never deleted (gitCredentialSecretNames): provision_vcs_auth and
  *    setup_git_app refuse a cloud secret, and GitHub App keys stay on the
- *    device.
+ *    device. So does any secret whose value holds a PEM private key
+ *    (holdsPrivateKey; its name is then recorded in that set).
  *  - Session secrets, live secrets and secrets a live secret uses never
  *    upload; nor does anything that cannot map exactly (a member limit naming
  *    a member the workspace does not have from this device, more than 20
@@ -90,6 +91,18 @@ const MEMBER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
  * only keeps a secret local.
  */
 export const DEFAULT_GIT_SECRET_NAMES: readonly string[] = ['bitbucket_api_token', 'azdevops_pat'];
+
+/** A PEM private-key block (PKCS8, RSA, EC, DSA, OPENSSH, ENCRYPTED, ...). */
+const PRIVATE_KEY_PEM_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+
+/**
+ * True when the value holds a PEM private key. A GitHub App private key that
+ * setup_git_app read from {{secret.NAME}} before names were recorded is only
+ * recognisable this way; such keys stay on the device. Checked in memory only.
+ */
+export function holdsPrivateKey(value: string): boolean {
+  return PRIVATE_KEY_PEM_RE.test(value);
+}
 
 /** Every secret name a member's VCS label recorded at provision (VcsCredentialRecord.secretNames). */
 export function labelSecretNames(agents: Agent[]): string[] {
@@ -662,8 +675,14 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         return 'done';
       }
       const listed = deps.listLocalSecrets();
+      // A private key stays local, and its name joins the git-backing set so a later value change keeps it local too.
+      const keyNames = listed.candidates.filter((x) => !gitNames.has(x.name) && holdsPrivateKey(x.plaintext)).map((x) => x.name);
+      if (keyNames.length > 0) {
+        try { rememberGitSecretNames(keyNames); } catch { /* kept local this pass anyway; the next pass records it */ }
+        for (const n of keyNames) { gitNames.add(n); once(`key:${n}`, `cloud upload: secret ${n} kept local: holds a private key`); }
+      }
       const candidates = listed.candidates.filter((x) => !gitNames.has(x.name));
-      for (const x of listed.candidates) if (gitNames.has(x.name)) once(`git:${x.name}`, `cloud upload: secret ${x.name} kept local: backs a git credential`);
+      for (const x of listed.candidates) if (gitNames.has(x.name) && !keyNames.includes(x.name)) once(`git:${x.name}`, `cloud upload: secret ${x.name} kept local: backs a git credential`);
       const skipped = listed.skipped;
       for (const s of skipped) once(`skip:${s.name}:${s.reason}`, `cloud upload: secret ${s.name} stays local: ${s.reason}`);
       // A pending record whose local secret is gone needs no more work.
