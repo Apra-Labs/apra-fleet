@@ -244,8 +244,11 @@ the next pull tries again.
   the name (another member has it, or the member is a project supervisor, holds a reservation or
   is named by an open workflow), the local name stays, the fleet log says why, and it is not sent
   again until the member is renamed again. A rename in the dashboard is applied to the local
-  member at the next change, and is not sent back; if another local member already has that
-  name, nothing changes here and the fleet log says so. When both sides change at once, the later
+  member at the next change, and is not sent back. Nothing changes here, and the fleet log says
+  why, if another registered member already has that name, or if the old or the new name is in
+  a local secret's `members` limit (local limits name members, so the rename would move that
+  secret to another member; rename the member with `update_member` instead). If the workspace
+  stores a renamed member under another spelling, that spelling is applied here too. When both sides change at once, the later
   write in the workspace wins.
 - A member the workspace already has on this device is not added again: its cloud id is looked
   up in the workspace's member list among this device's members with the same work folder (never
