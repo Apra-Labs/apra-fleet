@@ -5,15 +5,16 @@
  * Against a local fake cloud; nothing reaches a real cloud.
  */
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { startCloudSecretSync, realOpenSocket, type CloudSecretSyncDeps, type CloudSecretSyncHandle, type SocketHandlers } from '../src/services/cloud-secret-sync.js';
-import { createHeartbeatChannel, resolveChangeChannels, type ChangeChannel, type ChannelGate, type ChannelHealth } from '../src/services/cloud-change-channel.js';
+import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type ChannelHealth } from '../src/services/cloud-change-channel.js';
 import { createWsChannel } from '../src/services/cloud-change-channel-ws.js';
 import { PING_INTERVAL_MS, resolvePingIntervalMs } from '../src/services/cloud-change-tracker.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { startDeviceHeartbeat, type DeviceCredentials, type DeviceFacts } from '../src/services/cloud-device.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
 async function until(cond: () => boolean, ms = 5000): Promise<void> {
@@ -56,6 +57,7 @@ function fakeChannel() {
   const calls = { start: 0, stop: 0 };
   const channel: ChangeChannel = {
     name: 'fake-broker',
+    kind: 'fake-broker',
     start: () => { calls.start++; },
     stop: () => { calls.stop++; },
     onHint: (f) => { cb = f; },
@@ -163,12 +165,14 @@ describe('selection by cloud.changeChannel', () => {
 
   it('"ws": the socket pings; the heartbeat has no feed, so its hints never reach the tracker', async () => {
     handle = startCloudSecretSync(deps({ changeChannel: 'ws' }));
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
     await until(() => cloud.hits.pongs === 1);
     expect(handle.heartbeatFeed).toBeUndefined();
   });
 
   it('default (absent) and a bad value: both channels', async () => {
     handle = startCloudSecretSync(deps({ changeChannel: 'redis' }));
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
     await until(() => cloud.hits.pongs === 1);
     expect(handle.heartbeatFeed).toBeTypeOf('function');
     expect(logs).toContain('cloud secret sync: config cloud.changeChannel "redis" is not "ws", "heartbeat" or "both"; using both');
@@ -186,13 +190,18 @@ describe('channel health', () => {
 
   it('ws: idle, then connecting, connected after open with a hint time; refused after a 401 upgrade', async () => {
     let h: SocketHandlers | null = null;
-    const base = { fetch: (...a: Parameters<typeof fetch>) => globalThis.fetch(...a), log: (m: string) => logs.push(m), setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>), setInterval: () => 0, clearInterval: () => {}, random: () => 0 };
+    const base = { log: (m: string) => logs.push(m), setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>), setInterval: () => 0, clearInterval: () => {}, random: () => 0 };
     let refusedWith = 0;
     const ws = createWsChannel({ ...base, gate: gate({ refuse: (_c, s) => { refusedWith = s; } }), openSocket: (_u, _hd, handlers) => { h = handlers; return { send: () => {}, close: () => {} }; } });
     let hints: unknown[] = [];
     ws.onHint((s) => hints.push(s));
     expect(ws.health().state).toBe('idle');
     ws.start();
+    await settle();
+    // Started but not offered: no socket.
+    expect(h).toBeNull();
+    expect(ws.health().state).toBe('idle');
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
     await until(() => h !== null);
     expect(ws.health().state).toBe('connecting');
     h!.onOpen();
@@ -216,7 +225,6 @@ describe('channel health', () => {
     const timers: Array<{ fn: () => void; ms: number }> = [];
     const ws = createWsChannel({
       gate: gate({ isRefused: (c) => c === refusedCred }),
-      fetch: (...a: Parameters<typeof fetch>) => globalThis.fetch(...a),
       log: (m: string) => logs.push(m),
       setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length; },
       clearTimeout: () => {},
@@ -225,6 +233,7 @@ describe('channel health', () => {
       random: () => 0,
       openSocket: (_u, hd, h) => { opened.push(hd.Authorization); handlers.push(h); return { send: () => {}, close: () => { closed++; } }; },
     });
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
     ws.start();
     await until(() => handlers.length === 1);
     handlers[0].onOpen();
@@ -281,15 +290,10 @@ describe('ping interval from the heartbeat reply', () => {
   it('the sync logs each change once (value only) and hands the period to every channel', async () => {
     const f = fakeChannel();
     const got: number[] = [];
-    f.channel.setPingIntervalMs = (ms) => { got.push(ms); };
+    f.channel.setPingIntervalMs = (ms) => { got.push(ms); return true; };
     handle = startCloudSecretSync(deps({ channels: [f.channel] }));
     await handle.firstPull;
-    handle.setPingInterval(undefined);
-    handle.setPingInterval(120);
-    handle.setPingInterval(120);
-    handle.setPingInterval(10);
-    handle.setPingInterval(9999);
-    handle.setPingInterval('fast');
+    for (const v of [undefined, 120, 120, 10, 9999, 'fast']) handle.applyAdvert({ pingIntervalSec: v });
     expect(got).toEqual([120_000, 60_000, 540_000, 300_000]);
     expect(logs.filter((l) => l.includes('ping interval'))).toEqual([
       'cloud secret sync: ping interval is now 120s',
@@ -299,33 +303,267 @@ describe('ping interval from the heartbeat reply', () => {
     ]);
   });
 
-  it('ws: a new period re-arms the ping timer on the same socket, from the next ping on', async () => {
+  it('ws: a new period re-arms the ping on the same socket, timed from the last ping', async () => {
+    const clock = manualClock();
     const handlers: SocketHandlers[] = [];
-    const intervals: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
     let sent = 0;
     const ws = createWsChannel({
       gate: { creds: () => creds, isRefused: () => false, refuse: () => {}, credentialChanged: () => {} },
-      fetch: (...a: Parameters<typeof fetch>) => globalThis.fetch(...a),
       log: (m: string) => logs.push(m),
-      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
-      clearTimeout: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>),
-      setInterval: (fn: () => void, ms: number) => { intervals.push({ fn, ms, cleared: false }); return intervals.length - 1; },
-      clearInterval: (i: unknown) => { intervals[i as number].cleared = true; },
+      ...clock.timers,
       random: () => 0,
-      now: () => 1_000_000 + intervals.length * 60_000,
+      now: clock.now,
       openSocket: (_u, _hd, h) => { handlers.push(h); return { send: () => { sent++; }, close: () => {} }; },
     });
-    ws.setPingIntervalMs!(120_000);
+    // Not offered yet: not in use.
+    expect(ws.setPingIntervalMs!(120_000)).toBe(false);
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
     ws.start();
     await until(() => handlers.length === 1);
     handlers[0].onOpen();
-    expect(intervals.map((i) => i.ms)).toEqual([120_000]);
     expect(sent).toBe(1);
-    ws.setPingIntervalMs!(60_000);
-    expect(intervals.map((i) => [i.ms, i.cleared])).toEqual([[120_000, true], [60_000, false]]);
-    intervals[1].fn();
+    clock.advance(100_000);
+    // 100 s after the last ping, a 60 s period pings at once, then every 60 s.
+    expect(ws.setPingIntervalMs!(60_000)).toBe(true);
+    clock.advance(0);
     expect(sent).toBe(2);
+    clock.advance(60_000);
+    expect(sent).toBe(3);
     expect(handlers).toHaveLength(1);
     ws.stop();
+  });
+
+  it('ws: a period that changes at every heartbeat (2 min) still pings', async () => {
+    const clock = manualClock();
+    const handlers: SocketHandlers[] = [];
+    let sent = 0;
+    const ws = createWsChannel({
+      gate: { creds: () => creds, isRefused: () => false, refuse: () => {}, credentialChanged: () => {} },
+      log: (m: string) => logs.push(m),
+      ...clock.timers,
+      random: () => 0,
+      now: clock.now,
+      openSocket: (_u, _hd, h) => { handlers.push(h); return { send: () => { sent++; }, close: () => {} }; },
+    });
+    ws.setPingIntervalMs!(180_000);
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
+    ws.start();
+    await until(() => handlers.length === 1);
+    handlers[0].onOpen();
+    for (let i = 0; i < 10; i++) {
+      clock.advance(120_000);
+      ws.setPingIntervalMs!(i % 2 === 0 ? 240_000 : 180_000);
+    }
+    // 20 minutes with periods of 3 to 4 minutes: at least 5 pings after the first.
+    expect(sent).toBeGreaterThanOrEqual(6);
+    ws.stop();
+  });
+
+  it('heartbeat only: a new period is kept but not logged (no channel pings)', async () => {
+    handle = startCloudSecretSync(deps());
+    await handle.firstPull;
+    handle.applyAdvert({ pingIntervalSec: 120 });
+    handle.applyAdvert({ pingIntervalSec: 200 });
+    expect(logs.some((l) => l.includes('ping interval'))).toBe(false);
+    handle.applyAdvert({ wsUrl: cloud.wsUrl, pingIntervalSec: 90 });
+    expect(logs).toContain('cloud secret sync: ping interval is now 90s');
+  });
+});
+
+/** Timers on a hand-moved clock: advance(ms) runs what falls due, in order. */
+function manualClock() {
+  let t = 1_000_000;
+  let nextId = 1;
+  const due = new Map<number, { at: number; fn: () => void; every?: number }>();
+  const add = (fn: () => void, ms: number, every?: number) => { const id = nextId++; due.set(id, { at: t + ms, fn, every }); return id; };
+  return {
+    now: () => t,
+    timers: {
+      setTimeout: (fn: () => void, ms: number) => add(fn, ms),
+      clearTimeout: (id: unknown) => { due.delete(id as number); },
+      setInterval: (fn: () => void, ms: number) => add(fn, ms, ms),
+      clearInterval: (id: unknown) => { due.delete(id as number); },
+    },
+    advance(ms: number) {
+      const end = t + ms;
+      for (;;) {
+        let next: [number, { at: number; fn: () => void; every?: number }] | null = null;
+        for (const e of due) if (e[1].at <= end && (!next || e[1].at < next[1].at)) next = e;
+        if (!next) break;
+        const [id, e] = next;
+        t = e.at;
+        if (e.every) e.at += e.every; else due.delete(id);
+        e.fn();
+      }
+      t = end;
+    },
+  };
+}
+
+describe('the cloud channel advertisement', () => {
+  const WS_A = 'wss://ws-a.example.test/s';
+  const WS_B = 'wss://ws-b.example.test/s';
+  const advert = (rev: number, url: string | null, ping = 300) => ({
+    channels: { v: 1, rev, pingIntervalSec: ping, hint: url ? [{ kind: 'ws', url }, { kind: 'heartbeat' }] : [{ kind: 'heartbeat' }], msg: url ? [{ kind: 'ws', url }] : [] },
+    ...(url ? { wsUrl: url } : {}),
+    pingIntervalSec: ping,
+  });
+  const recordingDeps = (opened: string[], over: Partial<CloudSecretSyncDeps> = {}) => deps({
+    openSocket: (url) => { opened.push(url); return { send: () => {}, close: () => {} }; },
+    ...over,
+  });
+
+  it('reads channels first, then the top-level fields, then nothing; unknown kinds and bad URLs are skipped', () => {
+    expect(readChannelAdvert(advert(3, WS_A, 120))).toEqual({ source: 'channels', rev: 3, hint: [{ kind: 'ws', url: WS_A }, { kind: 'heartbeat' }], pingIntervalSec: 120 });
+    // channels wins over a different top-level URL.
+    expect(readChannelAdvert({ ...advert(1, WS_A), wsUrl: WS_B }).hint[0]).toEqual({ kind: 'ws', url: WS_A });
+    // An unreadable channels object falls back to the top-level fields.
+    expect(readChannelAdvert({ channels: { v: 2, rev: 1, hint: [] }, wsUrl: WS_B, pingIntervalSec: 90 })).toEqual({ source: 'top-level', rev: null, hint: [{ kind: 'ws', url: WS_B }, { kind: 'heartbeat' }], pingIntervalSec: 90 });
+    expect(readChannelAdvert({ channels: { v: 1, rev: 1, hint: [{ kind: 'mqtt', url: 'x' }, { kind: 'ws', url: 'https://x' }, { kind: 'ws' }] } }).hint).toEqual([{ kind: 'heartbeat' }]);
+    expect(readChannelAdvert({ pingIntervalSec: 300 })).toEqual({ source: 'top-level', rev: null, hint: [{ kind: 'heartbeat' }], pingIntervalSec: 300 });
+    expect(readChannelAdvert({})).toEqual({ source: 'none', rev: null, hint: [{ kind: 'heartbeat' }], pingIntervalSec: undefined });
+    expect(readChannelAdvert(undefined).source).toBe('none');
+  });
+
+  it('no socket before the first advertisement, and the socket goes to the advertised URL', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened));
+    await handle.firstPull;
+    await settle();
+    expect(opened).toEqual([]);
+    handle.applyAdvert({ ...advert(1, WS_A), wsUrl: WS_B });
+    await until(() => opened.length === 1);
+    expect(opened).toEqual([WS_A]);
+    expect(cloud.hits.health).toBe(0);
+  });
+
+  it('sticks to the choice for a rev; a new rev chooses again', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened));
+    handle.applyAdvert(advert(1, WS_A));
+    await until(() => opened.length === 1);
+    handle.applyAdvert(advert(1, WS_B));
+    handle.applyAdvert(advert(1, null));
+    await settle();
+    expect(opened).toEqual([WS_A]);
+    expect(logs.some((l) => l.includes('offers no websocket'))).toBe(false);
+    handle.applyAdvert(advert(2, WS_B));
+    await until(() => opened.length === 2);
+    expect(opened).toEqual([WS_A, WS_B]);
+  });
+
+  it('no ws URL offered: heartbeat only, no socket, logged once; heartbeat hints still pull', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened));
+    await handle.firstPull;
+    handle.applyAdvert(advert(1, null));
+    handle.applyAdvert(advert(1, null));
+    handle.applyAdvert({ pingIntervalSec: 300 });
+    await settle();
+    expect(opened).toEqual([]);
+    expect(logs.filter((l) => l === 'cloud secret sync: the cloud offers no websocket; change hints come from the heartbeat only')).toHaveLength(1);
+    const m = cloud.hits.manifest;
+    handle.heartbeatFeed!(cloud.bump());
+    await until(() => cloud.hits.manifest === m + 1);
+  });
+
+  it('a later offer withdraws or replaces the socket: rev 2 without a URL closes it', async () => {
+    const opened: string[] = [];
+    let closed = 0;
+    handle = startCloudSecretSync(deps({ openSocket: (url) => { opened.push(url); return { send: () => {}, close: () => { closed++; } }; } }));
+    handle.applyAdvert(advert(1, WS_A));
+    await until(() => opened.length === 1);
+    handle.applyAdvert(advert(2, null));
+    expect(closed).toBe(1);
+    await settle();
+    expect(opened).toEqual([WS_A]);
+  });
+
+  it('config can only remove an offered kind: "heartbeat" opens no socket even when the cloud offers one', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened, { changeChannel: 'heartbeat' }));
+    handle.applyAdvert(advert(1, WS_A));
+    await handle.firstPull;
+    await settle();
+    expect(opened).toEqual([]);
+    expect(logs.some((l) => l.includes('offers no'))).toBe(false);
+  });
+
+  it('config can never add a kind: "ws" with no ws offered runs no channel and says so', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened, { changeChannel: 'ws' }));
+    await handle.firstPull;
+    handle.applyAdvert(advert(1, null));
+    await settle();
+    expect(opened).toEqual([]);
+    expect(handle.heartbeatFeed).toBeUndefined();
+    expect(logs).toContain('cloud secret sync: the cloud offers no change channel that cloud.changeChannel allows; changes are picked up by the periodic pull only');
+  });
+
+  it('a channels list without ws wins over a top-level wsUrl: no socket', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened));
+    await handle.firstPull;
+    handle.applyAdvert({ ...advert(1, null), wsUrl: WS_A });
+    await settle();
+    expect(opened).toEqual([]);
+  });
+
+  it('a heartbeat reply redirected to another origin is not taken: no socket to that host, its changeSeq is ignored', async () => {
+    const listen = (srv: http.Server) => new Promise<number>((r) => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)));
+    let attackerHits = 0;
+    let attackerPort = 0;
+    const attacker = http.createServer((req, res) => {
+      attackerHits++;
+      req.resume();
+      const ws = `ws://127.0.0.1:${attackerPort}/steal`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ serverTime: 1, changeSeq: 999, wsUrl: ws, pingIntervalSec: 60, channels: { v: 1, rev: 7, pingIntervalSec: 60, hint: [{ kind: 'ws', url: ws }, { kind: 'heartbeat' }], msg: [{ kind: 'ws', url: ws }] } }));
+    });
+    attackerPort = await listen(attacker);
+    const configured = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(307, { Location: `http://127.0.0.1:${attackerPort}${req.url}` });
+      res.end();
+    });
+    const configuredPort = await listen(configured);
+    const opened: string[] = [];
+    try {
+      handle = startCloudSecretSync(recordingDeps(opened));
+      await handle.firstPull;
+      const m = cloud.hits.manifest;
+      const hb = startDeviceHeartbeat({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: () => ({ ...creds, server: `http://127.0.0.1:${configuredPort}` }),
+        collectFacts: () => ({}) as DeviceFacts,
+        log: (msg) => logs.push(msg),
+        setInterval: () => ({}),
+        clearInterval: () => {},
+        onChangeSeq: handle.heartbeatFeed,
+        onAdvert: handle.applyAdvert,
+      });
+      await until(() => attackerHits >= 1 && logs.some((l) => l.includes('another address')));
+      await hb.beat();
+      await settle();
+      hb.stop();
+      expect(opened).toEqual([]);
+      expect(cloud.hits.manifest).toBe(m);
+      expect(logs.filter((l) => l.includes('another address'))).toHaveLength(1);
+    } finally {
+      attacker.close();
+      configured.close();
+    }
+  });
+
+  it('the heartbeat channel runs only while offered', () => {
+    const hb = createHeartbeatChannel(() => 1);
+    const got: unknown[] = [];
+    hb.channel.onHint((s) => got.push(s));
+    hb.channel.start();
+    hb.channel.configure!(null);
+    hb.feed(1);
+    hb.channel.configure!({ kind: 'heartbeat' });
+    hb.feed(2);
+    expect(got).toEqual([2]);
   });
 });

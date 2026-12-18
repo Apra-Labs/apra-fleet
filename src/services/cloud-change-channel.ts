@@ -12,6 +12,13 @@
  *  - "heartbeat": the changeSeq in the HTTP heartbeat reply (createHeartbeatChannel).
  *  - "both" (the default): the two together.
  * Any other value is logged and the default is used.
+ *
+ * Which of those the cloud offers comes from its channel advertisement, read
+ * from the authenticated heartbeat reply (readChannelAdvert): the `channels`
+ * object, else the reply's top-level wsUrl/pingIntervalSec, else nothing
+ * (the heartbeat alone). Local config can only remove a kind the cloud
+ * offers, never add one. The websocket URL is taken only from that
+ * authenticated reply.
  */
 import type { DeviceCredentials } from './cloud-device.js';
 import { logSafe } from './cloud-http.js';
@@ -26,14 +33,22 @@ export interface ChannelHealth {
 export interface ChangeChannel {
   /** Short name; also the source label in log lines (for example "pong", "heartbeat"). */
   readonly name: string;
+  /** The advertised kind this channel implements ("ws", "heartbeat", ...). */
+  readonly kind: string;
+  /**
+   * The cloud's offer for this kind (null: not offered). A channel runs only
+   * while offered; the ws channel connects to offer.url. Absent: the channel
+   * runs whatever the advertisement says.
+   */
+  configure?(offer: ChannelOffer | null): void;
   start(): void;
   stop(): void;
   /** The one consumer of this channel's hints (a raw changeSeq; the sync validates it). */
   onHint(cb: (changeSeq: unknown) => void): void;
   /** The device credential changed or was refused: re-check now (a channel bound to a credential reconnects or closes). */
   refresh?(): void;
-  /** A new keep-alive period (a channel that polls or pings uses it from its next tick on). */
-  setPingIntervalMs?(ms: number): void;
+  /** A new keep-alive period (used from the next tick on). True when the channel uses it (it is offered). */
+  setPingIntervalMs?(ms: number): boolean;
   health(): ChannelHealth;
 }
 
@@ -51,6 +66,53 @@ export interface ChannelGate {
 }
 
 export type ChangeChannelName = 'ws' | 'heartbeat';
+
+/** One advertised channel: a kind, with the URL for a socket kind. */
+export interface ChannelOffer { kind: string; url?: string }
+
+/** What the cloud offers, read from one authenticated heartbeat reply. */
+export interface ChannelAdvert {
+  /** Where it came from: the channels object, the top-level fields, or nothing (an older cloud). */
+  source: 'channels' | 'top-level' | 'none';
+  /** The advertisement revision (channels only). */
+  rev: number | null;
+  /** Hint channels in the cloud's order; the heartbeat is always offered. */
+  hint: ChannelOffer[];
+  /** The raw ping period (resolvePingIntervalMs validates it). */
+  pingIntervalSec: unknown;
+}
+
+const isWsUrl = (u: unknown): u is string => typeof u === 'string' && /^wss?:\/\//.test(u) && u.length <= 2048;
+
+/**
+ * The cloud's offer from a heartbeat reply. Preference: a readable
+ * `channels` object ({v:1, rev, pingIntervalSec, hint:[...], msg:[...]}),
+ * then the top-level wsUrl and pingIntervalSec, then the heartbeat alone.
+ * Entries of an unknown kind and ws entries without a usable URL are skipped.
+ */
+export function readChannelAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): ChannelAdvert {
+  const ch = reply?.channels;
+  if (ch && typeof ch === 'object' && !Array.isArray(ch)) {
+    const o = ch as { v?: unknown; rev?: unknown; pingIntervalSec?: unknown; hint?: unknown };
+    if (o.v === 1 && typeof o.rev === 'number' && Number.isFinite(o.rev) && Array.isArray(o.hint)) {
+      const hint: ChannelOffer[] = [];
+      for (const e of o.hint.slice(0, 16)) {
+        if (!e || typeof e !== 'object') continue;
+        const x = e as { kind?: unknown; url?: unknown };
+        if (x.kind === 'ws' && isWsUrl(x.url)) hint.push({ kind: 'ws', url: x.url });
+        else if (x.kind === 'heartbeat') hint.push({ kind: 'heartbeat' });
+      }
+      // The heartbeat is the floor: it carries this advertisement, so it is always there.
+      if (!hint.some((e) => e.kind === 'heartbeat')) hint.push({ kind: 'heartbeat' });
+      return { source: 'channels', rev: o.rev, hint, pingIntervalSec: o.pingIntervalSec };
+    }
+  }
+  if (reply && (reply.wsUrl !== undefined || reply.pingIntervalSec !== undefined)) {
+    const hint: ChannelOffer[] = isWsUrl(reply.wsUrl) ? [{ kind: 'ws', url: reply.wsUrl }, { kind: 'heartbeat' }] : [{ kind: 'heartbeat' }];
+    return { source: 'top-level', rev: null, hint, pingIntervalSec: reply.pingIntervalSec };
+  }
+  return { source: 'none', rev: null, hint: [{ kind: 'heartbeat' }], pingIntervalSec: undefined };
+}
 
 const DEFAULT_CHANNELS: ChangeChannelName[] = ['ws', 'heartbeat'];
 
@@ -80,8 +142,11 @@ export function createHeartbeatChannel(now: () => number = Date.now): { channel:
   let started = false;
   let stopped = false;
   let lastHintAt: number | null = null;
+  let offered = true;
   const channel: ChangeChannel = {
     name: 'heartbeat',
+    kind: 'heartbeat',
+    configure: (offer) => { offered = offer !== null; },
     start: () => { if (!stopped) started = true; },
     stop: () => { started = false; stopped = true; },
     onHint: (f) => { cb = f; },
@@ -90,7 +155,7 @@ export function createHeartbeatChannel(now: () => number = Date.now): { channel:
   return {
     channel,
     feed: (changeSeq) => {
-      if (!started || !cb) return;
+      if (!started || !offered || !cb) return;
       lastHintAt = now();
       cb(changeSeq);
     },

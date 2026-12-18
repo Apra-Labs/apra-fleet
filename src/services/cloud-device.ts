@@ -9,8 +9,9 @@
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
  *    {facts?, health?} -> {serverTime, changeSeq?, ignored?, minAgentVersion?}.
- *    pingIntervalSec? (the websocket ping period) goes to onPingInterval on
- *    every good reply, absent included, so the sync can fall back to its default.
+ *    The channel advertisement (channels?, wsUrl?, pingIntervalSec?) goes to
+ *    onAdvert raw on every good reply, absent fields included, so the sync
+ *    can fall back to its defaults.
  *    changeSeq goes to the cloud device sync (onChangeSeq), which uses it
  *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
@@ -26,6 +27,7 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
+import { logSafe } from './cloud-http.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
@@ -342,14 +344,26 @@ export interface HeartbeatDeps {
   timeoutMs?: number;
   /** The reply's changeSeq, raw (the cloud device sync validates it). Never sends anything itself. */
   onChangeSeq?(changeSeq: unknown): void;
-  /** The reply's pingIntervalSec, raw and possibly undefined, on every good reply. */
-  onPingInterval?(pingIntervalSec: unknown): void;
+  /** The reply's channel advertisement fields, raw (any may be undefined), on every good reply. */
+  onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
 }
 
 export interface HeartbeatHandle {
   stop(): void;
   /** Sends one heartbeat now; resolves when it is done. */
   beat(): Promise<void>;
+}
+
+/**
+ * False when the reply was redirected or its final URL has another origin
+ * than the configured server. A reply without a URL (a test double) counts
+ * as the server's.
+ */
+function fromConfiguredServer(response: Response, server: string): boolean {
+  if (response.redirected === true) return false;
+  const url = typeof response.url === 'string' ? response.url : '';
+  if (!url) return true;
+  try { return new URL(url).origin === new URL(server).origin; } catch { return false; }
 }
 
 /** Drops the reply body unread (frees the connection); never throws. */
@@ -362,15 +376,18 @@ async function discardBody(response: Response): Promise<void> {
  * list of a tolerant cloud ([] when absent) and changeSeq (raw). Any other
  * field is ignored.
  */
-async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; pingIntervalSec: unknown }> {
+type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown };
+const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
+
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; advert: ReplyAdvert }> {
   try {
-    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined, pingIntervalSec: undefined };
+    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined, advert: NO_ADVERT };
     const body = await response.json();
-    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; pingIntervalSec?: unknown } : {};
+    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
     const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
-    return { ignored, changeSeq: o.changeSeq, pingIntervalSec: o.pingIntervalSec };
+    return { ignored, changeSeq: o.changeSeq, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
   } catch {
-    return { ignored: [], changeSeq: undefined, pingIntervalSec: undefined };
+    return { ignored: [], changeSeq: undefined, advert: NO_ADVERT };
   }
 }
 
@@ -399,6 +416,8 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
   let inFlight = false;
+  /** Set while replies come from another origin than the configured server (logged once per run). */
+  let foreignLogged = false;
   const stopped = { value: false };
   const now = () => (deps.now ? deps.now() : Date.now());
 
@@ -476,7 +495,14 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(err?.message ?? String(err));
         return;
       }
-      if (response.status === 401 || response.status === 403) {
+      // A redirected or foreign-origin reply is not the cloud's word: nothing
+      // in it is taken, not even a refusal of the credential.
+      const trusted = fromConfiguredServer(response, creds.server);
+      if (!trusted && !foreignLogged) {
+        foreignLogged = true;
+        deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
+      }
+      if (trusted && (response.status === 401 || response.status === 403)) {
         await discardBody(response);
         refusedCredential = creds.credential;
         deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
@@ -487,16 +513,23 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(`HTTP ${response.status}`);
         return;
       }
-      const { ignored, changeSeq, pingIntervalSec } = await readReply(response);
-      if (changeSeq !== undefined && deps.onChangeSeq) {
-        try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
-      }
-      if (deps.onPingInterval) {
-        try { deps.onPingInterval(pingIntervalSec); } catch { /* never fails the beat */ }
+      const { ignored, changeSeq, advert } = await readReply(response);
+      // A reply that was redirected, or that came from another origin than
+      // the configured server, still counts as a beat, but its change marker
+      // and channel list (which name the socket the credential is sent to)
+      // are not taken.
+      if (trusted) {
+        foreignLogged = false;
+        if (changeSeq !== undefined && deps.onChangeSeq) {
+          try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
+        }
+        if (deps.onAdvert) {
+          try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
+        }
       }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
-      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
+      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.map(logSafe).join(', ')}`);
       lastIgnored = ignoredKey;
       if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
@@ -538,10 +571,10 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
 export const realHeartbeatDeps = (
   log: (msg: string) => void,
   onChangeSeq?: (changeSeq: unknown) => void,
-  onPingInterval?: (pingIntervalSec: unknown) => void,
+  onAdvert?: (advert: ReplyAdvert) => void,
 ): HeartbeatDeps => ({
   ...(onChangeSeq ? { onChangeSeq } : {}),
-  ...(onPingInterval ? { onPingInterval } : {}),
+  ...(onAdvert ? { onAdvert } : {}),
   fetch: (...a) => globalThis.fetch(...a),
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,

@@ -583,7 +583,7 @@ async function startHttpServer() {
   const heartbeat = startDeviceHeartbeat(realHeartbeatDeps(
     (msg) => logLine('cloud', msg),
     cloudSecretSync?.heartbeatFeed,
-    cloudSecretSync?.setPingInterval,
+    cloudSecretSync?.applyAdvert,
   ));
 
   // GitHub #562: leave a trace when the event loop freezes.

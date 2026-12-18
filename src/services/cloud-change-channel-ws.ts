@@ -2,10 +2,9 @@
  * The websocket change channel: the socket's whole lifecycle and its
  * ping/pong hint (cloud-change-channel.ts has the interface).
  *
- *  - GET {server}/health -> {wsUrl?}: the stage's websocket URL. Read at
- *    start, and again only after a run of HEALTH_REREAD_AFTER failed connects
- *    that point at a wrong URL (DNS failure, or a 4xx other than 401/403 on
- *    the upgrade).
+ *  - The URL comes only from the cloud's authenticated channel advertisement
+ *    (configure, from the heartbeat reply); never from /health. No offer: no
+ *    socket. A new URL reconnects; the same one changes nothing.
  *  - websocket {wsUrl} (wss:// only; ws:// only for a cloud on loopback over
  *    http, see wsUrlRefusal), Authorization: Bearer <device credential> on the
  *    upgrade. Frames are size-capped; redirects are refused.
@@ -19,7 +18,6 @@
  */
 import WebSocket from 'ws';
 import type { DeviceCredentials } from './cloud-device.js';
-import { readJsonCapped } from './cloud-http.js';
 import { MIN_PING_GAP_MS, PING_INTERVAL_MS } from './cloud-change-tracker.js';
 import type { ChangeChannel, ChannelGate, ChannelHealth } from './cloud-change-channel.js';
 
@@ -27,12 +25,10 @@ export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_MAX_MS = 60 * 1000;
 /** After a refused credential (401/403), the local credential file is re-checked this often. */
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
-export const HEALTH_REREAD_AFTER = 3;
 /** A socket must stay open this long before the reconnect backoff starts over. */
 export const STABLE_OPEN_MS = 30 * 1000;
 /** Largest websocket frame accepted (a pong is a few dozen bytes). */
 export const MAX_FRAME_BYTES = 64 * 1024;
-const MAX_HEALTH_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -46,10 +42,10 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 export function wsUrlRefusal(wsUrl: string, server: string): string | null {
   let ws: URL;
   let srv: URL;
-  try { ws = new URL(wsUrl); srv = new URL(server); } catch { return 'the websocket URL from the cloud /health is not a valid URL'; }
+  try { ws = new URL(wsUrl); srv = new URL(server); } catch { return 'the websocket URL the cloud offered is not a valid URL'; }
   if (ws.protocol === 'wss:') return null;
   if (ws.protocol === 'ws:' && srv.protocol === 'http:' && LOOPBACK_HOSTS.has(srv.hostname) && LOOPBACK_HOSTS.has(ws.hostname)) return null;
-  return `the cloud /health gave a websocket URL that is not wss:// (${ws.protocol}//${ws.host}); the device credential is sent only over wss:// (ws:// only for a cloud on localhost over http)`;
+  return `the cloud offered a websocket URL that is not wss:// (${ws.protocol}//${ws.host}); the device credential is sent only over wss:// (ws:// only for a cloud on localhost over http)`;
 }
 
 /** How a socket attempt ended. */
@@ -96,7 +92,6 @@ export function realOpenSocket(url: string, headers: Record<string, string>, h: 
 
 export interface WsChannelDeps {
   gate: ChannelGate;
-  fetch: typeof fetch;
   openSocket(url: string, headers: Record<string, string>, handlers: SocketHandlers): SocketHandle;
   log(msg: string): void;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -128,10 +123,13 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
   let pingEveryMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
   /** The open socket's ping tick, re-armed when the period changes. */
   let pingTick: (() => void) | null = null;
+  /** A one-off wait to the first ping at a new period. */
+  let pingKick: unknown = null;
+  /** When the current socket last pinged. */
+  let lastPingAt = -Infinity;
   let attempt = 0;
   let openedAt: number | null = null;
   let refusedUrlLogged: string | null = null;
-  let wrongUrlRun = 0;
   let connectedLogged = false;
   let failingLogged = false;
   /** Set while waiting for a new credential after a refusal. */
@@ -157,6 +155,7 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
 
   function stopPing(): void {
     if (pingTimer !== null) { deps.clearInterval(pingTimer); pingTimer = null; }
+    if (pingKick !== null) { deps.clearTimeout(pingKick); pingKick = null; }
     pingTick = null;
   }
 
@@ -186,43 +185,26 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
     return true;
   }
 
-  async function readWsUrl(c: DeviceCredentials): Promise<string | null> {
-    try {
-      const res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/health`, { redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
-      const body = await readJsonCapped(res, MAX_HEALTH_BYTES) as { wsUrl?: unknown } | null;
-      const url = body?.wsUrl;
-      return typeof url === 'string' && /^wss?:\/\//.test(url) ? url : null;
-    } catch {
-      return null;
-    }
-  }
-
   async function connect(): Promise<void> {
     if (stopped) return;
     const c = gate.creds();
     if (!c || gate.isRefused(c.credential)) { waitingForCredential = waitingForCredential || !!c; schedule(REFUSED_RECHECK_MS); return; }
     if (waitingForCredential) {
       // A new credential after a refusal: the sync pulls with it at once.
-      waitingForCredential = false; attempt = 0; wsUrl = null;
+      waitingForCredential = false; attempt = 0;
       gate.credentialChanged();
     }
-    if (wsUrl === null) {
-      wsUrl = await readWsUrl(c);
-      if (stopped) return;
-      if (wsUrl === null) { failOnce('the cloud /health gave no websocket URL'); schedule(backoffMs()); return; }
-    }
+    // Not offered (yet): no socket. configure() connects when an offer comes.
+    if (wsUrl === null) return;
     const url = wsUrl;
     const why = wsUrlRefusal(url, c.server);
     if (why) {
-      // Loud, once per URL; the credential is never sent. /health is read again after the backoff.
+      // Loud, once per URL; the credential is never sent. A new offer brings another URL.
       if (refusedUrlLogged !== url) deps.log(`cloud secret sync refused to connect: ${why}`);
       refusedUrlLogged = url;
-      wsUrl = null;
-      schedule(backoffMs());
       return;
     }
-    let lastPingAt = -Infinity;
+    lastPingAt = -Infinity;
     const ping = () => {
       // At most one ping per MIN_PING_GAP_MS on a socket: the cloud answers no
       // faster and closes a socket that keeps sending unanswered pings.
@@ -236,7 +218,6 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         // The backoff starts over only after the socket stays open (onEnd), so a
         // gateway that accepts and then closes at once still backs off.
         openedAt = now();
-        wrongUrlRun = 0;
         failingLogged = false;
         if (!connectedLogged) deps.log('cloud secret sync connected');
         connectedLogged = true;
@@ -278,10 +259,6 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
           schedule(REFUSED_RECHECK_MS);
           return;
         }
-        if (end.kind === 'dns' || (end.kind === 'http' && end.status >= 400 && end.status < 500)) {
-          wrongUrlRun++;
-          if (wrongUrlRun >= HEALTH_REREAD_AFTER) { wrongUrlRun = 0; wsUrl = null; }
-        }
         failOnce(end.kind === 'http' ? `websocket upgrade refused (HTTP ${end.status})` : end.kind === 'closed' ? 'websocket closed' : `websocket ${end.kind} failure`);
         schedule(backoffMs());
       },
@@ -291,13 +268,26 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
   }
 
   function health(): ChannelHealth {
-    const state = stopped ? 'stopped' : !started ? 'idle' : waitingForCredential ? 'refused' : socket !== null && openedAt !== null ? 'connected' : 'connecting';
+    const state = stopped ? 'stopped' : !started || wsUrl === null ? 'idle' : waitingForCredential ? 'refused' : socket !== null && openedAt !== null ? 'connected' : 'connecting';
     return { name: 'ws', state, lastHintAt };
   }
 
   return {
     name: 'pong',
+    kind: 'ws',
     start: () => { if (started || stopped) return; started = true; void connect(); },
+    configure: (offer) => {
+      const url = offer?.url ?? null;
+      if (stopped || url === wsUrl) return;
+      wsUrl = url;
+      // A new or withdrawn offer: drop the old socket; connect to the new URL now.
+      if (retryTimer !== null) { deps.clearTimeout(retryTimer); retryTimer = null; }
+      dropSocket();
+      attempt = 0;
+      failingLogged = false;
+      connectedLogged = false;
+      if (started && url !== null) void connect();
+    },
     stop: () => {
       stopped = true;
       if (retryTimer !== null) deps.clearTimeout(retryTimer);
@@ -307,13 +297,24 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
     onHint: (cb) => { hint = cb; },
     refresh: () => { recheck(); },
     setPingIntervalMs: (ms) => {
-      if (ms === pingEveryMs) return;
+      // In use while a websocket is offered (it pings from its next open on).
+      const pinging = wsUrl !== null;
+      if (ms === pingEveryMs) return pinging;
       pingEveryMs = ms;
-      // From the next ping on, on the same socket (no reconnect).
-      if (pingTimer !== null && pingTick !== null) {
-        deps.clearInterval(pingTimer);
-        pingTimer = deps.setInterval(pingTick, ms);
+      // On the same socket (no reconnect), timed from the last ping, so a
+      // period that keeps changing can never push the next ping away for ever.
+      if (pingTick !== null) {
+        const tick = pingTick;
+        if (pingTimer !== null) { deps.clearInterval(pingTimer); pingTimer = null; }
+        if (pingKick !== null) deps.clearTimeout(pingKick);
+        pingKick = deps.setTimeout(() => {
+          pingKick = null;
+          if (pingTick !== tick) return;
+          tick();
+          if (pingTick === tick) pingTimer = deps.setInterval(tick, pingEveryMs);
+        }, Math.max(0, lastPingAt + ms - now()));
       }
+      return pinging;
     },
     health,
   };

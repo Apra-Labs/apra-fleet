@@ -13,6 +13,13 @@
  *    (cloud-device.ts, handed in through heartbeatFeed). Each hint is a
  *    changeSeq for cloud-change-tracker.ts; nothing here knows the transport.
  *    The refusal state is kept here and shared with the channels (ChannelGate).
+ *  - Which channels run is the cloud's offer in the authenticated heartbeat
+ *    reply (applyAdvert, readChannelAdvert), narrowed by cloud.changeChannel:
+ *    config can only remove an offered kind. The choice holds for one
+ *    advertisement rev and credential; a new rev, a new credential or a
+ *    restart chooses again. The websocket URL comes only from that reply,
+ *    so no socket opens before the first good heartbeat, and none at all
+ *    when the cloud offers no websocket. One socket at most.
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
  *    {changeSeq, manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
  *    valueVersion,expiresAt,updatedAt}]}
@@ -52,14 +59,13 @@ import { logSafe, readJsonCapped } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
-import { createHeartbeatChannel, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
+import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
 
 export { readJsonCapped };
 export {
-  HEALTH_REREAD_AFTER,
   MAX_FRAME_BYTES,
   RECONNECT_BASE_MS,
   RECONNECT_MAX_MS,
@@ -131,8 +137,11 @@ export interface CloudSecretSyncHandle {
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
   heartbeatFeed?(changeSeq: unknown): void;
-  /** The heartbeat reply's pingIntervalSec (raw; absent or invalid means the default). */
-  setPingInterval(pingIntervalSec: unknown): void;
+  /**
+   * The authenticated heartbeat reply's channel fields, raw (channels, wsUrl,
+   * pingIntervalSec): which channels run, the socket URL and the ping period.
+   */
+  applyAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): void;
 }
 
 function isEntry(e: unknown): e is CloudSecretEntry {
@@ -433,12 +442,46 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   let pingIntervalMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
   function setPingInterval(raw: unknown): void {
-    if (stopped) return;
     const ms = resolvePingIntervalMs(raw);
     if (ms === pingIntervalMs) return;
     pingIntervalMs = ms;
-    deps.log(`cloud secret sync: ping interval is now ${ms / 1000}s`);
-    for (const ch of channels) ch.setPingIntervalMs?.(ms);
+    let used = false;
+    for (const ch of channels) if (ch.setPingIntervalMs?.(ms)) used = true;
+    // Only when a channel pings with it (not on the heartbeat alone).
+    if (used) deps.log(`cloud secret sync: ping interval is now ${ms / 1000}s`);
+  }
+
+  /** The advertisement the current choice was made for: its rev (or source) and the credential. */
+  let chosenFor: string | null = null;
+  let offerLogged: string | null = null;
+  function applyAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): void {
+    if (stopped) return;
+    const advert = readChannelAdvert(reply);
+    // A channels object sticks per rev; the top-level fields have no rev, so they follow the offer itself.
+    const what = advert.source === 'channels' ? `rev ${advert.rev}` : JSON.stringify(advert.hint);
+    const key = `${advert.source}:${what}:${creds()?.credential ?? ''}`;
+    if (key !== chosenFor) {
+      // Rule: one choice per rev (and credential); a new one, or a restart, chooses again.
+      chosenFor = key;
+      let running = 0;
+      let wsAllowed = false;
+      let wsOffered = false;
+      for (const ch of channels) {
+        if (!ch.configure) { running++; continue; }
+        const offer = advert.hint.find((e) => e.kind === ch.kind) ?? null;
+        if (ch.kind === 'ws') { wsAllowed = true; wsOffered = offer !== null; }
+        try { ch.configure(offer); } catch { /* a channel never blocks the others */ }
+        if (offer) running++;
+      }
+      const state = running === 0 ? 'none' : wsAllowed && !wsOffered ? 'heartbeat-only' : 'ok';
+      if (state !== offerLogged) {
+        if (state === 'none') deps.log('cloud secret sync: the cloud offers no change channel that cloud.changeChannel allows; changes are picked up by the periodic pull only');
+        if (state === 'heartbeat-only') deps.log('cloud secret sync: the cloud offers no websocket; change hints come from the heartbeat only');
+      }
+      offerLogged = state;
+    }
+    // A fixed period from the deps (tests) is kept.
+    if (deps.pingIntervalMs === undefined) setPingInterval(advert.pingIntervalSec);
   }
 
   function stop(): void {
@@ -451,7 +494,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, setPingInterval, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
+  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
 }
 
 export interface MaybeStartDeps {

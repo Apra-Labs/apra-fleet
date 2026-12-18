@@ -1,7 +1,8 @@
 /**
  * Cloud device sync engine (src/services/cloud-secret-sync.ts) against a
  * local fake cloud: manifest ETag, a changeSeq announcement, value fetch and drop,
- * reconnect, the /health re-read rule, a refused credential, and the guard.
+ * reconnect, the socket URL from the heartbeat advertisement only, a refused
+ * credential, and the guard.
  * Fake values only; nothing reaches a real cloud.
  */
 import crypto from 'node:crypto';
@@ -10,7 +11,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  HEALTH_REREAD_AFTER,
   MAX_CHANGE_LINES,
   MAX_REPLY_BYTES,
   maybeStartCloudSecretSync,
@@ -68,6 +68,13 @@ function addSecret(id: string, name: string, value: string, extra: Partial<{ kin
   cloud.secrets.set(id, { id, name, value, kind: extra.kind ?? 'static', valueVersion: extra.valueVersion ?? 1, updatedAt: extra.updatedAt ?? now, expiresAt: null, refuse: extra.refuse });
 }
 
+/** Starts the sync and hands it what the first good heartbeat would: the cloud's websocket URL. */
+function startSync(d: CloudSecretSyncDeps, wsUrl: string = cloud.wsUrl): CloudSecretSyncHandle {
+  const h = startCloudSecretSync(d);
+  h.applyAdvert({ wsUrl });
+  return h;
+}
+
 const valueOf = (name: string) => {
   const hit = store.lookup(name);
   return hit.status === 'found' ? hit.value : undefined;
@@ -90,13 +97,17 @@ afterEach(async () => {
 });
 
 describe('manifest and values', () => {
-  it('reads wsUrl from /health, connects, pulls once on connect and fetches the value into memory', async () => {
+  it('pulls at start, fetches the value into memory, and connects only once the heartbeat offers the URL; never reads /health', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startCloudSecretSync(deps());
     expect(activeCloudSecretStore()).toBe(store);
     await until(() => valueOf('DB_PASS') !== undefined);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.upgrades).toBe(0);
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
+    await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 1);
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
-    expect(cloud.hits.health).toBe(1);
+    expect(cloud.hits.health).toBe(0);
     expect(cloud.hits.manifest).toBe(1);
     expect(cloud.hits.value.s1).toBe(1);
     expect(cloud.lastIfNoneMatch()).toBeUndefined();
@@ -105,7 +116,7 @@ describe('manifest and values', () => {
 
   it('sends the ETag back: an unchanged manifest is a 304 and fetches no value again', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
     await handle.pull();
     expect(cloud.hits.manifest).toBe(2);
@@ -116,7 +127,7 @@ describe('manifest and values', () => {
 
   it('a new changeSeq in a pong pulls again: a new valueVersion is fetched, a new secret too', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
     addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2 });
     addSecret('s2', 'API_KEY', `k-${MARK}`);
@@ -128,7 +139,7 @@ describe('manifest and values', () => {
 
   it('no second pull while changeSeq does not move (the periodic pull is 25 to 35 minutes away)', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
     await new Promise((r) => setTimeout(r, 300));
     expect(cloud.hits.manifest).toBe(1);
@@ -136,7 +147,7 @@ describe('manifest and values', () => {
 
   it('drops a value whose id leaves the manifest (a cloud delete or detach)', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined);
     cloud.secrets.delete('s1');
     cloud.signal();
@@ -148,7 +159,7 @@ describe('manifest and values', () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`, { refuse: 'not_linked' });
     addSecret('s2', 'POOL', 'p', { kind: 'pooled' });
     addSecret('s3', 'LIVE', 'l', { kind: 'live' });
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => cloud.hits.value.s1 === 1);
     await handle.pull();
     expect(valueOf('DB_PASS')).toBeUndefined();
@@ -159,42 +170,41 @@ describe('manifest and values', () => {
 });
 
 describe('socket', () => {
-  it('reconnects after the socket drops and pings at once; no pull while changeSeq is unchanged; /health is not re-read', async () => {
+  it('reconnects after the socket drops and pings at once; no pull while changeSeq is unchanged; /health is never read', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1 && cloud.hits.pongs === 1);
     cloud.dropSockets();
     await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 2);
     await new Promise((r) => setTimeout(r, 100));
     expect(cloud.hits.manifest).toBe(1);
     expect(cloud.hits.upgrades).toBe(2);
-    expect(cloud.hits.health).toBe(1);
+    expect(cloud.hits.health).toBe(0);
     // A change made while the socket was down is seen at the reconnect ping.
     cloud.bump();
     cloud.dropSockets();
     await until(() => cloud.hits.manifest === 2);
   });
 
-  it(`re-reads /health only after ${HEALTH_REREAD_AFTER} upgrades refused with a 4xx in a row`, async () => {
-    cloud.rejectUpgrade(404);
-    handle = startCloudSecretSync(deps());
-    await until(() => cloud.hits.health === 2);
-    // Read once at start (no upgrade yet), then again after exactly the run of refused upgrades.
-    expect(cloud.hits.upgradesAtHealth).toEqual([0, HEALTH_REREAD_AFTER]);
-    cloud.rejectUpgrade(0);
-    await until(() => cloud.openSockets() === 1 && cloud.hits.manifest === 1);
-    expect(cloud.hits.health).toBe(2);
+  it('a /health that names another websocket is never used: the socket goes only to the advertised URL', async () => {
+    cloud.setHealthWsUrl('ws://127.0.0.1:9/poisoned');
+    const opened: string[] = [];
+    handle = startSync(deps({ openSocket: (url, hd, h) => { opened.push(url); return realOpenSocket(url, hd, h); } }));
+    await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 1);
+    // Reconnects (where the old code re-read /health) still use the advertised URL.
+    cloud.dropSockets();
+    await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 2);
+    cloud.dropSockets();
+    await until(() => cloud.openSockets() === 1 && cloud.hits.pongs === 3);
+    expect(opened).toEqual([cloud.wsUrl, cloud.wsUrl, cloud.wsUrl]);
+    expect(cloud.hits.health).toBe(0);
   });
 
-  it('a DNS failure counts toward the re-read; a plain network drop does not', async () => {
-    const ends: Array<'dns' | 'network'> = ['network', 'network', 'network', 'dns', 'dns', 'dns'];
+  it('DNS and network failures keep retrying the advertised URL with backoff; /health is never read', async () => {
+    const ends: Array<'dns' | 'network'> = ['network', 'dns', 'dns', 'dns', 'network'];
     const opened: string[] = [];
-    let healthHits = 0;
-    const fetchSpy = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) { healthHits++; return new Response(JSON.stringify({ wsUrl: 'wss://ws.example.test/' }), { status: 200 }); }
-      return new Response('{}', { status: 500 });
-    });
-    handle = startCloudSecretSync(deps({
+    const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => globalThis.fetch(url, init));
+    handle = startSync(deps({
       fetch: fetchSpy as unknown as typeof fetch,
       openSocket: (url: string, _h: Record<string, string>, h: SocketHandlers) => {
         opened.push(url);
@@ -202,15 +212,15 @@ describe('socket', () => {
         setTimeout(() => (end ? h.onEnd({ kind: end }) : h.onOpen()), 1);
         return { send: () => {}, close: () => {} };
       },
-    }));
-    await until(() => opened.length === 7);
-    // 3 network failures: no re-read. 3 DNS failures: one re-read before the 7th attempt.
-    expect(healthHits).toBe(2);
+    }), 'wss://ws.example.test/');
+    await until(() => opened.length === 6);
+    expect(new Set(opened)).toEqual(new Set(['wss://ws.example.test/']));
+    expect(fetchSpy.mock.calls.some(([u]) => String(u).endsWith('/health'))).toBe(false);
   });
 
   it('a 401 on the upgrade stops the sync until the credential changes', async () => {
     creds = { ...creds, credential: 'revoked' };
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => logs.some((l) => l.includes('refused (401)')));
     await new Promise((r) => setTimeout(r, 50));
     const upgrades = cloud.hits.upgrades;
@@ -224,7 +234,7 @@ describe('socket', () => {
 
   it('stop() closes the socket and forgets every value', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
     handle.stop();
     handle = null;
@@ -243,7 +253,7 @@ describe('change detection (changeSeq)', () => {
     const sent: string[] = [];
     let tickFn: (() => void) | null = null;
     let handlers: SocketHandlers | null = null;
-    handle = startCloudSecretSync(deps({
+    handle = startSync(deps({
       now: () => t,
       setInterval: (fn, ms) => { intervals.push(ms); tickFn = fn; return 1; },
       clearInterval: () => {},
@@ -265,7 +275,7 @@ describe('change detection (changeSeq)', () => {
 
   it('a pong with the handled changeSeq pulls nothing; a different one (higher or lower) pulls', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && pongs() === 1);
     await handle.pull();
     const m = cloud.hits.manifest;
@@ -281,7 +291,7 @@ describe('change detection (changeSeq)', () => {
 
   it('frames other than a pong, and malformed pongs, pull nothing: the old changed frame is ignored', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && pongs() === 1);
     await handle.pull();
     const m = cloud.hits.manifest;
@@ -292,7 +302,7 @@ describe('change detection (changeSeq)', () => {
 
   it('the heartbeat reply announces too: a new changeSeq pulls, the handled one does not', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     const m = cloud.hits.manifest;
     handle.announce(cloud.changeSeq(), 'heartbeat');
@@ -306,7 +316,7 @@ describe('change detection (changeSeq)', () => {
 
   it('records the changeSeq of a 304 from X-Change-Seq: the same value announced again pulls nothing', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     const seq = cloud.bump();
     handle.announce(seq, 'heartbeat');
@@ -322,7 +332,7 @@ describe('change detection (changeSeq)', () => {
 
   it('a manifest older than the announced changeSeq is pulled again shortly (rule 4)', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     const m = cloud.hits.manifest;
     cloud.setManifestSeqLag(1);
@@ -335,7 +345,7 @@ describe('change detection (changeSeq)', () => {
 
   it('a 429 on the manifest is not handled and backs off: logged, and no immediate retry', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     cloud.faults.push({ route: 'manifest', mode: 'status', status: 429, code: 'throttled' });
     const m = cloud.hits.manifest;
@@ -350,7 +360,7 @@ describe('change detection (changeSeq)', () => {
 
   it('a 429 on a value fetch ends the pull unhandled: the next announcement of the same value pulls again', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     cloud.faults.push({ route: 'value', mode: 'status', status: 429, code: 'throttled' });
     await handle.firstPull;
     expect(valueOf('DB_PASS')).toBeUndefined();
@@ -360,7 +370,7 @@ describe('change detection (changeSeq)', () => {
   it('a changed credential reconnects with the new one at the next ping tick and pings at once', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'renewed-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ pingIntervalMs: 40 }));
+    handle = startSync(deps({ pingIntervalMs: 40 }));
     await until(() => pongs() === 1 && valueOf('DB_PASS') !== undefined);
     creds = { ...creds, credential: 'renewed-credential' };
     await until(() => cloud.upgradeAuth.includes('Bearer renewed-credential') && pongs() === 2);
@@ -376,7 +386,7 @@ describe('change detection: jitter and re-join', () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     // Timers of 1 s or more (the change wait, the periodic pull) are held and fired by hand.
     const held: Array<{ fn: () => void; ms: number; done: boolean }> = [];
-    handle = startCloudSecretSync(deps({
+    handle = startSync(deps({
       random: () => 0.99,
       setTimeout: (fn, ms) => { if (ms >= 1000) { const t = { fn, ms, done: false }; held.push(t); return t; } return setTimeout(fn, ms); },
       clearTimeout: (h) => { if (h && typeof h === 'object' && 'done' in (h as object)) (h as { done: boolean }).done = true; else clearTimeout(h as ReturnType<typeof setTimeout>); },
@@ -398,7 +408,7 @@ describe('change detection: jitter and re-join', () => {
   it('a re-join (new credential, other workspace) drops the old values at once and pulls with the new credential', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ pingIntervalMs: 40 }));
+    handle = startSync(deps({ pingIntervalMs: 40 }));
     await until(() => valueOf('DB_PASS') !== undefined && cloud.hits.pongs === 1);
     const m = cloud.hits.manifest;
     // The new workspace's manifest route is unknown to the fake (404): nothing
@@ -416,7 +426,7 @@ describe('change detection: jitter and re-join', () => {
   it('the first manifest request under a new credential sends no If-None-Match, and the new marker is compared from scratch', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'renewed-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ pingIntervalMs: 40 }));
+    handle = startSync(deps({ pingIntervalMs: 40 }));
     await until(() => valueOf('DB_PASS') !== undefined && cloud.hits.pongs === 1);
     await handle.pull();
     expect(cloud.manifestRequests.at(-1)?.ifNoneMatch).toMatch(/^"/);
@@ -430,7 +440,7 @@ describe('change detection: jitter and re-join', () => {
   it('a re-join without an open socket also drops the old values at the next pull', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
     creds = { ...creds, workspaceId: 'ws-other', credential: 'rejoined-credential' };
@@ -444,7 +454,7 @@ describe('change detection: jitter and re-join', () => {
       if (url.endsWith('/value')) return new Response(JSON.stringify({ kind: 'pooled', values: ['a'] }), { status: 200 });
       return globalThis.fetch(url, init);
     });
-    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch, openSocket: () => ({ send: () => {}, close: () => {} }) }));
+    handle = startSync(deps({ fetch: fetchSpy as unknown as typeof fetch, openSocket: () => ({ send: () => {}, close: () => {} }) }));
     await handle.firstPull;
     const m = cloud.hits.manifest;
     for (let i = 0; i < 3; i++) handle.announce(cloud.changeSeq(), 'heartbeat');
@@ -459,7 +469,7 @@ describe('change detection: jitter and re-join', () => {
       if (url.endsWith('/value')) return new Response('', { status: 404 });
       return globalThis.fetch(url, init);
     });
-    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    handle = startSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
     await until(() => logs.some((l) => l.includes('NOCODE: value refused')));
     expect(logs).toContain('cloud secret NOCODE: value refused (HTTP 404)');
     expect(logs.some((l) => l.includes('(null)'))).toBe(false);
@@ -471,7 +481,7 @@ describe('change detection: jitter and re-join', () => {
       if (url.endsWith('/value')) return new Response(JSON.stringify({ error: { code: 'expired\r\ncloud secret FORGED' } }), { status: 404 });
       return globalThis.fetch(url, init);
     });
-    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    handle = startSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
     await until(() => logs.some((l) => l.includes('CODED: value refused')));
     for (const l of logs) expect(l).not.toMatch(/[\r\n]/);
     expect(logs.some((l) => l.startsWith('cloud secret FORGED'))).toBe(false);
@@ -481,7 +491,7 @@ describe('change detection: jitter and re-join', () => {
 describe('log hygiene', () => {
   it(`per-secret change lines are capped at ${MAX_CHANGE_LINES}, then one count line`, async () => {
     for (let i = 0; i < MAX_CHANGE_LINES + 5; i++) addSecret(`c${i}`, `CAP_${i}`, `v-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => logs.some((l) => l.includes('more secret changes not listed')));
     expect(logs.filter((l) => /^cloud secret CAP_\d+ \(c\d+\) added/.test(l))).toHaveLength(MAX_CHANGE_LINES);
     expect(logs).toContain('cloud secret sync: 5 more secret changes not listed');
@@ -489,7 +499,7 @@ describe('log hygiene', () => {
 
   it('CR, LF and control characters in cloud names and ids never reach a log line raw', async () => {
     cloud.secrets.set('id\r\nX', { id: 'id\r\nX', name: 'EVIL\r\ncloud secret FORGED added\u0007', value: `v-${MARK}`, kind: 'static', valueVersion: 1, updatedAt: now, expiresAt: null, networkPolicy: 'bogus' });
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => logs.some((l) => l.includes('EVIL')) && logs.some((l) => l.includes('does not know')));
     for (const l of logs) expect(l).not.toMatch(/[\r\n\u0007]/);
     expect(logs.some((l) => l.startsWith('cloud secret FORGED'))).toBe(false);
@@ -512,25 +522,24 @@ describe('transport hardening', () => {
 
   it('a ws:// URL from a non-local cloud is refused loudly and the credential is never sent', async () => {
     const opened: string[] = [];
-    const fetchSpy = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) return new Response(JSON.stringify({ wsUrl: 'ws://ws.example.test/' }), { status: 200 });
-      return new Response('{}', { status: 500 });
-    });
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 500 }));
     creds = { ...creds, server: 'https://api.example.test' };
-    handle = startCloudSecretSync(deps({
+    handle = startSync(deps({
       fetch: fetchSpy as unknown as typeof fetch,
       openSocket: (url: string) => { opened.push(url); return { send: () => {}, close: () => {} }; },
-    }));
-    await until(() => fetchSpy.mock.calls.filter(([u]) => String(u).endsWith('/health')).length >= 3);
+    }), 'ws://ws.example.test/');
+    await handle.firstPull;
+    handle.applyAdvert({ wsUrl: 'ws://ws.example.test/' });
+    await new Promise((r) => setTimeout(r, 150));
     expect(opened).toEqual([]);
-    // The only other request is the start pull, over https.
-    expect(fetchSpy.mock.calls.every(([u]) => String(u).endsWith('/health') || String(u).startsWith('https://api.example.test/'))).toBe(true);
+    // The only request is the start pull, over https.
+    expect(fetchSpy.mock.calls.every(([u]) => String(u).startsWith('https://api.example.test/'))).toBe(true);
     expect(logs.filter((l) => l.includes('refused to connect') && l.includes('not wss://'))).toHaveLength(1);
   });
 
   it('a gateway that accepts and then closes at once is retried with growing backoff, not in a tight loop', async () => {
     cloud.closeOnAccept(true);
-    handle = startCloudSecretSync(deps({ reconnectBaseMs: 50, reconnectMaxMs: 5000 }));
+    handle = startSync(deps({ reconnectBaseMs: 50, reconnectMaxMs: 5000 }));
     await new Promise((r) => setTimeout(r, 700));
     // Delays 25, 50, 100, 200, 400 ms (jitter 0): at most about 5 upgrades; a reset on open would give 20+.
     expect(cloud.hits.upgrades).toBeGreaterThanOrEqual(2);
@@ -540,11 +549,12 @@ describe('transport hardening', () => {
   it('every authenticated request refuses redirects', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     const seen: Array<{ url: string; redirect?: string }> = [];
-    handle = startCloudSecretSync(deps({
+    handle = startSync(deps({
       fetch: (async (url: string, init?: RequestInit) => { seen.push({ url, redirect: init?.redirect }); return globalThis.fetch(url, init); }) as unknown as typeof fetch,
     }));
     await until(() => valueOf('DB_PASS') !== undefined);
-    expect(seen.length).toBeGreaterThanOrEqual(3);
+    // The manifest and the value (no /health read).
+    expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(seen.every((r) => r.redirect === 'error')).toBe(true);
   });
 
@@ -552,18 +562,15 @@ describe('transport hardening', () => {
     const big = JSON.stringify({ manifestVersion: 'x', secrets: [{ id: 'a', name: 'BIG', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: 1, pad: 'p'.repeat(MAX_REPLY_BYTES) }] });
     expect(await readJsonCapped(new Response(big), MAX_REPLY_BYTES)).toBeNull();
     expect(await readJsonCapped(new Response('{"a":1}'), MAX_REPLY_BYTES)).toEqual({ a: 1 });
-    const fetchSpy = vi.fn(async (url: string) => {
-      if (url.endsWith('/health')) return new Response(JSON.stringify({ wsUrl: cloud.wsUrl }), { status: 200 });
-      return new Response(big, { status: 200 });
-    });
-    handle = startCloudSecretSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
+    const fetchSpy = vi.fn(async () => new Response(big, { status: 200 }));
+    handle = startSync(deps({ fetch: fetchSpy as unknown as typeof fetch }));
     await until(() => logs.some((l) => l.includes('manifest reply was not understood')));
     expect(store.lookup('BIG').status).toBe('none');
   });
 
   it('a websocket frame above the cap closes the socket instead of being read', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
-    handle = startCloudSecretSync(deps());
+    handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
     cloud.sendRaw('x'.repeat(70 * 1024));
     await until(() => cloud.hits.upgrades === 2);

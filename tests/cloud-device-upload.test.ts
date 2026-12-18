@@ -105,10 +105,16 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
+/** Starts the sync and hands it what the first good heartbeat would: the cloud's websocket URL. */
+function startSync(d: CloudSecretSyncDeps): CloudSecretSyncHandle {
+  const h = startCloudSecretSync(d);
+  h.applyAdvert({ wsUrl: cloud.wsUrl });
+  return h;
+}
+
 /** Starts the sync and waits for the first pull (and its upload pass) to finish. */
 async function start(up: DeviceUploader | null = uploader()): Promise<CloudSecretSyncHandle> {
-  handle = startCloudSecretSync(deps(up));
-  await until(() => cloud.hits.health >= 1);
+  handle = startSync(deps(up));
   await handle.firstPull;
   return handle;
 }
@@ -117,7 +123,6 @@ async function start(up: DeviceUploader | null = uploader()): Promise<CloudSecre
 async function restart(up?: DeviceUploader | null): Promise<void> {
   handle?.stop();
   store = newStore();
-  cloud.hits.health = 0;
   await start(up === undefined ? uploader() : up);
 }
 
@@ -858,7 +863,7 @@ describe('manifest policy and scope apply to every cloud secret', () => {
 
   it('a policy tightened in the dashboard takes effect at the next changeSeq pull, without a restart', async () => {
     dash('d6', 'TIGHTEN_CLOUD', { networkPolicy: 'allow' });
-    handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
+    handle = startSync(deps(null, { openSocket: realOpenSocket }));
     await until(() => store.lookup('TIGHTEN_CLOUD').status === 'found' && (store.lookup('TIGHTEN_CLOUD') as { value?: string }).value !== undefined);
     expect(await resolveCommandSecret('TIGHTEN_CLOUD', 'x')).toMatchObject({ meta: { network_policy: 'allow' } });
     (cloud.secrets.get('d6') as any).networkPolicy = 'deny';
@@ -867,12 +872,12 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     cloud.signal();
     await until(() => (store.manifestNamed('TIGHTEN_CLOUD')[0]?.entry as any)?.networkPolicy === 'deny');
     expect(await resolveCommandSecret('TIGHTEN_CLOUD', 'x')).toHaveProperty('denied');
-    expect(cloud.hits.health).toBe(1);
+    expect(cloud.hits.health).toBe(0);
   });
 
   it('logs the changeSeq difference, the new manifest and each secret change (names, ids, policies; never the value); nothing per-secret when unchanged', async () => {
     dash('d10', 'OBSERVED', { networkPolicy: 'allow' });
-    handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
+    handle = startSync(deps(null, { openSocket: realOpenSocket }));
     await until(() => logs.some((l) => l.startsWith('cloud secret OBSERVED (d10) added: policy allow, members all')));
     expect(logs.some((l) => /^cloud secret sync: new manifest [0-9a-f]{32} \(1 secrets\)$/.test(l))).toBe(true);
     await until(() => cloud.hits.pongs >= 1);
@@ -1044,7 +1049,7 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other' });
     memberScoped('LATER_M', ['m-new']);
-    handle = startCloudSecretSync(deps(uploader(), { openSocket: realOpenSocket }));
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
     await until(() => cloud.hits.bootstrap === 1 && rec()?.refused === 'name_taken');
     await until(() => store.lookup('LATER_M').status === 'found');
     expect(await resolveCommandSecret('LATER_M', 'alice')).toHaveProperty('denied');
@@ -1055,7 +1060,7 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     await until(() => rec()?.cloudId === 'm-new');
     expect(cloud.hits.bootstrap).toBe(2);
     expect(await resolveCommandSecret('LATER_M', 'alice')).toMatchObject({ plaintext: VALUE });
-    expect(cloud.hits.health).toBe(1);
+    expect(cloud.hits.health).toBe(0);
   });
 });
 
