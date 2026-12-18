@@ -948,7 +948,46 @@ function launchWizardClient(cfg) {
     var nameInput = byId('launch-name');
     var branchInput = byId('launch-branch');
     var baseInput = byId('launch-base');
+    // The supervisor's generateSprintName command (POST /api/commands/...)
+    // names the selection. The title-based default fills the field at once;
+    // the command's answer replaces it when it arrives, only while the
+    // operator has not edited the name and the selection is unchanged. Any
+    // error keeps the title-based default.
+    var generated = null;
+    var generatedFor = '';
+    function selectionKey() { return selectedRoots.join(','); }
+    function requestGeneratedName() {
+        var key = selectionKey();
+        if (!key || key === generatedFor) return;
+        generatedFor = key;
+        var beads = selectedRoots.slice(0, 100).map(function (id) {
+            var t = knownTasks[id] || {};
+            var b = { id: id };
+            if (typeof t.title === 'string' && t.title) b.title = t.title.slice(0, 200);
+            if (typeof t.issue_type === 'string' && t.issue_type) b.type = t.issue_type.slice(0, 40);
+            if (typeof t.priority === 'number' && Math.floor(t.priority) === t.priority) b.priority = t.priority;
+            return b;
+        });
+        fetch('/api/commands/generateSprintName', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ v: 1, args: { beads: beads } }),
+        }).then(function (res) {
+            return res.ok ? res.json() : null;
+        }).then(function (res) {
+            if (!res || selectionKey() !== key) return;
+            var name;
+            try { name = validateSprintName(res.name); } catch (e) { name = undefined; }
+            if (!name) return;
+            var wasSuggested = !nameTouched;
+            generated = { key: key, name: name, description: typeof res.description === 'string' ? res.description : '' };
+            var desc = byId('launch-name-desc');
+            if (desc) { desc.textContent = generated.description; desc.hidden = !generated.description; }
+            if (wasSuggested) refreshDefaults();
+        }).catch(function () { /* keep the title-based default */ });
+    }
     function suggestedName() {
+        if (generated && generated.key === selectionKey()) return generated.name;
         return defaultSprintName(selectedRoots.map(function (id) {
             return { id: id, title: knownTasks[id] && knownTasks[id].title };
         }));
@@ -961,6 +1000,9 @@ function launchWizardClient(cfg) {
         byId('launch-name-count').textContent = nameInput.value.trim().length + ' / ' + cfg.nameMax;
     }
     function refreshDefaults() {
+        requestGeneratedName();
+        var desc = byId('launch-name-desc');
+        if (desc && !(generated && generated.key === selectionKey())) { desc.textContent = ''; desc.hidden = true; }
         if (!nameTouched) nameInput.value = suggestedName();
         if (!branchTouched) branchInput.value = derivedBranch(nameInput.value.trim());
         byId('launch-branch-hint').textContent = branchTouched
@@ -1468,6 +1510,7 @@ export function renderLaunchFormHtml() {
         field('launch-name', 'Sprint name',
             '<input id="launch-name" type="text" maxlength="' + SPRINT_NAME_MAX_LENGTH + '" autocomplete="off" aria-describedby="launch-name-hint-wrap launch-err-name"/>',
             '<span>Suggested from the selected beads. <button type="button" id="launch-name-reset" class="lw-link-btn">Use suggestion</button></span><span id="launch-name-count"></span>', 'name') +
+        '<p class="lw-hint" id="launch-name-desc" hidden></p>' +
         '<div class="lw-field-row">' +
         field('launch-branch', 'Branch',
             '<input id="launch-branch" type="text" autocomplete="off" spellcheck="false" placeholder="feat/my-topic" aria-describedby="launch-branch-hint-wrap launch-err-branch"/>',

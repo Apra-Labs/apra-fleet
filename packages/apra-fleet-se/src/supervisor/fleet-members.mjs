@@ -225,6 +225,70 @@ export async function executeFleetCommand(opts = {}) {
 }
 
 /**
+ * Runs one self-contained LLM prompt on one member via execute_prompt, over
+ * the same SHORT-LIVED MCP connection pattern as executeFleetCommand() above.
+ * Used by supervisor commands (commands/fleet-prompt.mjs) that need a short
+ * LLM answer. Always a fresh session (resume: false), one turn, bounded by
+ * `maxTotalS` on the server (so a client-side give-up does not leave the job
+ * running) and by `timeoutMs`/`signal` on the client.
+ *
+ * Never throws: resolves `{ ok: true, text }` (the reply text) or
+ * `{ ok: false, error }`.
+ *
+ * @param {{ member: string, prompt: string, model?: string, maxTotalS?: number,
+ *   timeoutMs?: number, signal?: AbortSignal,
+ *   resolveConnection?: () => Promise<{ mode: string, url?: string, reason?: string }> }} opts
+ * @returns {Promise<{ ok: boolean, text?: string, error?: string }>}
+ */
+export async function executeFleetPrompt(opts = {}) {
+    const { member, prompt, model, maxTotalS = 25, timeoutMs, signal, resolveConnection } = opts;
+    if (typeof resolveConnection !== 'function') {
+        throw new TypeError('executeFleetPrompt requires a resolveConnection() collaborator');
+    }
+    if (!member || !prompt) throw new TypeError('executeFleetPrompt requires a member and a prompt');
+
+    let connection;
+    try {
+        connection = await resolveConnection();
+    } catch (err) {
+        return { ok: false, error: `could not resolve fleet server connection: ${errorText(err)}` };
+    }
+    if (!connection || connection.mode !== 'http') {
+        return { ok: false, error: `no reachable fleet HTTP singleton (${connection && connection.reason})` };
+    }
+
+    const transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
+    try {
+        await transport.start();
+        const fleetApi = new ApraFleet(new McpClient(transport));
+        const res = await fleetApi.executePrompt({
+            member_name: member,
+            prompt,
+            resume: false,
+            max_turns: 1,
+            max_total_s: maxTotalS,
+            ...(model ? { model } : {}),
+            ...(timeoutMs ? { timeoutMs } : {}),
+            ...(signal ? { signal } : {}),
+        });
+        const sc = res && res.structuredContent;
+        const text = res && Array.isArray(res.content)
+            ? res.content.map((c) => (c && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n')
+            : '';
+        if (!res || res.isError || (sc && sc.isError)) {
+            const reason = sc && typeof sc.reason === 'string' ? ` (${sc.reason})` : '';
+            return { ok: false, error: `execute_prompt failed${reason}: ${text.slice(0, 300) || 'no detail'}` };
+        }
+        if (sc && typeof sc.response === 'string') return { ok: true, text: sc.response };
+        return { ok: false, error: 'execute_prompt returned no response text' };
+    } catch (err) {
+        return { ok: false, error: `execute_prompt failed on member '${member}': ${errorText(err)}` };
+    } finally {
+        try { await transport.close(); } catch { /* best-effort teardown */ }
+    }
+}
+
+/**
  * Shared short-lived-connection tool call for registerFleetMember() /
  * updateFleetMember() below (same pattern as executeFleetCommand above).
  * Never throws: resolves `{ ok: true, output }` or `{ ok: false, error }`.
