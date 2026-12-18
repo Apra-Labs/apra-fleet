@@ -640,6 +640,12 @@ export function defaultBuildVersion() {
  *     Looks up the root beads' titles for the default sprint name (used
  *     only when the launch body has no `name`). Absent, or failing, the
  *     default name is built from the bead ids instead -- never a refusal.
+ *   generateSprintName?: (beads: Array<{ id: string, title?: string }>, opts: { excludeMembers: string[] }) => Promise<{ name: string, description: string, source: string }>,
+ *     The generateSprintName command (commands/generate-sprint-name.mjs),
+ *     used for the name when the launch body has none. It always answers
+ *     (its own default strategy on any LLM failure); should it still throw
+ *     or return an unusable name, the title-based default is used. Absent
+ *     -> the title-based default (sprint-name.mjs defaultSprintName).
  * }} deps
  */
 // Every top-level key POST /api/sprints accepts (incl. aliases issue/target_issue,
@@ -685,7 +691,8 @@ export function createSprintController(deps = {}) {
     // The default sprint name (sprint-name.mjs defaultSprintName) for a launch
     // whose body has no `name`: the root beads' titles when they can be read,
     // else their ids. Best effort -- a lookup failure never refuses a launch.
-    const defaultNameFor = async (issueIds) => {
+    const generateSprintName = typeof deps.generateSprintName === 'function' ? deps.generateSprintName : null;
+    const defaultNameFor = async (issueIds, launchMembers = []) => {
         let titles = null;
         if (beadTitles) {
             try { titles = await beadTitles(issueIds); } catch { titles = null; }
@@ -695,7 +702,17 @@ export function createSprintController(deps = {}) {
             const t = titles instanceof Map ? titles.get(id) : titles[id];
             return typeof t === 'string' ? t : '';
         };
-        return defaultSprintName(issueIds.map((id) => ({ id, title: titleOf(id) }))) || null;
+        const beads = issueIds.map((id) => ({ id, title: titleOf(id) || undefined }));
+        if (generateSprintName) {
+            try {
+                const generated = await generateSprintName(beads, { excludeMembers: launchMembers });
+                const name = validateSprintName(generated && generated.name);
+                if (name) return name;
+            } catch (err) {
+                console.warn(`[api] generateSprintName failed (${(err && err.message) || err}); using the default title-based name`);
+            }
+        }
+        return defaultSprintName(beads) || null;
     };
     const beadsSummaryForLaunch = () => {
         if (!beadsIdentity || typeof beadsIdentity.get !== 'function') return null;
@@ -998,6 +1015,14 @@ export function createSprintController(deps = {}) {
         }
         const unreservable = membersListRaw !== undefined ? unreservableMemberNamesFromList(membersListRaw) : new Set();
         const union = memberUnion(members, roleMap, unreservable);
+        // The sprint's human-readable name: the request's, else one from
+        // generateSprintName (an LLM call of up to 30 s when a naming member
+        // is configured). Resolved HERE, before the stale-holder release and
+        // the overlap guards, so nothing slow sits between the guards and the
+        // ledger claim (launch() holds no lock; a slow step there would widen
+        // the window in which two overlapping launches both pass the guard).
+        // A launch refused below pays at most one cheap prompt.
+        const name = requestedName ?? await defaultNameFor(issueIds, union);
         // apra-fleet-ymf.1: issueRoots is the SPLIT array of individual ids
         // (never the raw comma-joined string) -- the same shape the CLI path
         // already feeds runner.js's targetIssues, and what the ledger schema,
@@ -1148,10 +1173,6 @@ export function createSprintController(deps = {}) {
         // agree on one identity for this launch instead of the child falling
         // back to reusing the (relaunch-shared) branch name.
         const sprintId = generateSprintId(issue);
-        // The sprint's human-readable name: the request's, else a default
-        // from the root beads (after every guard above, so a refused launch
-        // never pays for the title lookup).
-        const name = requestedName ?? await defaultNameFor(issueIds);
 
         // Forward the per-request goal straight into the child argv (buildSprintArgv
         // pushes `--goal <goal>` when goal !== undefined).

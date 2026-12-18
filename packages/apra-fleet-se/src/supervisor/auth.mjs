@@ -103,6 +103,8 @@ export const ROUTE_POLICY = Object.freeze([
     { method: 'GET', path: '/api/backlog', min: 'operator' },
     { method: 'GET', path: '/api/backlog/tasks', min: 'operator' },
     { method: 'GET', path: '/api/members', min: 'operator' },
+    // Supervisor commands (commands/index.mjs), e.g. generateSprintName.
+    { method: 'POST', path: '/api/commands/:cmd', min: 'operator' },
     // Shutdown and force-release of member reservations.
     { method: 'POST', path: '/api/shutdown', min: 'admin' },
     { method: 'POST', path: '/api/reservations/:sprintId/force-release', min: 'admin' },
