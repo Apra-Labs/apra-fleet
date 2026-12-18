@@ -21,7 +21,7 @@ import {
   type CloudSecretSyncDeps,
   type CloudSecretSyncHandle,
 } from '../src/services/cloud-secret-sync.js';
-import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, type DeviceUploader } from '../src/services/cloud-device-upload.js';
+import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, type DeviceUploader } from '../src/services/cloud-device-upload.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { readUploadState, writeUploadState, emptyUploadState } from '../src/services/cloud-upload-state.js';
 import {
@@ -72,7 +72,7 @@ function uploader(over: Partial<Parameters<typeof createDeviceUploader>[0]> = {}
 }
 
 function newStore(): CloudSecretStore {
-  return new CloudSecretStore({ detachFile, uploadStateFile: stateFile, listAgents: () => agents });
+  return new CloudSecretStore({ detachFile, uploadStateFile: stateFile, listAgents: () => agents, joined: () => ({ deviceId: FAKE_DEVICE, workspaceId: FAKE_WS }) });
 }
 
 function deps(up: DeviceUploader | null, over: Partial<CloudSecretSyncDeps> = {}): CloudSecretSyncDeps {
@@ -996,6 +996,9 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
 });
 
 describe('stable ids: members, secrets and repositories are matched by id, never by name', () => {
+  function memberScoped(name: string, ids: string[]): void {
+    cloud.secrets.set(`s-${name}`, { id: `s-${name}`, name, kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now() + 60_000, expiresAt: null, networkPolicy: 'allow', deviceLinked: false, members: ids } as any);
+  }
   it('a member renamed here keeps the limit of a secret it uploaded (recorded as local member ids), also after a restart', async () => {
     agents = [localAgent('alice'), localAgent('bob')];
     credentialSet('KEEP_SCOPE', VALUE, true, 'deny', ['alice']);
@@ -1050,6 +1053,78 @@ describe('stable ids: members, secrets and repositories are matched by id, never
     expect(await resolveCommandSecret('DUP_NAME', 'alice')).toHaveProperty('denied');
     await handle!.pull();
     expect(logs.filter((l) => l.includes('cloud secret DUP_NAME: the manifest lists more than one secret of that name for this device (cloud ids dup-1,dup-2); the name is refused'))).toHaveLength(1);
+  });
+
+  it('two local members sharing a work folder: a cloud row for that folder this device did not create links neither', async () => {
+    const shared = path.join(tmp, 'shared');
+    agents = [localAgent('alice', { workFolder: shared } as Partial<Agent>), localAgent('bob', { workFolder: shared } as Partial<Agent>)];
+    cloud.members.set('m-shared', { id: 'm-shared', friendlyName: 'console-made', deviceId: FAKE_DEVICE, workFolder: shared });
+    memberScoped('SHARED_M', ['m-shared']);
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    await start();
+    await handle!.pull();
+    for (const a of agents) expect(a.cloudMember).toBeUndefined();
+    expect(readUploadState(stateFile).members['id-alice'].cloudId).toBeUndefined();
+    expect(readUploadState(stateFile).members['id-bob'].cloudId).toBeUndefined();
+    expect(await resolveCommandSecret('SHARED_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('SHARED_M', 'bob')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('member alice is NOT linked to the workspace (folder_taken): its work folder is shared by local members alice, bob'))).toHaveLength(1);
+  });
+
+  it('an upgrade state where two local members carry one cloud id: neither is linked, and a secret scoped to it reaches neither (also after a restart)', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    cloud.members.set('m-one', { id: 'm-one', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    memberScoped('ONE_M', ['m-one']);
+    const st = emptyUploadState();
+    st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-one' };
+    st.members['id-bob'] = { name: 'bob', sig: `bob\n${agents[1].workFolder}`, cloudId: 'm-one' };
+    writeUploadState(st, stateFile);
+    store = newStore();
+    // Before any pass: the store built from the files already links neither.
+    expect(store.manifestScope({ id: 's-ONE_M', name: 'ONE_M', deviceLinked: false, members: ['m-one'] } as any)).toEqual([]);
+    await start();
+    for (const a of agents) expect(a.cloudMember).toBeUndefined();
+    expect(await resolveCommandSecret('ONE_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('ONE_M', 'bob')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('local members alice, bob all claim workspace member m-one; NONE of them is linked'))).toHaveLength(1);
+    await restart();
+    expect(await resolveCommandSecret('ONE_M', 'bob')).toHaveProperty('denied');
+  });
+
+  it('a cloud link recorded for another device is ignored: the member is not linked by it and is sent as new', async () => {
+    agents = [localAgent('alice', { cloudMember: { id: 'm-old', deviceId: 'dev-other' } } as Partial<Agent>)];
+    memberScoped('OLD_DEV', ['m-old']);
+    await start();
+    expect(cloud.writes.filter((w) => w.route === 'members')).toHaveLength(1);
+    expect(agents[0].cloudMember!.deviceId).toBe(FAKE_DEVICE);
+    expect(agents[0].cloudMember!.id).not.toBe('m-old');
+    expect(await resolveCommandSecret('OLD_DEV', 'alice')).toHaveProperty('denied');
+  });
+
+  it('an upload state bound to another workspace (a re-join) is never reused: it starts over, bound to this join', async () => {
+    agents = [localAgent('alice')];
+    const st = emptyUploadState();
+    st.binding = { deviceId: FAKE_DEVICE, workspaceId: 'ws-old' };
+    st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-old' };
+    st.repositories['github.com/org/repo'] = { cloudId: 'r-old' };
+    writeUploadState(st, stateFile);
+    agents[0].gitRepos = ['https://github.com/org/repo'];
+    store = newStore();
+    await start();
+    const now = readUploadState(stateFile);
+    expect(now.binding).toEqual({ deviceId: FAKE_DEVICE, workspaceId: FAKE_WS });
+    expect(now.members['id-alice'].cloudId).toMatch(/^mem-/);
+    expect(now.repositories['github.com/org/repo'].cloudId).toMatch(/^repo-/);
+    expect(cloud.writes.filter((w) => w.route === 'members' || w.route === 'repositories')).toHaveLength(2);
+    expect(logs.filter((l) => l.includes('the upload state belongs to another device or workspace (a re-join); it starts over'))).toHaveLength(1);
+  });
+
+  it('folderKey: Windows paths fold case and separators; POSIX paths keep case', () => {
+    expect(folderKey('C:\\Work\\')).toBe(folderKey('c:/work'));
+    expect(folderKey('\\\\srv\\Share')).toBe(folderKey('//srv/share'));
+    expect(folderKey('/home/A')).not.toBe(folderKey('/home/a'));
+    expect(folderKey('/home/a/')).toBe(folderKey('/home/a'));
   });
 
   it('a repository is created or found by URL once, then held by its cloud id: another spelling of the URL is not sent again', async () => {

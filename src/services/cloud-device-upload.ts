@@ -69,6 +69,7 @@ import {
   cloudUploadStatePath,
   readUploadState,
   writeUploadState,
+  emptyUploadState,
   UploadStateUnreadableError,
   type CloudNetworkPolicy,
   type CloudUploadState,
@@ -104,6 +105,31 @@ export function folderKey(p: string): string {
   let s = p.replace(/\\/g, '/');
   if (s.length > 1) s = s.replace(/\/+$/, '');
   return /^[A-Za-z]:\//.test(s) || s.startsWith('//') ? s.toLowerCase() : s;
+}
+
+/**
+ * At join: the cloud's default member (join's `defaultMember`) is the local
+ * member in the default member folder. Its cloud id goes on that member's
+ * record right away. Exactly one local member in that folder is linked;
+ * several link none (logged loudly); none leaves it to the sync, which links
+ * by work folder when the member appears.
+ */
+export function linkJoinedDefaultMember(
+  defaultMemberId: string,
+  deviceId: string,
+  folder: string,
+  deps: { listAgents(): Agent[]; linkMember(localId: string, link: { id: string; deviceId: string }): void; log(msg: string): void; warn(msg: string): void },
+): 'linked' | 'none' | 'ambiguous' {
+  const want = folderKey(folder);
+  const here = deps.listAgents().filter((a) => a.agentType === 'local' && a.workFolder && folderKey(a.workFolder) === want);
+  if (here.length === 0) return 'none';
+  if (here.length > 1) {
+    deps.warn(`The workspace's default member was NOT linked: local members ${here.map((a) => a.friendlyName).join(', ')} share its folder ${folder}, so picking one would be a guess. Member-scoped cloud secrets stay denied to them until only one member uses that folder.`);
+    return 'ambiguous';
+  }
+  deps.linkMember(here[0].id, { id: defaultMemberId, deviceId });
+  deps.log(`Linked member ${here[0].friendlyName} to the workspace's default member.`);
+  return 'linked';
 }
 
 /** The 409 code of a member record refused as already taken and not mapped yet, else null. */
@@ -351,10 +377,38 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     return mine;
   }
 
-  /** The cloud id a local member is linked to on this device, if any (the local record first, then the upload state). */
-  function linkOf(c: DeviceCredentials, state: CloudUploadState, a: Agent): string | undefined {
+  /** Cloud ids more than one local member claims (this pass): none of those members is linked. */
+  let conflicted = new Set<string>();
+
+  /** The cloud id a local member claims on this device, if any (the local record first, then the upload state). */
+  function claimOf(c: DeviceCredentials, state: CloudUploadState, a: Agent): string | undefined {
     if (a.cloudMember && a.cloudMember.deviceId === c.deviceId && typeof a.cloudMember.id === 'string') return a.cloudMember.id;
     return state.members[a.id]?.cloudId;
+  }
+
+  /** The cloud id a local member is linked to: its claim, unless another local member claims the same id. */
+  function linkOf(c: DeviceCredentials, state: CloudUploadState, a: Agent): string | undefined {
+    const id = claimOf(c, state, a);
+    return id !== undefined && !conflicted.has(id) ? id : undefined;
+  }
+
+  /**
+   * Finds cloud ids claimed by more than one local member (an older version
+   * could map two members of one folder to one cloud member). None of them is
+   * linked: picking one would hand one member's scope to another. Logged loudly.
+   */
+  function findConflicts(c: DeviceCredentials, state: CloudUploadState, agents: Agent[]): void {
+    const claims = new Map<string, Agent[]>();
+    for (const a of agents) {
+      const id = claimOf(c, state, a);
+      if (id !== undefined) claims.set(id, [...(claims.get(id) ?? []), a]);
+    }
+    conflicted = new Set();
+    for (const [id, who] of claims) {
+      if (who.length < 2) continue;
+      conflicted.add(id);
+      once(`conflict:${id}:${who.map((a) => a.id).sort().join(',')}`, `cloud upload: local members ${who.map((a) => a.friendlyName).join(', ')} all claim workspace member ${logSafe(id)}; NONE of them is linked, so member-scoped cloud secrets are denied to all of them until only one claims it`);
+    }
   }
 
   /** Records a member's cloud id on its local record and in the upload state (keyed by the local id). */
@@ -382,8 +436,14 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
     if (cloudMembers === null) return false;
     const want = folderKey(a.workFolder);
+    // A folder that several local members share names none of them.
+    const sharing = agents.filter((o) => o.agentType === 'local' && o.workFolder && folderKey(o.workFolder) === want);
+    if (sharing.length > 1) {
+      once(`unmapped:${a.id}:${code}:shared`, `cloud upload: member ${a.friendlyName} is NOT linked to the workspace (${code}): its work folder is shared by local members ${sharing.map((o) => o.friendlyName).join(', ')}, so a folder match would be a guess. It stays unlinked, so member-scoped cloud secrets stay denied to it`);
+      return false;
+    }
     const hits = cloudMembers.filter((m) => m.folder !== null && folderKey(m.folder) === want);
-    const holder = hits.length === 1 ? agents.find((o) => o.id !== a.id && linkOf(c, state, o) === hits[0].id) : undefined;
+    const holder = hits.length === 1 ? agents.find((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id) : undefined;
     if (hits.length !== 1 || holder) {
       const why = hits.length === 0 ? 'no member of this device in the workspace has its work folder'
         : hits.length > 1 ? 'more than one member of this device in the workspace has its work folder'
@@ -398,13 +458,15 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
 
   async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, localId: string) => void): Promise<UploadOutcome> {
     const pass = { read: false };
+    findConflicts(c, state, agents);
     // One-time link for members an older version mapped: the upload state
     // already holds the cloud id (keyed by the local id), so it goes onto the
-    // local record as it is, with no match at all.
+    // local record as it is, with no match at all, unless another local
+    // member claims the same id (then neither is linked).
     let migrated = false;
     for (const a of agents) {
       const fromState = state.members[a.id]?.cloudId;
-      if (!fromState || (a.cloudMember && a.cloudMember.deviceId === c.deviceId)) continue;
+      if (!fromState || conflicted.has(fromState) || (a.cloudMember && a.cloudMember.deviceId === c.deviceId)) continue;
       link(c, state, a, state.members[a.id].sig, fromState, memberAdded);
       migrated = true;
     }
@@ -691,7 +753,18 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     if (!ctx.store.manifestKnown()) return 'stopped';
     throttledThisPass = false;
     try {
-      const state = readUploadState(stateFile);
+      let state = readUploadState(stateFile);
+      const binding = { deviceId: c.deviceId, workspaceId: c.workspaceId };
+      if (state.binding && (state.binding.deviceId !== binding.deviceId || state.binding.workspaceId !== binding.workspaceId)) {
+        // A re-join: nothing recorded for the old device or workspace applies here.
+        deps.log('cloud upload: the upload state belongs to another device or workspace (a re-join); it starts over for this one');
+        state = emptyUploadState();
+        ctx.store.forgetUploaded();
+      }
+      if (!state.binding) {
+        state.binding = binding;
+        if (!save(state)) return 'stopped';
+      }
       let agents: Agent[] = [];
       try { agents = deps.listAgents(); } catch { agents = []; }
       if (ctx.membersStale) cloudMembersStale = true;

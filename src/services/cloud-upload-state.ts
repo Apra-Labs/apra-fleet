@@ -97,6 +97,13 @@ export interface CloudUploadState {
   members: Record<string, UploadedMember>;
   /** Keyed by the repository match key (see repositoryKey). */
   repositories: Record<string, UploadedRepository>;
+  /**
+   * The joined device and workspace this state belongs to. A state bound to
+   * another device or workspace (a re-join) is never reused: the upload
+   * starts over from an empty state. Absent in files from before it existed:
+   * bound to the current join at the next pass.
+   */
+  binding?: { deviceId: string; workspaceId: string };
 }
 
 export function emptyUploadState(): CloudUploadState {
@@ -169,6 +176,8 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
       out.members[id] = { name: m.name, sig: m.sig, ...(typeof m.cloudId === 'string' ? { cloudId: m.cloudId } : {}), ...(typeof m.refused === 'string' ? { refused: m.refused } : {}) };
     }
   }
+  const b = obj(raw.binding);
+  if (typeof b.deviceId === 'string' && typeof b.workspaceId === 'string') out.binding = { deviceId: b.deviceId, workspaceId: b.workspaceId };
   for (const [key, v] of Object.entries(obj(raw.repositories))) {
     const r = obj(v);
     out.repositories[key] = { ...(typeof r.cloudId === 'string' ? { cloudId: r.cloudId } : {}), ...(typeof r.refused === 'string' ? { refused: r.refused } : {}) };

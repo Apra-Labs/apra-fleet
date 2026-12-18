@@ -141,8 +141,12 @@ export class CloudSecretStore {
   /** Set while the upload state file exists but cannot be read: no cloud value resolves (fail closed). */
   private stateError: UploadStateUnreadableError | null = null;
 
-  constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number; listAgents?: () => { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[] } = {}) {
+  /** The current join (default: the device credentials file); null when not joined or unreadable. */
+  private readonly joined: () => { deviceId: string; workspaceId: string } | null;
+
+  constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number; listAgents?: () => { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[]; joined?: () => { deviceId: string; workspaceId: string } | null } = {}) {
     this.listAgents = opts.listAgents ?? getAllAgents;
+    this.joined = opts.joined ?? (() => { try { return readDeviceCredentials(); } catch { return null; } });
     this.detachFile = opts.detachFile ?? cloudDetachedPath();
     this.now = opts.now ?? (() => Date.now());
     this.uploadStateFile = opts.uploadStateFile ?? cloudUploadStatePath();
@@ -154,10 +158,20 @@ export class CloudSecretStore {
   private loadUploadState(): void {
     try {
       const state = readUploadState(this.uploadStateFile);
-      this.uploaded = new Map(Object.entries(state.secrets.uploaded));
-      this.memberIds = new Map(Object.entries(state.members).filter(([, m]) => m.cloudId).map(([localId, m]) => [m.cloudId as string, localId]));
-      // The link on the local member record wins (the sync rebuilds this map each pass).
-      for (const a of this.agents()) if (a.cloudMember && typeof a.cloudMember.id === 'string') this.memberIds.set(a.cloudMember.id, a.id);
+      const join = this.joined();
+      // A state from another device or workspace (a re-join) holds nothing for this one.
+      const foreign = !!state.binding && !!join && (state.binding.deviceId !== join.deviceId || state.binding.workspaceId !== join.workspaceId);
+      this.uploaded = foreign ? new Map() : new Map(Object.entries(state.secrets.uploaded));
+      // Each local member's claim: its record (for this device) first, then the upload state.
+      const claims = new Map<string, Set<string>>();
+      const claim = (cloudId: string, localId: string) => claims.set(cloudId, new Set([...(claims.get(cloudId) ?? []), localId]));
+      const fromRecord = new Set<string>();
+      for (const a of this.agents()) {
+        if (a.cloudMember && typeof a.cloudMember.id === 'string' && (!join || a.cloudMember.deviceId === join.deviceId)) { claim(a.cloudMember.id, a.id); fromRecord.add(a.id); }
+      }
+      if (!foreign) for (const [localId, m] of Object.entries(state.members)) if (m.cloudId && !fromRecord.has(localId)) claim(m.cloudId, localId);
+      // A cloud id two local members claim names neither (the sync reports it).
+      this.memberIds = new Map([...claims].filter(([, who]) => who.size === 1).map(([cloudId, who]) => [cloudId, [...who][0]]));
       this.stateError = null;
     } catch (err) {
       if (!(err instanceof UploadStateUnreadableError)) throw err;
@@ -201,6 +215,11 @@ export class CloudSecretStore {
   /** Local member id -> current name (an unreadable registry names nobody: fewer, never more). */
   private nameIndex(): Map<string, string> {
     return new Map(this.agents().map((a) => [a.id, a.friendlyName]));
+  }
+
+  /** Forgets every recorded upload policy (the upload state started over after a re-join). */
+  forgetUploaded(): void {
+    this.uploaded = new Map();
   }
 
   /** Records (in memory) the policy a secret was uploaded with; the upload state file holds it across restarts. */
