@@ -146,7 +146,8 @@ jobs:
 
           skip() { echo "Not dispatching: $1"; comment "$issue" "main-guard: not dispatching autofix for run $RUN_ID: $1"; exit 0; }
 
-          [ "${AUTOFIX_SWITCH:-}" = "off" ] && skip "disabled (repo variable MAIN_AUTOFIX=off)."
+          switch="$(printf '%s' "${AUTOFIX_SWITCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          case "$switch" in off|false|no|0|disabled) skip "disabled (repo variable MAIN_AUTOFIX=${AUTOFIX_SWITCH})." ;; esac
           [ "$main_sha" != "$HEAD_SHA" ] && skip "main has moved on to \`${main_sha}\`; its own CI run decides."
 
           meta="$(gh api "repos/${GH_REPO}/issues/${issue}")"

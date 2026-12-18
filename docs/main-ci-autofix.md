@@ -168,7 +168,7 @@ may re-dispatch.
 
 ## Skip rules (no dispatch, reason commented on the issue)
 
-1. Repo variable `MAIN_AUTOFIX` is `off`.
+1. Repo variable `MAIN_AUTOFIX` is `off` (any case; `false`, `no`, `0` and `disabled` also work).
 2. main has moved past the failing sha (the newer run decides).
 3. The issue is assigned, or a fresh (< 3h) `autofix-in-progress` claim exists.
 4. An open PR from a `fix/main-ci-*` branch exists.
@@ -197,7 +197,7 @@ may re-dispatch.
    - `main-autofix-publish`: secrets `AUTOFIX_APP_ID`, `AUTOFIX_APP_PRIVATE_KEY`.
 5. Repository variables: `MAIN_AUTOFIX_NOTIFY` (your GitHub login, for review
    requests and @mentions); optional `MAIN_AUTOFIX_MAX_PER_DAY`,
-   `MAIN_AUTOFIX_MAX_USD`, `MAIN_AUTOFIX` (`off` to disable).
+   `MAIN_AUTOFIX_MAX_USD`, `MAIN_AUTOFIX` (`off`, in any case, to disable; unset or any other value is on).
 6. Keep secret scanning and push protection on (Settings -> Code security).
 
 The labels `main-red`, `autofix-in-progress` and `needs-human` are created by
