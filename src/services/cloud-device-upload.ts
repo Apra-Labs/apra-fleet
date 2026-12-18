@@ -92,7 +92,7 @@ const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
 
 /** A member of THIS device as the cloud's bootstrap lists it. */
-interface CloudMemberRow { id: string; name: string | null; folder: string | null }
+interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null }
 
 const TAKEN_CODES = new Set(['name_taken', 'folder_taken', 'name_taken_on_device']);
 
@@ -160,6 +160,8 @@ export interface DeviceUploadDeps {
   listLocalSecrets(): { candidates: LocalUploadCandidate[]; skipped: { name: string; reason: string }[] };
   deleteLocal(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound';
   listAgents(): Agent[];
+  /** Renames a local member to a name set in the workspace (default: the member registry). */
+  renameLocal?(localId: string, name: string): void;
   /** Writes a member's cloud link onto its local record (default: the member registry). */
   linkMember?(localId: string, link: { id: string; deviceId: string }): void;
   /** Default cloud-upload-state.json in the data dir. */
@@ -370,7 +372,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (o.deviceId !== c.deviceId || typeof o.id !== 'string') continue;
       const name = typeof o.friendlyName === 'string' ? o.friendlyName : typeof o.name === 'string' ? o.name : null;
       const folder = typeof o.workFolder === 'string' ? o.workFolder : typeof o.folder === 'string' ? o.folder : null;
-      mine.push({ id: o.id, name, folder });
+      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null });
     }
     cloudMembers = mine;
     cloudMembersStale = false;
@@ -412,8 +414,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   }
 
   /** Records a member's cloud id on its local record and in the upload state (keyed by the local id). */
-  function link(c: DeviceCredentials, state: CloudUploadState, a: Agent, sig: string, cloudId: string, memberAdded: (cloudId: string, localId: string) => void): void {
-    state.members[a.id] = { name: a.friendlyName, sig, cloudId };
+  function link(c: DeviceCredentials, state: CloudUploadState, a: Agent, sig: string, cloudId: string, memberAdded: (cloudId: string, localId: string) => void, seen?: { name: string; version: number }): void {
+    const prev = state.members[a.id];
+    // What is known of the cloud row's name stays with the same cloud id.
+    const known = prev?.cloudId === cloudId ? { ...(prev.cloudName !== undefined ? { cloudName: prev.cloudName } : {}), ...(prev.version !== undefined ? { version: prev.version } : {}), ...(prev.renameRefused ? { renameRefused: prev.renameRefused } : {}) } : {};
+    state.members[a.id] = { name: a.friendlyName, sig, cloudId, ...known, ...(seen ? { cloudName: seen.name, version: seen.version } : {}) };
     try { linkMember(a.id, { id: cloudId, deviceId: c.deviceId }); } catch (err: any) {
       once(`link:${a.id}`, `cloud upload: member ${a.friendlyName}: its cloud id could not be written to the member registry (${err?.code ?? 'error'}); the upload state keeps it`);
     }
@@ -451,7 +456,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       once(`unmapped:${a.id}:${code}:${hits.length === 0 ? 'none' : hits.length > 1 ? 'many' : 'held'}`, `cloud upload: member ${a.friendlyName} is NOT linked to the workspace (${code}): ${why}. It stays unlinked, so member-scoped cloud secrets stay denied to it; the name is never used to match`);
       return false;
     }
-    link(c, state, a, sig, hits[0].id, memberAdded);
+    link(c, state, a, sig, hits[0].id, memberAdded, hits[0].name !== null && hits[0].version !== null ? { name: hits[0].name, version: hits[0].version } : undefined);
     deps.log(`cloud upload: member ${a.friendlyName} is already in the workspace on this device (${code}); linked by its work folder`);
     return true;
   }
@@ -500,7 +505,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (r.kind !== 'http') return 'stopped';
       const id = r.body?.id;
       if ((r.status === 201 || r.status === 200) && typeof id === 'string') {
-        link(c, state, a, sig, id, memberAdded);
+        const v = r.body?.version;
+        const n = r.body?.friendlyName;
+        link(c, state, a, sig, id, memberAdded, typeof v === 'number' ? { name: typeof n === 'string' ? n : a.friendlyName, version: v } : undefined);
         deps.log(`cloud upload: member ${a.friendlyName} added to the workspace (it stays on this device)`);
       } else {
         const e = errorOf(r);
@@ -511,7 +518,128 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       if (!save(state)) return 'stopped';
     }
+    return syncNames(c, state, agents, pass);
+  }
+
+  /** Renames a local member (a dashboard rename arriving here). */
+  const renameLocal = deps.renameLocal ?? ((localId: string, name: string) => { updateAgent(localId, { friendlyName: name }); });
+
+  /**
+   * Member names, both ways, keyed by the cloud member id (never matched by
+   * name). Per linked member the upload state holds the cloud name and the
+   * row version it belongs to:
+   *  - a cloud row with a higher version and another name is a dashboard
+   *    rename: applied to the local member (last write wins on version), and
+   *    recorded, so it is never sent back;
+   *  - a local name that differs from the recorded cloud name is a local
+   *    rename: PATCH device/members/{id} {version, friendlyName}. 409 stale
+   *    re-reads `current` and retries (bounded); a concurrent dashboard rename
+   *    in `current` wins. 409 name_taken or in_use keeps the local name and is
+   *    reported, not sent again until the local name changes; never suffixed.
+   *    403 workspace_locked ends the pass; it is sent again at a later pass.
+   * Unlinked members are never sent.
+   */
+  async function syncNames(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], pass: { read: boolean }): Promise<UploadOutcome> {
+    const linked = agents.filter((a) => a.agentType === 'local' && linkOf(c, state, a) !== undefined && state.members[a.id]?.cloudId === linkOf(c, state, a));
+    if (linked.length === 0) return 'done';
+    // The cloud's rows: after a change marker (a dashboard rename moves it), or once for a member with no known version.
+    const unknown = linked.some((a) => state.members[a.id].version === undefined);
+    if ((cloudMembersStale || cloudMembers === null || unknown) && !pass.read) {
+      pass.read = true;
+      await readCloudMembers(c);
+    }
+    let changed = false;
+    for (const a of linked) {
+      const rec = state.members[a.id];
+      const row = cloudMembers?.find((m) => m.id === rec.cloudId);
+      if (row && row.name !== null && row.version !== null && (rec.version === undefined || row.version > rec.version)) {
+        if (rec.cloudName !== undefined && row.name !== rec.cloudName && row.name !== a.friendlyName) {
+          applyCloudName(state, agents, a, row.name);
+        }
+        rec.cloudName = row.name;
+        rec.version = row.version;
+        changed = true;
+      }
+    }
+    if (changed && !save(state)) return 'stopped';
+    for (const a of linked) {
+      const rec = state.members[a.id];
+      if (rec.cloudName === undefined || rec.version === undefined || rec.cloudName === a.friendlyName) continue;
+      if (rec.renameRefused && rec.renameRefused.name === a.friendlyName) continue;
+      if (!MEMBER_NAME_RE.test(a.friendlyName)) { once(`rename:${a.id}:${a.friendlyName}:invalid`, `cloud upload: member ${a.friendlyName}: the new name has characters the workspace does not accept; the workspace keeps ${rec.cloudName}`); continue; }
+      const out = await patchName(c, state, agents, a);
+      if (out !== 'done') return out;
+    }
     return 'done';
+  }
+
+  /** Applies a dashboard rename to the local member, unless another local member has that name (then reported, nothing sent back). */
+  function applyCloudName(state: CloudUploadState, agents: Agent[], a: Agent, name: string): void {
+    const rec = state.members[a.id];
+    const clash = agents.find((o) => o.id !== a.id && o.friendlyName.toLowerCase() === name.toLowerCase());
+    if (clash || !MEMBER_NAME_RE.test(name)) {
+      rec.renameRefused = { name: a.friendlyName, code: clash ? 'local_name_taken' : 'invalid_name' };
+      deps.log(`cloud upload: member ${a.friendlyName} was renamed to ${logSafe(name)} in the workspace, but ${clash ? `local member ${clash.friendlyName} already has that name` : 'that name is not valid here'}; the local name stays and is not sent back. Rename one of them to settle it`);
+      return;
+    }
+    const was = a.friendlyName;
+    try { renameLocal(a.id, name); } catch (err: any) {
+      deps.log(`cloud upload: member ${was}: the workspace rename to ${logSafe(name)} could not be written to the member registry (${err?.code ?? 'error'}); tried again at the next change`);
+      return;
+    }
+    deps.log(`cloud upload: member ${was} was renamed to ${name} in the workspace; renamed here too`);
+    a.friendlyName = name;
+    rec.name = name;
+    rec.sig = `${name}\n${a.workFolder}`;
+    delete rec.renameRefused;
+  }
+
+  const RENAME_STALE_RETRIES = 3;
+
+  /** Sends a local rename by cloud id, re-reading on 409 stale (bounded). */
+  async function patchName(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], a: Agent): Promise<UploadOutcome> {
+    const rec = state.members[a.id];
+    for (let attempt = 0; attempt <= RENAME_STALE_RETRIES; attempt++) {
+      const r = await send(c, 'PATCH', `/device/members/${encodeURIComponent(rec.cloudId as string)}`, { version: rec.version, friendlyName: a.friendlyName });
+      const end = passEnd(r, `member ${a.friendlyName} rename`);
+      if (end) return end;
+      if (r.kind !== 'http') return 'stopped';
+      if (r.status === 200) {
+        const v = r.body?.version;
+        rec.cloudName = typeof r.body?.friendlyName === 'string' ? r.body.friendlyName as string : a.friendlyName;
+        rec.version = typeof v === 'number' ? v : (rec.version as number) + 1;
+        delete rec.renameRefused;
+        deps.log(`cloud upload: member ${a.friendlyName} renamed in the workspace too`);
+        return save(state) ? 'done' : 'stopped';
+      }
+      const e = errorOf(r);
+      if (r.status === 409 && e.code === 'stale') {
+        const cur = (r.body?.error as { current?: { friendlyName?: unknown; version?: unknown } } | undefined)?.current;
+        if (!cur || typeof cur.version !== 'number' || typeof cur.friendlyName !== 'string') break;
+        // A dashboard rename in between wins (it is the later write).
+        if (cur.friendlyName !== rec.cloudName && cur.friendlyName !== a.friendlyName) {
+          rec.version = cur.version;
+          applyCloudName(state, agents, a, cur.friendlyName);
+          rec.cloudName = cur.friendlyName;
+          return save(state) ? 'done' : 'stopped';
+        }
+        rec.version = cur.version;
+        if (cur.friendlyName === a.friendlyName) { rec.cloudName = cur.friendlyName; return save(state) ? 'done' : 'stopped'; }
+        continue;
+      }
+      if (r.status === 409 && (e.code === 'name_taken' || e.code === 'in_use')) {
+        rec.renameRefused = { name: a.friendlyName, code: e.code };
+        save(state);
+        deps.log(`cloud upload: member ${a.friendlyName} was NOT renamed in the workspace (${e.code}${e.code === 'in_use' ? ': it is a project supervisor, holds a reservation or an open workflow names it' : ': another member of the workspace has that name'}); the workspace keeps ${rec.cloudName}. The local name stays; rename it again to retry`);
+        return 'done';
+      }
+      once(`rename:${a.id}:${a.friendlyName}:${e.code}`, `cloud upload: member ${a.friendlyName} rename refused (${r.status} ${e.code}); the workspace keeps ${rec.cloudName}`);
+      rec.renameRefused = { name: a.friendlyName, code: e.code };
+      save(state);
+      return 'done';
+    }
+    once(`rename:${a.id}:${a.friendlyName}:stale`, `cloud upload: member ${a.friendlyName}: the workspace member kept changing during the rename; tried again at the next pass`);
+    return save(state) ? 'done' : 'stopped';
   }
 
   async function uploadRepositories(c: DeviceCredentials, state: CloudUploadState, agents: Agent[]): Promise<UploadOutcome> {

@@ -79,6 +79,12 @@ export interface UploadedMember {
   sig: string;
   cloudId?: string;
   refused?: string;
+  /** The member's name in the cloud as last seen or set by this device. A local name that differs is a local rename to send. */
+  cloudName?: string;
+  /** The cloud row's version that cloudName belongs to (last write wins on it). */
+  version?: number;
+  /** A rename the cloud refused (name_taken, in_use, or a local name clash): not sent or applied again until the name changes. */
+  renameRefused?: { name: string; code: string };
 }
 
 export interface UploadedRepository {
@@ -173,7 +179,15 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
   for (const [id, v] of Object.entries(obj(raw.members))) {
     const m = obj(v);
     if (typeof m.name === 'string' && typeof m.sig === 'string') {
-      out.members[id] = { name: m.name, sig: m.sig, ...(typeof m.cloudId === 'string' ? { cloudId: m.cloudId } : {}), ...(typeof m.refused === 'string' ? { refused: m.refused } : {}) };
+      const rr = obj(m.renameRefused);
+      out.members[id] = {
+        name: m.name, sig: m.sig,
+        ...(typeof m.cloudId === 'string' ? { cloudId: m.cloudId } : {}),
+        ...(typeof m.refused === 'string' ? { refused: m.refused } : {}),
+        ...(typeof m.cloudName === 'string' ? { cloudName: m.cloudName } : {}),
+        ...(typeof m.version === 'number' && Number.isFinite(m.version) ? { version: m.version } : {}),
+        ...(typeof rr.name === 'string' && typeof rr.code === 'string' ? { renameRefused: { name: rr.name, code: rr.code } } : {}),
+      };
     }
   }
   const b = obj(raw.binding);

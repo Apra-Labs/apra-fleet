@@ -66,6 +66,7 @@ function uploader(over: Partial<Parameters<typeof createDeviceUploader>[0]> = {}
     deleteLocal: deleteLocalAfterCloudReceipt,
     listAgents: () => agents,
     linkMember: (id, l) => { const a = agents.find((x) => x.id === id); if (a) a.cloudMember = l; },
+    renameLocal: (id, n) => { const a = agents.find((x) => x.id === id); if (a) a.friendlyName = n; },
     stateFile,
     ...over,
   });
@@ -943,8 +944,8 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     await handle!.pull();
     expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toMatchObject({ plaintext: VALUE });
     expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
-    // Nothing was sent or matched again for the rename.
-    expect(cloud.writes.length).toBe(writes);
+    // The rename went up by cloud id (a PATCH of the name only); nothing was posted or matched again.
+    expect(cloud.writes.slice(writes)).toEqual([{ method: 'PATCH', route: 'members/m-alice', body: { version: 1, friendlyName: 'alice-renamed' } }]);
     expect(cloud.hits.bootstrap).toBe(reads);
     // A new member that takes the old name is another member: no scope.
     agents = [agents[0], localAgent('alice', { id: 'id-alice-2' } as Partial<Agent>)];
@@ -1019,15 +1020,17 @@ describe('stable ids: members, secrets and repositories are matched by id, never
 
   it('an upgrade: a member an older version mapped (upload state only) gets the link on its record, with no request and no match', async () => {
     agents = [localAgent('alice')];
-    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'someone-else', deviceId: FAKE_DEVICE, workFolder: path.join(tmp, 'elsewhere') });
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: path.join(tmp, 'elsewhere') });
     const st = emptyUploadState();
     st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-alice' };
     writeUploadState(st, stateFile);
     store = newStore();
     await start();
     expect(agents[0].cloudMember).toEqual({ id: 'm-alice', deviceId: FAKE_DEVICE });
-    expect(cloud.writes.filter((w) => w.route === 'members')).toHaveLength(0);
-    expect(cloud.hits.bootstrap).toBe(0);
+    // No member is sent and the folder is never matched (the cloud row's folder differs); one read learns the row's version.
+    expect(cloud.writes).toHaveLength(0);
+    expect(cloud.hits.bootstrap).toBe(1);
+    expect(readUploadState(stateFile).members['id-alice']).toMatchObject({ cloudId: 'm-alice', cloudName: 'alice', version: 1 });
   });
 
   it('a cloud rename of a secret changes only its alias: same id, value kept (no refetch), the recorded limit still applies', async () => {
@@ -1139,6 +1142,130 @@ describe('stable ids: members, secrets and repositories are matched by id, never
     const rid = readUploadState(stateFile).repositories['github.com/org/repo'].cloudId;
     expect(rid).toMatch(/^repo-/);
     expect(cloud.repositories.get('github.com/org/repo')!.id).toBe(rid);
+  });
+});
+
+describe('member renames, both ways, by cloud id', () => {
+  const rec = (id = 'id-alice') => readUploadState(stateFile).members[id];
+  const patches = () => cloud.writes.filter((w) => w.method === 'PATCH' && w.route.startsWith('members/'));
+  /** Starts with alice uploaded (cloud id mem-N, version 1). */
+  async function linkedAlice(socket = false): Promise<string> {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader(), socket ? { openSocket: realOpenSocket } : {}));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    return rec().cloudId!;
+  }
+  const rename = (name: string) => { agents = [{ ...agents[0], friendlyName: name }, ...agents.slice(1)]; };
+
+  it('a local rename of a linked member is sent by cloud id (name only), recorded, and not reverted by an older cached row', async () => {
+    const id = await linkedAlice();
+    expect(rec()).toMatchObject({ cloudName: 'alice', version: 1 });
+    rename('alice2');
+    await handle!.pull();
+    expect(patches()).toEqual([{ method: 'PATCH', route: `members/${id}`, body: { version: 1, friendlyName: 'alice2' } }]);
+    expect(cloud.members.get(id)!.friendlyName).toBe('alice2');
+    expect(rec()).toMatchObject({ cloudName: 'alice2', version: 2 });
+    await handle!.pull();
+    await handle!.pull();
+    expect(agents[0].friendlyName).toBe('alice2');
+    expect(patches()).toHaveLength(1);
+  });
+
+  it('409 stale: re-reads current and retries with its version', async () => {
+    const id = await linkedAlice();
+    cloud.members.get(id)!.version = 5; // another field changed in the dashboard
+    rename('alice2');
+    await handle!.pull();
+    expect(patches().map((w) => w.body)).toEqual([{ version: 1, friendlyName: 'alice2' }, { version: 5, friendlyName: 'alice2' }]);
+    expect(cloud.members.get(id)!.friendlyName).toBe('alice2');
+    expect(rec()).toMatchObject({ cloudName: 'alice2', version: 6 });
+  });
+
+  it('409 stale with a dashboard rename in current: the dashboard rename wins and is applied here; nothing is sent back', async () => {
+    const id = await linkedAlice();
+    rename('alice2');
+    cloud.faults.push({ route: 'memberPatch', mode: 'concurrent-rename', friendlyName: 'from-dash' });
+    await handle!.pull();
+    expect(patches()).toHaveLength(1);
+    expect(agents[0].friendlyName).toBe('from-dash');
+    expect(cloud.members.get(id)!.friendlyName).toBe('from-dash');
+    await handle!.pull();
+    expect(patches()).toHaveLength(1);
+  });
+
+  it('409 name_taken: the local name stays, the conflict is reported, never suffixed and not sent again until renamed again', async () => {
+    await linkedAlice();
+    cloud.members.set('m-other', { id: 'm-other', friendlyName: 'taken', deviceId: 'dev-other' });
+    rename('taken');
+    await handle!.pull();
+    await handle!.pull();
+    expect(patches().map((w) => w.body)).toEqual([{ version: 1, friendlyName: 'taken' }]);
+    expect(agents[0].friendlyName).toBe('taken');
+    expect(logs.filter((l) => l.includes('member taken was NOT renamed in the workspace (name_taken'))).toHaveLength(1);
+    rename('free');
+    await handle!.pull();
+    expect(patches().map((w) => w.body.friendlyName)).toEqual(['taken', 'free']);
+  });
+
+  it('409 in_use: the local name stays and the reason is reported', async () => {
+    await linkedAlice();
+    cloud.faults.push({ route: 'memberPatch', mode: 'status', status: 409, code: 'in_use' });
+    rename('busy');
+    await handle!.pull();
+    expect(logs.some((l) => l.includes('member busy was NOT renamed in the workspace (in_use: it is a project supervisor'))).toBe(true);
+    expect(agents[0].friendlyName).toBe('busy');
+  });
+
+  it('403 workspace_locked: the rename waits and goes up at the first pass after the unlock', async () => {
+    const id = await linkedAlice();
+    cloud.setLocked(true);
+    rename('alice2');
+    await handle!.pull();
+    expect(cloud.members.get(id)!.friendlyName).toBe('alice');
+    cloud.setLocked(false);
+    await handle!.pull();
+    expect(cloud.members.get(id)!.friendlyName).toBe('alice2');
+  });
+
+  it('a dashboard rename (version moved, change marker moved) is applied here by cloud id and never sent back', async () => {
+    const id = await linkedAlice(true);
+    const m = cloud.members.get(id)!;
+    m.friendlyName = 'renamed-in-dash';
+    m.version = 2;
+    cloud.signal();
+    await until(() => agents[0].friendlyName === 'renamed-in-dash');
+    expect(rec()).toMatchObject({ cloudName: 'renamed-in-dash', version: 2 });
+    await handle!.pull();
+    expect(patches()).toHaveLength(0);
+    expect(logs.some((l) => l.includes('member alice was renamed to renamed-in-dash in the workspace; renamed here too'))).toBe(true);
+  });
+
+  it('a dashboard rename to a name another local member has is not applied and not sent back; reported', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined && rec('id-bob')?.cloudId !== undefined);
+    const m = cloud.members.get(rec().cloudId!)!;
+    m.friendlyName = 'Bob';
+    m.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('local member bob already has that name')));
+    expect(agents[0].friendlyName).toBe('alice');
+    await handle!.pull();
+    expect(patches()).toHaveLength(0);
+  });
+
+  it('a member whose claim is in conflict (unlinked) is never renamed in the cloud', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    cloud.members.set('m-one', { id: 'm-one', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, version: 1 });
+    const st = emptyUploadState();
+    st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-one', cloudName: 'alice', version: 1 };
+    st.members['id-bob'] = { name: 'bob', sig: `bob\n${agents[1].workFolder}`, cloudId: 'm-one', cloudName: 'alice', version: 1 };
+    writeUploadState(st, stateFile);
+    store = newStore();
+    await start();
+    expect(patches()).toHaveLength(0);
   });
 });
 

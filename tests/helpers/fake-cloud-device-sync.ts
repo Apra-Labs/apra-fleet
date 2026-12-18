@@ -45,8 +45,10 @@ export interface FakeWrite {
  *  - drop-before-store: drop the connection, store nothing.
  */
 export type FakeFault =
-  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
-  | { route: 'secrets' | 'patch' | 'members' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
+  | { route: 'secrets' | 'patch' | 'members' | 'memberPatch' | 'repositories' | 'value'; mode: 'status'; status: number; code: string; field?: string }
+  | { route: 'secrets' | 'patch' | 'members' | 'memberPatch' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
+  /** The member's row changes (a concurrent dashboard rename) just before this PATCH is checked. */
+  | { route: 'memberPatch'; mode: 'concurrent-rename'; friendlyName: string }
   | { route: 'bootstrap'; mode: 'status'; status: number; code: string }
   | { route: 'bootstrap'; mode: 'oversize' }
   | { route: 'manifest'; mode: 'status'; status: number; code: string };
@@ -107,7 +109,7 @@ export const FAKE_WS = 'ws-fake';
 /** The device id the fake gives a member a device creates (the tests' device). */
 export const FAKE_DEVICE = 'dev-1';
 
-export interface FakeMember { id: string; friendlyName: string; deviceId: string; workFolder?: string }
+export interface FakeMember { id: string; friendlyName: string; deviceId: string; workFolder?: string; version?: number }
 
 function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false, legacy = false) {
   const entries = [...secrets.values()].filter((x) => !hidden(x.id))
@@ -163,7 +165,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
         json(res, (fault as { status: number }).status, { error: { code: 'internal' } });
         return;
       }
-      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()], projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now() });
+      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1 })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now() });
       return;
     }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
@@ -220,12 +222,26 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   function handleWrite(method: string, kind: string, id: string | undefined, chunks: Buffer[], req: http.IncomingMessage, res: http.ServerResponse) {
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}'); } catch { /* empty */ }
-    const route = kind === 'secrets' && method === 'PATCH' ? 'patch' : kind as FakeFault['route'];
+    const route = kind === 'secrets' && method === 'PATCH' ? 'patch' : kind === 'members' && method === 'PATCH' ? 'memberPatch' : kind as FakeFault['route'];
     writes.push({ method, route: kind + (id ? `/${id}` : ''), body });
     const fault = takeFault(route);
     if (fault?.mode === 'drop-before-store') { req.socket.destroy(); return; }
     if (fault?.mode === 'status') { err(res, fault.status, fault.code, fault.field); return; }
     if (locked) { err(res, 403, 'workspace_locked'); return; }
+    if (kind === 'members' && method === 'PATCH') {
+      const m = id ? members.get(id) : undefined;
+      if (!m || m.deviceId !== FAKE_DEVICE) { err(res, 404, 'not_found'); return; }
+      if (fault?.mode === 'concurrent-rename') { m.friendlyName = fault.friendlyName; m.version = (m.version ?? 1) + 1; changeSeq++; }
+      const keys = Object.keys(body).sort().join(',');
+      if (keys !== 'friendlyName,version' || typeof body.version !== 'number' || typeof body.friendlyName !== 'string') { err(res, 400, 'invalid_request'); return; }
+      if (body.version !== (m.version ?? 1)) { json(res, 409, { error: { code: 'stale', message: 'stale', current: { ...m, version: m.version ?? 1 } } }); return; }
+      if ([...members.values()].some((x) => x.id !== m.id && x.friendlyName === body.friendlyName)) { err(res, 409, 'name_taken'); return; }
+      m.friendlyName = body.friendlyName;
+      m.version = (m.version ?? 1) + 1;
+      changeSeq++;
+      json(res, 200, { ...m });
+      return;
+    }
     let reply: [number, unknown];
     if (kind === 'secrets' && method === 'POST') {
       if (body.kind === 'live' || 'script' in body) { err(res, 400, 'invalid_request', 'kind'); return; }
@@ -251,8 +267,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       if ('projectId' in body || 'repositoryId' in body || 'deviceId' in body) { err(res, 400, 'invalid_request', 'projectId'); return; }
       if ([...members.values()].some((m) => m.friendlyName === fn)) { err(res, 409, 'name_taken'); return; }
       const mid = `mem-${++seq}`;
-      members.set(mid, { id: mid, friendlyName: fn, deviceId: FAKE_DEVICE, workFolder: String(body.workFolder) });
-      reply = [201, { id: mid, friendlyName: fn }];
+      members.set(mid, { id: mid, friendlyName: fn, deviceId: FAKE_DEVICE, workFolder: String(body.workFolder), version: 1 });
+      reply = [201, { id: mid, friendlyName: fn, version: 1 }];
     } else {
       const u = String(body.url);
       const key = u.toLowerCase().replace(/^[a-z+]+:\/\//, '').replace(/^[^@/]+@/, '').replace(':', '/').replace(/\.git$/, '').replace(/\/+$/, '');
