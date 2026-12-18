@@ -1,16 +1,30 @@
 name: Main guard - rerun, claim and autofix red main CI
 
 # When "CI - Build & Test" fails on a push to main:
-#   attempt 1  -> rerun the failed jobs once (covers flakes), nothing else.
-#   attempt 2+ -> claim the failure on a `main-red` issue and dispatch a
-#                 headless Claude Code agent on the self-hosted runner
-#                 labelled `apra-fleet-autofix` (fleet-lin) to open a fix PR.
-# When CI on main goes green, open `main-red` issues are closed and the
-# `autofix-in-progress` claim is released.
-# Claim protocol, caps, owner setup and how to disable: docs/main-ci-autofix.md.
+#   route   -> scripts/ci/main-guard-route.mjs decides: leave macOS capacity
+#              loss to macos-capacity-retry.yml, re-run a first real failure
+#              once, or dispatch the autofix agent on the failed job's own
+#              GitHub-hosted runner (Linux first, then Windows, then macOS).
+#   claim   -> one main-red issue per red streak; skip rules and a daily cap
+#              stop double work and double spend.
+#   autofix -> headless Claude Code on that runner. It has NO token that can
+#              push or comment: it commits locally and writes a verdict and a
+#              report, uploaded as an artifact. On Linux it runs as a separate
+#              unprivileged user.
+#   publish -> a separate job that never runs agent code: applies the patch to
+#              a fresh checkout and validates what git APPLIED
+#              (scripts/ci/main-guard-validate.mjs, from the default branch);
+#              only then mints the App token, re-commits as the bot, pushes
+#              fix/main-ci-<run id>, opens the PR and requests review.
+#              Otherwise it flags the issue needs-human.
+# When CI on main goes green, open main-red issues are closed.
+# Claim protocol, safety model, owner setup and how to disable:
+# docs/main-ci-autofix.md.
 #
 # Fork-safe: workflow_run runs this file from the default branch, only for
-# push runs on main of this repository, and checks out only main's head_sha.
+# push runs on main of this repository. Secrets live in two GitHub
+# Environments restricted to the main branch. Third-party actions are pinned
+# by commit SHA. The App must never be granted the `workflows` permission.
 on:
   workflow_run:
     workflows: ['CI - Build & Test']
@@ -23,41 +37,66 @@ env:
   GH_REPO: ${{ github.repository }}
   RUN_ID: ${{ github.event.workflow_run.id }}
   RUN_URL: ${{ github.event.workflow_run.html_url }}
+  RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
   HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
   # A claim older than this is stale: released and re-dispatchable.
   CLAIM_STALE_HOURS: '3'
   # Max autofix dispatches per rolling 24h (repo variable overrides).
   MAX_PER_DAY: ${{ vars.MAIN_AUTOFIX_MAX_PER_DAY || '3' }}
+  # GitHub login to request review from and @mention when a human is needed.
+  NOTIFY: ${{ vars.MAIN_AUTOFIX_NOTIFY }}
+  CLAUDE_CODE_VERSION: '2.1.352'
+  # Only this workflow's own comments count as claim/cap markers.
+  MARKER_AUTHOR: github-actions[bot]
 
 jobs:
-  rerun:
-    name: rerun failed jobs once
+  route:
+    name: route the failure
     if: >-
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt == 1
+      github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      runner: ${{ steps.decide.outputs.runner }}
+      failed_jobs: ${{ steps.decide.outputs.failed_jobs }}
     steps:
-      - name: Rerun failed jobs
+      - name: Checkout the default branch (decision scripts only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Decide
+        id: decide
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs_of() { gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/$1/jobs?per_page=100" --jq '.jobs[]' | jq -s '.'; }
+          jobs_of "$RUN_ATTEMPT" > "$RUNNER_TEMP/jobs.json"
+          if [ "$RUN_ATTEMPT" -gt 1 ]; then jobs_of $(( RUN_ATTEMPT - 1 )) > "$RUNNER_TEMP/prev.json"; else echo '[]' > "$RUNNER_TEMP/prev.json"; fi
+          jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" '{jobs: $j[0], prevJobs: $p[0]}' \
+            | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT"
+
+      - name: Re-run the failed jobs once
+        if: steps.decide.outputs.action == 'rerun'
         shell: bash
         run: |
           set -euo pipefail
           gh run rerun "$RUN_ID" --failed
-          echo "Requested one rerun of the failed jobs of run $RUN_ID."
+          echo "Requested one re-run of the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT)."
 
   claim:
     name: claim main-red failure
-    if: >-
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt >= 2
+    needs: route
+    if: needs.route.outputs.action == 'dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Serialise claim decisions so two failures never both dispatch.
@@ -71,6 +110,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       AUTOFIX_SWITCH: ${{ vars.MAIN_AUTOFIX }}
+      RUNNER_LABEL: ${{ needs.route.outputs.runner }}
+      FAILED_JOBS: ${{ needs.route.outputs.failed_jobs }}
     outputs:
       dispatch: ${{ steps.decide.outputs.dispatch }}
       issue: ${{ steps.decide.outputs.issue }}
@@ -81,144 +122,415 @@ jobs:
         run: |
           set -euo pipefail
           out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          comment() { gh api "repos/${GH_REPO}/issues/$1/comments" -f body="$2" >/dev/null; }
           out dispatch=false
           short="${HEAD_SHA:0:9}"
           now="$(date -u +%s)"
 
           gh label create main-red --color B60205 --description 'CI on main is red (tracked by main-guard)' 2>/dev/null || true
           gh label create autofix-in-progress --color FBCA04 --description 'An autofix agent holds the claim on this main-red issue' 2>/dev/null || true
+          gh label create needs-human --color D93F0B --description 'main-guard: a human action is needed' 2>/dev/null || true
 
           main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha)"
 
-          issue="$(gh issue list --label main-red --state open --limit 1 --json number --jq '.[0].number // empty')"
+          # The oldest open main-red issue tracks the streak.
+          issue="$(gh api "repos/${GH_REPO}/issues?labels=main-red&state=open&sort=created&direction=asc&per_page=1" --jq '.[0].number // empty')"
           if [ -z "$issue" ]; then
-            body="$(printf 'CI on main failed twice (run + rerun) at %s.\n\nFailed run: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$HEAD_SHA" "$RUN_URL")"
-            url="$(gh issue create --title "main CI red at ${short}" --label main-red --body "$body")"
-            issue="${url##*/}"
+            body="$(printf 'CI on main failed twice (run + re-run) at %s.\n\nFailed run: %s\nFailed jobs: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$HEAD_SHA" "$RUN_URL" "$FAILED_JOBS")"
+            issue="$(gh api "repos/${GH_REPO}/issues" -f title="main CI red at ${short}" -f "labels[]=main-red" -f body="$body" --jq .number)"
             echo "Opened main-red issue #$issue"
           else
-            gh issue comment "$issue" --body "Still red: run $RUN_URL failed again (attempt ${{ github.event.workflow_run.run_attempt }}) at \`${HEAD_SHA}\`."
+            comment "$issue" "Still red: run $RUN_URL failed again (attempt ${RUN_ATTEMPT}) at \`${HEAD_SHA}\`. Failed jobs: ${FAILED_JOBS}"
           fi
           out "issue=$issue"
 
-          skip() { echo "Not dispatching: $1"; gh issue comment "$issue" --body "main-guard: not dispatching autofix for run $RUN_ID: $1"; exit 0; }
+          skip() { echo "Not dispatching: $1"; comment "$issue" "main-guard: not dispatching autofix for run $RUN_ID: $1"; exit 0; }
 
           [ "${AUTOFIX_SWITCH:-}" = "off" ] && skip "disabled (repo variable MAIN_AUTOFIX=off)."
           [ "$main_sha" != "$HEAD_SHA" ] && skip "main has moved on to \`${main_sha}\`; its own CI run decides."
 
-          meta="$(gh issue view "$issue" --json labels,assignees,comments)"
+          meta="$(gh api "repos/${GH_REPO}/issues/${issue}")"
           assignees="$(echo "$meta" | jq '.assignees | length')"
           [ "$assignees" -gt 0 ] && skip "the issue is assigned, so a human owns the fix."
 
           held="$(echo "$meta" | jq '[.labels[].name] | index("autofix-in-progress") != null')"
           if [ "$held" = "true" ]; then
-            last="$(echo "$meta" | jq -r '[.comments[] | select(.body | startswith("<!-- main-autofix:dispatch"))] | last | .createdAt // empty')"
+            last="$(gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" \
+              --jq '.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-autofix:dispatch")) | .created_at' | tail -1)"
             age=$(( now - $(date -u -d "${last:-1970-01-01T00:00:00Z}" +%s) ))
             if [ "$age" -lt $(( CLAIM_STALE_HOURS * 3600 )) ]; then
               skip "an autofix agent already holds the claim (since ${last})."
             fi
-            gh issue comment "$issue" --body "main-guard: autofix claim from ${last:-unknown} is older than ${CLAIM_STALE_HOURS}h; treating it as stale and releasing it."
-            gh issue edit "$issue" --remove-label autofix-in-progress
+            comment "$issue" "main-guard: autofix claim from ${last:-unknown} is older than ${CLAIM_STALE_HOURS}h; treating it as stale and releasing it."
+            gh api -X DELETE "repos/${GH_REPO}/issues/${issue}/labels/autofix-in-progress" >/dev/null 2>&1 || true
           fi
 
-          open_pr="$(gh pr list --state open --limit 100 --json number,headRefName --jq '[.[] | select(.headRefName | startswith("fix/main-ci-"))][0].number // empty')"
+          open_pr="$(gh api --paginate "repos/${GH_REPO}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.repo.full_name == env.GH_REPO and (.head.ref | startswith("fix/main-ci-"))) | .number' | head -1)"
           [ -n "$open_pr" ] && skip "autofix PR #$open_pr is still open; review or close it first."
 
           since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
-          used="$(gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since}&per_page=100" --jq '.[] | select(.created_at >= "'"$since"'") | select(.body | startswith("<!-- main-autofix:dispatch")) | .id' | wc -l)"
+          used="$(gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since}&per_page=100" \
+            --jq '.[] | select(.created_at >= "'"$since"'") | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-autofix:dispatch")) | .id' | wc -l)"
           [ "$used" -ge "$MAX_PER_DAY" ] && skip "daily cap reached ($used of $MAX_PER_DAY dispatches in 24h)."
 
-          gh issue edit "$issue" --add-label autofix-in-progress
-          gh issue comment "$issue" --body "$(printf '<!-- main-autofix:dispatch run=%s -->\nClaimed by the fleet-lin autofix agent (runner label `apra-fleet-autofix`) for run %s at `%s`. It will open a PR from `fix/main-ci-%s`. Do not start a parallel fix; the claim goes stale after %sh.\n' "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$RUN_ID" "$CLAIM_STALE_HOURS")"
+          gh api "repos/${GH_REPO}/issues/${issue}/labels" -f "labels[]=autofix-in-progress" >/dev/null
+          comment "$issue" "$(printf '<!-- main-autofix:dispatch run=%s -->\nClaimed by the autofix agent on GitHub-hosted runner `%s` for run %s at `%s`.\nFailed jobs: %s\nIt will propose a fix as a PR from `fix/main-ci-%s`. Do not start a parallel fix; the claim goes stale after %sh.\n' "$RUN_ID" "$RUNNER_LABEL" "$RUN_URL" "$HEAD_SHA" "$FAILED_JOBS" "$RUN_ID" "$CLAIM_STALE_HOURS")"
           out dispatch=true
 
   autofix:
-    name: autofix on fleet-lin
-    needs: claim
+    name: autofix agent (${{ needs.route.outputs.runner }})
+    needs: [route, claim]
     if: needs.claim.outputs.dispatch == 'true'
-    runs-on: [self-hosted, linux, apra-fleet-autofix]
+    runs-on: ${{ needs.route.outputs.runner }}
+    # Holds CLAUDE_CODE_OAUTH_TOKEN only; restricted to the main branch.
+    environment: main-autofix
     timeout-minutes: 150
     concurrency:
       group: main-autofix
       cancel-in-progress: false
+    # Read-only: this job can read run logs and code, never push or comment.
     permissions:
+      actions: read
       contents: read
     env:
       ISSUE: ${{ needs.claim.outputs.issue }}
       BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
+      FAILED_JOBS: ${{ needs.route.outputs.failed_jobs }}
+      RUNNER_LABEL: ${{ needs.route.outputs.runner }}
+      AGENT_USER: mgautofix
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Mint GitHub App token
-        id: app
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.AUTOFIX_APP_ID }}
-          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
-
-      - name: Check out main at the failing sha
-        uses: actions/checkout@v4
+      - name: Check out main at the failing sha (no stored credentials)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
-          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
           clean: true
-          fetch-depth: 0
+          fetch-depth: 200
 
-      - name: Preflight (fail loudly when the runner is not set up)
-        shell: bash
+      - name: Set up Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22.x
+
+      - name: Collect the failed logs (read-only token, this step only)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          command -v claude >/dev/null || { echo "::error::claude CLI not on PATH on this runner (docs/main-ci-autofix.md)"; exit 1; }
-          command -v gh >/dev/null || { echo "::error::gh CLI not on PATH on this runner"; exit 1; }
-          [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set for the runner (put it in the runner .env, docs/main-ci-autofix.md)"; exit 1; }
+          d="$RUNNER_TEMP/autofix"
+          mkdir -p "$d/in" "$d/out" "$d/tools"
+          # Best-effort secret scan before upload; the authoritative gate runs in publish.
+          cp scripts/ci/main-guard-validate.mjs "$d/tools/"
+          gh run view "$RUN_ID" --log-failed 2>&1 | head -c 50000000 > "$d/in/failed.log" || true
+          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion, labels, html_url}' | jq -s '.' > "$d/in/jobs.json"
+          echo "failed.log: $(wc -c < "$d/in/failed.log") bytes"
+
+      - name: Install dependencies (before any secret is in the job)
+        run: npm ci
+
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           claude --version
 
-      - name: Run the autofix agent
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+      - name: Choose the agent's working area
         run: |
           set -euo pipefail
-          bot_id="$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # A separate unprivileged user (no sudo) in its own home: the
+            # runner's home, temp dir and processes stay out of its reach.
+            home="/home/${AGENT_USER}"
+            sudo useradd --create-home --shell /bin/bash "$AGENT_USER"
+            sudo cp -a "$GITHUB_WORKSPACE" "$home/work"
+            sudo cp -a "$RUNNER_TEMP/autofix/in" "$home/in"
+            sudo mkdir -p "$home/out"
+            sudo chown -R "${AGENT_USER}:" "$home/work" "$home/in" "$home/out"
+            { echo "AGENT_WORK=$home/work"; echo "AGENT_IN=$home/in"; echo "AGENT_OUT=$home/out"; } >> "$GITHUB_ENV"
+          else
+            { echo "AGENT_WORK=$GITHUB_WORKSPACE"; echo "AGENT_IN=$RUNNER_TEMP/autofix/in"; echo "AGENT_OUT=$RUNNER_TEMP/autofix/out"; } >> "$GITHUB_ENV"
+          fi
+
+      - name: Run the autofix agent
+        id: agent
+        continue-on-error: true
+        timeout-minutes: 125
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MAX_USD: ${{ vars.MAIN_AUTOFIX_MAX_USD || '20' }}
+        run: |
+          set -euo pipefail
+          [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set on the main-autofix environment (docs/main-ci-autofix.md)"; exit 1; }
+          d="$RUNNER_TEMP/autofix"
           {
-            printf 'Repository: %s\nFailed CI run id: %s\nFailed run URL: %s\nFailing main sha: %s\nTracking issue: #%s\nFix branch (already checked out): %s\n\n' \
-              "$GH_REPO" "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$ISSUE" "$BRANCH"
+            printf 'Repository: %s\nFailed CI run id: %s\nFailed run URL: %s\nFailing main sha: %s\nFailed jobs: %s\n' "$GH_REPO" "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$FAILED_JOBS"
+            printf 'This runner: %s (%s)\nFix branch (already checked out): %s\nRepository checkout: %s\n' "$RUNNER_LABEL" "$RUNNER_OS" "$BRANCH" "$AGENT_WORK"
+            printf 'Failed-job log file: %s\nJobs file: %s\nOutput directory: %s\n\n' "$AGENT_IN/failed.log" "$AGENT_IN/jobs.json" "$AGENT_OUT"
             cat .github/autofix/prompt.md
-          } > "$RUNNER_TEMP/autofix-prompt.md"
-          timeout --kill-after=60s 120m claude -p "$(cat "$RUNNER_TEMP/autofix-prompt.md")" \
+          } > "$d/prompt.md"
+          # The agent script: identity and branch, then Claude Code without repo
+          # settings, hooks or MCP servers (--setting-sources user, --strict-mcp-config).
+          cat > "$d/agent.sh" <<'EOF'
+          set -euo pipefail
+          cd "$AGENT_WORK"
+          git config user.name "apra-fleet main-ci autofix"
+          git config user.email "main-ci-autofix@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          claude -p "$(cat "$PROMPT_FILE")" \
             --max-turns 200 \
-            --max-budget-usd "${{ vars.MAIN_AUTOFIX_MAX_USD || '20' }}" \
+            --max-budget-usd "$MAX_USD" \
             --permission-mode acceptEdits \
             --allowedTools 'Bash' 'Read' 'Edit' 'Write' 'Glob' 'Grep' \
+            --setting-sources user \
+            --strict-mcp-config \
             --output-format text
+          EOF
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            home="/home/${AGENT_USER}"
+            sudo cp "$d/prompt.md" "$d/agent.sh" "$home/"
+            sudo chown "${AGENT_USER}:" "$home/prompt.md" "$home/agent.sh"
+            set +e
+            sudo -u "$AGENT_USER" -H env PATH="$PATH" AGENT_WORK="$AGENT_WORK" BRANCH="$BRANCH" \
+              PROMPT_FILE="$home/prompt.md" MAX_USD="$MAX_USD" CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN" \
+              bash "$home/agent.sh"
+            rc=$?
+            set -e
+            # Nothing the agent started may outlive its step.
+            for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$AGENT_USER" || true; pgrep -u "$AGENT_USER" >/dev/null || break; sleep 1; done
+            if pgrep -u "$AGENT_USER" >/dev/null; then echo "::error::agent processes survived; refusing to continue"; exit 1; fi
+            exit "$rc"
+          else
+            PROMPT_FILE="$d/prompt.md" bash "$d/agent.sh"
+          fi
 
-  release:
-    name: release claim when autofix produced no PR
-    needs: [claim, autofix]
+      - name: Package the result (best-effort scan before upload)
+        if: always()
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/autofix"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$AGENT_USER" || true; pgrep -u "$AGENT_USER" >/dev/null || break; sleep 1; done
+            if pgrep -u "$AGENT_USER" >/dev/null; then echo "::error::agent processes survived; not packaging or uploading"; exit 1; fi
+            sudo chown -R "$(id -u):$(id -g)" "$AGENT_WORK" "$AGENT_OUT"
+          fi
+          mkdir -p "$d/upload"
+          cd "$AGENT_WORK"
+          scan="node $d/tools/main-guard-validate.mjs text"
+          verdict="$(tr -d '[:space:]' < "$AGENT_OUT/verdict.txt" 2>/dev/null || true)"
+          case "$verdict" in fixed|infrastructure|gave_up) ;; *) verdict="gave_up" ;; esac
+          echo "$verdict" > "$d/upload/verdict.txt"
+          note=""
+          if [ "$verdict" = "fixed" ]; then
+            if ! git merge-base --is-ancestor "$HEAD_SHA" HEAD; then
+              note="the agent's branch no longer descends from the failing sha; patch discarded"
+            elif [ "$(git rev-list --count "${HEAD_SHA}..HEAD")" -eq 0 ]; then
+              note="verdict was fixed but there is no commit; nothing to publish"
+            else
+              git format-patch "${HEAD_SHA}..HEAD" --stdout > "$d/fix.patch"
+              if $scan "$d/fix.patch" >/dev/null; then cp "$d/fix.patch" "$d/upload/fix.patch"; else note="the patch looked like it contained a credential; withheld"; fi
+            fi
+          fi
+          if [ -f "$AGENT_OUT/report.md" ] && $scan "$AGENT_OUT/report.md" >/dev/null; then
+            head -c 20000 "$AGENT_OUT/report.md" > "$d/upload/report.md"
+          else
+            echo "fix(ci): autofix report unavailable (missing, or withheld by the secret scan)" > "$d/upload/report.md"
+          fi
+          [ -n "$note" ] && echo "$note" > "$d/upload/refused.txt"
+          [ "${{ steps.agent.outcome }}" = "success" ] || echo "agent step outcome: ${{ steps.agent.outcome }}" >> "$d/upload/refused.txt"
+          ls -l "$d/upload"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: autofix-${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/autofix/upload/
+          retention-days: 3
+          if-no-files-found: warn
+
+  publish:
+    name: validate and publish the autofix result
+    needs: [route, claim, autofix]
     if: always() && needs.claim.outputs.dispatch == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Holds AUTOFIX_APP_ID / AUTOFIX_APP_PRIVATE_KEY only; restricted to main.
+    environment: main-autofix-publish
+    timeout-minutes: 20
     permissions:
+      actions: read
       issues: write
-      pull-requests: read
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE: ${{ needs.claim.outputs.issue }}
-      RESULT: ${{ needs.autofix.result }}
+      BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
+      RUNNER_LABEL: ${{ needs.route.outputs.runner }}
+      AUTOFIX_RESULT: ${{ needs.autofix.result }}
     steps:
-      - name: Keep the claim only while a fix PR is open
+      - name: Checkout the default branch (gate script only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Download the autofix result
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autofix-${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/result
+
+      - name: Read the result (everything in it is untrusted)
+        id: read
         shell: bash
         run: |
+          set -uo pipefail
+          r="$RUNNER_TEMP/result"
+          gate="node scripts/ci/main-guard-validate.mjs"
+          verdict="$(head -c 64 "$r/verdict.txt" 2>/dev/null | tr -d '[:space:]')"
+          case "$verdict" in fixed|infrastructure|gave_up) ;; *) verdict="none" ;; esac
+          # Agent text is capped, secret-scanned and defused before any use.
+          clean() {
+            head -c 20000 "$1" > "$2.raw" 2>/dev/null || : > "$2.raw"
+            if $gate text "$2.raw" >/dev/null; then $gate sanitize "$2.raw" > "$2.txt"; else echo "(withheld by the secret scan)" > "$2.txt"; fi
+          }
+          clean "$r/report.md" "$RUNNER_TEMP/report"
+          clean "$r/refused.txt" "$RUNNER_TEMP/refused"
+          [ -s "$RUNNER_TEMP/report.txt" ] || echo "(no report)" > "$RUNNER_TEMP/report.txt"
+          has_patch=false
+          if [ -f "$r/fix.patch" ] && [ "$(wc -c < "$r/fix.patch")" -le 2000000 ]; then has_patch=true; fi
+          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
+          echo "has_patch=${has_patch}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the failing sha to apply the patch (no credentials)
+        if: steps.read.outputs.verdict == 'fixed' && steps.read.outputs.has_patch == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: fix
+          persist-credentials: false
+
+      - name: Apply and validate what git applied (authoritative gate)
+        id: gate
+        shell: bash
+        run: |
+          set -uo pipefail
+          publish=false
+          reason="$(tr '\r\n' '  ' < "$RUNNER_TEMP/refused.txt" | head -c 900)"
+          if [ "${{ steps.read.outputs.verdict }}" = "fixed" ] && [ "${{ steps.read.outputs.has_patch }}" = "true" ]; then
+            cd fix
+            if ! git -c user.name=main-guard -c user.email=main-guard@users.noreply.github.com -c commit.gpgsign=false am < "$RUNNER_TEMP/result/fix.patch" > "$RUNNER_TEMP/am.txt" 2>&1; then
+              git am --abort >/dev/null 2>&1 || true
+              reason="the patch does not apply to the failing sha"
+            elif out="$(node ../scripts/ci/main-guard-validate.mjs applied "$HEAD_SHA")"; then
+              publish=true
+            else
+              reason="$(printf '%s' "$out" | head -c 900)"
+            fi
+            cd ..
+          elif [ "${{ steps.read.outputs.verdict }}" = "fixed" ]; then
+            reason="${reason:-verdict was fixed but no usable patch arrived}"
+          fi
+          # Gate output can echo agent-chosen paths: defuse before posting.
+          printf '%s' "$reason" > "$RUNNER_TEMP/reason.raw"
+          reason="$(node scripts/ci/main-guard-validate.mjs sanitize "$RUNNER_TEMP/reason.raw" | tr '\r\n' '  ')"
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## main-guard autofix for run $RUN_ID"
+            echo "Verdict: \`${{ steps.read.outputs.verdict }}\` | publish: \`$publish\` | agent job: \`$AUTOFIX_RESULT\` | runner: \`$RUNNER_LABEL\`"
+            [ -n "$reason" ] && echo "" && echo "Not published because: $reason"
+            echo ""; cat "$RUNNER_TEMP/report.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mint a GitHub App token (contents + pull requests only)
+        id: app
+        if: steps.gate.outputs.publish == 'true'
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.AUTOFIX_APP_ID }}
+          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Re-commit as the bot, push the branch and open the PR
+        id: pr
+        if: steps.gate.outputs.publish == 'true'
+        shell: bash
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
           set -euo pipefail
-          pr="$(gh pr list --state open --head "fix/main-ci-${RUN_ID}" --json number --jq '.[0].number // empty')"
-          if [ -n "$pr" ]; then
-            gh issue comment "$ISSUE" --body "Autofix opened PR #$pr. The claim stays until it merges and main goes green, or the PR is closed."
+          api() { GH_TOKEN="$APP_TOKEN" gh api "$@"; }
+          cd fix
+          title="$(head -n 1 "$RUNNER_TEMP/report.txt" | sed 's/^#* *//' | tr -cd '[:alnum:][:space:]().,:;_/+=-' | head -c 100)"
+          case "$title" in fix\(ci\):*) ;; *) title="fix(ci): ${title:-red main at ${HEAD_SHA:0:9}}" ;; esac
+          # One commit authored by the bot with a fixed message: the agent's
+          # author, dates and messages are not carried over.
+          bot_id="$(api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git reset --soft "$HEAD_SHA"
+          git -c commit.gpgsign=false commit -q -m "$title" -m "Automated fix proposed by main-guard for main CI run ${RUN_URL}. See the pull request for the root cause and verification."
+          node ../scripts/ci/main-guard-validate.mjs applied "$HEAD_SHA"
+          if api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" >/dev/null 2>&1; then
+            echo "::error::branch ${BRANCH} already exists; not overwriting it"
+            echo "failure=branch ${BRANCH} already exists (a re-run of this job?)" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # Only ever this one branch; never main, never a force push. The token
+          # goes in a header, not the URL.
+          auth="$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push "https://github.com/${GH_REPO}.git" "HEAD:refs/heads/${BRANCH}"
+          {
+            tail -n +2 "$RUNNER_TEMP/report.txt"
+            printf '\n---\nFixes #%s\nFailed run: %s\nAgent runner: `%s`\n\nProposed by the main-guard autofix agent; the applied change passed its gate. Review before merging; the agent never merges.\n' "$ISSUE" "$RUN_URL" "$RUNNER_LABEL"
+          } > "$RUNNER_TEMP/pr-body.md"
+          if ! pr="$(api "repos/${GH_REPO}/pulls" -f title="$title" -f head="$BRANCH" -f base=main -F body=@"$RUNNER_TEMP/pr-body.md" --jq .number)"; then
+            api -X DELETE "repos/${GH_REPO}/git/refs/heads/${BRANCH}" >/dev/null 2>&1 || true
+            echo "failure=opening the pull request failed; branch deleted" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+          if [ -n "${NOTIFY:-}" ]; then
+            api "repos/${GH_REPO}/pulls/${pr}/requested_reviewers" -f "reviewers[]=${NOTIFY}" >/dev/null || echo "::warning::could not request review from ${NOTIFY}"
+          fi
+
+      - name: Report on the issue
+        if: always()
+        shell: bash
+        env:
+          VERDICT: ${{ steps.read.outputs.verdict }}
+          REASON: ${{ steps.gate.outputs.reason }}
+          PR_FAILURE: ${{ steps.pr.outputs.failure }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          set -uo pipefail
+          who=""; [ -n "${NOTIFY:-}" ] && who="@${NOTIFY} "
+          if [ -n "${PR:-}" ]; then
+            gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -f body="$(printf '%sAutofix opened PR #%s for run %s. Review and merge it. The claim stays until main is green; if you close the PR instead, assign this issue or let the claim go stale (%sh).\n' "$who" "$PR" "$RUN_URL" "$CLAIM_STALE_HOURS")" >/dev/null || true
             exit 0
           fi
-          gh issue edit "$ISSUE" --remove-label autofix-in-progress
-          gh issue comment "$ISSUE" --body "Autofix for run $RUN_ID ended ($RESULT) without opening a PR. Claim released; a human or the next failure may pick this up."
+          # Labels first, so a failing comment can never leave the claim stuck.
+          gh api "repos/${GH_REPO}/issues/${ISSUE}/labels" -f "labels[]=needs-human" >/dev/null 2>&1 || true
+          gh api -X DELETE "repos/${GH_REPO}/issues/${ISSUE}/labels/autofix-in-progress" >/dev/null 2>&1 || true
+          {
+            printf '%sAutofix for run %s needs a human.\n\nVerdict: `%s` (agent job: `%s`, runner `%s`).\n' "$who" "$RUN_URL" "${VERDICT:-none}" "$AUTOFIX_RESULT" "$RUNNER_LABEL"
+            [ -n "${REASON:-}" ] && printf 'Not published because: %s\n' "$REASON"
+            [ -n "${PR_FAILURE:-}" ] && printf 'Publishing failed: %s\n' "$PR_FAILURE"
+            printf '\n<details><summary>Agent report</summary>\n\n'
+            cat "$RUNNER_TEMP/report.txt" 2>/dev/null || echo "(none)"
+            printf '\n</details>\n\nThe claim is released. Take it by assigning yourself, or let the next failure re-dispatch.\n'
+          } > "$RUNNER_TEMP/comment.md"
+          gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null \
+            || gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -f body="${who}Autofix for run ${RUN_URL} needs a human; see the run summary for details." >/dev/null || true
 
   green:
     name: close main-red issues when main is green
@@ -237,7 +549,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for n in $(gh issue list --label main-red --state open --limit 50 --json number --jq '.[].number'); do
-            gh issue edit "$n" --remove-label autofix-in-progress || true
-            gh issue close "$n" --comment "main is green again at \`${HEAD_SHA}\` (run $RUN_URL). Closing and releasing any autofix claim."
+          for n in $(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&per_page=100" --jq '.[].number'); do
+            for l in autofix-in-progress needs-human; do gh api -X DELETE "repos/${GH_REPO}/issues/${n}/labels/${l}" >/dev/null 2>&1 || true; done
+            gh api "repos/${GH_REPO}/issues/${n}/comments" -f body="main is green again at \`${HEAD_SHA}\` (run ${RUN_URL}). Closing and releasing any autofix claim." >/dev/null
+            gh api -X PATCH "repos/${GH_REPO}/issues/${n}" -f state=closed -f state_reason=completed >/dev/null
           done
