@@ -266,6 +266,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
 
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    // A device may hang up during the handshake (it drops a socket whose credential was just refused).
+    socket.on('error', () => {});
     hits.upgrades++;
     const status = reject || (accepted.some((c) => req.headers.authorization === `Bearer ${c}`) ? 0 : 401);
     if (status) {

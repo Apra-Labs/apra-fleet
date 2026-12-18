@@ -227,19 +227,24 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
-  it('hands the reply pingIntervalSec to onPingInterval raw, absent included; not on a failed beat', async () => {
+  it('hands the reply channel fields to onAdvert raw, absent included; not on a failed beat', async () => {
+    const channels = { v: 1, rev: 1, pingIntervalSec: 120, hint: [{ kind: 'heartbeat' }], msg: [] };
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 120 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 120, wsUrl: 'wss://ws.example.test/', channels }) })
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 'x' }) })
       .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ pingIntervalSec: 90 }) })
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) });
     const { deps } = makeFullDeps(fetchMock);
     const got: unknown[] = [];
-    deps.onPingInterval = (v) => { got.push(v); };
+    deps.onAdvert = (v) => { got.push(v); };
     const hb = startDeviceHeartbeat(deps);
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(got).toEqual([120, 'x', undefined]);
+    expect(got).toEqual([
+      { channels, wsUrl: 'wss://ws.example.test/', pingIntervalSec: 120 },
+      { channels: undefined, wsUrl: undefined, pingIntervalSec: 'x' },
+      { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined },
+    ]);
     hb.stop();
   });
 
