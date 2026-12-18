@@ -27,6 +27,7 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
+import { logSafe } from './cloud-http.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
@@ -494,7 +495,14 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(err?.message ?? String(err));
         return;
       }
-      if (response.status === 401 || response.status === 403) {
+      // A redirected or foreign-origin reply is not the cloud's word: nothing
+      // in it is taken, not even a refusal of the credential.
+      const trusted = fromConfiguredServer(response, creds.server);
+      if (!trusted && !foreignLogged) {
+        foreignLogged = true;
+        deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
+      }
+      if (trusted && (response.status === 401 || response.status === 403)) {
         await discardBody(response);
         refusedCredential = creds.credential;
         deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
@@ -510,7 +518,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       // the configured server, still counts as a beat, but its change marker
       // and channel list (which name the socket the credential is sent to)
       // are not taken.
-      if (fromConfiguredServer(response, creds.server)) {
+      if (trusted) {
         foreignLogged = false;
         if (changeSeq !== undefined && deps.onChangeSeq) {
           try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
@@ -518,13 +526,10 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         if (deps.onAdvert) {
           try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
         }
-      } else if (!foreignLogged) {
-        foreignLogged = true;
-        deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
       }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
-      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
+      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.map(logSafe).join(', ')}`);
       lastIgnored = ignoredKey;
       if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
