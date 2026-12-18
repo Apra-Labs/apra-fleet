@@ -5,6 +5,7 @@
  * Against a local fake cloud; nothing reaches a real cloud.
  */
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -13,7 +14,7 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel } from '../src/services/cloud-change-channel-ws.js';
 import { PING_INTERVAL_MS, resolvePingIntervalMs } from '../src/services/cloud-change-tracker.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { startDeviceHeartbeat, type DeviceCredentials, type DeviceFacts } from '../src/services/cloud-device.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
 async function until(cond: () => boolean, ms = 5000): Promise<void> {
@@ -497,6 +498,61 @@ describe('the cloud channel advertisement', () => {
     expect(opened).toEqual([]);
     expect(handle.heartbeatFeed).toBeUndefined();
     expect(logs).toContain('cloud secret sync: the cloud offers no change channel that cloud.changeChannel allows; changes are picked up by the periodic pull only');
+  });
+
+  it('a channels list without ws wins over a top-level wsUrl: no socket', async () => {
+    const opened: string[] = [];
+    handle = startCloudSecretSync(recordingDeps(opened));
+    await handle.firstPull;
+    handle.applyAdvert({ ...advert(1, null), wsUrl: WS_A });
+    await settle();
+    expect(opened).toEqual([]);
+  });
+
+  it('a heartbeat reply redirected to another origin is not taken: no socket to that host, its changeSeq is ignored', async () => {
+    const listen = (srv: http.Server) => new Promise<number>((r) => srv.listen(0, '127.0.0.1', () => r((srv.address() as { port: number }).port)));
+    let attackerHits = 0;
+    let attackerPort = 0;
+    const attacker = http.createServer((req, res) => {
+      attackerHits++;
+      req.resume();
+      const ws = `ws://127.0.0.1:${attackerPort}/steal`;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ serverTime: 1, changeSeq: 999, wsUrl: ws, pingIntervalSec: 60, channels: { v: 1, rev: 7, pingIntervalSec: 60, hint: [{ kind: 'ws', url: ws }, { kind: 'heartbeat' }], msg: [{ kind: 'ws', url: ws }] } }));
+    });
+    attackerPort = await listen(attacker);
+    const configured = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(307, { Location: `http://127.0.0.1:${attackerPort}${req.url}` });
+      res.end();
+    });
+    const configuredPort = await listen(configured);
+    const opened: string[] = [];
+    try {
+      handle = startCloudSecretSync(recordingDeps(opened));
+      await handle.firstPull;
+      const m = cloud.hits.manifest;
+      const hb = startDeviceHeartbeat({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: () => ({ ...creds, server: `http://127.0.0.1:${configuredPort}` }),
+        collectFacts: () => ({}) as DeviceFacts,
+        log: (msg) => logs.push(msg),
+        setInterval: () => ({}),
+        clearInterval: () => {},
+        onChangeSeq: handle.heartbeatFeed,
+        onAdvert: handle.applyAdvert,
+      });
+      await until(() => attackerHits >= 1 && logs.some((l) => l.includes('another address')));
+      await hb.beat();
+      await settle();
+      hb.stop();
+      expect(opened).toEqual([]);
+      expect(cloud.hits.manifest).toBe(m);
+      expect(logs.filter((l) => l.includes('another address'))).toHaveLength(1);
+    } finally {
+      attacker.close();
+      configured.close();
+    }
   });
 
   it('the heartbeat channel runs only while offered', () => {

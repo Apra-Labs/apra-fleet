@@ -353,6 +353,18 @@ export interface HeartbeatHandle {
   beat(): Promise<void>;
 }
 
+/**
+ * False when the reply was redirected or its final URL has another origin
+ * than the configured server. A reply without a URL (a test double) counts
+ * as the server's.
+ */
+function fromConfiguredServer(response: Response, server: string): boolean {
+  if (response.redirected === true) return false;
+  const url = typeof response.url === 'string' ? response.url : '';
+  if (!url) return true;
+  try { return new URL(url).origin === new URL(server).origin; } catch { return false; }
+}
+
 /** Drops the reply body unread (frees the connection); never throws. */
 async function discardBody(response: Response): Promise<void> {
   try { await response.body?.cancel(); } catch { /* already consumed or none */ }
@@ -403,6 +415,8 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
   let inFlight = false;
+  /** Set while replies come from another origin than the configured server (logged once per run). */
+  let foreignLogged = false;
   const stopped = { value: false };
   const now = () => (deps.now ? deps.now() : Date.now());
 
@@ -492,11 +506,21 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         return;
       }
       const { ignored, changeSeq, advert } = await readReply(response);
-      if (changeSeq !== undefined && deps.onChangeSeq) {
-        try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
-      }
-      if (deps.onAdvert) {
-        try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
+      // A reply that was redirected, or that came from another origin than
+      // the configured server, still counts as a beat, but its change marker
+      // and channel list (which name the socket the credential is sent to)
+      // are not taken.
+      if (fromConfiguredServer(response, creds.server)) {
+        foreignLogged = false;
+        if (changeSeq !== undefined && deps.onChangeSeq) {
+          try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
+        }
+        if (deps.onAdvert) {
+          try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
+        }
+      } else if (!foreignLogged) {
+        foreignLogged = true;
+        deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
       }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
