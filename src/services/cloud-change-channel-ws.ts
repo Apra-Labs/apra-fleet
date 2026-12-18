@@ -125,6 +125,9 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
   let socketCredential: string | null = null;
   let retryTimer: unknown = null;
   let pingTimer: unknown = null;
+  let pingEveryMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
+  /** The open socket's ping tick, re-armed when the period changes. */
+  let pingTick: (() => void) | null = null;
   let attempt = 0;
   let openedAt: number | null = null;
   let refusedUrlLogged: string | null = null;
@@ -154,6 +157,7 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
 
   function stopPing(): void {
     if (pingTimer !== null) { deps.clearInterval(pingTimer); pingTimer = null; }
+    pingTick = null;
   }
 
   function dropSocket(): void {
@@ -241,11 +245,12 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         // here: a reconnect is not a change, so a cloud-wide reconnect does
         // not make every device pull at once.
         ping();
-        pingTimer = deps.setInterval(() => {
+        pingTick = () => {
           // A new credential: reconnect, and the sync pulls with it now.
           if (recheck()) { gate.credentialChanged(); return; }
           if (socket === mine) ping();
-        }, deps.pingIntervalMs ?? PING_INTERVAL_MS);
+        };
+        pingTimer = deps.setInterval(pingTick, pingEveryMs);
       },
       onMessage: (text) => {
         if (socket !== mine || stopped) return;
@@ -301,6 +306,15 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
     },
     onHint: (cb) => { hint = cb; },
     refresh: () => { recheck(); },
+    setPingIntervalMs: (ms) => {
+      if (ms === pingEveryMs) return;
+      pingEveryMs = ms;
+      // From the next ping on, on the same socket (no reconnect).
+      if (pingTimer !== null && pingTick !== null) {
+        deps.clearInterval(pingTimer);
+        pingTimer = deps.setInterval(pingTick, ms);
+      }
+    },
     health,
   };
 }

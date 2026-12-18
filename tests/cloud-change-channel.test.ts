@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { startCloudSecretSync, realOpenSocket, type CloudSecretSyncDeps, type CloudSecretSyncHandle, type SocketHandlers } from '../src/services/cloud-secret-sync.js';
 import { createHeartbeatChannel, resolveChangeChannels, type ChangeChannel, type ChannelGate, type ChannelHealth } from '../src/services/cloud-change-channel.js';
 import { createWsChannel } from '../src/services/cloud-change-channel-ws.js';
+import { PING_INTERVAL_MS, resolvePingIntervalMs } from '../src/services/cloud-change-tracker.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
@@ -258,5 +259,73 @@ describe('channel health', () => {
     hb.feed(3);
     expect(got).toEqual([2]);
     expect(hb.channel.health().state).toBe('stopped');
+  });
+});
+
+describe('ping interval from the heartbeat reply', () => {
+  it('resolves: in range kept, clamped to 60..540 s, absent or non-numeric gives 300 s', () => {
+    expect(PING_INTERVAL_MS).toBe(300_000);
+    expect(resolvePingIntervalMs(120)).toBe(120_000);
+    expect(resolvePingIntervalMs(60)).toBe(60_000);
+    expect(resolvePingIntervalMs(540)).toBe(540_000);
+    expect(resolvePingIntervalMs(5)).toBe(60_000);
+    expect(resolvePingIntervalMs(-1)).toBe(60_000);
+    expect(resolvePingIntervalMs(9999)).toBe(540_000);
+    expect(resolvePingIntervalMs(undefined)).toBe(300_000);
+    expect(resolvePingIntervalMs(null)).toBe(300_000);
+    expect(resolvePingIntervalMs('120')).toBe(300_000);
+    expect(resolvePingIntervalMs(Number.NaN)).toBe(300_000);
+    expect(resolvePingIntervalMs(Number.POSITIVE_INFINITY)).toBe(300_000);
+  });
+
+  it('the sync logs each change once (value only) and hands the period to every channel', async () => {
+    const f = fakeChannel();
+    const got: number[] = [];
+    f.channel.setPingIntervalMs = (ms) => { got.push(ms); };
+    handle = startCloudSecretSync(deps({ channels: [f.channel] }));
+    await handle.firstPull;
+    handle.setPingInterval(undefined);
+    handle.setPingInterval(120);
+    handle.setPingInterval(120);
+    handle.setPingInterval(10);
+    handle.setPingInterval(9999);
+    handle.setPingInterval('fast');
+    expect(got).toEqual([120_000, 60_000, 540_000, 300_000]);
+    expect(logs.filter((l) => l.includes('ping interval'))).toEqual([
+      'cloud secret sync: ping interval is now 120s',
+      'cloud secret sync: ping interval is now 60s',
+      'cloud secret sync: ping interval is now 540s',
+      'cloud secret sync: ping interval is now 300s',
+    ]);
+  });
+
+  it('ws: a new period re-arms the ping timer on the same socket, from the next ping on', async () => {
+    const handlers: SocketHandlers[] = [];
+    const intervals: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    let sent = 0;
+    const ws = createWsChannel({
+      gate: { creds: () => creds, isRefused: () => false, refuse: () => {}, credentialChanged: () => {} },
+      fetch: (...a: Parameters<typeof fetch>) => globalThis.fetch(...a),
+      log: (m: string) => logs.push(m),
+      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+      clearTimeout: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>),
+      setInterval: (fn: () => void, ms: number) => { intervals.push({ fn, ms, cleared: false }); return intervals.length - 1; },
+      clearInterval: (i: unknown) => { intervals[i as number].cleared = true; },
+      random: () => 0,
+      now: () => 1_000_000 + intervals.length * 60_000,
+      openSocket: (_u, _hd, h) => { handlers.push(h); return { send: () => { sent++; }, close: () => {} }; },
+    });
+    ws.setPingIntervalMs!(120_000);
+    ws.start();
+    await until(() => handlers.length === 1);
+    handlers[0].onOpen();
+    expect(intervals.map((i) => i.ms)).toEqual([120_000]);
+    expect(sent).toBe(1);
+    ws.setPingIntervalMs!(60_000);
+    expect(intervals.map((i) => [i.ms, i.cleared])).toEqual([[120_000, true], [60_000, false]]);
+    intervals[1].fn();
+    expect(sent).toBe(2);
+    expect(handlers).toHaveLength(1);
+    ws.stop();
   });
 });

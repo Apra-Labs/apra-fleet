@@ -32,6 +32,8 @@ export interface ChangeChannel {
   onHint(cb: (changeSeq: unknown) => void): void;
   /** The device credential changed or was refused: re-check now (a channel bound to a credential reconnects or closes). */
   refresh?(): void;
+  /** A new keep-alive period (a channel that polls or pings uses it from its next tick on). */
+  setPingIntervalMs?(ms: number): void;
   health(): ChannelHealth;
 }
 

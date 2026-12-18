@@ -227,6 +227,22 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
+  it('hands the reply pingIntervalSec to onPingInterval raw, absent included; not on a failed beat', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 120 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 'x' }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ pingIntervalSec: 90 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onPingInterval = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(got).toEqual([120, 'x', undefined]);
+    hb.stop();
+  });
+
   it('a reply without changeSeq, or a failed beat, calls no onChangeSeq', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) })

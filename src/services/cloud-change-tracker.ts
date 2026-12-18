@@ -31,13 +31,26 @@
  */
 
 /**
- * Websocket keep-alive ping period. Each ping is answered with a pong that
- * carries changeSeq. PENDING: the owner is choosing between 30 to 60 s (what
- * the cloud contract recommends) and 5 minutes; 5 minutes is the default
- * until then. It must stay under the gateway's 10-minute idle disconnect.
- * This is the one place the interval is set.
+ * Default websocket keep-alive ping period. Each ping is answered with a pong
+ * that carries changeSeq. The cloud may set another period with
+ * pingIntervalSec in the heartbeat reply (resolvePingIntervalMs); without
+ * it, this one is used. It must stay under the gateway's 10-minute idle
+ * disconnect.
  */
 export const PING_INTERVAL_MS = 5 * 60 * 1000;
+/** Bounds for a cloud-advertised ping period, in seconds. */
+export const PING_INTERVAL_MIN_SEC = 60;
+export const PING_INTERVAL_MAX_SEC = 540;
+
+/**
+ * The heartbeat reply's pingIntervalSec -> the ping period in ms: a finite
+ * number is clamped to PING_INTERVAL_MIN_SEC..PING_INTERVAL_MAX_SEC; absent
+ * or anything else gives PING_INTERVAL_MS.
+ */
+export function resolvePingIntervalMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return PING_INTERVAL_MS;
+  return Math.round(Math.min(PING_INTERVAL_MAX_SEC, Math.max(PING_INTERVAL_MIN_SEC, raw)) * 1000);
+}
 /** The cloud answers at most one ping per connection per 10 s; no path pings faster. */
 export const MIN_PING_GAP_MS = 10 * 1000;
 /** Rule 5: the random wait before a changeSeq-triggered pull is 0 to this. */

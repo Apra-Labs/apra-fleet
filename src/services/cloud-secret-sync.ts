@@ -51,7 +51,7 @@ import {
 import { logSafe, readJsonCapped } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
-import { createChangeTracker, readChangeSeq, type PullReason, type PullResult } from './cloud-change-tracker.js';
+import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
 import { createHeartbeatChannel, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
@@ -131,6 +131,8 @@ export interface CloudSecretSyncHandle {
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
   heartbeatFeed?(changeSeq: unknown): void;
+  /** The heartbeat reply's pingIntervalSec (raw; absent or invalid means the default). */
+  setPingInterval(pingIntervalSec: unknown): void;
 }
 
 function isEntry(e: unknown): e is CloudSecretEntry {
@@ -429,6 +431,16 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   }
   for (const ch of channels) ch.onHint((seq) => announce(seq, ch.name));
 
+  let pingIntervalMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
+  function setPingInterval(raw: unknown): void {
+    if (stopped) return;
+    const ms = resolvePingIntervalMs(raw);
+    if (ms === pingIntervalMs) return;
+    pingIntervalMs = ms;
+    deps.log(`cloud secret sync: ping interval is now ${ms / 1000}s`);
+    for (const ch of channels) ch.setPingIntervalMs?.(ms);
+  }
+
   function stop(): void {
     stopped = true;
     tracker.stop();
@@ -439,7 +451,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
+  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, setPingInterval, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
 }
 
 export interface MaybeStartDeps {

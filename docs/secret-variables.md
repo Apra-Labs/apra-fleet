@@ -169,7 +169,8 @@ server start; restart the server after changing it.
 
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
-  the answer to a websocket ping (at every connect and every 5 minutes), and pulls the list of
+  the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`
+  from the heartbeat reply when the cloud sends it, kept within 60 to 540 seconds), and pulls the list of
   attached secrets when the marker differs from the last one it handled, after a random wait of up
   to 30 seconds. It also pulls at start, and every 25 to 35 minutes whatever the marker says. A
   cloud that answers 429 is retried after a growing wait (5 seconds, doubling, at most 5 minutes).
