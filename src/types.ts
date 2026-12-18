@@ -15,6 +15,12 @@ export interface VcsCredentialRecord {
    *  an entry deployed by a release that wrote the shared per-OS-user file and
    *  the global git config key (a "legacy" entry). */
   memberScoped?: boolean;
+  /** Names of the credential-store secrets the token came from ({{secret.NAME}}
+   *  in token/api_token/pat). Names only, never a value. Absent when the token
+   *  was literal or collected out of band, and on entries from older releases.
+   *  The cloud device upload keeps these secrets local: re-provisioning
+   *  cannot read a cloud secret. */
+  secretNames?: string[];
 }
 
 export interface Agent {
