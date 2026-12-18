@@ -242,10 +242,16 @@ the next pull tries again.
 - A member the workspace already has on this device is not added again: its cloud id is looked
   up in the workspace's member list among this device's members with the same work folder (never
   by name). The list is read again after a pull the change marker or the periodic pull started.
-  If none matches, more than one does, or the match is already linked to another local member,
-  the member stays unlinked and cloud secrets scoped to members are denied to it (reported once
-  in the fleet log). Members linked before ids were stored on the member get the link from
-  `cloud-upload-state.json` at the next pull, with no request.
+  If none matches, more than one does, the match is already linked to another local member, or
+  several local members share that work folder, the member stays unlinked and cloud secrets scoped
+  to members are denied to it (reported once in the fleet log). Members linked before ids were
+  stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
+  request; a cloud id that several local members claim links none of them (reported).
+- `apra-fleet join` links the workspace's default member to the one local member in the default
+  member folder right away (several there: none, said at join). Devices joined earlier link it by
+  work folder at the sync.
+- `cloud-upload-state.json` records the device and workspace it belongs to; after a re-join to
+  another device or workspace the upload starts over from an empty state.
 - A secret is held by its cloud id; its name is only the alias a `{{secret.NAME}}` placeholder
   resolves. A rename in the dashboard changes only the alias here: the value and the limits
   recorded at upload stay. Two cloud secrets of one name for this device resolve neither and are
