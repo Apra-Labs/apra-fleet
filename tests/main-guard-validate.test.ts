@@ -23,6 +23,16 @@ const write = (rel: string, body: string | Buffer) => {
 };
 const commitAll = (msg = 'fix(ci): change') => { git('add', '-A'); git('commit', '-q', '-m', msg); };
 const gate = () => validateApplied(readApplied(base, dir));
+/**
+ * Commits one index entry with an explicit mode (100755, 120000, ...) via git
+ * plumbing, so the test does not depend on the filesystem honouring chmod or
+ * symlinks (Windows checkouts have core.fileMode and core.symlinks off).
+ */
+const commitEntry = (mode: string, rel: string, content: string, msg = 'fix(ci): change') => {
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: dir, input: content, encoding: 'utf8' }).trim();
+  git('update-index', '--add', '--cacheinfo', `${mode},${blob},${rel}`);
+  git('commit', '-q', '-m', msg);
+};
 
 /** Applies a mail-format patch with plain `git am` (as the publish job does). */
 function am(body: string): boolean {
@@ -87,10 +97,10 @@ describe('main-guard gate on the applied result', () => {
     write('src/blob.bin', Buffer.from([0, 1, 2, 3, 0, 255])); commitAll();
     expect(gate().reasons.join(' ')).toMatch(/binary file/);
     git('reset', '-q', '--hard', base);
-    write('src/run.sh', '#!/bin/sh\n'); fs.chmodSync(path.join(dir, 'src/run.sh'), 0o755); commitAll();
+    commitEntry('100755', 'src/run.sh', '#!/bin/sh\n');
     expect(gate().reasons.join(' ')).toMatch(/new file with mode 100755/);
     git('reset', '-q', '--hard', base);
-    fs.symlinkSync('ok.ts', path.join(dir, 'src/link.ts')); commitAll();
+    commitEntry('120000', 'src/link.ts', 'ok.ts');
     expect(gate().reasons.join(' ')).toMatch(/new file with mode 120000/);
     git('reset', '-q', '--hard', base);
     for (const f of ['CHANGELOG.md', '.gitmodules', 'docs/CODEOWNERS', '.github/autofix/prompt.md']) write(f, 'x\n');
@@ -117,9 +127,9 @@ describe('main-guard gate on the applied result', () => {
   });
 
   it('refuses retargeting an existing symlink and non-ASCII or control characters in paths', () => {
-    fs.symlinkSync('ok.ts', path.join(dir, 'src/link.ts')); commitAll('add link');
+    commitEntry('120000', 'src/link.ts', 'ok.ts', 'add link');
     base = git('rev-parse', 'HEAD').trim();
-    fs.unlinkSync(path.join(dir, 'src/link.ts')); fs.symlinkSync('a b.ts', path.join(dir, 'src/link.ts')); commitAll();
+    commitEntry('120000', 'src/link.ts', 'a b.ts');
     expect(gate().reasons.join(' ')).toMatch(/modifies a link or submodule/);
     git('reset', '-q', '--hard', base);
     write('src/caf\u00e9.ts', 'x\n'); commitAll();
