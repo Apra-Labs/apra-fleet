@@ -65,22 +65,34 @@ wrong or, through text in logs, code or commit messages, manipulated.
    `CLAUDE_CODE_OAUTH_TOKEN`, and dependencies are installed (`npm ci`) in an
    earlier step, before that secret is in the job, so package install scripts
    never see it.
-2. On Linux the agent runs as a separate unprivileged user without sudo, in
-   its own home (a copy of the checkout, logs and prompt). It cannot read the
-   runner's home, files or process environments, and every process it started
-   is killed (and checked gone) before the result is packaged and uploaded.
+2. On Linux the agent runs as a separate unprivileged user without sudo,
+   docker, cron or at, in its own home (a copy of the checkout, logs and
+   prompt). Before the agent starts, the job checks as that user that it can
+   read neither the runner's temp dir nor its workspace, cannot write the
+   runner's command files, and has no sudo or docker; any failure stops the
+   job. The login token reaches it through the environment, never on a command
+   line. Every process it started is killed (and checked gone) before
+   packaging. Packaging reads the agent's files and runs `git format-patch`
+   AS the agent user (with signatures, hooks and external diff disabled), with
+   output redirected into runner-owned files, so a planted symlink or git
+   setting can expose nothing the agent could not read itself. Afterwards its
+   processes are killed again and the account is locked.
    Claude Code runs with `--setting-sources user --strict-mcp-config`, so the
    repository's own settings, hooks and MCP servers do not load.
 3. Publishing runs in a separate job on a separate VM that never executes
    agent code. It applies the patch with plain `git am` to a fresh checkout of
    the failing sha and validates what git APPLIED, read back from git with
    `--raw -z --no-renames` and `--numstat -z` (never the patch text, which git
-   interprets differently): no change under `.github/`, `CHANGELOG.md`,
-   `.gitmodules`, `CODEOWNERS` or any `.git` path; only regular files (no new
+   interprets differently): no change under `.github/`, `scripts/ci/`,
+   `.claude/`, `.husky/`, `.vscode/`, `.devcontainer/` or any `.git` path, and
+   none to `CHANGELOG.md`, `.gitmodules`, `.gitattributes`, `CODEOWNERS`,
+   `CLAUDE.md`, `AGENTS.md`, `AGY.md`, `.mcp.json` or `.npmrc`; paths are
+   ASCII without control characters; only regular files (no new
    executables, symlinks or submodules, no mode changes); no binary files; at
    most 20 files and 600 changed lines; ASCII-only added lines; no
    credential-shaped strings in the change or its commit messages; no merge
-   commits. Tests feed it crafted patches that hide forbidden changes behind
+   commits. Changes to `package.json` or `package-lock.json` pass but are
+   listed as warnings in the PR body. Tests feed it crafted patches that hide forbidden changes behind
    rename/copy headers, mismatched `---`/`+++` paths, headerless hunks, quoted
    or spaced paths, CRLF sections and mode lines
    (`tests/main-guard-validate.test.ts`).
@@ -93,8 +105,10 @@ wrong or, through text in logs, code or commit messages, manipulated.
    permission; that keeps a push touching `.github/workflows/` impossible even
    if every check above failed.
 5. All agent text (report, refusal reasons) is size-capped, secret-scanned,
-   and posted with @mentions and closing keywords defused, so it can neither
-   ping anyone nor close issues.
+   and posted with @mentions and closing keywords (including `owner/repo#N`
+   and URL forms) defused, so it can neither ping anyone nor close issues.
+   The secret scan is pattern-based and best-effort; it is a second line
+   behind keeping secrets away from the agent in the first place.
 6. Claim and daily-cap markers only count when posted by
    `github-actions[bot]`, so a comment from anyone else cannot block or
    exhaust autofix.

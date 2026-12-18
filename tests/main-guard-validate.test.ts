@@ -98,6 +98,40 @@ describe('main-guard gate on the applied result', () => {
     expect(gate().reasons.filter((r: string) => r.startsWith('forbidden path')).length).toBe(4);
   });
 
+  it('scans added lines that themselves start with "++" (review p10)', () => {
+    write('src/ok.ts', `++ sk-ant-${'A'.repeat(35)}\n`); commitAll();
+    expect(gate().reasons.join(' ')).toMatch(/possible secret in the change/);
+    git('reset', '-q', '--hard', base);
+    write('src/ok.ts', '++ caf\u00e9\n'); commitAll();
+    expect(gate().reasons.join(' ')).toMatch(/non-ASCII/);
+  });
+
+  it('refuses the gate itself, agent instruction files and checkout-time config', () => {
+    const paths = ['scripts/ci/main-guard-validate.mjs', 'CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.mcp.json',
+      '.gitattributes', '.husky/pre-commit', '.npmrc', 'packages/x/.npmrc', '.vscode/tasks.json', '.devcontainer/devcontainer.json'];
+    for (const f of paths) write(f, 'x\n');
+    commitAll();
+    const forbidden = gate().reasons.filter((r: string) => r.startsWith('forbidden path')).length;
+    expect(forbidden).toBe(paths.length);
+  });
+
+  it('refuses retargeting an existing symlink and non-ASCII or control characters in paths', () => {
+    fs.symlinkSync('ok.ts', path.join(dir, 'src/link.ts')); commitAll('add link');
+    base = git('rev-parse', 'HEAD').trim();
+    fs.unlinkSync(path.join(dir, 'src/link.ts')); fs.symlinkSync('a b.ts', path.join(dir, 'src/link.ts')); commitAll();
+    expect(gate().reasons.join(' ')).toMatch(/modifies a link or submodule/);
+    git('reset', '-q', '--hard', base);
+    write('src/caf\u00e9.ts', 'x\n'); commitAll();
+    expect(gate().reasons.join(' ')).toMatch(/non-ASCII or control character in path/);
+  });
+
+  it('allows but flags dependency and npm script changes', () => {
+    write('package.json', '{"name":"x"}\n'); commitAll();
+    const r = gate();
+    expect(r.ok).toBe(true);
+    expect(r.warnings.join(' ')).toMatch(/package\.json/);
+  });
+
   it('refuses secrets in the change or in a commit message, and non-ASCII added lines', () => {
     write('src/ok.ts', `const t = 'sk-ant-oat01-${'A'.repeat(40)}';\n`); commitAll();
     expect(gate().reasons.join(' ')).toMatch(/possible secret in the change/);
@@ -130,6 +164,7 @@ describe('main-guard text gate', () => {
     expect(sanitizeText('cc @kumaakh and @Apra-Labs/team')).toBe('cc @ kumaakh and @ Apra-Labs/team');
     expect(sanitizeText('Fixes #12, closes: #3, resolved #9')).toBe('Fixes # 12, closes: # 3, resolved # 9');
     expect(sanitizeText('Fixes https://github.com/o/r/issues/7')).toBe('Fixes <https://github.com/o/r/issues/7>');
+    expect(sanitizeText('Fixes Apra-Labs/apra-fleet#12')).toBe('Fixes Apra-Labs/apra-fleet# 12');
     expect(sanitizeText('a\r\nb')).toBe('a\nb');
     expect(sanitizeText('x'.repeat(50000)).length).toBe(20000);
     expect(sanitizeText('l\n'.repeat(1000)).split('\n').length).toBe(400);

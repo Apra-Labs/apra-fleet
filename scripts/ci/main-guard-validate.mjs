@@ -6,7 +6,9 @@
 // made from what git applied (raw/numstat output with -z and --no-renames),
 // never from the patch text, which git interprets differently (rename/copy
 // headers, ---/+++ paths, quoted or CRLF paths, mode lines). Agent text is
-// posted only after scanText() and sanitizeText(). Pure functions plus a thin
+// posted only after scanText() and sanitizeText(). The secret scan is
+// best-effort (known token shapes); the boundaries are the path, mode and
+// size rules and the agent holding no write token. Pure functions plus a thin
 // git wrapper, tested in tests/main-guard-validate.test.ts.
 //
 // The publish job runs this file from the default branch. The agent job uses
@@ -26,8 +28,20 @@ export const MAX_CHANGED_LINES = 600;
 export const MAX_TEXT_CHARS = 20000;
 export const MAX_TEXT_LINES = 400;
 
-/** Paths the agent may never change: CI/workflows, repo metadata, release notes. */
-const FORBIDDEN_PATH = [/^\.github(\/|$)/i, /(^|\/)\.git(\/|$)/i, /^CHANGELOG\.md$/i, /^\.gitmodules$/i, /(^|\/)CODEOWNERS$/i];
+/**
+ * Paths the agent may never change: CI/workflows and this gate, repo
+ * metadata, release notes, the instruction files agents follow, and repo
+ * config that runs code when someone opens or installs a checkout.
+ */
+const FORBIDDEN_PATH = [
+  /^\.github(\/|$)/i, /(^|\/)\.git(\/|$)/i, /^scripts\/ci(\/|$)/i,
+  /^CHANGELOG\.md$/i, /^\.gitmodules$/i, /(^|\/)CODEOWNERS$/i, /^\.gitattributes$/i,
+  /^(CLAUDE|AGENTS|AGY)\.md$/i, /^\.claude(\/|$)/i, /^\.mcp\.json$/i,
+  /^\.husky(\/|$)/i, /(^|\/)\.npmrc$/i, /^\.vscode(\/|$)/i, /^\.devcontainer(\/|$)/i,
+];
+
+/** Paths whose change is allowed but called out in the PR (dependencies, npm scripts). */
+const NOTEWORTHY_PATH = [/(^|\/)package(-lock)?\.json$/i];
 
 /** Credential shapes that must never reach a pushed commit or a posted comment. */
 export const SECRET_PATTERNS = [
@@ -54,7 +68,7 @@ export function sanitizeText(text) {
   let s = String(text ?? '').replace(/\r/g, '');
   s = s.split('\n').slice(0, MAX_TEXT_LINES).join('\n').slice(0, MAX_TEXT_CHARS);
   s = s.replace(/@(?=[A-Za-z0-9_-])/g, '@ ');
-  s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)#(?=\d)/gi, '$1$3# ');
+  s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)([\w.-]+\/[\w.-]+)?#(?=\d)/gi, '$1$3$4# ');
   s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)(https?:\/\/\S+\/(issues|pull)\/\d+)/gi, '$1$3<$4>');
   return s;
 }
@@ -62,6 +76,7 @@ export function sanitizeText(text) {
 /** Why a repository-relative path may not be changed, or null. */
 export function pathProblem(p) {
   if (!p || p.startsWith('/') || p.split('/').includes('..')) return `path escapes the repository: ${p}`;
+  if (/[^\x20-\x7E]/.test(p)) return `non-ASCII or control character in path: ${JSON.stringify(p)}`;
   if (FORBIDDEN_PATH.some((re) => re.test(p))) return `forbidden path: ${p}`;
   return null;
 }
@@ -91,16 +106,28 @@ export function parseNumstat(numstat) {
     });
 }
 
-/** The added lines ("+..." but not "+++") of a unified diff. */
+/**
+ * The added lines of a unified diff. Stateful: only lines inside a hunk
+ * (after an @@ header, reset by the next file header) count, so an added
+ * line that itself starts with "++" is still seen, and "+++ b/path" file
+ * headers are not.
+ */
 export function addedLines(diffText) {
-  return String(diffText ?? '').split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1));
+  const out = [];
+  let inHunk = false;
+  for (const line of String(diffText ?? '').split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (line.startsWith('@@')) { inHunk = true; continue; }
+    if (inHunk && line.startsWith('+')) out.push(line.slice(1));
+  }
+  return out;
 }
 
 /**
  * Validates commits as git applied them on top of the base sha.
  * @param {{raw: string, numstat: string, diffText: string, messages: string, commits: number, merges: number}} g
  * @param {{maxFiles?: number, maxChangedLines?: number}} [limits]
- * @returns {{ok: boolean, reasons: string[], files: string[], changedLines: number}}
+ * @returns {{ok: boolean, reasons: string[], warnings: string[], files: string[], changedLines: number}}
  */
 export function validateApplied(g, limits = {}) {
   const maxFiles = limits.maxFiles ?? MAX_FILES;
@@ -119,6 +146,7 @@ export function validateApplied(g, limits = {}) {
     if (e.status !== 'A' && e.status !== 'M' && e.status !== 'D') reasons.push(`unsupported change type ${e.status}: ${e.path}`);
     if (e.status === 'A' && e.newMode !== '100644') reasons.push(`new file with mode ${e.newMode}: ${e.path}`);
     if (e.status === 'M' && e.oldMode !== e.newMode) reasons.push(`mode change ${e.oldMode} -> ${e.newMode}: ${e.path}`);
+    if (e.status === 'M' && e.newMode !== '100644' && e.newMode !== '100755') reasons.push(`modifies a link or submodule: ${e.path}`);
     if (e.status === 'D' && e.oldMode !== '100644' && e.oldMode !== '100755') reasons.push(`deletes a link or submodule: ${e.path}`);
   }
   if (entries.length === 0 && g.commits >= 1) reasons.push('the commits change no file');
@@ -135,7 +163,8 @@ export function validateApplied(g, limits = {}) {
   if (added.some((l) => /[^\x00-\x7F]/.test(l))) reasons.push('non-ASCII characters in added lines (CLAUDE.md: ASCII only)');
   for (const name of scanText(added.join('\n'))) reasons.push(`possible secret in the change: ${name}`);
   for (const name of scanText(g.messages)) reasons.push(`possible secret in a commit message: ${name}`);
-  return { ok: reasons.length === 0, reasons: [...new Set(reasons)], files, changedLines };
+  const warnings = files.filter((f) => NOTEWORTHY_PATH.some((re) => re.test(f))).map((f) => `changes ${f} (dependencies or npm scripts): review it closely`);
+  return { ok: reasons.length === 0, reasons: [...new Set(reasons)], warnings, files, changedLines };
 }
 
 /** Reads the applied change from git (cwd = the repository). */
@@ -158,6 +187,7 @@ function main() {
     if (!/^[0-9a-f]{40}$/.test(String(arg))) { console.error('applied: need a full base sha'); process.exit(2); }
     const r = validateApplied(readApplied(arg));
     console.log(r.ok ? `[OK] ${r.files.length} file(s), ${r.changedLines} changed line(s)` : `[REFUSED] ${r.reasons.join('; ')}`);
+    for (const w of r.warnings) console.log(`[WARN] ${w}`);
     process.exit(r.ok ? 0 : 1);
   } else if (mode === 'text') {
     const found = scanText(readFileSync(arg, 'utf8'));

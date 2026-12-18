@@ -243,14 +243,25 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
-            # A separate unprivileged user (no sudo) in its own home: the
-            # runner's home, temp dir and processes stay out of its reach.
+            # A separate unprivileged user (no sudo, no docker group, no cron/at)
+            # in its own home: the runner's home, temp dir and processes stay
+            # out of its reach. Checked below; the job fails closed if not.
             home="/home/${AGENT_USER}"
+            chmod 750 "$HOME"
             sudo useradd --create-home --shell /bin/bash "$AGENT_USER"
+            for f in /etc/cron.deny /etc/at.deny; do echo "$AGENT_USER" | sudo tee -a "$f" >/dev/null; done
             sudo cp -a "$GITHUB_WORKSPACE" "$home/work"
             sudo cp -a "$RUNNER_TEMP/autofix/in" "$home/in"
             sudo mkdir -p "$home/out"
             sudo chown -R "${AGENT_USER}:" "$home/work" "$home/in" "$home/out"
+            asagent() { sudo -u "$AGENT_USER" -H "$@"; }
+            bad=""
+            asagent test -r "$RUNNER_TEMP" && bad="$bad runner-temp-readable"
+            asagent test -r "$GITHUB_WORKSPACE" && bad="$bad workspace-readable"
+            asagent test -w "$(dirname "$GITHUB_ENV")" && bad="$bad command-files-writable"
+            asagent sudo -n true 2>/dev/null && bad="$bad has-sudo"
+            asagent docker info >/dev/null 2>&1 && bad="$bad has-docker"
+            if [ -n "$bad" ]; then echo "::error::agent user isolation check failed:$bad"; exit 1; fi
             { echo "AGENT_WORK=$home/work"; echo "AGENT_IN=$home/in"; echo "AGENT_OUT=$home/out"; } >> "$GITHUB_ENV"
           else
             { echo "AGENT_WORK=$GITHUB_WORKSPACE"; echo "AGENT_IN=$RUNNER_TEMP/autofix/in"; echo "AGENT_OUT=$RUNNER_TEMP/autofix/out"; } >> "$GITHUB_ENV"
@@ -295,8 +306,11 @@ jobs:
             sudo cp "$d/prompt.md" "$d/agent.sh" "$home/"
             sudo chown "${AGENT_USER}:" "$home/prompt.md" "$home/agent.sh"
             set +e
-            sudo -u "$AGENT_USER" -H env PATH="$PATH" AGENT_WORK="$AGENT_WORK" BRANCH="$BRANCH" \
-              PROMPT_FILE="$home/prompt.md" MAX_USD="$MAX_USD" CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN" \
+            # The token travels in the environment (--preserve-env), never on a
+            # command line that other processes could list.
+            sudo -u "$AGENT_USER" -H --preserve-env=CLAUDE_CODE_OAUTH_TOKEN \
+              env PATH="$PATH" AGENT_WORK="$AGENT_WORK" BRANCH="$BRANCH" \
+              PROMPT_FILE="$home/prompt.md" MAX_USD="$MAX_USD" \
               bash "$home/agent.sh"
             rc=$?
             set -e
@@ -313,35 +327,57 @@ jobs:
         run: |
           set -uo pipefail
           d="$RUNNER_TEMP/autofix"
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$AGENT_USER" || true; pgrep -u "$AGENT_USER" >/dev/null || break; sleep 1; done
-            if pgrep -u "$AGENT_USER" >/dev/null; then echo "::error::agent processes survived; not packaging or uploading"; exit 1; fi
-            sudo chown -R "$(id -u):$(id -g)" "$AGENT_WORK" "$AGENT_OUT"
-          fi
           mkdir -p "$d/upload"
-          cd "$AGENT_WORK"
+          # Everything under the agent's directories is agent-controlled. On
+          # Linux it is only ever read AS the agent user, with the output
+          # redirected into runner-owned files, so a planted symlink or git
+          # setting can never reach anything the agent itself could not.
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            killagent() {
+              for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$AGENT_USER" || true; pgrep -u "$AGENT_USER" >/dev/null || return 0; sleep 1; done
+              return 1
+            }
+            killagent || { echo "::error::agent processes survived; not packaging or uploading"; exit 1; }
+            asagent() { sudo -u "$AGENT_USER" -H "$@"; }
+            readout() { sudo -u "$AGENT_USER" -H head -c "$2" -- "$AGENT_OUT/$1" 2>/dev/null; }
+          else
+            asagent() { "$@"; }
+            readout() { local f="$AGENT_OUT/$1"; [ -f "$f" ] && [ ! -L "$f" ] && head -c "$2" -- "$f"; }
+          fi
+          G=(git -C "$AGENT_WORK" -c core.hooksPath=/dev/null -c core.fsmonitor=false
+             -c format.signature= -c format.signatureFile=/dev/null -c format.headers=
+             -c diff.external= -c diff.noprefix=false -c core.attributesFile=/dev/null)
           scan="node $d/tools/main-guard-validate.mjs text"
-          verdict="$(tr -d '[:space:]' < "$AGENT_OUT/verdict.txt" 2>/dev/null || true)"
+          verdict="$(readout verdict.txt 64 | tr -d '[:space:]' || true)"
           case "$verdict" in fixed|infrastructure|gave_up) ;; *) verdict="gave_up" ;; esac
           echo "$verdict" > "$d/upload/verdict.txt"
           note=""
           if [ "$verdict" = "fixed" ]; then
-            if ! git merge-base --is-ancestor "$HEAD_SHA" HEAD; then
+            if ! asagent "${G[@]}" merge-base --is-ancestor "$HEAD_SHA" HEAD; then
               note="the agent's branch no longer descends from the failing sha; patch discarded"
-            elif [ "$(git rev-list --count "${HEAD_SHA}..HEAD")" -eq 0 ]; then
+            elif [ "$(asagent "${G[@]}" rev-list --count "${HEAD_SHA}..HEAD")" = "0" ]; then
               note="verdict was fixed but there is no commit; nothing to publish"
-            else
-              git format-patch "${HEAD_SHA}..HEAD" --stdout > "$d/fix.patch"
+            elif asagent "${G[@]}" format-patch --no-signature --stdout "${HEAD_SHA}..HEAD" > "$d/fix.patch"; then
               if $scan "$d/fix.patch" >/dev/null; then cp "$d/fix.patch" "$d/upload/fix.patch"; else note="the patch looked like it contained a credential; withheld"; fi
+            else
+              note="could not produce a patch from the agent's branch"
             fi
           fi
-          if [ -f "$AGENT_OUT/report.md" ] && $scan "$AGENT_OUT/report.md" >/dev/null; then
-            head -c 20000 "$AGENT_OUT/report.md" > "$d/upload/report.md"
+          readout report.md 20000 > "$d/report.md" || true
+          if [ -s "$d/report.md" ] && $scan "$d/report.md" >/dev/null; then
+            cp "$d/report.md" "$d/upload/report.md"
           else
             echo "fix(ci): autofix report unavailable (missing, or withheld by the secret scan)" > "$d/upload/report.md"
           fi
           [ -n "$note" ] && echo "$note" > "$d/upload/refused.txt"
           [ "${{ steps.agent.outcome }}" = "success" ] || echo "agent step outcome: ${{ steps.agent.outcome }}" >> "$d/upload/refused.txt"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # Packaging ran git as the agent user: nothing it may have started
+            # survives, and the account is locked for the rest of the job.
+            killagent || { echo "::error::agent processes survived packaging; not uploading"; rm -rf "$d/upload"; exit 1; }
+            sudo usermod -L "$AGENT_USER" || true
+            sudo chown root:root "/home/${AGENT_USER}" || true
+          fi
           ls -l "$d/upload"
 
       - name: Upload the result
@@ -429,6 +465,8 @@ jobs:
               reason="the patch does not apply to the failing sha"
             elif out="$(node ../scripts/ci/main-guard-validate.mjs applied "$HEAD_SHA")"; then
               publish=true
+              # Dependency-manifest changes pass but are called out to reviewers.
+              printf '%s\n' "$out" | grep '^\[WARN\]' > "$RUNNER_TEMP/warn.raw" || true
             else
               reason="$(printf '%s' "$out" | head -c 900)"
             fi
@@ -467,6 +505,7 @@ jobs:
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
+          trap 'echo "failure=publishing failed at line $LINENO (see the job log)" >> "$GITHUB_OUTPUT"' ERR
           api() { GH_TOKEN="$APP_TOKEN" gh api "$@"; }
           cd fix
           title="$(head -n 1 "$RUNNER_TEMP/report.txt" | sed 's/^#* *//' | tr -cd '[:alnum:][:space:]().,:;_/+=-' | head -c 100)"
@@ -491,6 +530,10 @@ jobs:
             push "https://github.com/${GH_REPO}.git" "HEAD:refs/heads/${BRANCH}"
           {
             tail -n +2 "$RUNNER_TEMP/report.txt"
+            if [ -s "$RUNNER_TEMP/warn.raw" ]; then
+              printf '\n**Gate warnings (review these closely):**\n\n'
+              node ../scripts/ci/main-guard-validate.mjs sanitize "$RUNNER_TEMP/warn.raw" | sed 's/^/- /'
+            fi
             printf '\n---\nFixes #%s\nFailed run: %s\nAgent runner: `%s`\n\nProposed by the main-guard autofix agent; the applied change passed its gate. Review before merging; the agent never merges.\n' "$ISSUE" "$RUN_URL" "$RUNNER_LABEL"
           } > "$RUNNER_TEMP/pr-body.md"
           if ! pr="$(api "repos/${GH_REPO}/pulls" -f title="$title" -f head="$BRANCH" -f base=main -F body=@"$RUNNER_TEMP/pr-body.md" --jq .number)"; then
