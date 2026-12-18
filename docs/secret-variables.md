@@ -290,20 +290,23 @@ place (`src/services/cloud-command-verify.ts`).
 
 - The keys of the `apra-fleet join` reply are pinned in `cloud-command-keys.json` in the data dir,
   bound to the joined device and workspace (not in the secret store, not in the credential file).
-  Each bootstrap reply the server reads with the device credential replaces them, so a key the
-  cloud no longer advertises is dropped; an empty list refuses every command, and a reply without
-  the list leaves the stored keys alone. A key whose id does not match its public key, or that is
-  not ES256, is ignored.
+  A bootstrap reply read with the device credential replaces them only when its list holds at least
+  one valid key; a stored key that list omits is dropped. A reply without the list, or with an
+  empty or all-invalid list, leaves the stored keys alone (there is no revoke-all). A key whose id
+  does not match its public key, or that is not ES256 on P-256, is ignored.
+- A command signed with a key the device does not hold makes the device re-read bootstrap once
+  (with the device credential) and verify again; at most one such re-read per 10 minutes.
 - A command is refused with one code, the first check that fails, in the cloud contract's order:
   `malformed`, `unknown_kid`, `bad_signature`, `wrong_workspace`, `wrong_device`,
   `unknown_project`, `stale_generation`, `clock_skew` (more than 60 s ahead), `expired` (more
-  than 60 s past), `expiry_too_long` (over 5 minutes), `replay`, `unknown_command`,
-  `unsupported_version`, `bad_args`. A refused command is never run. The fleet log shows only the
+  than 60 s past), `expiry_too_long` (over 5 minutes), `replay_store_unavailable`, `replay`,
+  `unknown_command`, `unsupported_version`, `bad_args`. A refused command is never run. The fleet log shows only the
   code, the request id and the command name.
 - Accepted nonces are written to `cloud-command-nonces.json` before the command runs and kept
   until the command's expiry plus 60 s, so a restart does not reopen a replay window. If that file
-  exists but cannot be read, or a nonce cannot be written, commands are refused as `replay` (for
-  at most 7 minutes after an unreadable file, after which no lost nonce can still be valid).
+  exists but cannot be read, or a nonce cannot be written, commands are refused as
+  `replay_store_unavailable` (for 7 minutes after an unreadable file is found, after which no lost
+  nonce can still be valid and the file is rewritten).
 - With `cloud.deviceSync` off, no key is kept and nothing is written.
 
 ---
