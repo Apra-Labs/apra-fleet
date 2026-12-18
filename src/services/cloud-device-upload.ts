@@ -168,6 +168,12 @@ export interface DeviceUploadDeps {
   linkMember?(localId: string, link: { id: string; deviceId: string }): void;
   /** Default cloud-upload-state.json in the data dir. */
   stateFile?: string;
+  /**
+   * Every good (200) bootstrap reply this upload reads, with the credential
+   * it was read with (an authenticated response: HTTPS, device credential,
+   * no redirects). The sync stores its command-signing keys. Never fails the pass.
+   */
+  onBootstrap?(body: Record<string, unknown>, creds: DeviceCredentials): void;
 }
 
 type Reply =
@@ -357,6 +363,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** Reads this device's members from the bootstrap route. null (logged) when it cannot be read. */
   async function readCloudMembers(c: DeviceCredentials): Promise<CloudMemberRow[] | null> {
     const r = await send(c, 'GET', '/bootstrap');
+    if (r.kind === 'http' && r.status === 200 && r.body && deps.onBootstrap) {
+      try { deps.onBootstrap(r.body, c); } catch (err: any) {
+        once(`bootstrap-hook:${err?.code ?? 'error'}`, `cloud upload: the bootstrap reply's command keys could not be stored (${err?.code ?? 'error'}); the previous keys stay`);
+      }
+    }
     const rows = r.kind === 'http' && r.status === 200 && Array.isArray(r.body?.members) ? r.body!.members as unknown[] : null;
     if (!rows) {
       const why = r.kind === 'network' ? 'network'

@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import { linkJoinedDefaultMember } from '../services/cloud-device-upload.js';
+import { captureCommandKeys } from '../services/cloud-command-state.js';
 import { getAllAgents, updateAgent } from '../services/registry.js';
 import {
   DEFAULT_CLOUD_SERVER,
@@ -134,7 +135,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   const result = await response.json().catch(() => null) as
-    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string; defaultMember?: { id?: unknown } } | null;
+    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string; defaultMember?: { id?: unknown }; commandKeys?: unknown } | null;
   if (!result?.workspaceId || !result.device?.id || !result.credential) {
     return fail('Join failed: the server response is missing workspaceId, device or credential.');
   }
@@ -155,6 +156,13 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
+  // The command-signing keys of the join reply are the trust anchor for
+  // signed cloud commands (pinned only with cloud.deviceSync on). Never fails the join.
+  try {
+    captureCommandKeys('join', result.commandKeys, { workspaceId: result.workspaceId, deviceId: result.device.id }, { log: (msg) => console.error(msg) });
+  } catch (err: any) {
+    console.error(`The cloud command keys could not be stored (${err?.code ?? 'error'}); signed cloud commands are refused until the next bootstrap stores them.`);
+  }
   // The cloud's default member is the local member in the default member
   // folder: its cloud id goes on that member's record now. Never fails the join.
   const dm = result.defaultMember?.id;

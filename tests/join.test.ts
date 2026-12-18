@@ -375,3 +375,27 @@ describe('device credential storage', () => {
     expect(err).not.toHaveBeenCalled();
   });
 });
+
+describe('apra-fleet join: command-signing keys', () => {
+  const golden = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'command-signing-v1.json'), 'utf-8'));
+  const keysFile = () => path.join(tmpDataDir, 'cloud-command-keys.json');
+  const withKeys = { ...OK_BODY, commandKeys: [golden.key] };
+
+  it('pins the join reply keys, bound to the device, when cloud.deviceSync is on', async () => {
+    fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: true } }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: okFetch(withKeys) });
+    expect(process.exitCode).toBe(0);
+    const stored = JSON.parse(fs.readFileSync(keysFile(), 'utf-8'));
+    expect(stored).toMatchObject({ workspaceId: 'ws-1', deviceId: 'dev-1', source: 'join', keys: [golden.key] });
+    expect(fs.readFileSync(deviceMod.HUB_CREDENTIALS_PATH, 'utf-8')).not.toContain('commandKeys');
+  });
+
+  it('captures and stores nothing with cloud.deviceSync off', async () => {
+    fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: false } }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: okFetch(withKeys) });
+    expect(process.exitCode).toBe(0);
+    expect(fs.existsSync(keysFile())).toBe(false);
+  });
+});
