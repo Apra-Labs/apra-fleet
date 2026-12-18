@@ -355,13 +355,14 @@ jobs:
               return 1
             }
             killagent || { echo "::error::agent processes survived; not packaging or uploading"; exit 1; }
-            asagent() { sudo -u "$AGENT_USER" -H "$@"; }
+            asagent() { sudo -u "$AGENT_USER" -H timeout 120 "$@"; }
             readout() { sudo -u "$AGENT_USER" -H timeout 10 head -c "$2" -- "$AGENT_OUT/$1" 2>/dev/null; }
           else
+            killagent() { :; }
             asagent() { "$@"; }
             readout() { local f="$AGENT_OUT/$1"; [ -f "$f" ] && [ ! -L "$f" ] && head -c "$2" -- "$f"; }
           fi
-          G=(git -C "$AGENT_WORK" -c core.hooksPath=/dev/null -c core.fsmonitor=false
+          G=(git -C "$AGENT_WORK" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false
              -c format.signature= -c format.signatureFile=/dev/null -c format.headers=
              -c diff.external= -c diff.noprefix=false -c core.attributesFile=/dev/null)
           scan="$NODE $d/tools/main-guard-validate.mjs text"
@@ -375,6 +376,8 @@ jobs:
             elif [ "$(asagent "${G[@]}" rev-list --count "${HEAD_SHA}..HEAD")" = "0" ]; then
               note="verdict was fixed but there is no commit; nothing to publish"
             elif asagent "${G[@]}" format-patch --no-signature --stdout "${HEAD_SHA}..HEAD" > "$d/fix.patch"; then
+              # Nothing git may have left running can still append to the patch.
+              killagent || { echo "::error::agent processes survived format-patch"; exit 1; }
               if $scan "$d/fix.patch" >/dev/null; then cp "$d/fix.patch" "$d/upload/fix.patch"; else note="the patch looked like it contained a credential; withheld"; fi
             else
               note="could not produce a patch from the agent's branch"
