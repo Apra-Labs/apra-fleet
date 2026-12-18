@@ -538,6 +538,30 @@ describe('provisionVcsAuth', () => {
     credentialDelete('AZ_PAT');
   });
 
+  it('records the {{secret.NAME}} name on the label (never the value), so the cloud upload keeps that secret local; a literal token records none', async () => {
+    const member = makeTestAgent({ friendlyName: 'az-secret-name' });
+    addAgent(member);
+    credentialSet('AZ_PAT_REC', 'az_pat_value_sentinel', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+
+    const { text: result } = await provisionVcsAuth({
+      member_id: member.id, provider: 'azure-devops',
+      org_url: 'https://dev.azure.com/myorg', pat: '{{secret.AZ_PAT_REC}}', label: 'az',
+    });
+    expect(result).toContain('[OK]');
+    const rec = getAgent(member.id)!.vcsCredentials!.az;
+    expect(rec.secretNames).toEqual(['AZ_PAT_REC']);
+    expect(JSON.stringify(getAgent(member.id))).not.toContain('az_pat_value_sentinel');
+
+    await provisionVcsAuth({
+      member_id: member.id, provider: 'azure-devops',
+      org_url: 'https://dev.azure.com/myorg', pat: 'az_literal_pat', label: 'az',
+    });
+    expect(getAgent(member.id)!.vcsCredentials!.az.secretNames).toBeUndefined();
+    credentialDelete('AZ_PAT_REC');
+  });
+
   it('resolves a legacy {{secure.NAME}} token in github pat field and appends a deprecation warning', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-legacy-token' });
     addAgent(member);

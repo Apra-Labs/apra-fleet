@@ -200,6 +200,46 @@ describe('secret upload: the happy path', () => {
   });
 });
 
+describe('a secret that backs a git credential stays local', () => {
+  // Re-provisioning (provision_vcs_auth with {{secret.NAME}}) refuses a cloud
+  // secret, so moving one of these would break re-provisioning and self-heal.
+  it('a name a member\'s VCS label recorded is never uploaded nor deleted; an ordinary secret still uploads', async () => {
+    credentialSet('GIT_PAT', VALUE, true, 'allow');
+    credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
+    agents = [localAgent('alice', { vcsCredentials: { 'azure-devops': { provider: 'azure-devops', scopeUrl: 'https://dev.azure.com/org', memberScoped: true, secretNames: ['GIT_PAT'] } } })];
+    const deletes: string[] = [];
+    await start(uploader({ deleteLocal: (u) => { deletes.push(u.name); return deleteLocalAfterCloudReceipt(u); } }));
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['DEPLOY_KEY']);
+    expect(deletes).toEqual(['DEPLOY_KEY']);
+    expect(localNames()).toContain('GIT_PAT');
+    expect(localNames()).not.toContain('DEPLOY_KEY');
+    expect(cloudNamed('GIT_PAT')).toHaveLength(0);
+    expect(credentialResolve('GIT_PAT', 'alice')).toMatchObject({ plaintext: VALUE });
+    const kept = logs.filter((l) => l.includes('GIT_PAT'));
+    expect(kept).toEqual(['cloud upload: secret GIT_PAT stays local: it backs a git credential']);
+    await handle!.pull();
+    expect(logs.filter((l) => l.includes('GIT_PAT'))).toHaveLength(1);
+    expect(logs.join('\n')).not.toContain(MARK);
+  });
+
+  it('the default git token names stay local even when no label recorded a name (labels from older releases)', async () => {
+    credentialSet('bitbucket_api_token', VALUE, true, 'allow');
+    credentialSet('azdevops_pat', VALUE, true, 'allow');
+    agents = [localAgent('bob', { vcsCredentials: { bitbucket: { provider: 'bitbucket', scopeUrl: 'https://bitbucket.org', memberScoped: true } } })];
+    await start();
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toEqual(expect.arrayContaining(['bitbucket_api_token', 'azdevops_pat']));
+  });
+
+  it('when the member list cannot be read, no secret uploads', async () => {
+    credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
+    await start(uploader({ listAgents: () => { throw new Error('registry unreadable'); } }));
+    expect(secretWrites()).toHaveLength(0);
+    expect(localNames()).toContain('DEPLOY_KEY');
+    expect(logs.join('\n')).toContain('secrets stay local this pass: the member list could not be read');
+  });
+});
+
 describe('failure paths keep the local copy', () => {
   it('403 workspace_locked: nothing more is sent, everything stays; the next signal after unlock uploads', async () => {
     agents = [localAgent('alice')];
@@ -929,6 +969,8 @@ describe('no value at rest or in logs', () => {
 describe('guard off: nothing changes', () => {
   it('switch off: no request, credentials.json byte-identical, no state file, local resolution unchanged', async () => {
     credentialSet('STAY', VALUE, true, 'deny', ['alice']);
+    credentialSet('GIT_PAT', VALUE, true, 'allow');
+    agents = [localAgent('alice', { vcsCredentials: { github: { provider: 'github', scopeUrl: 'https://github.com', memberScoped: true, secretNames: ['GIT_PAT'] } } })];
     const file = path.join(dataDir, 'credentials.json');
     const before = fs.readFileSync(file);
     const resolvedBefore = credentialResolve('STAY', 'alice');

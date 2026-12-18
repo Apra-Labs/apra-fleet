@@ -40,6 +40,9 @@
  *    the recorded id, or finds the entry by name (manifest or 409) and checks
  *    its value before using it.
  *  - Members and repositories upload but are never deleted locally.
+ *  - A secret that backs a git credential never uploads and is never
+ *    deleted (gitCredentialSecretNames): provision_vcs_auth refuses a cloud
+ *    secret, so moving it would break re-provisioning.
  *  - Session secrets, live secrets and secrets a live secret uses never
  *    upload; nor does anything that cannot map exactly (a member limit naming
  *    a member the workspace does not have from this device, more than 20
@@ -78,6 +81,30 @@ const MAX_UPLOAD_REPLY_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 const TOKEN_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const MEMBER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * The default credential-store names for a git token, as the provision_vcs_auth
+ * schema and the sprint engine use them. Labels provisioned before the record
+ * kept secretNames carry no name, so these stay local too: a wrong guess here
+ * only keeps a secret local.
+ */
+export const DEFAULT_GIT_SECRET_NAMES: readonly string[] = ['bitbucket_api_token', 'azdevops_pat'];
+
+/**
+ * The local secrets that back a git credential: every name a member's VCS
+ * label recorded at provision (VcsCredentialRecord.secretNames), plus the
+ * default names. Re-provisioning resolves {{secret.NAME}} only from the local
+ * store, so these must never move to the cloud.
+ */
+export function gitCredentialSecretNames(agents: Agent[]): Set<string> {
+  const names = new Set<string>(DEFAULT_GIT_SECRET_NAMES);
+  for (const a of agents) {
+    for (const rec of Object.values(a.vcsCredentials ?? {})) {
+      for (const n of rec?.secretNames ?? []) if (typeof n === 'string') names.add(n);
+    }
+  }
+  return names;
+}
 const CLOUD_LLM_PROVIDERS = new Set(['claude', 'codex', 'copilot', 'agy', 'opencode', 'none']);
 const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 'full']);
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
@@ -607,7 +634,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     try {
       const state = readUploadState(stateFile);
       let agents: Agent[] = [];
-      try { agents = deps.listAgents(); } catch { agents = []; }
+      let agentsRead = true;
+      try { agents = deps.listAgents(); } catch { agents = []; agentsRead = false; }
       if (ctx.membersStale) cloudMembersStale = true;
       let out = await uploadMembers(c, state, agents, (id, n) => ctx.store.rememberMember(id, n));
       if (out !== 'done') return out;
@@ -616,7 +644,15 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
 
       const memberIds = new Map<string, string>();
       for (const m of Object.values(state.members)) if (m.cloudId) memberIds.set(m.name, m.cloudId);
-      const { candidates, skipped } = deps.listLocalSecrets();
+      // Without the member list the git-backing secrets are unknown: upload no secret.
+      if (!agentsRead) { once('secrets:no-members', 'cloud upload: secrets stay local this pass: the member list could not be read'); return 'done'; }
+      const listed = deps.listLocalSecrets();
+      const gitNames = gitCredentialSecretNames(agents);
+      const candidates = listed.candidates.filter((x) => !gitNames.has(x.name));
+      const skipped = [
+        ...listed.skipped,
+        ...listed.candidates.filter((x) => gitNames.has(x.name)).map((x) => ({ name: x.name, reason: 'it backs a git credential' })),
+      ];
       for (const s of skipped) once(`skip:${s.name}:${s.reason}`, `cloud upload: secret ${s.name} stays local: ${s.reason}`);
       // A pending record whose local secret is gone needs no more work.
       const names = new Set(candidates.map((x) => x.name));
