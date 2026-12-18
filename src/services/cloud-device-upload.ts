@@ -75,7 +75,7 @@ import {
   type CloudUploadState,
   type UploadedMember,
 } from './cloud-upload-state.js';
-import { intersectMembers, type LocalUploadCandidate } from './credential-store.js';
+import { credentialList, intersectMembers, type LocalUploadCandidate } from './credential-store.js';
 import { updateAgent } from './registry.js';
 import crypto from 'node:crypto';
 
@@ -160,6 +160,8 @@ export interface DeviceUploadDeps {
   listLocalSecrets(): { candidates: LocalUploadCandidate[]; skipped: { name: string; reason: string }[] };
   deleteLocal(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound';
   listAgents(): Agent[];
+  /** The member limits of every local secret (default: the credential store). */
+  localSecretMembers?(): (string[] | '*')[];
   /** Renames a local member to a name set in the workspace (default: the member registry). */
   renameLocal?(localId: string, name: string): void;
   /** Writes a member's cloud link onto its local record (default: the member registry). */
@@ -523,6 +525,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
 
   /** Renames a local member (a dashboard rename arriving here). */
   const renameLocal = deps.renameLocal ?? ((localId: string, name: string) => { updateAgent(localId, { friendlyName: name }); });
+  /** The member limits of every local secret (session and persistent). */
+  const listLocalSecretMembers = deps.localSecretMembers ?? (() => credentialList().map((s) => s.allowedMembers ?? '*'));
 
   /**
    * Member names, both ways, keyed by the cloud member id (never matched by
@@ -553,8 +557,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const rec = state.members[a.id];
       const row = cloudMembers?.find((m) => m.id === rec.cloudId);
       if (row && row.name !== null && row.version !== null && (rec.version === undefined || row.version > rec.version)) {
+        // First sight (no recorded cloud name, as after an upgrade): the local name wins and goes up.
         if (rec.cloudName !== undefined && row.name !== rec.cloudName && row.name !== a.friendlyName) {
-          applyCloudName(state, agents, a, row.name);
+          // A failed registry write records nothing, so the old local name is not sent back over it.
+          if (applyCloudName(state, agents, a, row.name) === 'failed') continue;
         }
         rec.cloudName = row.name;
         rec.version = row.version;
@@ -573,25 +579,46 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     return 'done';
   }
 
-  /** Applies a dashboard rename to the local member, unless another local member has that name (then reported, nothing sent back). */
-  function applyCloudName(state: CloudUploadState, agents: Agent[], a: Agent, name: string): void {
+  /** Member names local secrets limit themselves to (lower case): a rename into or out of one would move a local secret. */
+  function localSecretMemberNames(): Set<string> {
+    const out = new Set<string>();
+    try {
+      for (const s of listLocalSecretMembers()) if (s !== '*') for (const m of s) out.add(m.toLowerCase());
+    } catch { /* unreadable: refuse every rename below */ out.add('*'); }
+    return out;
+  }
+
+  /**
+   * Applies a workspace rename to the local member. Refused (the local name
+   * stays, recorded so it is not sent back, and reported) when another member
+   * here has that name, the name is not valid here, or the old or new name is
+   * in a local secret's member limit: local limits name members, so a rename
+   * by a workspace actor must not move a local secret to another member.
+   */
+  function applyCloudName(state: CloudUploadState, agents: Agent[], a: Agent, name: string): 'applied' | 'refused' | 'failed' {
     const rec = state.members[a.id];
     const clash = agents.find((o) => o.id !== a.id && o.friendlyName.toLowerCase() === name.toLowerCase());
-    if (clash || !MEMBER_NAME_RE.test(name)) {
-      rec.renameRefused = { name: a.friendlyName, code: clash ? 'local_name_taken' : 'invalid_name' };
-      deps.log(`cloud upload: member ${a.friendlyName} was renamed to ${logSafe(name)} in the workspace, but ${clash ? `local member ${clash.friendlyName} already has that name` : 'that name is not valid here'}; the local name stays and is not sent back. Rename one of them to settle it`);
-      return;
+    const limited = localSecretMemberNames();
+    const scoped = limited.has('*') || limited.has(a.friendlyName.toLowerCase()) || limited.has(name.toLowerCase());
+    if (clash || !MEMBER_NAME_RE.test(name) || scoped) {
+      rec.renameRefused = { name: a.friendlyName, code: clash ? 'local_name_taken' : !MEMBER_NAME_RE.test(name) ? 'invalid_name' : 'local_secret_scope' };
+      const why = clash ? `${clash.agentType === 'local' ? 'local' : 'registered'} member ${clash.friendlyName} already has that name`
+        : !MEMBER_NAME_RE.test(name) ? 'that name is not valid here'
+        : `a local secret's member limit names ${limited.has(a.friendlyName.toLowerCase()) ? a.friendlyName : logSafe(name)}, and renaming would move that secret to another member. Rename it here with update_member (and adjust the secret's members) to apply it`;
+      deps.log(`cloud upload: member ${a.friendlyName} was renamed to ${logSafe(name)} in the workspace, but ${why}; the local name stays and is not sent back`);
+      return 'refused';
     }
     const was = a.friendlyName;
     try { renameLocal(a.id, name); } catch (err: any) {
       deps.log(`cloud upload: member ${was}: the workspace rename to ${logSafe(name)} could not be written to the member registry (${err?.code ?? 'error'}); tried again at the next change`);
-      return;
+      return 'failed';
     }
     deps.log(`cloud upload: member ${was} was renamed to ${name} in the workspace; renamed here too`);
     a.friendlyName = name;
     rec.name = name;
     rec.sig = `${name}\n${a.workFolder}`;
     delete rec.renameRefused;
+    return 'applied';
   }
 
   const RENAME_STALE_RETRIES = 3;
@@ -606,10 +633,16 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (r.kind !== 'http') return 'stopped';
       if (r.status === 200) {
         const v = r.body?.version;
-        rec.cloudName = typeof r.body?.friendlyName === 'string' ? r.body.friendlyName as string : a.friendlyName;
+        const sent = a.friendlyName;
+        const stored = typeof r.body?.friendlyName === 'string' ? r.body.friendlyName as string : sent;
+        rec.cloudName = stored;
         rec.version = typeof v === 'number' ? v : (rec.version as number) + 1;
         delete rec.renameRefused;
-        deps.log(`cloud upload: member ${a.friendlyName} renamed in the workspace too`);
+        deps.log(`cloud upload: member ${sent} renamed in the workspace too${stored !== sent ? ` (stored there as ${logSafe(stored)})` : ''}`);
+        // The workspace stored another spelling: that is its word. Applied here
+        // (or, when refused, recorded), so the next pass finds no difference and
+        // sends nothing; otherwise every pass would PATCH again.
+        if (stored !== sent && applyCloudName(state, agents, a, stored) === 'failed') rec.renameRefused = { name: sent, code: 'normalised' };
         return save(state) ? 'done' : 'stopped';
       }
       const e = errorOf(r);
@@ -618,9 +651,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         if (!cur || typeof cur.version !== 'number' || typeof cur.friendlyName !== 'string') break;
         // A dashboard rename in between wins (it is the later write).
         if (cur.friendlyName !== rec.cloudName && cur.friendlyName !== a.friendlyName) {
-          rec.version = cur.version;
-          applyCloudName(state, agents, a, cur.friendlyName);
-          rec.cloudName = cur.friendlyName;
+          if (applyCloudName(state, agents, a, cur.friendlyName) !== 'failed') {
+            rec.version = cur.version;
+            rec.cloudName = cur.friendlyName;
+          }
           return save(state) ? 'done' : 'stopped';
         }
         rec.version = cur.version;

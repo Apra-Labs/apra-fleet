@@ -49,6 +49,10 @@ export type FakeFault =
   | { route: 'secrets' | 'patch' | 'members' | 'memberPatch' | 'repositories' | 'value'; mode: 'drop-after-store' | 'drop-before-store' }
   /** The member's row changes (a concurrent dashboard rename) just before this PATCH is checked. */
   | { route: 'memberPatch'; mode: 'concurrent-rename'; friendlyName: string }
+  /** Another field of the member changes just before this PATCH is checked (its version moves, its name does not). */
+  | { route: 'memberPatch'; mode: 'bump-version' }
+  /** The PATCH succeeds but the cloud stores this spelling of the name (a normalised name). */
+  | { route: 'memberPatch'; mode: 'store-as'; friendlyName: string }
   | { route: 'bootstrap'; mode: 'status'; status: number; code: string }
   | { route: 'bootstrap'; mode: 'oversize' }
   | { route: 'manifest'; mode: 'status'; status: number; code: string };
@@ -232,11 +236,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       const m = id ? members.get(id) : undefined;
       if (!m || m.deviceId !== FAKE_DEVICE) { err(res, 404, 'not_found'); return; }
       if (fault?.mode === 'concurrent-rename') { m.friendlyName = fault.friendlyName; m.version = (m.version ?? 1) + 1; changeSeq++; }
+      if (fault?.mode === 'bump-version') { m.version = (m.version ?? 1) + 1; }
       const keys = Object.keys(body).sort().join(',');
       if (keys !== 'friendlyName,version' || typeof body.version !== 'number' || typeof body.friendlyName !== 'string') { err(res, 400, 'invalid_request'); return; }
       if (body.version !== (m.version ?? 1)) { json(res, 409, { error: { code: 'stale', message: 'stale', current: { ...m, version: m.version ?? 1 } } }); return; }
       if ([...members.values()].some((x) => x.id !== m.id && x.friendlyName === body.friendlyName)) { err(res, 409, 'name_taken'); return; }
-      m.friendlyName = body.friendlyName;
+      m.friendlyName = fault?.mode === 'store-as' ? fault.friendlyName : body.friendlyName;
       m.version = (m.version ?? 1) + 1;
       changeSeq++;
       json(res, 200, { ...m });

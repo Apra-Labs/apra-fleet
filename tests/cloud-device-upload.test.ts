@@ -1256,6 +1256,92 @@ describe('member renames, both ways, by cloud id', () => {
     expect(patches()).toHaveLength(0);
   });
 
+  it('a dashboard rename touching a local secret limit is refused (old or new name): two renames cannot hand a local-only secret to another member', async () => {
+    agents = [localAgent('alice'), localAgent('carol')];
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined && rec('id-carol')?.cloudId !== undefined);
+    credentialSet('ALICE_ONLY', VALUE, false, 'allow', ['alice']);
+    try {
+    // A away from "alice", then C into "alice".
+    const a = cloud.members.get(rec().cloudId!)!;
+    a.friendlyName = 'zed'; a.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('member alice was renamed to zed in the workspace, but a local secret')));
+    const cm = cloud.members.get(rec('id-carol').cloudId!)!;
+    cm.friendlyName = 'alice'; cm.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('member carol was renamed to alice in the workspace, but')));
+    expect(agents.map((x) => x.friendlyName)).toEqual(['alice', 'carol']);
+    expect(await resolveCommandSecret('ALICE_ONLY', 'carol')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('ALICE_ONLY', 'alice')).toMatchObject({ plaintext: VALUE });
+    await handle!.pull();
+    expect(patches()).toHaveLength(0);
+    } finally { credentialDelete('ALICE_ONLY'); }
+  });
+
+  it('a name the cloud stores in another spelling is taken as its word: one PATCH, then nothing more', async () => {
+    const id = await linkedAlice();
+    rename('alice2');
+    cloud.faults.push({ route: 'memberPatch', mode: 'store-as', friendlyName: 'Alice2' });
+    await handle!.pull();
+    await handle!.pull();
+    await handle!.pull();
+    expect(patches()).toHaveLength(1);
+    expect(cloud.members.get(id)!.friendlyName).toBe('Alice2');
+    expect(agents[0].friendlyName).toBe('Alice2');
+  });
+
+  it('409 stale is retried at most 3 times in a pass; the rest waits for a later pass', async () => {
+    const id = await linkedAlice();
+    for (let i = 0; i < 10; i++) cloud.faults.push({ route: 'memberPatch', mode: 'bump-version' });
+    rename('alice2');
+    await handle!.pull();
+    expect(patches()).toHaveLength(4);
+    expect(cloud.members.get(id)!.friendlyName).toBe('alice');
+    expect(logs.some((l) => l.includes('member alice2: the workspace member kept changing during the rename'))).toBe(true);
+  });
+
+  it('first sight after an upgrade (no recorded cloud name): the local name wins and goes up', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-up', { id: 'm-up', friendlyName: 'cloud-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, version: 3 });
+    const st = emptyUploadState();
+    st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-up' };
+    writeUploadState(st, stateFile);
+    store = newStore();
+    await start();
+    expect(agents[0].friendlyName).toBe('alice');
+    expect(patches().map((w) => w.body)).toEqual([{ version: 3, friendlyName: 'alice' }]);
+    expect(cloud.members.get('m-up')!.friendlyName).toBe('alice');
+  });
+
+  it('a dashboard rename to the name of a remote member is refused', async () => {
+    agents = [localAgent('alice'), localAgent('farbox', { agentType: 'remote' } as Partial<Agent>)];
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    const m = cloud.members.get(rec().cloudId!)!;
+    m.friendlyName = 'FarBox'; m.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('registered member farbox already has that name')));
+    expect(agents[0].friendlyName).toBe('alice');
+  });
+
+  it('a registry write failure records nothing: the old local name is not sent back over the dashboard rename', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader({ renameLocal: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } }), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    const m = cloud.members.get(rec().cloudId!)!;
+    m.friendlyName = 'dash'; m.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('could not be written to the member registry (EACCES)')));
+    await handle!.pull();
+    expect(patches()).toHaveLength(0);
+    expect(m.friendlyName).toBe('dash');
+    expect(rec()).toMatchObject({ cloudName: 'alice', version: 1 });
+  });
+
   it('a member whose claim is in conflict (unlinked) is never renamed in the cloud', async () => {
     agents = [localAgent('alice'), localAgent('bob')];
     cloud.members.set('m-one', { id: 'm-one', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, version: 1 });
