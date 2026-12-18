@@ -649,10 +649,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const listed = deps.listLocalSecrets();
       const gitNames = gitCredentialSecretNames(agents);
       const candidates = listed.candidates.filter((x) => !gitNames.has(x.name));
-      const skipped = [
-        ...listed.skipped,
-        ...listed.candidates.filter((x) => gitNames.has(x.name)).map((x) => ({ name: x.name, reason: 'it backs a git credential' })),
-      ];
+      // Logged every pass (passes run only on connect and changed signals).
+      for (const x of listed.candidates) if (gitNames.has(x.name)) deps.log(`cloud upload: secret ${x.name} kept local: backs a git credential`);
+      const skipped = listed.skipped;
       for (const s of skipped) once(`skip:${s.name}:${s.reason}`, `cloud upload: secret ${s.name} stays local: ${s.reason}`);
       // A pending record whose local secret is gone needs no more work.
       const names = new Set(candidates.map((x) => x.name));

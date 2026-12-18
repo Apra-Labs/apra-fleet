@@ -216,9 +216,11 @@ describe('a secret that backs a git credential stays local', () => {
     expect(cloudNamed('GIT_PAT')).toHaveLength(0);
     expect(credentialResolve('GIT_PAT', 'alice')).toMatchObject({ plaintext: VALUE });
     const kept = logs.filter((l) => l.includes('GIT_PAT'));
-    expect(kept).toEqual(['cloud upload: secret GIT_PAT stays local: it backs a git credential']);
+    expect(kept).toEqual(['cloud upload: secret GIT_PAT kept local: backs a git credential']);
     await handle!.pull();
-    expect(logs.filter((l) => l.includes('GIT_PAT'))).toHaveLength(1);
+    expect(logs.filter((l) => l.includes('GIT_PAT'))).toEqual([kept[0], kept[0]]);
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['DEPLOY_KEY']);
+    expect(localNames()).toContain('GIT_PAT');
     expect(logs.join('\n')).not.toContain(MARK);
   });
 
