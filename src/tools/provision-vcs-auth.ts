@@ -9,7 +9,7 @@ import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-cr
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { isSafeGitCredentialScope } from '../os/os-commands.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, rememberGitSecretNames } from '../services/credential-store.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { githubProvider } from '../services/vcs/github.js';
@@ -32,7 +32,7 @@ import type { VcsProviderService, VcsDeployResult } from '../services/vcs/types.
  */
 type SecretFieldFailure = 'secret_variable_not_found' | 'secret_variable_denied' | 'secret_variable_expired';
 
-function resolveSecretField(value: string, callingMember: string): { resolved: string; legacyNames: string[] } | { error: string; code: SecretFieldFailure } {
+function resolveSecretField(value: string, callingMember: string): { resolved: string; legacyNames: string[]; names: string[] } | { error: string; code: SecretFieldFailure } {
   const tokens = findSecretTokens(value);
   const tokenNames = new Set(tokens.map((t) => t.name));
   const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
@@ -45,7 +45,7 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
     resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
     resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
   }
-  return { resolved, legacyNames };
+  return { resolved, legacyNames, names: [...tokenNames] };
 }
 
 /** What each GitHub App git_access level lets a member do, in plain words (grants: mapAccessLevel). */
@@ -372,6 +372,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in credential fields
   const resolvedInput = { ...input };
   const legacyNames: string[] = [];
+  const secretNames = new Set<string>();
   for (const field of ['token', 'api_token', 'pat'] as const) {
     if (resolvedInput[field]) {
       const r = resolveSecretField(resolvedInput[field]!, agent.friendlyName);
@@ -379,6 +380,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
       resolvedInput[field] = r.resolved;
       if (r.resolved) knownSecrets.push(r.resolved);
       legacyNames.push(...r.legacyNames);
+      for (const n of r.names) secretNames.add(n);
     }
   }
   if (legacyNames.length > 0) {
@@ -523,7 +525,13 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     scopeUrl,
     ...(expiresAt ? { expiresAt } : {}),
     memberScoped: true,
+    // Names only: the cloud device upload keeps these secrets local.
+    ...(secretNames.size > 0 ? { secretNames: [...secretNames].sort() } : {}),
   }) ?? agent;
+  // The device-level git-backing set outlives this label (revoke, member removal).
+  try { rememberGitSecretNames([...secretNames]); } catch (err: any) {
+    logWarn('provision_vcs_auth', `could not record the git-backing secret names (${err?.code ?? err?.name ?? 'error'}); cloud upload keeps all secrets local until it is readable`, agent);
+  }
 
   // Migration of a LEGACY entry this label held (a release that wrote the
   // shared per-OS-user file and the global git config key): only now, after

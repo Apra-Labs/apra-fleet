@@ -467,7 +467,10 @@ not readable, so every sprint also has a NAME:
 
 - **Given**: POST /api/sprints `name` (validated as above).
 - **Default**: when the body has no `name` (or a blank one), the supervisor
-  builds one from the root beads' titles, read from its cached beads view:
+  asks the `generateSprintName` command (see "Supervisor commands" below)
+  for one. With a naming member configured that is a short LLM-written
+  name; otherwise, or when the LLM fails, it is the title-based name built
+  from the root beads' titles, read from its cached beads view:
   the single root's title, or `<first title> + N more` for several roots;
   titles are folded to printable ASCII (braces and leading dashes dropped)
   and the result is cut to 80
@@ -491,13 +494,60 @@ not readable, so every sprint also has a NAME:
   and an existing PR is found by head branch, never by title -- so a relaunch
   that adds, changes or drops the name still recognises and updates its PR.
 
-The dashboard's launch wizard suggests the same default name (computed in the
-page from the selected Backlog rows) and, when the branch is left as
+The dashboard's launch wizard fills in the title-based name at once
+(computed in the page from the selected Backlog rows), then calls
+`POST /api/commands/generateSprintName` and, while the operator has not
+edited the name and the selection is unchanged, replaces it with the
+command's name and shows its description under the field; and, when the branch is left as
 suggested, derives it from the name: `fleet-sprint/<slug>-<xxx>`, where
 `<slug>` is the name lowercased to `[a-z0-9-]`, at most 40 characters, and
 `<xxx>` three random characters so two sprints with the same name do not
 share a branch. A body sent without a `branch` is still a `400`: the server
 never invents a branch.
+
+## Supervisor commands (`POST /api/commands/:cmd`)
+
+One registry of named, versioned commands (`src/supervisor/commands/`)
+serves this route and the launch path. Body `{ "v": 1, "args": { ... } }`
+(`v` optional, the latest by default); role `operator`, with the same
+mutating-request guards as every other POST.
+
+- **200** -- the command's result.
+- **400** -- `{ "error": "bad_args", "message", "field" }`: the body is not a
+  JSON object, `args` is missing, or an argument is invalid.
+- **404** -- `{ "error": "unknown_command" }`. There is no generic exec or
+  prompt command: only what the registry names runs.
+- **409** -- `{ "error": "unsupported_version" }`.
+
+### generateSprintName (v1)
+
+`args: { beads: [{ id, title?, type?, priority? }] }` (1 to 100 beads,
+titles at most 200 characters) answers
+`{ name, description, source }`:
+
+- `source: "llm"` -- one prompt through `execute_prompt` on the naming
+  member (`fleet-se serve --naming-member <name|auto>`, or
+  `FLEET_SE_NAMING_MEMBER`). `auto` picks the first member with an LLM that
+  is online and unreserved, local members first; a launch never uses one of
+  its own members. The prompt carries titles (and type and priority) only,
+  no ids, and asks the model not to use tools -- a request, not a
+  restriction: the dispatch runs with the naming member's own permissions
+  in its work folder. It is a fresh session, one turn, the member's
+  cheapest tier, with kb_* tools denied, a refused tool call failing the
+  dispatch (so the default answers), and a server-side ceiling under the
+  30 s client timeout. Each call's session becomes the member's stored
+  resume session. Use a dedicated, idle naming member with no permission
+  grants rather than `auto`.
+- `source: "default"` -- the title-based name above and a description
+  listing the titles. Used when no naming member is configured, and when
+  the LLM call fails, times out or returns something that cannot be
+  validated; each such fallback logs one line.
+
+The command always answers 200 for valid args: naming never fails or blocks
+a launch beyond the timeout. The name is validated like a given `name`
+(printable ASCII, one line, no braces, no leading `-`, 3 to 80 characters;
+an over-long name is cut at a word boundary); the description is one
+paragraph of printable ASCII, at most 1000 characters.
 
 ## GET /api/sprints/:id: the summary shape
 
