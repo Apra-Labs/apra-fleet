@@ -171,6 +171,42 @@ describe('apra-fleet join --key', () => {
     expect(JSON.parse(second.mock.calls[0][1].body).installId).toBe(installId);
   });
 
+  describe('the default member', () => {
+    async function seed(names: string[], folder: string): Promise<typeof import('../src/services/registry.js')> {
+      const reg = await import('../src/services/registry.js');
+      for (const n of names) reg.addAgent({ id: `id-${n}`, friendlyName: n, agentType: 'local', workFolder: folder, createdAt: new Date().toISOString() } as any);
+      return reg;
+    }
+
+    it('links the local member in the default member folder to the cloud default member at join', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reg = await seed(['main'], deviceMod.defaultMemberFolder());
+      await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-main')!.cloudMember).toEqual({ id: 'm-1', deviceId: 'dev-1' });
+      expect(reg.getAgent('id-other')!.cloudMember).toBeUndefined();
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('two local members in the default member folder: neither is linked, said loudly; the join still succeeds', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const reg = await seed(['a', 'b'], deviceMod.defaultMemberFolder());
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-a')!.cloudMember).toBeUndefined();
+      expect(reg.getAgent('id-b')!.cloudMember).toBeUndefined();
+      expect(err.mock.calls.flat().join('\n')).toContain("The workspace's default member was NOT linked: local members a, b share its folder");
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('no local member in that folder: nothing is written (the sync links it by folder later)', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reg = await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-other')!.cloudMember).toBeUndefined();
+    });
+  });
+
   it('explains a 401 (key wrong, used or expired), exits non-zero and stores nothing', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => '{"error":"invalid_join_token"}' });

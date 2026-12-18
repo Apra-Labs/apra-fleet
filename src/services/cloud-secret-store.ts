@@ -21,6 +21,7 @@ import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { readDeviceCredentials } from './cloud-device.js';
 import { cloudUploadStatePath, readUploadState, UploadStateUnreadableError, type UploadedSecret } from './cloud-upload-state.js';
+import { getAllAgents } from './registry.js';
 
 /** One entry of GET /v1/ws/{id}/device/secrets. Metadata only. */
 export interface CloudSecretEntry {
@@ -132,13 +133,20 @@ export class CloudSecretStore {
   private readonly detachFile: string;
   private readonly now: () => number;
   private uploaded = new Map<string, UploadedSecret>();
-  /** Cloud member id -> local member name, for the members this device uploaded. */
-  private memberNames = new Map<string, string>();
+  /** Cloud member id -> local member id (stable across renames). Names are read at lookup time. */
+  private memberIds = new Map<string, string>();
+  /** The local members (default: the member registry), read once per question. */
+  private readonly listAgents: () => { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[];
   private readonly uploadStateFile: string;
   /** Set while the upload state file exists but cannot be read: no cloud value resolves (fail closed). */
   private stateError: UploadStateUnreadableError | null = null;
 
-  constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number } = {}) {
+  /** The current join (default: the device credentials file); null when not joined or unreadable. */
+  private readonly joined: () => { deviceId: string; workspaceId: string } | null;
+
+  constructor(opts: { detachFile?: string; uploadStateFile?: string; now?: () => number; listAgents?: () => { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[]; joined?: () => { deviceId: string; workspaceId: string } | null } = {}) {
+    this.listAgents = opts.listAgents ?? getAllAgents;
+    this.joined = opts.joined ?? (() => { try { return readDeviceCredentials(); } catch { return null; } });
     this.detachFile = opts.detachFile ?? cloudDetachedPath();
     this.now = opts.now ?? (() => Date.now());
     this.uploadStateFile = opts.uploadStateFile ?? cloudUploadStatePath();
@@ -150,8 +158,20 @@ export class CloudSecretStore {
   private loadUploadState(): void {
     try {
       const state = readUploadState(this.uploadStateFile);
-      this.uploaded = new Map(Object.entries(state.secrets.uploaded));
-      this.memberNames = new Map(Object.values(state.members).filter((m) => m.cloudId).map((m) => [m.cloudId as string, m.name]));
+      const join = this.joined();
+      // A state from another device or workspace (a re-join) holds nothing for this one.
+      const foreign = !!state.binding && !!join && (state.binding.deviceId !== join.deviceId || state.binding.workspaceId !== join.workspaceId);
+      this.uploaded = foreign ? new Map() : new Map(Object.entries(state.secrets.uploaded));
+      // Each local member's claim: its record (for this device) first, then the upload state.
+      const claims = new Map<string, Set<string>>();
+      const claim = (cloudId: string, localId: string) => claims.set(cloudId, new Set([...(claims.get(cloudId) ?? []), localId]));
+      const fromRecord = new Set<string>();
+      for (const a of this.agents()) {
+        if (a.cloudMember && typeof a.cloudMember.id === 'string' && (!join || a.cloudMember.deviceId === join.deviceId)) { claim(a.cloudMember.id, a.id); fromRecord.add(a.id); }
+      }
+      if (!foreign) for (const [localId, m] of Object.entries(state.members)) if (m.cloudId && !fromRecord.has(localId)) claim(m.cloudId, localId);
+      // A cloud id two local members claim names neither (the sync reports it).
+      this.memberIds = new Map([...claims].filter(([, who]) => who.size === 1).map(([cloudId, who]) => [cloudId, [...who][0]]));
       this.stateError = null;
     } catch (err) {
       if (!(err instanceof UploadStateUnreadableError)) throw err;
@@ -169,9 +189,37 @@ export class CloudSecretStore {
     return this.stateError;
   }
 
-  /** The policy and members this device uploaded cloud secret `id` with, if it did. */
+  /**
+   * The policy and members this device uploaded cloud secret `id` with, if it
+   * did. Members recorded as local member ids come back as their current
+   * names (a renamed member keeps its place); an id no member has any more
+   * is left out, so it allows fewer, never more.
+   */
   uploadedPolicy(id: string): UploadedSecret | undefined {
-    return this.uploaded.get(id);
+    const rec = this.uploaded.get(id);
+    if (!rec || rec.memberIds === undefined) return rec;
+    if (rec.memberIds === '*') return { ...rec, members: '*' };
+    const byId = this.nameIndex();
+    const names: string[] = [];
+    for (const localId of rec.memberIds) {
+      const n = byId.get(localId);
+      if (n !== undefined && !names.includes(n)) names.push(n);
+    }
+    return { ...rec, members: names };
+  }
+
+  private agents(): { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[] {
+    try { const list = this.listAgents(); return Array.isArray(list) ? list : []; } catch { return []; }
+  }
+
+  /** Local member id -> current name (an unreadable registry names nobody: fewer, never more). */
+  private nameIndex(): Map<string, string> {
+    return new Map(this.agents().map((a) => [a.id, a.friendlyName]));
+  }
+
+  /** Forgets every recorded upload policy (the upload state started over after a re-join). */
+  forgetUploaded(): void {
+    this.uploaded = new Map();
   }
 
   /** Records (in memory) the policy a secret was uploaded with; the upload state file holds it across restarts. */
@@ -179,18 +227,18 @@ export class CloudSecretStore {
     this.uploaded.set(id, rec);
   }
 
-  /** Records (in memory) a member this device uploaded; the upload state file holds it across restarts. */
-  rememberMember(cloudId: string, name: string): void {
-    this.memberNames.set(cloudId, name);
+  /** Records (in memory) the cloud id of a local member; the upload state file holds it across restarts. */
+  rememberMember(cloudId: string, localId: string): void {
+    this.memberIds.set(cloudId, localId);
   }
 
   /**
-   * Replaces the cloud member id -> local name map (each upload pass, with
-   * only the members that still exist here under the name they were mapped
-   * with), so a removed or renamed member's cloud id no longer names anyone.
+   * Replaces the cloud member id -> local member id map (each upload pass,
+   * with only the members that still exist here), so a removed member's
+   * cloud id no longer names anyone. A rename changes nothing here.
    */
   replaceMembers(map: Map<string, string>): void {
-    this.memberNames = new Map(map);
+    this.memberIds = new Map(map);
   }
 
   /**
@@ -203,9 +251,11 @@ export class CloudSecretStore {
   manifestScope(entry: CloudSecretEntry): string[] | '*' {
     if (manifestScopeMalformed(entry)) return [];
     if (entry.deviceLinked === true) return '*';
+    const byId = this.nameIndex();
     const names: string[] = [];
     for (const id of entry.members as string[]) {
-      const n = this.memberNames.get(id);
+      const localId = this.memberIds.get(id);
+      const n = localId === undefined ? undefined : byId.get(localId);
       if (n !== undefined && !names.includes(n)) names.push(n);
     }
     return names;
@@ -318,7 +368,23 @@ export class CloudSecretStore {
     if (h) { delete h.value; delete h.valueVersion; }
   }
 
-  /** The attached (not detached) cloud secret of this name. */
+  /**
+   * Names that two attached manifest entries share. The contract makes names
+   * unique per device but not transactionally: such a name is refused (lookup
+   * answers ambiguous, nothing resolves) and the sync reports it.
+   */
+  duplicateNames(): string[] {
+    this.reloadDetached();
+    const seen = new Set<string>();
+    const dup = new Set<string>();
+    for (const h of this.byId.values()) {
+      if (this.isDetached(h.entry.id)) continue;
+      if (seen.has(h.entry.name)) dup.add(h.entry.name); else seen.add(h.entry.name);
+    }
+    return [...dup].sort();
+  }
+
+  /** The attached (not detached) cloud secret of this name: matched by name only here, to resolve a placeholder. */
   lookup(name: string): CloudLookup {
     // The limits of migrated secrets are unknown: resolve no cloud value.
     if (this.stateError) return { status: 'none' };

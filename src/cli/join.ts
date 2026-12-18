@@ -5,6 +5,8 @@
  * The running apra-fleet server heartbeats with it (services/cloud-device.ts).
  */
 import fs from 'node:fs';
+import { linkJoinedDefaultMember } from '../services/cloud-device-upload.js';
+import { getAllAgents, updateAgent } from '../services/registry.js';
 import {
   DEFAULT_CLOUD_SERVER,
   HUB_CREDENTIALS_PATH,
@@ -132,7 +134,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   const result = await response.json().catch(() => null) as
-    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string } | null;
+    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string; defaultMember?: { id?: unknown } } | null;
   if (!result?.workspaceId || !result.device?.id || !result.credential) {
     return fail('Join failed: the server response is missing workspaceId, device or credential.');
   }
@@ -153,6 +155,21 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
+  // The cloud's default member is the local member in the default member
+  // folder: its cloud id goes on that member's record now. Never fails the join.
+  const dm = result.defaultMember?.id;
+  if (typeof dm === 'string' && dm) {
+    try {
+      linkJoinedDefaultMember(dm, result.device.id, memberFolder, {
+        listAgents: getAllAgents,
+        linkMember: (id, link) => { updateAgent(id, { cloudMember: link }); },
+        log: (msg) => console.log(msg),
+        warn: (msg) => console.error(msg),
+      });
+    } catch (err: any) {
+      console.error(`The workspace's default member was not linked (${err?.code ?? 'error'}); the server links it by folder at its next sync.`);
+    }
+  }
   // First heartbeat now, so providers and health show at once
   // instead of after the running server's next tick. Never fails the join.
   await sendHeartbeatOnce({

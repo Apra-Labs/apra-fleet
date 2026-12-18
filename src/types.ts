@@ -33,6 +33,14 @@ export interface Agent {
    *  getAgentForMember (the reverse direction) and RelayStrategy (this
    *  direction) both key on. */
   relayMemberId?: string;
+  /** This member's id in the cloud workspace and the joined device it was
+   *  linked on. Written only by the cloud device sync (cloud.deviceSync on),
+   *  from the cloud's own answer (POST device/members, or this device's
+   *  members in bootstrap matched by work folder). Cloud scope is keyed on
+   *  it, never on the name, so a local rename keeps the member's cloud
+   *  secrets. Absent on records from before it existed: those link at the
+   *  next sync pass. Ignored when deviceId is not the joined device's. */
+  cloudMember?: { id: string; deviceId: string };
   cloud?: CloudConfig;
   host?: string;
   port?: number;

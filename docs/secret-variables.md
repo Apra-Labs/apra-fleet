@@ -235,12 +235,29 @@ the next pull tries again.
 - Members that run on this device (not SSH members) and repository URLs from members'
   `git_repos` upload once; both stay on the device. Only the location of a URL is sent: any user
   name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
-- A member the workspace already has on this device (same name, or same folder) is not added
-  again: its cloud id is looked up in the workspace's member list, so cloud secrets scoped to that
-  member reach it. The list is read again after a pull the change marker or the periodic pull
-  started. A member removed or renamed on this device loses its cloud id at the next pull. If no
-  member of this device matches, or more than one does, the member stays unmapped and cloud
-  secrets scoped to members are denied to it (reported once in the fleet log).
+- Members are matched by id, never by name. A member's cloud id is stored on its local record
+  (from the cloud's answer when it is added) and cloud member scope follows that id, so renaming
+  a member on this device keeps its cloud secrets and sends nothing. A removed member's id names
+  nobody, and a new member that takes an old name is another member.
+- A member the workspace already has on this device is not added again: its cloud id is looked
+  up in the workspace's member list among this device's members with the same work folder (never
+  by name). The list is read again after a pull the change marker or the periodic pull started.
+  If none matches, more than one does, the match is already linked to another local member, or
+  several local members share that work folder, the member stays unlinked and cloud secrets scoped
+  to members are denied to it (reported once in the fleet log). Members linked before ids were
+  stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
+  request; a cloud id that several local members claim links none of them (reported).
+- `apra-fleet join` links the workspace's default member to the one local member in the default
+  member folder right away (several there: none, said at join). Devices joined earlier link it by
+  work folder at the sync.
+- `cloud-upload-state.json` records the device and workspace it belongs to; after a re-join to
+  another device or workspace the upload starts over from an empty state.
+- A secret is held by its cloud id; its name is only the alias a `{{secret.NAME}}` placeholder
+  resolves. A rename in the dashboard changes only the alias here: the value and the limits
+  recorded at upload stay. Two cloud secrets of one name for this device resolve neither and are
+  reported in the fleet log.
+- A repository is created or found by its URL once (the workspace answers with the existing one
+  for a URL it has); its cloud id is kept, and another spelling of the same URL is not sent again.
 - A migrated secret's policy and members can only get stricter on this device. When a local value
   is newer than the cloud copy, the local value is used with its own policy.
 - Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
