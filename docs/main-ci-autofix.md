@@ -147,8 +147,9 @@ Residual risks, stated plainly:
   the artifact upload and write Actions cache entries on main. The publish
   gate still decides what is pushed, but a poisoned cache could affect later
   CI runs. Accepted for now; most failures route to Linux.
-- Branch protection on main (required reviews, no force push) is the backstop
-  for everything else.
+- Branch protection on main (pull requests and checks required, no force
+  push, updates restricted to maintainers) is the backstop for everything
+  else.
 
 ## Claim protocol (humans and other agents)
 
@@ -175,10 +176,15 @@ may re-dispatch.
 
 ## One-time owner setup
 
-1. Protect main (Settings -> Branches, or a ruleset): require a pull request
-   with at least one approving review, block force pushes and deletions, and
-   require the `build-and-test (...)` checks. Do not let the autofix App
-   bypass the rules.
+1. Protect main with a branch ruleset (Settings -> Rules -> Rulesets, target
+   `main`): require a pull request (0 approvals is fine for a single
+   maintainer), require the `build-and-test (...)` checks, block force pushes
+   and deletions, and turn on "Restrict updates" with only the maintainers
+   (or the Repository admin role) on the bypass list. The autofix App must
+   not be a bypass actor: it never merges, and with "Restrict updates" it
+   cannot, even with a leaked key. If "Restrict updates" adds friction to
+   your own merges, drop it; a leaked App key could then merge a CI-passing
+   change, still never one under `.github/workflows/`.
 2. GitHub App for the agent's PRs: create a dedicated App (or reuse the
    fleet's, docs/github-app-setup.md) with repository permissions Contents:
    write, Pull requests: write, Metadata: read, installed on this repository
