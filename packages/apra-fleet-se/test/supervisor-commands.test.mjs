@@ -20,7 +20,8 @@ import { createSupervisor } from '../src/supervisor/server.mjs';
 import { createSprintController } from '../src/supervisor/api.mjs';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
 import { createHistory, HISTORY_FILENAME } from '../src/supervisor/history.mjs';
-import { createBeadTitleLookup } from '../bin/serve.mjs';
+import { createBeadTitleLookup, serveMain } from '../bin/serve.mjs';
+import { fleetPromptOptions } from '../src/supervisor/fleet-members.mjs';
 import { validateSprintName } from '../fleet-sprint/sprint-args.mjs';
 
 const BEADS = [{ id: 'p-1', title: 'Fix login timeout' }, { id: 'p-2', title: 'Add audit log' }];
@@ -203,6 +204,33 @@ describe('generateSprintName -- the fleet member runner', () => {
         assert.equal(pickNamingMember(members, 'auto').name, 'local-b');
         assert.equal(pickNamingMember(members, 'auto', ['local-b']).name, 'remote-a');
         assert.throws(() => pickNamingMember(members, 'auto', ['local-b', 'remote-a']), /no eligible LLM member/);
+    });
+    test('a member without LLM credentials is not eligible', () => {
+        const noCreds = [{ name: 'a-nocreds', type: 'local', llmProvider: 'claude', llm_auth: 'none' }, ...members];
+        assert.equal(pickNamingMember(noCreds, 'auto').name, 'local-b');
+        assert.throws(() => pickNamingMember(noCreds, 'a-nocreds'), /no LLM credentials/);
+    });
+    test('the dispatch uses the tightest execute_prompt limits available', () => {
+        const ac = new AbortController();
+        const o = fleetPromptOptions({ member: 'm', prompt: 'p', model: 'cheap', maxTotalS: 25, timeoutMs: 30_000, signal: ac.signal });
+        assert.equal(o.member_name, 'm');
+        assert.equal(o.resume, false);
+        assert.equal(o.max_turns, 1);
+        assert.equal(o.max_total_s, 25);
+        assert.equal(o.kb_off, true);
+        assert.equal(o.fail_on_permission_denial, true);
+        assert.equal(o.model, 'cheap');
+        assert.equal(o.signal, ac.signal);
+    });
+    test('the --naming-member help recommends a dedicated member and names the session replacement', async () => {
+        const lines = [];
+        const orig = console.log;
+        console.log = (...a) => lines.push(a.join(' '));
+        try { await serveMain(['--help']); } finally { console.log = orig; }
+        const help = lines.join('\n').replace(/\s+/g, ' ');
+        assert.match(help, /--naming-member <name\|auto>/);
+        assert.match(help, /Recommended: a DEDICATED, idle member with no permission grants/);
+        assert.match(help, /each naming call replaces the member's stored resume session/);
     });
     test('a named member must exist and be eligible', () => {
         assert.equal(pickNamingMember(members, 'remote-a').name, 'remote-a');

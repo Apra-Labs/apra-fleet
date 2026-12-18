@@ -119,8 +119,13 @@ Options:
       --naming-member <name|auto>
                             Fleet member whose LLM names new sprints (the
                             generateSprintName command, one short prompt per
-                            launch without a name). 'auto' picks the first
-                            idle, unreserved member with an LLM (local first).
+                            launch without a name). Recommended: a DEDICATED,
+                            idle member with no permission grants -- the
+                            prompt runs with that member's permissions in its
+                            work folder, and each naming call replaces the
+                            member's stored resume session. 'auto' picks the
+                            first idle, unreserved member with an LLM (local
+                            first), which may be one you use for other work.
                             Also read from ${NAMING_MEMBER_ENV}. Unset: sprint
                             names come from the bead titles, as before. Any
                             LLM failure or timeout (30s) also falls back to

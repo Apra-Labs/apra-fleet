@@ -225,12 +225,44 @@ export async function executeFleetCommand(opts = {}) {
 }
 
 /**
+ * The execute_prompt options for one self-contained supervisor prompt, with
+ * the tightest limits execute_prompt offers today:
+ *   - resume: false and max_turns: 1 -- a fresh session, one turn;
+ *   - max_total_s -- a server-side ceiling, so a client-side give-up does not
+ *     leave the job running;
+ *   - kb_off: true -- the session is denied every kb_* tool (where the
+ *     provider CLI has a per-dispatch deny flag);
+ *   - fail_on_permission_denial: true -- a tool call the member refuses fails
+ *     the dispatch (the caller then falls back) instead of succeeding with a
+ *     warning.
+ * Not available today, so NOT enforced: a tools-off dispatch (a tool the
+ * member's permissions allow can still run) and a dispatch that leaves the
+ * member's stored resume session untouched (the fresh session becomes the
+ * member's stored one). Use a dedicated naming member for both reasons.
+ * @param {{ member: string, prompt: string, model?: string, maxTotalS?: number, timeoutMs?: number, signal?: AbortSignal }} opts
+ * @returns {object}
+ */
+export function fleetPromptOptions({ member, prompt, model, maxTotalS = 25, timeoutMs, signal }) {
+    return {
+        member_name: member,
+        prompt,
+        resume: false,
+        max_turns: 1,
+        max_total_s: maxTotalS,
+        kb_off: true,
+        fail_on_permission_denial: true,
+        ...(model ? { model } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
+        ...(signal ? { signal } : {}),
+    };
+}
+
+/**
  * Runs one self-contained LLM prompt on one member via execute_prompt, over
  * the same SHORT-LIVED MCP connection pattern as executeFleetCommand() above.
  * Used by supervisor commands (commands/fleet-prompt.mjs) that need a short
- * LLM answer. Always a fresh session (resume: false), one turn, bounded by
- * `maxTotalS` on the server (so a client-side give-up does not leave the job
- * running) and by `timeoutMs`/`signal` on the client.
+ * LLM answer, with fleetPromptOptions() limits, bounded on the client by
+ * `timeoutMs`/`signal`.
  *
  * Never throws: resolves `{ ok: true, text }` (the reply text) or
  * `{ ok: false, error }`.
@@ -261,16 +293,7 @@ export async function executeFleetPrompt(opts = {}) {
     try {
         await transport.start();
         const fleetApi = new ApraFleet(new McpClient(transport));
-        const res = await fleetApi.executePrompt({
-            member_name: member,
-            prompt,
-            resume: false,
-            max_turns: 1,
-            max_total_s: maxTotalS,
-            ...(model ? { model } : {}),
-            ...(timeoutMs ? { timeoutMs } : {}),
-            ...(signal ? { signal } : {}),
-        });
+        const res = await fleetApi.executePrompt(fleetPromptOptions({ member, prompt, model, maxTotalS, timeoutMs, signal }));
         const sc = res && res.structuredContent;
         const text = res && Array.isArray(res.content)
             ? res.content.map((c) => (c && typeof c.text === 'string' ? c.text : '')).filter(Boolean).join('\n')

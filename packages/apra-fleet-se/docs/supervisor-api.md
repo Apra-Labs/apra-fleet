@@ -530,9 +530,14 @@ titles at most 200 characters) answers
   `FLEET_SE_NAMING_MEMBER`). `auto` picks the first member with an LLM that
   is online and unreserved, local members first; a launch never uses one of
   its own members. The prompt carries titles (and type and priority) only,
-  no ids and no tools; the dispatch is a fresh session, one turn, the
-  member's cheapest tier, with a server-side ceiling under the 30 s
-  client timeout.
+  no ids, and asks the model not to use tools -- a request, not a
+  restriction: the dispatch runs with the naming member's own permissions
+  in its work folder. It is a fresh session, one turn, the member's
+  cheapest tier, with kb_* tools denied, a refused tool call failing the
+  dispatch (so the default answers), and a server-side ceiling under the
+  30 s client timeout. Each call's session becomes the member's stored
+  resume session. Use a dedicated, idle naming member with no permission
+  grants rather than `auto`.
 - `source: "default"` -- the title-based name above and a description
   listing the titles. Used when no naming member is configured, and when
   the LLM call fails, times out or returns something that cannot be

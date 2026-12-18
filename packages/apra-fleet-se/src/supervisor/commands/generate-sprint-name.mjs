@@ -12,7 +12,11 @@
 //   * llm     -- one short prompt through the injected runPrompt() (in
 //     production: execute_prompt on a fleet member, fleet-members.mjs
 //     executeFleetPrompt). The prompt carries the bead titles (and type and
-//     priority when known) only: no ids, no tools.
+//     priority when known) only, no ids, and asks the model not to use
+//     tools. That is a request, not a restriction: the dispatch runs with
+//     the naming member's own permissions (kb_* tools denied, a refused
+//     tool call fails the dispatch; see fleet-members.mjs
+//     fleetPromptOptions). Use a dedicated naming member with no grants.
 //
 // The command ALWAYS answers. With no LLM configured (no runPrompt), or when
 // the LLM call fails, times out (DEFAULT_LLM_TIMEOUT_MS) or returns output

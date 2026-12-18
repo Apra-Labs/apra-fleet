@@ -13,7 +13,14 @@
 //   unset                                                        no LLM; the
 //       commands use their default (no-LLM) strategy
 //
-// Eligible: registered, has an LLM (llmProvider is not 'none'), not offline,
+// The dispatch runs with the naming member's own permissions in its work
+// folder, and its fresh session becomes the member's stored resume session
+// (fleet-members.mjs fleetPromptOptions lists what is and is not limited).
+// So a DEDICATED, idle member with no permission grants is recommended over
+// 'auto'.
+//
+// Eligible: registered, has an LLM (llmProvider is not 'none') with
+// credentials (llm_auth is not 'none'), not offline,
 // not reserved by a sprint (execute_prompt would refuse it anyway), and not
 // one of the caller's excluded members (a launch excludes its own members).
 // The tier is 'cheap' when the member serves it, else the cheapest it does.
@@ -40,6 +47,7 @@ export function namingMemberIneligibility(m, excluded = new Set()) {
     if (!m || typeof m.name !== 'string') return 'not a member';
     if ((m.llmProvider ?? 'claude') === 'none') return 'has no LLM';
     if (m.llm_auth === 'offline') return 'is offline';
+    if (m.llm_auth === 'none') return 'has no LLM credentials';
     if (m.reservedBy) return `is reserved by ${m.reservedBy}`;
     if (excluded.has(m.name)) return 'is a member of this launch';
     return null;
