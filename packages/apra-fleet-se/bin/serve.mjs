@@ -54,7 +54,11 @@ import { createDashboard, registerDashboardRoutes } from '../src/supervisor/dash
 import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs';
 import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, ApiError } from '../src/supervisor/api.mjs';
 import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
-import { listFleetMembers, executeFleetCommand, registerFleetMember, updateFleetMember, releaseFleetMemberReservation } from '../src/supervisor/fleet-members.mjs';
+import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation } from '../src/supervisor/fleet-members.mjs';
+import { createCommandRegistry } from '../src/supervisor/commands/index.mjs';
+import { createGenerateSprintNameCommand } from '../src/supervisor/commands/generate-sprint-name.mjs';
+import { createFleetPromptRunner, resolveNamingMemberConfig, NAMING_MEMBER_ENV } from '../src/supervisor/commands/fleet-prompt.mjs';
+import { registerCommandRoutes } from '../src/supervisor/command-routes.mjs';
 import { ensureBacklogMember, BacklogMemberRefusedError } from '../src/supervisor/backlog-member.mjs';
 import { BeadsViewUnavailableError, createBeadsView, createBeadsViewCommand, createLaunchRowsFetcher, createSnapshotRowsReader } from '../src/supervisor/beads-view.mjs';
 import { createDoltOrphanSweep, normalizeMsysPathForPlatform } from '../src/supervisor/dolt-orphan-sweep.mjs';
@@ -112,6 +116,20 @@ Options:
                             logs a WARNING and reports beads as unknown until
                             GET /api/health?refresh=1 finds one. A path that
                             does not exist is an error.
+      --naming-member <name|auto>
+                            Fleet member whose LLM names new sprints (the
+                            generateSprintName command, one short prompt per
+                            launch without a name). Recommended: a DEDICATED,
+                            idle member with no permission grants -- the
+                            prompt runs with that member's permissions in its
+                            work folder, and each naming call replaces the
+                            member's stored resume session. 'auto' picks the
+                            first idle, unreserved member with an LLM (local
+                            first), which may be one you use for other work.
+                            Also read from ${NAMING_MEMBER_ENV}. Unset: sprint
+                            names come from the bead titles, as before. Any
+                            LLM failure or timeout (30s) also falls back to
+                            the bead titles.
       --detach              Respawn the supervisor as a detached background process
                             (survives this terminal closing), wait until its
                             /api/health answers with the child's pid, print the
@@ -268,6 +286,7 @@ export function parseServeArgs(argv) {
                 host: { type: 'string' },
                 'allowed-host': { type: 'string', multiple: true },
                 'beads-dir': { type: 'string' },
+                'naming-member': { type: 'string' },
                 auth: { type: 'string' },
                 'front-jwks': { type: 'string' },
                 'front-issuer': { type: 'string' },
@@ -752,6 +771,24 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     const scopeGuard = createLaunchScopeGuard({ ledger, beadsView });
     const beforeLaunch = composeBeforeLaunch({ memberOverlapGuard, scopeGuard });
 
+    // Supervisor commands (src/supervisor/commands/): one registry behind
+    // POST /api/commands/:cmd, the launch form and the launch API's default
+    // sprint name. generateSprintName's LLM runs through execute_prompt on
+    // the configured naming member; with none configured it uses the bead
+    // titles.
+    const namingMember = resolveNamingMemberConfig({ flag: values['naming-member'] });
+    const generateSprintNameCommand = createGenerateSprintNameCommand({
+        runPrompt: createFleetPromptRunner({
+            config: namingMember,
+            listMembers: listMembersForLaunch,
+            executePrompt: (opts) => executeFleetPrompt({ ...opts, resolveConnection: resolveFleetServerConnection }),
+        }),
+    });
+    const commandRegistry = createCommandRegistry([generateSprintNameCommand]);
+    console.log(namingMember
+        ? `[supervisor] sprint naming: LLM via naming member '${namingMember}' (falls back to bead titles on failure)`
+        : `[supervisor] sprint naming: bead titles (no naming member; set --naming-member or ${NAMING_MEMBER_ENV} to name sprints with an LLM)`);
+
     const sprintController = createSprintController({
         ledger,
         spawner,
@@ -768,8 +805,10 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         // view (never a bd spawn on the launch path). No rows yet -> the
         // controller falls back to the bead ids.
         beadTitles: createBeadTitleLookup(createSnapshotRowsReader(beadsView)),
+        generateSprintName: (beads, opts) => generateSprintNameCommand.run({ beads }, opts),
     });
     registerSprintRoutes(supervisor, sprintController);
+    registerCommandRoutes(supervisor, commandRegistry);
 
     // eft.5.4: operator force-release of a wedged reservation.
     registerReservationRoutes(supervisor, reconciler);
