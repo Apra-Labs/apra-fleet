@@ -237,8 +237,16 @@ the next pull tries again.
   name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
 - Members are matched by id, never by name. A member's cloud id is stored on its local record
   (from the cloud's answer when it is added) and cloud member scope follows that id, so renaming
-  a member on this device keeps its cloud secrets and sends nothing. A removed member's id names
-  nobody, and a new member that takes an old name is another member.
+  a member on this device keeps its cloud secrets. A removed member's id names nobody, and a new
+  member that takes an old name is another member.
+- Member renames go both ways, by cloud id. A local rename of a linked member renames it in the
+  workspace too (while the workspace is locked it waits for the unlock). If the workspace refuses
+  the name (another member has it, or the member is a project supervisor, holds a reservation or
+  is named by an open workflow), the local name stays, the fleet log says why, and it is not sent
+  again until the member is renamed again. A rename in the dashboard is applied to the local
+  member at the next change, and is not sent back; if another local member already has that
+  name, nothing changes here and the fleet log says so. When both sides change at once, the later
+  write in the workspace wins.
 - A member the workspace already has on this device is not added again: its cloud id is looked
   up in the workspace's member list among this device's members with the same work folder (never
   by name). The list is read again after a pull the change marker or the periodic pull started.
