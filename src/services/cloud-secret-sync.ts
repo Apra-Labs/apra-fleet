@@ -57,6 +57,7 @@ import {
 } from './cloud-secret-store.js';
 import { logSafe, readJsonCapped } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
+import { captureCommandKeys } from './cloud-command-state.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
@@ -534,6 +535,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecret
     listLocalSecrets: () => localSecretsForCloudUpload(),
     deleteLocal: deleteLocalAfterCloudReceipt,
     listAgents: getAllAgents,
+    // An authenticated bootstrap reply replaces the pinned command-signing keys.
+    onBootstrap: (body, creds) => { captureCommandKeys('bootstrap', body.commandKeys, creds, { log }); },
   }).run,
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,

@@ -70,6 +70,8 @@ export interface FakeCloud {
   setManifestSeqLag: (n: number) => void;
   /** Authorization headers of each accepted upgrade, in order. */
   upgradeAuth: string[];
+  /** The bootstrap reply's commandKeys (absent while undefined). */
+  setCommandKeys: (k: unknown) => void;
   /** The credential the fake accepts (default FAKE_CREDENTIAL). */
   setAcceptedCredentials: (c: string[]) => void;
   /** Last If-None-Match the manifest route saw. */
@@ -127,6 +129,7 @@ function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => bo
 
 export async function startFakeCloud(): Promise<FakeCloud> {
   const secrets = new Map<string, FakeSecret>();
+  let commandKeys: unknown;
   const hits = { health: 0, bootstrap: 0, manifest: 0, manifest304: 0, value: {} as Record<string, number>, upgrades: 0, upgradesAtHealth: [] as number[], pings: 0, pongs: 0 };
   let changeSeq = 0;
   let manifestSeqLag = 0;
@@ -169,7 +172,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
         json(res, (fault as { status: number }).status, { error: { code: 'internal' } });
         return;
       }
-      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1 })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now() });
+      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1 })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
       return;
     }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
@@ -338,6 +341,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     setHealthWsUrl: (u) => { healthWsUrl = u; },
     setLocked: (l) => { locked = l; },
     setManifestLag: (n) => { lag = n; },
+    setCommandKeys: (k) => { commandKeys = k; },
     setLegacyManifest: (on) => { legacyManifest = on; },
     writes,
     faults,

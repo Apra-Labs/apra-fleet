@@ -962,6 +962,24 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(await resolveCommandSecret('SCOPED_M', 'alice')).toMatchObject({ plaintext: VALUE });
   });
 
+  it('each good bootstrap reply goes to onBootstrap with the credential it was read with (the command keys refresh)', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    cloud.setCommandKeys([{ kid: 'k1', alg: 'ES256', publicKey: 'AA==' }]);
+    const seen: { keys: unknown; deviceId: string }[] = [];
+    await start(uploader({ onBootstrap: (body, c) => { seen.push({ keys: body.commandKeys, deviceId: c.deviceId }); } }));
+    expect(cloud.hits.bootstrap).toBe(1);
+    expect(seen).toEqual([{ keys: [{ kid: 'k1', alg: 'ES256', publicKey: 'AA==' }], deviceId: FAKE_DEVICE }]);
+  });
+
+  it('a throwing onBootstrap never fails the pass', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    await start(uploader({ onBootstrap: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } }));
+    expect(rec()).toMatchObject({ cloudId: 'm-alice' });
+    expect(logs.filter((l) => l.includes("the bootstrap reply's command keys could not be stored (EACCES)"))).toHaveLength(1);
+  });
+
   it('a member of the same name on another device is never matched: stays unmapped and denied', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other', workFolder: agents[0].workFolder });
