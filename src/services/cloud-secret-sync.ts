@@ -169,6 +169,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let membersStale = true;
   const policyWarned = new Set<string>();
   const scopeWarned = new Set<string>();
+  const dupWarned = new Set<string>();
 
   const creds = () => deps.readCredentials();
   const base = (c: DeviceCredentials) => `${c.server.replace(/\/+$/, '')}/v1/ws/${encodeURIComponent(c.workspaceId)}/device/secrets`;
@@ -346,6 +347,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       if (newEtag !== etag) deps.log(`cloud secret sync: new manifest ${versionText(newEtag)} (${entries.length} secrets)`);
       etag = newEtag;
       logChanges(before, cloudView());
+      // Two secrets of one name: refused (neither resolves) and reported, once per name and pair of ids.
+      for (const name of store.duplicateNames()) {
+        const ids = entries.filter((e) => e.name === name).map((e) => e.id).sort().join(',');
+        const key = `${name}\n${ids}`;
+        if (dupWarned.has(key)) continue;
+        dupWarned.add(key);
+        deps.log(`cloud secret ${logSafe(name)}: the manifest lists more than one secret of that name for this device (cloud ids ${logSafe(ids)}); the name is refused and resolves to none of them until only one is left`);
+      }
     }
     let complete = true;
     for (const entry of toFetch) {

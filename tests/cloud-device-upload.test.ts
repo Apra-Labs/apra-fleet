@@ -65,13 +65,14 @@ function uploader(over: Partial<Parameters<typeof createDeviceUploader>[0]> = {}
     listLocalSecrets: () => localSecretsForCloudUpload(),
     deleteLocal: deleteLocalAfterCloudReceipt,
     listAgents: () => agents,
+    linkMember: (id, l) => { const a = agents.find((x) => x.id === id); if (a) a.cloudMember = l; },
     stateFile,
     ...over,
   });
 }
 
 function newStore(): CloudSecretStore {
-  return new CloudSecretStore({ detachFile, uploadStateFile: stateFile });
+  return new CloudSecretStore({ detachFile, uploadStateFile: stateFile, listAgents: () => agents });
 }
 
 function deps(up: DeviceUploader | null, over: Partial<CloudSecretSyncDeps> = {}): CloudSecretSyncDeps {
@@ -177,7 +178,7 @@ describe('secret upload: the happy path', () => {
     expect(r).toMatchObject({ plaintext: VALUE, meta: { source: 'cloud', network_policy: 'allow', allowedMembers: '*' } });
     const state = readUploadState(stateFile);
     expect(state.secrets.pending).toEqual({});
-    expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*', own: true });
+    expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*', memberIds: '*', own: true });
   });
 
   it('is idempotent: later pulls send nothing more', async () => {
@@ -720,6 +721,8 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     const st = emptyUploadState();
     for (const [name, cloudId] of Object.entries(map)) st.members[`id-${name}`] = { name, sig: name, cloudId };
     writeUploadState(st, stateFile);
+    // The local members those records belong to (names are read from the members, by local id).
+    agents = Object.keys(map).map((name) => localAgent(name));
     store = newStore();
   }
   function dash(id: string, name: string, over: Record<string, unknown> = {}): void {
@@ -850,7 +853,8 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(cloud.hits.bootstrap).toBe(1);
     expect(await resolveCommandSecret('SCOPED_M', 'alice')).toMatchObject({ plaintext: VALUE, meta: { allowedMembers: ['alice'] } });
     expect(await resolveCommandSecret('SCOPED_M', 'bob')).toHaveProperty('denied');
-    expect(logs.join('\n')).toContain('member alice is already in the workspace on this device (name_taken); its cloud id is recorded');
+    expect(logs.join('\n')).toContain('member alice is already in the workspace on this device (name_taken); linked by its work folder');
+    expect(agents[0].cloudMember).toEqual({ id: 'm-alice', deviceId: FAKE_DEVICE });
     // Recorded once: later passes neither POST it again nor read bootstrap again.
     await handle!.pull();
     expect(cloud.writes.filter((x) => x.route === 'members')).toHaveLength(1);
@@ -862,29 +866,46 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
 
   it('a member of the same name on another device is never matched: stays unmapped and denied', async () => {
     agents = [localAgent('alice')];
-    cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other' });
+    cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other', workFolder: agents[0].workFolder });
     memberScoped('FAR_M', ['m-far']);
     await start();
     expect(rec().cloudId).toBeUndefined();
     expect(rec().refused).toBe('name_taken');
     expect(await resolveCommandSecret('FAR_M', 'alice')).toHaveProperty('denied');
-    expect(logs.filter((l) => l.includes('member alice: the cloud has it already (name_taken) but no member of this device in the workspace matches its name'))).toHaveLength(1);
+    expect(logs.filter((l) => l.includes('member alice is NOT linked to the workspace (name_taken): no member of this device in the workspace has its work folder'))).toHaveLength(1);
   });
 
-  it('ambiguous (two of the name on this device) stays denied, logged once; never picks one', async () => {
+  it('migration matches on this device and the work folder, never the name: a same-named member in another folder is not linked', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    // The cloud's "alice" on this device lives in bob's folder: a name match would link the wrong member.
+    cloud.members.set('m-x', { id: 'm-x', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[1].workFolder });
+    memberScoped('NAME_M', ['m-x']);
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'name_taken' });
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(agents[0].cloudMember).toBeUndefined();
+    expect(readUploadState(stateFile).members['id-bob'].cloudId).toBe('m-x');
+    expect(agents[1].cloudMember).toEqual({ id: 'm-x', deviceId: FAKE_DEVICE });
+    expect(await resolveCommandSecret('NAME_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('NAME_M', 'bob')).toMatchObject({ plaintext: VALUE });
+  });
+
+  it('ambiguous (two members of this device in the folder) stays unlinked, logged loudly once; never picks one', async () => {
     agents = [localAgent('alice')];
-    cloud.members.set('m-a1', { id: 'm-a1', friendlyName: 'alice', deviceId: FAKE_DEVICE });
-    cloud.members.set('m-a2', { id: 'm-a2', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    cloud.members.set('m-a1', { id: 'm-a1', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    cloud.members.set('m-a2', { id: 'm-a2', friendlyName: 'alice2', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder.toUpperCase() });
     memberScoped('AMB_M', ['m-a1', 'm-a2']);
     await start();
     expect(rec().cloudId).toBeUndefined();
+    expect(agents[0].cloudMember).toBeUndefined();
     expect(await resolveCommandSecret('AMB_M', 'alice')).toHaveProperty('denied');
-    expect(logs.join('\n')).toContain('but more than one member of this device in the workspace matches its name');
+    expect(logs.filter((l) => l.includes('member alice is NOT linked to the workspace (name_taken): more than one member of this device in the workspace has its work folder'))).toHaveLength(1);
   });
 
   it('bootstrap unreadable (503): stays denied with one log line; the pass after a restart reads it again', async () => {
     agents = [localAgent('alice')];
-    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
     memberScoped('MISS_M', ['m-alice']);
     cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 503, code: 'internal' });
     await start();
@@ -908,25 +929,32 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(logs.some((l) => l.includes('could not read the workspace members (HTTP 200)'))).toBe(false);
   });
 
-  it('a member renamed or removed here loses its cloud id at the next pull: a new member of the old name gets no scope', async () => {
+  it('a member renamed here keeps its cloud scope (keyed by id, never re-matched by name); a removed member loses it', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
     memberScoped('PRUNE_M', ['m-alice']);
     await start();
     expect(rec()).toMatchObject({ name: 'alice', cloudId: 'm-alice' });
     expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
-    // Renamed locally: the record keeps the old name, so the id no longer maps.
-    agents = [localAgent('alice', { friendlyName: 'alice-renamed' } as Partial<Agent>)];
+    const writes = cloud.writes.length;
+    const reads = cloud.hits.bootstrap;
+    // Renamed locally (same local id): the scope follows the member, not the name.
+    agents = [localAgent('alice', { friendlyName: 'alice-renamed', cloudMember: { id: 'm-alice', deviceId: FAKE_DEVICE } } as Partial<Agent>)];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toMatchObject({ plaintext: VALUE });
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+    // Nothing was sent or matched again for the rename.
+    expect(cloud.writes.length).toBe(writes);
+    expect(cloud.hits.bootstrap).toBe(reads);
+    // A new member that takes the old name is another member: no scope.
+    agents = [agents[0], localAgent('alice', { id: 'id-alice-2' } as Partial<Agent>)];
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'name_taken_on_device' });
     await handle!.pull();
     expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
-    expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toHaveProperty('denied');
-    // Removed: same.
-    agents = [localAgent('alice')];
-    await handle!.pull();
-    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    // Removed: the id names nobody.
     agents = [];
     await handle!.pull();
-    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toHaveProperty('denied');
   });
 
   it('a 429 on the bootstrap read ends the pass as throttled: no repository or secret is sent after it', async () => {
@@ -958,12 +986,84 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(await resolveCommandSecret('LATER_M', 'alice')).toHaveProperty('denied');
     await handle.pull();
     expect(cloud.hits.bootstrap).toBe(1);
-    cloud.members.set('m-new', { id: 'm-new', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    cloud.members.set('m-new', { id: 'm-new', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
     cloud.signal();
     await until(() => rec()?.cloudId === 'm-new');
     expect(cloud.hits.bootstrap).toBe(2);
     expect(await resolveCommandSecret('LATER_M', 'alice')).toMatchObject({ plaintext: VALUE });
     expect(cloud.hits.health).toBe(0);
+  });
+});
+
+describe('stable ids: members, secrets and repositories are matched by id, never by name', () => {
+  it('a member renamed here keeps the limit of a secret it uploaded (recorded as local member ids), also after a restart', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('KEEP_SCOPE', VALUE, true, 'deny', ['alice']);
+    await start();
+    expect(localNames()).not.toContain('KEEP_SCOPE');
+    const id = secretWrites()[0] && [...cloud.secrets.values()].find((x) => x.name === 'KEEP_SCOPE')!.id;
+    expect(readUploadState(stateFile).secrets.uploaded[id]).toMatchObject({ members: ['alice'], memberIds: ['id-alice'] });
+    agents = [{ ...agents[0], friendlyName: 'alice2' }, agents[1]];
+    await handle!.pull();
+    expect(await resolveCommandSecret('KEEP_SCOPE', 'alice2')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny', allowedMembers: ['alice2'] } });
+    expect(await resolveCommandSecret('KEEP_SCOPE', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('KEEP_SCOPE', 'bob')).toHaveProperty('denied');
+    await restart();
+    expect(await resolveCommandSecret('KEEP_SCOPE', 'alice2')).toMatchObject({ plaintext: VALUE, meta: { allowedMembers: ['alice2'] } });
+    // The rename sent nothing: the member is never posted or matched again.
+    expect(cloud.writes.filter((w) => w.route === 'members')).toHaveLength(2);
+  });
+
+  it('an upgrade: a member an older version mapped (upload state only) gets the link on its record, with no request and no match', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'someone-else', deviceId: FAKE_DEVICE, workFolder: path.join(tmp, 'elsewhere') });
+    const st = emptyUploadState();
+    st.members['id-alice'] = { name: 'alice', sig: `alice\n${agents[0].workFolder}`, cloudId: 'm-alice' };
+    writeUploadState(st, stateFile);
+    store = newStore();
+    await start();
+    expect(agents[0].cloudMember).toEqual({ id: 'm-alice', deviceId: FAKE_DEVICE });
+    expect(cloud.writes.filter((w) => w.route === 'members')).toHaveLength(0);
+    expect(cloud.hits.bootstrap).toBe(0);
+  });
+
+  it('a cloud rename of a secret changes only its alias: same id, value kept (no refetch), the recorded limit still applies', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    credentialSet('OLD_ALIAS', VALUE, true, 'deny', ['alice']);
+    await start();
+    const s = [...cloud.secrets.values()].find((x) => x.name === 'OLD_ALIAS')!;
+    const fetched = cloud.hits.value[s.id] ?? 0;
+    // Renamed in the dashboard (and loosened there): only the alias changes for this device.
+    (s as any).name = 'NEW_ALIAS';
+    (s as any).networkPolicy = 'allow';
+    await handle!.pull();
+    expect(store.lookup('OLD_ALIAS').status).toBe('none');
+    expect(await resolveCommandSecret('NEW_ALIAS', 'alice')).toMatchObject({ plaintext: VALUE, meta: { network_policy: 'deny', allowedMembers: ['alice'] } });
+    expect(await resolveCommandSecret('NEW_ALIAS', 'bob')).toHaveProperty('denied');
+    expect(cloud.hits.value[s.id] ?? 0).toBe(fetched);
+  });
+
+  it('two cloud secrets of one name: the name is refused (resolves neither) and reported loudly, once', async () => {
+    for (const id of ['dup-2', 'dup-1']) cloud.secrets.set(id, { id, name: 'DUP_NAME', kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now(), expiresAt: null, networkPolicy: 'allow', deviceLinked: true, members: [] } as any);
+    await start(null);
+    expect(store.lookup('DUP_NAME').status).toBe('ambiguous');
+    expect(await resolveCommandSecret('DUP_NAME', 'alice')).toHaveProperty('denied');
+    await handle!.pull();
+    expect(logs.filter((l) => l.includes('cloud secret DUP_NAME: the manifest lists more than one secret of that name for this device (cloud ids dup-1,dup-2); the name is refused'))).toHaveLength(1);
+  });
+
+  it('a repository is created or found by URL once, then held by its cloud id: another spelling of the URL is not sent again', async () => {
+    agents = [
+      localAgent('alice', { gitRepos: ['https://github.com/Org/Repo.git'] } as Partial<Agent>),
+      localAgent('bob', { gitRepos: ['git@github.com:org/repo'] } as Partial<Agent>),
+    ];
+    await start();
+    await handle!.pull();
+    const w = cloud.writes.filter((x) => x.route === 'repositories');
+    expect(w).toHaveLength(1);
+    const rid = readUploadState(stateFile).repositories['github.com/org/repo'].cloudId;
+    expect(rid).toMatch(/^repo-/);
+    expect(cloud.repositories.get('github.com/org/repo')!.id).toBe(rid);
   });
 });
 

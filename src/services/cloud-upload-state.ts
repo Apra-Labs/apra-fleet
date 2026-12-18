@@ -12,8 +12,13 @@
  *    the secret was uploaded with, so a migrated secret keeps its deny or
  *    member limit after the local copy is gone even if the cloud's own policy
  *    is looser (uploadedPolicy in cloud-secret-store.ts).
- *  - members[].cloudId also maps the member ids a manifest scope lists to
- *    local member names (manifestScope in cloud-secret-store.ts).
+ *  - members: keyed by the local member id (stable across renames), with the
+ *    member's cloud id. That pair is the only link between a cloud member and
+ *    a local one: a manifest scope's member ids map to local members through
+ *    it (manifestScope in cloud-secret-store.ts), never by name.
+ *  - memberIds on a secret record: the local member ids its limit names, so
+ *    a renamed member keeps it. `members` (names) is kept beside it for older
+ *    versions; a record without memberIds is converted at the next pass.
  *  - secrets.failed: a refusal (400, devices_may_not_update) for one local
  *    record, so the same record is not sent again at every signal.
  *  - members, repositories: what was created (or refused) in the cloud, so a
@@ -39,6 +44,8 @@ export interface PendingUpload {
   networkPolicy: CloudNetworkPolicy;
   /** Local member names, or '*' for every member of this device. */
   members: string[] | '*';
+  /** The same members as local member ids (absent on records written before ids). */
+  memberIds?: string[] | '*';
   /** 'patch': a rotation of a secret this device uploaded; resent until read back. */
   op?: 'post' | 'patch';
   /** cloudId is a secret this device created (from its own 201). */
@@ -48,7 +55,10 @@ export interface PendingUpload {
 export interface UploadedSecret {
   name: string;
   networkPolicy: CloudNetworkPolicy;
+  /** Local member names when recorded (older versions read this). */
   members: string[] | '*';
+  /** The same members as local member ids: what the device enforces (absent on records written before ids). */
+  memberIds?: string[] | '*';
   /**
    * True only when this device created the cloud secret (it saw the 201). A
    * same-named cloud secret found by 409 or the manifest is not its own: the
@@ -63,6 +73,7 @@ export interface FailedUpload {
 }
 
 export interface UploadedMember {
+  /** The member's name when it was last seen; for log lines only, never matched. */
   name: string;
   /** friendlyName + workFolder when sent; a change sends it again after a refusal. */
   sig: string;
@@ -139,13 +150,13 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
     const p = obj(v);
     if (typeof p.createdAt === 'string' && POLICIES.has(p.networkPolicy as string) && isMembers(p.members)
       && (p.cloudId === undefined || typeof p.cloudId === 'string')) {
-      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(p.cloudId ? { cloudId: p.cloudId as string } : {}), ...(p.op === 'patch' || p.op === 'post' ? { op: p.op } : {}), ...(p.own === true ? { own: true } : {}) };
+      out.secrets.pending[name] = { createdAt: p.createdAt, networkPolicy: p.networkPolicy as CloudNetworkPolicy, members: p.members, ...(isMembers(p.memberIds) ? { memberIds: p.memberIds } : {}), ...(p.cloudId ? { cloudId: p.cloudId as string } : {}), ...(p.op === 'patch' || p.op === 'post' ? { op: p.op } : {}), ...(p.own === true ? { own: true } : {}) };
     }
   }
   for (const [id, v] of Object.entries(obj(secrets.uploaded))) {
     const u = obj(v);
     if (typeof u.name === 'string' && POLICIES.has(u.networkPolicy as string) && isMembers(u.members)) {
-      out.secrets.uploaded[id] = { name: u.name, networkPolicy: u.networkPolicy as CloudNetworkPolicy, members: u.members, ...(u.own === true ? { own: true } : {}) };
+      out.secrets.uploaded[id] = { name: u.name, networkPolicy: u.networkPolicy as CloudNetworkPolicy, members: u.members, ...(isMembers(u.memberIds) ? { memberIds: u.memberIds } : {}), ...(u.own === true ? { own: true } : {}) };
     }
   }
   for (const [name, v] of Object.entries(obj(secrets.failed))) {
