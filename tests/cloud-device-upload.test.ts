@@ -1280,6 +1280,22 @@ describe('member renames, both ways, by cloud id', () => {
     } finally { credentialDelete('ALICE_ONLY'); }
   });
 
+  it('a dashboard rename into a name a local secret is limited to (no member has it now) is refused', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    credentialSet('GHOST_ONLY', VALUE, false, 'allow', ['ghost']);
+    try {
+      const m = cloud.members.get(rec().cloudId!)!;
+      m.friendlyName = 'ghost'; m.version = 2;
+      cloud.signal();
+      await until(() => logs.some((l) => l.includes('member alice was renamed to ghost in the workspace, but a local secret')));
+      expect(agents[0].friendlyName).toBe('alice');
+      expect(await resolveCommandSecret('GHOST_ONLY', 'alice')).toHaveProperty('denied');
+    } finally { credentialDelete('GHOST_ONLY'); }
+  });
+
   it('a name the cloud stores in another spelling is taken as its word: one PATCH, then nothing more', async () => {
     const id = await linkedAlice();
     rename('alice2');
