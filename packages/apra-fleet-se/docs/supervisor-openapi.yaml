@@ -50,6 +50,8 @@ tags:
     description: Cross-sprint dolt-push serialization (dolt-mutex.mjs)
   - name: id-allocator
     description: Cross-sprint child-bead-id minting (id-allocator.mjs)
+  - name: commands
+    description: Supervisor command registry (commands/index.mjs)
   - name: dashboard
     description: HTML operator dashboard and per-sprint live/history/log views
 
@@ -210,6 +212,75 @@ paths:
   # ---------------------------------------------------------------------
   # Sprint / member / backlog operator endpoints (api.mjs)
   # ---------------------------------------------------------------------
+  /api/commands/{cmd}:
+    post:
+      tags: [commands]
+      summary: Run a supervisor command (command registry, src/supervisor/commands/)
+      description: >
+        Role operator. Only commands in the registry run; there is no generic
+        exec or prompt command. generateSprintName (v1) always answers 200 for
+        valid args: with no naming member configured, or when the LLM fails or
+        times out, it answers the title-based name with source "default".
+      parameters:
+        - name: cmd
+          in: path
+          required: true
+          schema: { type: string, example: generateSprintName }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [args]
+              properties:
+                v: { type: integer, description: "contract version; default the latest" }
+                args:
+                  type: object
+                  description: >
+                    generateSprintName: { beads: [{ id, title?, type?, priority? }] },
+                    1 to 100 beads, titles at most 200 characters.
+                  properties:
+                    beads:
+                      type: array
+                      minItems: 1
+                      maxItems: 100
+                      items:
+                        type: object
+                        required: [id]
+                        properties:
+                          id: { type: string }
+                          title: { type: string, maxLength: 200 }
+                          type: { type: string }
+                          priority: { oneOf: [{ type: integer }, { type: string }] }
+      responses:
+        "200":
+          description: the command's result (generateSprintName shown)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, description, source]
+                properties:
+                  name: { type: string, minLength: 3, maxLength: 80 }
+                  description: { type: string, maxLength: 1000 }
+                  source: { type: string, enum: [llm, default] }
+        "400":
+          description: bad_args -- invalid body or args; names the field
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+        "404":
+          description: unknown_command
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+        "409":
+          description: unsupported_version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+
   /api/members:
     get:
       tags: [sprints]
@@ -1471,6 +1542,13 @@ components:
       required: [error]
       properties:
         error: { type: string }
+    CommandError:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, enum: [bad_args, unknown_command, unsupported_version] }
+        message: { type: string }
+        field: { type: string }
     FieldError:
       allOf:
         - $ref: "#/components/schemas/Error"
