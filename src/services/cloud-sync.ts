@@ -54,7 +54,9 @@ const realDeps: CloudSyncDeps = {
 export function readHubCredentials(): HubCredentials | null {
   if (!fs.existsSync(HUB_CREDENTIALS_PATH)) return null;
   try {
-    return JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+    const creds = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+    // A device joined with `apra-fleet join --key` stores a different shape; this retired flow does not apply.
+    return typeof creds?.hubUrl === 'string' && typeof creds.jwt === 'string' ? creds : null;
   } catch {
     return null;
   }

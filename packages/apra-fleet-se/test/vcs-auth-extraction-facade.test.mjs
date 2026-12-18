@@ -2,7 +2,6 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // Namespace imports on purpose: a STATIC named import of a moved symbol would
@@ -30,7 +29,6 @@ import { SprintPlanRejectedError } from '../fleet-sprint/errors.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SE_DIR = path.join(__dirname, '..');
-const REPO_ROOT = path.join(SE_DIR, '../..');
 const VCS_AUTH_SRC = fs.readFileSync(path.join(SE_DIR, 'fleet-sprint/vcs-auth.mjs'), 'utf8');
 const RUNNER_SRC = fs.readFileSync(path.join(SE_DIR, 'fleet-sprint/runner.js'), 'utf8');
 
@@ -185,83 +183,10 @@ describe('(1) the runner.js facade re-exports every symbol the vcs-auth extracti
 });
 
 // -----------------------------------------------------------------------------
-// (2) The golden transcripts still reproduce byte-for-byte, WITHOUT UPDATE_GOLDEN.
-//
-// Run as a child process on purpose: UPDATE_GOLDEN is read from the
-// environment by golden-transcript.test.mjs, so the only way to prove the
-// fixtures are not being rewritten is to run those tests in an environment
-// where that variable is provably absent, then check the fixture directory is
-// still clean in git.
+// (2) is intentionally absent: it re-ran the golden-transcript suites nested,
+// duplicating the package glob's own direct run of them. Later sections keep
+// their numbers.
 // -----------------------------------------------------------------------------
-describe('(2) golden transcripts reproduce with the fixture directory untouched', () => {
-    test('both golden transcript suites pass without UPDATE_GOLDEN and leave test/fixtures/golden-transcript clean', () => {
-        const before = execFileSync('git', ['status', '--porcelain', '--', 'packages/apra-fleet-se/test/fixtures/golden-transcript'], { cwd: REPO_ROOT, encoding: 'utf8' });
-        assert.equal(
-            before.trim(),
-            '',
-            `the golden fixture directory must be clean BEFORE this test runs, otherwise the after-check proves nothing. Dirty entries:\n${before}`,
-        );
-
-        const env = { ...process.env };
-        delete env.UPDATE_GOLDEN;
-        assert.equal(env.UPDATE_GOLDEN, undefined, 'UPDATE_GOLDEN must be unset for the child run');
-        // NODE_TEST_CONTEXT=child-v8 is set by node --test on ITS OWN
-        // process (even standalone, not just when nested under a parent
-        // node --test run). A node --test child spawned via execFileSync
-        // while that var is still in its env silently no-ops ("run() is
-        // being called recursively within a test file. skipping running
-        // files.") -- empty stdout, exit 0, no test actually run -- instead
-        // of executing the requested files. Without this delete, this whole
-        // test falsely passes in well under a second instead of genuinely
-        // exercising golden-transcript.test.mjs / golden-transcript-3bead
-        // .test.mjs. Mirrors the already-working pattern in
-        // phase1-leaf-facade-completeness.test.mjs and phase3-dispatch-
-        // engine-completeness.test.mjs.
-        delete env.NODE_TEST_CONTEXT;
-        // apra-fleet-j918.13.2: pin the env-hygiene fix itself, asserting on
-        // the actual object handed to the nested spawn below (not a
-        // source-text regex) -- `env` is the same reference passed as the
-        // spawn's `env` option two statements down.
-        assert.equal(env.NODE_TEST_CONTEXT, undefined, 'NODE_TEST_CONTEXT must be unset in the env object handed to the nested golden-transcript spawn, or the child silently no-ops instead of genuinely running');
-
-        let childOut;
-        try {
-            childOut = execFileSync(
-                process.execPath,
-                ['--test', 'test/golden-transcript.test.mjs', 'test/golden-transcript-3bead.test.mjs'],
-                { cwd: SE_DIR, env, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 },
-            );
-        } catch (err) {
-            // Surface the child's own output: a bare "Command failed" gives
-            // no clue which golden test failed or why.
-            const tail = (s) => String(s ?? '').slice(-4000);
-            assert.fail(`nested golden-transcript run failed (status=${err.status} signal=${err.signal})\n--- child stdout (tail) ---\n${tail(err.stdout)}\n--- child stderr (tail) ---\n${tail(err.stderr)}`);
-        }
-
-        // apra-fleet-j918.13.2: falsifiable pin against the vacuous no-op
-        // child (j918.13) recurring -- a bare non-throw/exit-0 is NOT
-        // sufficient, since the no-op child also exits 0 in well under a
-        // second. Assert on OBSERVABLE properties of the child's captured
-        // output instead: the recursive-skip warning must be absent, and the
-        // node:test TAP summary must report a positive executed-test count.
-        assert.ok(
-            !childOut.includes('is being called recursively') && !childOut.includes('skipping running files'),
-            `the nested golden-transcript child must not silently no-op (recursive-skip warning found in its output); got:\n${childOut.slice(-2000)}`,
-        );
-        const passMatch = childOut.match(/^# pass (\d+)$/m);
-        assert.ok(
-            passMatch && Number(passMatch[1]) > 0,
-            `expected the child golden-transcript run to report at least one passing test in its TAP summary; got output:\n${childOut.slice(-2000)}`,
-        );
-
-        const after = execFileSync('git', ['status', '--porcelain', '--', 'packages/apra-fleet-se/test/fixtures/golden-transcript'], { cwd: REPO_ROOT, encoding: 'utf8' });
-        assert.equal(
-            after.trim(),
-            '',
-            `running the golden transcript suites must not rewrite any fixture file. git reported:\n${after}`,
-        );
-    });
-});
 
 // -----------------------------------------------------------------------------
 // (3) The PR-skip path still returns the exact typed marker string.

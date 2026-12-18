@@ -69,7 +69,7 @@ import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, f
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
-import { applyReviewerDecision, reviewerReopenEntries } from '../decisions.mjs';
+import { applyReviewerDecision, reviewerReopenEntries, reviewerReopenReason } from '../decisions.mjs';
 import { nextLastBuildFailing } from '../red-build-integ-gate.mjs';
 import { roleTier, reproducesPrePolicyTiers } from '../tier-policy.mjs';
 import { applyEscalations, roundHasPremiumOrEscalated, ESCALATION_REASONS } from '../tier-escalation.mjs';
@@ -330,7 +330,7 @@ export async function runReviewPhase({
     // never short-circuit the loop.
     const skippedBelowGoalIds = [];
     // The per-bead reason, normalized at the verdict boundary (dispatchReview).
-    const reasonOf = (id) => (verdict.reopenReasons && verdict.reopenReasons[id]) || '';
+    const reasonOf = (id) => reviewerReopenReason(verdict, id);
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
         entries: reviewerReopenEntries(verdict, assignedBeadIds, sprintState),

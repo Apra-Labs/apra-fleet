@@ -41,6 +41,9 @@ const resolveMemberSrc = readFileSync(path.join(repoRoot, 'src', 'utils', 'resol
 const memberDetailSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'member-detail.ts'), 'utf8');
 const sessionStatsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'session-stats.ts'), 'utf8');
 const memberCallCountsSrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-call-counts.ts'), 'utf8');
+const queryErrorsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'query-errors.ts'), 'utf8');
+const errorRegistrySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'error-registry.ts'), 'utf8');
+const memberErrorQuerySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-error-query.ts'), 'utf8');
 const kbExportSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-export.ts'), 'utf8');
 const typesSrc = readFileSync(path.join(repoRoot, 'src', 'types.ts'), 'utf8');
 const kbBibleCommitSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-bible-commit.ts'), 'utf8');
@@ -49,6 +52,7 @@ const kbImportSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-import.
 const kbCapabilitiesSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-capabilities.ts'), 'utf8');
 const kbCapabilitiesResponseSchema = JSON.parse(readFileSync(path.join(repoRoot, 'memory-contract', 'v1', 'schemas', 'kb_capabilities.response.json'), 'utf8'));
 const bibleImportSrc = readFileSync(path.join(repoRoot, 'src', 'services', 'knowledge', 'bible-import.ts'), 'utf8');
+const composePermissionsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'compose-permissions.ts'), 'utf8');
 
 /** Extract the text between a start marker (exclusive) and the next occurrence of an end marker. */
 function extractBlock(source, startMarker, endMarker) {
@@ -226,6 +230,17 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         assertFieldParity('UpdateMemberOptions vs updateMemberSchema', schemaFields, typedefFields);
     });
 
+    test('ComposePermissionsOptions matches composePermissionsSchema field-for-field', () => {
+        const block = extractBlock(composePermissionsSrc, 'export const composePermissionsSchema = z.object({', '\n});');
+        const schemaFields = extractTopLevelKeys(block, 2);
+        for (const name of extractSpreadNames(block)) {
+            if (name === 'memberIdentifier') for (const f of memberIdentifierFields()) schemaFields.add(f);
+        }
+        const typedefFields = extractTypedefProperties(apiMjsSrc, 'ComposePermissionsOptions');
+        assert.ok(schemaFields.has('reset') && schemaFields.has('stacks'), 'sanity: composePermissionsSchema should declare reset and stacks');
+        assertFieldParity('ComposePermissionsOptions vs composePermissionsSchema', schemaFields, typedefFields);
+    });
+
     test('KbExportOptions matches kbExportSchema field-for-field', () => {
         const schemaFields = kbExportSchemaFields();
         const typedefFields = extractTypedefProperties(apiMjsSrc, 'KbExportOptions');
@@ -324,6 +339,28 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         const typedefFields = extractTypedefProperties(apiMjsSrc, 'SessionStatsResult');
         assert.ok(resultFields.has('since') && resultFields.has('kb') && resultFields.has('code'), 'sanity: MemberCallStats should declare since, kb, code');
         assertFieldParity('SessionStatsResult vs MemberCallStats', resultFields, typedefFields);
+    });
+
+    test('QueryErrorsOptions matches queryErrorsSchema field-for-field', () => {
+        const block = extractBlock(queryErrorsSrc, 'export const queryErrorsSchema = z.object({', '\n});');
+        const schemaFields = extractTopLevelKeys(block, 2);
+        assert.ok(schemaFields.has('member') && schemaFields.has('since_seconds'), 'sanity: queryErrorsSchema should declare member, since_seconds');
+        assertFieldParity('QueryErrorsOptions vs queryErrorsSchema', schemaFields, extractTypedefProperties(apiMjsSrc, 'QueryErrorsOptions'));
+    });
+
+    test('QueryErrorsResult, ErrorEntry and ToolErrorsReport match the server shapes', () => {
+        const props = (src, start) => new Set([...extractBlock(src, start, '\n}').matchAll(/^ {2}([a-zA-Z_]\w*)\??:/gm)].map((m) => m[1]));
+        const result = props(queryErrorsSrc, 'export interface QueryErrorsResult {');
+        assert.ok(result.has('entries'), 'sanity: QueryErrorsResult should declare entries');
+        assertFieldParity('QueryErrorsResult vs src/tools/query-errors.ts', result, extractTypedefProperties(apiMjsSrc, 'QueryErrorsResult'));
+        const entry = props(errorRegistrySrc, 'export interface ErrorEntry {');
+        assert.ok(entry.has('code') && entry.has('reason'), 'sanity: ErrorEntry should declare code, reason');
+        assertFieldParity('ErrorEntry vs src/services/error-registry.ts', entry, extractTypedefProperties(apiMjsSrc, 'ErrorEntry'));
+        // ToolErrorsReport is a union type alias: its fields are every key of either arm.
+        const union = extractBlock(memberErrorQuerySrc, 'export type ToolErrorsReport =', ';\n');
+        const report = new Set([...union.matchAll(/([a-zA-Z_]\w*)\??:/g)].map((m) => m[1]));
+        assert.ok(report.has('available') && report.has('detail'), 'sanity: ToolErrorsReport should declare available, detail');
+        assertFieldParity('ToolErrorsReport vs src/services/member-error-query.ts', report, extractTypedefProperties(apiMjsSrc, 'ToolErrorsReport'));
     });
 
     test('KbCapabilitiesOptions matches kbCapabilitiesSchema (no fields besides the removed scope keys)', () => {

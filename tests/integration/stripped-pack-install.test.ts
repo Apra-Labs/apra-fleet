@@ -11,7 +11,7 @@ import { isExempt } from '../../scripts/pack-stripped.mjs';
 // apra-fleet-kc3e.4 part B (slow, gated): runs the REAL pack script on the
 // built repo and smoke-installs the tarball. Needs `npm run build` and
 // `npm run dist-pm` first. Excluded from the default run by
-// vitest.config.ts NIGHTLY_ONLY_TESTS unless APRA_RUN_PACK_INSTALL=1; it runs
+// scripts/test-lanes.mjs REGRESSION_ONLY_VITEST unless APRA_RUN_PACK_INSTALL=1; it runs
 // in .github/workflows/regression.yml (job undici-pack-install).
 // Part A (tests/integration/stripped-pack.test.ts) is the repo-sources-only
 // proof that runs in every `npm test`.
@@ -88,8 +88,10 @@ describe('stripped npm pack of the built repo (apra-fleet-kc3e.4 part B)', () =>
 
     // Smoke install: HOME/USERPROFILE/APRA_FLEET_DATA_DIR (and temp) stay inside the sandbox.
     const savedTmp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
-    const smokeTmp = path.join(sandbox, 'smoke-tmp');
-    fs.mkdirSync(smokeTmp);
+    // A subdir of the run's temp dir, never removed here: npm can start Git
+    // Bash tools, which must never get a temp dir that is deleted while they
+    // may run (scripts/test-sandbox.mjs).
+    const smokeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-tmp-'));
     process.env.TMPDIR = smokeTmp;
     process.env.TEMP = smokeTmp;
     process.env.TMP = smokeTmp;

@@ -15,6 +15,7 @@ import {
     isPortAvailable,
     DEFAULT_SPAWNER_BASE_PORT,
 } from '../src/supervisor/spawner.mjs';
+import { killOwned } from './helpers/owned-pids.mjs';
 
 // apra-fleet-eft.4.2 -- detached child-per-sprint spawner with per-sprint
 // --viewer-port allocation.
@@ -717,10 +718,15 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
         });
 
         let pids = [];
+        let recordedAt = 0;
+        // Pids this test already killed are never signalled again: by cleanup
+        // time the number may belong to an unrelated process (Windows reuses pids).
+        const killedOwn = new Set();
         try {
             const line = await firstLine(harness.stdout);
             const results = JSON.parse(line);
             pids = results.map((r) => r.pid);
+            recordedAt = Date.now();
             const ports = results.map((r) => r.port);
             const logPaths = results.map((r) => r.logPath);
 
@@ -733,13 +739,14 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
             await Promise.all(logPaths.map((p) => waitForFileContent(p, 'SPRINT CHILD STARTED')));
 
             process.kill(pids[0], 'SIGKILL');
+            killedOwn.add(pids[0]);
             await sleep(300);
 
             assert.equal(isAlive(pids[0]), false);
             assert.equal(isAlive(pids[1]), true, 'killing one sibling must not affect the other');
         } finally {
             for (const pid of pids) {
-                if (isAlive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+                if (!killedOwn.has(pid)) killOwned(pid, recordedAt);
             }
             if (!harness.killed) harness.kill('SIGKILL');
             await sleep(100); // let the OS release the just-killed children's log fds

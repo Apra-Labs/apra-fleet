@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
 // apra-fleet-eft.4.8.3 -- verification for eft.4.8: boots the REAL
@@ -32,26 +33,26 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVE_BIN = path.join(__dirname, '../bin/serve.mjs');
 const SE_PKG_ROOT = path.join(__dirname, '..');
 
-/** @type {Set<number>} */
-const spawnedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const spawned = createProcessTracker();
 /** @type {Set<string>} */
 const tmpDirs = new Set();
 // Beads fixtures, removed via their own cleanup() (with retries) after the
 // processes using them are killed.
 const fixtureCleanups = [];
 
-function track(pid) {
-    if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
-    return pid;
+/** Track a ChildProcess (preferred: killed via its handle) or a bare pid. */
+function track(procOrPid) {
+    return spawned.track(procOrPid);
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function forceKill(procOrPid) {
+    killOwned(procOrPid);
 }
 
 after(async () => {
-    for (const pid of spawnedPids) forceKill(pid);
-    spawnedPids.clear();
+    spawned.killAll();
     for (const cleanup of fixtureCleanups.splice(0)) {
         // eslint-disable-next-line no-await-in-loop
         await cleanup();
@@ -189,7 +190,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
             env: envWithoutBeadsDir({ APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir }),
             windowsHide: true,
         });
-        track(serve.pid);
+        track(serve);
         serve.on('exit', () => { serveExited = true; });
 
         // apra-fleet-ryk / apra-fleet-33c.1: same contention-starvation fix
@@ -229,7 +230,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
             await httpGet(port, '/api/health');
             await httpPostJson(port, '/api/shutdown', {});
         } catch { /* already gone */ }
-        if (serve.pid) forceKill(serve.pid);
+        forceKill(serve);
     });
 
     test('GET /api/health reports the watchdog and dashboard seams as real modules, not stubs', async () => {

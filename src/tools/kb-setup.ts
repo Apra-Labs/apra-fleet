@@ -8,7 +8,7 @@ import { KB_CONFIG_PATH, MIN_REQUEST_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS, readKbC
 import type { KbConfigFile } from '../services/knowledge/kb-config.js';
 import { encryptPassword } from '../utils/crypto.js';
 import { findSecretTokens, hasSecretToken, formatSecretToken, legacyTokenWarning } from '../services/secret-token.js';
-import { lookupServerSecretMeta } from '../services/credential-store.js';
+import { lookupServerSecretMeta, lookupLiveSecret } from '../services/credential-store.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { resolveKbAnchor, KbSelfError, type KbAnchor } from '../services/knowledge/kb-self.js';
 import { KB_TOOL_PROFILE_NAMES, makeKbToolProfile, describeKbToolProfile, type KbToolProfile } from '../services/kb-tool-profile.js';
@@ -25,7 +25,7 @@ export const kbSetupSchema = z.object({
   remote: z.string().optional()
     .describe('Remote KB server URL, http(s) only (required when provider=http). Use https for any non-loopback host: plain http sends the token in cleartext.'),
   token: z.string().optional()
-    .describe('Authentication token for remote KB server. Either a literal token (stored encrypted, never logged) or exactly one named fleet secret placeholder of the form {{secret.NAME}} with nothing around it: then only the placeholder is stored and the server looks the secret up on each request, so rotating the secret needs no kb_setup re-run. For provider http the secret must already exist (apra-fleet secret --set NAME --persist -y).'),
+    .describe('Authentication token for remote KB server. Either a literal token (stored encrypted, never logged) or exactly one named fleet secret placeholder of the form {{secret.NAME}} with nothing around it: then only the placeholder is stored and the server looks the secret up on each request, so rotating the secret needs no kb_setup re-run. For provider http the secret must already exist (apra-fleet secret --set NAME), or NAME must be a registered live secret (apra-fleet secret --live NAME ...) whose script the server runs to mint the token. Either way it must not have network_policy deny, which every KB call would refuse.'),
   request_timeout_ms: z.number().int().min(MIN_REQUEST_TIMEOUT_MS).max(MAX_REQUEST_TIMEOUT_MS).optional()
     .describe('Socket idle timeout in milliseconds for each request to the remote KB server, 1000-120000 (default 5000). Not a per-request deadline: a call can wait up to about twice this when it first reads the server capabilities.'),
   tool_profile: z.enum(['full', 'developer', 'custom']).optional()
@@ -217,7 +217,8 @@ function effectiveProvider(input: KbSetupInput, existing: KbConfigFile): 'sqlite
  * Classify input.token. A literal returns null. A value containing a secret
  * placeholder must be exactly one placeholder with nothing around it, else it
  * is refused (naming the field, never echoing the value). When the resulting
- * config is http the named secret must exist and be unexpired.
+ * config is http the named secret must exist, be unexpired, and not have
+ * network_policy deny.
  */
 function checkTokenRef(input: KbSetupInput, provider: 'sqlite' | 'http'): TokenRef | null {
   const token = input.token;
@@ -232,21 +233,43 @@ function checkTokenRef(input: KbSetupInput, provider: 'sqlite' | 'http'): TokenR
   const { name, legacy } = matches[0];
   if (provider === 'http') {
     let found: ReturnType<typeof lookupServerSecretMeta>;
+    const refuseDeny = (policy: string): void => {
+      if (policy === 'deny') {
+        throw new Error(`kb_setup: token refers to secret "${name}", which has network_policy=deny, so every KB call would be refused. Allow it first: apra-fleet secret --update ${name} --allow`);
+      }
+    };
+    let livePolicy: string | undefined;
     try {
+      // A registered live secret is a valid token source: it mints the token on demand.
+      livePolicy = lookupLiveSecret(name)?.network_policy;
       found = lookupServerSecretMeta(name);
     } catch {
       // The parser's message can quote part of credentials.json, so it is not repeated.
       throw new Error(`kb_setup: token refers to secret "${name}", but the fleet credential store could not be read.`);
     }
-    const fix = `Set it with: apra-fleet secret --set ${name} --persist -y`;
+    if (livePolicy !== undefined) {
+      refuseDeny(livePolicy);
+      return { name, legacy };
+    }
+    const fix = `Set it with: apra-fleet secret --set ${name}`;
     if (found.status === 'missing') {
       throw new Error(`kb_setup: token refers to secret "${name}", which does not exist. ${fix}`);
     }
+    refuseDeny(found.meta.network_policy);
     if (found.status === 'expired') {
-      throw new Error(`kb_setup: token refers to secret "${name}", which has expired. Re-set it with: apra-fleet secret --set ${name} --persist -y`);
+      throw new Error(`kb_setup: token refers to secret "${name}", which has expired. Re-set it with: apra-fleet secret --set ${name}`);
     }
   }
   return { name, legacy };
+}
+
+/**
+ * Throws, as kb_setup does, unless secret `name` can be an http KB token here: it
+ * exists (or is a live secret), has not expired, and is not deny. For the
+ * `apra-fleet kb-setup` CLI verb, which checks it before deciding whether to write.
+ */
+export function assertKbTokenSecretUsable(name: string): void {
+  checkTokenRef({ token: formatSecretToken(name) }, 'http');
 }
 
 /**
@@ -332,7 +355,8 @@ function writeConfig(config: KbConfigFile): void {
   fs.chmodSync(KB_CONFIG_PATH, KB_CONFIG_FILE_MODE);
 }
 
-export async function kbSetup(input: KbSetupInput, anchor?: KbAnchor): Promise<string> {
+/** `hook: false` writes the config only, for a caller with no repository of its own (the kb-setup CLI verb). */
+export async function kbSetup(input: KbSetupInput, anchor?: KbAnchor, opts: { hook?: boolean } = {}): Promise<string> {
   const steps: string[] = [];
   // Validate before any side effect, so a bad remote or timeout installs no
   // hook and leaves any existing config untouched.
@@ -361,7 +385,9 @@ export async function kbSetup(input: KbSetupInput, anchor?: KbAnchor): Promise<s
   // A profile-only call is a pure config edit (like `apra-fleet kb profile`):
   // it touches no repo and does not pick a provider.
   let repoPath: string | null = null;
-  if (!isToolProfileOnly(input)) {
+  if (opts.hook === false) {
+    steps.push('Skipped git hook: not requested');
+  } else if (!isToolProfileOnly(input)) {
     try {
       repoPath = resolveKbAnchor(anchor).folder;
     } catch (err) {

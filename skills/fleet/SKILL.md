@@ -25,6 +25,7 @@ This skill defines how to interact with fleet infrastructure: registering and on
 | `compose_permissions` | Generate and deliver provider-native permission config |
 | `provision_llm_auth` | Provision LLM authentication for a **remote** member.  |
 | `provision_vcs_auth` | Provision VCS credentials (GitHub, Bitbucket, Azure DevOps) |
+| `provision_kb_auth` | Give a member the KB token from a secret on the orchestrator (pass reason rejected after a 401) |
 | `revoke_vcs_auth` | Revoke VCS credentials |
 | `setup_ssh_key` | Migrate remote member from password to key-based auth |
 | `setup_git_app` | Configure GitHub App for token minting |
@@ -70,13 +71,13 @@ See `beads.md` for the full command reference and workflow examples.
 The `{{secret.NAME}}` pattern lets you reference stored secrets in any command without ever exposing plaintext to the LLM or logs.
 
 **How it works:**
-1. Store a secret with `credential_store_set`  -  Fleet opens an OOB terminal prompt, so the value never appears in chat
+1. Store a secret with `credential_store_set`  -  Fleet opens an OOB terminal prompt, so the value never appears in chat. A new name is stored persistently by default; pass `persist=false` for a value that ends at server restart. From a terminal the user can run `apra-fleet secret --set NAME` instead (stored persistently; `-y` reads the value from stdin)
 2. Reference it as `{{secret.NAME}}` anywhere in a command string passed to `execute_command`, `register_member`, `update_member`, `provision_vcs_auth`, `provision_llm_auth`, or `setup_git_app`
 3. Fleet resolves the token server-side before execution; LLM does not see the secret.
 
 **When to use:**
 - Any API key, token, or password that a member needs in a shell command
-- Rotating credentials: `credential_store_delete` then `credential_store_set`  -  no re-provisioning required
+- Rotating credentials: `credential_store_set` again  -  only the value changes, no re-provisioning required
 - A `long_running` task resolves `{{secret.NAME}}` once at launch: after rotating a secret it uses, restart the task (`monitor_task` warns and gives the stop step)
 - Pre-loading secrets before a dispatch so members can authenticate in commands autonomously
 
@@ -98,9 +99,8 @@ network access for commands that use it:
 
 | Policy | Behaviour |
 |--------|-----------|
-| `'allow'` | No restriction |
-| `'deny'` | Commands invoking network tools (curl, wget, ssh, scp, sftp, rsync, nc, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or the git network subcommands `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update` (also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`) are blocked; `restart_command` is checked the same way. Local git (`status`, `log`, `commit`, `diff`, `add`) is not |
-| `'confirm'` (default) | OOB prompt before a network tool in `command` runs (unattended: blocked). The git-subcommand and `restart_command` checks are deny-only |
+| `'allow'` (default) | No restriction |
+| `'deny'` | Commands invoking network tools (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or the git network subcommands `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update` (also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`) are blocked; `restart_command` is checked the same way. Local git (`status`, `log`, `commit`, `diff`, `add`) is not |
 
 ## Member Identification
 

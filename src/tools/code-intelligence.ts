@@ -252,7 +252,7 @@ export async function handleCodeStatus(_input: Record<string, unknown>, self: Co
 
 /**
  * The provider key code tools resolve to for a member: the member's own
- * override, else the global config, else 'codebase-memory'. Throws when the
+ * override, else the global config, else 'gitnexus'. Throws when the
  * resolved key names no provider.
  */
 export async function resolveProviderKey(memberId?: string): Promise<string> {
@@ -269,14 +269,15 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     }
   }
 
-  // Fall back to the global config.
-  let providerKey = 'codebase-memory';
+  // Fall back to the global config. Without one, use gitnexus: install writes
+  // it, and the index build, reindex and "no index" remediation all use it.
+  let providerKey = 'gitnexus';
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8');
     const config = JSON.parse(raw) as { provider?: string };
     if (config.provider) providerKey = config.provider;
   } catch {
-    // Config absent -- default to codebase-memory
+    // Config absent -- default to gitnexus
   }
 
   if (!PROVIDERS[providerKey]) {
@@ -285,6 +286,28 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     );
   }
   return providerKey;
+}
+
+/**
+ * Provider and repo for an optional graph lookup made on behalf of another
+ * tool (kb_session_prime's neighbour expansion): the calling session's own
+ * repo and per-member provider, resolved as the code_* tools resolve them.
+ * Null when an answer cannot come back promptly: provider 'none', a remote
+ * member's folder, or no ready index. This check itself only reads config and
+ * index state: unlike the code_* tools it never schedules a build for a
+ * missing or interrupted index (the caller only enriches a result). A call the
+ * caller then makes with the returned repo runs that provider's normal
+ * per-call checks, the same as code_context: for gitnexus, a freshness check
+ * after each answer that can start a background reindex when the index lags
+ * HEAD, and an index-integrity query on each "not found" answer that can
+ * request a rebuild of a corrupt index.
+ */
+export async function readyGraphFor(self: CodeSelf = resolveCodeSelf()): Promise<{ provider: CodeIntelligenceProvider; repo: string } | null> {
+  if (self.remote) return null;
+  const key = await resolveProviderKey(self.memberId);
+  if (key !== 'gitnexus' && key !== 'codebase-memory') return null;
+  if (!codeIndexReadiness(key, self.repo).ready) return null;
+  return { provider: PROVIDERS[key], repo: self.repo };
 }
 
 export async function getProvider(memberId?: string): Promise<CodeIntelligenceProvider> {

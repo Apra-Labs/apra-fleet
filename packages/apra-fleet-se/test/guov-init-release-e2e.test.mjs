@@ -23,8 +23,11 @@ const BIG_GRACE_MS = '600000';
 const EXIT_BOUND_MS = 15000;
 
 const dirs = [];
+const stores = [];
 after(async () => {
-    for (const d of dirs) await fsp.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    // The watchdog records history without awaiting; drain before deleting.
+    await Promise.all(stores.map((s) => s.stop()));
+    for (const d of dirs) await fsp.rm(d, { recursive: true, force: true });
 });
 
 async function waitUntil(cond, bound = EXIT_BOUND_MS) {
@@ -43,6 +46,7 @@ test('init-failed child exits fast, reservation is released, relaunch accepted; 
     await ledger.start();
     const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME) });
     await history.start();
+    stores.push(ledger, history);
     const mkSpawner = (env, basePort) => createSpawner({
         basePort, cliPath: FIXTURE, dataDir: path.join(dir, 'data'),
         env: { ...process.env, ...env },

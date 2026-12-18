@@ -22,7 +22,9 @@ import {
   baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome, SUPERVISOR_ENTRY, SUPERVISOR_COPY_DIR, parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote,
   sprintStopCommand, serviceDiagCommand, cimProbeCommand, diagLine, supervisorCopyCommand, supervisorDiagCommand, SUPERVISOR_RUNTIME_PACKAGE, SUPERVISOR_FOREGROUND_FLAG,
   FLAG_SLOT, SUPERVISOR_START_MAX_CHARS, launchedPid,
+  standInSprintCommandLine, installedSprintEntryPath, STANDIN_SPRINT_TAG, supervisorRestoreCommand,
 } from './integration/member-host/lib/commands.mjs';
+import { commandLineOwner, isFleetSprintCommandLine } from '../src/cli/fleet-se-guard.js';
 
 const pins = JSON.parse(JSON.stringify({
   baselines: {
@@ -624,6 +626,30 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
     expect(supervisorStartCommand({ node, home, fromCopy: true })).toContain(`/c/Users/fleetmember/${SUPERVISOR_COPY_DIR}/workflows/fleet-sprint/bin/serve.mjs`);
   });
 
+  it('the stand-in sprint names the installed sprint entry, so the scoped guard attributes it to the install', () => {
+    const home = 'C:\\Users\\fleetmember';
+    const cmd = standInSprintCommandLine({ node: 'C:\\Program Files\\nodejs\\node.exe', home });
+    expect(cmd).toContain(`"${installedSprintEntryPath(home)}"`);
+    expect(cmd).toContain(STANDIN_SPRINT_TAG);
+    const target = { roots: [`${home}\\.apra-fleet\\workflows`, `${home}\\.apra-fleet\\bin`] };
+    expect(isFleetSprintCommandLine(cmd)).toBe(true);
+    expect(commandLineOwner(cmd, target)).toBe('target');
+    // The pre-fix stand-in named no install path: unattributed (fail closed), the 12-07..12-09 nightly failure.
+    expect(commandLineOwner(`"C:\\Program Files\\nodejs\\node.exe" -e "setTimeout(function(){}, 3600000)" ${STANDIN_SPRINT_TAG}`, target)).toBe('unknown');
+    // A supervisor run from ~/supervisor-runtime is another path's fleet-sprint: skipped by the scoped guard.
+    expect(commandLineOwner(`"C:\\Program Files\\nodejs\\node.exe" "${home}\\${SUPERVISOR_COPY_DIR}\\workflows\\fleet-sprint\\bin\\serve.mjs" --foreground`, target)).toBe('other');
+    expect(commandLineOwner(`"C:\\Program Files\\nodejs\\node.exe" "${home}\\.apra-fleet\\workflows\\fleet-sprint\\bin\\serve.mjs" --foreground`, target)).toBe('target');
+  });
+
+  it('RBS restores the copy into the install (merged, same layout) before its supervisor starts', () => {
+    const c = supervisorRestoreCommand('$HOME/.apra-fleet');
+    expect(c).toContain(`cp -R "$HOME/${SUPERVISOR_COPY_DIR}/workflows/." "$HOME/.apra-fleet/workflows/"`);
+    expect(c).toContain(`cp -R "$HOME/${SUPERVISOR_COPY_DIR}/node_modules/." "$HOME/.apra-fleet/node_modules/"`);
+    expect(c).toContain('test -f "$HOME/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs"');
+    expect(c).toContain(`test -d "$HOME/.apra-fleet/${SUPERVISOR_RUNTIME_PACKAGE}"`);
+    expect(c).toMatch(/&& echo restored$/);
+  });
+
   it('the RBS copy keeps the installed layout: node_modules/ next to workflows/, checked for the package serve.mjs imports', () => {
     const c = supervisorCopyCommand('$HOME/.apra-fleet');
     expect(c).toContain(`cp -R "$HOME/.apra-fleet/workflows" "$HOME/${SUPERVISOR_COPY_DIR}/workflows"`);
@@ -679,14 +705,17 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
   it('a refusal attempt whose precondition failed is recorded FAIL and never run', () => {
     const src = runSrc();
     expect(src).toMatch(/if \(sprintSeen\) \{[\s\S]*?await replaceFull\(\)[\s\S]*?\} else \{\s*skipped\('RFS', 'rfs-refused'/);
-    expect(src).toMatch(/if \(await startSupervisor\('RBS', true\)\) \{[\s\S]*?await exec\(probe, 300\)[\s\S]*?\} else \{\s*skipped\('RBS', 'rbs-refused'/);
+    expect(src).toMatch(/if \(await startSupervisor\('RBS'\)\) \{[\s\S]*?await exec\(probe, 300\)[\s\S]*?\} else \{\s*skipped\('RBS', 'rbs-refused'/);
+    // RBS's supervisor runs from the install's own tree, restored from RFS's copy just before it starts.
+    expect(src.indexOf('supervisorRestoreCommand(MH)')).toBeGreaterThan(src.indexOf('fleetSeRefusalProbeCommand(backup)'));
+    expect(src.indexOf('supervisorRestoreCommand(MH)')).toBeLessThan(src.indexOf("await startSupervisor('RBS')"));
     // The release's workflows/ is copied right after its install, before any replace-full can remove it.
     expect(src.indexOf("'rfs-workflows-copied'")).toBeLessThan(src.indexOf("await startSupervisor('RFS')"));
   });
 
   it('parses fleet-se-check and recognizes the replace-full idle-supervisor note', () => {
     expect(parseFleetSe('FLEET_SE_CHECK ok\r\nFLEET_SE supervisor pid=10 port=8787\nFLEET_SE sprint pid=42 id=x\n'))
-      .toEqual({ ok: true, supervisor: { pid: 10, port: 8787 }, sprints: [42], unverified: [] });
+      .toEqual({ ok: true, supervisor: { pid: 10, port: 8787 }, sprints: [42], unverified: [], unattributed: [] });
     expect(parseFleetSe('Error: unknown option').ok).toBe(false);
     expect(parseFleetSe('FLEET_SE sprint pid=42 unverified lock=/t/x\nFLEET_SE sprint pid=43 id=y\n').unverified).toEqual([42]);
     // A sprint the candidate sees but cannot verify means its WMI-free reader regressed.
@@ -694,6 +723,11 @@ describe('member-host baseline install and supervisor start (RFS / RBS)', () => 
     expect(sprintDetectionOutcome('FLEET_SE sprint pid=42 unverified lock=/t/x\n', 42)).toMatchObject({ seen: true, unverified: true, exit: 1 });
     expect(sprintDetectionOutcome('FLEET_SE sprint pid=42 unverified lock=/t/x\n', 42).observed).toMatch(/unverified/);
     expect(sprintDetectionOutcome('FLEET_SE_CHECK ok\n', 42)).toMatchObject({ seen: false, exit: 1 });
+    // Read but naming no install path: still exit 1, reported as such (not as a reader failure).
+    const ua = sprintDetectionOutcome('FLEET_SE sprint pid=42 unverified unattributed lock=/t/x\n', 42);
+    expect(ua).toMatchObject({ seen: true, unverified: true, unattributed: true, exit: 1 });
+    expect(ua.observed).toMatch(/unattributed/);
+    expect(ua.observed).not.toMatch(/reader did not identify/);
     expect(idleSupervisorStoppedNote('...; the idle fleet-sprint supervisor (port 8787) was stopped in step 0; it was started by hand')).toBe(true);
     expect(idleSupervisorStoppedNote('replaced the apra-fleet v0.4.5 full install')).toBe(false);
   });

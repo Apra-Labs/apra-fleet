@@ -66,6 +66,25 @@ describe('command(): exec timeout / transport failure is a typed failure', () =>
         });
     }
 
+    test('a refused {{secret.NAME}} throws CommandError with reason secret_refused and its code', async () => {
+        const text = '[FAIL] E-SECRET-NOT-FOUND: Credential "TOK" not found. Run credential_store_set first.';
+        const wf = wfReturning({
+            isError: true,
+            content: [{ type: 'text', text }],
+            structuredContent: { isError: true, reason: 'secret_refused', code: 'E-SECRET-NOT-FOUND', exitCode: -1, stdout: '', stderr: 'Credential "TOK" not found.' },
+        });
+        await assert.rejects(
+            () => wf.command('echo {{secret.TOK}}', { member_name: MEMBER, silent: true }),
+            (err) => {
+                assert.ok(err instanceof CommandError);
+                assert.strictEqual(err.details.reason, 'secret_refused');
+                assert.strictEqual(err.details.code, 'E-SECRET-NOT-FOUND');
+                assert.match(err.message, /E-SECRET-NOT-FOUND/);
+                return true;
+            },
+        );
+    });
+
     test('a command that exits 0 is unchanged', async () => {
         const wf = wfReturning({ content: [{ type: 'text', text: 'Exit code: 0\npushed' }], structuredContent: { exitCode: 0, stdout: 'pushed', stderr: '' } });
         const ends = [];

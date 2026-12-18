@@ -50,6 +50,15 @@ function findBash(): string | null {
 }
 const BASH = findBash();
 
+// Per-test budget for the real-git work in this file. Every test is a chain of
+// real bash + git spawns (each gitFill/readLabel/provision is 1-3 of them) and
+// no fake clock can shorten a process start. Measured worst case on a quiet
+// Windows dev box: ~1.0 s per test (slowest: the two-member provision test).
+// The CI Windows runner has been seen at >5 s for the same test (~5x+ slowdown
+// from process-start cost under load), so the vitest 5 s default is too tight
+// there; 30 s is ~30x the quiet worst case and still fails fast on a real hang.
+const REAL_GIT_TEST_TIMEOUT_MS = 30_000;
+
 let sandbox = '';
 let sandboxEnv: NodeJS.ProcessEnv = {};
 
@@ -149,7 +158,7 @@ async function provision(agent: Agent, pat: string, label?: string, scope?: stri
   expect(res.text).toContain('[OK]');
 }
 
-describe.skipIf(!BASH)('per-member git credential helpers (real git, sandboxed HOME)', () => {
+describe.skipIf(!BASH)('per-member git credential helpers (real git, sandboxed HOME)', { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
   beforeAll(() => {
     sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-vcs-helper-'));
     const home = path.join(sandbox, 'home');

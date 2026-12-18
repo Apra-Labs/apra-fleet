@@ -271,8 +271,11 @@ reader cannot parse, always falls back to the local SQLite provider -- see
 [Client-side provider selection](docs/knowledge-layer-design.md#client-side-provider-selection)
 for the exact selection rule and its fallback-construction invariant.
 `--token {{secret.NAME}}` stores a reference to a refreshable fleet secret instead of a token, so an
-expiring server token can be rotated with `apra-fleet secret --set NAME --persist -y` and no restart (see
-[Named credentials](docs/knowledge-layer.md#named-credentials-and-refreshers)).
+expiring server token can be rotated with `apra-fleet secret --set NAME` and no restart (see
+[Named credentials](docs/knowledge-layer.md#named-credentials-and-refreshers)). NAME can also be a
+live secret registered with `apra-fleet secret --live NAME ...`, whose script the
+fleet server runs to mint and cache the token itself (see
+[Live secrets](docs/knowledge-layer.md#live-secrets)).
 `--request_timeout_ms <ms>` (1000-120000, default 5000) sets the socket idle
 timeout for each request to the remote KB server. It is not a per-request
 deadline: a call can wait up to about twice the value when it first reads
@@ -408,7 +411,7 @@ Secrets are entered out-of-band into a credential store and referenced as
 `{{secret.NAME}}` -- resolved server-side at execution, never visible to
 any LLM or log; see [docs/secret-variables.md](docs/secret-variables.md).
 Credentials scope to members, expire on TTL, and can carry
-a network egress policy (allow / deny / confirm). Every member runs with
+a network egress policy (allow / deny). Every member runs with
 composed, provider-native permission files -- allow-listed tools, not
 god-mode. VCS access is provisioned and revocable per member, across GitHub,
 Bitbucket, and Azure DevOps -- host differences (URL shape, PR REST dialect,
@@ -443,10 +446,10 @@ Store email secrets via the CLI:
 
 ```bash
 # SendGrid API key
-apra-fleet secret --set sendgrid_api_key --persist
+apra-fleet secret --set sendgrid_api_key
 
 # SMTP password
-apra-fleet secret --set smtp_password --persist
+apra-fleet secret --set smtp_password
 ```
 
 Or via the MCP tool (the path an LLM agent uses):
@@ -616,6 +619,16 @@ workspace and is otherwise only reachable via an explicit `--prefix`
 invocation) -- so a green local run and a green CI run see the same tests.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
+
+## Third-party tools apra-fleet runs
+
+apra-fleet does not bundle these tools; it fetches and runs them on demand. Each is under its own license.
+
+- **GitNexus** ([repository](https://github.com/abhigyanpatwari/GitNexus)) builds and serves the code index behind the `code_*` tools, and is the default code-intelligence provider. apra-fleet fetches the `gitnexus` npm package with `npx` the first time a code tool needs it, then runs `gitnexus analyze` to build the index and `gitnexus mcp` to answer queries.
+  - License: [PolyForm Noncommercial License 1.0.0](https://github.com/abhigyanpatwari/GitNexus/blob/main/LICENSE). It covers non-commercial use, so check its terms before using code intelligence commercially, or turn it off.
+  - Turn it off on a machine: set `"provider": "none"` in `~/.apra-fleet/data/code-intelligence/config.json` on that machine. The setting is per host: set it on every machine that runs apra-fleet, including each remote member host. `apra-fleet install` (including `install --member`) and `apra-fleet update` keep that value. The `code_*` tools then answer `E-CODE-INTEL-DISABLED` with how to turn it back on.
+  - `update_member` with `code_intel_provider: "none"` turns it off for a member whose sessions this apra-fleet server answers; it overrides that server's config.json. It does not reach a remote member host, which uses its own config.json.
+  - A GitNexus process that is already running stops when that apra-fleet server restarts.
 
 ## License
 

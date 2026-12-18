@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 //   - the role prompts tell agents to wait once, retry once, then fall back,
 //     and never to poll code_status in a loop.
 //
-// Isolation: tests/setup.ts points APRA_FLEET_DATA_DIR at a per-run temp dir,
+// Isolation: tests/setup.ts points APRA_FLEET_DATA_DIR at a per-file temp dir,
 // so the stubbed status.json / analyze.log (codeIndexDir) never land in the
 // real user profile, and each one written here is removed in afterAll; the
 // registry is the isolated test registry; recordUsage is mocked; the

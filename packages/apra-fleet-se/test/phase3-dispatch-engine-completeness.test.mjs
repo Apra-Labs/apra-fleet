@@ -2,8 +2,6 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -25,7 +23,6 @@ import {
 } from './helpers/dispatch-pin-scanner.mjs';
 import { PLANNING_LADDERS, PLANNING_ENGINE_DISPATCHES } from './helpers/planning-ladders.mjs';
 import { EXECUTION_INLINE_LADDERS, EXECUTION_ENGINE_DISPATCHES } from './helpers/execution-ladders.mjs';
-import { bdMode } from './helpers/bd-replay.mjs';
 // apra-fleet-3swo.53: shared with phase1-leaf-facade-completeness.test.mjs
 // -- see that module's header for why this was extracted.
 import {
@@ -73,7 +70,7 @@ import {
 // policy DATA rather than a branch in the engine that happens to agree with the
 // table?
 //
-// THE ONE OUTCOME THAT MUST BE IMPOSSIBLE HERE IS A VACUOUS PASS. Three known
+// THE ONE OUTCOME THAT MUST BE IMPOSSIBLE HERE IS A VACUOUS PASS. Two known
 // vacuity modes are guarded explicitly:
 //   - inline-ladder-guard.mjs's checkModules() defaults migratedRoles to
 //     migratedRoleNames(), and findInlineLadderViolations() returns [] IMMEDIATELY
@@ -83,9 +80,6 @@ import {
 //   - a re-anchored pin whose census list went empty iterates nothing, so
 //     section (2) audits the per-pin inventory as a BIJECTION against the real
 //     dispatch table rather than trusting either list's length.
-//   - a nested `node --test` child that silently no-ops (see section (7)) exits
-//     0 with no tests run, so every nested run below is checked for a non-zero
-//     pass count as well as a zero fail count.
 //
 // COUNTS ARE DISCOVERED, NEVER TYPED. The role set comes from
 // migratedRoleNames(), the dispatch set from allDispatchPolicies(); an
@@ -100,7 +94,6 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SE_DIR = path.join(__dirname, '..');
-const REPO_ROOT = path.join(SE_DIR, '../..');
 const FLEET_SPRINT_DIR = path.join(SE_DIR, 'fleet-sprint');
 const RUNNER_SRC = fs.readFileSync(path.join(FLEET_SPRINT_DIR, 'runner.js'), 'utf8');
 const DISPATCH_ROLE_SRC = fs.readFileSync(path.join(FLEET_SPRINT_DIR, 'dispatch-role.mjs'), 'utf8');
@@ -142,7 +135,6 @@ const CONSUMER_MODULES = DISPATCH_LADDER_MODULES.filter(
 const CONSUMER_SRC = moduleSetSourceWithOffsets(
     dispatchLadderModulePaths(FLEET_SPRINT_DIR, CONSUMER_MODULES)
 ).source;
-const GOLDEN_FIXTURE_REL = 'packages/apra-fleet-se/test/fixtures/golden-transcript';
 
 /**
  * A deep snapshot of the REAL frozen table, taken at module load. Section (8)
@@ -386,7 +378,8 @@ describe('(1) the migrated-role set is discovered, non-empty and complete', () =
 });
 
 // -----------------------------------------------------------------------------
-// (2) The behaviour pins still pass, and the per-pin inventory dropped nothing.
+// (2) The per-pin inventory dropped nothing. (The two pin files themselves run
+// directly from the package's test glob; they are not re-run nested here.)
 //
 // Both pin FILES were deliberately re-anchored off runner.js and onto
 // dispatch-role.mjs + role-policies.mjs by the two migration beads: the pin
@@ -489,14 +482,6 @@ describe('(2) the per-pin inventory: no pinned fact was dropped, weakened or mad
         }
     });
 
-    test('both behaviour-pin suites pass against the post-refactor tree', () => {
-        const out = runNestedSuite('dispatch-behaviour-pins', [
-            '--test',
-            'test/planning-role-dispatch-pins.test.mjs',
-            'test/execution-role-dispatch-pins.test.mjs',
-        ]);
-        assertNestedSuiteReallyRan('dispatch-behaviour-pins', out, PLANNING_ENGINE_DISPATCHES.length + EXECUTION_ENGINE_DISPATCHES.length);
-    });
 });
 
 // -----------------------------------------------------------------------------
@@ -1207,309 +1192,14 @@ describe('(6) no inline role ladder or its bracket/watchdog scaffolding survives
 });
 
 // -----------------------------------------------------------------------------
-// (7) The mock-sprint suite and both golden transcripts still pass, with the
-// fixtures untouched and WITHOUT UPDATE_GOLDEN.
-//
-// Nested `node --test` children, following the pattern established by
-// phase1-leaf-facade-completeness.test.mjs. Two hazards are handled there and
-// repeated here because both are silent:
-//   - NODE_TEST_CONTEXT is set by `node --test` on its own process, and a child
-//     spawned with it still in the environment NO-OPS: empty stdout, exit 0, no
-//     test run. It is deleted for every child below, and every child's output is
-//     then checked for a non-zero pass count so a no-op can never read as
-//     success.
-//   - UPDATE_GOLDEN would make the golden suites REWRITE the fixtures they are
-//     supposed to be compared against, turning any transcript drift into a
-//     silent pass. It is deleted from the child env, and the fixture directory
-//     is checked clean before AND after.
-// -----------------------------------------------------------------------------
-const DEFAULT_NESTED_SUITE_TIMEOUT_MS = 900_000;
-
-// -----------------------------------------------------------------------------
-// NESTED-CHILD RESOURCE BUDGET -- why the children are capped, centrally.
-//
-// `npm test` runs this package at --test-concurrency=8 (package.json), so on an
-// 8-core host the PARENT is already CPU-saturated before this file starts. A
-// nested child that also ran at --test-concurrency=8 roughly DOUBLED peak
-// parallelism, and that surplus is observable from unrelated files: e.g.
-// test/supervisor-dashboard-backlog-no-live-spawn.test.mjs asserts a WALL-CLOCK
-// budget (5000ms) on a child of its own, and measured runs put it at ~2.9s with
-// this gate excluded, ~4.8s with it included, and 6.9s -- a hard suite failure
-// -- on an unlucky interleave. A gate that makes the suite green only half the
-// time is worse than no gate.
-//
-// So the cap lives in ONE place, runNestedSuite, and a caller that passes its
-// own --test-concurrency is rejected rather than silently overriding it. The
-// cost is serial time in this file only; see the mock-sprint test for measured
-// numbers at each concurrency.
-//
-// WHY 2 AND NOT 1 -- measured, not guessed. Same 8-core host, reading that
-// neighbour's own reported duration out of a full `npm test`:
-//     gate excluded (control): 3419ms
-//     cap 2: 4062 / 4675 / 4362ms  (3 runs, every suite exit 0)
-//     cap 1: 3962 / 4462ms         (2 runs, every suite exit 0)
-// Dropping 2 -> 1 moves the mean by ~150ms, inside this host's own run-to-run
-// noise, while costing ~15s of extra serial time on EVERY `npm test` (the
-// nested mock-sprint step goes from ~28s to ~65s under load). The 8 -> 2 step
-// is where essentially all of the benefit is, so 2 is the default and 1 stays
-// reachable through PHASE3_NESTED_TEST_CONCURRENCY for a host that needs it.
-// -----------------------------------------------------------------------------
-const DEFAULT_NESTED_TEST_CONCURRENCY = 2;
-
-function resolveNestedTestConcurrency() {
-    const raw = process.env.PHASE3_NESTED_TEST_CONCURRENCY;
-    if (raw === undefined || raw === '') return DEFAULT_NESTED_TEST_CONCURRENCY;
-    const parsed = Number(raw);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
-        throw new Error(`PHASE3_NESTED_TEST_CONCURRENCY must be a positive integer, got: ${JSON.stringify(raw)}`);
-    }
-    return parsed;
-}
-
-const NESTED_TEST_CONCURRENCY = resolveNestedTestConcurrency();
-
-// -----------------------------------------------------------------------------
-// apra-fleet-hhjh.1: REAL-BD BUDGET ARITHMETIC.
-//
-// DEFAULT_NESTED_SUITE_TIMEOUT_MS (900_000ms) above was calibrated against
-// MOCK bd -- see the NESTED-CHILD RESOURCE BUDGET note above, which measures
-// the nested mock-sprint step at ~28-65s under mock/replay at this file's
-// concurrency cap. That margin evaporates once APRA_FLEET_BD_MOCK=off
-// propagates into the nested child (nestedChildEnv spreads process.env, so
-// whatever the OUTER real-bd integration lane set is inherited): every one of
-// the mock-sprint-*.test.mjs files then pays real bd+dolt per-dispatch
-// round-trip latency instead of instant mock/replay responses. This is a
-// genuine outer-budget expiry (apra-fleet-hhjh), not a hang: the file's own
-// real-bd trail (apra-fleet-eft.17) records individual mock-sprint files
-// ALONE taking 700-1500s inside the full contended real-bd run (e.g.
-// mock-sprint-happy-path.test.mjs 923-1272s and mock-sprint-stall-
-// oscillation.test.mjs 780-1421s across several passes). Whole-suite
-// cumFileTime/file-count averages of 90-170s per file were also observed
-// across multiple full real-bd passes (21917s/242=91s on 2026-09-09;
-// 34308s/201=171s on 2026-08-23), but that average is NOT used below: it is
-// dominated by ~240 fast non-mock-sprint files and would understate the cost
-// of the 65 mock-sprint files this nested run actually executes, which are
-// the slow tail cited above, not the whole-suite average.
-//
-// The real-bd budget below is derived, not guessed, from four named
-// constants a reader can recompute:
-//   ASSUMED_REAL_BD_PER_FILE_MS (1_100_000, i.e. ~18.3min/file -- the mean of
-//     the two mock-sprint-SPECIFIC per-file range midpoints cited above:
-//     happy-path (923+1272)/2=1097.5s and stall-oscillation
-//     (780+1421)/2=1100.5s, averaging to ~1099s, rounded to 1100s. This is a
-//     mock-sprint-file cost, not the whole-suite average discussed above.)
-//   x ASSUMED_MOCK_SPRINT_FILE_COUNT (the count of test/mock-sprint-*.test.mjs
-//     files, discovered live via fs.readdirSync below; 65 files at the time
-//     this was written)
-//   / NESTED_TEST_CONCURRENCY (2, defined above -- this nested run's own cap,
-//     not the parent suite's 8)
-//   x REAL_BD_HEADROOM_FACTOR (2, doubling for run-to-run variance, matching
-//     the ~2.14x spread already observed within the mock-sprint-specific
-//     700-1500s range cited above)
-// At the 65 files discovered when this was written, this yields:
-//   1,100,000 x 65 / 2 x 2 = 71,500,000ms (~1192min / ~19.86h).
-// If the mock-sprint-*.test.mjs file count changes later, the shipped budget
-// moves with it (the count is read live), but the four factors above are
-// fixed literals a reader can multiply by whatever count they observe to
-// recompute the number in force at that time -- SUBJECT TO the ceiling
-// described immediately below (apra-fleet-3swo.51), which the shipped
-// REAL_BD_NESTED_SUITE_TIMEOUT_MS is actually clamped to whenever the raw
-// product exceeds it, as it does at the 65-file count in force here.
-// -----------------------------------------------------------------------------
-const ASSUMED_REAL_BD_PER_FILE_MS = 1_100_000;
-const ASSUMED_MOCK_SPRINT_FILE_COUNT = fs
-    .readdirSync(path.join(SE_DIR, 'test'))
-    .filter((name) => name.startsWith('mock-sprint-') && name.endsWith('.test.mjs')).length;
-const REAL_BD_HEADROOM_FACTOR = 2;
-
-// -----------------------------------------------------------------------------
-// apra-fleet-3swo.51: BUDGET CEILING -- the raw derivation above scales
-// linearly with ASSUMED_MOCK_SPRINT_FILE_COUNT, and at the 65 files discovered
-// when apra-fleet-hhjh.1 wrote it that already yields ~19.86h (71,500,000ms),
-// larger than the entire real-bd suite's own wall time (cumFileTime 21917s
-// over 242 files at concurrency 8 implies roughly 45-90 minutes wall --
-// apra-fleet-eft.17). A budget that large can never bind: it keeps the
-// gate's assertions correct but discards all hang detection on the real-bd
-// path, and a genuine hang there would sit for ~20h with no per-lane timeout
-// in scripts/run-integ-suites.mjs to stop it.
-//
-// Decision (apra-fleet-3swo.51), weighing the three options that bead named:
-// capping the derived budget was chosen over (a) sampling a subset of
-// mock-sprint files on the real-bd path -- rejected because "which subset"
-// is itself an ongoing judgment call with no natural stopping point, and a
-// subset-specific regression could pass undetected -- and over (b) forcing
-// every nested child onto mock/replay regardless of the outer backend --
-// rejected because it would silently retire the exact problem apra-fleet-
-// hhjh.1 was written to solve, discarding its now-reviewed derivation
-// machinery rather than building on it, and would leave the real-bd path
-// with ZERO coverage of this nested run rather than bounded coverage. A
-// stated ceiling keeps the full mock-sprint set running under whatever
-// backend the outer process was given -- satisfying apra-fleet-hhjh.1's
-// "never skip the nested run" requirement -- while bounding the wait to
-// something an operator will actually sit through.
-//
-// REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS (4 hours) is chosen against the
-// same observation apra-fleet-hhjh.1's review left open: a defensible
-// estimate of the nested run's real cost, correcting for the contention
-// double-count in the derivation above, is closer to 1-3h (the
-// 923-1272s/780-1421s per-file figures are wall times already inflated by
-// the OUTER suite's concurrency-8 contention, and multiplying by file count
-// then dividing by the nested concurrency of 2 double-counts that
-// contention). 4h sits comfortably above that 1-3h estimate -- generous
-// enough that a passing run should not trip it on ordinary run-to-run
-// variance -- while still being roughly 5x smaller than the raw 19.86h
-// derivation, so a genuine hang is caught in hours, not the better part of a
-// day. The uncapped derivation is left in place and still governs whenever
-// it resolves BELOW the ceiling (e.g. if the mock-sprint file count or the
-// per-file estimate ever drops), so the ceiling only bites when the raw
-// arithmetic would otherwise be non-binding.
-// -----------------------------------------------------------------------------
-const REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS = 4 * 60 * 60 * 1000; // 14_400_000ms
-const REAL_BD_NESTED_SUITE_TIMEOUT_MS = Math.min(
-    Math.ceil(
-        ((ASSUMED_REAL_BD_PER_FILE_MS * ASSUMED_MOCK_SPRINT_FILE_COUNT) / NESTED_TEST_CONCURRENCY) * REAL_BD_HEADROOM_FACTOR,
-    ),
-    REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS,
-);
-
-/**
- * Resolves the nested-suite timeout budget (in ms) and a human-readable
- * description of its source. PHASE3_NESTED_SUITE_TIMEOUT_MS, when set, is the
- * highest-precedence value on either backend. Otherwise the budget is a
- * function of the bd backend actually in force for this process (and
- * therefore for the nested child, which inherits it): bdMode() 'replay' is
- * the mock-calibrated default above; 'real' or 'record' get the derived
- * real-bd budget computed above. This mirrors the bd-mock-shim contract
- * documented in test/helpers/bd-replay.mjs (unset/other = replay; 0/false/
- * off/no/real = real; record = real + refresh) rather than re-deriving it.
- */
-function resolveNestedSuiteTimeoutBudget() {
-    const raw = process.env.PHASE3_NESTED_SUITE_TIMEOUT_MS;
-    if (raw !== undefined && raw !== '') {
-        const parsed = Number(raw);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
-            throw new Error(`PHASE3_NESTED_SUITE_TIMEOUT_MS must be a positive number of milliseconds, got: ${JSON.stringify(raw)}`);
-        }
-        return { ms: parsed, source: `PHASE3_NESTED_SUITE_TIMEOUT_MS=${raw}` };
-    }
-    const mode = bdMode();
-    if (mode === 'replay') {
-        return {
-            ms: DEFAULT_NESTED_SUITE_TIMEOUT_MS,
-            source: `the mock-bd default (backend=${mode}, no PHASE3_NESTED_SUITE_TIMEOUT_MS override set)`,
-        };
-    }
-    return {
-        ms: REAL_BD_NESTED_SUITE_TIMEOUT_MS,
-        source: `the real-bd default (backend=${mode}, no PHASE3_NESTED_SUITE_TIMEOUT_MS override set)`,
-    };
-}
-
-const NESTED_SUITE_TIMEOUT_BUDGET = resolveNestedSuiteTimeoutBudget();
-const NESTED_SUITE_TIMEOUT_MS = NESTED_SUITE_TIMEOUT_BUDGET.ms;
-
-/**
- * Per-nested-child record: { dir, entries }. `dir` is the private temp sandbox
- * that child ran under, `entries` is what it left there before the sandbox was
- * deleted. Asserted at the end of section (7).
- */
-const NESTED_SANDBOX_RUNS = new Map();
-
-/**
- * The child environment every nested run gets. Beyond the two variables that
- * would make a child vacuous or self-updating, this points TMPDIR/TMP/TEMP at a
- * private sandbox so nothing a child writes through os.tmpdir() escapes into the
- * real system temp directory. TMP/TEMP are set alongside TMPDIR because
- * os.tmpdir() consults a different one of the three depending on host platform.
- */
-function nestedChildEnv(sandboxDir) {
-    const env = { ...process.env };
-    delete env.NODE_TEST_CONTEXT;
-    delete env.UPDATE_GOLDEN;
-    assert.strictEqual(env.UPDATE_GOLDEN, undefined, 'UPDATE_GOLDEN must be unset for every nested child run.');
-    env.TMPDIR = sandboxDir;
-    env.TMP = sandboxDir;
-    env.TEMP = sandboxDir;
-    return env;
-}
-
-// -----------------------------------------------------------------------------
-// apra-fleet-3swo.53: this gate's own name for the shared
-// handleNestedSuiteSpawnResult helper imported above (the excerpt cap,
-// excerptChildOutput, and the handler itself now live in
-// helpers/nested-suite-spawn.mjs, shared with phase1-leaf-facade-
-// completeness.test.mjs -- see that module's header for why).
+// The override env var name this gate's (6b)/(6c) handler cases feed the shared
+// handleNestedSuiteSpawnResult helper (helpers/nested-suite-spawn.mjs). This
+// gate no longer spawns nested suites itself: the mock-sprint, golden-transcript
+// and dispatch-pin files run once, directly, from the package's own test glob
+// (test/test-lane-census.test.mjs asserts that; test/nested-mock-sprint-run-
+// census.test.mjs forbids re-running them nested).
 // -----------------------------------------------------------------------------
 const PHASE3_ENV_VAR_NAME = 'PHASE3_NESTED_SUITE_TIMEOUT_MS';
-
-/** Runs a nested `node --test` child and returns its stdout, or throws describing the timeout. */
-function runNestedSuite(suiteLabel, args, extraOpts = {}) {
-    assert.strictEqual(args[0], '--test', `nested suite '${suiteLabel}' must start its argv with --test.`);
-    const ownConcurrency = args.find((a) => typeof a === 'string' && a.startsWith('--test-concurrency'));
-    assert.strictEqual(
-        ownConcurrency,
-        undefined,
-        `nested suite '${suiteLabel}' passes its own ${ownConcurrency} -- the nested concurrency cap exists to stop ` +
-        'this file doubling peak parallelism against the parent suite, so it is set centrally here and callers may ' +
-        'not override it.'
-    );
-    const childArgs = [args[0], `--test-concurrency=${NESTED_TEST_CONCURRENCY}`, ...args.slice(1)];
-    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), `phase3-nested-${suiteLabel}-`));
-    const env = nestedChildEnv(sandbox);
-    let spawnError;
-    try {
-        return execFileSync(process.execPath, childArgs, {
-            cwd: SE_DIR,
-            encoding: 'utf8',
-            stdio: 'pipe',
-            timeout: NESTED_SUITE_TIMEOUT_MS,
-            maxBuffer: 200 * 1024 * 1024,
-            env,
-            ...extraOpts,
-        });
-    } catch (err) {
-        spawnError = err;
-    } finally {
-        // Record what the child left in its sandbox BEFORE removing it, so
-        // section (7) can prove the sandbox was both used and cleaned up. This
-        // runs on the failure path too -- a child that dies mid-run must not
-        // strand a temp tree either.
-        NESTED_SANDBOX_RUNS.set(suiteLabel, {
-            dir: sandbox,
-            entries: fs.existsSync(sandbox) ? fs.readdirSync(sandbox).sort() : [],
-        });
-        fs.rmSync(sandbox, { recursive: true, force: true });
-    }
-    handleNestedSuiteSpawnResult(suiteLabel, spawnError, NESTED_SUITE_TIMEOUT_MS, NESTED_SUITE_TIMEOUT_BUDGET.source, PHASE3_ENV_VAR_NAME);
-}
-
-/**
- * A nested child that ran NOTHING exits 0 with no TAP summary, which reads as
- * success. This turns "exit 0" into "at least `minPasses` tests really ran and
- * none failed".
- */
-function assertNestedSuiteReallyRan(suiteLabel, childOut, minPasses) {
-    const passMatch = childOut.match(/^# pass (\d+)$/m);
-    assert.ok(
-        passMatch && Number(passMatch[1]) >= minPasses,
-        `nested suite '${suiteLabel}' reported ${passMatch ? passMatch[1] : 'NO'} passing tests (expected at least ` +
-        `${minPasses}) -- a child that silently ran nothing must not read as a pass. Output tail:\n${childOut.slice(-2000)}`
-    );
-    const failMatch = childOut.match(/^# fail (\d+)$/m);
-    assert.strictEqual(
-        failMatch && failMatch[1],
-        '0',
-        `nested suite '${suiteLabel}' reported failures. Output tail:\n${childOut.slice(-4000)}`
-    );
-}
-
-/** `git status --porcelain` for the golden fixture directory, from the repo root. */
-function goldenFixtureStatus() {
-    return execFileSync('git', ['status', '--porcelain', '--', GOLDEN_FIXTURE_REL], {
-        cwd: REPO_ROOT,
-        encoding: 'utf8',
-    }).trim();
-}
 
 // =============================================================================
 // apra-fleet-3swo.49 -- prove the extracted handleNestedSuiteSpawnResult
@@ -1529,10 +1219,8 @@ describeHandleNestedSuiteSpawnResultCases({
     sectionLabel: '(6b)',
     handler: handleNestedSuiteSpawnResult,
     envVarName: PHASE3_ENV_VAR_NAME,
-    // The mock-bd branch of resolveNestedSuiteTimeoutBudget().source -- the
-    // source string this gate actually feeds the handler under the suite that
-    // runs here. Its real-bd counterpart is covered by the
-    // resolveNestedSuiteTimeoutBudget section further below.
+    // A representative budget-source string; this gate's own value, from
+    // when it still spawned nested suites.
     budgetSource: 'the mock-bd default',
 });
 
@@ -1701,312 +1389,6 @@ describe('(6c) the shared handleNestedSuiteSpawnResult names failing inner tests
 // text, and case (b2) would fail because an unwrapped error's message is the
 // original short "Command failed: ..." text, never containing "truncated".
 // =============================================================================
-
-// =============================================================================
-// apra-fleet-hhjh.2 -- prove resolveNestedSuiteTimeoutBudget (apra-fleet-
-// hhjh.1's backend-aware budget resolver) is backend-aware, precedence-
-// correct, and self-describing, over the resolver function and manipulated
-// environment values directly -- no real nested suite is spawned by any case
-// here, since that is the very 21-minute cost this fix is about.
-//
-// Falsification (required, this section guards a bug fix): reverting
-// resolveNestedSuiteTimeoutBudget's body to unconditionally return
-// `{ ms: DEFAULT_NESTED_SUITE_TIMEOUT_MS, source: 'the mock-bd default' }`
-// regardless of bdMode() makes the "resolves to a larger, real-bd budget"
-// cases below fail, since budget.ms then equals the mock default instead of
-// exceeding it, and their `source.includes('real-bd default')` assertion
-// fails too. Observed when this was verified against that reverted body:
-// `AssertionError [ERR_ASSERTION]: real-bd budget for APRA_FLEET_BD_MOCK=0
-// must exceed the mock default (900000); got 900000` for every one of the
-// five real-bd-spelling cases. The fix (the live resolver above) was restored
-// before this task closed.
-// =============================================================================
-describe('(6c) resolveNestedSuiteTimeoutBudget is backend-aware, precedence-correct, and self-describing', () => {
-    // Pulled from bd-replay.mjs's own REAL_VALUES set (the bd-mock-shim
-    // contract's source), not re-guessed here: bdMode() maps unset/anything
-    // else to 'replay' (mock) and exactly these five spellings to 'real'. If
-    // that source ever adds/drops a spelling, re-read it from there rather
-    // than from this list.
-    const REAL_BD_SPELLINGS = ['0', 'false', 'off', 'no', 'real'];
-    const PRE_CHANGE_MOCK_BUDGET_MS = 900_000;
-
-    function withEnv(overrides, fn) {
-        const keys = Object.keys(overrides);
-        const originals = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-        try {
-            for (const k of keys) {
-                if (overrides[k] === undefined) delete process.env[k];
-                else process.env[k] = overrides[k];
-            }
-            fn();
-        } finally {
-            for (const k of keys) {
-                if (originals[k] === undefined) delete process.env[k];
-                else process.env[k] = originals[k];
-            }
-            for (const k of keys) {
-                assert.equal(process.env[k], originals[k], `env var ${k} must be restored to its original value`);
-            }
-        }
-    }
-
-    test('unset APRA_FLEET_BD_MOCK resolves to the mock-calibrated default, unchanged from its pre-change shipped value', () => {
-        withEnv({ APRA_FLEET_BD_MOCK: undefined, PHASE3_NESTED_SUITE_TIMEOUT_MS: undefined }, () => {
-            const budget = resolveNestedSuiteTimeoutBudget();
-            assert.equal(budget.ms, DEFAULT_NESTED_SUITE_TIMEOUT_MS, 'mock-bd default must equal DEFAULT_NESTED_SUITE_TIMEOUT_MS');
-            assert.equal(budget.ms, PRE_CHANGE_MOCK_BUDGET_MS, 'mock-bd default must equal the pre-change shipped 900000ms value, unaffected by this fix');
-            assert.ok(budget.source.includes('mock-bd default'), `source must name the mock-bd default; got: ${budget.source}`);
-            assert.ok(budget.source.includes('backend=replay'), `source must name the backend as replay; got: ${budget.source}`);
-        });
-    });
-
-    for (const spelling of REAL_BD_SPELLINGS) {
-        test(`APRA_FLEET_BD_MOCK=${spelling} resolves to exactly REAL_BD_NESTED_SUITE_TIMEOUT_MS, larger than the mock default`, () => {
-            withEnv({ APRA_FLEET_BD_MOCK: spelling, PHASE3_NESTED_SUITE_TIMEOUT_MS: undefined }, () => {
-                const budget = resolveNestedSuiteTimeoutBudget();
-                assert.equal(
-                    budget.ms,
-                    REAL_BD_NESTED_SUITE_TIMEOUT_MS,
-                    `real-bd budget for APRA_FLEET_BD_MOCK=${spelling} must equal the derived/capped REAL_BD_NESTED_SUITE_TIMEOUT_MS; got ${budget.ms}`,
-                );
-                assert.ok(
-                    budget.ms > PRE_CHANGE_MOCK_BUDGET_MS,
-                    `real-bd budget for APRA_FLEET_BD_MOCK=${spelling} must exceed the mock default (${PRE_CHANGE_MOCK_BUDGET_MS}); got ${budget.ms}`,
-                );
-                assert.ok(budget.source.includes('real-bd default'), `source must name the real-bd default; got: ${budget.source}`);
-                assert.ok(budget.source.includes('backend=real'), `source must name the backend as real; got: ${budget.source}`);
-            });
-        });
-    }
-
-    // apra-fleet-3swo.52: bdMode() treats 'record' as its own mode, distinct
-    // from 'real' (test/helpers/bd-replay.mjs: raw === 'record' returns
-    // 'record' before the REAL_VALUES.has(raw) check), but
-    // resolveNestedSuiteTimeoutBudget's `mode === 'replay' ? mock : real-bd`
-    // branch treats every non-replay mode identically, so 'record' must also
-    // resolve to the real-bd budget -- untested by the REAL_BD_SPELLINGS loop
-    // above, which only covers the five spellings that map to 'real'.
-    test("APRA_FLEET_BD_MOCK=record resolves to the same real-bd budget as the 'real' spellings, naming backend=record", () => {
-        withEnv({ APRA_FLEET_BD_MOCK: 'record', PHASE3_NESTED_SUITE_TIMEOUT_MS: undefined }, () => {
-            const budget = resolveNestedSuiteTimeoutBudget();
-            assert.equal(
-                budget.ms,
-                REAL_BD_NESTED_SUITE_TIMEOUT_MS,
-                `record-mode budget must equal the same derived/capped REAL_BD_NESTED_SUITE_TIMEOUT_MS as the real spellings; got ${budget.ms}`,
-            );
-            assert.ok(budget.source.includes('real-bd default'), `source must name the real-bd default; got: ${budget.source}`);
-            assert.ok(budget.source.includes('backend=record'), `source must name the backend as record, not real; got: ${budget.source}`);
-        });
-    });
-
-    // apra-fleet-3swo.52: pin the shipped REAL_BD_NESTED_SUITE_TIMEOUT_MS to
-    // its documented arithmetic (apra-fleet-hhjh.1's four named constants,
-    // apra-fleet-3swo.51's ceiling) so the derivation cannot silently drift
-    // out of sync with the comment block above that explains it.
-    test('REAL_BD_NESTED_SUITE_TIMEOUT_MS equals its documented arithmetic (four factors, capped)', () => {
-        const rawDerived = Math.ceil(
-            ((ASSUMED_REAL_BD_PER_FILE_MS * ASSUMED_MOCK_SPRINT_FILE_COUNT) / NESTED_TEST_CONCURRENCY) * REAL_BD_HEADROOM_FACTOR,
-        );
-        assert.equal(
-            REAL_BD_NESTED_SUITE_TIMEOUT_MS,
-            Math.min(rawDerived, REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS),
-            'the shipped budget must equal ASSUMED_REAL_BD_PER_FILE_MS x ASSUMED_MOCK_SPRINT_FILE_COUNT / NESTED_TEST_CONCURRENCY x REAL_BD_HEADROOM_FACTOR, capped at REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS',
-        );
-        // At the file count discovered when this was written the raw
-        // derivation exceeds the ceiling, so the shipped value is the
-        // ceiling itself. This is reported (not hard-asserted, since a
-        // future mock-sprint file count drop making the ceiling non-binding
-        // is a legitimate state change, not a regression) so a reader can
-        // see which side of the min is actually in force right now.
-        if (REAL_BD_NESTED_SUITE_TIMEOUT_MS === REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS) {
-            assert.ok(rawDerived >= REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS, `the ceiling is only expected to bind when the raw derivation (${rawDerived}ms) meets or exceeds it (${REAL_BD_NESTED_SUITE_TIMEOUT_CEILING_MS}ms)`);
-        }
-    });
-
-    test('an explicit PHASE3_NESTED_SUITE_TIMEOUT_MS wins over the mock-bd default', () => {
-        withEnv({ APRA_FLEET_BD_MOCK: undefined, PHASE3_NESTED_SUITE_TIMEOUT_MS: '12345' }, () => {
-            const budget = resolveNestedSuiteTimeoutBudget();
-            assert.equal(budget.ms, 12345, 'explicit override must win over the mock-bd default');
-            assert.ok(budget.source.includes('PHASE3_NESTED_SUITE_TIMEOUT_MS=12345'), `source must name the override; got: ${budget.source}`);
-        });
-    });
-
-    test('an explicit PHASE3_NESTED_SUITE_TIMEOUT_MS wins over a real-bd backend', () => {
-        withEnv({ APRA_FLEET_BD_MOCK: 'off', PHASE3_NESTED_SUITE_TIMEOUT_MS: '54321' }, () => {
-            const budget = resolveNestedSuiteTimeoutBudget();
-            assert.equal(budget.ms, 54321, 'explicit override must win over the real-bd default even with a real backend in force');
-            assert.ok(budget.source.includes('PHASE3_NESTED_SUITE_TIMEOUT_MS=54321'), `source must name the override; got: ${budget.source}`);
-        });
-    });
-
-    test('a non-numeric PHASE3_NESTED_SUITE_TIMEOUT_MS throws on the mock backend', () => {
-        withEnv({ APRA_FLEET_BD_MOCK: undefined, PHASE3_NESTED_SUITE_TIMEOUT_MS: 'abc' }, () => {
-            assert.throws(
-                () => resolveNestedSuiteTimeoutBudget(),
-                (err) => {
-                    assert.ok(err.message.includes('must be a positive number'), `error must describe the requirement; got: ${err.message}`);
-                    assert.ok(err.message.includes('abc'), `error must show what was received; got: ${err.message}`);
-                    return true;
-                },
-            );
-        });
-    });
-
-    test('a non-positive PHASE3_NESTED_SUITE_TIMEOUT_MS throws on a real-bd backend', () => {
-        withEnv({ APRA_FLEET_BD_MOCK: 'real', PHASE3_NESTED_SUITE_TIMEOUT_MS: '0' }, () => {
-            assert.throws(
-                () => resolveNestedSuiteTimeoutBudget(),
-                (err) => {
-                    assert.ok(err.message.includes('must be a positive number'), `error must describe the requirement; got: ${err.message}`);
-                    return true;
-                },
-            );
-        });
-    });
-
-    test('mock and real-bd default timeout messages are textually distinguishable', () => {
-        let mockSource;
-        let realSource;
-        withEnv({ APRA_FLEET_BD_MOCK: undefined, PHASE3_NESTED_SUITE_TIMEOUT_MS: undefined }, () => {
-            mockSource = resolveNestedSuiteTimeoutBudget().source;
-        });
-        withEnv({ APRA_FLEET_BD_MOCK: 'real', PHASE3_NESTED_SUITE_TIMEOUT_MS: undefined }, () => {
-            realSource = resolveNestedSuiteTimeoutBudget().source;
-        });
-        assert.notEqual(mockSource, realSource, 'mock and real-bd default sources must differ');
-        assert.ok(mockSource.includes('mock-bd default'), `mock source must say mock-bd default; got: ${mockSource}`);
-        assert.ok(realSource.includes('real-bd default'), `real source must say real-bd default; got: ${realSource}`);
-        assert.ok(!mockSource.includes('real-bd default'), `mock source must not also claim real-bd; got: ${mockSource}`);
-        assert.ok(!realSource.includes('mock-bd default'), `real source must not also claim mock-bd; got: ${realSource}`);
-    });
-});
-
-describe('(7) the mock-sprint suite and both golden transcripts pass on the post-refactor tree', () => {
-    test('both golden transcript suites pass without UPDATE_GOLDEN and leave the fixtures untouched', () => {
-        const before = goldenFixtureStatus();
-        assert.strictEqual(
-            before,
-            '',
-            `the golden fixture directory must be clean BEFORE this test, or the after-check proves nothing:\n${before}`
-        );
-        const out = runNestedSuite('golden-transcript', [
-            '--test',
-            'test/golden-transcript.test.mjs',
-            'test/golden-transcript-3bead.test.mjs',
-        ]);
-        assertNestedSuiteReallyRan('golden-transcript', out, 2);
-        const after = goldenFixtureStatus();
-        assert.strictEqual(
-            after,
-            '',
-            `running the golden transcript suites rewrote a fixture -- the transcripts were regenerated rather than ` +
-            `compared:\n${after}`
-        );
-    });
-
-    // COST, stated deliberately rather than discovered later: this nested run
-    // is the slowest thing in this file and it is the THIRD pass over the
-    // mock-sprint files in one `npm test` -- the package glob runs them,
-    // phase1-leaf-facade-completeness.test.mjs runs them as a set, and this
-    // gate runs them again for a different claim (that the dispatch ENGINE did
-    // not change any sprint's behaviour). It is kept anyway because the
-    // alternative -- asserting that some other file runs them -- is exactly
-    // the kind of second-hand check that goes vacuous the moment that file
-    // changes, and this bead's whole point is that a vacuous pass here must be
-    // impossible.
-    //
-    // It runs at the capped NESTED_TEST_CONCURRENCY, NOT at the parent suite's
-    // --test-concurrency=8. Measured here over 63 files / 164 tests on an idle
-    // 8-core host: c=8 14.8s, c=4 17.9s, c=2 26.8s, c=1 43.3s. The cap trades
-    // ~12s of serial time in this file for removing the load spike that made a
-    // wall-clock budget in an unrelated test file fail intermittently -- see
-    // the NESTED-CHILD RESOURCE BUDGET note above.
-    //
-    // SIDE EFFECT, now contained rather than multiplied: one full mock-sprint
-    // pass leaves ~10 `fleet-sprint-body-*.txt` files wherever os.tmpdir()
-    // resolves to, and the golden 3-bead suite leaves one
-    // `apra-fleet-sprint-lock-golden-3bead-*` directory. Both come from the
-    // suites being run, not from anything this file writes. Every nested child
-    // here now runs with TMPDIR/TMP/TEMP pointed at a private sandbox that is
-    // deleted when the child exits, so THIS gate's children leave nothing
-    // outside their sandbox; the same leak from the package glob's own direct
-    // run of those suites is tracked separately, at its source.
-    test('every mock-sprint test file passes against the engine-driven runner', () => {
-        const testDir = path.join(SE_DIR, 'test');
-        const mockSprintFiles = fs.readdirSync(testDir)
-            .filter((name) => name.startsWith('mock-sprint-') && name.endsWith('.test.mjs'))
-            .sort();
-        assert.ok(
-            mockSprintFiles.length >= 50,
-            `expected a substantial mock-sprint suite, found ${mockSprintFiles.length} file(s) -- a shrunken list ` +
-            'would make this run pass while covering almost nothing.'
-        );
-        // Scoped to test/mock-sprint-*.test.mjs, the same boundary `npm test`
-        // uses; test/slow/ is deliberately excluded because the repo already
-        // separates it into its own `test:slow` script for cost reasons.
-        const out = runNestedSuite('mock-sprint', [
-            '--test',
-            ...mockSprintFiles.map((f) => path.join('test', f)),
-        ]);
-        assertNestedSuiteReallyRan('mock-sprint', out, mockSprintFiles.length);
-    });
-
-    // The two tests below are the "no artifacts outside the test sandbox" half
-    // of this bead's acceptance. They are deliberately NOT written as "assert
-    // the system temp directory gained no fleet-sprint-body-* files": the
-    // parent suite runs the very same mock-sprint and golden files in parallel
-    // with this one, so any before/after census of the REAL temp directory
-    // would be measuring the siblings and would flake. Instead they assert the
-    // mechanism directly -- a child's os.tmpdir() resolves into the sandbox,
-    // and no sandbox outlives its child.
-    test("a nested child's os.tmpdir() really resolves inside its private sandbox", () => {
-        const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'phase3-nested-probe-'));
-        try {
-            const probe =
-                "const os=require('node:os'),fsp=require('node:fs'),pp=require('node:path');" +
-                "fsp.writeFileSync(pp.join(os.tmpdir(),'probe-artifact.txt'),'x');" +
-                'process.stdout.write(os.tmpdir());';
-            const resolved = execFileSync(process.execPath, ['-e', probe], {
-                cwd: SE_DIR,
-                encoding: 'utf8',
-                stdio: 'pipe',
-                env: nestedChildEnv(sandbox),
-            });
-            assert.strictEqual(
-                resolved,
-                sandbox,
-                `a child launched with the nested env resolved os.tmpdir() to '${resolved}' rather than its sandbox ` +
-                `'${sandbox}' -- the TMPDIR/TMP/TEMP redirection is not taking effect, so every artifact these ` +
-                'nested suites write would land in the real system temp directory.'
-            );
-            assert.deepStrictEqual(
-                fs.readdirSync(sandbox),
-                ['probe-artifact.txt'],
-                'the probe child wrote through os.tmpdir() but the file did not land in the sandbox.'
-            );
-        } finally {
-            fs.rmSync(sandbox, { recursive: true, force: true });
-        }
-    });
-
-    test('every nested child this file ran left no sandbox behind', () => {
-        assert.deepStrictEqual(
-            [...NESTED_SANDBOX_RUNS.keys()].sort(),
-            ['dispatch-behaviour-pins', 'golden-transcript', 'mock-sprint'],
-            'expected every nested child this file dispatches to have been recorded -- a child spawned outside ' +
-            'runNestedSuite would inherit the real TMPDIR and leak into it uncontained.'
-        );
-        const survivors = [];
-        for (const [label, run] of NESTED_SANDBOX_RUNS) {
-            if (fs.existsSync(run.dir)) survivors.push(`${label}: ${run.dir} (${run.entries.join(', ') || 'empty'})`);
-        }
-        assert.deepStrictEqual(
-            survivors,
-            [],
-            `nested sandboxes outlived their children:\n${survivors.join('\n')}`
-        );
-    });
-});
 
 // -----------------------------------------------------------------------------
 // (8) Nothing above mutated the real table.

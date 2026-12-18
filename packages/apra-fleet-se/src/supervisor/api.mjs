@@ -44,7 +44,7 @@ import { fileURLToPath } from 'node:url';
 
 import { readJsonBody, sendJson } from './server.mjs';
 import { validateDecisionNotify } from '../../fleet-sprint/decision-notify.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateGoal, validateMaxCycles, validateBudget, validateSprintName } from '../../fleet-sprint/runner.js';
+import { validateIssueId, validateBranchName, validateBranchPair, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName } from '../../fleet-sprint/runner.js';
 import { defaultSprintName } from './sprint-name.mjs';
 import { resolveRoleMap } from '../../bin/cli.mjs';
 import { resolveBacklogRoleAlias, ROLE_BACKLOG, ROLE_BACKLOG_ALIAS } from '../../fleet-sprint/backlog-role.mjs';
@@ -589,7 +589,7 @@ export function defaultBuildVersion() {
  *   proxyState?: (port: number) => Promise<object>,
  *   proxyStop?: (port: number) => Promise<object>,
  *   resolvePort?: (pid: number|null) => number|undefined,
- *   hasTerminalState?: (sprintId: string, branch: string|null) => object|null,
+ *   hasTerminalState?: (sprintId: string, branch: string|null, reservedAt?: string) => object|null,
  *     apra-fleet-2l4.1: defaults to watchdog.mjs's defaultHasTerminalState()
  *     (a pure on-disk read of the engine's own persisted old_runs/<runId>.json
  *     terminal record). getSprint()/stopSprint() consult this BEFORE
@@ -648,7 +648,7 @@ const LAUNCH_FIELDS = new Set([
     'issue', 'target_issue', 'branch', 'base', 'base_branch', 'members', 'goal',
     'maxCycles', 'allowMissingMembers', 'requirementsFile', 'roleMap', 'budget',
     'phases', 'kbDemotionLoop', 'kb', 'tierPolicy', 'tierOverrides', 'decisionNotify',
-    'overrideRelaunchGate', 'name',
+    'overrideRelaunchGate', 'name', 'dispatchTimeoutS',
 ]);
 // Known sprint/CLI arguments the launch API deliberately does not accept.
 const CLI_ONLY_LAUNCH_FIELDS = new Set(['azdevops_pat_secret_name']);
@@ -717,7 +717,8 @@ export function createSprintController(deps = {}) {
     // to distinguish CRASHED from FINISHED -- reused here so getSprint()/
     // stopSprint() can detect "already terminal" independently of PID
     // liveness, before ever touching the child's viewer port.
-    const hasTerminalState = deps.hasTerminalState ?? defaultHasTerminalState;
+    const hasTerminalState = deps.hasTerminalState
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, undefined, reservedAt));
     const getBuildVersion = deps.getBuildVersion ?? defaultBuildVersion;
     // apra-fleet-gey.2: stamped ONCE, at controller creation (supervisor
     // startup) -- deliberately never re-read afterward, so this stays "what
@@ -792,6 +793,12 @@ export function createSprintController(deps = {}) {
         if (body.budget !== undefined) {
             try { validateBudget(body.budget); }
             catch (err) { throw new ApiError(400, err.message, 'budget'); }
+        }
+        // dispatchTimeoutS (optional): the per-dispatch time budget, checked by
+        // the same validator as the CLI's --dispatch-timeout-s.
+        if (body.dispatchTimeoutS !== undefined) {
+            try { validateDispatchTimeoutS(body.dispatchTimeoutS); }
+            catch (err) { throw new ApiError(400, err.message, 'dispatchTimeoutS'); }
         }
         // phases (optional): per-launch phase settings. Only `regression` is
         // supported: "run" (default) or "skip". Anything else is rejected here,
@@ -1159,6 +1166,7 @@ export function createSprintController(deps = {}) {
             requirementsFile: body.requirementsFile,
             roleMap: childRoleMap,
             budget: body.budget,
+            dispatchTimeoutS: body.dispatchTimeoutS,
             runId: sprintId,
             ...(beadsSizeWarning ? { logPreamble: [`WARNING: ${beadsSizeWarning}`] } : {}),
             skipRegression,
@@ -1218,6 +1226,8 @@ export function createSprintController(deps = {}) {
             goal: body.goal ?? null,
             // GET /api/sprints reports it as maxCycles (null when omitted).
             ...(body.maxCycles !== undefined ? { maxCycles: body.maxCycles } : {}),
+            // GET /api/sprints reports it as dispatchTimeoutS (null when omitted).
+            ...(body.dispatchTimeoutS !== undefined ? { dispatchTimeoutS: body.dispatchTimeoutS } : {}),
             tierPolicy,
             tierOverrides: tierOverrides ?? null,
             // Which .beads this supervisor resolved at launch time (see
@@ -1319,7 +1329,7 @@ export function createSprintController(deps = {}) {
         const freshness = ledger.getScopeFreshness();
         const sprints = await Promise.all(ledger.list().map(async (r) => {
             let st = null;
-            try { st = hasTerminalState(r.sprintId, r.branch ?? null); } catch { st = null; }
+            try { st = hasTerminalState(r.sprintId, r.branch ?? null, r.reservedAt); } catch { st = null; }
             const port = resolvePort(r.childPid ?? null) ?? null;
             let runSummary = null;
             if (st && typeof st === 'object') {
@@ -1370,7 +1380,7 @@ export function createSprintController(deps = {}) {
             // but its embedded HTTP viewer server has already closed) is
             // reported cleanly here instead of proxying into a closed port
             // and surfacing a raw ECONNREFUSED-derived 500.
-            const terminalState = hasTerminalState(id, reservation.branch ?? null);
+            const terminalState = hasTerminalState(id, reservation.branch ?? null, reservation.reservedAt);
             if (terminalState) {
                 // Lift the run's own terminal status + warnings (e.g.
                 // success-with-warnings when the PR was skipped for an auth
@@ -1424,7 +1434,7 @@ export function createSprintController(deps = {}) {
             // The persisted terminal state outlives the ledger release: read it
             // by run id (the sprint id) for analysis + result.
             let persisted = null;
-            try { persisted = hasTerminalState(id, reservation?.branch ?? null); } catch { persisted = null; }
+            try { persisted = hasTerminalState(id, reservation?.branch ?? null, reservation?.reservedAt); } catch { persisted = null; }
             return {
                 // Known only from history: no run summary; status is the
                 // latest history event's name.
@@ -1452,7 +1462,7 @@ export function createSprintController(deps = {}) {
         // success instead of a doomed proxyStop() call against an
         // already-closed port (previously surfaced as a raw 500
         // ECONNREFUSED -- apra-fleet-2l4).
-        const terminalState = hasTerminalState(id, reservation.branch ?? null);
+        const terminalState = hasTerminalState(id, reservation.branch ?? null, reservation.reservedAt);
         if (terminalState) {
             return { sprintId: id, status: 'already-terminal', child: null };
         }

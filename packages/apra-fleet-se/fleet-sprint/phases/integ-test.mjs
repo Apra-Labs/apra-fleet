@@ -486,7 +486,8 @@ export async function applyVerifyGapAccounting({
             lookupMisses.push(bugId);
             continue;
         }
-        if (!parentId || !verifySetIdSet.has(parentId)) continue;
+        // One dispatch can file several gaps, but its parent only bounced once.
+        if (!parentId || !verifySetIdSet.has(parentId) || gapParentIds.has(parentId)) continue;
         gapParentIds.add(parentId);
         const gapCount = (verifyGapCounts.get(parentId) ?? 0) + 1;
         verifyGapCounts.set(parentId, gapCount);

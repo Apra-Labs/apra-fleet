@@ -20,7 +20,7 @@
 // recovered at launch, its first plain pull still fails with "no common
 // ancestor" -- checked locally once by reverting the impl change.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one temp
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one temp
 // sandbox (asserted), removed afterwards; no real credentials, no network.
 // Skips when no bd binary is on PATH. ASCII only.
 
@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 
 import { verifyBeadsIdentity } from '../fleet-sprint/beads-identity-check.mjs';
 import { invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures, clearDegradedSyncRecords } from '../fleet-sprint/dolt-sync.mjs';
@@ -37,6 +37,7 @@ import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { BeadsFlattenRecoveryRefusedError } from '../fleet-sprint/errors.mjs';
 import { FLATTEN_BACKUP_PREFIX, FLATTEN_RECOVERY_WARNING_PREFIX } from '../fleet-sprint/beads-flatten-recovery.mjs';
 import { bdChildEnv } from './helpers/bd-replay.mjs';
+import { run, runOrThrow } from './helpers/real-bd-run.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
@@ -63,37 +64,20 @@ const SHELL = process.platform === 'win32'
 function createSandbox() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lp-')));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     return { root, env, dirs: { A: path.join(root, 'A'), A2: path.join(root, 'A2'), B: path.join(root, 'B') }, remote: path.join(root, 'remote.git') };
-}
-
-function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 const createBead = async (sb, title, dir) => (await runOrThrow(sb, `bd create "${title}" -t task --silent`, dir)).split(/\s+/).pop();
@@ -191,7 +175,7 @@ describe('launch pull of a member with an existing beads database, real bd', { s
         const sb = createSandbox();
         sandboxes.push(sb.root);
         const tmpRoot = fs.realpathSync(os.tmpdir());
-        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
+        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL']) {
             assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
             assert.ok(sb.env[key].startsWith(tmpRoot), `${key} is a temp path`);
         }

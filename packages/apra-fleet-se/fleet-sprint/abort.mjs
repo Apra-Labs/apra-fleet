@@ -104,7 +104,40 @@ const DESCRIPTION_SUBSTITUTIONS = [
     [/\u2265/g, '>='], // greater-than or equal (\u2265)
     [/\u2264/g, '<='], // less-than or equal (\u2264)
     [/\u2260/g, '!='], // not equal (\u2260)
+    [/\u00d7/g, 'x'], // multiplication sign (\u00d7), e.g. a close button drawn as it
+    [/\u00f7/g, '/'], // division sign (\u00f7)
+    [/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' '], // non-breaking and other Unicode spaces
+    [/[\u200b-\u200d\u2060\ufeff]/g, ''], // zero-width spaces/joiners, BOM
+    [/[\u2022\u25cf\u25aa\u2023\u2043]/g, '*'], // bullets
+    [/\u00b7/g, '.'], // middle dot (\u00b7)
+    [/[\u2032\u2035]/g, "'"], // prime, reversed prime
+    [/[\u2033\u2036]/g, '"'], // double prime, reversed double prime
+    [/[\u201a\u201b]/g, "'"], // low-9 / reversed-9 single quotes
+    [/[\u201e\u201f]/g, '"'], // low-9 / reversed-9 double quotes
+    [/[\u2010\u2011\u2012\u2212]/g, '-'], // hyphen, non-breaking hyphen, figure dash, minus sign
 ];
+
+/**
+ * Last step of sanitizeNewTaskDescription(): after the fixed table, fold
+ * Latin accents to their base letter (NFKD, then drop the combining marks:
+ * `caf\u00e9` -> `cafe`) and write every character that is still outside
+ * printable ASCII as a `\uXXXX` escape (UTF-16 code units, so an emoji becomes
+ * its surrogate pair). The description travels through `bd create
+ * --body-file` and is never shell-interpolated, so the escape is safe and
+ * loses nothing; it replaces the old behaviour of rejecting the whole finding
+ * over a single character.
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeResidualNonAscii(text) {
+    return text
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(
+            /[^\t\n\r\x20-\x7E]/g,
+            (ch) => `\\u${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
+        );
+}
 
 /**
  * Fixed substitution table for newTask TITLES. Title must pass SAFE_TEXT_RE,
@@ -160,15 +193,17 @@ function applySubstitutions(text, table) {
  * newTask descriptions -- em/en dashes, curly quotes, ellipsis, Unicode
  * arrows and comparison signs -- to ASCII equivalents before
  * SAFE_DESCRIPTION_RE validation, so a description is not rejected wholesale
- * over characters that lose no meaning when normalized. This is a FIXED
- * substitution table (DESCRIPTION_SUBSTITUTIONS), not a general Unicode
- * stripper: anything still outside the allowlist afterwards is still a hard
- * rejection. See sanitizeNewTaskTitle() below for title's own, stricter table.
+ * over characters that lose no meaning when normalized. The FIXED
+ * substitution table (DESCRIPTION_SUBSTITUTIONS) runs first; whatever is
+ * still non-ASCII afterwards is accent-folded or escaped as `\uXXXX` by
+ * escapeResidualNonAscii(), so a non-empty description always passes. See
+ * sanitizeNewTaskTitle() below for title's own, stricter table (titles are
+ * shell-interpolated, so they are NOT escaped this way).
  * @param {string} description
  * @returns {string}
  */
 export function sanitizeNewTaskDescription(description) {
-    return applySubstitutions(String(description ?? ''), DESCRIPTION_SUBSTITUTIONS);
+    return escapeResidualNonAscii(applySubstitutions(String(description ?? ''), DESCRIPTION_SUBSTITUTIONS));
 }
 
 /**

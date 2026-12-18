@@ -1,7 +1,7 @@
 /**
  * The KB embedder runs the model in a worker thread, off the server's event
- * loop: a CPU-bound runtime inside the worker leaves a main-thread 5 ms
- * interval ticking, a crashed worker marks the embedder failed (never a server
+ * loop: a CPU-bound runtime runs on the worker thread while the main-thread
+ * event loop keeps ticking, a crashed worker marks the embedder failed (never a server
  * crash), close() terminates the worker, and the real onnxruntime-web runtime
  * works through the worker (tiny local ONNX model).
  */
@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { threadId as mainThreadId } from 'node:worker_threads';
 import {
   Embedder,
   EmbedWorkerLostError,
@@ -21,10 +22,13 @@ import { createWorkerRuntime, resolveEmbedWorkerScript } from '../../src/service
 import { resolveEmbeddingModel, type EmbeddingModelChoice } from '../../src/services/knowledge/embedding/profiles.js';
 import { writeTinyModel, TINY_DIMS } from '../helpers/tiny-embedding-model.js';
 import {
-  busyInProcessRuntime,
   busyRuntimeSource,
-  measureEventLoopGaps,
+  readWorkLog,
+  recordingInProcessRuntime,
+  recordingRuntimeSource,
+  recordMainThreadTicks,
   testWorkerSpawn,
+  ticksDuringWork,
 } from '../helpers/busy-embed-worker.js';
 
 let tmp: string;
@@ -47,45 +51,63 @@ const BUSY_MS = 250;
 const TEXTS = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'];
 
 describe('embedding runs off the main thread', () => {
-  it('a CPU-bound runtime in the worker leaves a main-thread 5 ms interval ticking (max gap under 100 ms)', async () => {
+  // Measured by where the work ran and whether this thread's event loop
+  // advanced while it ran, not by a wall-clock gap: with test files in
+  // parallel, CPU contention alone can delay a 5 ms interval by 200 ms+.
+  it('a CPU-bound runtime runs on the worker thread, and the main-thread event loop keeps ticking while it spins', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
-    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(BUSY_MS)), log: vi.fn() });
+    const logFile = path.join(tmp, 'work.jsonl');
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(recordingRuntimeSource(BUSY_MS, logFile)), log: vi.fn() });
     // Load first (worker start-up is not what is measured), then embed.
     expect(await e.embedQuery('warm')).toBeInstanceOf(Float32Array);
-    const { result, maxGapMs, ticks } = await measureEventLoopGaps(() => e.embedDocuments(TEXTS));
+    const { result, ticks } = await recordMainThreadTicks(() => e.embedDocuments(TEXTS));
     expect(result).toHaveLength(TEXTS.length);
     expect(result!.every((v) => v instanceof Float32Array && v.length === 4)).toBe(true);
-    // ~1.5 s of worker CPU: the interval keeps firing throughout.
-    expect(maxGapMs).toBeLessThan(100);
-    expect(ticks).toBeGreaterThan(50);
+    const work = readWorkLog(logFile).filter((r) => TEXTS.some((t) => r.text.endsWith(t)));
+    expect(work).toHaveLength(TEXTS.length);
+    expect(work.every((r) => r.threadId !== mainThreadId)).toBe(true);
+    // ~1.5 s of worker CPU: main-thread timers fired during it.
+    expect(ticksDuringWork(work, ticks)).toBeGreaterThan(0);
     await e.close();
   });
 
-  it('control: the same CPU-bound runtime on the main thread stalls the interval (the measurement is sensitive)', async () => {
+  it('control: the same CPU-bound runtime on the main thread blocks the event loop for every spin (the measurement is sensitive)', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
-    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: async () => busyInProcessRuntime(BUSY_MS), log: vi.fn() });
+    const logFile = path.join(tmp, 'work.jsonl');
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: async () => recordingInProcessRuntime(BUSY_MS, logFile), log: vi.fn() });
     await e.embedQuery('warm');
-    const { maxGapMs } = await measureEventLoopGaps(() => e.embedDocuments(TEXTS));
-    expect(maxGapMs).toBeGreaterThan(BUSY_MS * TEXTS.length * 0.8);
+    const { ticks } = await recordMainThreadTicks(() => e.embedDocuments(TEXTS));
+    const work = readWorkLog(logFile).filter((r) => TEXTS.some((t) => r.text.endsWith(t)));
+    expect(work).toHaveLength(TEXTS.length);
+    expect(work.every((r) => r.threadId === mainThreadId)).toBe(true);
+    expect(ticks.length).toBeGreaterThan(0);
+    expect(ticksDuringWork(work, ticks)).toBe(0);
   });
 
   it('a query is served ahead of a long background document batch (not after it)', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
+    const logFile = path.join(tmp, 'work.jsonl');
     // 100 ms of CPU per text, settled through microtasks only -- like onnxruntime-web.
-    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(100)), log: vi.fn() });
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(recordingRuntimeSource(100, logFile)), log: vi.fn() });
     expect(await e.embedQuery('warm')).toBeInstanceOf(Float32Array);
     const batch = e.embedDocuments(Array.from({ length: 20 }, (_, i) => `doc ${i}`)); // ~2 s
     let batchDone = false;
     void batch.then(() => { batchDone = true; });
     await new Promise((r) => setTimeout(r, 150));
-    const started = Date.now();
+    const sentAt = Date.now();
     const q = await e.embedQuery('urgent');
-    const waited = Date.now() - started;
     expect(q).toBeInstanceOf(Float32Array);
     expect(batchDone).toBe(false);
-    // At most the one document text already running, plus the query itself.
-    expect(waited).toBeLessThan(600);
     expect((await batch)!).toHaveLength(20);
+    // Order, from the worker's own log: no document text STARTED after the
+    // query was sent and before it ran. Only the one already running when it
+    // arrived may finish first; a slow runner stretches times, not this order.
+    const work = readWorkLog(logFile);
+    const query = work.find((r) => r.text.endsWith('urgent'))!;
+    const docs = work.filter((r) => /doc \d+$/.test(r.text));
+    expect(docs).toHaveLength(20);
+    expect(docs.filter((d) => d.start >= sentAt && d.start < query.start)).toHaveLength(0);
+    expect(docs.filter((d) => d.start > query.start).length).toBeGreaterThan(0);
     await e.close();
   });
 

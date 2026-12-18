@@ -1,0 +1,527 @@
+/**
+ * Cloud device identity: the credentials `apra-fleet join` stores, the
+ * device facts it reports, and the heartbeat that keeps the device marked
+ * Connected in the cloud dashboard.
+ *
+ * Cloud contract:
+ *  - POST {server}/v1/devices/join {joinToken, installId, facts, defaultMemberFolder}
+ *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
+ *    the fact fields below.
+ *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
+ *    {facts?, health?} -> {serverTime, ignored?, minAgentVersion?}.
+ *    A tolerant cloud drops (and lists in `ignored`) any field it does not
+ *    accept; an older, strict cloud refuses the whole beat with a 400, so the
+ *    heartbeat then falls back to the body that cloud accepts (see
+ *    startDeviceHeartbeat). Reply fields are never required.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { FLEET_DIR } from '../paths.js';
+import { serverVersion } from '../version.js';
+import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
+import { readInstallConfig } from '../cli/config.js';
+
+export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
+export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
+export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
+export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
+const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
+/** After a strict cloud refuses the full body, the full body is tried again after this long. */
+export const LEGACY_RETRY_MS = 60 * 60 * 1000;
+/** Upper bound for the disk probe; a slower volume omits diskFreeBytes for that beat. */
+const DISK_PROBE_TIMEOUT_MS = 2000;
+const INSTALL_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export interface DeviceCredentials {
+  server: string;
+  workspaceId: string;
+  deviceId: string;
+  installId: string;
+  credential: string;
+}
+
+export type DeviceOs = 'windows' | 'macos' | 'linux';
+
+export interface DeviceFacts {
+  hostname: string;
+  osUser: string;
+  os: DeviceOs;
+  osVersion: string;
+  arch: string;
+  homeDir: string;
+  agentVersion: string;
+  llmProviders: { provider: string; version?: string }[];
+}
+
+export function mapPlatform(platform: NodeJS.Platform): DeviceOs | null {
+  if (platform === 'win32') return 'windows';
+  if (platform === 'darwin') return 'macos';
+  if (platform === 'linux') return 'linux';
+  return null;
+}
+
+function osUserName(): string {
+  try {
+    const name = os.userInfo().username;
+    if (name) return name;
+  } catch { /* no passwd entry */ }
+  return process.env.USER || process.env.USERNAME || 'unknown';
+}
+
+/** Facts this device reports. Throws on an OS the cloud does not support. */
+export function collectDeviceFacts(): DeviceFacts {
+  const mapped = mapPlatform(process.platform);
+  if (!mapped) throw new Error(`unsupported OS "${process.platform}": the cloud accepts windows, macos or linux devices`);
+  return {
+    hostname: (os.hostname() || 'unknown').slice(0, 255),
+    osUser: osUserName().slice(0, 255),
+    os: mapped,
+    osVersion: (os.release() || 'unknown').slice(0, 128),
+    arch: process.arch.slice(0, 64), // x64, arm64, ...
+    homeDir: os.homedir(),
+    agentVersion: serverVersion.slice(0, 64),
+    llmProviders: [],
+  };
+}
+
+/** The default member folder, resolved to an absolute path for this OS. */
+export function defaultMemberFolder(): string {
+  return path.join(os.homedir(), '.apra-fleet', 'default-member');
+}
+
+/** This install's stable id: generated once, then reused. */
+export function getOrCreateInstallId(): string {
+  try {
+    const existing = fs.readFileSync(INSTALL_ID_PATH, 'utf-8').trim();
+    if (INSTALL_ID_RE.test(existing)) return existing;
+  } catch { /* not created yet */ }
+  const id = crypto.randomUUID();
+  fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(INSTALL_ID_PATH, id, { mode: 0o600 });
+  return id;
+}
+
+/**
+ * Writes the credential through a 0600 temp file and renames it into place,
+ * so an existing file is never briefly readable by others. The file is then
+ * restricted to the owner (chmod on POSIX, icacls on Windows). Throws when
+ * the write or the restriction fails: a credential that cannot be protected
+ * must not be left behind.
+ */
+export function writeDeviceCredentials(creds: DeviceCredentials, deps: OwnerOnlyDeps = {}): void {
+  fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
+  const tmp = `${HUB_CREDENTIALS_PATH}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(creds, null, 2), { mode: 0o600 });
+    const tmpWhy = restrictToOwner(tmp, 'file', deps);
+    if (tmpWhy) throw new Error(tmpWhy);
+    fs.renameSync(tmp, HUB_CREDENTIALS_PATH);
+    const why = restrictToOwner(HUB_CREDENTIALS_PATH, 'file', deps);
+    if (why) {
+      fs.rmSync(HUB_CREDENTIALS_PATH, { force: true });
+      throw new Error(why);
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+let warnedUnreadableCredentials = false;
+
+/** The stored device credentials, or null when this device has not joined. */
+export function readDeviceCredentials(): DeviceCredentials | null {
+  let parsed: Partial<DeviceCredentials> & { jwt?: string };
+  try {
+    parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8'));
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') warnUnreadableOnce();
+    return null;
+  }
+  const fields = ['server', 'workspaceId', 'deviceId', 'installId', 'credential'] as const;
+  if (!parsed || fields.some((f) => typeof parsed[f] !== 'string' || !parsed[f])) {
+    // A credential file of the retired join flow is a known shape, not damage.
+    if (!(parsed && typeof parsed.jwt === 'string')) warnUnreadableOnce();
+    return null;
+  }
+  return parsed as DeviceCredentials;
+}
+
+function warnUnreadableOnce(): void {
+  if (warnedUnreadableCredentials) return;
+  warnedUnreadableCredentials = true;
+  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
+}
+
+/** Recovery when the cloud already knows this install or device. */
+export const RECOVERY_HINT =
+  'Delete the old device in the cloud console (or replace it, if it is not revoked), then run apra-fleet join with a new key.';
+
+/** The `{error:{code,message}}` the cloud returns on 4xx; nulls when the body is not that shape. */
+export async function readCloudError(response: Response): Promise<{ code: string | null; message: string | null; raw: string }> {
+  const raw = await response.text().catch(() => '');
+  try {
+    const e = JSON.parse(raw)?.error;
+    if (e && typeof e === 'object') {
+      return {
+        code: typeof e.code === 'string' ? e.code : null,
+        message: typeof e.message === 'string' ? e.message : null,
+        raw,
+      };
+    }
+  } catch { /* not JSON */ }
+  return { code: null, message: null, raw };
+}
+
+
+// ---------------------------------------------------------------------------
+// Heartbeat probes. Each one is cheap and bounded, and a failing probe only
+// omits its own field: it never fails the heartbeat.
+// ---------------------------------------------------------------------------
+
+/** A provider name the cloud stores: 1-64 of letters, digits, dot, dash or underscore. */
+const PROVIDER_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_LLM_PROVIDERS = 20;
+
+/**
+ * The LLM providers apra-fleet was installed for on this device
+ * (`apra-fleet install --llm`, recorded in install-config.json). No CLI is
+ * spawned. Returns [] when none is recorded or the file is unreadable.
+ */
+export function installedLlmProviders(readConfig: () => { providers: Record<string, unknown> } = readInstallConfig): { provider: string }[] {
+  try {
+    return Object.keys(readConfig().providers ?? {})
+      .filter((name) => PROVIDER_NAME_RE.test(name))
+      .slice(0, MAX_LLM_PROVIDERS)
+      .map((provider) => ({ provider }));
+  } catch {
+    return [];
+  }
+}
+
+/** Facts for a heartbeat: the join facts plus the installed LLM providers. */
+export function collectHeartbeatFacts(): DeviceFacts {
+  return { ...collectDeviceFacts(), llmProviders: installedLlmProviders() };
+}
+
+export interface DeviceHealth {
+  /** CPU busy percent (0-100) across all cores since the previous sample. */
+  cpuLoad?: number;
+  memUsedBytes?: number;
+  memTotalBytes?: number;
+  /** Free space on the volume of the default member folder. */
+  diskFreeBytes?: number;
+  /** When the sample was taken (epoch ms, this device's clock). */
+  sampledAt?: number;
+}
+
+type CpuTimes = { idle: number; total: number };
+
+function cpuTimes(): CpuTimes | null {
+  const cpus = os.cpus();
+  if (!cpus || cpus.length === 0) return null;
+  let idle = 0;
+  let total = 0;
+  for (const c of cpus) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+
+/** The nearest existing folder at or above `p` (statfs needs an existing path). */
+function existingAncestor(p: string): string {
+  let cur = path.resolve(p);
+  for (;;) {
+    if (fs.existsSync(cur)) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) return cur;
+    cur = parent;
+  }
+}
+
+export interface HealthProbeDeps {
+  cpuTimes(): CpuTimes | null;
+  totalmem(): number;
+  freemem(): number;
+  statfs(p: string): Promise<{ bavail: number | bigint; bsize: number | bigint }>;
+  folder(): string;
+  now(): number;
+  diskTimeoutMs?: number;
+}
+
+const realHealthProbeDeps: HealthProbeDeps = {
+  cpuTimes,
+  totalmem: () => os.totalmem(),
+  freemem: () => os.freemem(),
+  statfs: (p) => fs.promises.statfs(p),
+  folder: () => existingAncestor(defaultMemberFolder()),
+  now: () => Date.now(),
+};
+
+function nonNegativeInt(v: number): number | undefined {
+  return Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+}
+
+/**
+ * Returns a sampler for the health block. CPU load is the busy share of CPU
+ * time between two samples, so the first sample has no cpuLoad. (Load
+ * average is not used: it is always 0 on Windows.) The disk probe is one
+ * statfs call, the same on Windows, macOS and Linux, capped in time. A
+ * statfs that outlives its cap still holds a libuv worker thread, so no new
+ * one starts while it is pending: that beat omits diskFreeBytes.
+ */
+export function createHealthSampler(deps: HealthProbeDeps = realHealthProbeDeps): () => Promise<DeviceHealth | undefined> {
+  let prev: CpuTimes | null = null;
+  let diskPending = false;
+  return async () => {
+    const health: DeviceHealth = {};
+    try {
+      const cur = deps.cpuTimes();
+      if (cur && prev && cur.total > prev.total) {
+        const busy = 1 - (cur.idle - prev.idle) / (cur.total - prev.total);
+        health.cpuLoad = Math.round(Math.min(1, Math.max(0, busy)) * 1000) / 10;
+      }
+      prev = cur;
+    } catch { /* omit cpuLoad */ }
+    try {
+      const total = nonNegativeInt(deps.totalmem());
+      const free = nonNegativeInt(deps.freemem());
+      if (total !== undefined) health.memTotalBytes = total;
+      if (total !== undefined && free !== undefined && free <= total) health.memUsedBytes = total - free;
+    } catch { /* omit memory */ }
+    // Skipped while the previous statfs is still pending.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!diskPending) try {
+      diskPending = true;
+      const probe = deps.statfs(deps.folder());
+      probe.then(() => { diskPending = false; }, () => { diskPending = false; });
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), deps.diskTimeoutMs ?? DISK_PROBE_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      const st = await Promise.race([probe, timeout]);
+      if (st) {
+        const free = nonNegativeInt(Number(st.bavail) * Number(st.bsize));
+        if (free !== undefined) health.diskFreeBytes = free;
+      }
+    } catch {
+      diskPending = false; // statfs threw synchronously
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (Object.keys(health).length === 0) return undefined;
+    health.sampledAt = deps.now();
+    return health;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Heartbeat loop.
+// ---------------------------------------------------------------------------
+
+export interface HeartbeatDeps {
+  fetch: typeof fetch;
+  readCredentials(): DeviceCredentials | null;
+  collectFacts(): DeviceFacts;
+  /** Health block for this beat; omitted when absent, undefined or it throws. */
+  collectHealth?(): Promise<DeviceHealth | undefined>;
+  log(msg: string): void;
+  /** Informational lines (basic-body fallback, ignored fields); defaults to log. */
+  logInfo?(msg: string): void;
+  setInterval(fn: () => void, ms: number): { unref?(): void };
+  clearInterval(handle: unknown): void;
+  now?(): number;
+  /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
+  timeoutMs?: number;
+}
+
+export interface HeartbeatHandle {
+  stop(): void;
+  /** Sends one heartbeat now; resolves when it is done. */
+  beat(): Promise<void>;
+}
+
+/** Drops the reply body unread (frees the connection); never throws. */
+async function discardBody(response: Response): Promise<void> {
+  try { await response.body?.cancel(); } catch { /* already consumed or none */ }
+}
+
+/** The `ignored` list of a tolerant cloud's reply, or [] (any other field is ignored). */
+async function readIgnored(response: Response): Promise<string[]> {
+  try {
+    if (typeof response.json !== 'function') return [];
+    const body = await response.json();
+    const ignored = body && typeof body === 'object' ? (body as { ignored?: unknown }).ignored : undefined;
+    return Array.isArray(ignored) ? ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Builds the beat function shared by the server loop and `apra-fleet join`.
+ *
+ * Body: facts on the first accepted beat per credential and when they
+ * change; health on every beat (latest only).
+ *
+ * An older cloud validates the body strictly and refuses unknown fields with
+ * a 400. On a 400 the same beat is re-sent at once in that cloud's shape
+ * (facts without llmProviders, no health), so the device
+ * stays Connected; the full body is tried again after LEGACY_RETRY_MS.
+ * Every other non-2xx is logged once per failure streak and retried on the
+ * next interval. A 401/403 means the credential was revoked or replaced:
+ * beats stop until a new join stores a different credential.
+ */
+function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { value: boolean } } {
+  let lastSentFacts: string | null = null;
+  let lastCredential: string | null = null;
+  let refusedCredential: string | null = null;
+  let legacyUntil = 0;
+  let lastIgnored = '';
+  // The fallback line is logged when the outcome changes, not on every hourly retry.
+  let fallbackLogged = false;
+  const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
+  let failing = false;
+  let inFlight = false;
+  const stopped = { value: false };
+  const now = () => (deps.now ? deps.now() : Date.now());
+
+  function fail(msg: string): void {
+    if (!failing) deps.log(`cloud heartbeat failing: ${msg} (retrying every ${HEARTBEAT_INTERVAL_MS / 1000}s)`);
+    failing = true;
+  }
+
+  async function post(creds: DeviceCredentials, body: object): Promise<Response> {
+    const url = `${creds.server}/v1/ws/${encodeURIComponent(creds.workspaceId)}/device/heartbeat`;
+    return deps.fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.credential}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS),
+    });
+  }
+
+  async function beat(): Promise<void> {
+    if (stopped.value || inFlight) return;
+    const creds = deps.readCredentials();
+    if (!creds || creds.credential === refusedCredential) return;
+    if (creds.credential !== lastCredential) {
+      lastCredential = creds.credential;
+      lastSentFacts = null;
+      legacyUntil = 0;
+      failing = false;
+    }
+    inFlight = true;
+    try {
+      let facts: DeviceFacts | undefined;
+      try { facts = deps.collectFacts(); } catch { facts = undefined; }
+      let health: DeviceHealth | undefined;
+      try { health = deps.collectHealth ? await deps.collectHealth() : undefined; } catch { health = undefined; }
+
+      // The shape an older, strict cloud accepts: facts with no provider list, nothing else.
+      const legacyFacts = facts ? { ...facts, llmProviders: [] } : undefined;
+      const legacyJson = legacyFacts ? JSON.stringify(legacyFacts) : null;
+      const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
+
+      const factsJson = facts ? JSON.stringify(facts) : null;
+      const sendFacts = factsJson !== null && factsJson !== lastSentFacts;
+      const fullBody = {
+        ...(sendFacts ? { facts } : {}),
+        ...(health ? { health } : {}),
+      };
+
+      let legacy = now() < legacyUntil;
+      // The facts JSON this beat carries, recorded once the cloud accepts it.
+      let sentFacts: string | null = null;
+      const sendLegacy = () => {
+        const body = legacyBody();
+        sentFacts = 'facts' in body ? legacyJson : null;
+        return post(creds, body);
+      };
+      let response: Response;
+      try {
+        if (legacy) {
+          response = await sendLegacy();
+        } else {
+          sentFacts = sendFacts ? factsJson : null;
+          response = await post(creds, fullBody);
+        }
+        if (!legacy && response.status === 400) {
+          await discardBody(response);
+          legacy = true;
+          legacyUntil = now() + LEGACY_RETRY_MS;
+          response = await sendLegacy();
+          if (response.ok && !fallbackLogged) {
+            fallbackLogged = true;
+            info('cloud heartbeat: the cloud refused the extended body (400); sending the basic body (providers and health omitted)');
+          }
+        }
+      } catch (err: any) {
+        fail(err?.message ?? String(err));
+        return;
+      }
+      if (response.status === 401 || response.status === 403) {
+        await discardBody(response);
+        refusedCredential = creds.credential;
+        deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
+        return;
+      }
+      if (!response.ok) {
+        await discardBody(response);
+        fail(`HTTP ${response.status}`);
+        return;
+      }
+      const ignored = await readIgnored(response);
+      const ignoredKey = ignored.join(',');
+      if (!legacy) fallbackLogged = false;
+      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
+      lastIgnored = ignoredKey;
+      if (sentFacts !== null) lastSentFacts = sentFacts;
+      if (failing) deps.log('cloud heartbeat recovered');
+      failing = false;
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  return { beat, stopped };
+}
+
+/**
+ * Sends a heartbeat immediately and then every HEARTBEAT_INTERVAL_MS while
+ * the server runs. Credentials are re-read on every tick, so a join done
+ * while the server runs takes effect within one interval, no restart needed.
+ * Never throws; see createBeat for the body and the failure handling.
+ */
+export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
+  const { beat, stopped } = createBeat(deps);
+  const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
+  timer.unref?.();
+
+  function stop(): void {
+    stopped.value = true;
+    deps.clearInterval(timer);
+  }
+
+  void beat();
+  return { stop, beat };
+}
+
+/** Sends one heartbeat and resolves when it is done (used right after join). Never throws. */
+export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' | 'clearInterval'>): Promise<void> {
+  const { beat } = createBeat({ ...deps, setInterval: () => ({}), clearInterval: () => {} });
+  try { await beat(); } catch { /* never fails the caller */ }
+}
+
+export const realHeartbeatDeps = (log: (msg: string) => void): HeartbeatDeps => ({
+  fetch: (...a) => globalThis.fetch(...a),
+  readCredentials: readDeviceCredentials,
+  collectFacts: collectHeartbeatFacts,
+  collectHealth: createHealthSampler(),
+  log,
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+});

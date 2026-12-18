@@ -6,7 +6,7 @@ Covers the design of the out-of-band credential collection system and its SSH/he
 
 ## Background: Why OOB Auth Exists
 
-Credentials (passwords, API keys, confirmation prompts) must not pass through the LLM -- the model must never see plaintext secrets. The OOB (out-of-band) mechanism collects credentials in a separate UI context, passes them over a local socket, and delivers them to the fleet server without them appearing in the prompt stream.
+Credentials (passwords, API keys) must not pass through the LLM -- the model must never see plaintext secrets. The OOB (out-of-band) mechanism collects credentials in a separate UI context, passes them over a local socket, and delivers them to the fleet server without them appearing in the prompt stream.
 
 ---
 
@@ -41,7 +41,7 @@ The same issue on Windows: the credential console (a hidden PowerShell launcher 
 
 ### Solution
 
-Two environment-variable checks added to `auth-socket.ts`:
+`auth-socket.ts` has two environment-variable checks:
 
 ```typescript
 // Returns true when X11 or Wayland display is available
@@ -60,7 +60,7 @@ export function hasInteractiveDesktop(): boolean {
 
 - **Linux, `$DISPLAY` and `$WAYLAND_DISPLAY` both unset:** Skip all GUI terminal emulators. Return actionable fallback message.
 - **Windows, `SESSIONNAME !== 'Console'`:** Skip the console launch. Return actionable fallback message.
-- **GUI desktop (display available):** Unchanged -- auto-launches terminal as before.
+- **GUI desktop (display available):** auto-launches a terminal.
 
 ### Why check env vars rather than probing the socket
 
@@ -68,49 +68,28 @@ Probing (attempting a spawn and checking exit code) is what caused the misleadin
 
 Edge case accepted: X11 forwarding where `$DISPLAY` is set but the forwarded display is unreachable. This is acceptable -- if the terminal fails to launch, existing fallback logic catches it, and a user with X11 forwarding active almost certainly has a working display.
 
-**Windows OOB window close:** Closing the OOB terminal window on Windows now returns immediately with a cancellation message. Previously, closing the window caused the tool call to hang for up to 5 minutes waiting for a password that would never arrive. The fix attaches a close-signal handler so that window dismissal resolves the pending Promise with a cancellation error immediately.
+**Windows OOB window close:** Closing the OOB terminal window on Windows returns at once with a cancellation message: a close-signal handler resolves the pending request with a cancellation error, so the tool call does not wait for a password that will never arrive.
 
 ---
 
-## The `! apra-fleet secret --set <name>` Pattern
+## Headless fallback
 
-On headless environments, the fallback message instructs the user to run:
+On headless environments, the fallback message names the credential and asks the user to store it as a named secret: run `apra-fleet secret --set NAME` in a terminal on the fleet machine (or use `credential_store_set`), then pass `{{secret.NAME}}` in the credential field when calling the tool again. The member name is never offered as the secret name.
 
-```
-! apra-fleet secret --set <actual-member-name>
-```
+Never enter a secret through an agent's shell escape, such as Claude Code's `!` prefix: it runs with no terminal, so `secret --set` refuses, and piping the value with `-y` would put it in the session transcript.
 
-The `!` prefix is the Claude Code "run in shell" operator -- it executes the command in the user's terminal without passing it to the LLM. This is the **single-terminal approach**: the user does not need to open a second window; they run the secret collection command inline in the same Claude Code session.
-
-The message includes the **actual member name** (not a placeholder). The member name is available at the point `launchAuthTerminal` is called -- it is passed as the `memberName` parameter.
-
-**Full fallback message text (Linux headless, credential-collection mode):**
-```
-fallback:No graphical display detected (SSH or headless session).
-
-Run this in a separate terminal to provide the credential:
-  ! apra-fleet secret --set <memberName>
-
-Alternatively, pre-store the value with credential_store_set and reference it as {{secret.NAME}} in the credential field.
-```
-
-**Full fallback message text (Linux headless, egress-confirm mode):**
-```
-fallback:No graphical display detected (SSH or headless session).
-
-Run this in a separate terminal to confirm:
-  ! apra-fleet secret --confirm <memberName>
-
-Alternatively, pre-store the value with credential_store_set and reference it as {{secret.NAME}} in the credential field.
-```
+For what `credential_store_set` does with the value it collects, see [Storing and re-setting a secret](../secret-variables.md#storing-and-re-setting-a-secret).
 
 The `fallback:` prefix is a protocol marker consumed by `collectOobInput` to distinguish the fallback path from a successful terminal launch. It is stripped before the message reaches the user.
 
 ---
 
-## Fallback: Second Terminal
+## Second terminal
 
-When the `!` operator isn't available or the user is in a non-Claude Code context, the fallback instruction is to open a second terminal and run `apra-fleet secret --set <memberName>` there. Because the UDS socket is a filesystem object, the second terminal's `apra-fleet secret --set` process connects to the same socket and delivers the credential to the waiting fleet server -- no GUI required.
+`apra-fleet secret --set NAME` can run in any terminal on the fleet machine; the UDS socket is a filesystem object, so no GUI is needed.
+
+- **A call is waiting for NAME** (NAME is the name it waits for: the secret name for `credential_store_set` and a missing `{{secret.NAME}}` in `register_member`, the member name for password and API-key prompts): the value goes to that call. A call that stores the value stores it; a call that only uses it (an SSH password, an LLM or VCS key) does not, unless `--persist` is typed, and the CLI says so.
+- **Nothing is waiting for NAME**, as after a headless fallback (the fallback clears the pending request): the command stores NAME persistently. Call the tool again with `{{secret.NAME}}`.
 
 ---
 

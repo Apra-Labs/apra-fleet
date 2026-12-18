@@ -26,8 +26,23 @@ npm run build
 ## Running Tests
 
 ```bash
-npm test
+npm test                       # core lane: what every pull request runs
+APRA_TEST_LANE=full npm test   # full lane: every test file
 ```
+
+`scripts/test-lanes.mjs` defines the lanes. The core lane leaves out the
+apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and, on
+Windows and macOS, a reviewed list of OS-agnostic KB, memory-contract and
+code-index files. A new test file runs on all 3 OS unless listed there.
+CI runs the full lane on all 3 OS after each merge to main, so a break there
+shows up one merge later. To run one of those files directly, set
+`APRA_TEST_LANE=full`, or the lane excludes it.
+
+CI's macOS test job (pull requests, the merge queue, main) runs on Intel
+(`macos-15-intel`). The full lane runs on Apple silicon (`macos-15`) nightly
+and on demand in `macos-arm-nightly.yml`; a test failure there fails the run.
+`macos-capacity-retry.yml` re-runs that run, or a push-to-main CI run, when a
+macOS job in it was cancelled before any step started (no runner).
 
 For watch mode during development:
 
@@ -37,9 +52,25 @@ npm run test:watch
 
 Every suite runs in a per-run sandbox (`scripts/test-sandbox.mjs`): HOME, USERPROFILE,
 APPDATA/LOCALAPPDATA, XDG dirs and `APRA_FLEET_DATA_DIR` point at a temp dir, and a guard
-preloaded into every node process refuses to run if the real profile would be used. Run package
+preloaded into every node process refuses to run if the real profile would be used. The same
+guard refuses a node:fs write into the checkout's git dir (hooks, config) or the real profile's
+fleet and tool dirs; a vitest test fails even if the code caught that error. Run package
 suites through their `npm test` scripts (or `node scripts/with-test-sandbox.mjs <cmd>`), never a bare
 `node --test`, so tests can never touch your real `~/.apra-fleet` (fleet.key, server.json, bin/).
+
+The sandbox also gives the whole run one TMP/TEMP/TMPDIR. Never point TMP/TEMP/TMPDIR at a
+directory that is deleted while bash may run: Git Bash maps /tmp once per Windows user and keeps
+that mapping while any bash lives. For private scratch, use a subdir of the inherited temp dir.
+On Windows the runner fails a suite that leaves a Git Bash process running.
+
+vitest runs test files in parallel, by default on all cores but one (`APRA_TEST_MAX_WORKERS=<n>`
+overrides it; CI sets 2 on the 4-core macOS Intel and Windows runners). Each file gets its own HOME, USERPROFILE, APPDATA/LOCALAPPDATA, XDG dirs and
+`APRA_FLEET_DATA_DIR` inside the run sandbox (`tests/setup.ts`), so files never share
+registry.json, fleet.key or git config. Use OS-assigned ports (`listen(0)`). A file that shares
+something per-file isolation cannot separate (a literal port, a per-user named pipe), or times a
+tight real-time deadline that CPU contention breaks, goes on
+`SERIAL_VITEST` in `scripts/test-lanes.mjs` with its reason; those files run one at a time, after
+the rest.
 
 ## Branch Naming
 

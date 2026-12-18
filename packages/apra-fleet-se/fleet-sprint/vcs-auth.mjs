@@ -121,7 +121,9 @@ async function listCredentialStoreNames(fleetApi) {
  * @returns {string}
  */
 export function redactUrlUserinfo(url) {
-    return String(url ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/gi, (_m, scheme) => scheme + '***@');
+    // Driven by "://" with a one-char lookbehind: scanning for a scheme run
+    // first rescans it from every start position (quadratic on long text).
+    return String(url ?? '').replace(/(?<=[a-z0-9+.-]):\/\/[^/@\s]*@/gi, '://***@');
 }
 
 /**

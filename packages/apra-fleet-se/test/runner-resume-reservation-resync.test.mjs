@@ -103,6 +103,27 @@ describe('apra-fleet-p2to.4.2: reReserveForResume()', () => {
         assert.deepEqual(result, { reacquired: ['alice', 'bob'] });
     });
 
+    test('a failed resync hands back every reacquired member and preserves the error', async () => {
+        const reservations = new Set();
+        const client = createMemberReservationClient({
+            callTool: async (name, { action, member_name }) => {
+                if (action === 'reserve') reservations.add(member_name);
+                else if (action === 'release') reservations.delete(member_name);
+                return '[OK]';
+            },
+            members: ['alice', 'bob', 'carol'],
+            sprintId: 'resume-attempt',
+        });
+        const fetchError = new Error('git fetch failed on bob');
+
+        await assert.rejects(() => client.reReserveForResume({
+            resyncMember: async (member) => {
+                if (member === 'bob') throw fetchError;
+            },
+        }), (err) => err === fetchError);
+        assert.equal(reservations.size, 0, 'a sprint that stayed paused must hand back its members');
+    });
+
     test('single unavailable member: throws MemberReservationResumeError NAMING it, hands back the already-reacquired member(s), and never runs resyncMember', async () => {
         const calls = [];
         let resyncCalled = false;

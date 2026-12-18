@@ -57,10 +57,9 @@
 // see before() below). Two orders of magnitude under the suite's per-file
 // budget and in the same band as the existing real-execution suite
 // dolt-sync-configured-remote.test.mjs (~7s), so this file lives in `test/`
-// and is picked up by the DEFAULT `test/*.test.mjs` glob that this package's
-// `npm test` (scripts/run-tests.mjs mock) runs. That IS a lane CI executes:
-// the root `npm test` (scripts/run-all-tests.mjs) runs this workspace's own
-// `npm test` on every PR. It
+// and is picked up by the full test lane's `test/*.test.mjs` glob
+// (scripts/test-lanes.mjs; its -real-repo suffix keeps it out of the core
+// lane), which CI runs on every push to main. It
 // is deliberately NOT in `test/slow/`: that directory is only reached by the
 // separate `npm run test:slow` script and is excluded from the default suite,
 // so putting it there would have left this gap open while looking closed.

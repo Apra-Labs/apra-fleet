@@ -21,6 +21,7 @@ import {
     LLM_AUTH_SELF_HEAL_REMEDY,
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
+import { describeRefusedCall } from './member-provisioning.mjs';
 
 // =============================================================================
 // apra-fleet-3swo.5.3 -- dispatchRole(ctx, roleName, opts): the ONE dispatch
@@ -776,6 +777,15 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             for (const key of Object.keys(options)) {
                 if (options[key] === undefined) delete options[key];
             }
+            // The watchdog fills in renew() below; the KB auth keeper calls it
+            // to give its heal and resume their own budget.
+            const watchdogLease = {};
+            // Pre-dispatch work that must not count against the watchdog
+            // budget (the KB auth keeper's token push): awaited before the
+            // agent() call, so before the race starts.
+            if (typeof ctx.beforeAgentDispatch === 'function') {
+                await ctx.beforeAgentDispatch({ member, lease: watchdogLease });
+            }
             // Window hook: 'before' fires AFTER the bracket's pre-dispatch
             // sync and 'after' BEFORE its post-dispatch sync, so a caller
             // comparing the member's checkout across the window never sees a
@@ -805,6 +815,7 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
             const inFlight = agent(dispatchedPrompt, {
                 ...options,
+                watchdogLease,
                 member_name: member,
             });
             // Raced against a client-side watchdog so a frozen-but-alive
@@ -828,6 +839,7 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                     member,
                     label: resolveWatchdogLabel(dispatch.watchdog.label, localBindings),
                     log: ctx.log,
+                    lease: watchdogLease,
                 });
             if (!opts.onDispatchWindow) return settled;
             const windowResult = await settled;
@@ -1075,7 +1087,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
         const actions = denial && denial.denials.length
             ? denial.denials.map((d) => (d.target ? `${d.action} "${d.target}"` : d.action))
             : ((denial && denial.actions) || []);
-        const actionText = actions.length ? actions.join(', ') : 'unknown actions';
+        // Error/log text names each refused call by a one-line, masked
+        // summary; `actions` (error details) keeps the full calls.
+        const shownActions = denial && denial.denials.length ? denial.denials.map(describeRefusedCall) : actions;
+        const actionText = shownActions.length ? shownActions.join(', ') : 'unknown actions';
         const suggested = (denial && denial.suggestedGrants) || [];
         // Every refused call maps to no grant (no per-call suggestedGrants and
         // no dispatch-level ones -- e.g. a chained or backgrounded shell

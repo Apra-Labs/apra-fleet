@@ -73,6 +73,26 @@ describe('commandFailureOf', () => {
         assert.deepStrictEqual(f, { reason: 'unknown', message: 'boom' });
     });
 
+    test('a secret refusal is a failure carrying reason secret_refused and its code', () => {
+        const text = '[FAIL] E-SECRET-POLICY-DENY: Blocked: credential "tok" has network_policy=deny and the command or restart_command contains a network tool.';
+        const f = commandFailureOf({
+            isError: true,
+            content: [{ type: 'text', text }],
+            structuredContent: { isError: true, reason: 'secret_refused', code: 'E-SECRET-POLICY-DENY', exitCode: -1, stdout: '', stderr: 'Blocked' },
+        });
+        assert.deepStrictEqual(f, { reason: 'secret_refused', message: text, code: 'E-SECRET-POLICY-DENY' });
+    });
+
+    test('every secret refusal code the server can emit is documented on the typedef', () => {
+        const m = /export type SecretRefusalCode =([^;]+);/.exec(executeCommandSrc);
+        assert.ok(m, 'SecretRefusalCode not found in execute-command.ts');
+        const codes = [...m[1].matchAll(/'(E-[A-Z-]+)'/g)].map((x) => x[1]);
+        assert.ok(codes.length >= 6, 'sanity: six refusal codes');
+        const block = typedefBlock('ExecuteCommandStructured');
+        assert.ok(block.includes("'secret_refused'"), 'typedef documents reason secret_refused');
+        for (const c of codes) assert.ok(block.includes(`'${c}'`), `typedef does not document code '${c}'`);
+    });
+
     test('a command that ran is not a failure, whatever its exit code', () => {
         assert.strictEqual(commandFailureOf({ content: [{ type: 'text', text: 'Exit code: 0\nok' }], structuredContent: { exitCode: 0, stdout: 'ok', stderr: '' } }), null);
         assert.strictEqual(commandFailureOf({ content: [{ type: 'text', text: 'Exit code: 2\nno' }], structuredContent: { exitCode: 2, stdout: '', stderr: 'no' } }), null);

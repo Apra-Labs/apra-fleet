@@ -59,7 +59,7 @@ export async function runUpdate(): Promise<void> {
       console.log('  npm update -g @apralabs/apra-fleet');
       console.log('');
       console.log('After updating, re-install skills and hooks:');
-      console.log('  apra-fleet install');
+      console.log(hasMemberInstallMarker() ? '  apra-fleet install --member --force' : '  apra-fleet install');
     } else {
       console.log('apra-fleet is running in dev mode. Pull the latest source and rebuild.');
     }

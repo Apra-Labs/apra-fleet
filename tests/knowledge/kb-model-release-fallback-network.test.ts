@@ -232,7 +232,8 @@ describe('kb model import with real servers watching', () => {
     const src = path.join(tmp, 'in');
     writeFolder(src, bodies);
     const s = store(release.url, hub.url);
-    expect(await runKbModel(['import', src], io(), { store: s, profile })).toBe(0);
+    const out = io();
+    expect(await runKbModel(['import', src], out, { store: s, profile }), out.error.mock.calls.join('\n')).toBe(0);
     const dir = s.modelDir(profile);
     for (const [f, b] of Object.entries(bodies)) expect(fs.readFileSync(path.join(dir, ...f.split('/')), 'utf-8')).toBe(b);
     // A fresh store (a new process) finds it ready too.
@@ -247,7 +248,8 @@ describe('kb model import with real servers watching', () => {
     const archive = path.join(tmp, 'model.tar.gz');
     fs.writeFileSync(archive, makeTar(Object.fromEntries(Object.entries(bodies).map(([p, b]) => [`fallback-model/${p}`, b])), { gzip: true }));
     const s = store(release.url, hub.url);
-    expect(await runKbModel(['import', archive], io(), { store: s, profile })).toBe(0);
+    const out = io();
+    expect(await runKbModel(['import', archive], out, { store: s, profile }), out.error.mock.calls.join('\n')).toBe(0);
     expect((await store(release.url, hub.url).ensure(choice)).state).toBe('ready');
     expect(release.log).toEqual([]);
     expect(hub.log).toEqual([]);

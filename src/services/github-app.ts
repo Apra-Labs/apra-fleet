@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { describeErrorCause, redactFreeText } from '../utils/describe-error-cause.js';
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -30,11 +31,17 @@ export function createAppJWT(appId: string, privateKey: string): string {
 }
 
 async function githubGet(path: string, jwt: string): Promise<{ ok: boolean; status: number; data: any }> {
-  const res = await fetch(`${GITHUB_API}${path}`, {
-    headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json' },
-  });
-  const data = await res.json();
-  return { ok: res.ok, status: res.status, data };
+  try {
+    const res = await fetch(`${GITHUB_API}${path}`, {
+      headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json' },
+    });
+    const data = await res.json();
+    return { ok: res.ok, status: res.status, data };
+  } catch (err: any) {
+    throw new Error(
+      `GitHub request failed: ${redactFreeText(String(err?.message ?? err), [jwt])}${describeErrorCause(err, [jwt])}`,
+    );
+  }
 }
 
 /**
@@ -131,17 +138,26 @@ export async function mintGitToken(
     body.repositories = repoNames;
   }
 
-  const res = await fetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${jwt}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-
-  const data = await res.json();
+  let res: Response;
+  let data: any;
+  try {
+    res = await fetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    data = await res.json();
+  } catch (err: any) {
+    // Node's fetch hides the real reason (ECONNRESET, ENOTFOUND, cert...) in err.cause.
+    const secrets = [jwt, privateKey];
+    throw new Error(
+      `Token mint request failed: ${redactFreeText(String(err?.message ?? err), secrets)}${describeErrorCause(err, secrets)}`,
+    );
+  }
   if (!res.ok) {
     // GitHub returns 422 (not 403) when the installation token request asks
     // for a permission the App's own permission set doesn't grant -- e.g.
@@ -160,7 +176,10 @@ export async function mintGitToken(
         `then accept the resulting installation permission-update request, before this operation can succeed.`,
       );
     }
-    throw new Error(`Token mint failed (${res.status}): ${data?.message ?? 'unknown error'}`);
+    const clock = res.status === 401 && /exp|iat|clock|time/i.test(String(data?.message ?? ''))
+      ? ' Hint: the JWT expiry/issued-at was rejected; check the host clock is in sync (NTP).'
+      : '';
+    throw new Error(`Token mint failed (${res.status}): ${data?.message ?? 'unknown error'}${clock}`);
   }
 
   return { token: data.token, expiresAt: data.expires_at };

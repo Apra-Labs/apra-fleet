@@ -761,6 +761,10 @@ export class DoltBinaryUnavailableError extends WorkflowError {
 // but undeliverable, so provision_llm_auth self-heal cannot fix it; the
 // operator must enable SFTP or clear/provide the credential on the member.
 export const SECRET_DELIVERY_UNAVAILABLE_REASON = 'secret_delivery_unavailable';
+// execute_command refused a {{secret.NAME}} before running anything (missing,
+// expired, not shared with the member, deny policy, failed live helper): the
+// same call refuses again until the operator changes the secret.
+export const SECRET_REFUSED_REASON = 'secret_refused';
 export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or clear its stored credentials (provision_llm_auth with clear_stored_credentials) and provide the credential on the member itself';
 
 // The member's LLM CLI refused the model and the server's own one-shot
@@ -784,6 +788,7 @@ export function isNonRetryableDispatchError(err) {
     if (reason === 'auth' || reason === 'workspace_not_trusted'
         || reason === 'preflight_auth_missing' || reason === 'preflight_auth_expired'
         || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
+        || reason === SECRET_REFUSED_REASON
         || reason === INVALID_MODEL_DISPATCH_REASON) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
 }

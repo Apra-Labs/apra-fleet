@@ -2,6 +2,12 @@ name: CI - Build & Test
 
 on:
   workflow_dispatch:
+    inputs:
+      lane:
+        description: Test lane (scripts/test-lanes.mjs)
+        type: choice
+        options: [full, core]
+        default: full
   push:
     # stabilize_* pushes also publish an unsigned prerelease (job
     # prerelease below) so member installs of its builds have an anonymous
@@ -18,9 +24,21 @@ on:
   # queued PR combined with main and the PRs ahead of it.
   merge_group:
 
+# Each push to main gets its own group and is never cancelled: its full test
+# lane is the check that catches what the per-PR core lane leaves out, so a
+# later merge must not cancel (or, as a pending run, replace) it.
+# A push-to-main run that lost a macOS job to runner capacity (cancelled
+# before any step ran) is re-run by macos-capacity-retry.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
+# queue; full (every test file, every OS; macOS on Intel) for pushes to main,
+# stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
+# on Apple silicon runs nightly in macos-arm-nightly.yml.
+env:
+  APRA_TEST_LANE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'core' || (inputs.lane || 'full') }}
 
 permissions:
   contents: read
@@ -56,95 +74,38 @@ jobs:
             esac
           fi
 
-  build-and-test:
-    name: build-and-test (${{ matrix.os }})
-    runs-on: ${{ matrix.runner }}
-
+  # Tests run in shards (scripts/test-lanes.mjs: vitest split by file, the
+  # other suites whole). The required checks are the three build-and-test
+  # (<os>) jobs below, each green only when every shard of its OS passed.
+  # fail-fast is off so one failing shard never cancels its sibling: every
+  # failure in a run is reported.
+  test-ubuntu:
+    name: test (ubuntu-latest, shard ${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            runner: ubuntu-latest
-          - os: macos-latest
-            runner: macos-latest
-          # Pinned to windows-2022 (VS 17): node-gyp 11.5.0 can't detect
-          # VS 18 on windows-latest, breaking native module builds.
-          - os: windows-latest
-            runner: windows-2022
-
+        shard: [1, 2]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js 22.x
-        uses: actions/setup-node@v4
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
         with:
-          node-version: 22.x
-          cache: npm
+          runner-label: ubuntu-latest
+          shard: ${{ matrix.shard }}/2
 
-      - name: Configure Windows build tools
-        if: runner.os == 'Windows'
-        run: Add-Content $env:GITHUB_ENV "npm_config_msvs_version=2022"
-        shell: pwsh
-
-      # Cached install + workspace link check; key design lives in the action.
-      - name: Install dependencies (node_modules cache)
-        uses: ./.github/actions/node-modules-cache
-        with:
-          runner-label: ${{ matrix.runner }}
-
-      - name: Build
-        run: npm run build
-
-      - name: Verify build output
-        run: node -e "require('fs').existsSync('dist/index.js') || (console.error('Build output dist/index.js not found'), process.exit(1))"
-
-      # bd CLI, needed on PATH before "Run tests" (apra-fleet-se + exec-bd
-      # tests shell out to it). CI='' defeats @beads/bd's postinstall guard
-      # that otherwise skips the download in CI.
-      # Pinned to 1.3.4: the bd version the test suites are verified against.
-      # Known regression: 1.3.x still misreads a fresh dir's failed
-      # `git ls-remote` (apra-fleet-4ipl, upstream not fixed yet).
-      # Retried: the package's postinstall downloads the bd binary from GitHub
-      # releases, which intermittently answers HTTP 500.
-      - name: Install bd CLI (required by apra-fleet-se tests and tests/exec-bd.test.ts)
-        shell: bash
-        env:
-          CI: ''
-        run: |
-          for attempt in 1 2 3; do
-            if npm install -g @beads/bd@1.3.4 --foreground-scripts; then break; fi
-            if [ "$attempt" = 3 ]; then echo "bd install failed after 3 attempts"; exit 1; fi
-            echo "bd install attempt $attempt failed; retrying in 15s"
-            sleep 15
-          done
-          bd --version
-
-      # scripts/run-all-tests.mjs is the single source of truth: runs vitest,
-      # every workspace suite, and apra-pm, each exactly once.
-      - name: Run tests
-        run: npm test
-        env:
-          # Per-suite wall clock (script default: 25 min Windows, 20 min
-          # elsewhere). Windows vitest already takes ~23 min. The 60 min job
-          # timeout still bounds the step.
-          APRA_TEST_TIMEOUT_MS: '2400000'
-
-      # Real-bd coverage for f34's topology subtests, which no-op under the
-      # default replay mode "Run tests" uses. Scoped to this file, not the
-      # full real-bd suite (~4h, once-per-sprint per apra-fleet-040).
-      # Ubuntu-only: avoids tripling this ~6min run across the OS matrix.
-      - name: Run real-bd concurrent sprint launch topology tests (apra-fleet-se, ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        working-directory: packages/apra-fleet-se
-        run: node scripts/run-tests.mjs real test/f34-concurrent-launch-engagement-integration.test.mjs
+      # The OS-agnostic checks below run once, on shard 2 (shard 1 carries
+      # apra-fleet-se).
 
       # Catches a dev bypassing the pre-commit hook that regenerates
       # llms-full.txt when docs change. OS-agnostic generator -> ubuntu-only.
       - name: Verify llms-full.txt is up to date
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.shard == 2
         run: |
           node scripts/gen-llms-full.mjs
           if ! git diff --exit-code llms-full.txt; then
@@ -161,7 +122,7 @@ jobs:
       # fails loudly instead. Also covered by npm test; this step names the
       # failure on its own line. OS-agnostic -> ubuntu-only.
       - name: Validate the knowledge bible (.fleet/kb-canonical.json)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.shard == 2
         run: node scripts/check-kb-canonical.mjs
 
       # Fails a pull request that carries a bible entry whose cited files
@@ -172,17 +133,23 @@ jobs:
       # never reported, however their files moved. The PR checkout is the merge
       # of the PR into its base, so this gates the tree that would land.
       # Ubuntu-only; fetch-depth 0 fetches every branch, so origin/<base_ref>
-      # and origin/main are available.
+      # and origin/main are available. A merge-queue run compares against the
+      # queue's own base commit (main plus the PRs queued ahead), not
+      # origin/main, which can be older and would count the earlier PRs'
+      # entries as this one's.
       - name: Check the knowledge bible entries this PR owns against their cited files
-        if: matrix.os == 'ubuntu-latest' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: node scripts/check-kb-bible-drift.mjs --base origin/${{ github.base_ref || 'main' }} --trunk origin/main
+        if: matrix.shard == 2 && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          DRIFT_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref || 'main') }}
+          DRIFT_TRUNK: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || 'origin/main' }}
+        run: node scripts/check-kb-bible-drift.mjs --base "$DRIFT_BASE" --trunk "$DRIFT_TRUNK"
 
       # No PR re-checks main's own entries, so report every drifted bible
       # entry on main after each push: counts + a warning in the log, the
       # full list in the step summary. Never fails the build, not even on a
       # git/JSON error.
       - name: Report drifted knowledge bible entries on main (non-blocking)
-        if: matrix.os == 'ubuntu-latest' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.shard == 2 && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         run: |
           if out=$(node scripts/check-kb-bible-drift.mjs --all --warn-only --summary "$GITHUB_STEP_SUMMARY" 2>&1); then
@@ -196,7 +163,7 @@ jobs:
       # against committed output, catching drift a --check-mode bug might
       # miss. OS-agnostic generator -> ubuntu-only, same as llms-full.txt above.
       - name: Verify memory-contract generated files are up to date
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.shard == 2
         run: |
           npm run contract:generate
           if ! git diff --exit-code -- memory-contract/v1/schemas memory-contract/v1/bindings; then
@@ -206,9 +173,104 @@ jobs:
             exit 1
           fi
 
+  # macOS runs on Intel for every event (pull requests, the merge queue,
+  # pushes to main): Apple silicon hosted runners are scarce, and a job
+  # cancelled for want of one ejects a PR from the merge queue. The full lane
+  # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
+  # keeps its name, build-and-test (macos-latest), below.
+  test-macos:
+    name: test (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
+        # 2 vitest workers, not 3: with 3 on this 4-core runner, tests that
+        # spawn a real CLI or server ran 5-8x slower than alone and timed out.
+        env:
+          APRA_TEST_MAX_WORKERS: '2'
+        with:
+          runner-label: macos-15-intel
+
+  test-windows:
+    name: test (windows-latest, shard ${{ matrix.shard }}/2)
+    # Pinned to windows-2022 (VS 17): node-gyp 11.5.0 can't detect
+    # VS 18 on windows-latest, breaking native module builds.
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build and test
+        uses: ./.github/actions/build-and-test
+        # 2 vitest workers, not 3: process spawns are slow here, and with 3 on
+        # this 4-core runner spawn-heavy tests timed out; macOS stays the
+        # longer job either way.
+        env:
+          APRA_TEST_MAX_WORKERS: '2'
+        with:
+          runner-label: windows-2022
+          shard: ${{ matrix.shard }}/2
+
+  # The required checks (branch ruleset, pull requests and the merge queue)
+  # are named exactly "build-and-test (<os>)". Each is green only when every
+  # shard of its OS succeeded: a failed, cancelled or skipped shard fails it.
+  # if: always() keeps it from being skipped itself, since a skipped required
+  # check would count as passing.
+  build-and-test-ubuntu:
+    name: build-and-test (ubuntu-latest)
+    needs: test-ubuntu
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every ubuntu shard passed
+        env:
+          RESULT: ${{ needs.test-ubuntu.result }}
+        run: |
+          echo "test-ubuntu: $RESULT"
+          [ "$RESULT" = success ] || { echo "::error::a test-ubuntu shard did not succeed ($RESULT)"; exit 1; }
+
+  build-and-test-macos:
+    name: build-and-test (macos-latest)
+    needs: test-macos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: The macOS test job passed
+        env:
+          RESULT: ${{ needs.test-macos.result }}
+        run: |
+          echo "test-macos: $RESULT"
+          [ "$RESULT" = success ] || { echo "::error::test-macos did not succeed ($RESULT)"; exit 1; }
+
+  build-and-test-windows:
+    name: build-and-test (windows-latest)
+    needs: test-windows
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every Windows shard passed
+        env:
+          RESULT: ${{ needs.test-windows.result }}
+        run: |
+          echo "test-windows: $RESULT"
+          [ "$RESULT" = success ] || { echo "::error::a test-windows shard did not succeed ($RESULT)"; exit 1; }
+
   package:
-    needs: build-and-test
-    # Already ran on the PR; the merge queue gates only on build-and-test.
+    needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
+    # Already ran on the PR; the merge queue gates only on the build-and-test checks.
     if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     steps:
@@ -291,7 +353,7 @@ jobs:
         run: node scripts/ci/pack-install-smoke.mjs --tarball "$(ls "$RUNNER_TEMP"/stripped-pack/*.tgz)"
 
   build-binary:
-    needs: build-and-test
+    needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     # Already ran on the PR; skipping it in the merge queue saves macOS runners.
     if: github.event_name != 'merge_group'
     strategy:
@@ -304,7 +366,8 @@ jobs:
           # an arm64 node, so package-sea.mjs names the output linux-arm64.
           - os: ubuntu-24.04-arm
             binary: apra-fleet-installer-linux-arm64
-          - os: macos-latest
+          # Apple silicon, pinned to macos-15 rather than the moving macos-latest.
+          - os: macos-15
             binary: apra-fleet-installer-darwin-arm64
           # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
           # is retired). The runner's own setup-node installs an x64 node, which
@@ -313,7 +376,7 @@ jobs:
           - os: macos-15-intel
             binary: apra-fleet-installer-darwin-x64
           # windows-2022 (VS 17), not windows-latest (VS 18): node-gyp can't
-          # detect VS 18. See the build-and-test matrix above.
+          # detect VS 18. See the test-windows job above.
           - os: windows-2022
             binary: apra-fleet-installer-win-x64.exe
     runs-on: ${{ matrix.os }}
@@ -340,7 +403,7 @@ jobs:
       # prereleases) and ANY build of a tag ref, including a workflow_dispatch
       # re-run on a v* tag, which the tag-gated sign/release/npm-publish jobs
       # would ship. Only pull_request and branch workflow_dispatch builds, which
-      # never publish, use the cache. (build-and-test keeps its cache on push:
+      # never publish, use the cache. (The test jobs keep their cache on push:
       # its output does not ship.)
       - name: Install dependencies (node_modules cache on PR/branch dispatch; clean npm ci otherwise)
         uses: ./.github/actions/node-modules-cache
@@ -778,6 +841,11 @@ jobs:
     # push only: push builds use a clean npm ci (no node_modules cache, see
     # build-binary), dispatch/PR builds may use the cache and never publish.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stabilize_'))
+    # Main runs are never cancelled (see concurrency above), so two can
+    # reach this job together: one publish-and-prune at a time per branch.
+    concurrency:
+      group: prerelease-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -843,7 +911,25 @@ jobs:
           cat BUILD_INFO SHA256SUMS
           ls -l
 
+      # A re-run of an older run (macos-capacity-retry.yml, or by hand) can
+      # reach this point after a newer commit's run: it must not publish a
+      # stale prerelease or prune the newer ones. Publish only while this
+      # commit is still the head of its branch.
+      - name: This commit is still the branch head
+        id: head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HEAD_SHA=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [ "$HEAD_SHA" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_REF_NAME has moved on to $HEAD_SHA; not publishing a prerelease of $GITHUB_SHA"
+          fi
+
       - name: Publish the prerelease (draft, upload, then publish)
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -887,6 +973,7 @@ jobs:
           echo "Published prerelease $TAG"
 
       - name: Prune older prereleases and stale drafts of this branch
+        if: steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -914,7 +1001,7 @@ jobs:
           done < drafts.txt
 
   npm-publish:
-    needs: build-and-test
+    needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '_')
     runs-on: ubuntu-latest
     permissions:

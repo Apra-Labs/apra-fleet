@@ -29,10 +29,10 @@ describe('member tool allowlist', () => {
     expect([...REGISTERED_TOOL_NAMES].sort()).toEqual([...registered].sort());
   });
 
-  it('contains every registered code_* tool, the non-minting kb_* tools, and version, report_status and session_stats', () => {
+  it('contains every registered code_* tool, the non-minting kb_* tools, and version, report_status, session_stats and query_errors', () => {
     const code = registered.filter(t => t.startsWith('code_'));
     expect(code.length).toBeGreaterThan(0);
-    for (const t of [...code, 'version', 'report_status', 'session_stats']) expect(MEMBER_ALLOWED_TOOLS).toContain(t);
+    for (const t of [...code, 'version', 'report_status', 'session_stats', 'query_errors']) expect(MEMBER_ALLOWED_TOOLS).toContain(t);
     for (const t of ['kb_capture', 'kb_query', 'kb_list', 'kb_session_prime', 'kb_stats', 'kb_import', 'kb_bible_commit', 'kb_capabilities']) {
       expect(MEMBER_ALLOWED_TOOLS).toContain(t);
     }
@@ -65,7 +65,7 @@ describe('member tool allowlist', () => {
       ['execute_prompt', 'execute_command', 'stop_prompt', 'send_files', 'receive_files', 'shutdown_server'].includes(t)
       || /member/.test(t)
       || t.startsWith('credential_store_')
-      || ['setup_git_app', 'setup_ssh_key', 'provision_llm_auth', 'provision_vcs_auth', 'revoke_vcs_auth',
+      || ['setup_git_app', 'setup_ssh_key', 'provision_llm_auth', 'provision_vcs_auth', 'provision_kb_auth', 'revoke_vcs_auth',
         'vcs_credential_exec', 'compose_permissions', 'update_llm_cli', 'cloud_control', 'fleet_status',
         'send_message', 'send_email', 'dolt_push_mutex', 'child_id_allocator'].includes(t));
     for (const t of ['execute_prompt', 'execute_command', 'stop_prompt', 'send_files', 'receive_files',

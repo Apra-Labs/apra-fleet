@@ -204,6 +204,27 @@ describe('runInstall multi-provider', () => {
     const codexWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString().includes(codexConfig)).at(-1);
     expect(codexWrite).toBeDefined();
     expect(codexWrite![1].toString()).toMatch(/\[mcp_servers\.apra-fleet\]/);
+    expect(parseToml(codexWrite![1].toString())).not.toHaveProperty('permissions');
+  });
+
+  it.each([
+    { name: 'legacy allow-list only', legacy: '[permissions]\nallow = ["Agent(*)", "tracker_*"]\n', profile: '' },
+    { name: 'legacy allow-list and user profile', legacy: '[permissions]\nallow = ["Agent(*)"]\n', profile: '[permissions.myprofile]\nnetwork = { enabled = true }\n' },
+    { name: 'user profile only', legacy: '', profile: '[permissions.myprofile]\nnetwork = { enabled = true }\n' },
+  ])('installs for Codex with $name in config.toml', async ({ legacy, profile }) => {
+    const codexConfig = path.join(mockHome, '.codex', 'config.toml');
+    const userConfig = 'model = "my-model"\n' + profile;
+    vi.mocked(fs.writeFileSync)(codexConfig, 'model = "my-model"\n' + legacy + profile);
+    vi.mocked(fs.writeFileSync).mockClear();
+
+    await runInstall(['--llm', 'codex']);
+
+    const codexWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString() === codexConfig).at(-1);
+    expect(codexWrite).toBeDefined();
+    const parsed = parseToml(codexWrite![1].toString());
+    const expected = parseToml(userConfig);
+    expect(parsed.model).toBe(expected.model);
+    expect(parsed.permissions).toEqual(expected.permissions);
   });
 
   it('installs for Copilot when --llm copilot is passed', async () => {
@@ -333,52 +354,15 @@ describe('runInstall multi-provider', () => {
     );
   });
 
-  it('permissions include provider-specific skill path', async () => {
-    for (const [llm, skillsDir] of [
-      ['copilot', path.join(mockHome, '.copilot', 'skills', 'pm')],
-      ['codex', path.join(mockHome, '.codex', 'skills', 'pm')],
-    ] as [string, string][]) {
-      vi.clearAllMocks();
-      vi.mocked(os.homedir).mockReturnValue(mockHome);
+  it('Copilot permissions include the provider-specific skill path', async () => {
+    await runInstall(['--llm', 'copilot']);
 
-      const fileState = new Map<string, string>();
-      vi.mocked(fs.existsSync).mockImplementation((p: any) => {
-        const ps = p.toString();
-        if (ps.includes('version.json')) return true;
-        if (ps.includes('hooks-config.json')) return true;
-        if (fileState.has(ps)) return true;
-        return false;
-      });
-      vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
-        const ps = p.toString();
-        if (fileState.has(ps)) return fileState.get(ps)!;
-        if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
-        if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
-        return '';
-      });
-      vi.mocked(fs.writeFileSync).mockImplementation((p: any, content: any) => {
-        fileState.set(p.toString(), content.toString());
-      });
-      vi.mocked(fs.readdirSync).mockReturnValue([] as any);
-
-      await runInstall(['--llm', llm]);
-
-      // Find the last write to the settings/config file for this provider
-      const allWrites = vi.mocked(fs.writeFileSync).mock.calls;
-      const settingsWrites = allWrites.filter(c => {
-        const p = c[0].toString();
-        if (llm === 'codex') {
-          return p.endsWith('config.toml');
-        }
-        return p.endsWith('settings.json');
-      });
-      expect(settingsWrites.length).toBeGreaterThan(0);
-
-      // The permissions write is the last one
-      const lastContent = settingsWrites.at(-1)![1].toString();
-      const normalizedSkillsDir = skillsDir.replace(/\\/g, '/');
-      expect(lastContent).toContain(normalizedSkillsDir);
-    }
+    const copilotSettings = path.join(mockHome, '.copilot', 'settings.json');
+    const copilotWrite = vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0].toString() === copilotSettings).at(-1);
+    expect(copilotWrite).toBeDefined();
+    const settings = JSON.parse(copilotWrite![1].toString());
+    const skillsDir = path.join(mockHome, '.copilot', 'skills', 'pm').replace(/\\/g, '/');
+    expect(settings.permissions.allow).toContain(`Read(${skillsDir}/**)`);
   });
 
   it('writes defaultModel for Claude (bare "sonnet" alias) to settings.json', async () => {
@@ -825,7 +809,7 @@ describe('runInstall multi-provider', () => {
     }
   });
 
-  for (const llm of ['codex', 'copilot'] as const) {
+  for (const llm of ['copilot'] as const) {
     it(`skips agent install for ${llm} (agentsDir undefined)`, async () => {
       await runInstall(['--llm', llm]);
 
@@ -882,6 +866,107 @@ describe('runInstall multi-provider', () => {
       }
     });
   }
+
+  it('all 8 agents land for codex as <role>.toml custom agents in ~/.codex/agents', async () => {
+    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('agents')) {
+        return ALL_8_AGENTS.map(name => ({ name, isDirectory: () => false })) as any;
+      }
+      if (ps.includes('skills') && ps.includes('pm')) {
+        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
+      }
+      return [];
+    });
+
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return true;
+      if (ps.includes('hooks-config.json')) return true;
+      if (ps.includes('apra-pm') && ps.includes('agents')) return true;
+      return false;
+    });
+
+    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
+      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
+      if (ps.includes('agents') && ps.endsWith('.md')) {
+        return '---\nname: test\ndescription: Test agent.\ntools: [Read, Write, Bash]\n---\n\n# Body';
+      }
+      return '';
+    });
+
+    await runInstall(['--llm', 'codex']);
+
+    const codexAgentsDir = path.join(mockHome, '.codex', 'agents');
+    const agentWrites = vi.mocked(fs.writeFileSync).mock.calls
+      .filter(c => c[0].toString().startsWith(codexAgentsDir + path.sep));
+
+    expect(agentWrites).toHaveLength(8);
+    for (const [file, content] of agentWrites) {
+      expect(file.toString()).toMatch(/\.toml$/);
+      const text = content.toString();
+      expect(text).toContain('name = "test"');
+      expect(text).toContain('description = "Test agent."');
+      expect(text).toContain('developer_instructions = ');
+      expect(text).not.toContain('---');
+    }
+    const agentNames = agentWrites.map(c => path.basename(c[0].toString()));
+    for (const agentFile of ALL_8_AGENTS) {
+      expect(agentNames).toContain(agentFile.replace(/\.md$/, '.toml'));
+    }
+
+    // The record must hold the installed names, or retired roles are never pruned.
+    const recordWrite = vi.mocked(fs.writeFileSync).mock.calls
+      .find(c => path.basename(c[0].toString()) === 'agent-install-record-codex.json');
+    expect(JSON.parse(recordWrite![1].toString()).sort()).toEqual([...agentNames].sort());
+  });
+
+  it('codex reinstall removes the .toml file of a retired role and keeps the shipped ones', async () => {
+    const codexAgentsDir = path.join(mockHome, '.codex', 'agents');
+    const shipped = ALL_8_AGENTS.map(name => name.replace(/\.md$/, '.toml'));
+
+    vi.mocked(fs.readdirSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('agents')) {
+        return ALL_8_AGENTS.map(name => ({ name, isDirectory: () => false })) as any;
+      }
+      if (ps.includes('skills') && ps.includes('pm')) {
+        return [{ name: 'SKILL.md', isDirectory: () => false }] as any;
+      }
+      return [];
+    });
+
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return true;
+      if (ps.includes('hooks-config.json')) return true;
+      if (ps.includes('apra-pm') && ps.includes('agents')) return true;
+      return path.dirname(ps) === codexAgentsDir;
+    });
+
+    vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
+      const ps = p.toString();
+      if (ps.includes('version.json')) return JSON.stringify({ version: '0.1.3_62ec2e' });
+      if (ps.includes('hooks-config.json')) return JSON.stringify({ hooks: { PostToolUse: [] } });
+      // What the previous install recorded: the current roles plus one since retired.
+      if (path.basename(ps) === 'agent-install-record-codex.json') {
+        return JSON.stringify([...shipped, 'old-role.toml']);
+      }
+      if (ps.includes('agents') && ps.endsWith('.md')) {
+        return '---\nname: test\ndescription: Test agent.\ntools: [Read, Write, Bash]\n---\n\n# Body';
+      }
+      return '';
+    });
+
+    await runInstall(['--llm', 'codex']);
+
+    const removedAgents = vi.mocked(fs.rmSync).mock.calls
+      .map(c => c[0].toString())
+      .filter(p => path.dirname(p) === codexAgentsDir);
+    expect(removedAgents).toEqual([path.join(codexAgentsDir, 'old-role.toml')]);
+  });
 
   it('all 8 agents land for opencode with mode:subagent frontmatter', async () => {
     vi.mocked(fs.readdirSync).mockImplementation((p: any, opts?: any) => {

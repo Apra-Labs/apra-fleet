@@ -32,7 +32,7 @@ describe('bd version pin', () => {
       'packages/apra-fleet-se/apra-pm/install.mjs',
       '.github/e2e/fleet-setup.mjs',
       '.github/workflows/pm-e2e.yml',
-      '.github/workflows/ci.yml',
+      '.github/actions/build-and-test/action.yml',
     ]) {
       const pins = pinsIn(file);
       expect(pins.length, `${file} no longer names a bd version`).toBeGreaterThan(0);

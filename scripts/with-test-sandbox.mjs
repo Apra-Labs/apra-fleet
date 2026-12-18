@@ -5,6 +5,7 @@
 //   node ../../scripts/with-test-sandbox.mjs node --test test/*.test.mjs
 import { spawn } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
+import { reapAndCleanup } from './msys-leak-guard.mjs';
 
 const [cmd, ...args] = process.argv.slice(2);
 if (!cmd) {
@@ -12,16 +13,29 @@ if (!cmd) {
     process.exit(2);
 }
 const sandbox = ensureTestSandbox(process.env);
+const startMs = Date.now();
+
+/**
+ * Remove a sandbox this process created, after the Git Bash leak guard
+ * (scripts/msys-leak-guard.mjs) has reported (on CI: killed) what the command
+ * left running.
+ * Returns whether the guard failed.
+ */
+function finish() {
+    if (!sandbox.created) return false;
+    const guard = reapAndCleanup({ sandbox, sinceMs: startMs, label: `${cmd} ${args.join(' ')}` });
+    return guard.leaks.length > 0 || guard.mapped;
+}
 const child = spawn(cmd === 'node' ? process.execPath : cmd, args, { stdio: 'inherit', env: process.env, windowsHide: true });
 const forward = (sig) => { try { child.kill(sig); } catch { /* gone */ } };
 process.on('SIGINT', forward);
 process.on('SIGTERM', forward);
 child.on('exit', (code, signal) => {
-    sandbox.cleanup();
-    process.exit(code ?? (signal ? 1 : 0));
+    const leaked = finish();
+    process.exit(code || (signal || leaked ? 1 : 0));
 });
 child.on('error', (err) => {
     console.error(`[test-sandbox] could not run ${cmd}: ${err.message}`);
-    sandbox.cleanup();
+    finish();
     process.exit(1);
 });

@@ -20,6 +20,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { getStallDetector, resolveSessionLogPath, type StallReason } from '../services/stall/index.js';
 import { getCachedMemberPathContext } from '../services/member-home.js';
 import { provisionAgents, remoteAgentsDir, loadCanonicalAgentSet } from '../services/agent-provisioner.js';
+import { installedAgentRelPath } from '../cli/agent-transform.js';
 import { ensureNoProjectAgentShadows } from '../services/agent-shadow.js';
 import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
@@ -55,6 +56,7 @@ import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
+import { queryMemberToolErrors, defaultMemberErrorQueryDeps, type MemberErrorQueryDeps, type ToolErrorsReport } from '../services/member-error-query.js';
 
 
 /**
@@ -153,6 +155,14 @@ export interface ExecutePromptStructured {
    *  failure that ran out of budget during setup (cloud start, before the
    *  first attempt). Absent on every other result. */
   dispatched?: false;
+  /** FYI, set when a dispatch ran: every error the member's fleet server
+   *  recorded for this member in the last sinceSeconds seconds (this call's
+   *  elapsed time plus a few seconds of slack) -- the dispatched agent's tool
+   *  calls and any concurrent session of it, but not the engine's own calls
+   *  as that member (origin engine). available:false, with detail, when
+   *  they could not be read (e.g. an older member install without
+   *  query_errors) -- never an empty list then. No action is taken on them. */
+  toolErrors?: ToolErrorsReport;
   /** The tier that actually ran (cheap|standard|premium): the member's model_tiers
    *  key that supplied resolved_model. Equals the requested tier keyword ('standard'
    *  when model omitted) unless the member lacks that tier, in which case it names
@@ -229,10 +239,12 @@ export const executePromptSchema = z.object({
     'Optional agent name to activate. ' +
     'For Claude: invokes claude --agent <name>. ' +
     'For AGY: invokes agy --agent <name>. ' +
+    'For Codex: the session is told to load and follow the agent\'s role file first (codex exec has no --agent flag). ' +
     'Agent file must exist at the provider-specific path on the member: ' +
     'Claude: <workFolder>/.claude/agents/<name>.md or ~/.claude/agents/<name>.md; ' +
     'AGY: <workFolder>/.gemini/antigravity-cli/agents/<name>.md or ~/.gemini/antigravity-cli/agents/<name>.md; ' +
-    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md -- ' +
+    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md; ' +
+    'Codex: <workFolder>/.codex/agents/<name>.toml or ~/.codex/agents/<name>.toml -- ' +
     'the call is rejected with a clear error if neither is present.'
   ),
   sprint_id: z.string().optional().describe(
@@ -511,7 +523,7 @@ export { inFlightAgents };
 // have already been probed/refreshed this server process uptime -- the #336
 // provisioner is a real SSH round trip, so we pay that cost once per member per
 // run rather than on every dispatch. Local members share the operator's home dir
-// and never need this; providers with no remote agents dir (codex, copilot) are
+// and never need this; providers with no remote agents dir (copilot) are
 // cheap to check and also skipped.
 export const provisionedRemoteAgents = new Set<string>();
 
@@ -739,6 +751,94 @@ async function executePromptInteractive(
   }
 }
 
+/** Wall-clock bound on the post-dispatch query_errors read from a remote member. */
+export const TOOL_ERRORS_QUERY_TIMEOUT_MS = 5_000;
+/** Below this much of max_total_s left, the remote query is skipped (reported unavailable). */
+const TOOL_ERRORS_MIN_BUDGET_MS = 2_000;
+/** Mirrors the client's TIMEOUT_GRACE_MS (packages/apra-fleet-client deriveTimeoutMs). */
+const CLIENT_DEADLINE_GRACE_MS = 30_000;
+/**
+ * Seconds added to the start of the toolErrors window: the member computes
+ * "the last N seconds" only after the home probe, SSH connect and its binary
+ * start, so an error in the call's first moments would otherwise fall out.
+ */
+export const TOOL_ERRORS_WINDOW_SLACK_S = 5;
+
+let errorQueryDeps: MemberErrorQueryDeps | null = null;
+
+/** Test-only: replace how toolErrors are read from a member. Pass null to restore. */
+export function __setMemberErrorQueryDeps(deps: MemberErrorQueryDeps | null): void {
+  errorQueryDeps = deps;
+}
+
+/** Set by the dispatch body once a prompt is sent to the member. */
+interface DispatchTrack { agent?: Agent }
+
+/**
+ * The member's tool-call errors for the window this call ran, as an FYI on
+ * the result. Never throws and never fails the dispatch: a remote query that
+ * cannot run in time is reported as unavailable.
+ *
+ * Time bound for a remote member, so the read never pushes a finished
+ * dispatch past a caller's deadline:
+ * - max_total_s set: the read gets what is left of it (skipped under 2 s).
+ * - timeout_s only: it is an inactivity timeout, not a total, so it bounds
+ *   nothing by itself. But apra-fleet-client derives its request deadline
+ *   from it (timeout_s + 30 s grace), so while that deadline may still be
+ *   pending -- elapsed within [timeout_s - 2 s, timeout_s + 30 s] -- the read
+ *   is skipped. Before that window a 5 s read ends well inside it; after it
+ *   such a client has already given up.
+ */
+async function toolErrorsAfterDispatch(agent: Agent, startedAt: number, limits: { maxTotalS?: number; timeoutS?: number }, signal: AbortSignal | undefined): Promise<ToolErrorsReport> {
+  const elapsedMs = Date.now() - startedAt;
+  const sinceSeconds = Math.ceil(elapsedMs / 1000) + TOOL_ERRORS_WINDOW_SLACK_S;
+  const skip = (detail: string): ToolErrorsReport => ({ available: false, sinceSeconds, detail });
+  try {
+    let timeoutMs = TOOL_ERRORS_QUERY_TIMEOUT_MS;
+    if (agent.agentType !== 'local') {
+      if (signal?.aborted) return skip('the call was cancelled, or its caller disconnected, before the errors were read');
+      if (limits.maxTotalS !== undefined) {
+        const left = limits.maxTotalS * 1000 - elapsedMs;
+        if (left < TOOL_ERRORS_MIN_BUDGET_MS) return skip('max_total_s left no time to read the member errors');
+        timeoutMs = Math.min(timeoutMs, left);
+      } else if (limits.timeoutS !== undefined) {
+        const clientDeadlineMs = limits.timeoutS * 1000;
+        if (elapsedMs >= clientDeadlineMs - TOOL_ERRORS_MIN_BUDGET_MS && elapsedMs <= clientDeadlineMs + CLIENT_DEADLINE_GRACE_MS) {
+          return skip('a client deadline derived from timeout_s may be about to expire, so the member errors were not read');
+        }
+      }
+    }
+    return await queryMemberToolErrors(agent, sinceSeconds, { timeoutMs, signal }, errorQueryDeps ?? defaultMemberErrorQueryDeps());
+  } catch (err) {
+    return skip(`could not read the member errors: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Attach toolErrors to a finished call's result -- only when a dispatch ran
+ * (`dispatchedAgent` set) and the result already carries structuredContent:
+ * adding structuredContent where there was none would change what MCP
+ * callers read. Otherwise returns `result` untouched and never reads.
+ * Exported for tests.
+ */
+export async function withToolErrors(
+  result: string | ExecutePromptResult,
+  dispatchedAgent: Agent | undefined,
+  read: (agent: Agent) => Promise<ToolErrorsReport>,
+): Promise<string | ExecutePromptResult> {
+  if (!dispatchedAgent || typeof result === 'string' || !result.structuredContent) return result;
+  const toolErrors = await read(dispatchedAgent);
+  return { ...result, structuredContent: { ...result.structuredContent, toolErrors } };
+}
+
+export async function executePrompt(input: ExecutePromptInput, extra?: any): Promise<string | ExecutePromptResult> {
+  const startedAt = Date.now();
+  const track: DispatchTrack = {};
+  const result = await executePromptResolved(input, extra, track);
+  return withToolErrors(result, track.agent, agent =>
+    toolErrorsAfterDispatch(agent, startedAt, { maxTotalS: input.max_total_s, timeoutS: input.timeout_s }, extra?.signal));
+}
+
 /** Output-only: the tier that actually ran and the concrete model passed to the provider. */
 interface PromptResolution {
   resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
@@ -758,7 +858,7 @@ interface PromptResolution {
  * model_tiers fallback) and the model passed to the provider. Results returned
  * before resolution carry none.
  */
-export async function executePrompt(input: ExecutePromptInput, extra?: any): Promise<string | ExecutePromptResult> {
+async function executePromptResolved(input: ExecutePromptInput, extra: any, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   const resolution: PromptResolution = {};
   const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
   let result: string | ExecutePromptResult;
@@ -766,7 +866,7 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   // finally, however the call ends).
   const releaseKbOff = beginKbOffForDispatch(input);
   try {
-    result = await executePromptImpl(input, extra, tap, resolution);
+    result = await executePromptImpl(input, extra, tap, resolution, track);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
@@ -821,7 +921,7 @@ function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefi
   return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
-async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
+async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   // GitHub #563: max_total_s is measured from HERE, handler entry -- cloud
   // readiness, preflight and agent provisioning are all charged to it, since
   // the client's own deadline (max_total_s + a fixed grace) starts at the call.
@@ -1667,7 +1767,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // found" even when the file genuinely existed (apra-fleet P0 bug, fleet-
       // sprint via a Windows remote member always failed plan-review with
       // "agent 'plan-reviewer' not found").
-      const canonicalRelPath = `${input.agent}.md`;
+      const canonicalRelPath = installedAgentRelPath(provider.name, `${input.agent}.md`);
       agentFound = remoteAgentsDir(provider.name) !== null
         && loadCanonicalAgentSet(provider.name).some((f) => f.relPath === canonicalRelPath);
 
@@ -1875,6 +1975,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // per attempt, so it never affects the resume-cost-delta decision.
   let lastAttemptContinues: string | undefined;
   const dispatchAttempt = async (cmd: string, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
+    track.agent = agent;
     lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
     lastAttemptContinues = cmd === claudeCmd
       ? (forkDescriptor ? forkDescriptor.sourceSessionId : (resuming ? resumeTargetId : undefined))

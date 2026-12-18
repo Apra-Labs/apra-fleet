@@ -29,7 +29,7 @@
 // flattenConflictRecovery block) makes scenario 1 fail -- the gate throws
 // DoltDivergedError -- checked locally once by reverting it.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one temp
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one temp
 // sandbox per scenario (asserted), removed afterwards; no network. Skips when
 // no bd binary is on PATH. ASCII only.
 

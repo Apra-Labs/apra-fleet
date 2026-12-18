@@ -135,7 +135,10 @@ describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not blo
       const during = provider.query({ query: 'x' });
       const during2 = provider.query({ query: 'x' });
       const timerDelay = await timer;
-      expect(timerDelay).toBeLessThan(250);
+      // A git read on the event loop would hold this 0 ms timer for the whole
+      // SLOW_MS sleep; anything shorter is scheduling noise (CPU contention
+      // from parallel test files alone has delayed timers by 200 ms+).
+      expect(timerDelay).toBeLessThan(SLOW_MS);
       await Promise.all([during, during2]);
       // Both requests, made while the refresh was in flight, carry the old commit,
       // and neither waited for the slow git.

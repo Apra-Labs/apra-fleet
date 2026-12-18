@@ -57,6 +57,11 @@ const __dirname = path.dirname(__filename);
 const GOLDEN_DIR = path.join(__dirname, 'fixtures', 'golden-transcript');
 const GOLDEN_PATH = path.join(GOLDEN_DIR, 'mock-sprint-happy-path.jsonl');
 const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
+// CI only compares: a golden run that rewrites its fixture compares nothing,
+// so UPDATE_GOLDEN set under CI is a configuration error, not an update.
+if (UPDATE_GOLDEN && process.env.CI) {
+    throw new Error('UPDATE_GOLDEN=1 is set under CI: the golden suites would rewrite their fixtures instead of comparing. Unset it.');
+}
 
 // apra-fleet-j918.13.3: the fixed branch literal the committed golden
 // fixture was recorded against, before runGoldenScenario() started minting a

@@ -36,6 +36,7 @@ provider tables below because none of the columns are meaningful for it.
 | **Credential path** | `~/.claude/.credentials.json` | `~/.gemini/antigravity-cli/settings.json` | `~/.codex/` | `~/.config/gh/` or `~/.copilot/` |
 | **Session storage** | Fleet-minted UUID; passed as `--session-id <id>`; resumed with `--resume <id>` | Local cache; resumed with `--conversation "<session_id>"` | Local (exec resume) | Local: `~/.copilot/session-state/` (SQLite) |
 | **Agentic capabilities** | File edit, shell, MCP tools | File edit, shell, MCP tools, web search, beads | File edit, shell, MCP tools, subagents | File edit, shell, MCP tools, custom agents |
+| **Role-agent files** | `~/.claude/agents/<role>.md` | `~/.gemini/antigravity-cli/agents/<role>.md` | `~/.codex/agents/<role>.toml` (prompt only, no per-role tool allowlist or MCP grants) | Fleet does not provision role files |
 | **Context window** | 200K (Sonnet) / 1M (Opus 4.7) | 1M tokens | 192K tokens | 64K tokens (auto-compaction at 95%) |
 
 ### OpenCode

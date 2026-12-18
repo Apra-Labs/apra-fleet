@@ -7,7 +7,8 @@ import { serverVersion } from '../version.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { planEnv, windowsCommand } from '../os/windows-command.js';
 import type { LlmProvider } from '../types.js';
-import { isApraFleetRunning } from './install.js';
+import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
+import { installedAgentRelPath } from './agent-transform.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
@@ -29,6 +30,7 @@ import {
   readConfig,
   writeConfig,
   readInstallConfig,
+  INSTALLABLE_LLM_PROVIDERS,
   PROVIDER_STANDARD_MODELS,
   ProviderInstallConfig
 } from './config.js';
@@ -614,6 +616,37 @@ async function askConfirmation(prompt: string): Promise<string | null> {
   }
 }
 
+/**
+ * Removes the agent files install.ts writes (loadAgentAssets() relPaths) from
+ * a provider's agents folder, then any subfolder of it they leave empty. Files
+ * it does not ship -- the user's own agents -- and the folder itself are kept.
+ * Returns how many shipped files were present.
+ */
+function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
+  let present = 0;
+  const subdirs = new Set<string>();
+  for (const { relPath } of loadAgentAssets()) {
+    const file = path.join(agentsDir, installedAgentRelPath(llm, relPath));
+    if (!fs.existsSync(file)) continue;
+    present++;
+    if (!dryRun) fs.rmSync(file, { force: true });
+    for (let dir = path.dirname(file); dir.startsWith(agentsDir + path.sep); dir = path.dirname(dir)) {
+      subdirs.add(dir);
+    }
+  }
+  if (!dryRun) {
+    // Deepest first, so a parent is checked after its children are gone.
+    for (const dir of [...subdirs].sort((a, b) => b.length - a.length)) {
+      try {
+        if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+      } catch {
+        // Missing or not empty: keep it.
+      }
+    }
+  }
+  return present;
+}
+
 export async function runUninstall(args: string[], deps: UninstallDeps = {}): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`apra-fleet uninstall
@@ -647,38 +680,32 @@ Options:
 
   // Parse --llm: one provider, or none for all recorded providers.
   const llmValues = args.flatMap((a, i) =>
-    a.startsWith('--llm=') ? [a.slice('--llm='.length)] : a === '--llm' && i < args.length - 1 ? [args[i + 1]] : []);
+    a.startsWith('--llm=') ? [a.slice('--llm='.length)] : a === '--llm' ? [args[i + 1] ?? ''] : []);
   if (llmValues.length > 1 || llmValues.some(v => v.includes(','))) {
     console.error('Error: uninstall takes one --llm provider. Run it once per provider, or omit --llm to uninstall all recorded providers.');
     process.exitCode = 1;
     return;
   }
-  let targetLlm: LlmProvider | 'all' = 'all';
-  const llmArg = args.find(a => a.startsWith('--llm='));
-  if (llmArg) {
-    targetLlm = llmArg.split('=')[1] as LlmProvider;
-  } else {
-    const idx = args.indexOf('--llm');
-    if (idx >= 0 && idx < args.length - 1) {
-      targetLlm = args[idx + 1] as LlmProvider;
-    }
+  const [llm] = llmValues;
+  if (llm !== undefined && !INSTALLABLE_LLM_PROVIDERS.includes(llm as LlmProvider)) {
+    console.error(`Error: --llm requires one of: ${INSTALLABLE_LLM_PROVIDERS.join(', ')}.`);
+    process.exitCode = 1;
+    return;
   }
+  const targetLlm = (llm as LlmProvider | undefined) ?? 'all';
 
   // Parse --skill
   type SkillMode = 'fleet' | 'pm' | 'workflows' | 'all';
   const skillModes = ['fleet', 'pm', 'workflows', 'all'];
-  let skillMode: SkillMode = 'all';
-  const skillArg = args.find(a => a.startsWith('--skill='));
-  if (skillArg) {
-    const val = skillArg.split('=')[1];
-    if (skillModes.includes(val)) skillMode = val as SkillMode;
-  } else {
-    const idx = args.indexOf('--skill');
-    if (idx >= 0 && idx < args.length - 1) {
-      const val = args[idx + 1];
-      if (skillModes.includes(val)) skillMode = val as SkillMode;
-    }
+  const skillValues = args.flatMap((a, i) =>
+    a.startsWith('--skill=') ? [a.slice('--skill='.length)] : a === '--skill' ? [args[i + 1] ?? ''] : []);
+  const [skill = 'all'] = skillValues;
+  if (skillValues.length > 1 || !skillModes.includes(skill)) {
+    console.error(`Error: --skill requires one of: ${skillModes.join(', ')}.`);
+    process.exitCode = 1;
+    return;
   }
+  const skillMode = skill as SkillMode;
 
   // Reject unknown flags before any prompting
   const knownFlagPrefixes = ['--llm=', '--skill='];
@@ -843,11 +870,19 @@ Options:
       if (llm === 'claude' && removeRetiredPmAssets(paths.configDir, dryRun).length > 0) {
         anythingRemoved = true;
       }
-      // PM agent files (role .md files, schemas/, _shared/) -- install.ts writes
-      // the whole set into paths.agentsDir wholesale, so uninstall mirrors that.
+      // PM agent files (role .md files, schemas/, _shared/). paths.agentsDir is
+      // the provider's shared agents folder (e.g. ~/.claude/agents), which also
+      // holds the user's own agents, so remove only the files install.ts ships.
       if (paths.agentsDir && fs.existsSync(paths.agentsDir)) {
-        console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
-        if (!dryRun) fs.rmSync(paths.agentsDir, { recursive: true, force: true });
+        if (removeShippedAgentFiles(paths.agentsDir, llm, dryRun) > 0) {
+          console.log(`  - Removing PM agent files: ${paths.agentsDir}`);
+          anythingRemoved = true;
+        }
+      }
+      const recordPath = agentInstallRecordPath(llm);
+      if (fs.existsSync(recordPath)) {
+        console.log(`  - Removing PM agent install record: ${recordPath}`);
+        if (!dryRun) fs.rmSync(recordPath, { force: true });
         anythingRemoved = true;
       }
     }

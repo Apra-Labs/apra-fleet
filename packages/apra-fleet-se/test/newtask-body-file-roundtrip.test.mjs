@@ -316,7 +316,7 @@ describe('createChildBeadWithAllocatedId / appendRejectedFindingToParentNotes --
         // staging, bd create, bd update (link).
         assert.strictEqual(calls.length, 4, `expected collision-probe + staging + create + parent-link dispatches, got ${JSON.stringify(calls.map((c) => c.cmd))}`);
         const probeCmd = calls[0].cmd;
-        assert.strictEqual(probeCmd, 'bd show parent-1.3 --json', 'the explicit-id path must probe for a pre-existing bead before creating');
+        assert.strictEqual(probeCmd, 'bd list --all --limit 0 --json --id parent-1.3', 'the explicit-id path must probe for a pre-existing bead before creating');
         const createCmd = calls[2].cmd;
         assert.match(createCmd, /^bd create /);
         assert.match(createCmd, /--id parent-1\.3(\s|$)/, 'the create must carry the allocator-minted explicit id');
@@ -399,10 +399,12 @@ describe('createChildBeadWithAllocatedId / appendRejectedFindingToParentNotes --
 
     test('real shell: the member-side node -e staging command actually executes under bash and byte-exact round-trips spaces/double-quotes/$/backtick', { skip: BASH_SKIP }, async () => {
         const payload = 'Payload has spaces, "double quotes", a $DOLLAR sign, and a `backtick` mark.';
-        // Redirect the CHILD node process's os.tmpdir() into a sandbox this
-        // test owns and tears down, so the staged file never lands outside
-        // the test sandbox even though stageCommandBodyMemberSide hardcodes
-        // os.tmpdir() internally.
+        // Redirect the CHILD node process's os.tmpdir() into a dir this test
+        // owns, so the staged file is found even though
+        // stageCommandBodyMemberSide hardcodes os.tmpdir() internally. The dir
+        // is a subdir of the run's temp dir and is emptied, never removed: it
+        // is bash's TMP, and Git Bash must never get a temp dir that is deleted
+        // while it may run (scripts/test-sandbox.mjs).
         const sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'stage-realshell-'));
         try {
             const calls = [];
@@ -437,7 +439,7 @@ describe('createChildBeadWithAllocatedId / appendRejectedFindingToParentNotes --
             const onDisk = await fs.readFile(stagedPath, 'utf-8');
             assert.strictEqual(onDisk, payload, 'the payload must survive REAL bash quoting + REAL node base64 decode byte-for-byte');
         } finally {
-            await fs.rm(sandbox, { recursive: true, force: true });
+            for (const name of await fs.readdir(sandbox)) await fs.rm(path.join(sandbox, name), { recursive: true, force: true });
         }
     });
 });

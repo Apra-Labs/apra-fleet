@@ -18,7 +18,7 @@
  *   (200); sha256 is checked either way, and a mismatch after resume leaves no
  *   model folder and discards the bad file.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -184,7 +184,7 @@ describe('proxy', () => {
     process.env.HTTP_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
     const state = await store(server.port).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     // Every model file request was carried by the proxy to this server.
     expect(server.hits.map((h) => h.file).sort()).toEqual(Object.keys(bodies).sort());
@@ -199,7 +199,7 @@ describe('proxy', () => {
     process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
     process.env.NO_PROXY = 'localhost,127.0.0.1';
     const state = await store(server.port).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     expect(server.hits.length).toBe(3);
     expect(proxy.log).toEqual([]);
@@ -245,27 +245,49 @@ describe('stall and slow links', () => {
   });
 
   it('a slow but steady server that takes longer than the stall timeout in total succeeds', async () => {
+    // Deterministic: the stall watchdog's clock (Date and setInterval) is
+    // faked, and the server sends the next piece only after the previous one
+    // reached the file. Between pieces the clock moves 300 ms, under the
+    // 400 ms stall timeout, so CPU load cannot make a gap look like a stall.
+    // Sockets, streams and setTimeout stay real.
     const stallMs = 400;
+    const pieces = 10;
+    let onRequest!: (res: http.ServerResponse) => void;
+    const requested = new Promise<http.ServerResponse>((r) => { onRequest = r; });
     const server = await modelServer((file, body, _req, res) => {
       if (file !== ONNX) return false;
       res.writeHead(200, { 'content-length': String(body.length) });
-      // 10 pieces, one every 150 ms: ~1.5 s in total, never a pause near 400 ms.
-      const pieces = 10;
-      const size = Math.ceil(body.length / pieces);
-      let i = 0;
-      const t = setInterval(() => {
-        res.write(body.slice(i * size, (i + 1) * size));
-        i += 1;
-        if (i === pieces) { clearInterval(t); res.end(); }
-      }, 150);
-      res.on('close', () => clearInterval(t));
+      res.flushHeaders();
+      onRequest(res);
       return true;
     });
-    const started = Date.now();
-    const state = await store(server.port, stallMs).ensure({ kind: 'enabled', profile: profileFor(bodies) });
-    expect(state).toMatchObject({ state: 'ready', dir: modelDir() });
-    expect(Date.now() - started).toBeGreaterThan(stallMs * 2);
-    expectModelFiles();
+    const body = bodies[ONNX];
+    const size = Math.ceil(body.length / pieces);
+    const sizeOfTarget = () => { try { return fs.statSync(resumeFile(ONNX)).size; } catch { return 0; } };
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const started = Date.now();
+      let settled = false;
+      const pending = store(server.port, stallMs).ensure({ kind: 'enabled', profile: profileFor(bodies) })
+        .finally(() => { settled = true; });
+      const res = await requested;
+      // All pieces but the last: once the last lands the file is complete
+      // and moves into place, so there is nothing left to wait on.
+      for (let i = 0; i < pieces - 1; i++) {
+        res.write(body.slice(i * size, (i + 1) * size));
+        while (!settled && sizeOfTarget() < (i + 1) * size) await sleep(5);
+        if (settled) break; // failed early: the assertion below shows why
+        vi.advanceTimersByTime(300);
+      }
+      res.end(body.slice((pieces - 1) * size));
+      const state = await pending;
+      expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
+      expect(Date.now() - started).toBeGreaterThan(stallMs * 2);
+      expectModelFiles();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -286,7 +308,7 @@ describe('resume', () => {
     expect(partial).toBeLessThan(bodies[ONNX].length);
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     const onnxHits = server.hits.filter((h) => h.file === ONNX);
     expect(onnxHits.map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`]);
@@ -307,7 +329,7 @@ describe('resume', () => {
     expect(partial).toBeGreaterThan(0);
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expectModelFiles();
     const onnxHits = server.hits.filter((h) => h.file === ONNX);
     expect(onnxHits.map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`]);
@@ -327,7 +349,7 @@ describe('resume', () => {
     const partial = fs.statSync(resumeFile(ONNX)).size;
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(second).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(second, JSON.stringify(second)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(server.hits.filter((h) => h.file === ONNX).map((h) => h.range)).toEqual([undefined, `bytes=${partial}-`, undefined]);
     expectModelFiles();
   });
@@ -354,7 +376,7 @@ describe('resume', () => {
 
     // The discarded file is fetched afresh (no Range) next time.
     const third = await store(server.port).ensure({ kind: 'enabled', profile });
-    expect(third).toMatchObject({ state: 'ready', dir: modelDir() });
+    expect(third, JSON.stringify(third)).toMatchObject({ state: 'ready', dir: modelDir() });
     expect(server.hits.filter((h) => h.file === ONNX).map((h) => h.range)[3]).toBeUndefined();
     expectModelFiles();
   });

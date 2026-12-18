@@ -37,10 +37,12 @@ import { pathToFileURL } from 'node:url';
 // Measured on the comment-stripped package (scripts/pack-stripped.mjs): about
 // 6.07 MB unpacked (9.53 MB unstripped; clean dist/ without SEA artifacts),
 // then 6.52 MB once fleet-gateway (its runtime, Azure deploy kit, setup docs
-// and setup skill, about 0.28 MB) became part of the package.
-// The threshold sits just above the stripped size, so a regression that stops
+// and setup skill, about 0.28 MB) became part of the package. Live secrets,
+// the auth socket credential windows and the KB auth provisioning took it to
+// about 6.93 MB, so the limit was raised to 8 MB to leave headroom.
+// The threshold stays well below the unstripped size, so a regression that stops
 // stripping (or ships stale SEA artifacts) fails the guard.
-export const DEFAULT_THRESHOLD_BYTES = 6900000;
+export const DEFAULT_THRESHOLD_BYTES = 8000000;
 
 /**
  * Sum of regular-file sizes inside a gzipped tar (what npm reports as

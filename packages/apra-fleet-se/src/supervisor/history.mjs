@@ -165,6 +165,9 @@ function cloneEvent(e) {
         // stale-holder rule reads them (api.mjs isProvablyDeadHolder).
         ...(typeof e.killed === 'boolean' ? { killed: e.killed } : {}),
         ...(e.serverOnly === true ? { serverOnly: true } : {}),
+        // FORCE_RELEASED only: why the recorded child pid was not killed (it
+        // could not be confirmed as the sprint's own process).
+        ...(typeof e.killRefused === 'string' && e.killRefused ? { killRefused: e.killRefused } : {}),
         // The sprint's human-readable name, carried over from its ledger
         // entry. Present only when recorded; older events have none.
         ...(typeof e.name === 'string' && e.name ? { name: e.name } : {}),
@@ -254,7 +257,7 @@ export function createHistory(deps = {}) {
         /**
          * Append one terminal event and persist atomically. The in-memory log is
          * committed only after the disk write succeeds.
-         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null, resultStatus?: string|null, warnings?: string[], launchedBy?: { sub: string, name: string|null }, stoppedBy?: { sub: string, name: string|null }, killed?: boolean, serverOnly?: boolean, name?: string }} entry
+         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null, resultStatus?: string|null, warnings?: string[], launchedBy?: { sub: string, name: string|null }, stoppedBy?: { sub: string, name: string|null }, killed?: boolean, serverOnly?: boolean, killRefused?: string, name?: string }} entry
          * @returns {Promise<object>} a clone of the stored event
          */
         async record(entry) {
@@ -283,6 +286,7 @@ export function createHistory(deps = {}) {
                 stoppedBy: entry.stoppedBy,
                 killed: entry.killed,
                 serverOnly: entry.serverOnly,
+                killRefused: entry.killRefused,
                 name: entry.name,
             });
             const run = txChain.then(async () => {

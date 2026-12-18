@@ -4,16 +4,19 @@
 // hermetic sandbox, command runners and the engine stub that runs every
 // member command for real in a sandbox clone.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one
 // temp sandbox; no network. ASCII only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 
 import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { bdChildEnv } from './bd-replay.mjs';
+import { run, runOrThrow } from './real-bd-run.mjs';
+
+export { run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records state under
@@ -36,28 +39,25 @@ export const SHELL = process.platform === 'win32'
     ? getSeCommands({ os: 'windows', shell: 'powershell' })
     : getSeCommands({ os: process.platform === 'darwin' ? 'darwin' : 'linux', shell: 'bash' });
 
-/** A temp sandbox owning HOME/USERPROFILE/GIT_CONFIG_GLOBAL/TMPDIR, with the
+/** A temp sandbox owning HOME/USERPROFILE/GIT_CONFIG_GLOBAL, with the
  *  named clone directories (not created). The root is one short directory
  *  under the OS temp dir: dolt's git remote cache inside .beads is deep. */
 export function createSandbox(names = ['A', 'B'], prefix = 'fr-') {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     const dirs = Object.fromEntries(names.map((n) => [n, path.join(root, n)]));
     return { root, env, dirs, remote: path.join(root, 'remote.git') };
 }
@@ -65,7 +65,7 @@ export function createSandbox(names = ['A', 'B'], prefix = 'fr-') {
 /** Assert the sandbox owns every HOME-like variable, inside the OS temp dir. */
 export function assertSandboxOwnsEnv(sb) {
     const tmpRoot = fs.realpathSync(os.tmpdir());
-    for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
+    for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL']) {
         assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
         assert.ok(sb.env[key].startsWith(tmpRoot), `${key} is a temp path`);
     }
@@ -82,20 +82,6 @@ export async function initRemote(sb, name = 'Flatten Recovery') {
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
     await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
     return `file://${sb.remote.split(path.sep).join('/')}`;
-}
-
-export function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-export async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 export const createBead = async (sb, title, dir, extra = '') => (await runOrThrow(sb, `bd create "${title}" -t task --silent${extra ? ` ${extra}` : ''}`, dir)).split(/\s+/).pop();

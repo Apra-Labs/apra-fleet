@@ -30,6 +30,15 @@ describe('fleet-se-check (read-only, the guard detection, tagged output)', () =>
     await runFleetSeCheck();
     expect(out).toEqual(['FLEET_SE_CHECK ok', 'FLEET_SE sprint pid=7680 unverified lock=C:\\Users\\a b\\x.lock']);
   });
+  it('tags an unattributed sprint (read, names no install path) and an unverified supervisor', async () => {
+    vi.mocked(detectRunningFleetSe).mockResolvedValueOnce({
+      supervisor: { pid: 5, port: 8787, unverified: true },
+      sprints: [{ pid: 3588, lockFile: 'C:\\t\\s.lock', unverified: true, unattributed: true }],
+    });
+    const out = capture();
+    await runFleetSeCheck();
+    expect(out).toEqual(['FLEET_SE_CHECK ok', 'FLEET_SE supervisor pid=5 port=8787 unverified', 'FLEET_SE sprint pid=3588 unverified unattributed lock=C:\\t\\s.lock']);
+  });
   it('prints only the ok tag when nothing runs, and an error tag when detection throws', async () => {
     vi.mocked(detectRunningFleetSe).mockResolvedValueOnce({ supervisor: null, sprints: [] });
     let out = capture();

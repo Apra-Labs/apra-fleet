@@ -28,6 +28,14 @@ function depsWithCreds(fetchImpl: typeof fetch, creds: typeof CREDS | null = CRE
 }
 
 describe('syncCloudCache (apra-fleet-aho)', () => {
+  it('readHubCredentials ignores a device credential stored by join --key', async () => {
+    const { HUB_CREDENTIALS_PATH } = await import('../src/services/cloud-device.js');
+    fs.writeFileSync(HUB_CREDENTIALS_PATH, JSON.stringify({ server: 'https://c', workspaceId: 'ws', deviceId: 'd', installId: 'i', credential: 'c' }));
+    expect(cloudSyncMod.readHubCredentials()).toBeNull();
+    fs.writeFileSync(HUB_CREDENTIALS_PATH, JSON.stringify(CREDS));
+    expect(cloudSyncMod.readHubCredentials()).toEqual(CREDS);
+  });
+
   it('returns not-connected when there are no hub credentials (standalone mode)', async () => {
     const fetchMock = vi.fn();
     const result = await cloudSyncMod.syncCloudCache(depsWithCreds(fetchMock, null));

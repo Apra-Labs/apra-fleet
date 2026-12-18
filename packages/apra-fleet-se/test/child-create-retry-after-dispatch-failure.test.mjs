@@ -19,7 +19,7 @@ import { createIdAllocator } from '../src/supervisor/id-allocator.mjs';
 
 const STAGED_PATH = '/tmp/staged-body.txt';
 
-function makeCommand({ occupied = new Set(), stageFails = false, createAlwaysFails = false } = {}) {
+function makeCommand({ occupied = new Set(), stageFails = false, createAlwaysFails = false, prefixMismatch = false } = {}) {
     const calls = [];
     const created = new Set();
     const command = async (cmd) => {
@@ -28,7 +28,7 @@ function makeCommand({ occupied = new Set(), stageFails = false, createAlwaysFai
             if (stageFails) throw new Error('simulated staging fault');
             return STAGED_PATH;
         }
-        const show = cmd.match(/^bd show (\S+) --json$/);
+        const show = cmd.match(/^bd list --all --limit 0 --json --id (\S+)$/);
         if (show) {
             // The pre-create probe reports free (as observed in the field):
             // only the create itself discovers the occupant.
@@ -39,6 +39,12 @@ function makeCommand({ occupied = new Set(), stageFails = false, createAlwaysFai
         if (create) {
             const id = create[1];
             if (createAlwaysFails) throw new Error(`simulated transport fault creating ${id}`);
+            if (prefixMismatch) {
+                // bd's real wording when the parent's prefix differs from the
+                // database's configured issue_prefix (e.g. a hyphenated
+                // prefix recorded as its underscored database name).
+                throw new Error(`Exit code 1: Error: prefix mismatch: database uses 'par_x-' but ID '${id}' doesn't match (use --force to override)`);
+            }
             if (occupied.has(id) || created.has(id)) {
                 throw new Error(`Exit code 1: Error: issue ${id} already exists`);
             }
@@ -113,6 +119,28 @@ describe('createChildBeadWithAllocatedId -- dispatched create failures consume t
         assert.equal(logs.filter((l) => l.includes('bd create failed for')).length, 3);
     });
 
+    test('a prefix-mismatch refusal is not retried: one create, one consumed id, a typed error with the cause', async () => {
+        const { command, calls } = makeCommand({ prefixMismatch: true });
+        const logs = [];
+
+        await assert.rejects(
+            () => createChildBeadWithAllocatedId(baseOpts(command, logs)),
+            (err) => {
+                assert.equal(err.code, 'BEAD_PREFIX_MISMATCH');
+                assert.match(err.message, /prefix mismatch/);
+                assert.deepEqual(err.consumedIds, ['par-1.1']);
+                return true;
+            },
+        );
+        assert.equal(calls.filter((c) => c.startsWith('bd create ')).length, 1, 'a fresh id cannot fix a prefix refusal, so no retry');
+        assert.ok(
+            logs.some((l) => l.includes("bd create failed for 'par-1.1' (attempt 1/3)") && l.includes('not retrying') && !l.includes('retrying with a freshly allocated id')),
+            JSON.stringify(logs),
+        );
+        const next = await alloc.allocate('par-1', { pid: process.pid });
+        assert.equal(next.childId, 'par-1.2', 'only the one dispatched id was consumed');
+    });
+
     test('a staging failure (before bd create is dispatched) still releases the id for reuse', async () => {
         const { command, calls } = makeCommand({ stageFails: true });
         const logs = [];
@@ -152,7 +180,7 @@ function makeStoreCommand({ beads = [], landThenError = new Set(), storedDescrip
             staged = m ? Buffer.from(m[1], 'base64').toString('utf-8') : '';
             return STAGED_PATH;
         }
-        const show = cmd.match(/^bd show (\S+) --json$/);
+        const show = cmd.match(/^bd list --all --limit 0 --json --id (\S+)$/);
         if (show) {
             const b = store.get(show[1]);
             if (!b) throw new Error('Exit code 1: {"error": "no issues found matching the provided IDs", "schema_version": 1}');
@@ -191,7 +219,7 @@ describe('createChildBeadWithAllocatedId -- review follow-ups (GitHub #615)', ()
         let first = true;
         const { command: inner } = makeStoreCommand();
         const command = async (cmd, o) => {
-            if (first && cmd === 'bd show par-1.1 --json') { first = false; throw new Error('transport blip'); }
+            if (first && cmd === 'bd list --all --limit 0 --json --id par-1.1') { first = false; throw new Error('transport blip'); }
             return inner(cmd, o);
         };
         const res = await createChildBeadWithAllocatedId(baseOpts(command, []));

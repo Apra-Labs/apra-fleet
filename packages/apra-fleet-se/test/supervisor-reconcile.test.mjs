@@ -223,6 +223,30 @@ describe('reconcile -- apra-fleet-3i3.1 force-release also kills the live child'
         await fsp.rm(dir, { recursive: true, force: true });
     });
 
+    test('killPid is told the sprint id; a refusal is surfaced as killed:false + killRefused, logged, and recorded', async () => {
+        const dir = await tmpDir();
+        const { ledger, history } = await seed(dir, [
+            { sprintId: 'reused', members: ['m1'], issueRoots: ['root-r'], childPid: 999 },
+        ]);
+        const calls = [];
+        const warnings = [];
+        const reconciler = createReconciler({
+            ledger, history,
+            killPid: (pid, identity) => { calls.push({ pid, identity }); return { killed: false, refused: 'pid 999 is no longer sprint reused' }; },
+            logger: { log() {}, warn: (m) => warnings.push(m) },
+        });
+
+        const result = await reconciler.forceRelease('reused');
+        assert.deepEqual(calls, [{ pid: 999, identity: { sprintId: 'reused' } }]);
+        assert.equal(result.killed, false);
+        assert.equal(result.killRefused, 'pid 999 is no longer sprint reused');
+        assert.equal(ledger.get('reused'), undefined, 'the reservation is still released');
+        assert.ok(warnings.some((w) => /NOT killed/.test(w) && /999/.test(w)), warnings.join('\n'));
+        assert.equal(history.list().at(-1).killRefused, 'pid 999 is no longer sprint reused');
+
+        await fsp.rm(dir, { recursive: true, force: true });
+    });
+
     test('no recorded childPid: killPid is never called, and `killed` is null (nothing to kill)', async () => {
         const dir = await tmpDir();
         const { ledger, history } = await seed(dir, [
@@ -273,56 +297,76 @@ describe('reconcile -- apra-fleet-3i3.1 force-release also kills the live child'
 });
 
 describe('reconcile -- killPid() real implementation', () => {
-    // process.kill is stubbed in every case below -- this suite must NEVER
-    // send a real signal to a real pid, deterministic-existence assumptions
-    // about high/reserved pid numbers are exactly the kind of test-host-
-    // dependent flakiness (or worse, an actual kill of an unrelated process)
-    // this module's whole safe-default design (see reconcile.mjs's module
-    // doc) exists to avoid.
-    test('a successful signal delivery returns true', () => {
+    // process.kill is stubbed and the identity readers injected in every case
+    // below -- this suite must NEVER send a real signal to a real pid.
+    const ours = { isAlive: () => true, readCommandLine: () => 'node cli.mjs --run-id sp-1 --branch x' };
+    function withStubbedKill(impl, fn) {
         const realKill = process.kill;
+        process.kill = impl;
+        return Promise.resolve().then(fn).finally(() => { process.kill = realKill; });
+    }
+
+    test('a confirmed sprint child: SIGKILL is sent and true returned', async () => {
         let calledWith = null;
-        process.kill = (pid, signal) => { calledWith = { pid, signal }; };
-        try {
-            assert.equal(killPid(4242), true);
+        await withStubbedKill((pid, signal) => { calledWith = { pid, signal }; }, async () => {
+            assert.equal(await killPid(4242, { sprintId: 'sp-1' }, ours), true);
             assert.deepEqual(calledWith, { pid: 4242, signal: 'SIGKILL' });
-        } finally {
-            process.kill = realKill;
-        }
+        });
     });
 
-    test('ESRCH (already gone) is treated as a successful kill', () => {
-        const realKill = process.kill;
-        process.kill = () => { const err = new Error('no such process'); err.code = 'ESRCH'; throw err; };
-        try {
-            assert.equal(killPid(4242), true);
-        } finally {
-            process.kill = realKill;
-        }
+    test('ESRCH (already gone) is treated as a successful kill', async () => {
+        await withStubbedKill(() => { const err = new Error('no such process'); err.code = 'ESRCH'; throw err; }, async () => {
+            assert.equal(await killPid(4242, { sprintId: 'sp-1' }, ours), true);
+        });
     });
 
-    test('a non-ESRCH failure (e.g. EPERM) returns false, never throws', () => {
-        const realKill = process.kill;
-        process.kill = () => { const err = new Error('not permitted'); err.code = 'EPERM'; throw err; };
-        try {
-            assert.equal(killPid(4242), false);
-        } finally {
-            process.kill = realKill;
-        }
+    test('a non-ESRCH failure (e.g. EPERM) returns false, never throws', async () => {
+        await withStubbedKill(() => { const err = new Error('not permitted'); err.code = 'EPERM'; throw err; }, async () => {
+            assert.equal(await killPid(4242, { sprintId: 'sp-1' }, ours), false);
+        });
     });
 
-    test('an invalid pid returns false without calling process.kill at all', () => {
-        const realKill = process.kill;
+    test('a pid that is not alive is reported gone without a signal', async () => {
         let called = false;
-        process.kill = () => { called = true; };
-        try {
-            assert.equal(killPid(0), false);
-            assert.equal(killPid(-1), false);
-            assert.equal(killPid(1.5), false);
+        await withStubbedKill(() => { called = true; }, async () => {
+            assert.equal(await killPid(4242, { sprintId: 'sp-1' }, { isAlive: () => false, readCommandLine: () => null }), true);
             assert.equal(called, false);
-        } finally {
-            process.kill = realKill;
-        }
+        });
+    });
+
+    test('a reused pid (command line without --run-id <sprintId>) is refused, never killed', async () => {
+        let called = false;
+        await withStubbedKill(() => { called = true; }, async () => {
+            const r = await killPid(4242, { sprintId: 'sp-1' }, { isAlive: () => true, readCommandLine: () => 'C:\\Windows\\notepad.exe' });
+            assert.equal(r.killed, false);
+            assert.match(r.refused, /reused/);
+            const prefix = await killPid(4242, { sprintId: 'sp-1' }, { isAlive: () => true, readCommandLine: () => 'node cli.mjs --run-id sp-12' });
+            assert.equal(prefix.killed, false);
+            assert.equal(called, false);
+        });
+    });
+
+    test('an unreadable command line, or no sprint id (older record), is refused, never killed', async () => {
+        let called = false;
+        await withStubbedKill(() => { called = true; }, async () => {
+            const unreadable = await killPid(4242, { sprintId: 'sp-1' }, { isAlive: () => true, readCommandLine: () => null });
+            assert.equal(unreadable.killed, false);
+            assert.match(unreadable.refused, /could not read the command line of pid 4242/);
+            const noId = await killPid(4242, {}, ours);
+            assert.equal(noId.killed, false);
+            assert.match(noId.refused, /no recorded sprint identity/);
+            assert.equal(called, false);
+        });
+    });
+
+    test('an invalid pid returns false without calling process.kill at all', async () => {
+        let called = false;
+        await withStubbedKill(() => { called = true; }, async () => {
+            assert.equal(await killPid(0, { sprintId: 'sp-1' }, ours), false);
+            assert.equal(await killPid(-1, { sprintId: 'sp-1' }, ours), false);
+            assert.equal(await killPid(1.5, { sprintId: 'sp-1' }, ours), false);
+            assert.equal(called, false);
+        });
     });
 });
 

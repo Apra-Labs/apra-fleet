@@ -16,6 +16,7 @@ import {
   SCRIPTS_DIR,
   getProviderInstallConfig,
   readConfig,
+  readFileBytesOrNull,
   readInstallConfig,
   writeOwnerOnlyFile,
   writeConfig,
@@ -24,7 +25,7 @@ import {
   INSTALLABLE_LLM_PROVIDERS,
   ProviderInstallConfig
 } from './config.js';
-import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude } from './agent-transform.js';
+import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
@@ -41,6 +42,7 @@ import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, 
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 import { codeIntelPathWarning } from '../utils/find-on-path.js';
+import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWarning } from './code-intel-config.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
@@ -785,25 +787,88 @@ function copyDirSync(src: string, dest: string): void {
   }
 }
 
+/**
+ * Where install records the agent files it wrote into a provider's agents
+ * folder. The folder is shared with the user's own agents, so it can never be
+ * cleared; this record is what lets the next install tell a file it shipped
+ * earlier (and may now retire) from one the user created.
+ */
+export function agentInstallRecordPath(llm: string): string {
+  return path.join(FLEET_DIR, `agent-install-record-${llm}.json`);
+}
+
+/**
+ * Removes agent files a previous install recorded for this provider that the
+ * current release no longer ships, then records the current set. A missing or
+ * unreadable record prunes nothing. Returns the files removed.
+ */
+export function pruneRetiredAgentFiles(agentsDir: string, llm: string, shipped: string[]): string[] {
+  const recordPath = agentInstallRecordPath(llm);
+  let previous: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(recordPath, 'utf-8'));
+    if (Array.isArray(parsed)) previous = parsed.filter((p): p is string => typeof p === 'string');
+  } catch {
+    // No record yet (first install, or one from before records existed).
+  }
+  const current = new Set(shipped.map(p => path.normalize(p)));
+  const removed: string[] = [];
+  for (const relPath of previous) {
+    const rel = path.normalize(relPath);
+    // Only paths inside agentsDir that this release dropped.
+    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+    const file = path.join(agentsDir, rel);
+    if (fs.existsSync(file)) {
+      fs.rmSync(file, { force: true });
+      removed.push(file);
+    }
+  }
+  fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+  fs.writeFileSync(recordPath, JSON.stringify([...current].sort(), null, 2) + '\n');
+  return removed;
+}
+
 function writeAssetFile(destPath: string, content: string): void {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, content);
+}
+
+function readAgyConfigForMerge(file: string): any {
+  const content = readFileBytesOrNull(file);
+  if (content === null) return {};
+
+  // An empty or malformed read can be a partial write. Seeding {} would drop the user's config.
+  const refuse = (why: string) => new Error(`${file} is ${why}; it was left untouched. Close Antigravity, fix or remove the file, then re-run 'apra-fleet install'`);
+  let settings: any;
+  try {
+    settings = JSON.parse(content.toString('utf-8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw refuse(`not valid JSON (${err instanceof Error ? err.message : String(err)})`);
+  }
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) throw refuse('not a JSON object');
+  return settings;
+}
+
+/** A key the merge writes into must be absent or a plain object; anything else would be lost or corrupted. */
+function requireAgyObjectKey(file: string, settings: any, key: string): void {
+  const v = settings[key];
+  if (v === undefined || v === null) return;
+  if (typeof v !== 'object' || Array.isArray(v)) {
+    throw new Error(`${file}: "${key}" is not a JSON object; it was left untouched. Fix this key in the file, then re-run 'apra-fleet install'`);
+  }
 }
 
 function mergeHooksConfig(paths: ProviderInstallConfig, hooksConfig: any, provider: LlmProvider): void {
   let settingsFile = paths.settingsFile;
   const isAgy = provider === 'agy';
 
-  let settings: any = {};
+  let settings: any;
   if (isAgy) {
     const configDir = path.join(os.homedir(), '.gemini', 'config');
     fs.mkdirSync(configDir, { recursive: true });
     settingsFile = path.join(configDir, 'hooks.json');
-    if (fs.existsSync(settingsFile)) {
-      try {
-        settings = JSON.parse(fs.readFileSync(settingsFile, 'utf-8'));
-      } catch {}
-    }
+    settings = readAgyConfigForMerge(settingsFile);
+    requireAgyObjectKey(settingsFile, settings, 'hooks');
   } else {
     settings = readConfig(paths);
   }
@@ -874,6 +939,17 @@ export function buildRequiredPerms(paths: ProviderInstallConfig): string[] {
 
 function mergePermissions(paths: ProviderInstallConfig, extraPerms: string[] = []): void {
   const settings = readConfig(paths);
+
+  if (paths.name === 'Codex') {
+    // Codex reserves this table for typed profiles. Remove legacy Claude rules.
+    const allow = settings.permissions?.allow;
+    if (Array.isArray(allow) && allow.every(rule => typeof rule === 'string')) {
+      delete settings.permissions.allow;
+      if (Object.keys(settings.permissions).length === 0) delete settings.permissions;
+      writeConfig(paths, settings);
+    }
+    return;
+  }
 
   let requiredPerms = [...buildRequiredPerms(paths), ...extraPerms];
   if (paths.name === 'Antigravity') {
@@ -956,13 +1032,8 @@ function mergeAgyConfig(paths: ProviderInstallConfig, mcpConfig: any): void {
   fs.mkdirSync(configDir, { recursive: true });
   const mcpConfigFile = path.join(configDir, 'mcp_config.json');
 
-  let settings: any = {};
-  if (fs.existsSync(mcpConfigFile)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(mcpConfigFile, 'utf-8'));
-    } catch {}
-  }
-
+  const settings = readAgyConfigForMerge(mcpConfigFile);
+  requireAgyObjectKey(mcpConfigFile, settings, 'mcpServers');
   settings.mcpServers = settings.mcpServers || {};
   settings.mcpServers['apra-fleet'] = mcpConfig;
 
@@ -1099,7 +1170,7 @@ function mcpRegistrationSnapshot(provider: LlmProvider, paths: ProviderInstallCo
 
 function readJsonOrEmpty(file: string): any {
   try {
-    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : {};
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) : {};
   } catch {
     return {};
   }
@@ -1705,7 +1776,7 @@ Options:
 
   const installFleet = skillMode === 'fleet' || skillMode === 'pm' || skillMode === 'all';
   const installPm = skillMode === 'pm' || skillMode === 'all';
-  // Agents go to every target provider with an agents dir (codex/copilot have none).
+  // Agents go to every target provider with an agents dir (copilot has none).
   const installAgents = installPm && targets.some(t => t.paths.agentsDir !== undefined);
   const installWorkflows = workflowsMode === 'all';
 
@@ -2297,7 +2368,15 @@ ${manualStopHint(pidsAfterStop)}
       // dev-mode path reads packages/apra-fleet-se/apra-pm/agents directly (dist/agents only
       // as a fallback), preserving this branch's no-dist/agents rule, and it
       // recurses into _shared/ and schemas/ which the old flat readdir missed.
-      for (const { relPath, content: rawContent } of loadAgentAssets()) {
+      const agentAssets = loadAgentAssets();
+      if (agentAssets.length === 0) {
+        console.warn('  [!] PM agent source not found -- agents not installed');
+        continue;
+      }
+      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => installedAgentRelPath(llm, a.relPath)))) {
+        console.log(`    Removed retired agent file: ${removed}`);
+      }
+      for (const { relPath, content: rawContent } of agentAssets) {
         // Every branch runs a transform -- the default one is NOT a passthrough. Claude
         // keeps the source frontmatter and every conditional's if-branch, but the
         // conditional markers themselves still have to be stripped or they ship
@@ -2306,8 +2385,10 @@ ${manualStopHint(pidsAfterStop)}
           ? transformAgentForOpenCode(rawContent, relPath)
           : llm === 'agy'
           ? transformAgentForAgy(rawContent, relPath)
+          : llm === 'codex'
+          ? transformAgentForCodex(rawContent, relPath)
           : transformAgentForClaude(rawContent, relPath);
-        writeAssetFile(path.join(agentsDestDir, relPath), content);
+        writeAssetFile(path.join(agentsDestDir, installedAgentRelPath(llm, relPath)), content);
       }
     }
   }
@@ -2455,12 +2536,17 @@ ${manualStopHint(pidsAfterStop)}
   // presence is the only gate, and the step is fully non-fatal.
   copyGlobalBible(repoCwd);
 
-  // Write code intelligence provider config (provider-agnostic; fleet serves code intelligence tools)
+  // Write code intelligence provider config (provider-agnostic; fleet serves code intelligence tools).
+  // A provider the user already chose (including 'none') is kept, then one line says what runs.
   try {
     const ciConfigDir = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence');
-    fs.mkdirSync(ciConfigDir, { recursive: true });
-    fs.writeFileSync(path.join(ciConfigDir, 'config.json'), JSON.stringify({ provider: 'gitnexus' }, null, 2));
-    console.log('    [OK] Code intelligence provider config written');
+    const ci = writeCodeIntelConfig(ciConfigDir);
+    if (ci.invalid !== undefined) {
+      console.warn(`    [!] ${codeIntelInvalidConfigWarning(ci.configPath, ci.invalid)}`);
+    } else {
+      console.log(`    [OK] Code intelligence provider config ${ci.kept ? 'kept' : 'written'}`);
+      console.log(`    ${codeIntelInstallNotice(ci.provider, ci.configPath)}`);
+    }
   } catch (err) {
     console.warn('    [!] Code intelligence config skipped:', err instanceof Error ? err.message : String(err));
   }

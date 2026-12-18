@@ -10,25 +10,57 @@ const IV_LENGTH = 16;
 const SALT_PATH = path.join(FLEET_DIR, 'salt');
 const CREDENTIALS_PATH = path.join(FLEET_DIR, 'credentials.json');
 
+const KEY_READ_RETRIES = 20;
+const KEY_READ_RETRY_MS = 25;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
  * Get or create a per-installation random AES-256-GCM key.
  * The key is stored in ~/.apra-fleet/data/salt (32 random bytes, hex-encoded, mode 0o600).
- * On first run a fresh random key is generated; subsequent runs load from file.
+ * A new key is made only when the salt file does not exist. Any other read
+ * failure (on Windows a scanner or another process holding the file gives
+ * EBUSY/EPERM/EACCES) is retried and then thrown: making a new key there would
+ * leave every stored secret undecryptable.
  */
 function getOrCreateKey(): Buffer {
-  try {
-    if (fs.existsSync(SALT_PATH)) {
-      return Buffer.from(fs.readFileSync(SALT_PATH, 'utf-8').trim(), 'hex');
+  for (let attempt = 0; ; attempt++) {
+    let failure: unknown;
+    try {
+      const hex = fs.readFileSync(SALT_PATH, 'utf-8').trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
+      // Empty or partial: another process is writing it right now.
+      failure = new Error(`${SALT_PATH} does not hold a ${KEY_LENGTH}-byte hex key`);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        failure = err;
+      } else {
+        const created = createKey();
+        if (created) return created;
+        continue; // another process created it first: read theirs
+      }
     }
-  } catch {
-    // Fall through to create new key
+    if (attempt >= KEY_READ_RETRIES) {
+      throw new Error(`Cannot read the encryption key ${SALT_PATH}: ${(failure as Error).message}. Stored secrets need this file; do not delete it.`);
+    }
+    sleepSync(KEY_READ_RETRY_MS);
   }
+}
 
+/** Create the key file, or return null when another process created it first. */
+function createKey(): Buffer | null {
   if (!fs.existsSync(FLEET_DIR)) {
     fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
   }
   const key = crypto.randomBytes(KEY_LENGTH);
-  fs.writeFileSync(SALT_PATH, key.toString('hex'), { mode: 0o600 });
+  try {
+    fs.writeFileSync(SALT_PATH, key.toString('hex'), { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw err;
+  }
 
   // Migration: if credentials.json already exists, it was encrypted with the
   // old deriveKey() scheme and cannot be decrypted with the new random key.

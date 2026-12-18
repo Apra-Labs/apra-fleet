@@ -170,6 +170,9 @@ export const LEDGER_SCHEMA = Object.freeze({
                     // The launch's maxCycles (GET /api/sprints maxCycles).
                     // Present only when the launch set it.
                     maxCycles: { type: 'integer', minimum: 1 },
+                    // The launch's dispatchTimeoutS (GET /api/sprints
+                    // dispatchTimeoutS). Present only when the launch set it.
+                    dispatchTimeoutS: { type: 'integer', minimum: 60 },
                     // The launch's human-readable sprint name (POST
                     // /api/sprints `name`, or the supervisor's default).
                     // Present only when recorded: entries that predate it load
@@ -297,6 +300,11 @@ function normalizeReservation(input, now) {
     if (maxCycles !== null && !(Number.isInteger(maxCycles) && maxCycles >= 1)) {
         throw new TypeError('maxCycles must be a positive integer or null');
     }
+    // The launch's dispatchTimeoutS: same present-only-when-set convention.
+    const dispatchTimeoutS = input.dispatchTimeoutS ?? null;
+    if (dispatchTimeoutS !== null && !(Number.isInteger(dispatchTimeoutS) && dispatchTimeoutS >= 60)) {
+        throw new TypeError('dispatchTimeoutS must be an integer >= 60 or null');
+    }
 
     // The human-readable sprint name: present only when recorded, so an entry
     // without it (and every reader's view of it) is unchanged.
@@ -309,6 +317,7 @@ function normalizeReservation(input, now) {
         ...(launchedBy ? { launchedBy } : {}),
         ...(stoppedBy ? { stoppedBy } : {}),
         ...(maxCycles !== null ? { maxCycles } : {}),
+        ...(dispatchTimeoutS !== null ? { dispatchTimeoutS } : {}),
         ...(name !== null ? { name } : {}),
     };
 }
@@ -361,6 +370,7 @@ function cloneReservation(r) {
         ...(r.launchedBy ? { launchedBy: { ...r.launchedBy } } : {}),
         ...(r.stoppedBy ? { stoppedBy: { ...r.stoppedBy } } : {}),
         ...(r.maxCycles != null ? { maxCycles: r.maxCycles } : {}),
+        ...(r.dispatchTimeoutS != null ? { dispatchTimeoutS: r.dispatchTimeoutS } : {}),
         ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
     };
 }

@@ -181,4 +181,57 @@ describe('mintGitToken', () => {
     // Exactly one fetch call -- no second, reduced-permission retry after the 422.
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  describe('fetch failure cause surfacing', () => {
+    const mint = () => mintGitToken('12345', testPrivateKey, 999, ['owner/repo'], mapAccessLevel('push'));
+    const failWith = (cause: unknown) => {
+      const e: any = new TypeError('fetch failed');
+      if (cause !== undefined) e.cause = cause;
+      global.fetch = vi.fn().mockRejectedValue(e) as unknown as typeof fetch;
+    };
+
+    it('surfaces the ECONNRESET code and a remedy', async () => {
+      failWith(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', syscall: 'read' }));
+      await expect(mint()).rejects.toThrow(/fetch failed.*code=ECONNRESET.*syscall=read.*hint: connection/);
+    });
+
+    it('surfaces hostname for DNS failures', async () => {
+      failWith(Object.assign(new Error('getaddrinfo ENOTFOUND api.github.com'), { code: 'ENOTFOUND', hostname: 'api.github.com' }));
+      await expect(mint()).rejects.toThrow(/code=ENOTFOUND.*host=api\.github\.com.*DNS/);
+    });
+
+    it('redacts tokens, JWTs, Bearer headers, PEM blocks, URL userinfo and query strings', async () => {
+      const fakeJwt = 'eyJFAKEHEADER1.eyJFAKEPAYLOAD1.FAKESIGNATURE1';
+      const msg = [
+        'ghs_FAKEFAKEFAKEFAKEFAKEFAKE1234', fakeJwt,
+        'Authorization: Bearer FAKEBEARERVALUE123',
+        '-----BEGIN PRIVATE KEY-----\nFAKEKEYBODY\n-----END PRIVATE KEY-----',
+        'https://user:FAKEPASS@example.com/x?secret=FAKEQUERY',
+      ].join(' ');
+      failWith(Object.assign(new Error(msg), { code: 'ECONNRESET' }));
+      let m = '';
+      try { await mint(); } catch (e: any) { m = e.message; }
+      for (const bad of ['FAKEFAKEFAKE', 'FAKEHEADER1', 'FAKEPAYLOAD1', 'FAKESIGNATURE1', 'FAKEBEARERVALUE', 'FAKEKEYBODY', 'FAKEPASS', 'FAKEQUERY']) {
+        expect(m).not.toContain(bad);
+      }
+      expect(m).toContain('code=ECONNRESET');
+    });
+
+    it('bounds nested causes to 3 levels and caps length', async () => {
+      let c: any = Object.assign(new Error('level5'), { code: 'E5' });
+      for (const n of [4, 3, 2, 1]) c = Object.assign(new Error('level' + n + 'x'.repeat(500)), { code: 'E' + n, cause: c });
+      failWith(c);
+      let m = '';
+      try { await mint(); } catch (e: any) { m = e.message; }
+      expect(m).toContain('E1');
+      expect(m).toContain('E3');
+      expect(m).not.toContain('E4');
+      expect(m).not.toContain('E5');
+      expect(m.length).toBeLessThan(700);
+    });
+
+    it('leaves the message free of cause text when there is no cause', async () => {
+      failWith(undefined);
+      await expect(mint()).rejects.toThrow(/^Token mint request failed: fetch failed$/);
+    });
+  });
 });

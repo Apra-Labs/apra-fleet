@@ -1176,11 +1176,20 @@ supplying a missing reason is a new request, not a retry.
 
 `E-KB-HTTP-AUTH` (remote KB whose token is a named fleet secret, or a literal
 token stored in the KB config) is the one code that clears once something
-outside the request changes -- the operator updates the secret or re-runs
+outside the request changes -- the operator updates the secret (or, for a live
+secret, fixes its script's environment or registers it again) or re-runs
 `kb_setup` with a new token, and the identical request then succeeds. It is
 still `retryable: false`: retrying it unchanged before that update fails the
 same way, and for a named secret the provider has already done its one retry
 (re-read the secret, send once more) before raising it.
+
+The secret's own policy applies on every provider call, before any request, before
+its expiry is checked and before a live secret's script runs: `network_policy` deny refuses every caller
+(reason `policy-deny`), and `allowedMembers` refuses a member session it does not
+name (reason `member-not-allowed`), matched by the friendly name that fleet server
+has registered for the session's member id. A session with no member identity has
+no member to check. A record with allow and all members behaves as if no policy
+existed.
 
 `E-KB-HTTP-UNREACHABLE` (the KB server cannot be reached, its capabilities
 read answered a 5xx or 429 so the request was never sent, it answered a write
@@ -1221,6 +1230,14 @@ from its checkout bible (2.5) and never reaches the provider; under the http
 project provider member reads go to the server (2.5, 2.9) and are thrown like
 any other read. No message or log line ever
 contains the secret's value.
+
+When the named credential is a live secret (a script the server runs to mint
+the token), the same code is raised, and nothing is queued, when the script
+fails or is inside its retry backoff after a failure (reason
+`live-secret-failed`; no request is sent), and when the server answers 401
+again after one retry with a freshly minted token, or a KB call comes inside the
+cool-down that second rejection starts, with no request and no mint (reason `rejected`). Neither
+the token nor the script's output appears in the message.
 
 ### 3.4 Silent refusals are named but not projectable
 

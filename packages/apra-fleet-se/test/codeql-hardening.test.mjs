@@ -165,16 +165,52 @@ describe('success payloads pass through unchanged', () => {
 });
 
 describe('stack stripping is linear', () => {
-    test('50k newlines and 50k newline-plus-spaces return fast', () => {
-        const a = '\n'.repeat(50000);
-        const b = '\n  '.repeat(50000);
-        const t0 = Date.now();
-        assert.equal(messageWithoutStack(a), a);
-        assert.equal(messageWithoutStack(b), b);
-        const res = { body: '', writeHead() {}, end(x) { this.body = x; } };
-        sendJson(res, 500, { error: a });
-        const elapsed = Date.now() - t0;
-        assert.ok(elapsed < 100, `took ${elapsed}ms`);
+    // Measures work, not wall-clock time, so a loaded runner cannot fail it:
+    // while the stripper runs, every String indexOf/slice call adds the
+    // characters it covers and every RegExp exec records its input length.
+    // Linear means the work for 4x the input is about 4x, and no regex ever
+    // sees more than one line (a regex over the whole text is where the
+    // polynomial backtracking CodeQL flagged would live).
+    function measure(fn) {
+        const { indexOf, slice } = String.prototype;
+        const { exec } = RegExp.prototype;
+        const m = { chars: 0, maxRegexInput: 0 };
+        String.prototype.indexOf = function (search, from = 0) {
+            const at = indexOf.call(this, search, from);
+            m.chars += (at === -1 ? this.length : at) - from;
+            return at;
+        };
+        String.prototype.slice = function (a, b) {
+            const out = slice.call(this, a, b);
+            m.chars += out.length;
+            return out;
+        };
+        RegExp.prototype.exec = function (input) {
+            m.maxRegexInput = Math.max(m.maxRegexInput, String(input).length);
+            return exec.call(this, input);
+        };
+        try { fn(); } finally {
+            String.prototype.indexOf = indexOf;
+            String.prototype.slice = slice;
+            RegExp.prototype.exec = exec;
+        }
+        return m;
+    }
+
+    test('50k newlines and 50k newline-plus-spaces: work grows linearly, no regex over the whole text', () => {
+        const run = (n) => measure(() => {
+            const a = '\n'.repeat(n);
+            const b = '\n  '.repeat(n);
+            assert.equal(messageWithoutStack(a), a);
+            assert.equal(messageWithoutStack(b), b);
+            const res = { body: '', writeHead() {}, end(x) { this.body = x; } };
+            sendJson(res, 500, { error: a });
+        });
+        const small = run(12500);
+        const big = run(50000);
+        assert.ok(small.chars > 0, 'the stripper was measured');
+        assert.ok(big.chars <= small.chars * 4.5, `work ${small.chars} -> ${big.chars} for 4x input is not linear`);
+        assert.ok(big.maxRegexInput <= 3, `a regex saw ${big.maxRegexInput} characters, more than one line`);
     });
 
     test('frames are cut and plain text such as "at least" in an error is kept', () => {

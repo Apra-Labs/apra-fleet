@@ -103,12 +103,13 @@ import {
     createLlmAuthSelfHealCallback,
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateSprintName } from './sprint-args.mjs';
+import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName } from './sprint-args.mjs';
 import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
 import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
+import { checkBeadsPrefix } from './beads-prefix.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
     buildReviewerPrompt, buildFinalVerdictPrompt, buildHarvesterPrompt,
@@ -368,6 +369,8 @@ import {
 import {
     installFatalDiagnosticsGuard, findDoltDivergedCause, resolveTerminalReason, captureDoltConflictDump,
 } from './fatal-diagnostics.mjs';
+// KB token keeping and the KB auth heal around each dispatch.
+import { createKbAuthKeeper } from './kb-auth-keeper.mjs';
 
 // Re-exported so importers of parseUnmergedPaths from runner.js keep working;
 // conflict-ladder.mjs is the single source of truth for its implementation.
@@ -392,7 +395,7 @@ export {
 // Re-exported so importers of the CLI arg-contract validators from runner.js
 // keep working (notably bin/cli.mjs); sprint-args.mjs is the single source of
 // truth for their implementation (apra-fleet-3swo.3.3).
-export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateSprintName };
+export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName };
 // Re-exported so importers of the five previously-exported prompt builders
 // from runner.js keep working; prompts.mjs is the single source of truth for
 // their implementation (apra-fleet-3swo.3.4). buildPlanReviewerPrompt and
@@ -1357,8 +1360,14 @@ async function runSprintCycle(context) {
     // bead id -> bead, refreshed with the sprint tree; the reviewer's hint
     // sources (titles of the beads under review) are read from it.
     let kbBeadIndex = new Map();
+    // Bound below, next to onLlmAuthFailure (kb-auth-keeper.mjs).
+    let kbAuthKeeper = null;
+    const withoutWatchdogLease = ({ watchdogLease: _lease, ...rest }) => rest;
     const kbBeadTitles = (ids) => (Array.isArray(ids) ? ids : []).map((id) => kbBeadIndex.get(id)?.title).filter((t) => typeof t === 'string' && t);
     const agent = async (prompt, opts = {}) => {
+        // dispatch-role's watchdog lease is for the KB auth keeper only, never a dispatch option.
+        const { watchdogLease } = opts;
+        if (watchdogLease !== undefined) opts = withoutWatchdogLease(opts);
         // tier_context is engine-internal (bead ids, tierReason, escalations
         // for the tier log line); it never reaches the workflow agent.
         const { tier_context: tierContext, ...optsRest } = opts;
@@ -1427,7 +1436,9 @@ async function runSprintCycle(context) {
                         tierContext,
                         resolved: () => resolvedTierInfo,
                     },
-                    () => agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts }),
+                    () => (kbAuthKeeper
+                        ? kbAuthKeeper.dispatch({ member: opts.member_name, prompt: finalPrompt, opts: { sprint_id: sprintMutexId, ...opts, watchdogLease }, run: agentRaw })
+                        : agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts })),
                 );
             } finally {
                 if (opts.member_name) DoltSync.noteMemberDispatchCompleted(opts.member_name);
@@ -1674,6 +1685,19 @@ async function runSprintCycle(context) {
         (args && typeof args.callTool === 'function')
             ? createLlmAuthSelfHealCallback({ callTool: args.callTool, log })
             : undefined
+    );
+
+    // KB counterpart of the two self-heals above (kb-auth-keeper.mjs): keeps
+    // each member's KB token fresh around its dispatches and heals, then
+    // resumes once, a dispatch whose toolErrors show E-KB-HTTP-AUTH. Read by
+    // the agent() wrapper above, which no dispatch reaches before this line.
+    // Same precedence shape: context.kbAuthKeeper, else args.callTool, else
+    // none (dispatches run as before). A sprint with KB off gets no keeper at
+    // all: no token is minted or pushed to any member.
+    kbAuthKeeper = validated.kb === 'off' ? null : context.kbAuthKeeper ?? (
+        (args && typeof args.callTool === 'function')
+            ? createKbAuthKeeper({ callTool: args.callTool, log })
+            : null
     );
 
     // Provisions a member unattended='auto' right before its deployer /
@@ -2396,6 +2420,10 @@ async function runSprintCycle(context) {
         getMemberForRole,
         memberSessionGuard,
         onLlmAuthFailure,
+        // The KB auth keeper's pre-dispatch work (KB config, member type, the
+        // token push), run before the watchdog race starts so it never eats the
+        // dispatch's watchdog grace.
+        beforeAgentDispatch: (info) => (kbAuthKeeper ? kbAuthKeeper.prepare(info) : undefined),
         // 'local' | 'remote' for a member: picks the right LLM-auth fix wording.
         memberKind: (member) => resolveMemberKind({
             fleetApi: (args && typeof args.callTool === 'function') ? sprintScopedFleetApi({ callTool: args.callTool, log }) : undefined,
@@ -3243,6 +3271,19 @@ async function runSprintCycle(context) {
             );
         }
     }
+
+    // The beads database's configured issue prefix must match the targets'
+    // ids, or bd refuses every follow-up child created under them (the
+    // review's findings then land in notes, silently). Repairs the one safe,
+    // config-only case; warns on anything else. Never throws.
+    // `context.checkBeadsPrefix` is the test seam.
+    await (context.checkBeadsPrefix ?? checkBeadsPrefix)({
+        command,
+        member: backlogMember,
+        targetIds: targetIssues,
+        log,
+        pushBeads: () => gitSync.syncBeadsAfter(backlogMember, { pushBeads: true }),
+    });
 
     // readyLeafBeads(), not raw bdListScoped('--ready --json'): bd's own
     // `--ready` reports a decomposed childful target (e.g. this sprint's own
@@ -4359,6 +4400,11 @@ async function runSprintCycle(context) {
         const doerPool = getMembersForRole(ROLE_DOER);
 
         while (devRounds < 3) {
+            // Answers recorded while the previous round ran are applied (and
+            // pushed) now, inside a sync bracket, so the released bead is in
+            // this round's ready set instead of waiting for the next cycle.
+            await applyRecordedDecisionAnswers();
+
             // Same stable ordering and doer-dispatchability filter as
             // `readyBeads` above, and both must apply HERE too: this in-loop
             // list is the one that actually feeds the streak-assignment prompt

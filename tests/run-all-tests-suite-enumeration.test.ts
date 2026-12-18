@@ -38,6 +38,14 @@ vi.mock('node:child_process', () => ({
   spawnSync: vi.fn(),
 }));
 
+// The Git Bash leak guard reads the real process table on Windows; this test
+// is about suite enumeration only, so the guard is a no-op here.
+vi.mock('../scripts/msys-leak-guard.mjs', () => ({
+  reapLeakedMsys: () => ({ leaks: [], killed: false }),
+  reapLeftoverChildren: () => ({ leftovers: [], killed: false }),
+  reapAndCleanup: ({ sandbox }: { sandbox: { cleanup: () => void } }) => { sandbox.cleanup(); return { leaks: [], killed: false, mapped: false }; },
+}));
+
 interface MockChildProcess extends EventEmitter {
   pid: number;
   kill: ReturnType<typeof vi.fn>;
@@ -90,8 +98,15 @@ function extractSuiteRuns(logSpy: ReturnType<typeof vi.spyOn>): Map<string, unkn
 
 describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
+  // The lane and shard come from the env; pin the default (core, unsharded)
+  // so a CI job running in another lane or shard does not change what this
+  // asserts.
+  const savedLane = process.env.APRA_TEST_LANE;
+  const savedShard = process.env.APRA_TEST_SHARD;
 
   beforeEach(() => {
+    delete process.env.APRA_TEST_LANE;
+    delete process.env.APRA_TEST_SHARD;
     vi.mocked(spawn).mockReset();
     vi.mocked(spawnSync).mockReset();
     vi.mocked(spawn).mockImplementation(() => createMockChildProcess(0));
@@ -101,6 +116,8 @@ describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', ()
 
   afterEach(() => {
     vi.restoreAllMocks();
+    if (savedLane === undefined) delete process.env.APRA_TEST_LANE; else process.env.APRA_TEST_LANE = savedLane;
+    if (savedShard === undefined) delete process.env.APRA_TEST_SHARD; else process.env.APRA_TEST_SHARD = savedShard;
   });
 
   it('enumerates exactly the vitest, apra-fleet-client, apra-fleet-workflow, apra-fleet-se, apra-fleet-gateway, and apra-pm suites with their real argv', async () => {
@@ -137,5 +154,35 @@ describe('scripts/run-all-tests.mjs suite enumeration and failure semantics', ()
 
     expect(vi.mocked(spawn).mock.calls).toHaveLength(6);
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('shard 1/2 runs half of vitest plus apra-fleet-se; shard 2/2 the other half plus the small suites', async () => {
+    process.env.APRA_TEST_SHARD = '1/2';
+    await runScript();
+    let byName = extractSuiteRuns(logSpy);
+    expect([...byName.keys()]).toEqual(['vitest', 'apra-fleet-se']);
+    expect(byName.get('vitest')).toEqual([npmCmd, 'exec', '--', 'vitest', 'run', '--shard=1/2']);
+
+    vi.mocked(spawn).mockClear();
+    logSpy.mockClear();
+    process.env.APRA_TEST_SHARD = '2/2';
+    await runScript();
+    byName = extractSuiteRuns(logSpy);
+    expect([...byName.keys()]).toEqual(['vitest', 'apra-fleet-client', 'apra-fleet-workflow', 'apra-fleet-gateway', 'apra-pm']);
+    expect(byName.get('vitest')).toEqual([npmCmd, 'exec', '--', 'vitest', 'run', '--shard=2/2']);
+  });
+
+  it('the full lane adds the Linux real-bd topology suite on Linux only', async () => {
+    process.env.APRA_TEST_LANE = 'full';
+    await runScript();
+    const byName = extractSuiteRuns(logSpy);
+    expect(byName.has('apra-fleet-se-real-bd-topology')).toBe(process.platform === 'linux');
+    expect(byName.size).toBe(process.platform === 'linux' ? 7 : 6);
+  });
+
+  it('fails loudly on an unknown lane instead of running a guessed one', async () => {
+    process.env.APRA_TEST_LANE = 'fast';
+    await expect(runScript()).rejects.toThrow(/APRA_TEST_LANE must be one of core, full/);
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled();
   });
 });

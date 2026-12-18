@@ -32,7 +32,7 @@ import {
   CHECK_BIN, NODE_PATH_COMMAND, SUPERVISOR_COPY_DIR, detachedLaunchCommand, launchedPid, standInSprintCommandLine,
   sprintLockCommand, sprintStopCommand, fleetSeCheckCommand, waitSupervisorUpCommand, supervisorStopCommand,
   parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
-  supervisorCopyCommand, supervisorDiagCommand, gitBashPath,
+  supervisorCopyCommand, supervisorRestoreCommand, supervisorDiagCommand, gitBashPath,
   candidateInstallCommand, detachSupervisorStartCommand, detachEvidenceCommand, detachOutcome,
   supervisorTaskCreateRunCommand, supervisorTaskStateCommand, supervisorTaskDeleteCommand,
 } from './lib/commands.mjs';
@@ -334,7 +334,7 @@ async function realRun(o) {
         let sprintPid = null;
         let sprintSeen = false;
         if (memberNode) {
-          const l = await exec(detachedLaunchCommand(standInSprintCommandLine({ node: memberNode }), info.home), 60);
+          const l = await exec(detachedLaunchCommand(standInSprintCommandLine({ node: memberNode, home: info.home }), info.home), 60);
           sprintPid = launchedPid(l.stdout);
           if (sprintPid) {
             const w = await exec(sprintLockCommand(sprintPid), 60);
@@ -428,7 +428,10 @@ async function realRun(o) {
             rec('RBS', 'rbs-member-host-refused', mhProbe, 0, keyline, `${tail(out(mh), 240)}${cmp.unchanged ? '' : ` | ${cmp.diffs.join('; ')}`}`);
           }
           const probe = fleetSeRefusalProbeCommand(backup);
-          if (await startSupervisor('RBS', true)) {
+          // The supervisor runs from the install's own tree (see supervisorRestoreCommand).
+          const restore = await exec(supervisorRestoreCommand(MH), 300);
+          if (!/restored/.test(restore.stdout)) notes.push(`RBS: restoring ~/${SUPERVISOR_COPY_DIR} into ${MH} failed: ${tail(out(restore), 300)}`);
+          if (await startSupervisor('RBS')) {
             const pre = await snapshot();
             const refused = await exec(probe, 300);
             rec('RBS', 'rbs-refused', probe, 0, out(refused).includes(REFUSAL_CODE) ? REFUSAL_CODE : 'NOT-REFUSED', tail(out(refused), 300));

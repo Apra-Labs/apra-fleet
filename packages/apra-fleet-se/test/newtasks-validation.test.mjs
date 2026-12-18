@@ -172,18 +172,29 @@ describe('validateNewTask', () => {
         assert.strictEqual(result.description, 'Set APRA_FLEET_BD_MOCK=off; also test accessToken + synthesized & "quoted" values.');
     });
 
-    test('rejects non-ASCII characters in description (repo-wide ASCII-only convention)', () => {
-        // The description below embeds a genuine non-ASCII code point via a
-        // JS unicode escape sequence (not a literal byte), so this source
-        // file itself stays ASCII-only per repo convention while still
-        // exercising SAFE_DESCRIPTION_RE's rejection of non-ASCII at runtime.
+    test('folds accented letters in description to ASCII instead of rejecting the finding', () => {
+        // The description embeds a genuine non-ASCII code point via a JS
+        // unicode escape (not a literal byte), so this source file stays
+        // ASCII-only per repo convention.
         const result = validateNewTask({
             title: 'Safe title',
             description: 'Non-ASCII payload: caf\u00e9.',
             priority: 'P2',
         });
-        assert.strictEqual(result.ok, false);
-        assert.match(result.reason, /description/);
+        assert.strictEqual(result.ok, true);
+        assert.strictEqual(result.description, 'Non-ASCII payload: cafe.');
+    });
+
+    test('maps a multiplication-sign close button and Unicode spaces in description to ASCII', () => {
+        // Observed live: a final-review finding described "The \u00d7 button"
+        // and was rejected wholesale over that one character.
+        const result = validateNewTask({
+            title: 'Style the note delete button',
+            description: 'The \u00d7 button\u00a0gets default padding\u200b; 2\u00d73 grid \u2212 minus.',
+            priority: 'P4',
+        });
+        assert.strictEqual(result.ok, true);
+        assert.strictEqual(result.description, 'The x button gets default padding; 2x3 grid - minus.');
     });
 
     test('sanitizes em-dash, curly quotes, and ellipsis in description to ASCII equivalents -- apra-fleet-04g.2', () => {
@@ -201,18 +212,17 @@ describe('validateNewTask', () => {
         assert.strictEqual(result.description, "Reviewer said -- 'looks good' \"ship it\"...");
     });
 
-    test('still rejects a description containing an unhandled non-ASCII character (e.g. emoji)', () => {
+    test('escapes a description character with no ASCII stand-in (e.g. emoji) as \\uXXXX instead of rejecting', () => {
         // \u{1F600} (grinning face emoji) via a JS unicode escape keeps the
-        // source ASCII-only while exercising fail-closed behaviour: emoji is
-        // not in sanitizeNewTaskDescription()'s substitution table, so it must
-        // still be rejected after normalization.
+        // source ASCII-only. It has no ASCII spelling, so it is kept as its
+        // UTF-16 surrogate-pair escape: lossless, and the finding is filed.
         const result = validateNewTask({
             title: 'Safe title',
             description: 'Reviewer reaction: \u{1F600}',
             priority: 'P2',
         });
-        assert.strictEqual(result.ok, false);
-        assert.match(result.reason, /description/);
+        assert.strictEqual(result.ok, true);
+        assert.strictEqual(result.description, 'Reviewer reaction: \\uD83D\\uDE00');
     });
 
     test('rejects empty title/description', () => {
@@ -391,7 +401,11 @@ describe('buildFallbackNewTask -- unsanitisable titles', () => {
     test('does not rescue a priority or description failure', () => {
         assert.strictEqual(buildFallbackNewTask({ title: '$x', description: 'Body.', priority: 'P9' }), null);
         assert.strictEqual(buildFallbackNewTask({ title: '$x', description: '', priority: 'P2' }), null);
-        assert.strictEqual(buildFallbackNewTask({ title: '$x', description: 'emoji \u{1F600}', priority: 'P2' }), null);
+        // A non-ASCII description is no longer a failure (it is escaped), so
+        // a title failure alongside it is rescued like any other.
+        const rescued = buildFallbackNewTask({ title: '$x', description: 'emoji \u{1F600}', priority: 'P2' });
+        assert.ok(rescued && rescued.ok, 'expected the title fallback to rescue a finding whose description had an emoji');
+        assert.match(rescued.description, /emoji \\uD83D\\uDE00$/);
     });
 
     test('escapeToAsciiJson round-trips through JSON.parse', () => {

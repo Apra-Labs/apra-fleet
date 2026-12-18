@@ -4,7 +4,7 @@ import type { LlmProvider, SSHExecResult } from '../types.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
 import { escapeDoubleQuoted } from '../os/os-commands.js';
 import type { MemberShell } from '../os/os-commands.js';
-import { transformAgentForClaude } from '../cli/agent-transform.js';
+import { transformAgentForCodex } from '../cli/agent-transform.js';
 
 // Known exception: Codex CLI cannot take a caller-supplied session ID.
 // It uses a positional 'resume' keyword; session discovery relies on the mtime-scan
@@ -39,13 +39,16 @@ export class CodexProvider implements ProviderAdapter {
   }
 
   buildPromptCommand(opts: PromptOptions): string {
-    const { folder, promptFile, sessionId, unattended, model, inv } = opts;
+    const { folder, promptFile, sessionId, unattended, model, inv, agentName } = opts;
     const escapedFolder = escapeDoubleQuoted(folder);
     let instruction = `Your task is described in ${promptFile} in the current directory. Read that file first, then execute the task.`;
+    if (agentName) {
+      instruction = `${this.roleInstruction(agentName)} ${instruction}`;
+    }
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }
-    let cmd = `cd "${escapedFolder}" && codex exec "${instruction}" --json`;
+    let cmd = `cd "${escapedFolder}" && codex exec "${escapeDoubleQuoted(instruction)}" --json`;
     if (sessionId) {
       cmd += ' resume';
     }
@@ -89,6 +92,10 @@ export class CodexProvider implements ProviderAdapter {
             ? event.content.filter((c: { type: string }) => c.type === 'output_text').map((c: { text: string }) => c.text).join('')
             : String(event.content);
           if (text) lastResult = text;
+        }
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message'
+          && typeof event.item.text === 'string' && event.item.text) {
+          lastResult = event.item.text;
         }
         if (event.type === 'error') {
           isError = true;
@@ -169,13 +176,32 @@ export class CodexProvider implements ProviderAdapter {
   }
 
   agentDirectories(agentName: string): { project: string; home: string } {
-    const rel = `.codex/agents/${agentName}.md`;
+    // Codex custom agents are TOML (see transformAgentForCodex).
+    const rel = `.codex/agents/${agentName}.toml`;
     return { project: rel, home: rel };
   }
 
+  /**
+   * `codex exec` cannot start a session as a custom agent (there is no
+   * --agent flag; custom agents are only spawned as subagents), so a role
+   * dispatch tells the session to load the role file itself, from the same
+   * two places agentDirectories() names: the project's .codex/agents/, then
+   * the Codex home. The name goes into a shell argument, so only plain names
+   * are accepted.
+   */
+  roleInstruction(agentName: string): string {
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(agentName)) {
+      throw new Error(`Codex agent name "${agentName}" is not a plain name (letters, digits, '.', '_', '-')`);
+    }
+    return `You are the ${agentName} agent for this whole task. Before anything else, read your role file:`
+      + ` .codex/agents/${agentName}.toml in the current directory if it exists, otherwise agents/${agentName}.toml`
+      + ` in your Codex home directory (the CODEX_HOME directory, or .codex in the user's home directory).`
+      + ` Follow its developer_instructions as your own instructions.`;
+  }
+
   transformAgent(content: string, relPath: string): string {
-    // Same resolver the local install uses for this provider, so remote == local.
-    return transformAgentForClaude(content, relPath);
+    // Same transform the local install uses for this provider, so remote == local.
+    return transformAgentForCodex(content, relPath);
   }
 
   agentNameFlag(_agentName: string): string {

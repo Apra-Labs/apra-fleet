@@ -87,6 +87,10 @@ export const GUARDED_MODULES = [
     // (the diff-file listing is a runner.js-supplied callback), no direct command().
     'kb-hints.mjs',
     'kb-injection.mjs',
+    // KB token keeping around a dispatch: fleet tool calls through an injected
+    // callTool and the runner's agent primitive passed in as `run`; no
+    // command() or agent() site of its own.
+    'kb-auth-keeper.mjs',
     // Pure lower-quality banner derivation; no command() site.
     'lower-quality.mjs',
     // Pure engine-stated wait limit for long-running commands (derived from
@@ -443,6 +447,11 @@ export const GUARDED_MODULES = [
     // command() sites (the memory list and the per-key forget), no agent(),
     // and its push goes through an injected bracketed callback.
     'beads-memory-hygiene.mjs',
+    // The sprint-start issue-prefix check: ONE member_name-bearing command()
+    // site (its runner: the prefix read and the config-only rename-prefix
+    // repair), no agent(), and its push goes through an injected bracketed
+    // callback.
+    'beads-prefix.mjs',
     // The engine CI gate: ONE member_name-bearing command() site (the
     // origin-remote read on the git-capable member), no agent(), no push.
     'ci-gate.mjs',

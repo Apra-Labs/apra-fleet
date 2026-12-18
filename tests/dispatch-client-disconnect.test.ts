@@ -13,25 +13,34 @@
 // Only (d) may kill the member process.
 //
 // The member strategy is faked: the dispatched command reports a pid (as the
-// real FLEET_PID marker does) and then waits; a kill command for that pid is
-// recorded and settles it, as killing the real process would.
+// real FLEET_PID marker does) and then waits; the member's kill command for
+// that pid (exactly OsCommands.killPid) is recorded and settles it, as killing
+// the real process would. A kill is matched by the whole command, never by the
+// pid digits: other commands carry the member's work folder, whose name can
+// contain them (makeTestLocalAgent puts Date.now() in it).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
 
 const ctl = vi.hoisted(() => ({
   commands: [] as string[],
+  kills: [] as string[],
   settle: null as null | ((code: number) => void),
   probeAborted: false,
 }));
 
+const MEMBER_PID = vi.hoisted(() => 4242);
+
 vi.mock('../src/services/strategy.js', async () => {
-  const { setStoredPid, clearStoredPid } = await import('../src/utils/agent-helpers.js');
+  const { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } = await import('../src/utils/agent-helpers.js');
+  const { getOsCommands } = await import('../src/os/index.js');
   return {
-    getStrategy: (agent: { id: string }) => ({
+    getStrategy: (agent: Agent) => ({
       execCommand: (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
         ctl.commands.push(cmd);
         if (cmd.includes('LONG_RUNNING_MARKER')) {
-          setStoredPid(agent.id, 4242);
-          onPid?.(4242);
+          setStoredPid(agent.id, MEMBER_PID);
+          onPid?.(MEMBER_PID);
           return new Promise((resolve) => {
             ctl.settle = (code) => {
               clearStoredPid(agent.id);
@@ -39,7 +48,10 @@ vi.mock('../src/services/strategy.js', async () => {
             };
           });
         }
-        if (cmd.includes('4242')) ctl.settle?.(137); // the kill
+        if (cmd === getOsCommands(getAgentOS(agent), getAgentShell(agent)).killPid(MEMBER_PID)) {
+          ctl.kills.push(cmd);
+          ctl.settle?.(137);
+        }
         return Promise.resolve({ stdout: '', stderr: '', code: 0 });
       },
       testConnection: async () => ({ ok: true, latencyMs: 1 }),
@@ -53,6 +65,7 @@ import { createHttpTransport, type HttpTransportHandle } from '../src/services/h
 import { registerAllTools } from '../src/services/tool-registry.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolScope } from '../src/services/tool-scope.js';
+import type { Agent } from '../src/types.js';
 import { addAgent } from '../src/services/registry.js';
 import { getDetached, runningDetached } from '../src/services/detached-dispatch.js';
 import { getStoredPid } from '../src/utils/agent-helpers.js';
@@ -124,19 +137,30 @@ async function startLongCommand(url: string, sid: string, memberId: string) {
     jsonrpc: '2.0', id: 7, method: 'tools/call',
     params: { name: 'execute_command', arguments: { member_id: memberId, command: 'echo LONG_RUNNING_MARKER', timeout_s: 600 } },
   }, abort.signal);
+  // Most cases abort without ever awaiting `res`. If the abort lands before the
+  // response headers arrive, fetch rejects with AbortError and nothing handles
+  // it (vitest then exits 1 despite every test passing). Mark it handled here;
+  // cases that do `await res` still see the real outcome.
+  res.catch(() => {});
   await waitFor(() => ctl.settle !== null, 'dispatch running on the member');
   return { abort, res };
 }
 
-const killed = () => ctl.commands.some((c) => c.includes('4242'));
+const killed = () => ctl.kills.length > 0;
 
 let memberId: string;
 beforeEach(() => {
   backupAndResetRegistry();
   ctl.commands = [];
+  ctl.kills = [];
   ctl.settle = null;
   ctl.probeAborted = false;
-  const member = makeTestLocalAgent({ friendlyName: 'disconnect-member' });
+  // The work folder name carries the pid digits on purpose: every command the
+  // member gets includes it, and none of them may count as a kill.
+  const member = makeTestLocalAgent({
+    friendlyName: 'disconnect-member',
+    workFolder: path.join(os.tmpdir(), `fleet-test-${MEMBER_PID}-${Math.random().toString(36).slice(2, 10)}`),
+  });
   addAgent(member);
   memberId = member.id;
 });

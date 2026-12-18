@@ -27,8 +27,13 @@ import { DEFAULT_REQUEST_TIMEOUT_MS } from './kb-config.js';
 import { logWarn } from '../../utils/log-helpers.js';
 import { isAbsoluteOrTraversing } from './path-validation.js';
 import { CITED_FILTER_FIELDS, hasCitedFilter, normalizeCitedFilter, type CitedFilterField } from './cited-filter.js';
-import { lookupServerSecret } from '../credential-store.js';
+import { lookupServerSecret, lookupLiveSecret, type CredentialMeta, type LiveSecretRecord } from '../credential-store.js';
+import { getLiveToken, dropLiveToken, liveKbCoolDownUntil, noteLiveTokenAccepted } from '../live-secret-cache.js';
+import { getAgent } from '../registry.js';
+import { getSessionMemberId } from '../tool-scope.js';
+import { LiveSecretError } from '../live-secret-runner.js';
 import { recordKbHttpSuccess, recordKbHttpRejected } from './kb-http-auth-state.js';
+import { hasMemberInstallMarker } from '../../cli/install-guard.js';
 import {
   REPOSITORY_HEADER,
   REPOSITORY_COMMIT_HEADER,
@@ -75,17 +80,37 @@ export interface HttpKbProviderOptions {
 /**
  * Where the bearer token comes from. A string is a literal token fixed for the
  * provider's lifetime (the behaviour before named secrets). `{ secretName }`
- * names a fleet secret that is looked up on EVERY request, so a secret updated
- * outside fleet is used by the very next call with no restart.
+ * names a fleet credential that is looked up on EVERY request: a static secret
+ * updated outside fleet is used by the very next call with no restart; a live
+ * secret (apra-fleet secret --live) mints the token, cached per name by
+ * live-secret-cache.ts.
  */
 export type KbHttpTokenSource = string | { secretName: string };
 
-export type KbHttpAuthReason = 'missing' | 'expired' | 'rejected' | 'unreadable';
+export type KbHttpAuthReason = 'missing' | 'expired' | 'rejected' | 'unreadable' | 'live-secret-failed' | 'policy-deny' | 'member-not-allowed';
+
+/** Remediation for a live secret: fix its script's environment, or re-register it. */
+export function liveSecretRemediation(name: string): string {
+  return `run the script of live secret ${name} by hand on this host and fix what it reports (if it uses a CLI login, log in again as the user the fleet server runs as); ` +
+    `registering it again (apra-fleet secret --live ${name} ...) also clears the retry backoff`;
+}
+
+/**
+ * The remediation when the secret's value is at fault. On a remote member's own
+ * install (it has the member-install marker) the value is pushed by the
+ * orchestrator, so setting it by hand there is not the fix.
+ */
+function secretValueRemediation(name: string): string {
+  return hasMemberInstallMarker()
+    ? `none on this machine: secret ${name} is renewed from the orchestrator, which pushes a new value with provision_kb_auth. Report this error to the orchestrator; the next KB call after the push uses the new value, with no restart.`
+    : `apra-fleet secret --set ${name} (the next KB call uses the new value; no restart needed)`;
+}
 
 /**
  * E-KB-HTTP-AUTH: the remote KB's token was not accepted. Either it comes from
- * a named fleet secret and that secret is missing, expired, unreadable, or was
- * rejected by the server (HTTP 401) on the request and on one retry after
+ * a named fleet secret and that secret is missing, expired, unreadable,
+ * refused by its own policy (deny, or not shared with the calling member), or
+ * was rejected by the server (HTTP 401) on the request and on one retry after
  * re-reading it; or it is a literal token stored in the KB config and the
  * server answered 401 (no retry: the value cannot change between attempts;
  * `secretName` is then undefined). The message names the secret (if any) and
@@ -100,9 +125,9 @@ export class KbHttpAuthError extends Error {
   readonly remediation: string;
   /** The problem sentence, without the code prefix and remediation. */
   readonly problem: string;
-  constructor(secretName: string | undefined, reason: KbHttpAuthReason, problem: string) {
-    const remediation = secretName !== undefined
-      ? `apra-fleet secret --set ${secretName} --persist -y (the next KB call uses the new value; no restart needed)`
+  constructor(secretName: string | undefined, reason: KbHttpAuthReason, problem: string, remediation?: string) {
+    remediation ??= secretName !== undefined
+      ? secretValueRemediation(secretName)
       : 'run kb_setup again with a token the KB server accepts, which replaces the token stored in the KB config (the next KB call uses it)';
     super(`E-KB-HTTP-AUTH: ${problem} Remediation: ${remediation}`);
     this.name = 'KbHttpAuthError';
@@ -149,6 +174,15 @@ function isRetryableStatus(err: unknown): boolean {
   return code === 'HTTP_429' || code === 'HTTP_503';
 }
 
+/** E-KB-HTTP-AUTH rejected, inside the KB's cool-down for this live secret. */
+function kbCoolDownError(name: string, until: string): KbHttpAuthError {
+  return new KbHttpAuthError(
+    name, 'rejected',
+    `the KB server rejected the token from live secret "${name}" (HTTP 401), and the token minted to replace it; no new token is minted for the KB before ${until}.`,
+    liveSecretRemediation(name),
+  );
+}
+
 function isHttp401(err: unknown): boolean {
   return err instanceof Error && (err as NodeJS.ErrnoException).code === 'HTTP_401';
 }
@@ -164,7 +198,7 @@ function redactToken(text: string, token: string): string {
  */
 export type HttpKbFeedbackResult = Record<string, unknown>;
 
-function isConnectionError(err: unknown): boolean {
+export function isConnectionError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const code = (err as NodeJS.ErrnoException).code;
   return (
@@ -179,6 +213,38 @@ function isConnectionError(err: unknown): boolean {
     err.message.includes('ETIMEDOUT') ||
     err.message.includes('socket hang up')
   );
+}
+
+/**
+ * The secret's own policy, on every KB call and before its script runs. deny
+ * refuses every caller. allowedMembers applies to a member session, by the
+ * friendly name this fleet server has registered for it (a remote member
+ * registers itself on its own server under its orchestrator-side id and name). A
+ * session with no member identity (the operator's) has no member to check, as in
+ * credentialResolve; a member this server cannot name fails a restricted secret.
+ */
+function assertKbSecretPolicy(
+  name: string,
+  policy: Pick<CredentialMeta, 'network_policy' | 'allowedMembers'>,
+): void {
+  if (policy.network_policy === 'deny') {
+    throw new KbHttpAuthError(
+      name, 'policy-deny',
+      `the KB server token comes from fleet secret "${name}", which has network_policy=deny, so it is not sent to the KB server.`,
+      `an operator can allow it: apra-fleet secret --update ${name} --allow`,
+    );
+  }
+  if (policy.allowedMembers === '*') return;
+  const memberId = getSessionMemberId();
+  if (memberId === undefined) return;
+  const member = getAgent(memberId)?.friendlyName;
+  if (member === undefined || !policy.allowedMembers.includes(member)) {
+    throw new KbHttpAuthError(
+      name, 'member-not-allowed',
+      `the KB server token comes from fleet secret "${name}", which is not shared with member "${member ?? memberId}".`,
+      `an operator can share it: apra-fleet secret --update ${name} --members <list>`,
+    );
+  }
 }
 
 /** Longest server error text carried into a tool result. */
@@ -554,35 +620,67 @@ export class HttpKbProvider implements MemoryProvider {
   }
 
   /**
-   * The token to send now. A literal is returned as is. A secret name is
-   * looked up (server-side lookup: allowedMembers does not apply, an expired
-   * record is reported and kept) and a missing/expired/unreadable secret
-   * raises E-KB-HTTP-AUTH before any request is sent.
+   * The token to send now, and whether a live secret minted it. A literal is
+   * returned as is. A credential name is looked up: a live secret gives a
+   * cached or freshly minted token; a static secret is read (an expired record
+   * is reported and kept). Either way its deny and allowedMembers apply first. A
+   * missing/expired/unreadable/refused secret or a failing live secret raises
+   * E-KB-HTTP-AUTH before any request is sent.
    */
-  private resolveToken(): string {
+  private async resolveToken(): Promise<{ token: string; live?: boolean }> {
     const source = this.tokenSource;
-    if (typeof source === 'string') return source;
+    if (typeof source === 'string') return { token: source };
     const name = source.secretName;
+    const unreadable = (): KbHttpAuthError => new KbHttpAuthError(
+      // Fixed text: the underlying parser/decrypt error can quote ciphertext.
+      name, 'unreadable',
+      `the KB server token comes from fleet secret "${name}", which could not be read (credential store unreadable or value could not be decrypted).`,
+    );
+    let live: LiveSecretRecord | null;
+    try {
+      live = lookupLiveSecret(name);
+    } catch {
+      throw unreadable();
+    }
+    if (live) {
+      assertKbSecretPolicy(name, live);
+      const coolDownUntil = liveKbCoolDownUntil(name);
+      if (coolDownUntil) throw kbCoolDownError(name, coolDownUntil);
+      return { token: await this.liveToken(name, live), live: true };
+    }
     let found: ReturnType<typeof lookupServerSecret>;
     try {
       found = lookupServerSecret(name);
     } catch {
-      // Fixed text: the underlying parser/decrypt error can quote ciphertext.
-      throw new KbHttpAuthError(
-        name, 'unreadable',
-        `the KB server token comes from fleet secret "${name}", which could not be read (credential store unreadable or value could not be decrypted).`,
-      );
+      throw unreadable();
     }
     if (found.status === 'missing') {
       throw new KbHttpAuthError(name, 'missing', `the KB server token comes from fleet secret "${name}", which does not exist.`);
     }
+    // Policy before expiry: a refused caller learns of the refusal, not the expiry.
+    assertKbSecretPolicy(name, found.meta);
     if (found.status === 'expired') {
       throw new KbHttpAuthError(
         name, 'expired',
         `the KB server token comes from fleet secret "${name}", which expired at ${found.expiresAt}.`,
       );
     }
-    return found.value;
+    return { token: found.value };
+  }
+
+  /** A live secret's token; its typed failure or backoff becomes E-KB-HTTP-AUTH naming the secret. */
+  private async liveToken(name: string, record: LiveSecretRecord): Promise<string> {
+    try {
+      return await getLiveToken(name, record);
+    } catch (err) {
+      // Only the runner's reasons are known leak-free; anything else is not quoted.
+      const reason = err instanceof LiveSecretError ? err.reason : 'unexpected error while running the script';
+      throw new KbHttpAuthError(
+        name, 'live-secret-failed',
+        `the KB server token comes from live secret "${name}", which failed: ${reason}.`,
+        liveSecretRemediation(name),
+      );
+    }
   }
 
   /**
@@ -590,6 +688,11 @@ export class HttpKbProvider implements MemoryProvider {
    * (reason rejected, no retry: the value cannot change). Secret name: the
    * secret is looked up for this request; on 401 it is looked up once more
    * and the request retried once; a second 401 raises E-KB-HTTP-AUTH.
+   * Live secret: on 401 the rejected token is dropped from the cache, so the
+   * retry's lookup mints once more (shared with any concurrent caller); a
+   * second 401 raises E-KB-HTTP-AUTH. When the replacement was rejected too,
+   * the KB is in a cool-down (live-secret-cache.ts): it raises E-KB-HTTP-AUTH
+   * with no mint and no request until the cool-down ends.
    * Records the last success / last 401 for fleet_status either way.
    */
   private async request<T>(
@@ -605,13 +708,14 @@ export class HttpKbProvider implements MemoryProvider {
     // same commit and branch.
     let repoHeaders: Record<string, string> | undefined;
     for (let attempt = 1; ; attempt++) {
-      const token = this.resolveToken();
+      const { token, live } = await this.resolveToken();
       repoHeaders ??= await this.repositoryHeaders();
       try {
         const result = await this.rawRequest<T>(
           token, method, pathname, body, queryParams, secretName !== undefined, repoHeaders,
         );
         recordKbHttpSuccess(this.baseUrl);
+        if (live && secretName !== undefined) noteLiveTokenAccepted(secretName, token);
         return result;
       } catch (err) {
         if (isConnectionError(err)) {
@@ -625,6 +729,18 @@ export class HttpKbProvider implements MemoryProvider {
             undefined, 'rejected',
             `the KB server rejected the literal token stored in the KB config (HTTP 401). Server response: ${(err instanceof Error ? err.message : String(err)).replace(/[.\s]*$/, '')}.`,
           );
+        }
+        if (live) {
+          const drop = dropLiveToken(secretName, token);
+          if (!drop.retry) throw kbCoolDownError(secretName, drop.coolDownUntil);
+          if (attempt >= attempts) {
+            throw new KbHttpAuthError(
+              secretName, 'rejected',
+              `the KB server rejected the token from live secret "${secretName}" (HTTP 401), also on one retry with a freshly minted token.`,
+              liveSecretRemediation(secretName),
+            );
+          }
+          continue;
         }
         if (attempt >= attempts) {
           throw new KbHttpAuthError(
@@ -760,6 +876,15 @@ export class HttpKbProvider implements MemoryProvider {
   async capabilitiesBody(): Promise<Record<string, unknown>> {
     const body = await this.fetchCapabilitiesBody();
     return body ?? (defaultCapabilities() as unknown as Record<string, unknown>);
+  }
+
+  /**
+   * One authenticated request, never answered from a local store: the check
+   * `apra-fleet kb-setup` runs after setting up a member. Throws what a KB call
+   * would (E-KB-HTTP-AUTH, HTTP_<status>, E-KB-HTTP-UNREACHABLE).
+   */
+  async verifyAuth(): Promise<void> {
+    await this.request<unknown>('GET', '/api/kb/query', undefined, { limit: '1' });
   }
 
   /**

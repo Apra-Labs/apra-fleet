@@ -27,6 +27,12 @@ describe('secret_delivery_unavailable classification', () => {
         assert.equal(isAuthDispatchError(secretDeliveryError()), false);
     });
 
+    test('a refused {{secret.NAME}} (reason secret_refused) is non-retryable too', () => {
+        const refused = new AgentDispatchError('[Command Failed] [FAIL] E-SECRET-NOT-FOUND: Credential "X" not found.', { details: { reason: 'secret_refused', code: 'E-SECRET-NOT-FOUND' } });
+        assert.equal(isNonRetryableDispatchError(refused), true);
+        assert.equal(isAuthDispatchError(refused), false);
+    });
+
     test('a transient reason stays retryable (no over-classification)', () => {
         assert.equal(isNonRetryableDispatchError(busyError()), false);
     });

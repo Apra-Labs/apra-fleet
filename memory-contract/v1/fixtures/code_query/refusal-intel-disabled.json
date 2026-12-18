@@ -6,7 +6,7 @@
     "query": "exampleFn"
   },
   "error": {
-    "message": "E-CODE-INTEL-DISABLED: Code intelligence is disabled (provider 'none'), so code_query cannot be answered. Remediation: Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory') for this member, or set \"provider\" in the code-intelligence config.json (apra-fleet install), then retry.",
+    "message": "E-CODE-INTEL-DISABLED: Code intelligence is disabled (provider 'none'), so code_query cannot be answered. Remediation: Pick a provider: update_member code_intel_provider ('gitnexus' or 'codebase-memory') for this member, or set \"provider\" to 'gitnexus' in ~/.apra-fleet/data/code-intelligence/config.json on the host that runs this apra-fleet server, then retry.",
     "thrown": true
   },
   "expected_error_code": "E-CODE-INTEL-DISABLED",

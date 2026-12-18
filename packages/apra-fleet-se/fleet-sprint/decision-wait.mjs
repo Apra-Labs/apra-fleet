@@ -105,11 +105,12 @@
 // `bd human respond` command an operator runs, so the bead state is identical:
 //   - while the run is waiting: the wait is woken at once, resumes the run
 //     once and applies it;
-//   - while the run is running: the runner calls applyRecordedAnswers() inside
-//     its next beads sync bracket (the start of the next cycle, after the
-//     bracket's pull), which writes the `bd human respond` / `bd note`
-//     commands and pushes once, all inside that bracket and under the dolt
-//     push mutex -- never a free-standing push overlapping a phase's own.
+//   - while the run is running: the runner calls applyRecordedAnswers() at
+//     the start of the next Develop round or cycle, whichever comes first,
+//     inside a beads sync bracket opened for it (after the bracket's pull);
+//     it writes the `bd human respond` / `bd note` commands and pushes once,
+//     all inside that bracket and under the dolt push mutex -- never a
+//     free-standing push overlapping a phase's own.
 // An apply error surfaces in the log and in the published 'decisions' state
 // (answerErrors), not through the route; the decision stays pending so it can
 // be answered again.
@@ -642,8 +643,9 @@ export function createDecisionWait({
         /**
          * Applies the answers recorded while the run was running, and pushes
          * once when any applied. The runner calls this INSIDE an open beads
-         * sync bracket (after its pull); this is the only place a mid-run
-         * answer's bd writes and push happen. Returns the applied records.
+         * sync bracket (after its pull) at the start of every Develop round
+         * and every cycle; this is the only place a mid-run answer's bd
+         * writes and push happen. Returns the applied records.
          */
         async applyRecordedAnswers() {
             if (waiting || queued.size === 0) return [];
@@ -747,7 +749,7 @@ export function createDecisionWait({
             }
             queued.set(decisionId, { answer: text, recordedAt: new Date(now()).toISOString() });
             answerErrors.delete(decisionId);
-            log(`Decision ${decisionId}: answer recorded; it is applied ${waiting ? 'now (the paused run is woken)' : 'in the next beads sync bracket'}.`);
+            log(`Decision ${decisionId}: answer recorded; it is applied ${waiting ? 'now (the paused run is woken)' : 'at the start of the next Develop round or cycle'}.`);
             publish(waiting ? PAUSED_AWAITING_DECISION : 'running');
             if (wake) wake();
             return { status: 'recorded', decisionId, released: [] };

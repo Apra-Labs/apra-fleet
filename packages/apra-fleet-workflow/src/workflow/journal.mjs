@@ -148,6 +148,7 @@ export function resolveJournalWritePath(opts, runId) {
  *   merged `activity:start` + `activity:end` record for the last time that
  *   key completed (successfully or not -- callers decide whether a
  *   non-success record counts as a replay hit).
+ *   Agent records carry `totalCost` for all attempts of that call.
  *
  *   (apra-fleet-unw2.13, N5) For `command()` calls, this merged record
  *   carries a `failSoft` boolean (persisted verbatim from the
@@ -203,10 +204,25 @@ export async function loadJournal(filePath) {
             const startRec = startsById.get(rec.id);
             const replayKey = rec.replayKey || (startRec && startRec.replayKey);
             if (replayKey) {
-                // Last one wins: if the same key was resumed/replayed more
-                // than once across multiple crash/resume cycles, the most
-                // recent completion is what should be trusted.
-                completedByKey.set(replayKey, { ...startRec, ...rec });
+                const completed = { ...startRec, ...rec };
+                if (completed.type === 'agent') {
+                    const previous = completedByKey.get(replayKey);
+                    const cost = typeof completed.cost === 'number' ? completed.cost : null;
+                    if (completed.replayed) {
+                        // Older replay rows only store the final attempt's cost.
+                        const previousTotal = previous?.success ? previous.totalCost : null;
+                        if (completed.totalCost === undefined) {
+                            completed.totalCost = previousTotal ?? cost;
+                        }
+                    } else {
+                        const repair = previous && completed.runId === previous.runId
+                            && completed.repairAttempt === previous.repairAttempt + 1;
+                        const earlierCost = repair ? previous.totalCost : null;
+                        completed.totalCost = earlierCost == null ? cost : earlierCost + (cost ?? 0);
+                    }
+                }
+                // Use the latest completion for the replay result.
+                completedByKey.set(replayKey, completed);
             }
         }
     }

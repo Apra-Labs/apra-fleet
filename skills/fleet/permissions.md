@@ -37,11 +37,11 @@ Tags determine the primary mode and grant additional tool scopes:
 ### Profile Composition
 
 1. Load **base profile**: base-dev or base-reviewer depending on primary mode
-2. Load **stack profiles**: detect package.json, requirements.txt, go.mod, etc.; merge matching profiles keyed by the primary mode
+2. Load **stack profiles**: detect package.json, requirements.txt, go.mod, etc. in the work folder, and package.json, pyproject.toml, Cargo.toml, go.mod, pom.xml, build.gradle, composer.json, .sln/.csproj one folder down (skipping dot-folders and dependency/build folders); add declared stacks (`stacks` input, kept in the ledger, or a checked-in `.fleet/stacks.json` `{"stacks":["node"]}`). A declared stack whose main tool is missing on the member fails the compose.
 3. Load **custom tag profiles**: for each non-mode tag, load tag-<name>.json and merge its permissions for the primary mode
-4. Load **ledger grants**: merge any permissions previously granted in project_folder/permissions.json
+4. Load **ledger grants**: merge any permissions previously granted in the ledger (`project_folder/permissions.json`, or the member's default ledger in the fleet data dir when `project_folder` is omitted)
 
-All merges are additive (Set-based) - order is independent, duplicates discarded. The final allow list is delivered to the member's provider (Claude, Codex, etc.) in the provider's native config format.
+All merges are additive (Set-based) - order is independent, duplicates discarded. Under the same role a compose also keeps every allow rule the member already has (hand grants included); `reset: true` or a role/tag change replaces the list with the composed one, and the result names each removed rule. The final allow list is delivered to the member's provider (Claude, Codex, etc.) in the provider's native config format.
 
 ### Example
 
@@ -77,13 +77,13 @@ Claude denials carry `permissionMode` and `healable`:
 
 By default a complete Claude reply is a success carrying its refusals in `permissionWarning` - check it. Pass `fail_on_permission_denial: true` to execute_prompt to make any refusal fail `permission_denied` instead (fleet-sprint does; a `healable: false` refusal on a complete reply stays a warning). A max_turns / auth / server result keeps its own reason, with the refusals attached.
 
-`compose_permissions` with `dry_run: true` returns the composed allow list (JSON, nothing written) - check a grant against it before granting.
+`compose_permissions` with `dry_run: true` returns the composed allow list and the member's real one (`current_allow`; JSON, nothing written) - check a grant against them before granting.
 
-The tool validates (wildcard-matched denylist -- blocks sudo/env, `bash -c`, catch-alls and shell chaining; see [Never auto-granted](#never-auto-granted)), expands co-occurrences (docker -> docker-compose), delivers the updated config, and appends to the project ledger for future use.
+The tool validates (wildcard-matched denylist -- blocks sudo/env, `bash -c`, catch-alls and shell chaining; see [Never auto-granted](#never-auto-granted)), expands co-occurrences (docker -> docker-compose), delivers the updated config, and appends to the ledger (the member's default one without `project_folder`) for future use.
 
 ## Role switch
 
-When a member's primary mode changes (e.g., from doer to reviewer), re-run `compose_permissions` with the updated `role` or `tags`.
+When a member's primary mode changes (e.g., from doer to reviewer), re-run `compose_permissions` with the updated `role` or `tags`. The allow list is reset to the new role's policy plus the ledger grants; the rules removed are named in the result.
 
 ## Never auto-granted
 

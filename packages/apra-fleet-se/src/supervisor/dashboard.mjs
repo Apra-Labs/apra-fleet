@@ -543,7 +543,12 @@ const SPRINT_STOP_SCRIPT = `
                 return { status: res.status, json: json };
             });
         }).then(function (r) {
-            if (r.status === 200) {
+            var refused = r.status === 200 && r.json && r.json.audit && r.json.audit.killRefused;
+            if (refused) {
+                // Released, but the process was not confirmed as this sprint's
+                // and so was not killed: say so instead of 'Stopped.'.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the process was NOT killed: ' + refused; }
+            } else if (r.status === 200) {
                 if (resultEl) { resultEl.style.color = '#22c55e'; resultEl.textContent = 'Stopped.'; }
                 if (section) section.remove();
             } else {
@@ -596,7 +601,7 @@ const SPRINT_STOP_SCRIPT = `
  * old reservation is gone either way and a further click on either would only
  * ever 404.
  */
-const SPRINT_RESTART_SCRIPT = `
+export const SPRINT_RESTART_SCRIPT = `
     ${formatStopError.toString()}
     ${formatLaunchError.toString()}
     document.addEventListener('click', function (ev) {
@@ -627,6 +632,11 @@ const SPRINT_RESTART_SCRIPT = `
                 return;
             }
             var audit = (r.json && r.json.audit) || {};
+            if (audit.killRefused) {
+                // The old process may still be running: never relaunch beside it.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart stopped: the old reservation is released, but its process was NOT killed: ' + audit.killRefused; }
+                return;
+            }
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];
             var members = Array.isArray(audit.members) ? audit.members : [];
             // Every root, comma-joined: a sprint launched on several Backlog
@@ -663,6 +673,12 @@ const SPRINT_RESTART_SCRIPT = `
             var body = { issue: issue, members: members, branch: branch, base: base };
             if (goal) body.goal = goal;
             if (sprintName) body.name = sprintName;
+            // The original launch's budgets, so the restart does not fall
+            // back to the engine defaults.
+            if (Number.isInteger(audit.maxCycles)) body.maxCycles = audit.maxCycles;
+            if (Number.isInteger(audit.dispatchTimeoutS)) body.dispatchTimeoutS = audit.dispatchTimeoutS;
+            if (typeof audit.tierPolicy === 'string' && audit.tierPolicy) body.tierPolicy = audit.tierPolicy;
+            if (audit.tierOverrides && typeof audit.tierOverrides === 'object' && !Array.isArray(audit.tierOverrides)) body.tierOverrides = audit.tierOverrides;
             fetch('/api/sprints', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -1389,7 +1405,8 @@ export function createDashboard(deps = {}) {
     const listAllBeads = deps.listAllBeads ?? bdListAllBeadsWithClosed;
     // Persisted terminal run-state lookup (verdict + PR-not-opened marker for a
     // sprint that already finished); injectable for tests.
-    const hasTerminalState = deps.hasTerminalState ?? defaultHasTerminalState;
+    const hasTerminalState = deps.hasTerminalState
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, undefined, reservedAt));
     // apra-fleet-3i3.2: best-effort per-sprint metadata (branch/goal/member
     // roles). Defaults to reading branch/goal straight off the ledger entry
     // (which now persists them -- see ledger.mjs) when the caller injects
@@ -1594,7 +1611,7 @@ export function createDashboard(deps = {}) {
 
             let terminal = null;
             try {
-                const st = hasTerminalState(entry.sprintId, entry.branch ?? null);
+                const st = hasTerminalState(entry.sprintId, entry.branch ?? null, entry.reservedAt);
                 if (st && typeof st === 'object') terminal = terminalInfoFromState(st);
             } catch (err) {
                 logError(`[dashboard] terminal-state lookup failed for sprint '${entry.sprintId}':`, err);

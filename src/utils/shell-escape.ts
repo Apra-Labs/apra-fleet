@@ -25,22 +25,16 @@ export function escapeShellArg(s: string): string {
 }
 
 /**
- * Escape a string for safe use inside double-quoted Unix shell arguments.
- * Escapes: $ ` " \ ! (characters with special meaning inside double quotes).
+ * Escape a literal for double-quoted arguments in non-interactive Unix shells.
  */
 export function escapeDoubleQuoted(s: string): string {
-  return s
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, '\\$')
-    .replace(/`/g, '\\`')
-    .replace(/!/g, '\\!');
+  return escapeForDoubleQuotes(s, false);
 }
 
 /**
  * Escape a literal value for embedding inside "..." in a member-bound command.
  * POSIX: backslash, ", $ and backtick are live inside double quotes. `!` is
- * deliberately NOT escaped (unlike escapeDoubleQuoted): history expansion is
+ * deliberately left literal: history expansion is
  * off in the non-interactive shells commands run in, so `\!` would stay a
  * literal backslash + `!` and corrupt the path. PowerShell: backtick, ", $ (and
  * the curly double quotes U+201C..U+201E, which PowerShell treats as quotes)

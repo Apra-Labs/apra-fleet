@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { killOwned } from './helpers/owned-pids.mjs';
 
 // Carry-over regression guard (recurrence of an earlier closed fix): the
 // supervisor booted against a fleet whose registry is EMPTY must serve
@@ -201,7 +202,10 @@ describe(
             let launched = null;
             try { launched = JSON.parse(launch.body); } catch { /* asserted below */ }
             if (launched && launched.pid) {
-                cleanups.push(async () => { try { process.kill(launched.pid, 'SIGKILL'); } catch { /* gone */ } });
+                // The sprint child may have exited by cleanup time, and its pid may
+                // then belong to an unrelated process: killOwned checks that first.
+                const recordedAt = Date.now();
+                cleanups.push(async () => { killOwned(launched.pid, recordedAt); });
             }
             assert.equal(launch.status, 201, `launch must be accepted (gates passed): ${launch.body}`);
             assert.doesNotMatch(launch.body, /fleet member list unavailable|backlog member is not ready|not yet ensured/);

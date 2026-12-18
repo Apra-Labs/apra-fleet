@@ -107,7 +107,7 @@ describe('ModelStore', () => {
     const choice = resolveEmbeddingModel({ path: folder, pooling: 'cls' }, vi.fn()) as EmbeddingModelChoice;
     const download = fakeDownload(bodies);
     const state = await new ModelStore({ modelsDir: tmp, download }).ensure(choice);
-    expect(state).toMatchObject({ state: 'ready', dir: folder });
+    expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: folder });
     expect(download).not.toHaveBeenCalled();
   });
 

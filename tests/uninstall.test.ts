@@ -29,8 +29,15 @@ vi.mock('../src/os/windows-command.js', () => ({
     : null),
   planEnv: (plan: { env: Record<string, string> }) => ({ ...plan.env }),
 }));
-vi.mock('../src/cli/install.js', () => ({
+vi.mock('../src/cli/install.js', async (importOriginal) => ({
+  agentInstallRecordPath: (await importOriginal<typeof install>()).agentInstallRecordPath,
   isApraFleetRunning: vi.fn().mockReturnValue(false),
+  // The agent files install.ts ships into a provider's agents folder.
+  loadAgentAssets: vi.fn().mockReturnValue([
+    { relPath: 'doer.md', content: '' },
+    { relPath: '_shared/role-rules.md', content: '' },
+    { relPath: 'schemas/verdict.json', content: '' },
+  ]),
 }));
 vi.mock('node:readline/promises', () => ({
   createInterface: vi.fn(),
@@ -68,17 +75,15 @@ describe('uninstall', () => {
       mgr.unregister.mockResolvedValue(undefined);
       mgr.stop.mockResolvedValue(true);
     }
-    // Mirrors the default fs mock below: every path exists EXCEPT the
-    // fleet-supervisor registrations.
+    // Mirrors the default fs mock below, which has no supervisor registrations.
     mcpSvcMgr.isInstalled.mockResolvedValue(true);
     supervisorSvcMgr.isInstalled.mockResolvedValue(false);
     vi.spyOn(os, 'homedir').mockReturnValue(home);
     vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     
-    // Default mocks for fs. Every path "exists" EXCEPT the fleet-supervisor
-    // service registrations, so the default scenario (and the byte-for-byte
-    // dry-run fixture) sees no supervisor unit on any host OS.
-    vi.spyOn(fs, 'existsSync').mockImplementation((p: any) => !isSupervisorRegistrationPath(p));
+    // The default dry-run fixture has no supervisor registration or PM agent record.
+    vi.spyOn(fs, 'existsSync').mockImplementation(p =>
+      !isSupervisorRegistrationPath(p) && !path.basename(String(p)).startsWith('agent-install-record-'));
     // ...and no ApraFleetSupervisor scheduled task on win32 (schtasks /Query
     // exits non-zero for a missing task).
     vi.mocked(execFileSync).mockImplementation(((cmd: string, args?: readonly string[]) => {
@@ -249,6 +254,35 @@ describe('uninstall', () => {
     } finally {
       process.exitCode = prevExit;
     }
+  });
+
+  it.each([
+    ['--skill', ['--skill', 'flet']],
+    ['--skill', ['--skill=']],
+    ['--skill', ['--skill']],
+    ['--skill', ['--skill=pm=extra']],
+    ['--skill', ['--skill', 'fleet', '--skill', 'all']],
+    ['--llm', ['--llm', 'cluade']],
+    ['--llm', ['--llm=']],
+    ['--llm', ['--llm']],
+    ['--llm', ['--llm', '--yes']],
+    ['--llm', ['--llm=claude=extra']],
+  ] as const)('rejects malformed %s in %j before uninstalling', async (flag, args) => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const prevExit = process.exitCode;
+    onTestFinished(() => { process.exitCode = prevExit; });
+    process.exitCode = undefined;
+
+    await runUninstall(['--force', '--yes', ...args]);
+
+    expect(fs.rmSync).not.toHaveBeenCalled();
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.stop).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.unregister).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining(flag));
   });
 
   it('cleans up settings keys', async () => {
@@ -454,28 +488,102 @@ describe('uninstall', () => {
     expect(out).toContain(`${config.GATEWAY_HOME_DIR}: fleet-gateway settings and signing keys (kept;`);
   });
 
-  it('removes PM agent files (agentsDir) for claude PM uninstall', async () => {
+  it('removes only the shipped PM agent files for claude PM uninstall, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { claude: { skill: 'all' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
 
     await runUninstall(['--skill', 'pm', '--yes']);
 
-    expect(fs.rmSync).toHaveBeenCalledWith(
-      expect.stringMatching(/[\\/]agents$/),
-      expect.objectContaining({ recursive: true, force: true })
-    );
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.claude/agents also holds the user's own agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+    expect(rmCalls.filter(p => p.startsWith(agentsDir + path.sep))).toHaveLength(3);
   });
 
-  it('does not remove agentsDir for providers with no agent files (codex, copilot)', async () => {
+  it('removes PM agent records for all uninstalled providers on full uninstall', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' }, agy: { skill: 'pm' } },
+    }));
+    vi.spyOn(fs, 'existsSync').mockImplementation(p => !isSupervisorRegistrationPath(p));
+
+    await runUninstall(['--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0]);
+    expect(rmCalls).toContain(install.agentInstallRecordPath('claude'));
+    expect(rmCalls).toContain(install.agentInstallRecordPath('agy'));
+  });
+
+  it('clears only the selected PM agent record, even if its agents directory is already missing', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' }, agy: { skill: 'all' } },
+    }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir;
+    vi.spyOn(fs, 'existsSync').mockImplementation(p => p !== agentsDir && !isSupervisorRegistrationPath(p));
+    const claudeRecord = install.agentInstallRecordPath('claude');
+    const agyRecord = install.agentInstallRecordPath('agy');
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'pm', '--dry-run']);
+    expect(fs.rmSync).not.toHaveBeenCalled();
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'fleet']);
+    const rmCalls = () => vi.mocked(fs.rmSync).mock.calls.map(c => c[0]);
+    expect(rmCalls()).not.toContain(claudeRecord);
+    expect(rmCalls()).not.toContain(agyRecord);
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'pm']);
+    expect(rmCalls()).toContain(claudeRecord);
+    expect(rmCalls()).not.toContain(agyRecord);
+  });
+
+  it('removes an emptied _shared/ or schemas/ subfolder but keeps one with user files', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' } }
+    }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
+    const schemasDir = path.join(agentsDir, 'schemas');
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) =>
+      p.toString() === schemasDir ? ['my-schema.json'] : []) as any);
+
+    await runUninstall(['--skill', 'pm', '--yes']);
+
+    const rmdirCalls = vi.mocked(fs.rmdirSync).mock.calls.map(c => c[0].toString());
+    expect(rmdirCalls).toContain(path.join(agentsDir, '_shared'));
+    expect(rmdirCalls).not.toContain(schemasDir);
+    expect(rmdirCalls).not.toContain(agentsDir);
+  });
+
+  it('removes the Codex role agents by their installed .toml names, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { codex: { skill: 'pm' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('codex').agentsDir!;
+    expect(agentsDir).toBe(path.join(path.dirname(config.getProviderInstallConfig('codex').settingsFile), 'agents'));
 
     await runUninstall(['--llm', 'codex', '--skill', 'pm', '--yes']);
 
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
-    expect(rmCalls.some(p => p.endsWith('agents'))).toBe(false);
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.toml'));
+    expect(rmCalls).not.toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.codex/agents also holds the user's own Codex agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+  });
+
+  it('does not remove agentsDir for providers with no agent files (copilot)', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { copilot: { skill: 'pm' } }
+    }));
+
+    await runUninstall(['--llm', 'copilot', '--skill', 'pm', '--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls.some(p => p.endsWith('agents') || p.includes(`agents${path.sep}`))).toBe(false);
   });
 
   it('does not remove agentsDir when only fleet skills are requested', async () => {

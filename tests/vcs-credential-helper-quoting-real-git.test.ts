@@ -133,8 +133,13 @@ function legacyValue(d: Dialect, env: NodeJS.ProcessEnv, home: string): string {
   return `${h}/.fleet-git-credential-github${d.helperExt}`;
 }
 
+// Every test here spawns real bash/git/powershell (powershell starts are the
+// slowest); the vitest 5 s default is exposed on a loaded Windows CI runner, so
+// give the real-process work an explicit, fail-fast-but-roomy budget.
+const REAL_GIT_TEST_TIMEOUT_MS = 30_000;
+
 for (const d of DIALECTS) {
-  describe.skipIf(!d.available)(`[${d.name}] dispatch prefix with an awkward home path`, () => {
+  describe.skipIf(!d.available)(`[${d.name}] dispatch prefix with an awkward home path`, { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
     for (const h of HOMES) {
       it(`git authenticates through the member helper when the home holds ${h.what}`, () => {
         const { env } = envFor(h.dir);
@@ -152,7 +157,7 @@ for (const d of DIALECTS) {
     }
   });
 
-  describe.skipIf(!d.available)(`[${d.name}] legacy global helper cleanup removes only fleet's own value`, () => {
+  describe.skipIf(!d.available)(`[${d.name}] legacy global helper cleanup removes only fleet's own value`, { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
     it('an operator value on the SAME key survives; the empty reset stays while it is there', () => {
       const { env, home } = envFor("o'brien smith");
       const key = 'credential.https://github.com.helper';
@@ -199,7 +204,7 @@ for (const d of DIALECTS) {
   });
 }
 
-describe.skipIf(BASH === null)('[posix] mixed legacy + member-scoped labels on one scope', () => {
+describe.skipIf(BASH === null)('[posix] mixed legacy + member-scoped labels on one scope', { timeout: REAL_GIT_TEST_TIMEOUT_MS }, () => {
   it('a legacy push helper is used first, not hidden by a newer member-scoped label', () => {
     const { env } = envFor('mixed');
     const cmds = getOsCommands('linux');

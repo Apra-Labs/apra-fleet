@@ -7,6 +7,7 @@ import { loadPrivateKey, verifyAppConnectivity } from '../services/github-app.js
 import { setGitHubApp } from '../services/git-config.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { credentialResolve } from '../services/credential-store.js';
+import { toolRefusal } from './credential-store-set.js';
 import { FLEET_DIR } from '../paths.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
@@ -19,7 +20,7 @@ export const setupGitAppSchema = z.object({
 
 export type SetupGitAppInput = z.infer<typeof setupGitAppSchema>;
 
-export async function setupGitApp(input: SetupGitAppInput): Promise<string> {
+export async function setupGitApp(input: SetupGitAppInput): Promise<string | { text: string; isError: true }> {
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} token in private_key_path if present
   let keyPath = input.private_key_path;
   let tempKeyPath: string | undefined;
@@ -28,7 +29,7 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string> {
   if (tokenMatch) {
     const entry = credentialResolve(tokenMatch.name, '*');
     if (!entry) return `❌ Credential "${tokenMatch.name}" not found. Run credential_store_set first.`;
-    if ('denied' in entry) return `❌ ${entry.denied}`;
+    if ('denied' in entry) return toolRefusal(`[FAIL] ${entry.denied}`);
     if ('expired' in entry) return `❌ ${entry.expired}`;
     if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);
     const resolved = entry.plaintext;

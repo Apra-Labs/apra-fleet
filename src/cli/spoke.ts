@@ -10,8 +10,8 @@
  *    a relayed request (via RelayStrategy, see relay-context.ts) and
  *    resolve the correlated result delivered back over its own stream.
  *
- * Reads hub-credentials.json (written by `apra-fleet join <token>`,
- * src/cli/join.ts) -- `apra-fleet join` must run first.
+ * Reads hub-credentials.json in the shape of a retired join flow
+ * (hubUrl + jwt); credentials from `apra-fleet join --key` do not apply.
  *
  * `originMemberId` (which hub member this machine acts AS when
  * ORIGINATING a relayed request) is deliberately an explicit required
@@ -108,7 +108,8 @@ const realDeps: SpokeDeps = {
   readCredentials(): HubCredentials | null {
     if (!fs.existsSync(HUB_CREDENTIALS_PATH)) return null;
     try {
-      return JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+      const creds = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+      return typeof creds?.hubUrl === 'string' && typeof creds.jwt === 'string' ? creds : null;
     } catch {
       return null;
     }
@@ -140,7 +141,7 @@ export interface SpokeHandle {
 export function runSpoke(originMemberId: string, deps: SpokeDeps = realDeps): SpokeHandle | null {
   const credentials = deps.readCredentials();
   if (!credentials) {
-    deps.onLog('No hub credentials found. Run `apra-fleet join <token>` first.');
+    deps.onLog('No hub credentials found (hub-credentials.json with hubUrl and jwt).');
     return null;
   }
 
