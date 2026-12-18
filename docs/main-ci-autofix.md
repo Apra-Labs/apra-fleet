@@ -67,10 +67,16 @@ wrong or, through text in logs, code or commit messages, manipulated.
    never see it.
 2. On Linux the agent runs as a separate unprivileged user without sudo,
    docker, cron or at, in its own home (a copy of the checkout, logs and
-   prompt). Before the agent starts, the job checks as that user that it can
-   read neither the runner's temp dir nor its workspace, cannot write the
-   runner's command files, and has no sudo or docker; any failure stops the
-   job. The login token reaches it through the environment, never on a command
+   prompt). The hosted image ships world-writable trees (`/opt`,
+   `/usr/share`, the tool cache, a PATH entry) where the agent could plant a
+   binary the runner later executes, so before the user exists the job removes
+   world-write everywhere except sticky directories such as `/tmp`. Before the
+   agent starts, the job checks as that user that it can read neither the
+   runner's temp dir nor its workspace, cannot write the runner's command
+   files, any PATH directory, `node`, `git`, or anything under `/opt`, `/usr`,
+   `/etc`, `/var/lib` or `/home` outside its own home, and has no sudo or
+   docker; any failure stops the job. After the agent, runner-side commands
+   use system paths only and a private copy of `node` made before it ran. The login token reaches it through the environment, never on a command
    line. Every process it started is killed (and checked gone) before
    packaging. Packaging reads the agent's files and runs `git format-patch`
    AS the agent user (with signatures, hooks and external diff disabled), with
@@ -86,13 +92,16 @@ wrong or, through text in logs, code or commit messages, manipulated.
    interprets differently): no change under `.github/`, `scripts/ci/`,
    `.claude/`, `.husky/`, `.vscode/`, `.devcontainer/` or any `.git` path, and
    none to `CHANGELOG.md`, `.gitmodules`, `.gitattributes`, `CODEOWNERS`,
-   `CLAUDE.md`, `AGENTS.md`, `AGY.md`, `.mcp.json` or `.npmrc`; paths are
+   `CLAUDE.md`, `AGENTS.md`, `AGY.md`, `.mcp.json`, `.npmrc`, `.lfsconfig`,
+   any `.gitattributes`, or the test runner and lane selection
+   (`scripts/run-all-tests.mjs`, `scripts/test-lanes.mjs`); paths are
    ASCII without control characters; only regular files (no new
    executables, symlinks or submodules, no mode changes); no binary files; at
    most 20 files and 600 changed lines; ASCII-only added lines; no
    credential-shaped strings in the change or its commit messages; no merge
-   commits. Changes to `package.json` or `package-lock.json` pass but are
-   listed as warnings in the PR body. Tests feed it crafted patches that hide forbidden changes behind
+   commits. Changes to `package.json`, `package-lock.json`, other `scripts/`
+   files (build, release) and `tsconfig`/`vitest` config pass but are listed
+   as warnings in the PR body. Tests feed it crafted patches that hide forbidden changes behind
    rename/copy headers, mismatched `---`/`+++` paths, headerless hunks, quoted
    or spaced paths, CRLF sections and mode lines
    (`tests/main-guard-validate.test.ts`).
@@ -105,8 +114,9 @@ wrong or, through text in logs, code or commit messages, manipulated.
    permission; that keeps a push touching `.github/workflows/` impossible even
    if every check above failed.
 5. All agent text (report, refusal reasons) is size-capped, secret-scanned,
-   and posted with @mentions and closing keywords (including `owner/repo#N`
-   and URL forms) defused, so it can neither ping anyone nor close issues.
+   and posted with @mentions and closing keywords (including `owner/repo#N`,
+   URL and `GH-N` forms, and HTML entities or comments that could re-form them)
+   defused, so it can neither ping anyone nor close issues.
    The secret scan is pattern-based and best-effort; it is a second line
    behind keeping secrets away from the agent in the first place.
 6. Claim and daily-cap markers only count when posted by

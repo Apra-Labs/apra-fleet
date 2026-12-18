@@ -248,6 +248,14 @@ jobs:
             # out of its reach. Checked below; the job fails closed if not.
             home="/home/${AGENT_USER}"
             chmod 750 "$HOME"
+            # The hosted image ships world-writable trees (/opt, /usr/share,
+            # the tool cache, a PATH entry): an agent could plant a binary the
+            # runner later executes. Remove world-write (except sticky dirs
+            # such as /tmp) before the agent user exists.
+            sudo find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune \
+              -o -perm -0002 ! -perm -1000 ! -type l -exec chmod o-w {} + 2>/dev/null || true
+            # Runner-side checks after the agent use a private node it cannot touch.
+            cp "$(command -v node)" "$RUNNER_TEMP/autofix/tools/node"
             sudo useradd --create-home --shell /bin/bash "$AGENT_USER"
             for f in /etc/cron.deny /etc/at.deny; do echo "$AGENT_USER" | sudo tee -a "$f" >/dev/null; done
             sudo cp -a "$GITHUB_WORKSPACE" "$home/work"
@@ -261,6 +269,12 @@ jobs:
             asagent test -w "$(dirname "$GITHUB_ENV")" && bad="$bad command-files-writable"
             asagent sudo -n true 2>/dev/null && bad="$bad has-sudo"
             asagent docker info >/dev/null 2>&1 && bad="$bad has-docker"
+            IFS=: read -ra path_dirs <<<"$PATH"
+            for p in "${path_dirs[@]}" "$(command -v node)" "$(command -v git)" /opt /usr/local /usr/share; do
+              [ -e "$p" ] && asagent test -w "$p" && bad="$bad writable:$p"
+            done
+            w="$(sudo -u "$AGENT_USER" -H find /opt /usr /etc /var/lib /home -xdev -path "/home/${AGENT_USER}" -prune -o \( -type f -o -type d \) -writable ! -perm -1000 -print -quit 2>/dev/null || true)"
+            [ -n "$w" ] && bad="$bad writable:$w"
             if [ -n "$bad" ]; then echo "::error::agent user isolation check failed:$bad"; exit 1; fi
             { echo "AGENT_WORK=$home/work"; echo "AGENT_IN=$home/in"; echo "AGENT_OUT=$home/out"; } >> "$GITHUB_ENV"
           else
@@ -314,6 +328,7 @@ jobs:
               bash "$home/agent.sh"
             rc=$?
             set -e
+            export PATH=/usr/sbin:/usr/bin:/sbin:/bin
             # Nothing the agent started may outlive its step.
             for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$AGENT_USER" || true; pgrep -u "$AGENT_USER" >/dev/null || break; sleep 1; done
             if pgrep -u "$AGENT_USER" >/dev/null; then echo "::error::agent processes survived; refusing to continue"; exit 1; fi
@@ -327,6 +342,8 @@ jobs:
         run: |
           set -uo pipefail
           d="$RUNNER_TEMP/autofix"
+          # Linux: system tools only, and the private node copied before the agent ran.
+          if [ "$RUNNER_OS" = "Linux" ]; then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; NODE="$d/tools/node"; else NODE=node; fi
           mkdir -p "$d/upload"
           # Everything under the agent's directories is agent-controlled. On
           # Linux it is only ever read AS the agent user, with the output
@@ -339,7 +356,7 @@ jobs:
             }
             killagent || { echo "::error::agent processes survived; not packaging or uploading"; exit 1; }
             asagent() { sudo -u "$AGENT_USER" -H "$@"; }
-            readout() { sudo -u "$AGENT_USER" -H head -c "$2" -- "$AGENT_OUT/$1" 2>/dev/null; }
+            readout() { sudo -u "$AGENT_USER" -H timeout 10 head -c "$2" -- "$AGENT_OUT/$1" 2>/dev/null; }
           else
             asagent() { "$@"; }
             readout() { local f="$AGENT_OUT/$1"; [ -f "$f" ] && [ ! -L "$f" ] && head -c "$2" -- "$f"; }
@@ -347,7 +364,7 @@ jobs:
           G=(git -C "$AGENT_WORK" -c core.hooksPath=/dev/null -c core.fsmonitor=false
              -c format.signature= -c format.signatureFile=/dev/null -c format.headers=
              -c diff.external= -c diff.noprefix=false -c core.attributesFile=/dev/null)
-          scan="node $d/tools/main-guard-validate.mjs text"
+          scan="$NODE $d/tools/main-guard-validate.mjs text"
           verdict="$(readout verdict.txt 64 | tr -d '[:space:]' || true)"
           case "$verdict" in fixed|infrastructure|gave_up) ;; *) verdict="gave_up" ;; esac
           echo "$verdict" > "$d/upload/verdict.txt"

@@ -35,13 +35,13 @@ export const MAX_TEXT_LINES = 400;
  */
 const FORBIDDEN_PATH = [
   /^\.github(\/|$)/i, /(^|\/)\.git(\/|$)/i, /^scripts\/ci(\/|$)/i,
-  /^CHANGELOG\.md$/i, /^\.gitmodules$/i, /(^|\/)CODEOWNERS$/i, /^\.gitattributes$/i,
+  /^CHANGELOG\.md$/i, /^\.gitmodules$/i, /(^|\/)CODEOWNERS$/i, /(^|\/)\.gitattributes$/i, /^\.lfsconfig$/i,
   /^(CLAUDE|AGENTS|AGY)\.md$/i, /^\.claude(\/|$)/i, /^\.mcp\.json$/i,
-  /^\.husky(\/|$)/i, /(^|\/)\.npmrc$/i, /^\.vscode(\/|$)/i, /^\.devcontainer(\/|$)/i,
+  /^\.husky(\/|$)/i, /^scripts\/(test-lanes|run-all-tests)\.mjs$/i, /(^|\/)\.npmrc$/i, /^\.vscode(\/|$)/i, /^\.devcontainer(\/|$)/i,
 ];
 
-/** Paths whose change is allowed but called out in the PR (dependencies, npm scripts). */
-const NOTEWORTHY_PATH = [/(^|\/)package(-lock)?\.json$/i];
+/** Paths whose change is allowed but called out in the PR (dependencies, build, test and release scripts). */
+const NOTEWORTHY_PATH = [/(^|\/)package(-lock)?\.json$/i, /^scripts\//i, /(^|\/)(tsconfig[^/]*|vitest\.config\.[^/]+)$/i];
 
 /** Credential shapes that must never reach a pushed commit or a posted comment. */
 export const SECRET_PATTERNS = [
@@ -67,7 +67,10 @@ export function scanText(text) {
 export function sanitizeText(text) {
   let s = String(text ?? '').replace(/\r/g, '');
   s = s.split('\n').slice(0, MAX_TEXT_LINES).join('\n').slice(0, MAX_TEXT_CHARS);
+  // HTML entities and comments could re-form a mention or reference once rendered.
+  s = s.replace(/&(?=#|[a-z][a-z0-9]*;)/gi, '&amp;').replace(/<!--/g, '&lt;!--');
   s = s.replace(/@(?=[A-Za-z0-9_-])/g, '@ ');
+  s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)GH-(?=\d)/gi, '$1$3GH- ');
   s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)([\w.-]+\/[\w.-]+)?#(?=\d)/gi, '$1$3$4# ');
   s = s.replace(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)(\s*:?\s*)(https?:\/\/\S+\/(issues|pull)\/\d+)/gi, '$1$3<$4>');
   return s;
@@ -163,7 +166,7 @@ export function validateApplied(g, limits = {}) {
   if (added.some((l) => /[^\x00-\x7F]/.test(l))) reasons.push('non-ASCII characters in added lines (CLAUDE.md: ASCII only)');
   for (const name of scanText(added.join('\n'))) reasons.push(`possible secret in the change: ${name}`);
   for (const name of scanText(g.messages)) reasons.push(`possible secret in a commit message: ${name}`);
-  const warnings = files.filter((f) => NOTEWORTHY_PATH.some((re) => re.test(f))).map((f) => `changes ${f} (dependencies or npm scripts): review it closely`);
+  const warnings = files.filter((f) => NOTEWORTHY_PATH.some((re) => re.test(f))).map((f) => `changes ${f} (dependencies, build, test or release configuration): review it closely`);
   return { ok: reasons.length === 0, reasons: [...new Set(reasons)], warnings, files, changedLines };
 }
 

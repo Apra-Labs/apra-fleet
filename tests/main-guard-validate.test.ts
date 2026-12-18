@@ -108,7 +108,8 @@ describe('main-guard gate on the applied result', () => {
 
   it('refuses the gate itself, agent instruction files and checkout-time config', () => {
     const paths = ['scripts/ci/main-guard-validate.mjs', 'CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.mcp.json',
-      '.gitattributes', '.husky/pre-commit', '.npmrc', 'packages/x/.npmrc', '.vscode/tasks.json', '.devcontainer/devcontainer.json'];
+      '.gitattributes', '.husky/pre-commit', '.npmrc', 'packages/x/.npmrc', '.vscode/tasks.json', '.devcontainer/devcontainer.json',
+      'src/.gitattributes', '.lfsconfig', 'scripts/test-lanes.mjs', 'scripts/run-all-tests.mjs'];
     for (const f of paths) write(f, 'x\n');
     commitAll();
     const forbidden = gate().reasons.filter((r: string) => r.startsWith('forbidden path')).length;
@@ -130,6 +131,10 @@ describe('main-guard gate on the applied result', () => {
     const r = gate();
     expect(r.ok).toBe(true);
     expect(r.warnings.join(' ')).toMatch(/package\.json/);
+    write('scripts/build-sea.mjs', 'x\n'); write('vitest.config.ts', 'x\n'); commitAll();
+    const r2 = gate();
+    expect(r2.ok).toBe(true);
+    expect(r2.warnings.join(' ')).toMatch(/scripts\/build-sea\.mjs.*vitest\.config\.ts/);
   });
 
   it('refuses secrets in the change or in a commit message, and non-ASCII added lines', () => {
@@ -165,6 +170,10 @@ describe('main-guard text gate', () => {
     expect(sanitizeText('Fixes #12, closes: #3, resolved #9')).toBe('Fixes # 12, closes: # 3, resolved # 9');
     expect(sanitizeText('Fixes https://github.com/o/r/issues/7')).toBe('Fixes <https://github.com/o/r/issues/7>');
     expect(sanitizeText('Fixes Apra-Labs/apra-fleet#12')).toBe('Fixes Apra-Labs/apra-fleet# 12');
+    expect(sanitizeText('Closes GH-12')).toBe('Closes GH- 12');
+    expect(sanitizeText('cc &#64;octocat, Fixes &#35;12')).toBe('cc &amp;#64;octocat, Fixes &amp;#35;12');
+    expect(sanitizeText('Fixes #<!-- -->12')).toBe('Fixes #&lt;!-- -->12');
+    expect(sanitizeText('a & b <b>c</b>')).toBe('a & b <b>c</b>');
     expect(sanitizeText('a\r\nb')).toBe('a\nb');
     expect(sanitizeText('x'.repeat(50000)).length).toBe(20000);
     expect(sanitizeText('l\n'.repeat(1000)).split('\n').length).toBe(400);
