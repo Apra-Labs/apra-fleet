@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { FLEET_DIR } from './test-helpers.js';
-import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, readGitSecretNames } from '../src/services/credential-store.js';
 import { setupGitApp } from '../src/tools/setup-git-app.js';
 const GIT_CONFIG_PATH = path.join(FLEET_DIR, 'git-config.json');
 const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
@@ -181,6 +181,15 @@ describe('setupGitApp', () => {
     expect(tmpAfter.length).toBe(tmpBefore.length);
 
     credentialDelete('TEST_PEM');
+  });
+
+  it('records a {{secret.NAME}} private key as git-backing, so the cloud upload keeps it on the device', async () => {
+    credentialSet('APP_KEY_PEM', testPrivateKey, true, 'allow');
+    mockVerify.mockResolvedValue({ ok: true, appName: 'fleet-app', orgName: 'TestOrg' });
+    await setupGitApp({ app_id: '12345', private_key_path: '{{secret.APP_KEY_PEM}}', installation_id: 99999 });
+    expect(readGitSecretNames()).toContain('APP_KEY_PEM');
+    credentialDelete('APP_KEY_PEM');
+    expect(readGitSecretNames()).not.toContain('APP_KEY_PEM');
   });
 
   it('returns error when {{secret.NAME}} credential is not found for private_key_path', async () => {
