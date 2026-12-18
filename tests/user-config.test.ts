@@ -284,4 +284,13 @@ describe('cloud.deviceSync switch', () => {
       expect(cloudDeviceSyncSwitchOn()).toBe(false);
     }
   });
+
+  it('keeps cloud.changeChannel as given (the sync validates it), next to deviceSync', () => {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { deviceSync: true, changeChannel: 'ws' } }));
+    expect(loadUserConfig().cloud).toEqual({ deviceSync: true, changeChannel: 'ws' });
+    _resetCache();
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { changeChannel: 'bogus' } }));
+    expect(loadUserConfig().cloud?.changeChannel).toBe('bogus');
+    expect(cloudDeviceSyncSwitchOn()).toBe(false);
+  });
 });

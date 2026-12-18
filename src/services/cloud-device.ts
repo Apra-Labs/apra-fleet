@@ -8,7 +8,11 @@
  *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
- *    {facts?, health?} -> {serverTime, ignored?, minAgentVersion?}.
+ *    {facts?, health?} -> {serverTime, changeSeq?, ignored?, minAgentVersion?}.
+ *    pingIntervalSec? (the websocket ping period) goes to onPingInterval on
+ *    every good reply, absent included, so the sync can fall back to its default.
+ *    changeSeq goes to the cloud device sync (onChangeSeq), which uses it
+ *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
  *    heartbeat then falls back to the body that cloud accepts (see
@@ -336,6 +340,10 @@ export interface HeartbeatDeps {
   now?(): number;
   /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
   timeoutMs?: number;
+  /** The reply's changeSeq, raw (the cloud device sync validates it). Never sends anything itself. */
+  onChangeSeq?(changeSeq: unknown): void;
+  /** The reply's pingIntervalSec, raw and possibly undefined, on every good reply. */
+  onPingInterval?(pingIntervalSec: unknown): void;
 }
 
 export interface HeartbeatHandle {
@@ -349,15 +357,20 @@ async function discardBody(response: Response): Promise<void> {
   try { await response.body?.cancel(); } catch { /* already consumed or none */ }
 }
 
-/** The `ignored` list of a tolerant cloud's reply, or [] (any other field is ignored). */
-async function readIgnored(response: Response): Promise<string[]> {
+/**
+ * The reply fields the device reads, from one read of the body: the `ignored`
+ * list of a tolerant cloud ([] when absent) and changeSeq (raw). Any other
+ * field is ignored.
+ */
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; pingIntervalSec: unknown }> {
   try {
-    if (typeof response.json !== 'function') return [];
+    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined, pingIntervalSec: undefined };
     const body = await response.json();
-    const ignored = body && typeof body === 'object' ? (body as { ignored?: unknown }).ignored : undefined;
-    return Array.isArray(ignored) ? ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; pingIntervalSec?: unknown } : {};
+    const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    return { ignored, changeSeq: o.changeSeq, pingIntervalSec: o.pingIntervalSec };
   } catch {
-    return [];
+    return { ignored: [], changeSeq: undefined, pingIntervalSec: undefined };
   }
 }
 
@@ -474,7 +487,13 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(`HTTP ${response.status}`);
         return;
       }
-      const ignored = await readIgnored(response);
+      const { ignored, changeSeq, pingIntervalSec } = await readReply(response);
+      if (changeSeq !== undefined && deps.onChangeSeq) {
+        try { deps.onChangeSeq(changeSeq); } catch { /* never fails the beat */ }
+      }
+      if (deps.onPingInterval) {
+        try { deps.onPingInterval(pingIntervalSec); } catch { /* never fails the beat */ }
+      }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
       if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
@@ -516,7 +535,13 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
   try { await beat(); } catch { /* never fails the caller */ }
 }
 
-export const realHeartbeatDeps = (log: (msg: string) => void): HeartbeatDeps => ({
+export const realHeartbeatDeps = (
+  log: (msg: string) => void,
+  onChangeSeq?: (changeSeq: unknown) => void,
+  onPingInterval?: (pingIntervalSec: unknown) => void,
+): HeartbeatDeps => ({
+  ...(onChangeSeq ? { onChangeSeq } : {}),
+  ...(onPingInterval ? { onPingInterval } : {}),
   fetch: (...a) => globalThis.fetch(...a),
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,

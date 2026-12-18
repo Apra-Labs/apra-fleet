@@ -22,7 +22,7 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete, manifestPolicy } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, manifestPolicy, type CloudSecretEntry, type CloudSecretStore } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -1232,7 +1232,7 @@ function localRecordForCloud(name: string): { createdAtMs: number; network_polic
   return { createdAtMs: Number.isFinite(t) ? t : 0, network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*', ...(rec.migratedFrom ? { migratedFrom: rec.migratedFrom } : {}) };
 }
 
-type PolicyRank = 'allow' | 'confirm' | 'deny';
+export type PolicyRank = 'allow' | 'confirm' | 'deny';
 const POLICY_RANK: Record<PolicyRank, number> = { allow: 0, confirm: 1, deny: 2 };
 
 function asPolicyRank(p: unknown): PolicyRank | undefined {
@@ -1267,6 +1267,23 @@ export function intersectMembers(a: string[] | '*', b: string[] | '*'): string[]
   return a.filter((m) => b.includes(m));
 }
 
+/**
+ * What the cloud side gives one manifest entry, before any local limit: the
+ * stricter of the manifest's policy and the policy this device uploaded the
+ * secret with (deny > confirm > allow), and the manifest's member scope
+ * intersected with the uploaded members. The one place this is combined:
+ * resolve (cloudWinner) enforces it and the sync logs it.
+ */
+export function cloudSidePolicy(store: CloudSecretStore, entry: CloudSecretEntry): { policy: PolicyRank; members: string[] | '*' } {
+  const uploaded = store.uploadedPolicy(entry.id);
+  const fromManifest = manifestPolicy(entry);
+  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
+  return {
+    policy: POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest,
+    members: intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*'),
+  };
+}
+
 type CloudWinner =
   | { kind: 'value'; plaintext: string; meta: CredentialMeta }
   | { kind: 'expired'; meta: CredentialMeta; expiresAt: string }
@@ -1297,14 +1314,11 @@ function cloudWinner(name: string): CloudWinner | undefined {
   }
   const { entry, value } = hit;
   if (local && local.createdAtMs >= entry.updatedAt) return undefined;
-  // The cloud side: the manifest's policy and scope (absent policy -> confirm,
-  // unknown -> deny), tightened further by what this device uploaded it with.
-  const uploaded = store.uploadedPolicy(entry.id);
-  const fromManifest = manifestPolicy(entry);
-  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
-  const cloudPolicy = POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest;
-  const policy = stricterNetworkPolicy(local, cloudPolicy);
-  const cloudScope = intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*');
+  // The cloud side: the manifest's policy and scope (absent or unknown -> deny,
+  // absent scope -> nobody), tightened further by what this device uploaded it with.
+  const cloud = cloudSidePolicy(store, entry);
+  const policy = stricterNetworkPolicy(local, cloud.policy);
+  const cloudScope = cloud.members;
   const meta: CredentialMeta = {
     name,
     scope: 'session',

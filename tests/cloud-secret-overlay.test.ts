@@ -61,7 +61,7 @@ let store: CloudSecretStore;
 const detachFile = () => cloudDetachedPath();
 
 function entry(over: Partial<CloudSecretEntry> = {}): CloudSecretEntry {
-  return { id: `sid-${name}`, name, kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: Date.now(), ...over };
+  return { id: `sid-${name}`, name, kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: Date.now(), networkPolicy: 'confirm', deviceLinked: true, members: [], ...over };
 }
 
 /** Makes `e` the cloud manifest and holds `value` for it. */
@@ -120,12 +120,19 @@ describe('cloud and local: the newer wins', () => {
   const cmd = (n: string, member = 'any-member') => resolveCommandSecret(n, member);
   const plain = async (n: string) => ((await cmd(n)) as { plaintext: string }).plaintext;
 
-  it('a cloud-only secret with no policy or scope fields (older cloud) resolves for commands: scope session (memory), confirm (runs as allow), all members', async () => {
+  it('a cloud-only secret resolves for commands: scope session (memory), confirm (runs as allow), all members of a device-linked secret', async () => {
     cloudHas(entry());
     const r = (await cmd(name)) as { plaintext: string; meta: Record<string, unknown> };
     expect(r.plaintext).toBe(CLOUD_VALUE);
     expect(r.meta).toMatchObject({ scope: 'session', network_policy: 'allow', migratedFrom: 'confirm', allowedMembers: '*', source: 'cloud' });
     expect(lookupServerSecret(name)).toMatchObject({ status: 'ok', value: CLOUD_VALUE });
+  });
+
+  it('a cloud entry without policy or scope fields fails closed: deny, and no member may use it', async () => {
+    cloudHas(entry({ networkPolicy: undefined, deviceLinked: undefined, members: undefined }));
+    expect(await resolveCommandSecret(name, 'm1')).toEqual({ denied: expect.stringContaining('Allowed: none') });
+    cloudHas(entry({ networkPolicy: undefined }));
+    expect(await resolveCommandSecret(name, 'm1')).toMatchObject({ meta: { network_policy: 'deny' } });
   });
 
   it('local newer than the cloud: local wins; cloud newer: cloud wins; a tie keeps local', async () => {

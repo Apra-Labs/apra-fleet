@@ -78,8 +78,9 @@ function newStore(): CloudSecretStore {
 function deps(up: DeviceUploader | null, over: Partial<CloudSecretSyncDeps> = {}): CloudSecretSyncDeps {
   return {
     fetch: (...a) => globalThis.fetch(...a),
-    // A socket that never opens: no automatic pull, so each test drives one
-    // pull (manifest + upload pass) at a time with handle.pull().
+    // A socket that never opens: no pong, so the only automatic pull is the
+    // one at start; each test then drives one pull (manifest + upload pass)
+    // at a time with handle.pull().
     openSocket: () => ({ send: () => {}, close: () => {} }),
     readCredentials: () => creds,
     store,
@@ -108,7 +109,7 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
 async function start(up: DeviceUploader | null = uploader()): Promise<CloudSecretSyncHandle> {
   handle = startCloudSecretSync(deps(up));
   await until(() => cloud.hits.health >= 1);
-  await handle.pull();
+  await handle.firstPull;
   return handle;
 }
 
@@ -175,7 +176,7 @@ describe('secret upload: the happy path', () => {
     expect(state.secrets.uploaded[id]).toEqual({ name: 'DEPLOY_KEY', networkPolicy: 'allow', members: '*', own: true });
   });
 
-  it('is idempotent: later signals send nothing more', async () => {
+  it('is idempotent: later pulls send nothing more', async () => {
     credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
     await start();
     const n = cloud.writes.length;
@@ -298,7 +299,18 @@ describe('a secret that backs a git credential stays local', () => {
 });
 
 describe('failure paths keep the local copy', () => {
-  it('403 workspace_locked: nothing more is sent, everything stays; the next signal after unlock uploads', async () => {
+  it('a 429 on a value call during the pass (refresh or read-back) ends it as throttled: nothing more is sent, the next local copy stays, the sync backs off', async () => {
+    credentialSet('T429_A', `${VALUE}-a`, true, 'allow');
+    credentialSet('T429_B', `${VALUE}-b`, true, 'allow');
+    cloud.faults.push({ route: 'value', mode: 'status', status: 429, code: 'throttled' });
+    await start();
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).toContain('T429_B');
+    expect(logs).toContain('cloud upload: the cloud answered 429; the rest waits for the backoff');
+    expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
+  });
+
+  it('403 workspace_locked: nothing more is sent, everything stays; the next pull after unlock uploads', async () => {
     agents = [localAgent('alice')];
     credentialSet('A_KEY', VALUE, true, 'allow');
     credentialSet('B_KEY', VALUE, true, 'allow');
@@ -844,7 +856,7 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     expect(await resolveCommandSecret('BOTH', 'carol')).toHaveProperty('denied');
   });
 
-  it('a policy tightened in the dashboard takes effect at the changed signal, without a restart', async () => {
+  it('a policy tightened in the dashboard takes effect at the next changeSeq pull, without a restart', async () => {
     dash('d6', 'TIGHTEN_CLOUD', { networkPolicy: 'allow' });
     handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
     await until(() => store.lookup('TIGHTEN_CLOUD').status === 'found' && (store.lookup('TIGHTEN_CLOUD') as { value?: string }).value !== undefined);
@@ -858,41 +870,46 @@ describe('manifest policy and scope apply to every cloud secret', () => {
     expect(cloud.hits.health).toBe(1);
   });
 
-  it('logs the signal, the new manifest and each secret change (names, ids, policies; never the value); nothing per-secret when unchanged', async () => {
+  it('logs the changeSeq difference, the new manifest and each secret change (names, ids, policies; never the value); nothing per-secret when unchanged', async () => {
     dash('d10', 'OBSERVED', { networkPolicy: 'allow' });
     handle = startCloudSecretSync(deps(null, { openSocket: realOpenSocket }));
     await until(() => logs.some((l) => l.startsWith('cloud secret OBSERVED (d10) added: policy allow, members all')));
     expect(logs.some((l) => /^cloud secret sync: new manifest [0-9a-f]{32} \(1 secrets\)$/.test(l))).toBe(true);
+    await until(() => cloud.hits.pongs >= 1);
+    await handle.pull();
     const mark = logs.length;
     (cloud.secrets.get('d10') as any).networkPolicy = 'deny';
-    cloud.signal('secrets');
+    cloud.signal();
     await until(() => logs.some((l) => l === 'cloud secret OBSERVED (d10): policy changed from allow to deny'));
     const after = logs.slice(mark);
-    expect(after[0]).toBe('cloud secret sync: changed signal received (scope secrets)');
+    expect(after[0]).toBe(`cloud secret sync: changeSeq ${cloud.changeSeq()} (from the pong) differs from the last handled ${cloud.changeSeq() - 1}; pulling in 0s`);
     expect(after.filter((l) => l.startsWith('cloud secret sync: new manifest '))).toHaveLength(1);
-    // A signal with nothing changed: one 304 line, no per-secret lines.
+    // A changeSeq move with nothing in the manifest changed: one 304 line, no per-secret lines.
     const mark2 = logs.length;
-    cloud.signal('secrets');
+    cloud.signal();
     await until(() => logs.slice(mark2).includes('cloud secret sync: manifest unchanged (304)'));
     await handle.pull();
     expect(logs.slice(mark2).filter((l) => l.startsWith('cloud secret OBSERVED'))).toHaveLength(0);
     // Members and removal.
     (cloud.secrets.get('d10') as any).deviceLinked = false;
     (cloud.secrets.get('d10') as any).members = [];
-    cloud.signal('secrets');
+    cloud.signal();
     await until(() => logs.includes('cloud secret OBSERVED (d10): members changed from all to none'));
     cloud.secrets.delete('d10');
-    cloud.signal('weird scope!');
+    cloud.signal();
     await until(() => logs.includes('cloud secret OBSERVED (d10) removed'));
-    expect(logs).toContain('cloud secret sync: changed signal received (scope other)');
     expect(logs.join('\n')).not.toContain(VALUE);
+    expect(logs.join('\n')).not.toContain(FAKE_CREDENTIAL);
   });
 
-  it('an older cloud without the fields: confirm (runs as allow with the confirm marker), every member', async () => {
+  it('a manifest without the policy and scope fields fails closed: no member may use it, logged once per secret', async () => {
     cloud.setLegacyManifest(true);
     dash('d7', 'LEGACY', {});
     await start(null);
-    expect(await resolveCommandSecret('LEGACY', 'x')).toMatchObject({ meta: { network_policy: 'allow', migratedFrom: 'confirm', allowedMembers: '*' } });
+    expect(await resolveCommandSecret('LEGACY', 'x')).toEqual({ denied: expect.stringContaining('Allowed: none') });
+    await handle!.pull();
+    expect(logs.filter((l) => l === 'cloud secret LEGACY: the cloud sent no network policy; treated as deny')).toHaveLength(1);
+    expect(logs.filter((l) => l === 'cloud secret LEGACY: the cloud sent no member scope; no member may use it')).toHaveLength(1);
   });
 
   it('an unknown policy value is deny and logged once (the value not printed); a malformed scope allows nobody', async () => {
@@ -957,7 +974,7 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(logs.join('\n')).toContain('but more than one member of this device in the workspace matches its name');
   });
 
-  it('bootstrap unreadable (503): stays denied with one log line; the next reconnect reads it again', async () => {
+  it('bootstrap unreadable (503): stays denied with one log line; the pass after a restart reads it again', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
     memberScoped('MISS_M', ['m-alice']);
@@ -971,6 +988,50 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(await resolveCommandSecret('MISS_M', 'alice')).toMatchObject({ plaintext: VALUE });
   });
 
+  it('bootstrap reply over the size cap: logged as too large, not as HTTP 200; stays denied', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    memberScoped('BIG_M', ['m-alice']);
+    cloud.faults.push({ route: 'bootstrap', mode: 'oversize' });
+    await start();
+    expect(rec().cloudId).toBeUndefined();
+    expect(await resolveCommandSecret('BIG_M', 'alice')).toHaveProperty('denied');
+    expect(logs.filter((l) => l.includes('could not read the workspace members (the reply was larger than 1048576 bytes)'))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('could not read the workspace members (HTTP 200)'))).toBe(false);
+  });
+
+  it('a member renamed or removed here loses its cloud id at the next pull: a new member of the old name gets no scope', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    memberScoped('PRUNE_M', ['m-alice']);
+    await start();
+    expect(rec()).toMatchObject({ name: 'alice', cloudId: 'm-alice' });
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    // Renamed locally: the record keeps the old name, so the id no longer maps.
+    agents = [localAgent('alice', { friendlyName: 'alice-renamed' } as Partial<Agent>)];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+    expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toHaveProperty('denied');
+    // Removed: same.
+    agents = [localAgent('alice')];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toMatchObject({ plaintext: VALUE });
+    agents = [];
+    await handle!.pull();
+    expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
+  });
+
+  it('a 429 on the bootstrap read ends the pass as throttled: no repository or secret is sent after it', async () => {
+    agents = [localAgent('alice', { gitRepos: ['https://github.com/example-org/example-repo.git'] } as Partial<Agent>)];
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE });
+    credentialSet('AFTER_429', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 429, code: 'throttled' });
+    await start();
+    expect(cloud.writes.filter((w) => w.route === 'repositories' || w.route === 'secrets')).toHaveLength(0);
+    expect(localNames()).toContain('AFTER_429');
+    expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
+  });
+
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
@@ -979,7 +1040,7 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(rec().cloudId).toBe('m-f');
   });
 
-  it('a members changed signal refreshes the list (no restart); a secrets signal does not read it', async () => {
+  it('a changeSeq-triggered pull refreshes the member list (no restart); a manual pull does not read it', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-far', { id: 'm-far', friendlyName: 'alice', deviceId: 'dev-other' });
     memberScoped('LATER_M', ['m-new']);
@@ -987,13 +1048,10 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     await until(() => cloud.hits.bootstrap === 1 && rec()?.refused === 'name_taken');
     await until(() => store.lookup('LATER_M').status === 'found');
     expect(await resolveCommandSecret('LATER_M', 'alice')).toHaveProperty('denied');
-    const manifests = cloud.hits.manifest;
-    cloud.signal('secrets');
-    await until(() => cloud.hits.manifest > manifests);
     await handle.pull();
     expect(cloud.hits.bootstrap).toBe(1);
     cloud.members.set('m-new', { id: 'm-new', friendlyName: 'alice', deviceId: FAKE_DEVICE });
-    cloud.signal('members');
+    cloud.signal();
     await until(() => rec()?.cloudId === 'm-new');
     expect(cloud.hits.bootstrap).toBe(2);
     expect(await resolveCommandSecret('LATER_M', 'alice')).toMatchObject({ plaintext: VALUE });
@@ -1020,6 +1078,7 @@ describe('no value at rest or in logs', () => {
     }
     expect(fs.readFileSync(path.join(dataDir, 'credentials.json'), 'utf-8')).not.toContain(MARK);
     expect(logs.join('\n')).not.toContain(MARK);
+    expect(logs.join('\n')).not.toContain(FAKE_CREDENTIAL);
   });
 });
 

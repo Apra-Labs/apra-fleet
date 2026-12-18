@@ -214,6 +214,49 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
+  it('hands the reply changeSeq to onChangeSeq (with the ignored list read from the same body); a throw there never fails the beat', async () => {
+    let seq = 4;
+    const fetchMock = vi.fn().mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: seq++, ignored: ['x.y'] }) }));
+    const { deps, log } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onChangeSeq = (n) => { got.push(n); if (got.length === 2) throw new Error('boom'); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(got).toEqual([4, 5, 6]);
+    expect(log.mock.calls.map((c) => c[0])).toEqual(['cloud heartbeat: the cloud ignored x.y']);
+    hb.stop();
+  });
+
+  it('hands the reply pingIntervalSec to onPingInterval raw, absent included; not on a failed beat', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 120 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 'x' }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ pingIntervalSec: 90 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onPingInterval = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(got).toEqual([120, 'x', undefined]);
+    hb.stop();
+  });
+
+  it('a reply without changeSeq, or a failed beat, calls no onChangeSeq', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ changeSeq: 9 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const onChangeSeq = vi.fn();
+    deps.onChangeSeq = onChangeSeq;
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onChangeSeq).not.toHaveBeenCalled();
+    hb.stop();
+  });
+
   it('tolerates a reply that is not JSON', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } });
     const { deps, log } = makeFullDeps(fetchMock);
