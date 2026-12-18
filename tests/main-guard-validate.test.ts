@@ -166,7 +166,7 @@ describe('main-guard text gate', () => {
   });
 
   it('defuses mentions and closing keywords, and caps the size', () => {
-    expect(sanitizeText('cc @kumaakh and @Apra-Labs/team')).toBe('cc @ kumaakh and @ Apra-Labs/team');
+    expect(sanitizeText('cc @someone and @Apra-Labs/team')).toBe('cc @ someone and @ Apra-Labs/team');
     expect(sanitizeText('Fixes #12, closes: #3, resolved #9')).toBe('Fixes # 12, closes: # 3, resolved # 9');
     expect(sanitizeText('Fixes https://github.com/o/r/issues/7')).toBe('Fixes <https://github.com/o/r/issues/7>');
     expect(sanitizeText('Fixes Apra-Labs/apra-fleet#12')).toBe('Fixes Apra-Labs/apra-fleet# 12');
