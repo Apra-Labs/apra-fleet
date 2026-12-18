@@ -654,6 +654,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           if (applyCloudName(state, agents, a, cur.friendlyName) !== 'failed') {
             rec.version = cur.version;
             rec.cloudName = cur.friendlyName;
+          } else {
+            // The registry could not take the workspace's newer name: the local
+            // name is not sent again over it (no PATCH per pass); the row is
+            // applied again at the next change marker, which clears this.
+            rec.renameRefused = { name: a.friendlyName, code: 'registry_write_failed' };
           }
           return save(state) ? 'done' : 'stopped';
         }

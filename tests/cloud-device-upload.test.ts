@@ -1296,6 +1296,44 @@ describe('member renames, both ways, by cloud id', () => {
     } finally { credentialDelete('GHOST_ONLY'); }
   });
 
+  it('an unreadable credential store refuses every dashboard rename (fail closed)', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader({ localSecretMembers: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } }), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    const m = cloud.members.get(rec().cloudId!)!;
+    m.friendlyName = 'anything'; m.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('member alice was renamed to anything in the workspace, but a local secret')));
+    expect(agents[0].friendlyName).toBe('alice');
+  });
+
+  it('a local secret limit is matched ignoring case: a limit "Alice" still refuses renaming "alice"', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader({ localSecretMembers: () => [['Alice']] }), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    const m = cloud.members.get(rec().cloudId!)!;
+    m.friendlyName = 'other'; m.version = 2;
+    cloud.signal();
+    await until(() => logs.some((l) => l.includes('member alice was renamed to other in the workspace, but a local secret')));
+    expect(agents[0].friendlyName).toBe('alice');
+  });
+
+  it('409 stale with a dashboard rename the registry cannot take: the local name is not sent again each pass', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader({ renameLocal: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } })));
+    await handle.firstPull;
+    await until(() => rec()?.cloudId !== undefined);
+    rename('alice2');
+    cloud.faults.push({ route: 'memberPatch', mode: 'concurrent-rename', friendlyName: 'from-dash' });
+    await handle!.pull();
+    await handle!.pull();
+    await handle!.pull();
+    expect(patches()).toHaveLength(1);
+    expect(cloud.members.get(rec().cloudId!)!.friendlyName).toBe('from-dash');
+  });
+
   it('a name the cloud stores in another spelling is taken as its word: one PATCH, then nothing more', async () => {
     const id = await linkedAlice();
     rename('alice2');
