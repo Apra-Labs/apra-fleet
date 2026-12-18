@@ -34,6 +34,7 @@ import {
   KEY_REFRESH_INTERVAL_MS,
   MAX_LIFETIME_MS,
   createCommandVerifier,
+  NonceReplayedError,
   validCommandKeys,
   type CommandKey,
   type CommandRegistry,
@@ -267,7 +268,7 @@ export class FileNonceStore implements NonceStore {
     const next = new Map<string, number>();
     for (const [n, until] of this.entries) if (until >= now) next.set(n, until);
     if (st.ok) for (const [n, until] of st.entries) next.set(n, Math.max(until, next.get(n) ?? 0));
-    if (st.ok && next.has(nonce)) throw new Error('nonce already recorded');
+    if (st.ok && next.has(nonce)) throw new NonceReplayedError();
     next.set(nonce, keepUntil);
     writeAtomic(this.file, Object.fromEntries(next));
     this.quarantineUntil = 0;

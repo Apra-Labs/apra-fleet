@@ -10,6 +10,7 @@ import {
   generateSprintNameV1Args,
   strictBase64,
   KEY_REFRESH_INTERVAL_MS,
+  NonceReplayedError,
   type CommandKey,
   type CommandRegistry,
   type NonceStore,
@@ -314,6 +315,8 @@ describe('device state', () => {
     expect(await verifier([a.key], { nonces: store }).verifyCommand(signed(a.priv, bodyFor(a.key.kid, { targetDeviceId: 'x' })))).toEqual({ ok: false, code: 'wrong_device' });
     expect(await verifier([a.key], { nonces: store }).verifyCommand(signed(a.priv, bodyFor(a.key.kid)))).toEqual({ ok: false, code: 'replay_store_unavailable' });
     expect(() => store.add('n', NOW + 1, NOW)).toThrow();
+    // The store check comes before the command checks: an unknown command is still refused as the store.
+    expect(await verifier([a.key], { nonces: store }).verifyCommand(signed(a.priv, bodyFor(a.key.kid, { cmd: 'nope' })))).toEqual({ ok: false, code: 'replay_store_unavailable' });
     const later = NOW + NONCE_QUARANTINE_MS;
     const fresh = signed(a.priv, bodyFor(a.key.kid, { issuedAt: later, expiresAt: later + 60_000 }));
     expect((await verifier([a.key], { nonces: store, now: later }).verifyCommand(fresh)).ok).toBe(true);
@@ -346,8 +349,14 @@ describe('device state', () => {
     s2.add('B', NOW + 100_000, NOW);
     expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf-8'))).sort()).toEqual(['A', 'B']);
     expect(new FileNonceStore(file, NOW).has('A', NOW)).toBe(true);
-    // A nonce the other store recorded meanwhile is never recorded (and accepted) twice.
-    expect(() => s2.add('A', NOW + 100_000, NOW)).toThrow();
+    // A nonce the other store recorded meanwhile is never recorded (and accepted) twice: a replay.
+    expect(() => s2.add('A', NOW + 100_000, NOW)).toThrow(NonceReplayedError);
+    const a = newKey();
+    const cmd = signed(a.priv, bodyFor(a.key.kid));
+    const s3 = new FileNonceStore(file, NOW);
+    const s4 = new FileNonceStore(file, NOW);
+    expect((await verifier([a.key], { nonces: s3 }).verifyCommand(cmd)).ok).toBe(true);
+    expect(await verifier([a.key], { nonces: s4 }).verifyCommand(cmd)).toEqual({ ok: false, code: 'replay' });
     expect(nonceStoreFor(file, NOW)).toBe(nonceStoreFor(path.join(dir, '.', 'cloud-command-nonces.json'), NOW));
   });
 
@@ -481,6 +490,15 @@ describe('key refresh on unknown_kid', () => {
     t += 1;
     expect(await v.verifyCommand(cmd())).toEqual({ ok: false, code: 'unknown_kid' });
     expect(calls).toBe(2);
+  });
+
+  it('a flood of concurrent unknown kids at one verifier makes one refresh', async () => {
+    const a = newKey();
+    let calls = 0;
+    const v = verifier([a.key], { refreshKeys: async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return true; } });
+    const results = await Promise.all(Array.from({ length: 20 }, () => { const k = newKey(); return v.verifyCommand(signed(k.priv, bodyFor(k.key.kid))); }));
+    expect(calls).toBe(1);
+    expect(results.every((r) => !r.ok && r.code === 'unknown_kid')).toBe(true);
   });
 
   it('no refresh for a malformed payload or a body kid that differs from the payload kid', async () => {

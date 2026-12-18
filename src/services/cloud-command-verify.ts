@@ -84,6 +84,11 @@ export type RefusalCode =
 
 export type VerifyResult = { ok: true; command: CommandBody } | { ok: false; code: RefusalCode };
 
+/** Thrown by NonceStore.add when the nonce is already recorded (by another store on the same file): a replay. */
+export class NonceReplayedError extends Error {
+  constructor() { super('nonce already recorded'); this.name = 'NonceReplayedError'; }
+}
+
 /** Durable replay cache. `add` must persist before it returns, and throw when it cannot. */
 export interface NonceStore {
   /** False while the cache cannot be read or trusted (every command is then refused as replay_store_unavailable). */
@@ -279,8 +284,8 @@ export function createCommandVerifier(deps: CommandVerifierDeps): CommandVerifie
     // reopen the replay window after a restart.
     try {
       deps.nonces.add(body.nonce, body.expiresAt + CLOCK_SKEW_MS, now);
-    } catch {
-      return refuse('replay_store_unavailable', payload);
+    } catch (err) {
+      return refuse(err instanceof NonceReplayedError ? 'replay' : 'replay_store_unavailable', payload);
     }
     return { ok: true, command: body };
   }
