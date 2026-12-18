@@ -958,7 +958,7 @@ function launchWizardClient(cfg) {
     function selectionKey() { return selectedRoots.join(','); }
     function requestGeneratedName() {
         var key = selectionKey();
-        if (!key || key === generatedFor) return;
+        if (!key || key === generatedFor || typeof fetch !== 'function') return;
         generatedFor = key;
         var beads = selectedRoots.slice(0, 100).map(function (id) {
             var t = knownTasks[id] || {};

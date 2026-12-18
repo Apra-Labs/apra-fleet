@@ -190,6 +190,9 @@ export function createGenerateSprintNameCommand(deps = {}) {
         const excludeMembers = Array.isArray(ctx.excludeMembers) ? ctx.excludeMembers.filter((m) => typeof m === 'string') : [];
         const fallback = () => ({ ...defaultSprintNaming(args.beads), source: 'default' });
         if (!runPrompt) return fallback();
+        // No title to name from (e.g. the beads view is still empty): an LLM
+        // could only invent a name, so the default (the ids) answers.
+        if (!args.beads.some((b) => toPrintableAscii(b.title))) return fallback();
         const controller = new AbortController();
         let timer;
         try {

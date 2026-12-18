@@ -114,6 +114,13 @@ describe('generateSprintName -- LLM strategy and fallback', () => {
         assert.ok(seen.signal instanceof AbortSignal);
         assert.equal(seen.timeoutMs, 30_000);
     });
+    test('beads without any title skip the LLM and answer the default', async () => {
+        let calls = 0;
+        const { registry } = nameCommand(async () => { calls += 1; return GOOD_REPLY; });
+        const out = await registry.dispatch('generateSprintName', { args: { beads: [{ id: 'p-1' }, { id: 'p-2', title: '  ' }] } });
+        assert.deepEqual(out.body, { ...defaultSprintNaming([{ id: 'p-1' }, { id: 'p-2', title: '  ' }]), source: 'default' });
+        assert.equal(calls, 0);
+    });
     test('the prompt carries titles, never bead ids', () => {
         const prompt = buildSprintNamePrompt([{ id: 'zq-77x', title: 'Fix login timeout', type: 'bug', priority: 1 }]);
         assert.match(prompt, /\[bug, P1\] Fix login timeout/);

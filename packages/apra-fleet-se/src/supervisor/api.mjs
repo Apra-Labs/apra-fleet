@@ -1015,6 +1015,14 @@ export function createSprintController(deps = {}) {
         }
         const unreservable = membersListRaw !== undefined ? unreservableMemberNamesFromList(membersListRaw) : new Set();
         const union = memberUnion(members, roleMap, unreservable);
+        // The sprint's human-readable name: the request's, else one from
+        // generateSprintName (an LLM call of up to 30 s when a naming member
+        // is configured). Resolved HERE, before the stale-holder release and
+        // the overlap guards, so nothing slow sits between the guards and the
+        // ledger claim (launch() holds no lock; a slow step there would widen
+        // the window in which two overlapping launches both pass the guard).
+        // A launch refused below pays at most one cheap prompt.
+        const name = requestedName ?? await defaultNameFor(issueIds, union);
         // apra-fleet-ymf.1: issueRoots is the SPLIT array of individual ids
         // (never the raw comma-joined string) -- the same shape the CLI path
         // already feeds runner.js's targetIssues, and what the ledger schema,
@@ -1165,10 +1173,6 @@ export function createSprintController(deps = {}) {
         // agree on one identity for this launch instead of the child falling
         // back to reusing the (relaunch-shared) branch name.
         const sprintId = generateSprintId(issue);
-        // The sprint's human-readable name: the request's, else a default
-        // from the root beads (after every guard above, so a refused launch
-        // never pays for the title lookup).
-        const name = requestedName ?? await defaultNameFor(issueIds, union);
 
         // Forward the per-request goal straight into the child argv (buildSprintArgv
         // pushes `--goal <goal>` when goal !== undefined).
