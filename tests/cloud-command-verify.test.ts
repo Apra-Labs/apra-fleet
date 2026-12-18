@@ -376,6 +376,33 @@ describe('device state', () => {
     expect(readCommandKeys(creds, file)).toEqual([a.key]);
   });
 
+  it('a non-empty list whose entries are all invalid (bad SPKI, unknown alg, forged kid) keeps the stored keys, like []', async () => {
+    const a = newKey();
+    const file = commandKeysPath(dir);
+    captureCommandKeys('join', [a.key], creds, { syncOn: () => true, file });
+    const junkSpki = Buffer.from('not a key').toString('base64');
+    const allInvalid = [
+      { kid: createHash('sha256').update(Buffer.from('not a key')).digest('base64url'), alg: 'ES256', publicKey: junkSpki },
+      { ...a.key, alg: 'EdDSA' },
+      { ...newKey().key, kid: a.key.kid },
+      { kid: a.key.kid, alg: 'ES256' },
+    ];
+    expect(captureCommandKeys('bootstrap', allInvalid, creds, { syncOn: () => true, file })).toBe(false);
+    expect(readCommandKeys(creds, file)).toEqual([a.key]);
+  });
+
+  it('after a restart, a [] bootstrap still leaves the persisted keys verifying', async () => {
+    const a = newKey();
+    const dc = { server: 'https://cloud.example', workspaceId: WS, deviceId: DEV, installId: 'i', credential: 'c' };
+    captureCommandKeys('join', [a.key], dc, { syncOn: () => true, file: commandKeysPath(dir) });
+    // A new process: nothing in memory, only the files in the data dir.
+    vi.resetModules();
+    const fresh = await import('../src/services/cloud-command-state.js');
+    expect(await fresh.refreshCommandKeysFromBootstrap({ creds: dc, fetch: (async () => new Response(JSON.stringify({ commandKeys: [] }), { status: 200 })) as unknown as typeof fetch, syncOn: () => true, file: fresh.commandKeysPath(dir) })).toBe(false);
+    const v = fresh.createDeviceCommandVerifier({ syncOn: () => true, readCredentials: () => dc, dir, now: () => NOW, supervised: () => ({ [PROJ]: 3 }), commands: COMMANDS })!;
+    expect((await v.verifyCommand(signed(a.priv, bodyFor(a.key.kid)))).ok).toBe(true);
+  });
+
   it('a join reply with no valid key pins nothing', async () => {
     const file = commandKeysPath(dir);
     expect(captureCommandKeys('join', [], creds, { syncOn: () => true, file })).toBe(false);
