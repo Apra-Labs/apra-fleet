@@ -415,6 +415,13 @@ export class CloudSecretStore {
     this.hasManifest = false;
   }
 
+  /** Every value held in memory, for redacting text that leaves the device (the cloud beads snapshot). Never logged. */
+  heldValues(): string[] {
+    const out: string[] = [];
+    for (const h of this.byId.values()) if (h.value !== undefined) out.push(h.value);
+    return out;
+  }
+
   /** Test helper: how many values are held in memory. */
   heldValueCount(): number {
     let n = 0;

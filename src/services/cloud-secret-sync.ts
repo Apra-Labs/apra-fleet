@@ -46,6 +46,7 @@
  *  - pooled and live kinds are listed but not resolved (RESOLVABLE_KINDS).
  */
 import type { DeviceCredentials } from './cloud-device.js';
+import type { Agent } from '../types.js';
 import { readDeviceCredentials, readCloudError } from './cloud-device.js';
 import {
   CloudSecretStore,
@@ -64,6 +65,10 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
+import { createCloudBeadsSync, removeSpillFiles, type CloudBeadsSync } from './cloud-beads-sync.js';
+import { getStrategy } from './strategy.js';
+import { commandInWorkFolder, resolveCommandShell } from '../tools/execute-command.js';
+import { localSecretValuesForRedaction } from './credential-store.js';
 
 export { readJsonCapped };
 export {
@@ -126,6 +131,20 @@ export interface CloudSecretSyncDeps {
    * successful manifest pull. Absent: nothing is uploaded.
    */
   upload?(ctx: DeviceUploadContext): Promise<UploadOutcome>;
+  /**
+   * The cloud beads sync (cloud-beads-sync.ts): gets every beadsSeq a channel
+   * delivers and a detection with each start and periodic pull. Absent:
+   * beadsSeq is ignored.
+   */
+  beads?: CloudBeadsSync;
+  /**
+   * Told whether the cloud secret values are complete in this process: true
+   * after a manifest pull that was applied (every listed value in memory or
+   * definitively refused), false after a failed pull, a refusal or a
+   * credential change. The beads sync redacts with these values and runs no
+   * pass until they are complete.
+   */
+  onSecretsComplete?(complete: boolean): void;
 }
 
 export interface CloudSecretSyncHandle {
@@ -137,7 +156,7 @@ export interface CloudSecretSyncHandle {
   /** A changeSeq hint from any source, as a channel would deliver it (tests). */
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
-  heartbeatFeed?(changeSeq: unknown): void;
+  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown): void;
   /**
    * The authenticated heartbeat reply's channel fields, raw (channels, wsUrl,
    * pingIntervalSec): which channels run, the socket URL and the ping period.
@@ -183,6 +202,18 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   /** The credential the held manifest and values were pulled with. */
   let heldFor: string | null = null;
+  let secretsComplete = false;
+  /** The values were complete and the held manifest still has every one of them (a pull that failed changed nothing). */
+  function heldStillComplete(): boolean {
+    return secretsComplete && store.manifestKnown() && store.missingValues().length === 0;
+  }
+  function setComplete(v: boolean): void {
+    const was = secretsComplete;
+    secretsComplete = v;
+    try { deps.onSecretsComplete?.(v); } catch { /* never blocks the sync */ }
+    // Values just became complete: a beads pass that waited for them runs now.
+    if (v && !was) deps.beads?.detect();
+  }
 
   /**
    * Values pulled with another credential (a re-join, possibly to another
@@ -196,6 +227,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       tracker.reset();
       etag = null;
       store.clear();
+      setComplete(false);
     }
     heldFor = c.credential;
   }
@@ -205,6 +237,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     etag = null;
     tracker.reset();
     store.clear();
+    setComplete(false);
     deps.log(`cloud secret sync stopped: the device credential was refused (${status}); cloud secrets are not available until apra-fleet join stores a new credential`);
     for (const ch of channels) ch.refresh?.();
   }
@@ -395,7 +428,15 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
     }
     let result: PullResult;
-    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); return { kind: 'failed' }; }
+    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
+    // The beads detection rides on the start and periodic pulls (no poller of
+    // its own), and only once the secret values it strips are complete.
+    const wasComplete = secretsComplete;
+    // An applied pull makes the values complete. Any other pull (network, 429,
+    // a value that could not be fetched) never makes them complete; it keeps
+    // them complete only while the held manifest still has every value.
+    setComplete(result.kind === 'applied' || heldStillComplete());
+    if (result.kind === 'applied' && wasComplete && (reason === 'start' || reason === 'periodic')) deps.beads?.detect();
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
     // the pass and the next pull tries again.
@@ -434,7 +475,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     refuse: (c, status) => refused(c, status),
     credentialChanged: () => { void tracker.pullNow('start'); },
   };
-  let heartbeatFeed: ((changeSeq: unknown) => void) | undefined;
+  let heartbeatFeed: ((changeSeq: unknown, beadsSeq?: unknown) => void) | undefined;
   let channels: ChangeChannel[];
   if (deps.channels) {
     channels = deps.channels;
@@ -448,7 +489,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       heartbeatFeed = hb.feed;
     }
   }
-  for (const ch of channels) ch.onHint((seq) => announce(seq, ch.name));
+  // beadsSeq is a separate marker: it goes to the beads sync only and never
+  // moves the manifest pull.
+  for (const ch of channels) {
+    ch.onHint((seq, beadsSeq) => {
+      if (beadsSeq !== undefined && !stopped) { try { deps.beads?.hint(beadsSeq); } catch { /* never blocks the hint */ } }
+      announce(seq, ch.name);
+    });
+  }
 
   let pingIntervalMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
   function setPingInterval(raw: unknown): void {
@@ -497,6 +545,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     tracker.stop();
+    try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
     store.clear();
     setActiveCloudSecretStore(null);
@@ -528,7 +577,49 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
   }
 }
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecretSyncDeps => ({
+type MemberExec = (command: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+/**
+ * The beads sync's member runner: a fixed command in the member's work folder
+ * through the member's own shell. A spilled output (over the exec cap) is
+ * always deleted afterwards: it is unredacted backlog text.
+ */
+export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }> {
+  return async (agent, command, timeoutMs) => {
+    let r: { code: number | null; stdout: string; stderr: string } | undefined;
+    try {
+      r = await execFor(agent)(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
+      return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
+    }
+  };
+}
+
+/** What a beads snapshot is stripped of: every local static secret, every cloud value held, and the device credential. */
+export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
+  let values: string[] = [];
+  try { values = local(); } catch { /* the token shapes still apply */ }
+  const device = readCreds()?.credential;
+  return [...values, ...store.heldValues(), ...(device ? [device] : [])];
+}
+
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore(), secrets = { complete: false }): CloudSecretSyncDeps => ({
+  onSecretsComplete: (v) => { secrets.complete = v; },
+  beads: createCloudBeadsSync({
+    fetch: (...a) => globalThis.fetch(...a),
+    readCredentials: readDeviceCredentials,
+    log,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    listAgents: getAllAgents,
+    // bd runs in the member's work folder through the member's own shell
+    // (POSIX or PowerShell, local or remote), with fixed arguments only.
+    runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
+    secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
+    secretsReady: () => secrets.complete,
+    minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
+  }),
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),
     log,
@@ -541,7 +632,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecret
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,
-  store: new CloudSecretStore(),
+  store,
   changeChannel: loadUserConfig().cloud?.changeChannel,
   log,
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },

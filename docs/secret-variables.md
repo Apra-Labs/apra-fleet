@@ -183,6 +183,19 @@ server start; restart the server after changing it.
 - `cloud.changeChannel` in `config.json` can only narrow what the cloud offers: `"ws"` (the
   websocket ping only), `"heartbeat"` (the cloud heartbeat only, no websocket) or `"both"` (the
   default). Any other value is reported in the fleet log and the default is used.
+- Backlog snapshots for the cloud beads viewer ride on the same sync. The heartbeat reply and the
+  websocket answer also carry a beads marker; when it moves, and with each periodic pull, the
+  server asks which projects this device supervises (by cloud project id), runs `bd export` in the
+  work folder of the local member linked to that project's supervisor member (through the member's
+  own shell, after `bd dolt pull`), keeps only the project's prefix, replaces stored secret values
+  (local and cloud, and the device credential) and known token shapes with `[redacted]` (best
+  effort: text of no known shape that is not a stored value is not caught), and uploads the
+  gzipped snapshot through a short-lived upload link. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
+  (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
+  uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
+  No export runs until the cloud secret values are complete in the server. bd must match the
+  pinned version. A request for a new backlog (seed) is not run by this version: it is reported
+  as `unsupported`.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
   they are fetched again at the first pull.
 - A name in both places resolves to the newer one (the cloud's last update against the time the

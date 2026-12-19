@@ -107,12 +107,12 @@ export interface WsChannelDeps {
   now?(): number;
 }
 
-/** The websocket channel; hints are the pongs' changeSeq. */
+/** The websocket channel; hints are the pongs' changeSeq (and beadsSeq, when the pong carries it). */
 export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
   const gate = deps.gate;
   const random = deps.random ?? Math.random;
   const now = () => (deps.now ? deps.now() : Date.now());
-  let hint: ((changeSeq: unknown) => void) | null = null;
+  let hint: ((changeSeq: unknown, beadsSeq?: unknown) => void) | null = null;
   let started = false;
   let stopped = false;
   let wsUrl: string | null = null;
@@ -241,7 +241,9 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         // frame, which the cloud no longer sends) is ignored.
         if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'pong') {
           lastHintAt = now();
-          hint?.((frame as { changeSeq?: unknown }).changeSeq);
+          const f = frame as { changeSeq?: unknown; beadsSeq?: unknown };
+          if (f.beadsSeq !== undefined) hint?.(f.changeSeq, f.beadsSeq);
+          else hint?.(f.changeSeq);
         }
       },
       onEnd: (end) => {
