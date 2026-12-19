@@ -1,33 +1,48 @@
 name: Main guard - rerun, claim and autofix red main CI
 
-# When "CI - Build & Test" fails on a push to main:
+# When "CI - Build & Test" fails on a push to main, or a watched nightly
+# (NIGHTLIES below) fails on its scheduled run on main:
 #   route   -> scripts/ci/main-guard-route.mjs decides: leave macOS capacity
-#              loss to macos-capacity-retry.yml, re-run a first real failure
-#              once, or dispatch the autofix agent on the failed job's own
+#              loss to macos-capacity-retry.yml (and macOS-only regression
+#              first attempts to regression-macos-retry.yml), dispatch a
+#              nightly at once when the same job failed in its previous
+#              scheduled run, else re-run a first real failure once, then
+#              dispatch the autofix agent on the failed job's own
 #              GitHub-hosted runner (Linux first, then Windows, then macOS).
-#   claim   -> one main-red issue per red streak; skip rules and a daily cap
-#              stop double work and double spend.
+#   claim   -> one main-red issue per workflow per red streak (nightlies also
+#              labelled nightly); skip rules and separate daily caps for push
+#              and nightly dispatches stop double work and double spend.
 #   autofix -> headless Claude Code on that runner. It has NO token that can
 #              push or comment: it commits locally and writes a verdict and a
 #              report, uploaded as an artifact. On Linux it runs as a separate
-#              unprivileged user.
+#              unprivileged user. Push failures are fixed at the failing sha,
+#              nightlies at main's current head.
 #   publish -> a separate job that never runs agent code: applies the patch to
 #              a fresh checkout and validates what git APPLIED
 #              (scripts/ci/main-guard-validate.mjs, from the default branch);
 #              only then mints the App token, re-commits as the bot, pushes
-#              fix/main-ci-<run id>, opens the PR and requests review.
-#              Otherwise it flags the issue needs-human.
-# When CI on main goes green, open main-red issues are closed.
+#              fix/main-ci-<run id>, opens the PR and requests review. For a
+#              nightly it then dispatches that workflow on the fix branch.
+#              Otherwise it flags the issue needs-human (a refused workflow
+#              change is posted there as a diff for a human to apply).
+# When a watched workflow goes green on main, its own open main-red issues are
+# closed.
 # Claim protocol, safety model, owner setup and how to disable:
 # docs/main-ci-autofix.md.
 #
 # Fork-safe: workflow_run runs this file from the default branch, only for
-# push runs on main of this repository. Secrets live in two GitHub
-# Environments restricted to the main branch. Third-party actions are pinned
-# by commit SHA. The App must never be granted the `workflows` permission.
+# push and scheduled runs on main of this repository. Secrets live in two
+# GitHub Environments restricted to the main branch. Third-party actions are
+# pinned by commit SHA. The App must never be granted the `workflows`
+# permission.
 on:
   workflow_run:
-    workflows: ['CI - Build & Test']
+    # NIGHTLIES: every name here except 'CI - Build & Test' is a nightly.
+    workflows:
+      - 'CI - Build & Test'
+      - 'Regression - install/upgrade proof'
+      - 'Regression - nightly real-bd suite'
+      - 'macOS Apple silicon - full lane nightly'
     branches: [main]
     types: [completed]
 
@@ -38,11 +53,21 @@ env:
   RUN_ID: ${{ github.event.workflow_run.id }}
   RUN_URL: ${{ github.event.workflow_run.html_url }}
   RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  RUN_EVENT: ${{ github.event.workflow_run.event }}
+  RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
   HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  # The failed workflow: its name keys the issue, its file is dispatched.
+  WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+  WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+  WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+  # Hidden marker that ties an issue to one workflow (never match on titles).
+  ISSUE_MARKER: '<!-- main-guard:workflow=${{ github.event.workflow_run.name }} -->'
   # A claim older than this is stale: released and re-dispatchable.
   CLAIM_STALE_HOURS: '3'
-  # Max autofix dispatches per rolling 24h (repo variable overrides).
+  # Max autofix dispatches per rolling 24h (repo variables override): push
+  # failures of CI and nightly failures are capped separately.
   MAX_PER_DAY: ${{ vars.MAIN_AUTOFIX_MAX_PER_DAY || '3' }}
+  MAX_NIGHTLY_PER_DAY: ${{ vars.MAIN_AUTOFIX_NIGHTLY_MAX_PER_DAY || '2' }}
   # GitHub login to request review from and @mention when a human is needed.
   NOTIFY: ${{ vars.MAIN_AUTOFIX_NOTIFY }}
   CLAUDE_CODE_VERSION: '2.1.352'
@@ -53,7 +78,8 @@ jobs:
   route:
     name: route the failure
     if: >-
-      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
@@ -67,6 +93,7 @@ jobs:
       action: ${{ steps.decide.outputs.action }}
       runner: ${{ steps.decide.outputs.runner }}
       failed_jobs: ${{ steps.decide.outputs.failed_jobs }}
+      streak: ${{ steps.runs.outputs.streak }}
     steps:
       - name: Checkout the default branch (decision scripts only)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -74,16 +101,36 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci
 
+      - name: Find the previous scheduled run (nightlies only)
+        id: runs
+        if: env.RUN_EVENT == 'schedule'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=schedule&status=completed&per_page=30" \
+            --jq '[.workflow_runs[] | {id, created_at, conclusion}]' \
+            | node scripts/ci/main-guard-route.mjs runs --run-id "$RUN_ID" --created-at "$RUN_CREATED_AT"
+
       - name: Decide
         id: decide
         shell: bash
+        env:
+          PREV_RUN_ID: ${{ steps.runs.outputs.prev_run_id }}
         run: |
           set -euo pipefail
           jobs_of() { gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/$1/jobs?per_page=100" --jq '.jobs[]' | jq -s '.'; }
           jobs_of "$RUN_ATTEMPT" > "$RUNNER_TEMP/jobs.json"
           if [ "$RUN_ATTEMPT" -gt 1 ]; then jobs_of $(( RUN_ATTEMPT - 1 )) > "$RUNNER_TEMP/prev.json"; else echo '[]' > "$RUNNER_TEMP/prev.json"; fi
-          jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" '{jobs: $j[0], prevJobs: $p[0]}' \
-            | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT"
+          # A nightly's previous scheduled run, latest attempt only: a job that
+          # failed there and passed on its re-run is not a repeat.
+          if [ -n "${PREV_RUN_ID:-}" ]; then
+            gh api --paginate "repos/${GH_REPO}/actions/runs/${PREV_RUN_ID}/jobs?filter=latest&per_page=100" --jq '.jobs[]' | jq -s '.' > "$RUNNER_TEMP/night.json"
+          else
+            echo '[]' > "$RUNNER_TEMP/night.json"
+          fi
+          jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
+            '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0]}' \
+            | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT" --event "$RUN_EVENT" --workflow "$WORKFLOW_NAME"
 
       - name: Re-run the failed jobs once
         if: steps.decide.outputs.action == 'rerun'
@@ -104,6 +151,7 @@ jobs:
       group: main-autofix-claim
       cancel-in-progress: false
     permissions:
+      actions: read
       issues: write
       pull-requests: read
       contents: read
@@ -112,9 +160,13 @@ jobs:
       AUTOFIX_SWITCH: ${{ vars.MAIN_AUTOFIX }}
       RUNNER_LABEL: ${{ needs.route.outputs.runner }}
       FAILED_JOBS: ${{ needs.route.outputs.failed_jobs }}
+      STREAK: ${{ needs.route.outputs.streak }}
+      CI_WORKFLOW: 'CI - Build & Test'
     outputs:
       dispatch: ${{ steps.decide.outputs.dispatch }}
       issue: ${{ steps.decide.outputs.issue }}
+      base_sha: ${{ steps.decide.outputs.base_sha }}
+      kind: ${{ steps.decide.outputs.kind }}
     steps:
       - name: Claim and decide
         id: decide
@@ -128,27 +180,83 @@ jobs:
           now="$(date -u +%s)"
 
           gh label create main-red --color B60205 --description 'CI on main is red (tracked by main-guard)' 2>/dev/null || true
+          gh label create nightly --color 5319E7 --description 'main-guard: a nightly workflow on main is red' 2>/dev/null || true
           gh label create autofix-in-progress --color FBCA04 --description 'An autofix agent holds the claim on this main-red issue' 2>/dev/null || true
           gh label create needs-human --color D93F0B --description 'main-guard: a human action is needed' 2>/dev/null || true
 
           main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha)"
+          [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not read main's head sha"; exit 1; }
+          # Push failures are fixed at the failing sha; a nightly at main's
+          # current head (the agent first confirms the failure reproduces there).
+          if [ "$RUN_EVENT" = "schedule" ]; then kind=nightly; cap="$MAX_NIGHTLY_PER_DAY"; base_sha="$main_sha"
+          else kind=push; cap="$MAX_PER_DAY"; base_sha="$HEAD_SHA"; fi
+          export KIND="$kind"
+          out "kind=$kind"
+          out "base_sha=$base_sha"
 
-          # The oldest open main-red issue tracks the streak.
-          issue="$(gh api "repos/${GH_REPO}/issues?labels=main-red&state=open&sort=created&direction=asc&per_page=1" --jq '.[0].number // empty')"
+          # One open issue per workflow: the oldest open main-red issue this
+          # workflow opened with the hidden marker for it. CI's issues from
+          # before the marker existed (no marker at all) still count as CI's.
+          export LEGACY_OK=false; [ "$WORKFLOW_NAME" = "$CI_WORKFLOW" ] && LEGACY_OK=true
+          issue="$(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&sort=created&direction=asc&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | select(.user.login == env.MARKER_AUTHOR)
+                  | select(((.body // "") | contains(env.ISSUE_MARKER)) or (env.LEGACY_OK == "true" and ((.body // "") | contains("<!-- main-guard:workflow=") | not)))
+                  | .number' | sed -n 1p)"
           if [ -z "$issue" ]; then
-            body="$(printf 'CI on main failed twice (run + re-run) at %s.\n\nFailed run: %s\nFailed jobs: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$HEAD_SHA" "$RUN_URL" "$FAILED_JOBS")"
-            issue="$(gh api "repos/${GH_REPO}/issues" -f title="main CI red at ${short}" -f "labels[]=main-red" -f body="$body" --jq .number)"
-            echo "Opened main-red issue #$issue"
+            if [ "$kind" = "nightly" ]; then
+              title="nightly red: ${WORKFLOW_NAME}"
+              body="$(printf '%s\nNightly workflow `%s` failed on its scheduled run on main at %s (after a re-run, or in the previous scheduled run too).\n\nFailed run: %s\nFailed jobs: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$ISSUE_MARKER" "$WORKFLOW_NAME" "$HEAD_SHA" "$RUN_URL" "$FAILED_JOBS")"
+              issue="$(gh api "repos/${GH_REPO}/issues" -f title="$title" -f "labels[]=main-red" -f "labels[]=nightly" -f body="$body" --jq .number)"
+            else
+              body="$(printf '%s\nCI on main failed twice (run + re-run) at %s.\n\nFailed run: %s\nFailed jobs: %s\n\nClaim protocol: docs/main-ci-autofix.md. Before starting a fix, check this issue: an `autofix-in-progress` label or any assignee means someone already owns it.\n' "$ISSUE_MARKER" "$HEAD_SHA" "$RUN_URL" "$FAILED_JOBS")"
+              issue="$(gh api "repos/${GH_REPO}/issues" -f title="main CI red at ${short}" -f "labels[]=main-red" -f body="$body" --jq .number)"
+            fi
+            echo "Opened main-red issue #$issue for ${WORKFLOW_NAME}"
           else
-            comment "$issue" "Still red: run $RUN_URL failed again (attempt ${RUN_ATTEMPT}) at \`${HEAD_SHA}\`. Failed jobs: ${FAILED_JOBS}"
+            comment "$issue" "Still red: ${WORKFLOW_NAME} run $RUN_URL failed again (attempt ${RUN_ATTEMPT}) at \`${HEAD_SHA}\`. Failed jobs: ${FAILED_JOBS}"
           fi
           out "issue=$issue"
 
-          skip() { echo "Not dispatching: $1"; comment "$issue" "main-guard: not dispatching autofix for run $RUN_ID: $1"; exit 0; }
+          # The open fix/main-ci-<run id> PR for THIS workflow, if any. The
+          # branch names the run it fixes, and only the App can push it; a
+          # branch whose run cannot be read blocks every workflow (safe side).
+          fix_pr() {
+            local refs n id name
+            refs="$(gh api --paginate "repos/${GH_REPO}/pulls?state=open&per_page=100" \
+              --jq '.[] | select(.head.repo.full_name == env.GH_REPO and (.head.ref | startswith("fix/main-ci-"))) | "\(.number) \(.head.ref)"')"
+            while read -r n ref; do
+              [ -n "${n:-}" ] || continue
+              id="${ref#fix/main-ci-}"; name=""
+              [[ "$id" =~ ^[0-9]+$ ]] && name="$(gh api "repos/${GH_REPO}/actions/runs/${id}" --jq .name 2>/dev/null || true)"
+              if [ -z "$name" ] || [ "$name" = "$WORKFLOW_NAME" ]; then echo "$n"; return 0; fi
+            done <<<"$refs"
+          }
+          open_pr="$(fix_pr)"
+
+          # Streak alert: a nightly red on 2+ consecutive scheduled runs with no
+          # fix PR open pings a human once per streak (the issue closes on green).
+          if [ "$kind" = "nightly" ] && [ "${STREAK:-1}" -ge 2 ] && [ -z "$open_pr" ]; then
+            alerted="$(gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" \
+              --jq '.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-guard:streak-alert")) | .id' | sed -n 1p)"
+            if [ -z "$alerted" ]; then
+              who=""; [ -n "${NOTIFY:-}" ] && who="@${NOTIFY} "
+              comment "$issue" "$(printf '<!-- main-guard:streak-alert -->\n%sNightly `%s` has failed %s consecutive scheduled runs on main and no autofix PR is open. Latest: %s\n' "$who" "$WORKFLOW_NAME" "$STREAK" "$RUN_URL")"
+            fi
+          fi
+
+          skip() { echo "Not dispatching: $1"; comment "$issue" "main-guard: not dispatching autofix for ${WORKFLOW_NAME} run $RUN_ID: $1"; exit 0; }
 
           switch="$(printf '%s' "${AUTOFIX_SWITCH:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
           case "$switch" in off|false|no|0|disabled) skip "disabled (repo variable MAIN_AUTOFIX=${AUTOFIX_SWITCH})." ;; esac
-          [ "$main_sha" != "$HEAD_SHA" ] && skip "main has moved on to \`${main_sha}\`; its own CI run decides."
+          if [ "$kind" = "nightly" ]; then
+            # A nightly does not run per push, so main moving on decides
+            # nothing; only a newer green run of the same workflow on main does.
+            newer="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&status=success&per_page=20" \
+              --jq '.workflow_runs[] | select(.created_at > env.RUN_CREATED_AT) | .html_url' | sed -n 1p)"
+            [ -n "$newer" ] && skip "a newer run of ${WORKFLOW_NAME} on main already succeeded ($newer)."
+          else
+            [ "$main_sha" != "$HEAD_SHA" ] && skip "main has moved on to \`${main_sha}\`; its own CI run decides."
+          fi
 
           meta="$(gh api "repos/${GH_REPO}/issues/${issue}")"
           assignees="$(echo "$meta" | jq '.assignees | length')"
@@ -166,17 +274,23 @@ jobs:
             gh api -X DELETE "repos/${GH_REPO}/issues/${issue}/labels/autofix-in-progress" >/dev/null 2>&1 || true
           fi
 
-          open_pr="$(gh api --paginate "repos/${GH_REPO}/pulls?state=open&per_page=100" \
-            --jq '.[] | select(.head.repo.full_name == env.GH_REPO and (.head.ref | startswith("fix/main-ci-"))) | .number' | head -1)"
-          [ -n "$open_pr" ] && skip "autofix PR #$open_pr is still open; review or close it first."
+          [ -n "$open_pr" ] && skip "autofix PR #$open_pr for ${WORKFLOW_NAME} is still open; review or close it first."
 
+          # Separate daily caps: the marker's first line carries kind=push or
+          # kind=nightly (markers from before the field count as push).
           since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
           used="$(gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since}&per_page=100" \
-            --jq '.[] | select(.created_at >= "'"$since"'") | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-autofix:dispatch")) | .id' | wc -l)"
-          [ "$used" -ge "$MAX_PER_DAY" ] && skip "daily cap reached ($used of $MAX_PER_DAY dispatches in 24h)."
+            --jq '.[] | select(.created_at >= "'"$since"'") | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-autofix:dispatch"))
+                  | select(((.body | split("\n")[0]) | contains(" kind=nightly")) == (env.KIND == "nightly")) | .id' | wc -l)"
+          [ "$used" -ge "$cap" ] && skip "daily ${kind} cap reached ($used of $cap dispatches in 24h)."
 
           gh api "repos/${GH_REPO}/issues/${issue}/labels" -f "labels[]=autofix-in-progress" >/dev/null
-          comment "$issue" "$(printf '<!-- main-autofix:dispatch run=%s -->\nClaimed by the autofix agent on GitHub-hosted runner `%s` for run %s at `%s`.\nFailed jobs: %s\nIt will propose a fix as a PR from `fix/main-ci-%s`. Do not start a parallel fix; the claim goes stale after %sh.\n' "$RUN_ID" "$RUNNER_LABEL" "$RUN_URL" "$HEAD_SHA" "$FAILED_JOBS" "$RUN_ID" "$CLAIM_STALE_HOURS")"
+          if [ "$kind" = "nightly" ]; then
+            where="$(printf 'It works from main'"'"'s current head `%s` (the failing run was at `%s`) and first checks that the failure still reproduces there.' "$base_sha" "$HEAD_SHA")"
+          else
+            where="$(printf 'It works from the failing sha `%s`.' "$HEAD_SHA")"
+          fi
+          comment "$issue" "$(printf '<!-- main-autofix:dispatch run=%s kind=%s -->\nClaimed by the autofix agent on GitHub-hosted runner `%s` for %s run %s.\nFailed jobs: %s\n%s\nIt will propose a fix as a PR from `fix/main-ci-%s`. Do not start a parallel fix; the claim goes stale after %sh.\n' "$RUN_ID" "$kind" "$RUNNER_LABEL" "$WORKFLOW_NAME" "$RUN_URL" "$FAILED_JOBS" "$where" "$RUN_ID" "$CLAIM_STALE_HOURS")"
           out dispatch=true
 
   autofix:
@@ -196,6 +310,10 @@ jobs:
       contents: read
     env:
       ISSUE: ${{ needs.claim.outputs.issue }}
+      # The sha the fix is built on: the failing sha for a push failure,
+      # main's head at claim time for a nightly.
+      BASE_SHA: ${{ needs.claim.outputs.base_sha }}
+      KIND: ${{ needs.claim.outputs.kind }}
       BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
       FAILED_JOBS: ${{ needs.route.outputs.failed_jobs }}
       RUNNER_LABEL: ${{ needs.route.outputs.runner }}
@@ -204,10 +322,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Check out main at the failing sha (no stored credentials)
+      - name: Check out main at the base sha (no stored credentials)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.claim.outputs.base_sha }}
           persist-credentials: false
           clean: true
           fetch-depth: 200
@@ -294,7 +412,13 @@ jobs:
           [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set on the main-autofix environment (docs/main-ci-autofix.md)"; exit 1; }
           d="$RUNNER_TEMP/autofix"
           {
-            printf 'Repository: %s\nFailed CI run id: %s\nFailed run URL: %s\nFailing main sha: %s\nFailed jobs: %s\n' "$GH_REPO" "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$FAILED_JOBS"
+            printf 'Repository: %s\nFailed workflow: %s (event: %s)\nFailed CI run id: %s\nFailed run URL: %s\nFailing main sha: %s\nFailed jobs: %s\n' "$GH_REPO" "$WORKFLOW_NAME" "$RUN_EVENT" "$RUN_ID" "$RUN_URL" "$HEAD_SHA" "$FAILED_JOBS"
+            if [ "$KIND" = "nightly" ]; then
+              printf 'Checked-out base: %s (main'"'"'s current head, NOT the failing sha)\n' "$BASE_SHA"
+              printf 'This is a NIGHTLY failure. Main may have moved on since the failing run. Before changing anything, confirm the failure still reproduces on the checked-out base (or, if it cannot be reproduced on this runner, that the cause is still present there per the logs and git log). If it no longer reproduces, make no commit and write verdict gave_up with a report whose first line says it no longer reproduces on current main.\n'
+            else
+              printf 'Checked-out base: %s (the failing sha)\n' "$BASE_SHA"
+            fi
             printf 'This runner: %s (%s)\nFix branch (already checked out): %s\nRepository checkout: %s\n' "$RUNNER_LABEL" "$RUNNER_OS" "$BRANCH" "$AGENT_WORK"
             printf 'Failed-job log file: %s\nJobs file: %s\nOutput directory: %s\n\n' "$AGENT_IN/failed.log" "$AGENT_IN/jobs.json" "$AGENT_OUT"
             cat .github/autofix/prompt.md
@@ -372,11 +496,11 @@ jobs:
           echo "$verdict" > "$d/upload/verdict.txt"
           note=""
           if [ "$verdict" = "fixed" ]; then
-            if ! asagent "${G[@]}" merge-base --is-ancestor "$HEAD_SHA" HEAD; then
-              note="the agent's branch no longer descends from the failing sha; patch discarded"
-            elif [ "$(asagent "${G[@]}" rev-list --count "${HEAD_SHA}..HEAD")" = "0" ]; then
+            if ! asagent "${G[@]}" merge-base --is-ancestor "$BASE_SHA" HEAD; then
+              note="the agent's branch no longer descends from the base sha; patch discarded"
+            elif [ "$(asagent "${G[@]}" rev-list --count "${BASE_SHA}..HEAD")" = "0" ]; then
               note="verdict was fixed but there is no commit; nothing to publish"
-            elif asagent "${G[@]}" format-patch --no-signature --stdout "${HEAD_SHA}..HEAD" > "$d/fix.patch"; then
+            elif asagent "${G[@]}" format-patch --no-signature --stdout "${BASE_SHA}..HEAD" > "$d/fix.patch"; then
               # Nothing git may have left running can still append to the patch.
               killagent || { echo "::error::agent processes survived format-patch"; exit 1; }
               if $scan "$d/fix.patch" >/dev/null; then cp "$d/fix.patch" "$d/upload/fix.patch"; else note="the patch looked like it contained a credential; withheld"; fi
@@ -425,15 +549,19 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE: ${{ needs.claim.outputs.issue }}
+      BASE_SHA: ${{ needs.claim.outputs.base_sha }}
+      KIND: ${{ needs.claim.outputs.kind }}
       BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
       RUNNER_LABEL: ${{ needs.route.outputs.runner }}
       AUTOFIX_RESULT: ${{ needs.autofix.result }}
     steps:
-      - name: Checkout the default branch (gate script only)
+      - name: Checkout the default branch (gate script and workflow files only)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci
+          sparse-checkout: |
+            scripts/ci
+            .github/workflows
 
       - name: Download the autofix result
         continue-on-error: true
@@ -464,11 +592,11 @@ jobs:
           echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
           echo "has_patch=${has_patch}" >> "$GITHUB_OUTPUT"
 
-      - name: Check out the failing sha to apply the patch (no credentials)
+      - name: Check out the base sha to apply the patch (no credentials)
         if: steps.read.outputs.verdict == 'fixed' && steps.read.outputs.has_patch == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ needs.claim.outputs.base_sha }}
           path: fix
           persist-credentials: false
 
@@ -478,18 +606,26 @@ jobs:
         run: |
           set -uo pipefail
           publish=false
+          workflow_change=false
           reason="$(tr '\r\n' '  ' < "$RUNNER_TEMP/refused.txt" | head -c 900)"
           if [ "${{ steps.read.outputs.verdict }}" = "fixed" ] && [ "${{ steps.read.outputs.has_patch }}" = "true" ]; then
             cd fix
             if ! git -c user.name=main-guard -c user.email=main-guard@users.noreply.github.com -c commit.gpgsign=false am < "$RUNNER_TEMP/result/fix.patch" > "$RUNNER_TEMP/am.txt" 2>&1; then
               git am --abort >/dev/null 2>&1 || true
-              reason="the patch does not apply to the failing sha"
-            elif out="$(node ../scripts/ci/main-guard-validate.mjs applied "$HEAD_SHA")"; then
+              reason="the patch does not apply to the base sha"
+            elif out="$(node ../scripts/ci/main-guard-validate.mjs applied "$BASE_SHA")"; then
               publish=true
               # Dependency-manifest changes pass but are called out to reviewers.
               printf '%s\n' "$out" | grep '^\[WARN\]' > "$RUNNER_TEMP/warn.raw" || true
             else
               reason="$(printf '%s' "$out" | head -c 900)"
+              # A change under .github/workflows/ can never be pushed by the App
+              # (it has no workflows permission): hand the applied diff to a human.
+              if node ../scripts/ci/main-guard-validate.mjs proposal "$BASE_SHA" > "$RUNNER_TEMP/proposal.md"; then
+                workflow_change=true
+              else
+                rm -f "$RUNNER_TEMP/proposal.md"
+              fi
             fi
             cd ..
           elif [ "${{ steps.read.outputs.verdict }}" = "fixed" ]; then
@@ -499,10 +635,13 @@ jobs:
           printf '%s' "$reason" > "$RUNNER_TEMP/reason.raw"
           reason="$(node scripts/ci/main-guard-validate.mjs sanitize "$RUNNER_TEMP/reason.raw" | tr '\r\n' '  ')"
           echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "workflow_change=${workflow_change}" >> "$GITHUB_OUTPUT"
           echo "reason=${reason}" >> "$GITHUB_OUTPUT"
           {
             echo "## main-guard autofix for run $RUN_ID"
+            echo "Workflow: \`$WORKFLOW_NAME\` ($RUN_EVENT) | base: \`$BASE_SHA\`"
             echo "Verdict: \`${{ steps.read.outputs.verdict }}\` | publish: \`$publish\` | agent job: \`$AUTOFIX_RESULT\` | runner: \`$RUNNER_LABEL\`"
+            [ "$workflow_change" = "true" ] && echo "" && echo "The change touches .github/workflows/: posted on the issue for a human."
             [ -n "$reason" ] && echo "" && echo "Not published because: $reason"
             echo ""; cat "$RUNNER_TEMP/report.txt"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -530,15 +669,15 @@ jobs:
           api() { GH_TOKEN="$APP_TOKEN" gh api "$@"; }
           cd fix
           title="$(head -n 1 "$RUNNER_TEMP/report.txt" | sed 's/^#* *//' | tr -cd '[:alnum:][:space:]().,:;_/+=-' | head -c 100)"
-          case "$title" in fix\(ci\):*) ;; *) title="fix(ci): ${title:-red main at ${HEAD_SHA:0:9}}" ;; esac
+          case "$title" in fix\(ci\):*) ;; *) title="fix(ci): ${title:-red main at ${BASE_SHA:0:9}}" ;; esac
           # One commit authored by the bot with a fixed message: the agent's
           # author, dates and messages are not carried over.
           bot_id="$(api "users/${APP_SLUG}%5Bbot%5D" --jq .id)"
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          git reset --soft "$HEAD_SHA"
-          git -c commit.gpgsign=false commit -q -m "$title" -m "Automated fix proposed by main-guard for main CI run ${RUN_URL}. See the pull request for the root cause and verification."
-          node ../scripts/ci/main-guard-validate.mjs applied "$HEAD_SHA"
+          git reset --soft "$BASE_SHA"
+          git -c commit.gpgsign=false commit -q -m "$title" -m "Automated fix proposed by main-guard for ${WORKFLOW_NAME} run ${RUN_URL} on main. See the pull request for the root cause and verification."
+          node ../scripts/ci/main-guard-validate.mjs applied "$BASE_SHA"
           if api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" >/dev/null 2>&1; then
             echo "::error::branch ${BRANCH} already exists; not overwriting it"
             echo "failure=branch ${BRANCH} already exists (a re-run of this job?)" >> "$GITHUB_OUTPUT"
@@ -555,7 +694,7 @@ jobs:
               printf '\n**Gate warnings (review these closely):**\n\n'
               node ../scripts/ci/main-guard-validate.mjs sanitize "$RUNNER_TEMP/warn.raw" | sed 's/^/- /'
             fi
-            printf '\n---\nFixes #%s\nFailed run: %s\nAgent runner: `%s`\n\nProposed by the main-guard autofix agent; the applied change passed its gate. Review before merging; the agent never merges.\n' "$ISSUE" "$RUN_URL" "$RUNNER_LABEL"
+            printf '\n---\nFixes #%s\nFailed workflow: `%s` (%s)\nFailed run: %s\nBase: `%s`\nAgent runner: `%s`\n\nProposed by the main-guard autofix agent; the applied change passed its gate. Review before merging; the agent never merges.\n' "$ISSUE" "$WORKFLOW_NAME" "$RUN_EVENT" "$RUN_URL" "$BASE_SHA" "$RUNNER_LABEL"
           } > "$RUNNER_TEMP/pr-body.md"
           if ! pr="$(api "repos/${GH_REPO}/pulls" -f title="$title" -f head="$BRANCH" -f base=main -F body=@"$RUNNER_TEMP/pr-body.md" --jq .number)"; then
             api -X DELETE "repos/${GH_REPO}/git/refs/heads/${BRANCH}" >/dev/null 2>&1 || true
@@ -567,12 +706,63 @@ jobs:
             api "repos/${GH_REPO}/pulls/${pr}/requested_reviewers" -f "reviewers[]=${NOTIFY}" >/dev/null || echo "::warning::could not request review from ${NOTIFY}"
           fi
 
+      # A nightly is verified by running it on the fix branch. That needs a
+      # token with Actions: write, minted separately and optional: if the App
+      # was not granted it, minting fails here (and only here) and the exact
+      # command is commented instead. Permissions are never widened silently.
+      - name: Mint a GitHub App token for dispatching the nightly (actions only, optional)
+        id: app_actions
+        if: steps.pr.outputs.number != '' && needs.claim.outputs.kind == 'nightly'
+        continue-on-error: true
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.AUTOFIX_APP_ID }}
+          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
+          permission-actions: write
+
+      - name: Run the failed nightly on the fix branch
+        if: steps.pr.outputs.number != '' && needs.claim.outputs.kind == 'nightly'
+        shell: bash
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ steps.app_actions.outputs.token }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          set -uo pipefail
+          wf="${WORKFLOW_PATH%%@*}"
+          file="${wf##*/}"
+          cmd="gh workflow run ${file} --repo ${GH_REPO} --ref ${BRANCH}"
+          if ! [[ "$wf" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || [ ! -f "$wf" ]; then
+            msg="main-guard could not find the workflow file of \`${WORKFLOW_NAME}\` to run it on the fix branch; run it yourself if it supports manual dispatch."
+          elif ! grep -qE '^[[:space:]]*workflow_dispatch:' "$wf"; then
+            msg="\`${WORKFLOW_NAME}\` has no workflow_dispatch trigger, so it cannot be run on the fix branch; its next scheduled run on main after the merge decides."
+          elif [ -z "${ACTIONS_TOKEN:-}" ]; then
+            echo "::warning::the autofix App could not mint a token with Actions: write; not dispatching ${file}"
+            msg="main-guard could not run \`${WORKFLOW_NAME}\` on the fix branch: the autofix App has no Actions: write permission (docs/main-ci-autofix.md, owner setup). Run it yourself: \`${cmd}\`"
+          elif GH_TOKEN="$ACTIONS_TOKEN" gh api -X POST "repos/${GH_REPO}/actions/workflows/${file}/dispatches" -f ref="$BRANCH" >/dev/null; then
+            # The dispatch API returns no run id: look the run up on the fresh branch.
+            url=""
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              url="$(gh api "repos/${GH_REPO}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${BRANCH}&per_page=1" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null || true)"
+              [ -n "$url" ] && break
+              sleep 5
+            done
+            [ -n "$url" ] || url="https://github.com/${GH_REPO}/actions/workflows/${file}?query=branch%3A${BRANCH}"
+            msg="main-guard dispatched \`${WORKFLOW_NAME}\` on the fix branch \`${BRANCH}\` to verify the fix: ${url}"
+          else
+            msg="main-guard could not dispatch \`${WORKFLOW_NAME}\` on the fix branch (the API call failed; see the run log). Run it yourself: \`${cmd}\`"
+          fi
+          echo "$msg"
+          GH_TOKEN="$APP_TOKEN" gh api "repos/${GH_REPO}/issues/${PR}/comments" -f body="$msg" >/dev/null || echo "::warning::could not comment on PR #${PR}"
+          gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -f body="$msg" >/dev/null || echo "::warning::could not comment on issue #${ISSUE}"
+
       - name: Report on the issue
         if: always()
         shell: bash
         env:
           VERDICT: ${{ steps.read.outputs.verdict }}
           REASON: ${{ steps.gate.outputs.reason }}
+          WORKFLOW_CHANGE: ${{ steps.gate.outputs.workflow_change }}
           PR_FAILURE: ${{ steps.pr.outputs.failure }}
           PR: ${{ steps.pr.outputs.number }}
         run: |
@@ -589,6 +779,11 @@ jobs:
             printf '%sAutofix for run %s needs a human.\n\nVerdict: `%s` (agent job: `%s`, runner `%s`).\n' "$who" "$RUN_URL" "${VERDICT:-none}" "$AUTOFIX_RESULT" "$RUNNER_LABEL"
             [ -n "${REASON:-}" ] && printf 'Not published because: %s\n' "$REASON"
             [ -n "${PR_FAILURE:-}" ] && printf 'Publishing failed: %s\n' "$PR_FAILURE"
+            if [ "${WORKFLOW_CHANGE:-}" = "true" ] && [ -s "$RUNNER_TEMP/proposal.md" ]; then
+              printf '\n**The fix changes `.github/workflows/`, which the autofix App can never push.** Review the proposed change below and apply it yourself if it is right.\n\n'
+              cat "$RUNNER_TEMP/proposal.md"
+              printf '\n'
+            fi
             printf '\n<details><summary>Agent report</summary>\n\n'
             cat "$RUNNER_TEMP/report.txt" 2>/dev/null || echo "(none)"
             printf '\n</details>\n\nThe claim is released. Take it by assigning yourself, or let the next failure re-dispatch.\n'
@@ -597,9 +792,10 @@ jobs:
             || gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -f body="${who}Autofix for run ${RUN_URL} needs a human; see the run summary for details." >/dev/null || true
 
   green:
-    name: close main-red issues when main is green
+    name: close main-red issues when the workflow is green on main
     if: >-
-      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
@@ -608,13 +804,21 @@ jobs:
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
+      CI_WORKFLOW: 'CI - Build & Test'
     steps:
-      - name: Close open main-red issues
+      - name: Close this workflow's open main-red issues
         shell: bash
         run: |
           set -euo pipefail
-          for n in $(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&per_page=100" --jq '.[].number'); do
+          # Only issues for the workflow that just went green: matched on the
+          # hidden marker, never the title. CI's issues from before the marker
+          # existed (no marker at all) count as CI's.
+          export LEGACY_OK=false; [ "$WORKFLOW_NAME" = "$CI_WORKFLOW" ] && LEGACY_OK=true
+          for n in $(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | select(.user.login == env.MARKER_AUTHOR)
+                  | select(((.body // "") | contains(env.ISSUE_MARKER)) or (env.LEGACY_OK == "true" and ((.body // "") | contains("<!-- main-guard:workflow=") | not)))
+                  | .number'); do
             for l in autofix-in-progress needs-human; do gh api -X DELETE "repos/${GH_REPO}/issues/${n}/labels/${l}" >/dev/null 2>&1 || true; done
-            gh api "repos/${GH_REPO}/issues/${n}/comments" -f body="main is green again at \`${HEAD_SHA}\` (run ${RUN_URL}). Closing and releasing any autofix claim." >/dev/null
+            gh api "repos/${GH_REPO}/issues/${n}/comments" -f body="${WORKFLOW_NAME} is green again on main at \`${HEAD_SHA}\` (run ${RUN_URL}). Closing and releasing any autofix claim." >/dev/null
             gh api -X PATCH "repos/${GH_REPO}/issues/${n}" -f state=closed -f state_reason=completed >/dev/null
           done

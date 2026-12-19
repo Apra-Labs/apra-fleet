@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 // @ts-expect-error -- plain .mjs helper
-import { validateApplied, readApplied, scanText, sanitizeText, pathProblem, MAX_FILES, MAX_CHANGED_LINES } from '../scripts/ci/main-guard-validate.mjs';
+import { validateApplied, readApplied, scanText, sanitizeText, pathProblem, workflowProposal, MAX_FILES, MAX_CHANGED_LINES, MAX_TEXT_LINES } from '../scripts/ci/main-guard-validate.mjs';
 
 // The autofix agent never pushes. Its patch is applied with `git am` to a
 // fresh checkout of the failing sha, and pushed only if what git APPLIED
@@ -187,5 +187,55 @@ describe('main-guard text gate', () => {
     expect(sanitizeText('a\r\nb')).toBe('a\nb');
     expect(sanitizeText('x'.repeat(50000)).length).toBe(20000);
     expect(sanitizeText('l\n'.repeat(1000)).split('\n').length).toBe(400);
+  });
+});
+
+describe('main-guard workflow-change proposal (the App can never push .github/workflows/)', () => {
+  const cli = (...args: string[]) => spawnSync(process.execPath, [path.resolve('scripts/ci/main-guard-validate.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+
+  it('refuses a workflow change and hands its diff to a human', () => {
+    write('.github/workflows/ci.yml', 'name: ci\non: push\n');
+    write('src/ok.ts', 'hello again\n');
+    commitAll();
+    const r = gate();
+    expect(r.ok).toBe(false);
+    expect(r.reasons).toContain('forbidden path: .github/workflows/ci.yml');
+    expect(r.workflowFiles).toEqual(['.github/workflows/ci.yml']);
+    const p = workflowProposal({ diffText: readApplied(base, dir).diffText, workflowFiles: r.workflowFiles });
+    expect(p).toContain('`.github/workflows/ci.yml`');
+    expect(p).toContain('```diff\n');
+    expect(p).toContain('+on: push');
+    // The CLI the publish job runs prints the same and exits 0.
+    const out = cli('proposal', base);
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain('+on: push');
+  });
+
+  it('proposes nothing when no workflow file changed (CLI exit 3)', () => {
+    write('src/ok.ts', 'hello again\n');
+    commitAll();
+    expect(gate().workflowFiles).toEqual([]);
+    expect(workflowProposal({ diffText: 'x', workflowFiles: [] })).toBeNull();
+    expect(cli('proposal', base).status).toBe(3);
+    // Other .github paths stay refused but are not workflow proposals.
+    write('.github/CODEOWNERS', '* @x\n');
+    commitAll();
+    expect(gate().workflowFiles).toEqual([]);
+    expect(cli('proposal', base).status).toBe(3);
+  });
+
+  it('keeps the diff inside its fence, withholds credentials and caps the size', () => {
+    const files = ['.github/workflows/ci.yml'];
+    const sneaky = '+run: echo ```\n+````\n+@someone <!-- x -->';
+    const p = workflowProposal({ diffText: sneaky, workflowFiles: files }) as string;
+    const fence = '`````';
+    expect(p).toContain(`${fence}diff\n${sneaky}\n${fence}\n`);
+    const ghp = 'ghp_' + 'a'.repeat(36);
+    const withheld = workflowProposal({ diffText: `+token: ${ghp}`, workflowFiles: files }) as string;
+    expect(withheld).not.toContain(ghp);
+    expect(withheld).toMatch(/withheld/);
+    const big = workflowProposal({ diffText: '+x\n'.repeat(5000), workflowFiles: files }) as string;
+    expect(big.split('\n').length).toBeLessThan(MAX_TEXT_LINES + 10);
+    expect(big).toMatch(/truncated/);
   });
 });
