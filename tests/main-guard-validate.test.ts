@@ -193,15 +193,14 @@ describe('main-guard text gate', () => {
 describe('main-guard workflow-change proposal (the App can never push .github/workflows/)', () => {
   const cli = (...args: string[]) => spawnSync(process.execPath, [path.resolve('scripts/ci/main-guard-validate.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
 
-  it('refuses a workflow change and hands its diff to a human', () => {
+  it('refuses a workflow-only change and hands its diff to a human', () => {
     write('.github/workflows/ci.yml', 'name: ci\non: push\n');
-    write('src/ok.ts', 'hello again\n');
     commitAll();
     const r = gate();
     expect(r.ok).toBe(false);
-    expect(r.reasons).toContain('forbidden path: .github/workflows/ci.yml');
+    expect(r.reasons).toEqual(['forbidden path: .github/workflows/ci.yml']);
     expect(r.workflowFiles).toEqual(['.github/workflows/ci.yml']);
-    const p = workflowProposal({ diffText: readApplied(base, dir).diffText, workflowFiles: r.workflowFiles });
+    const p = workflowProposal(readApplied(base, dir).diffText, r);
     expect(p).toContain('`.github/workflows/ci.yml`');
     expect(p).toContain('```diff\n');
     expect(p).toContain('+on: push');
@@ -211,11 +210,25 @@ describe('main-guard workflow-change proposal (the App can never push .github/wo
     expect(out.stdout).toContain('+on: push');
   });
 
+  it('proposes nothing when a workflow change is mixed with anything else (CLI exit 3)', () => {
+    write('.github/workflows/ci.yml', 'name: ci\non: push\n');
+    write('src/ok.ts', 'hello again\n');
+    commitAll();
+    const r = gate();
+    expect(r.workflowFiles).toEqual(['.github/workflows/ci.yml']);
+    expect(workflowProposal(readApplied(base, dir).diffText, r)).toBeNull();
+    expect(cli('proposal', base).status).toBe(3);
+    // Workflow-only files with another refusal reason, or a workflow change next
+    // to the gate itself: no proposal either.
+    expect(workflowProposal('x', { files: ['.github/workflows/ci.yml'], workflowFiles: ['.github/workflows/ci.yml'], reasons: ['forbidden path: .github/workflows/ci.yml', 'binary file: .github/workflows/ci.yml'] })).toBeNull();
+    expect(workflowProposal('x', { files: ['.github/workflows/ci.yml', 'scripts/ci/main-guard-validate.mjs'], workflowFiles: ['.github/workflows/ci.yml'], reasons: ['forbidden path: .github/workflows/ci.yml', 'forbidden path: scripts/ci/main-guard-validate.mjs'] })).toBeNull();
+  });
+
   it('proposes nothing when no workflow file changed (CLI exit 3)', () => {
     write('src/ok.ts', 'hello again\n');
     commitAll();
     expect(gate().workflowFiles).toEqual([]);
-    expect(workflowProposal({ diffText: 'x', workflowFiles: [] })).toBeNull();
+    expect(workflowProposal('x', { files: [], workflowFiles: [], reasons: [] })).toBeNull();
     expect(cli('proposal', base).status).toBe(3);
     // Other .github paths stay refused but are not workflow proposals.
     write('.github/CODEOWNERS', '* @x\n');
@@ -225,16 +238,16 @@ describe('main-guard workflow-change proposal (the App can never push .github/wo
   });
 
   it('keeps the diff inside its fence, withholds credentials and caps the size', () => {
-    const files = ['.github/workflows/ci.yml'];
+    const files = { files: ['.github/workflows/ci.yml'], workflowFiles: ['.github/workflows/ci.yml'], reasons: ['forbidden path: .github/workflows/ci.yml'] };
     const sneaky = '+run: echo ```\n+````\n+@someone <!-- x -->';
-    const p = workflowProposal({ diffText: sneaky, workflowFiles: files }) as string;
+    const p = workflowProposal(sneaky, files) as string;
     const fence = '`````';
     expect(p).toContain(`${fence}diff\n${sneaky}\n${fence}\n`);
     const ghp = 'ghp_' + 'a'.repeat(36);
-    const withheld = workflowProposal({ diffText: `+token: ${ghp}`, workflowFiles: files }) as string;
+    const withheld = workflowProposal(`+token: ${ghp}`, files) as string;
     expect(withheld).not.toContain(ghp);
     expect(withheld).toMatch(/withheld/);
-    const big = workflowProposal({ diffText: '+x\n'.repeat(5000), workflowFiles: files }) as string;
+    const big = workflowProposal('+x\n'.repeat(5000), files) as string;
     expect(big.split('\n').length).toBeLessThan(MAX_TEXT_LINES + 10);
     expect(big).toMatch(/truncated/);
   });

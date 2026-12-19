@@ -21,10 +21,14 @@ name: Main guard - rerun, claim and autofix red main CI
 #              a fresh checkout and validates what git APPLIED
 #              (scripts/ci/main-guard-validate.mjs, from the default branch);
 #              only then mints the App token, re-commits as the bot, pushes
-#              fix/main-ci-<run id>, opens the PR and requests review. For a
-#              nightly it then dispatches that workflow on the fix branch.
-#              Otherwise it flags the issue needs-human (a refused workflow
-#              change is posted there as a diff for a human to apply).
+#              fix/main-ci-<run id>, opens the PR and requests review.
+#              Otherwise it flags the issue needs-human (a refused change that
+#              touches only workflow files is posted there as a diff for a
+#              human to apply).
+#   verify-nightly -> for a nightly fix PR, dispatches that nightly on the
+#              fix branch with a job-scoped GITHUB_TOKEN, only when its
+#              default-branch copy exposes nothing to unreviewed code
+#              (scripts/ci/main-guard-dispatch-gate.mjs).
 # When a watched workflow goes green on main, its own open main-red issues are
 # closed.
 # Claim protocol, safety model, owner setup and how to disable:
@@ -554,14 +558,14 @@ jobs:
       BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
       RUNNER_LABEL: ${{ needs.route.outputs.runner }}
       AUTOFIX_RESULT: ${{ needs.autofix.result }}
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
     steps:
-      - name: Checkout the default branch (gate script and workflow files only)
+      - name: Checkout the default branch (gate script only)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            scripts/ci
-            .github/workflows
+          sparse-checkout: scripts/ci
 
       - name: Download the autofix result
         continue-on-error: true
@@ -619,8 +623,9 @@ jobs:
               printf '%s\n' "$out" | grep '^\[WARN\]' > "$RUNNER_TEMP/warn.raw" || true
             else
               reason="$(printf '%s' "$out" | head -c 900)"
-              # A change under .github/workflows/ can never be pushed by the App
-              # (it has no workflows permission): hand the applied diff to a human.
+              # A change ONLY to .github/workflows/ can never be pushed by the App
+              # (it has no workflows permission): hand the applied diff to a
+              # human. Anything mixed in gets the plain refusal (exit 3).
               if node ../scripts/ci/main-guard-validate.mjs proposal "$BASE_SHA" > "$RUNNER_TEMP/proposal.md"; then
                 workflow_change=true
               else
@@ -706,56 +711,6 @@ jobs:
             api "repos/${GH_REPO}/pulls/${pr}/requested_reviewers" -f "reviewers[]=${NOTIFY}" >/dev/null || echo "::warning::could not request review from ${NOTIFY}"
           fi
 
-      # A nightly is verified by running it on the fix branch. That needs a
-      # token with Actions: write, minted separately and optional: if the App
-      # was not granted it, minting fails here (and only here) and the exact
-      # command is commented instead. Permissions are never widened silently.
-      - name: Mint a GitHub App token for dispatching the nightly (actions only, optional)
-        id: app_actions
-        if: steps.pr.outputs.number != '' && needs.claim.outputs.kind == 'nightly'
-        continue-on-error: true
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
-        with:
-          app-id: ${{ secrets.AUTOFIX_APP_ID }}
-          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
-          permission-actions: write
-
-      - name: Run the failed nightly on the fix branch
-        if: steps.pr.outputs.number != '' && needs.claim.outputs.kind == 'nightly'
-        shell: bash
-        env:
-          APP_TOKEN: ${{ steps.app.outputs.token }}
-          ACTIONS_TOKEN: ${{ steps.app_actions.outputs.token }}
-          PR: ${{ steps.pr.outputs.number }}
-        run: |
-          set -uo pipefail
-          wf="${WORKFLOW_PATH%%@*}"
-          file="${wf##*/}"
-          cmd="gh workflow run ${file} --repo ${GH_REPO} --ref ${BRANCH}"
-          if ! [[ "$wf" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || [ ! -f "$wf" ]; then
-            msg="main-guard could not find the workflow file of \`${WORKFLOW_NAME}\` to run it on the fix branch; run it yourself if it supports manual dispatch."
-          elif ! grep -qE '^[[:space:]]*workflow_dispatch:' "$wf"; then
-            msg="\`${WORKFLOW_NAME}\` has no workflow_dispatch trigger, so it cannot be run on the fix branch; its next scheduled run on main after the merge decides."
-          elif [ -z "${ACTIONS_TOKEN:-}" ]; then
-            echo "::warning::the autofix App could not mint a token with Actions: write; not dispatching ${file}"
-            msg="main-guard could not run \`${WORKFLOW_NAME}\` on the fix branch: the autofix App has no Actions: write permission (docs/main-ci-autofix.md, owner setup). Run it yourself: \`${cmd}\`"
-          elif GH_TOKEN="$ACTIONS_TOKEN" gh api -X POST "repos/${GH_REPO}/actions/workflows/${file}/dispatches" -f ref="$BRANCH" >/dev/null; then
-            # The dispatch API returns no run id: look the run up on the fresh branch.
-            url=""
-            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-              url="$(gh api "repos/${GH_REPO}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${BRANCH}&per_page=1" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null || true)"
-              [ -n "$url" ] && break
-              sleep 5
-            done
-            [ -n "$url" ] || url="https://github.com/${GH_REPO}/actions/workflows/${file}?query=branch%3A${BRANCH}"
-            msg="main-guard dispatched \`${WORKFLOW_NAME}\` on the fix branch \`${BRANCH}\` to verify the fix: ${url}"
-          else
-            msg="main-guard could not dispatch \`${WORKFLOW_NAME}\` on the fix branch (the API call failed; see the run log). Run it yourself: \`${cmd}\`"
-          fi
-          echo "$msg"
-          GH_TOKEN="$APP_TOKEN" gh api "repos/${GH_REPO}/issues/${PR}/comments" -f body="$msg" >/dev/null || echo "::warning::could not comment on PR #${PR}"
-          gh api "repos/${GH_REPO}/issues/${ISSUE}/comments" -f body="$msg" >/dev/null || echo "::warning::could not comment on issue #${ISSUE}"
-
       - name: Report on the issue
         if: always()
         shell: bash
@@ -821,4 +776,65 @@ jobs:
             for l in autofix-in-progress needs-human; do gh api -X DELETE "repos/${GH_REPO}/issues/${n}/labels/${l}" >/dev/null 2>&1 || true; done
             gh api "repos/${GH_REPO}/issues/${n}/comments" -f body="${WORKFLOW_NAME} is green again on main at \`${HEAD_SHA}\` (run ${RUN_URL}). Closing and releasing any autofix claim." >/dev/null
             gh api -X PATCH "repos/${GH_REPO}/issues/${n}" -f state=closed -f state_reason=completed >/dev/null
+          done
+
+  verify-nightly:
+    name: run the nightly on the fix branch
+    needs: [claim, publish]
+    if: always() && needs.claim.outputs.kind == 'nightly' && needs.publish.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A job-scoped GITHUB_TOKEN, not the App: workflow_dispatch is one of the
+    # two events a GITHUB_TOKEN may trigger that still create a workflow run
+    # ("Triggering a workflow from a workflow", GitHub Actions docs). This job
+    # runs only default-branch code and holds no secret.
+    permissions:
+      actions: write
+      issues: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ needs.claim.outputs.issue }}
+      PR: ${{ needs.publish.outputs.pr }}
+      BRANCH: fix/main-ci-${{ github.event.workflow_run.id }}
+    steps:
+      - name: Checkout the default branch (gate script and workflow files only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci
+            .github/workflows
+
+      - name: Dispatch the nightly on the fix branch, if its default-branch copy is safe for unreviewed code
+        shell: bash
+        run: |
+          set -uo pipefail
+          wf="${WORKFLOW_PATH%%@*}"
+          file="${wf##*/}"
+          cmd="gh workflow run ${file} --repo ${GH_REPO} --ref ${BRANCH}"
+          # The run executes the fix branch's agent-written, unreviewed code
+          # with this workflow's own token and runners: dispatch only when the
+          # default-branch copy exposes no secret, environment, OIDC token,
+          # write permission or self-hosted runner to it.
+          if ! [[ "$wf" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || [ ! -f "$wf" ]; then
+            msg="main-guard could not find the workflow file of \`${WORKFLOW_NAME}\` on the default branch, so it did not run it on the fix branch. After reviewing the PR, run it yourself if it supports manual dispatch: \`${cmd}\`"
+          elif ! verdict="$(node scripts/ci/main-guard-dispatch-gate.mjs "$wf")"; then
+            msg="main-guard did not run \`${WORKFLOW_NAME}\` on the fix branch automatically: ${verdict#\[REFUSED\] }. After reviewing the PR, run it yourself: \`${cmd}\`"
+          elif gh api -X POST "repos/${GH_REPO}/actions/workflows/${file}/dispatches" -f ref="$BRANCH" >/dev/null; then
+            # The dispatch API returns no run id: look the run up on the fresh branch.
+            url=""
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              url="$(gh api "repos/${GH_REPO}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${BRANCH}&per_page=1" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null || true)"
+              [ -n "$url" ] && break
+              sleep 5
+            done
+            [ -n "$url" ] || url="https://github.com/${GH_REPO}/actions/workflows/${file}?query=branch%3A${BRANCH}"
+            msg="main-guard dispatched \`${WORKFLOW_NAME}\` on the fix branch \`${BRANCH}\` to verify the fix: ${url}"
+          else
+            msg="main-guard could not dispatch \`${WORKFLOW_NAME}\` on the fix branch (the API call failed; see the run log). Run it yourself: \`${cmd}\`"
+          fi
+          echo "$msg"
+          for n in "$PR" "$ISSUE"; do
+            gh api "repos/${GH_REPO}/issues/${n}/comments" -f body="$msg" >/dev/null || echo "::warning::could not comment on #${n}"
           done

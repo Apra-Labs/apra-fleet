@@ -57,18 +57,29 @@ and `macOS Apple silicon - full lane nightly`.
    change, agent failure) becomes an issue comment that @mentions
    `MAIN_AUTOFIX_NOTIFY`, the `needs-human` label, and a released claim. The
    job summary of every run shows the verdict and the report.
-   - Nightly fix PR: if the failing workflow has a `workflow_dispatch`
-     trigger, publish runs it on the fix branch with a separately minted App
-     token that has only `actions: write`, and comments the run link on the PR
-     and the issue. If the App was not granted Actions: write, that mint fails
-     (the PR is unaffected) and the comment gives the exact
-     `gh workflow run <file> --repo <repo> --ref fix/main-ci-<run id>` command
-     instead.
-   - Workflow change: a fix that changes `.github/workflows/` is refused like
-     any other forbidden path (the App can never push it). The needs-human
-     comment then carries the applied diff (`main-guard-validate.mjs
+   - Nightly fix PR: the `verify-nightly` job runs the failing workflow on the
+     fix branch and comments the run link on the PR and the issue. It uses
+     its own job-scoped `GITHUB_TOKEN` (`actions: write`, `issues: write`),
+     not the App: `workflow_dispatch` is one of the two events a
+     `GITHUB_TOKEN` can trigger that still create a run (GitHub Actions docs,
+     "Triggering a workflow from a workflow"). It dispatches only when the
+     DEFAULT-BRANCH copy of that workflow has a `workflow_dispatch` trigger
+     and exposes nothing to the fix branch's unreviewed code: no secret other
+     than `GITHUB_TOKEN`, no `secrets: inherit`, no `environment`, no
+     `id-token`, no write permission, no self-hosted runner
+     (`scripts/ci/main-guard-dispatch-gate.mjs`, tested in
+     `tests/main-guard-dispatch-gate.test.ts`). Otherwise the comment gives
+     the reason and the exact
+     `gh workflow run <file> --repo <repo> --ref fix/main-ci-<run id>`
+     command to run after reviewing the PR.
+   - Workflow change: a fix whose ONLY changes are under
+     `.github/workflows/`, and whose only refusal reason is that, is refused
+     like any other forbidden path (the App can never push it). The
+     needs-human comment then carries the applied diff (`main-guard-validate.mjs
      proposal`, secret-scanned, capped, in a code block) for a human to
-     review and apply. Tested in `tests/main-guard-validate.test.ts`.
+     review and apply. A workflow change mixed with anything else gets the
+     plain needs-human refusal, with no diff to apply. Tested in
+     `tests/main-guard-validate.test.ts`.
 5. The workflow succeeds on main (e.g. after the fix PR merges) -> `green`
    closes that workflow's open `main-red` issues (by marker) and removes the
    claim and `needs-human` labels. Other workflows' issues stay open.
@@ -80,8 +91,10 @@ The alert is posted before the skip rules, so it fires even when the dispatch
 is skipped.
 
 Only push runs (CI) and scheduled runs (nightlies) on main of this repo are
-handled; PR, merge-queue, manual-dispatch and fork runs are ignored, and only
-main's own commits are ever checked out.
+handled; PR, merge-queue, manual-dispatch and fork runs are ignored. The
+agent and publish jobs check out only main's own commits; the one exception
+is the nightly verification run, which runs the fix branch (see Residual
+risks).
 
 ## What needs you
 
@@ -149,13 +162,7 @@ wrong or, through text in logs, code or commit messages, manipulated.
    or spaced paths, CRLF sections and mode lines
    (`tests/main-guard-validate.test.ts`).
 4. Only after that does it mint the App token, with only `contents: write`
-   and `pull-requests: write`. For a nightly fix it then mints a second,
-   separate token with only `actions: write` to dispatch the nightly on the
-   fix branch; that mint is optional (`continue-on-error`), so an App without
-   the Actions permission still publishes the PR and gets the command
-   commented instead. Actions: write lets whoever holds the App key dispatch,
-   re-run or cancel workflow runs and delete runs, logs and caches; it does not
-   let it change workflow files. It squashes the change into one commit authored
+   and `pull-requests: write`, and squashes the change into one commit authored
    by the App with a fixed message (the agent's author, dates and messages are
    dropped) and pushes only `refs/heads/fix/main-ci-<run id>`: never main,
    never a force push, never over an existing branch. The token goes in an
@@ -197,6 +204,14 @@ Residual risks, stated plainly:
   the artifact upload and write Actions cache entries on main. The publish
   gate still decides what is pushed, but a poisoned cache could affect later
   CI runs. Accepted for now; most failures route to Linux.
+- The nightly verification run (`verify-nightly`) executes the fix branch's
+  agent-written, gate-passed but unreviewed code with that nightly's own
+  token and runners. The dispatch gate keeps it to workflows that give that
+  code no secret, environment, OIDC token, write permission or self-hosted
+  runner, so what is left is a read-only `GITHUB_TOKEN` on a GitHub-hosted
+  runner and its open network egress. The gate is a textual check of the
+  default-branch file and refuses on any match; adding a secret or write
+  scope to a nightly turns its automatic verification off, not on.
 - Branch protection on main (pull requests and checks required, no force
   push, updates restricted to maintainers) is the backstop for everything
   else.
@@ -249,9 +264,7 @@ may re-dispatch.
 2. GitHub App for the agent's PRs: create a dedicated App (or reuse the
    fleet's, docs/github-app-setup.md) with repository permissions Contents:
    write, Pull requests: write, Metadata: read, installed on this repository
-   only. Optional: Actions: write, so a nightly fix is run on its fix branch
-   automatically (without it, the command is commented for you to run; see
-   Safety model 4 for what it allows). Never give it the Workflows permission.
+   only. Never give it the Workflows or Actions permission.
 3. Claude login token: run `claude setup-token` on your machine and copy the
    token it prints.
 4. Environments (Settings -> Environments), each with "Deployment branches and

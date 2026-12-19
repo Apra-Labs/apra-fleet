@@ -20,8 +20,9 @@
 //   node main-guard-validate.mjs text <file>          exit 0 when no secret found
 //   node main-guard-validate.mjs sanitize <file>      print defused, capped text
 //   node main-guard-validate.mjs proposal <base sha>  (in the repo) print the applied
-//     change as a fenced diff for a human when it touches .github/workflows/
-//     (which the App can never push); exit 3 when it does not
+//     change as a fenced diff for a human when it changes ONLY files under
+//     .github/workflows/ (which the App can never push) and nothing else is
+//     wrong with it; exit 3 otherwise (a plain needs-human refusal)
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -178,16 +179,32 @@ export function validateApplied(g, limits = {}) {
 }
 
 /**
+ * True when the gate refused a change ONLY because it edits workflow files:
+ * every changed file is under .github/workflows/ and every refusal reason is
+ * the forbidden-path reason for one of them. A change that mixes in anything
+ * else (code, other .github/ files, the gate, oversize or binary content) is
+ * never offered to a human as "apply it yourself".
+ * @param {{files: string[], reasons: string[]}} r a validateApplied() result
+ */
+export function workflowOnly(r) {
+  const files = r?.files ?? [];
+  if (files.length === 0 || !files.every((f) => WORKFLOW_PATH.test(f))) return false;
+  return (r.reasons ?? []).every((x) => x.startsWith('forbidden path: ') && WORKFLOW_PATH.test(x.slice('forbidden path: '.length)));
+}
+
+/**
  * The applied change as a markdown diff block for a human to apply by hand,
- * or null when it touches no workflow file. Capped; withheld entirely when it
- * looks like it holds a credential. The fence is longer than any backtick run
- * in the diff, so the diff cannot close it, and code blocks neither render
- * HTML nor ping @mentions, so the diff text is posted verbatim.
- * @param {{diffText: string, workflowFiles: string[]}} p
+ * or null unless workflowOnly(). Capped; withheld entirely when it looks like
+ * it holds a credential. The fence is longer than any backtick run in the
+ * diff, so the diff cannot close it, and code blocks neither render HTML nor
+ * ping @mentions, so the diff text is posted verbatim.
+ * @param {string} diffText
+ * @param {{files: string[], reasons: string[], workflowFiles: string[]}} r a validateApplied() result
  * @returns {string|null}
  */
-export function workflowProposal({ diffText, workflowFiles }) {
-  if (!workflowFiles || workflowFiles.length === 0) return null;
+export function workflowProposal(diffText, r) {
+  if (!workflowOnly(r)) return null;
+  const workflowFiles = r.workflowFiles;
   let d = String(diffText ?? '').replace(/\r/g, '');
   const list = workflowFiles.map((f) => `\`${f.replace(/`/g, '')}\``).join(', ');
   const head = `Workflow file(s) changed: ${list}`;
@@ -232,7 +249,7 @@ function main() {
   } else if (mode === 'proposal') {
     if (!/^[0-9a-f]{40}$/.test(String(arg))) { console.error('proposal: need a full base sha'); process.exit(2); }
     const g = readApplied(arg);
-    const out = workflowProposal({ diffText: g.diffText, workflowFiles: validateApplied(g).workflowFiles });
+    const out = workflowProposal(g.diffText, validateApplied(g));
     if (out === null) process.exit(3);
     process.stdout.write(out);
   } else if (mode === 'sanitize') {
