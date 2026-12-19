@@ -9,8 +9,8 @@
 // - a workflow_dispatch trigger;
 // - a top-level `permissions` mapping whose every value is read or none, and
 //   no job permissions that are anything else;
-// - every job's runs-on a GitHub-hosted literal (ubuntu-*, windows-*,
-//   macos-*), a list of them, or exactly `${{ matrix.<key> }}` where every
+// - every job's runs-on a label from the exact HOSTED_LABELS list, a list of
+//   them, or exactly `${{ matrix.<key> }}` where every
 //   value of that key (including `include:` entries) is such a literal; no
 //   other expression, runner group or custom (self-hosted) label;
 // - no reusable workflow (a job-level `uses`, or any `uses` ending in
@@ -37,7 +37,20 @@ import { parse } from 'yaml';
 /** The only workflow files main-guard may ever dispatch on a fix branch. */
 export const DISPATCH_ALLOWLIST = Object.freeze(['regression.yml', 'regression-nightly.yml', 'macos-arm-nightly.yml']);
 
-const HOSTED = /^(ubuntu|windows|macos)-[A-Za-z0-9.-]+$/;
+/**
+ * The exact GitHub-hosted runner labels accepted. A pattern such as
+ * `ubuntu-*` is not enough: a self-hosted runner can carry any custom label,
+ * including `ubuntu-gpu` or `macos-fleet`. Add a label here when a nightly
+ * needs a new hosted image.
+ */
+export const HOSTED_LABELS = Object.freeze([
+  'ubuntu-latest', 'ubuntu-24.04', 'ubuntu-22.04', 'ubuntu-24.04-arm', 'ubuntu-22.04-arm',
+  'windows-latest', 'windows-2025', 'windows-2022', 'windows-11-arm',
+  'macos-latest', 'macos-26', 'macos-15', 'macos-14', 'macos-15-intel',
+  'macos-latest-large', 'macos-26-large', 'macos-15-large', 'macos-14-large',
+  'macos-latest-xlarge', 'macos-26-xlarge', 'macos-15-xlarge', 'macos-14-xlarge',
+]);
+const HOSTED = { test: (v) => typeof v === 'string' && HOSTED_LABELS.includes(v) };
 const MATRIX_REF = /^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$/;
 const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

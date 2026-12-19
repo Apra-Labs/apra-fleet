@@ -71,9 +71,10 @@ and `macOS Apple silicon - full lane nightly`.
      - a `workflow_dispatch` trigger;
      - a top-level `permissions` mapping of only `read`/`none` scopes, and
        no job permissions beyond that;
-     - every `runs-on` a GitHub-hosted literal (`ubuntu-*`, `windows-*`,
-       `macos-*`), a list of them, or `${{ matrix.<key> }}` whose every
-       value is one;
+     - every `runs-on` a label from the gate's exact list of GitHub-hosted
+       labels (`HOSTED_LABELS`; a prefix such as `ubuntu-` is not enough,
+       since a self-hosted runner can carry any custom label), a list of
+       them, or `${{ matrix.<key> }}` whose every value is one;
      - no reusable workflow, no `environment`, no `id-token`;
      - no `secrets` (except `secrets.GITHUB_TOKEN`) or `vars` context
        anywhere in the file outside plain comments.

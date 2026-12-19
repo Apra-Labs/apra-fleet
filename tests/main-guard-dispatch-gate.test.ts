@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 // @ts-expect-error -- plain .mjs helper
-import { checkDispatchable, DISPATCH_ALLOWLIST } from '../scripts/ci/main-guard-dispatch-gate.mjs';
+import { checkDispatchable, DISPATCH_ALLOWLIST, HOSTED_LABELS } from '../scripts/ci/main-guard-dispatch-gate.mjs';
 
 // main-guard dispatches a failed nightly on the autofix branch, whose code is
 // agent-written and unreviewed. The gate fails closed: only allowlisted files
@@ -82,6 +82,16 @@ describe('main-guard dispatch gate', () => {
     refused(base.replace('runs-on: ubuntu-latest', 'runs-on: [ubuntu-latest, fleet-linux]'), /fleet-linux/);
   });
 
+  it('accepts only exact GitHub-hosted labels, not look-alike custom labels', () => {
+    for (const l of ['ubuntu-gpu', 'macos-fleet', 'windows-build', 'ubuntu-latest-gpu', 'Ubuntu-latest']) {
+      refused(base.replace('runs-on: ubuntu-latest', `runs-on: ${l}`), new RegExp(`not a GitHub-hosted label: ${l}`));
+    }
+    for (const l of ['ubuntu-latest', 'windows-latest', 'macos-latest', 'windows-2022', 'macos-15', 'macos-15-intel', 'ubuntu-24.04-arm']) {
+      expect(HOSTED_LABELS).toContain(l);
+      expect(check(base.replace('runs-on: ubuntu-latest', `runs-on: ${l}`)).ok, l).toBe(true);
+    }
+  });
+
   it('resolves a matrix runs-on and refuses a non-hosted matrix value, including in include:', () => {
     const matrix = (m: string) => base.replace('    runs-on: ubuntu-latest\n', `    strategy:\n      matrix:\n${m}    runs-on: \${{ matrix.os }}\n`);
     expect(check(matrix('        os: [ubuntu-latest, windows-2022, macos-15]\n')).ok).toBe(true);
@@ -109,7 +119,22 @@ describe('main-guard dispatch gate', () => {
     refused(base.replace('    runs-on: ubuntu-latest\n', '    environment: prod\n    runs-on: ubuntu-latest\n'), /environment/);
     refused(base.replace('    runs-on: ubuntu-latest\n', "    'environment': prod\n    runs-on: ubuntu-latest\n"), /environment/);
     refused(withJob('  t: { runs-on: ubuntu-latest, environment: prod, steps: [ { run: x } ] }\n'), /environment/);
-    refused(base.replace('  contents: read\n', '  contents: read\n  id-token: none\n'), /id-token/);
+  });
+
+  it('refuses the text id-token anywhere (text rule alone)', () => {
+    const r = check(base.replace('- run: npm test', '- run: echo id-token'));
+    expect(r).toEqual({ ok: false, reasons: ['it mentions id-token'] });
+  });
+
+  it('refuses an id-token key the text rule cannot see (key rule alone)', () => {
+    // A YAML escape hides the text; only the parsed key search finds it.
+    const r = check(base.replace('      - run: npm test\n', '      - uses: actions/x@v1\n        with:\n          "id\\u002Dtoken": none\n      - run: npm test\n'));
+    expect(r).toEqual({ ok: false, reasons: ['it requests an id-token'] });
+  });
+
+  it('refuses a step whose uses is not a literal string', () => {
+    const r = check(base.replace('- uses: actions/checkout@v5', '- uses: [actions/checkout@v5]'));
+    expect(r).toEqual({ ok: false, reasons: ['job t has a step with a non-literal uses'] });
   });
 
   it('ignores plain comments but not an expression GitHub would expand inside one', () => {
