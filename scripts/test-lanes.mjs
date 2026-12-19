@@ -122,6 +122,8 @@ export const UBUNTU_ONLY_IN_CORE_VITEST = [
  * tests/test-lanes.test.ts fails an entry that matches no file.
  */
 export const SERIAL_VITEST = [
+    { file: 'tests/undici-pack-install.test.ts', reason: 'a real npm install of ~230 packages; under parallel load on Windows two of these ran at once and the install exceeded its 5 min cap' },
+    { file: 'tests/integration/stripped-pack-install.test.ts', reason: 'a real npm install of ~230 packages; under parallel load on Windows two of these ran at once and the install exceeded its 5 min cap' },
     { file: 'tests/integ-test-playbook-reset-portclean.test.ts', reason: 'kills whatever listens on the literal port 3001' },
     { file: 'tests/regression-playbook-port3001-guard.test.ts', reason: 'kills whatever listens on the literal port 3001' },
     { file: 'tests/regression-playbook-sandbox-lifecycle.test.ts', reason: 'kills whatever listens on the literal port 18700' },
