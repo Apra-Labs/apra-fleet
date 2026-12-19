@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
@@ -21,7 +22,7 @@ import {
   MAX_SNAPSHOT_ISSUES,
   SNAPSHOT_REDACTION,
 } from '../src/services/cloud-beads-snapshot.js';
-import { BEADS_COMMANDS, createCloudBeadsSync, readBeadsState, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
+import { BEADS_COMMANDS, createCloudBeadsSync, readBeadsState, removeSpillFiles, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
 import { startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
@@ -29,7 +30,7 @@ import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import type { Agent } from '../src/types.js';
 
 const SERVER = 'https://cloud.test';
-const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?X-Amz-Signature=SIGNATURE-SECRET-123';
+const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
 const creds: DeviceCredentials = { server: SERVER, workspaceId: 'ws1', deviceId: 'dev-1', installId: 'inst-1', credential: 'DEVICE-CRED-XYZ' };
 const agent = { id: 'local-1', friendlyName: 'backlog', agentType: 'local', workFolder: '/work/backlog', cloudMember: { id: 'm-sup', deviceId: 'dev-1' } } as unknown as Agent;
 
@@ -102,7 +103,7 @@ describe('snapshot builder', () => {
 
 // ------------------------------------------------------------------ engine
 
-interface FakeProject { projectId: string; generation: number; prefix: string; siblingPrefixes: string[]; refreshSeq: number; setup: { mode: string; requestedAt: number; state: string } | null }
+interface FakeProject { supervisorMemberId?: string; projectId: string; generation: number; prefix: string; siblingPrefixes: string[]; refreshSeq: number; setup: { mode: string; requestedAt: number; state: string } | null }
 
 let tmp: string;
 let stateFile: string;
@@ -116,7 +117,9 @@ let cloud: {
   beadsSeq: number;
   projects: FakeProject[];
   uploadLinks: Record<string, unknown>[];
-  puts: { url: string; headers: Record<string, string>; hash: string }[];
+  puts: { url: string; headers: Record<string, string>; hash: string; text: string }[];
+  /** Status the next PUT answers (default 200). */
+  putStatus: number;
   reports: Record<string, unknown>[];
   stored: { hash: string; generation: number } | null;
   bootstrap: number;
@@ -130,7 +133,9 @@ function fakeFetch(): typeof fetch {
       const headers = init.headers as Record<string, string>;
       const body = Buffer.from(init.body as Uint8Array);
       const parsed = JSON.parse(gunzipSync(body).toString('utf-8'));
-      cloud.puts.push({ url, headers, hash: parsed.contentHash });
+      const text = gunzipSync(body).toString('utf-8');
+      cloud.puts.push({ url, headers, hash: parsed.contentHash, text });
+      if (cloud.putStatus !== 200) return new Response('<Error/>', { status: cloud.putStatus });
       cloud.stored = { hash: parsed.contentHash, generation: parsed.generation };
       return new Response(null, { status: 200 });
     }
@@ -153,6 +158,15 @@ function fakeFetch(): typeof fetch {
   }) as typeof fetch;
 }
 
+async function defaultRun(_a: Agent, command: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  commands.push(command);
+  if (command === BEADS_COMMANDS.version) return { code: 0, stdout: 'bd version 1.3.0 (abc)', stderr: '' };
+  if (command === BEADS_COMMANDS.plan) return { code: 0, stdout: JSON.stringify({ action: 'none', has_existing: true }), stderr: '' };
+  if (command === BEADS_COMMANDS.export) return { code: 0, stdout: exportBody, stderr: '' };
+  if (command === BEADS_COMMANDS.tip) return { code: 0, stdout: 'abcdef0123456789abcdef0123456789abcdef01\n', stderr: '' };
+  return { code: 0, stdout: '', stderr: '' };
+}
+
 function makeSync(over: Record<string, unknown> = {}): CloudBeadsSync {
   return createCloudBeadsSync({
     fetch: fakeFetch(),
@@ -163,14 +177,7 @@ function makeSync(over: Record<string, unknown> = {}): CloudBeadsSync {
     random: () => 0,
     now: () => clock,
     listAgents: () => [agent],
-    runOnMember: async (_a, command) => {
-      commands.push(command);
-      if (command === BEADS_COMMANDS.version) return { code: 0, stdout: 'bd version 1.3.0 (abc)', stderr: '' };
-      if (command === BEADS_COMMANDS.plan) return { code: 0, stdout: JSON.stringify({ action: 'none', has_existing: true }), stderr: '' };
-      if (command === BEADS_COMMANDS.export) return { code: 0, stdout: exportBody, stderr: '' };
-      if (command === BEADS_COMMANDS.tip) return { code: 0, stdout: 'abcdef0123456789abcdef0123456789abcdef01\n', stderr: '' };
-      return { code: 0, stdout: '', stderr: '' };
-    },
+    runOnMember: defaultRun,
     secretValues: () => [],
     stateFile,
     ...over,
@@ -204,7 +211,7 @@ beforeEach(() => {
   logs = [];
   commands = [];
   exportBody = [issue('foo-a1'), issue('bar-z1')].join('\n');
-  cloud = { beadsSeq: 1, projects: [project()], uploadLinks: [], puts: [], reports: [], stored: null, bootstrap: 0 };
+  cloud = { beadsSeq: 1, projects: [project()], uploadLinks: [], puts: [], putStatus: 200, reports: [], stored: null, bootstrap: 0 };
 });
 
 afterEach(() => {
@@ -247,16 +254,44 @@ describe('setup', () => {
     expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).state).toBe('ready');
   });
 
-  it('setup ready and answered by this device: no checkout again, only detection', async () => {
+  it('setup ready and answered by this device: no checkout again; the routine pass pulls, then checkedAt moves', async () => {
     cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
-    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready', checkedAt: 5 } } });
     const sync = makeSync();
     sync.hint(1);
     await advance(sync, 10);
     expect(commands).not.toContain(BEADS_COMMANDS.plan);
-    expect(commands).not.toContain(BEADS_COMMANDS.pull);
+    expect(commands.indexOf(BEADS_COMMANDS.pull)).toBeGreaterThanOrEqual(0);
+    expect(commands.indexOf(BEADS_COMMANDS.pull)).toBeLessThan(commands.indexOf(BEADS_COMMANDS.export));
     expect(cloud.reports).toHaveLength(1);
-    expect(cloud.reports[0].beads).toMatchObject({ requestedAt: 2000, state: 'ready' });
+    expect(cloud.reports[0].beads).toMatchObject({ requestedAt: 2000, state: 'ready', checkedAt: clock - 10 });
+  });
+
+  it('a routine pass whose pull fails keeps the old checkedAt (no false freshness)', async () => {
+    cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready', checkedAt: 5 } } });
+    const sync = makeSync({
+      runOnMember: async (a: Agent, command: string) => {
+        if (command === BEADS_COMMANDS.pull) { commands.push(command); return { code: 1, stdout: '', stderr: 'remote unreachable' }; }
+        return defaultRun(a, command);
+      },
+    });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toContain(BEADS_COMMANDS.pull);
+    expect(cloud.reports[0].beads).toMatchObject({ state: 'ready', checkedAt: 5 });
+    expect(JSON.stringify(cloud.reports)).not.toContain('remote unreachable');
+  });
+
+  it('bd off the pinned major.minor: tool_version_mismatch, nothing exported', async () => {
+    const sync = makeSync({
+      runOnMember: async (a: Agent, command: string) => (command === BEADS_COMMANDS.version ? (commands.push(command), { code: 0, stdout: 'bd version 1.4.0 (x)', stderr: '' }) : defaultRun(a, command)),
+    });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'tool_version_mismatch', requestedAt: 1000 });
+    expect(commands).not.toContain(BEADS_COMMANDS.export);
+    expect(cloud.uploadLinks).toHaveLength(0);
   });
 
   it('no local database and no clone planned: no_beads_found, nothing uploaded', async () => {
@@ -284,14 +319,105 @@ describe('setup', () => {
     expect(cloud.uploadLinks).toHaveLength(0);
   });
 
-  it('a seed request is not run: it stays queued and is logged', async () => {
+  it('a seed request is not run: reported once as unsupported, echoing requestedAt', async () => {
     cloud.projects = [project({ setup: { mode: 'seed', requestedAt: 1000, state: 'queued' } })];
     const sync = makeSync();
     sync.hint(1);
     await advance(sync, 10);
-    expect(cloud.reports).toHaveLength(0);
+    expect(cloud.reports).toHaveLength(1);
+    expect(cloud.reports[0].beads).toMatchObject({ state: 'unsupported', requestedAt: 1000 });
     expect(commands).toHaveLength(0);
-    expect(logs.join('\n')).toContain('does not seed');
+    cloud.projects = [project({ setup: { mode: 'seed', requestedAt: 1000, state: 'unsupported' } })];
+    sync.hint(2);
+    await advance(sync, 10);
+    expect(cloud.reports).toHaveLength(1);
+    expect(commands).toHaveLength(0);
+  });
+
+  it('maps by the supervisor cloud member id on this device only: never by name, folder or another device', async () => {
+    const decoyName = { ...agent, id: 'local-2', cloudMember: { id: 'm-other', deviceId: 'dev-1' } } as unknown as Agent;
+    const decoyDevice = { ...agent, id: 'local-3', friendlyName: 'other', workFolder: '/work/other', cloudMember: { id: 'm-sup', deviceId: 'dev-9' } } as unknown as Agent;
+    const real = { ...agent, id: 'local-4', friendlyName: 'real', workFolder: '/work/real', cloudMember: { id: 'm-sup', deviceId: 'dev-1' } } as unknown as Agent;
+    const used = new Set<string>();
+    const sync = makeSync({ listAgents: () => [decoyName, decoyDevice, real], runOnMember: async (a: Agent, command: string) => { used.add(a.id); return defaultRun(a, command); } });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect([...used]).toEqual(['local-4']);
+    expect(cloud.puts).toHaveLength(1);
+  });
+
+  it('no local member holds the supervisor id: nothing runs, nothing is uploaded', async () => {
+    const other = { ...agent, cloudMember: { id: 'm-sup', deviceId: 'dev-9' } } as unknown as Agent;
+    const sync = makeSync({ listAgents: () => [other] });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toHaveLength(0);
+    expect(cloud.reports).toHaveLength(0);
+  });
+
+  it('supervisorMemberId from device/beads is used without a bootstrap read', async () => {
+    cloud.projects = [{ ...project(), supervisorMemberId: 'm-sup' } as FakeProject];
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.bootstrap).toBe(0);
+    expect(cloud.puts).toHaveLength(1);
+  });
+
+  it('without supervisorMemberId the bootstrap is read once to map the project', async () => {
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.bootstrap).toBe(1);
+  });
+
+  it('a planted secret never reaches the PUT body or the hash', async () => {
+    const planted = 'cloud-only-value-9f8e7d6c5b';
+    exportBody = issue('foo-a1', { description: `token ${planted} here`, notes: `db://admin:hunter2pass@db.internal/x` });
+    const sync = makeSync({ secretValues: () => [planted] });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(1);
+    expect(cloud.puts[0].text).not.toContain(planted);
+    expect(cloud.puts[0].text).not.toContain('hunter2pass');
+    const issues = JSON.parse(cloud.puts[0].text).issues;
+    expect(cloud.puts[0].hash).toBe(createHash('sha256').update(JSON.stringify(issues)).digest('hex'));
+  });
+
+  it('a refused PUT logs no URL or signature', async () => {
+    cloud.putStatus = 403;
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(1);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'upload_failed', error: 'HTTP 403' });
+    const all = logs.join('\n') + JSON.stringify(cloud.reports);
+    expect(all).not.toContain('SIGNATURE-SECRET-123');
+    expect(all).not.toContain('bucket.test');
+  });
+
+  it('a non-https upload URL is refused', async () => {
+    const sync = makeSync({ fetch: (async (u: string, i: RequestInit) => {
+      if (String(u).endsWith('/upload-link')) return new Response(JSON.stringify({ url: 'http://bucket.test/x?sig=1', headers: {} }), { status: 200 });
+      return fakeFetch()(u, i);
+    }) as typeof fetch });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(0);
+  });
+
+  it('fail closed: no pass at all until the cloud secret values are complete', async () => {
+    let ready = false;
+    const sync = makeSync({ secretsReady: () => ready });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toHaveLength(0);
+    expect(cloud.reports).toHaveLength(0);
+    expect(cloud.uploadLinks).toHaveLength(0);
+    ready = true;
+    sync.detect();
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(1);
   });
 });
 
@@ -357,6 +483,16 @@ describe('upload throttle (content hash changed AND the minimum interval passed)
     expect(cloud.puts).toHaveLength(2);
   });
 
+  it('a new setup request forgets the last hash: the same content is offered to the cloud again', async () => {
+    const sync = await readyAt0();
+    cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 5000, state: 'queued' } })];
+    cloud.beadsSeq = 2; sync.hint(2);
+    await advance(sync, 120_000);
+    expect(cloud.uploadLinks).toHaveLength(2);
+    expect(cloud.uploadLinks[1].contentHash).toBe(cloud.uploadLinks[0].contentHash);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ requestedAt: 5000, state: 'ready' });
+  });
+
   it('the throttle survives a restart (the last upload time is kept on disk)', async () => {
     await readyAt0();
     exportBody = [issue('foo-a1'), issue('foo-a2')].join('\n');
@@ -378,7 +514,84 @@ describe('upload throttle (content hash changed AND the minimum interval passed)
   });
 });
 
+describe('spill files of a truncated export', () => {
+  it('deletes the exec spill file named in the marker, and nothing else', () => {
+    const spill = path.join(tmp, 'fleet-local-stdout-0123abcd-0000-4000-8000-000000000000.txt');
+    const other = path.join(tmp, 'keep.txt');
+    fs.writeFileSync(spill, 'backlog text');
+    fs.writeFileSync(other, 'x');
+    removeSpillFiles([`[OUTPUT TRUNCATED -- full stdout saved to ${spill}]\n{...}`, `[OUTPUT TRUNCATED -- full stdout saved to ${other}]\n`], tmp);
+    expect(fs.existsSync(spill)).toBe(false);
+    expect(fs.existsSync(other)).toBe(true);
+    removeSpillFiles([`[OUTPUT TRUNCATED -- full stdout saved to ${path.join(os.homedir(), 'fleet-stdout-0123abcd.txt')}]`], tmp);
+  });
+
+  it('a truncated export is too_large and uploads nothing', async () => {
+    exportBody = `[OUTPUT TRUNCATED -- full stdout saved to ${path.join(tmp, 'fleet-stdout-0123abcd.txt')}]\n${issue('foo-a1')}`;
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'too_large' });
+    expect(cloud.uploadLinks).toHaveLength(0);
+  });
+});
+
 describe('beadsSeq hint path', () => {
+  function startWith(fetchImpl: typeof fetch, beads: { hints: unknown[]; detects: number }, complete: boolean[]) {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'detached.json') });
+    return startCloudSecretSync({
+      fetch: fetchImpl,
+      openSocket: () => { throw new Error('no socket'); },
+      readCredentials: () => creds,
+      store,
+      log: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+      random: () => 0,
+      channels: [],
+      beads: { hint: (s) => beads.hints.push(s), detect: () => { beads.detects++; }, stop: () => {}, idle: async () => {} },
+      onSecretsComplete: (v) => complete.push(v),
+    });
+  }
+
+  it('fail closed: a cloud value that cannot be fetched keeps the secrets incomplete and runs no beads detection', async () => {
+    const beads = { hints: [] as unknown[], detects: 0 };
+    const complete: boolean[] = [];
+    const manifest = { changeSeq: 1, secrets: [{ id: 's1', name: 'X', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: 1, networkPolicy: 'allow', deviceLinked: true }] };
+    const handle = startWith((async (u: string) => (String(u).endsWith('/value') ? new Response('{}', { status: 500 }) : new Response(JSON.stringify(manifest), { status: 200 }))) as typeof fetch, beads, complete);
+    try {
+      await handle.firstPull;
+      expect(complete).toEqual([false]);
+      expect(beads.detects).toBe(0);
+    } finally {
+      handle.stop();
+      setActiveCloudSecretStore(null);
+    }
+  });
+
+  it('the first detection runs only after every cloud value arrived', async () => {
+    const beads = { hints: [] as unknown[], detects: 0 };
+    const complete: boolean[] = [];
+    let valueFetched = false;
+    let detectAfterValue: boolean | null = null;
+    const manifest = { changeSeq: 1, secrets: [{ id: 's1', name: 'X', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: 1, networkPolicy: 'allow', deviceLinked: true }] };
+    const handle = startWith((async (u: string) => {
+      if (String(u).endsWith('/value')) { valueFetched = true; return new Response(JSON.stringify({ kind: 'static', value: 'v-123456789', valueVersion: 1 }), { status: 200 }); }
+      return new Response(JSON.stringify(manifest), { status: 200 });
+    }) as typeof fetch, { hints: beads.hints, get detects() { return beads.detects; }, set detects(n) { if (detectAfterValue === null) detectAfterValue = valueFetched; beads.detects = n; } }, complete);
+    try {
+      await handle.firstPull;
+      expect(complete).toEqual([true]);
+      expect(beads.detects).toBe(1);
+      expect(detectAfterValue).toBe(true);
+    } finally {
+      handle.stop();
+      setActiveCloudSecretStore(null);
+    }
+  });
+
   it('the heartbeat channel hands beadsSeq beside changeSeq, and only changeSeq when absent', () => {
     const hb = createHeartbeatChannel();
     const got: unknown[][] = [];

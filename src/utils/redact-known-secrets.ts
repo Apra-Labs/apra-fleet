@@ -121,13 +121,18 @@ const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
 ];
 
 /**
- * Replaces every match of the known token formats with `mask`; a PEM private
- * key loses its whole block, not just the header. Shapes only: no value is
+ * Replaces every match of the known token formats with `mask`, plus a
+ * password in a URL and live/test API keys; a PEM private key loses its
+ * whole block, not just the header. Best effort: a value of no known shape
+ * is caught only by value. Shapes only: no value is
  * needed. Used where text leaves the device (the cloud beads snapshot).
  */
 export function redactTokenShapes(text: string, mask = MASK): string {
   let out = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, mask);
   for (const { re } of KNOWN_TOKEN_FORMATS) out = out.replace(new RegExp(re.source, 'g'), mask);
+  // A password in a URL (scheme://user:password@host) and live/test API keys.
+  out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${mask}@`);
+  out = out.replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, mask);
   return out;
 }
 
