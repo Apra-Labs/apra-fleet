@@ -62,6 +62,18 @@ describe('main-guard dispatch gate', () => {
     refused(withJob('  r:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n'), /secrets context/);
   });
 
+  it('refuses secrets and vars hidden by YAML escapes (checked on decoded scalars and keys)', () => {
+    const run = (expr: string) => base.replace('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}', `GH_TOKEN: "${expr}"`);
+    // \u0073ecrets decodes to secrets; the raw text never says it.
+    expect(check(run('${{ toJSON(\\u0073ecrets) }}'))).toEqual({ ok: false, reasons: ['it references the secrets context'] });
+    expect(check(run('${{ toJSON(\\x76ars) }}'))).toEqual({ ok: false, reasons: ['it references the vars context'] });
+    // An escaped line break inside a double-quoted scalar joins the halves.
+    expect(check(run('${{ toJSON(sec\\\n            rets) }}'))).toEqual({ ok: false, reasons: ['it references the secrets context'] });
+    expect(check(run('${{ va\\\n            rs.X }}'))).toEqual({ ok: false, reasons: ['it references the vars context'] });
+    // In a key too.
+    expect(check(base.replace('          GH_TOKEN:', '          "\\u0073ecrets": x\n          GH_TOKEN:')).ok).toBe(false);
+  });
+
   it('refuses the vars context', () => {
     refused(base.replace('secrets.GITHUB_TOKEN', 'vars.API_URL'), /vars context/);
     refused(base.replace('secrets.GITHUB_TOKEN', 'toJSON(vars)'), /vars context/);
@@ -121,15 +133,15 @@ describe('main-guard dispatch gate', () => {
     refused(withJob('  t: { runs-on: ubuntu-latest, environment: prod, steps: [ { run: x } ] }\n'), /environment/);
   });
 
-  it('refuses the text id-token anywhere (text rule alone)', () => {
-    const r = check(base.replace('- run: npm test', '- run: echo id-token'));
-    expect(r).toEqual({ ok: false, reasons: ['it mentions id-token'] });
+  it('raw-text rule alone: refuses an expression in a YAML comment line, which no parsed scalar holds', () => {
+    expect(check(`# \${{ toJSON(secrets) }}\n${base}`)).toEqual({ ok: false, reasons: ['it references the secrets context'] });
+    expect(check(`# \${{ id-token }}\n${base}`)).toEqual({ ok: false, reasons: ['it mentions id-token'] });
   });
 
-  it('refuses an id-token key the text rule cannot see (key rule alone)', () => {
-    // A YAML escape hides the text; only the parsed key search finds it.
+  it('decoded-scalar rule alone: refuses an id-token key the raw text cannot see', () => {
+    // A YAML escape hides the text; only the decoded key holds it.
     const r = check(base.replace('      - run: npm test\n', '      - uses: actions/x@v1\n        with:\n          "id\\u002Dtoken": none\n      - run: npm test\n'));
-    expect(r).toEqual({ ok: false, reasons: ['it requests an id-token'] });
+    expect(r).toEqual({ ok: false, reasons: ['it mentions id-token'] });
   });
 
   it('refuses a step whose uses is not a literal string', () => {

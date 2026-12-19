@@ -77,7 +77,9 @@ and `macOS Apple silicon - full lane nightly`.
        them, or `${{ matrix.<key> }}` whose every value is one;
      - no reusable workflow, no `environment`, no `id-token`;
      - no `secrets` (except `secrets.GITHUB_TOKEN`) or `vars` context
-       anywhere in the file outside plain comments.
+       anywhere in the file outside plain comments, checked on the raw text
+       and on every decoded key and value (so YAML escapes such as
+       `\u0073ecrets` or an escaped line break cannot hide one).
      Anything else, including a file that does not parse, is refused, and
      the comment gives the reason and the exact
      `gh workflow run <file> --repo <repo> --ref fix/main-ci-<run id>`

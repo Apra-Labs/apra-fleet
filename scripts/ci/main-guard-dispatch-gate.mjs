@@ -15,11 +15,14 @@
 //   other expression, runner group or custom (self-hosted) label;
 // - no reusable workflow (a job-level `uses`, or any `uses` ending in
 //   .yml/.yaml);
-// - no `environment` and no `id-token` key anywhere;
+// - no `environment` key anywhere (id-token: see the text checks below);
 // - outside full-line comments, no `secrets` or `vars` context at all (only
-//   the literal `secrets.GITHUB_TOKEN` is tolerated): a ${{ }} expression is
-//   just a string to the YAML parser, so this is checked on the raw text.
-//   A full-line comment still counts when it holds a ${{ }} expression,
+//   the literal `secrets.GITHUB_TOKEN` is tolerated) and no `id-token`: a
+//   ${{ }} expression is just a string to the YAML parser, so this is checked
+//   on the raw text AND on every decoded key and scalar of the parsed
+//   document (YAML escapes such as \u0073ecrets or an escaped line break can
+//   hide a word from the raw text, never from its decoded value). A
+//   full-line comment still counts when it holds a ${{ }} expression,
 //   because GitHub expands those even inside a shell comment.
 //
 // Anything unparseable or unrecognised refuses; a human then runs the
@@ -61,6 +64,24 @@ function codeText(text) {
     .split('\n')
     .filter((l) => !(/^\s*#/.test(l) && !l.includes('${{')))
     .join('\n');
+}
+
+/** Why a piece of workflow text reaches the secrets or vars context, or []. */
+function contextProblems(text) {
+  const code = codeText(text).replace(/\bsecrets\.GITHUB_TOKEN\b/g, '');
+  const out = [];
+  if (/\bsecrets\b/i.test(code)) out.push('it references the secrets context');
+  if (/\bvars\b/i.test(code)) out.push('it references the vars context');
+  if (/id-token/i.test(code)) out.push('it mentions id-token');
+  return out;
+}
+
+/** Every decoded key and string scalar of a parsed value. */
+function strings(v, out = []) {
+  if (typeof v === 'string') out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => strings(x, out));
+  else if (isMap(v)) for (const [k, x] of Object.entries(v)) { out.push(k); strings(x, out); }
+  return out;
 }
 
 /** Every key path in a parsed value that is named `name`. */
@@ -127,10 +148,7 @@ export function checkDispatchable(text, file) {
 
   // Contexts that carry secrets or configuration: raw text, since expressions
   // are plain strings to a YAML parser.
-  const code = codeText(text).replace(/\bsecrets\.GITHUB_TOKEN\b/g, '');
-  if (/\bsecrets\b/i.test(code)) reasons.push('it references the secrets context');
-  if (/\bvars\b/i.test(code)) reasons.push('it references the vars context');
-  if (/id-token/i.test(code)) reasons.push('it mentions id-token');
+  reasons.push(...contextProblems(text));
 
   let wf;
   try {
@@ -138,6 +156,8 @@ export function checkDispatchable(text, file) {
   } catch (e) {
     return refuse(`it does not parse as YAML: ${String(e?.message ?? e).split('\n')[0]}`);
   }
+  // The same checks over what the parser decoded, escapes resolved.
+  for (const str of strings(wf)) reasons.push(...contextProblems(str));
   if (!isMap(wf) || !isMap(wf.jobs) || Object.keys(wf.jobs).length === 0) return refuse('it has no recognisable jobs mapping');
 
   const on = wf.on;
@@ -151,7 +171,6 @@ export function checkDispatchable(text, file) {
   }
 
   if (findKey(wf, 'environment').length > 0) reasons.push(`it uses an environment (${findKey(wf, 'environment').join(', ')})`);
-  if (findKey(wf, 'id-token').length > 0) reasons.push('it requests an id-token');
 
   for (const [name, job] of Object.entries(wf.jobs)) {
     if (!isMap(job)) { reasons.push(`job ${name} is not a mapping`); continue; }
