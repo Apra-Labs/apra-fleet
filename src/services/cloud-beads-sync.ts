@@ -13,8 +13,10 @@
  *    hint()). On any difference: one GET device/beads after a 0-5 s jitter,
  *    single flight. The same detection also runs with the periodic manifest
  *    pull (every 25-35 minutes, detect()); there is no poller of its own.
- *  - GET device/beads -> {beadsSeq, projects: [{projectId, generation,
- *    beadsRepositoryId, prefix, siblingPrefixes, refreshSeq, setup}]}.
+ *  - GET device/beads -> {beadsSeq, projects: [{projectId,
+ *    supervisorMemberId, generation, beadsRepositoryId, prefix,
+ *    siblingPrefixes, refreshSeq, setup}]}. The device reports once per pass
+ *    (each beadsSeq change, and every 25-35 minutes without one).
  *  - POST device/projects/{pid}/beads/upload-link -> {unchanged: true} or a
  *    presigned PUT {url, headers, expiresAt} (valid 120 s). The PUT sends
  *    exactly those headers and the gzipped bytes, and never the device
@@ -28,9 +30,11 @@
  *
  * Device rules:
  *  - Which project: by the cloud project id only. Its supervisor member is
- *    read from the bootstrap (projects[].supervisor.memberId) and mapped to
- *    the local member whose cloudMember is that id on this device. Never by
- *    name or folder.
+ *    the project's supervisorMemberId (an older cloud without it: read from
+ *    the bootstrap, projects[].supervisor.memberId), mapped to the local
+ *    member whose cloudMember is that id on this device. Never by name or
+ *    folder. An edge to an issue outside the prefix keeps its target id and
+ *    its type.
  *  - What is uploaded: `bd export` (issues only: no memories, no
  *    infrastructure beads; never --all) run in that member's work folder,
  *    through the member's own shell (local or remote, POSIX or PowerShell),
@@ -49,7 +53,8 @@
  *    clone from its configured remote), pulling (bd dolt pull), uploading,
  *    ready; or a stop state (tool_version_mismatch, no_beads_found,
  *    prefix_empty, too_large, upload_failed). A seed request is not run on
- *    this version: it stays queued and is logged.
+ *    this version: it is reported as the state `unsupported`, echoing its
+ *    requestedAt, once per request.
  */
 import fs from 'node:fs';
 import os from 'node:os';
