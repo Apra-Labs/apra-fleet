@@ -24,7 +24,7 @@ import {
 } from '../src/services/cloud-beads-snapshot.js';
 import { BEADS_COMMANDS, createCloudBeadsSync, readBeadsState, removeSpillFiles, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
-import { startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
+import { beadsMemberRunner, beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import type { Agent } from '../src/types.js';
@@ -396,14 +396,47 @@ describe('setup', () => {
     expect(all).not.toContain('bucket.test');
   });
 
-  it('a non-https upload URL is refused', async () => {
+  it('a non-https upload URL is refused: no request goes to it', async () => {
+    const urls: string[] = [];
     const sync = makeSync({ fetch: (async (u: string, i: RequestInit) => {
-      if (String(u).endsWith('/upload-link')) return new Response(JSON.stringify({ url: 'http://bucket.test/x?sig=1', headers: {} }), { status: 200 });
+      urls.push(String(u));
+      if (String(u).endsWith('/upload-link')) return new Response(JSON.stringify({ url: 'http://bucket.test/x?sig=1', headers: { 'Content-Type': 'application/json' } }), { status: 200 });
       return fakeFetch()(u, i);
     }) as typeof fetch });
     sync.hint(1);
     await advance(sync, 10);
-    expect(cloud.puts).toHaveLength(0);
+    expect(urls.some((u) => u.endsWith('/upload-link'))).toBe(true);
+    expect(urls.filter((u) => u.startsWith('http://'))).toEqual([]);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'upload_failed' });
+  });
+
+  it('secrets going incomplete mid-pass: the export is not used, nothing is uploaded or reported after it', async () => {
+    let ready = true;
+    const sync = makeSync({
+      secretsReady: () => ready,
+      runOnMember: async (a: Agent, command: string) => { const r = await defaultRun(a, command); if (command === BEADS_COMMANDS.export) ready = false; return r; },
+    });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toContain(BEADS_COMMANDS.export);
+    expect(cloud.uploadLinks).toHaveLength(0);
+    expect(cloud.reports.map((r) => (r.beads as Record<string, unknown>).state)).toEqual(['checking-tools', 'pulling']);
+  });
+
+  it('a project no longer listed is pruned from the state and its held upload is dropped', async () => {
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    exportBody = [issue('foo-a1'), issue('foo-a2')].join('\n');
+    cloud.beadsSeq = 2; sync.hint(2);
+    await advance(sync, 10_000);
+    expect(cloud.uploadLinks).toHaveLength(1);
+    cloud.projects = [];
+    cloud.beadsSeq = 3; sync.hint(3);
+    await advance(sync, 10);
+    expect(readBeadsState(stateFile, creds).projects.p1).toBeUndefined();
+    await advance(sync, 120_000);
+    expect(cloud.uploadLinks).toHaveLength(1);
   });
 
   it('fail closed: no pass at all until the cloud secret values are complete', async () => {
@@ -514,6 +547,37 @@ describe('upload throttle (content hash changed AND the minimum interval passed)
   });
 });
 
+describe('the real member runner and secret set', () => {
+  it('the member runner deletes a spilled output file even when the command reports it', async () => {
+    const spill = path.join(os.tmpdir(), `fleet-local-stdout-${'ab12cd34'}-${Date.now().toString(16)}.txt`);
+    fs.writeFileSync(spill, 'unredacted backlog');
+    try {
+      const run = beadsMemberRunner(() => async () => ({ code: 0, stdout: `[OUTPUT TRUNCATED -- full stdout saved to ${spill}]\n{}`, stderr: '' }));
+      const r = await run(agent, BEADS_COMMANDS.export, 1000);
+      expect(r.stdout).toContain('OUTPUT TRUNCATED');
+      expect(fs.existsSync(spill)).toBe(false);
+    } finally {
+      fs.rmSync(spill, { force: true });
+    }
+  });
+
+  it('the member runner wraps the fixed command in the member work folder', async () => {
+    let seen = '';
+    const run = beadsMemberRunner(() => async (cmd) => { seen = cmd; return { code: 0, stdout: '', stderr: '' }; });
+    await run(agent, BEADS_COMMANDS.export, 1000);
+    expect(seen).toContain('/work/backlog');
+    expect(seen).toContain('bd export');
+  });
+
+  it('the snapshot secret set includes the device credential, local values and held cloud values', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd3.json') });
+    const vals = beadsSecretValues(store, () => creds, () => ['local-value-1234']);
+    expect(vals).toContain(creds.credential);
+    expect(vals).toContain('local-value-1234');
+    expect(beadsSecretValues(store, () => creds, () => { throw new Error('locked'); })).toEqual([creds.credential]);
+  });
+});
+
 describe('spill files of a truncated export', () => {
   it('deletes the exec spill file named in the marker, and nothing else', () => {
     const spill = path.join(tmp, 'fleet-local-stdout-0123abcd-0000-4000-8000-000000000000.txt');
@@ -555,6 +619,67 @@ describe('beadsSeq hint path', () => {
       onSecretsComplete: (v) => complete.push(v),
     });
   }
+
+  it('a credential change makes the secrets incomplete before the new pull answers', async () => {
+    const beads = { hints: [] as unknown[], detects: 0 };
+    const complete: boolean[] = [];
+    let cred = creds.credential;
+    let release: (() => void) | null = null;
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'detached2.json') });
+    const handle = startCloudSecretSync({
+      fetch: (async (_u: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization;
+        if (auth !== `Bearer ${creds.credential}`) await new Promise<void>((r) => { release = r; });
+        return new Response(JSON.stringify({ changeSeq: 1, secrets: [] }), { status: 200 });
+      }) as typeof fetch,
+      openSocket: () => { throw new Error('no socket'); },
+      readCredentials: () => ({ ...creds, credential: cred }),
+      store,
+      log: () => {},
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+      random: () => 0,
+      channels: [],
+      beads: { hint: () => {}, detect: () => { beads.detects++; }, stop: () => {}, idle: async () => {} },
+      onSecretsComplete: (v) => complete.push(v),
+    });
+    try {
+      await handle.firstPull;
+      expect(complete.at(-1)).toBe(true);
+      cred = 'NEW-CRED';
+      const p = handle.pull();
+      for (let i = 0; i < 50 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+      expect(release).not.toBeNull();
+      expect(complete.at(-1)).toBe(false);
+      release!();
+      await p;
+      expect(complete.at(-1)).toBe(true);
+    } finally {
+      handle.stop();
+      setActiveCloudSecretStore(null);
+    }
+  });
+
+  it('a pull that fails on the network keeps complete values complete (nothing changed)', async () => {
+    const beads = { hints: [] as unknown[], detects: 0 };
+    const complete: boolean[] = [];
+    let fail = false;
+    const handle = startWith((async () => {
+      if (fail) throw new Error('network');
+      return new Response(JSON.stringify({ changeSeq: 1, secrets: [] }), { status: 200 });
+    }) as typeof fetch, beads, complete);
+    try {
+      await handle.firstPull;
+      fail = true;
+      await handle.pull();
+      expect(complete).toEqual([true, true]);
+    } finally {
+      handle.stop();
+      setActiveCloudSecretStore(null);
+    }
+  });
 
   it('fail closed: a cloud value that cannot be fetched keeps the secrets incomplete and runs no beads detection', async () => {
     const beads = { hints: [] as unknown[], detects: 0 };

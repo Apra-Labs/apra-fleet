@@ -202,8 +202,13 @@ export function removeSpillFiles(outputs: string[], tmpDir: string = os.tmpdir()
     const file = m[1].trim();
     if (!SPILL_NAME_RE.test(path.basename(file)) || path.resolve(path.dirname(file)) !== path.resolve(tmpDir)) continue;
     try { fs.rmSync(file, { force: true }); } catch { /* best effort; logged nowhere, the path names no secret */ }
+    // The exec may still be flushing the spill stream: remove it again once it has closed.
+    const again = setTimeout(() => { try { fs.rmSync(file, { force: true }); } catch { /* best effort */ } }, SPILL_RECHECK_MS);
+    again.unref?.();
   }
 }
+/** Delay of the second delete of a spill file (the exec does not await its stream's close). */
+export const SPILL_RECHECK_MS = 2000;
 
 export interface CloudBeadsDeps {
   fetch: typeof fetch;
@@ -479,6 +484,9 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (exp.stdout.startsWith('[OUTPUT TRUNCATED') || SPILL_RE.test(exp.stdout.slice(0, 4096))) return { ok: false, state: 'too_large', error: 'the export is over the 10 MB command output limit' };
     const parsed = parseExport(exp.stdout);
     if (!parsed.ok) return { ok: false, state: 'upload_failed', error: 'the bd export output could not be read' };
+    // The secret values can go incomplete mid-pass (a re-join clears them): checked again right before use.
+    // Nothing is reported or uploaded: the pass ends here and the next one tries again.
+    if (deps.secretsReady && !deps.secretsReady()) throw Object.assign(new Error('the cloud secret values are not complete'), { code: 'secrets_incomplete' });
     const backlog = projectBacklog(parsed.rows, p.prefix, p.siblingPrefixes, deps.secretValues());
     if (backlog.redacted > 0) deps.log(`cloud beads: project ${logSafe(p.projectId)}: ${backlog.redacted} text fields had a secret replaced before upload`);
     const tipRun = await deps.runOnMember(agent, BEADS_COMMANDS.tip, COMMAND_TIMEOUT_MS);

@@ -46,6 +46,7 @@
  *  - pooled and live kinds are listed but not resolved (RESOLVABLE_KINDS).
  */
 import type { DeviceCredentials } from './cloud-device.js';
+import type { Agent } from '../types.js';
 import { readDeviceCredentials, readCloudError } from './cloud-device.js';
 import {
   CloudSecretStore,
@@ -202,6 +203,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   /** The credential the held manifest and values were pulled with. */
   let heldFor: string | null = null;
   let secretsComplete = false;
+  /** The values were complete and the held manifest still has every one of them (a pull that failed changed nothing). */
+  function heldStillComplete(): boolean {
+    return secretsComplete && store.manifestKnown() && store.missingValues().length === 0;
+  }
   function setComplete(v: boolean): void {
     const was = secretsComplete;
     secretsComplete = v;
@@ -423,11 +428,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
     }
     let result: PullResult;
-    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); setComplete(false); return { kind: 'failed' }; }
+    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
     // The beads detection rides on the start and periodic pulls (no poller of
     // its own), and only once the secret values it strips are complete.
     const wasComplete = secretsComplete;
-    setComplete(result.kind === 'applied');
+    // An applied pull makes the values complete. Any other pull (network, 429,
+    // a value that could not be fetched) never makes them complete; it keeps
+    // them complete only while the held manifest still has every value.
+    setComplete(result.kind === 'applied' || heldStillComplete());
     if (result.kind === 'applied' && wasComplete && (reason === 'start' || reason === 'periodic')) deps.beads?.detect();
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
@@ -569,6 +577,33 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
   }
 }
 
+type MemberExec = (command: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+/**
+ * The beads sync's member runner: a fixed command in the member's work folder
+ * through the member's own shell. A spilled output (over the exec cap) is
+ * always deleted afterwards: it is unredacted backlog text.
+ */
+export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }> {
+  return async (agent, command, timeoutMs) => {
+    let r: { code: number | null; stdout: string; stderr: string } | undefined;
+    try {
+      r = await execFor(agent)(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
+      return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
+    }
+  };
+}
+
+/** What a beads snapshot is stripped of: every local static secret, every cloud value held, and the device credential. */
+export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
+  let values: string[] = [];
+  try { values = local(); } catch { /* the token shapes still apply */ }
+  const device = readCreds()?.credential;
+  return [...values, ...store.heldValues(), ...(device ? [device] : [])];
+}
+
 export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore(), secrets = { complete: false }): CloudSecretSyncDeps => ({
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: createCloudBeadsSync({
@@ -580,22 +615,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     listAgents: getAllAgents,
     // bd runs in the member's work folder through the member's own shell
     // (POSIX or PowerShell, local or remote), with fixed arguments only.
-    runOnMember: async (agent, command, timeoutMs) => {
-      let r: { code: number | null; stdout: string; stderr: string } | undefined;
-      try {
-        r = await getStrategy(agent).execCommand(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
-        return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-      } finally {
-        // An output over the exec cap was spilled to a temp file: never leave the backlog text there.
-        if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
-      }
-    },
-    secretValues: () => {
-      let local: string[] = [];
-      try { local = localSecretValuesForRedaction(); } catch { /* the token shapes still apply */ }
-      const device = readDeviceCredentials()?.credential;
-      return [...local, ...store.heldValues(), ...(device ? [device] : [])];
-    },
+    runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
+    secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
     secretsReady: () => secrets.complete,
     minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
   }),
