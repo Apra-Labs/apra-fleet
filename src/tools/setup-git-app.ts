@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import { loadPrivateKey, verifyAppConnectivity } from '../services/github-app.js';
 import { setGitHubApp } from '../services/git-config.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { credentialResolve, rememberGitSecretNames } from '../services/credential-store.js';
+import { credentialResolve, tryRememberGitSecretNames } from '../services/credential-store.js';
+import { logWarn } from '../utils/log-helpers.js';
 import { toolRefusal } from './credential-store-set.js';
 import { FLEET_DIR } from '../paths.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
@@ -32,9 +33,9 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
     if ('denied' in entry) return toolRefusal(`[FAIL] ${entry.denied}`);
     if ('expired' in entry) return `❌ ${entry.expired}`;
     if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);
-    // A GitHub App private key stays on the device: the cloud upload keeps this secret local.
-    // An unreadable list stops every secret upload, so a failed write here is not fatal.
-    try { rememberGitSecretNames([tokenMatch.name]); } catch { /* see above */ }
+    // Records that this secret backs git (names only). Never fails the setup;
+    // silent unless cloud device sync runs here.
+    tryRememberGitSecretNames([tokenMatch.name], (msg) => logWarn('setup_git_app', msg));
     const resolved = entry.plaintext;
     if (resolved.startsWith('-----BEGIN')) {
       tempKeyPath = path.join(os.tmpdir(), `apra-fleet-gitapp-${crypto.randomBytes(8).toString('hex')}.pem`);

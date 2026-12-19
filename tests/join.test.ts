@@ -321,8 +321,9 @@ describe('device credential storage', () => {
     }
   });
 
-  it('logs once when the credential file exists but does not parse; stays silent when absent', () => {
+  it('on a joined device, logs once when the credential file exists but does not parse; stays silent when absent', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    deviceMod.getOrCreateInstallId();
     expect(deviceMod.readDeviceCredentials()).toBeNull();
     expect(err).not.toHaveBeenCalled();
     fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, '{not json');
@@ -330,6 +331,28 @@ describe('device credential storage', () => {
     expect(deviceMod.readDeviceCredentials()).toBeNull();
     expect(err).toHaveBeenCalledTimes(1);
     expect(err.mock.calls[0][0]).toMatch(/could not be read/);
+  });
+
+  it('on a device that never joined, a leftover credential file of any unexpected shape stays silent', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(fs.existsSync(deviceMod.INSTALL_ID_PATH)).toBe(false);
+    for (const content of ['{not json', '', '[]', 'null', JSON.stringify({ server: 's', workspaceId: 'w' }), JSON.stringify({ ...CREDS, credential: 7 })]) {
+      fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, content);
+      expect(deviceMod.readDeviceCredentials()).toBeNull();
+    }
+    expect(err).not.toHaveBeenCalled();
+    // Reading never marks the device joined.
+    expect(fs.existsSync(deviceMod.INSTALL_ID_PATH)).toBe(false);
+  });
+
+  it('a device that joins after a silent read still gets the warning', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, '{not json');
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(err).not.toHaveBeenCalled();
+    deviceMod.getOrCreateInstallId();
+    expect(deviceMod.readDeviceCredentials()).toBeNull();
+    expect(err).toHaveBeenCalledTimes(1);
   });
 
   it('does not warn for a credential file of the retired join flow', () => {
