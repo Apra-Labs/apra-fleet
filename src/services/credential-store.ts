@@ -1035,7 +1035,7 @@ export function tryRememberGitSecretNames(
   } catch (err: any) {
     let on = false;
     try { on = syncEnabled(); } catch { /* an unreadable sync state reads as off */ }
-    if (on) warn(`could not record the git-backing secret names (${err?.code ?? err?.name ?? 'error'}); cloud device sync keeps every secret local until ${gitSecretNamesPath()} is readable`);
+    if (on) warn(`could not record the git-backing secret names (${err?.code ?? err?.name ?? 'error'}); cloud upload keeps all secrets local until it is readable`);
   }
 }
 

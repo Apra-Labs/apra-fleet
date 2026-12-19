@@ -86,7 +86,7 @@ describe('tryRememberGitSecretNames', () => {
 
     tryRememberGitSecretNames(['A_KEY'], warn, () => true);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/could not record the git-backing secret names .*cloud device sync keeps every secret local/);
+    expect(warn.mock.calls[0][0]).toMatch(/could not record the git-backing secret names .*cloud upload keeps all secrets local until it is readable/);
     // An unreadable list is never overwritten.
     expect(fs.readFileSync(namesFile(), 'utf8')).toBe('{not json');
   });
