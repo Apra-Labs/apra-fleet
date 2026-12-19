@@ -1,26 +1,48 @@
 #!/usr/bin/env node
 // Decides whether main-guard.yml may dispatch a failed nightly on its
 // fix/main-ci-<run id> branch to verify an autofix PR. That run executes the
-// fix branch's code: agent-written, gate-passed, but not yet reviewed. So the
-// dispatch is automatic only when the DEFAULT-BRANCH copy of the workflow
-// gives that code nothing worth stealing or abusing: no secrets (other than
-// GITHUB_TOKEN), no `secrets: inherit`, no environment, no OIDC token, no
-// write permission and no self-hosted runner. Anything else is refused and a
-// human gets the command to run after reviewing the PR.
+// fix branch's code: agent-written, gate-passed, but not yet reviewed. The
+// gate FAILS CLOSED: it allows a dispatch only for a workflow file named in
+// DISPATCH_ALLOWLIST whose DEFAULT-BRANCH copy parses (with a real YAML
+// parser) into a shape it fully recognises as harmless:
 //
-// The check is textual and deliberately conservative: a match anywhere
-// (including a quoted string) refuses. Full-line YAML comments are ignored
-// unless they hold a ${{ }} expression, which GitHub expands even inside a
-// shell comment. Pure function, tested in tests/main-guard-dispatch-gate.test.ts.
+// - a workflow_dispatch trigger;
+// - a top-level `permissions` mapping whose every value is read or none, and
+//   no job permissions that are anything else;
+// - every job's runs-on a GitHub-hosted literal (ubuntu-*, windows-*,
+//   macos-*), a list of them, or exactly `${{ matrix.<key> }}` where every
+//   value of that key (including `include:` entries) is such a literal; no
+//   other expression, runner group or custom (self-hosted) label;
+// - no reusable workflow (a job-level `uses`, or any `uses` ending in
+//   .yml/.yaml);
+// - no `environment` and no `id-token` key anywhere;
+// - outside full-line comments, no `secrets` or `vars` context at all (only
+//   the literal `secrets.GITHUB_TOKEN` is tolerated): a ${{ }} expression is
+//   just a string to the YAML parser, so this is checked on the raw text.
+//   A full-line comment still counts when it holds a ${{ }} expression,
+//   because GitHub expands those even inside a shell comment.
+//
+// Anything unparseable or unrecognised refuses; a human then runs the
+// workflow after reviewing the PR. Pure functions, tested in
+// tests/main-guard-dispatch-gate.test.ts.
 //
 // Usage:
 //   node scripts/ci/main-guard-dispatch-gate.mjs <workflow file>
-// Prints [OK] or [REFUSED] <reasons>; exit 0 when the dispatch may go ahead.
+// Prints [OK] or [REFUSED] <reasons>; exit 0 only when the dispatch may go ahead.
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse } from 'yaml';
 
-/** Drops full-line comments that cannot expand to anything. */
-function withoutComments(text) {
+/** The only workflow files main-guard may ever dispatch on a fix branch. */
+export const DISPATCH_ALLOWLIST = Object.freeze(['regression.yml', 'regression-nightly.yml', 'macos-arm-nightly.yml']);
+
+const HOSTED = /^(ubuntu|windows|macos)-[A-Za-z0-9.-]+$/;
+const MATRIX_REF = /^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$/;
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Raw text without full-line comments that cannot expand to anything. */
+function codeText(text) {
   return String(text ?? '')
     .replace(/\r/g, '')
     .split('\n')
@@ -28,29 +50,121 @@ function withoutComments(text) {
     .join('\n');
 }
 
+/** Every key path in a parsed value that is named `name`. */
+function findKey(v, name, at = '', out = []) {
+  if (Array.isArray(v)) v.forEach((x, i) => findKey(x, name, `${at}[${i}]`, out));
+  else if (isMap(v)) {
+    for (const [k, x] of Object.entries(v)) {
+      const p = at ? `${at}.${k}` : k;
+      if (k === name) out.push(p);
+      findKey(x, name, p, out);
+    }
+  }
+  return out;
+}
+
+/** Why a permissions value is not read-only, or null. */
+function permissionsProblem(p, where) {
+  if (!isMap(p)) return `${where} permissions are not a mapping of read/none scopes`;
+  const bad = Object.entries(p).filter(([, v]) => v !== 'read' && v !== 'none');
+  return bad.length ? `${where} permissions grant more than read: ${bad.map(([k, v]) => `${k}: ${String(v)}`).join(', ')}` : null;
+}
+
+/** Why a job's runs-on is not provably GitHub-hosted, or null. */
+function runsOnProblem(name, job) {
+  const r = job['runs-on'];
+  if (typeof r === 'string') {
+    if (HOSTED.test(r)) return null;
+    const m = MATRIX_REF.exec(r);
+    if (!m) return `job ${name} runs-on is not a GitHub-hosted label: ${r}`;
+    const matrix = job.strategy?.matrix;
+    if (!isMap(matrix)) return `job ${name} runs-on uses a matrix that is not a literal mapping`;
+    const key = m[1];
+    const values = [];
+    if (key in matrix) {
+      if (!Array.isArray(matrix[key])) return `job ${name} matrix.${key} is not a literal list`;
+      values.push(...matrix[key]);
+    }
+    if (matrix.include !== undefined) {
+      if (!Array.isArray(matrix.include) || !matrix.include.every(isMap)) return `job ${name} matrix include is not a literal list`;
+      for (const inc of matrix.include) if (key in inc) values.push(inc[key]);
+    }
+    if (values.length === 0) return `job ${name} matrix.${key} has no values`;
+    const bad = values.filter((v) => typeof v !== 'string' || !HOSTED.test(v));
+    return bad.length ? `job ${name} matrix.${key} has a non-GitHub-hosted runner: ${bad.map(String).join(', ')}` : null;
+  }
+  if (Array.isArray(r) && r.length > 0) {
+    const bad = r.filter((v) => typeof v !== 'string' || !HOSTED.test(v));
+    return bad.length ? `job ${name} runs-on has a non-GitHub-hosted label: ${bad.map((v) => JSON.stringify(v)).join(', ')}` : null;
+  }
+  return `job ${name} runs-on is missing or not a GitHub-hosted label`;
+}
+
 /**
- * @param {string} text the workflow file
+ * @param {string} text the default-branch workflow file
+ * @param {string} file its file name (checked against DISPATCH_ALLOWLIST)
  * @returns {{ok: boolean, reasons: string[]}}
  */
-export function checkDispatchable(text) {
-  const t = withoutComments(text);
+export function checkDispatchable(text, file) {
   const reasons = [];
-  if (!/^\s*workflow_dispatch\s*:/m.test(t)) reasons.push('it has no workflow_dispatch trigger');
-  const named = [...t.matchAll(/\bsecrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]).filter((n) => n.toUpperCase() !== 'GITHUB_TOKEN');
-  if (named.length > 0) reasons.push(`it uses secrets: ${[...new Set(named)].join(', ')}`);
-  if (/\bsecrets\s*\[/.test(t)) reasons.push('it reads secrets by computed name');
-  if (/\bsecrets\s*:\s*inherit\b/.test(t)) reasons.push('it passes secrets: inherit');
-  if (/^\s*environment\s*:/m.test(t)) reasons.push('it uses a deployment environment');
-  if (/\bid-token\s*:/.test(t)) reasons.push('it can request an OIDC id-token');
-  if (/^\s*(permissions\s*:\s*)?[A-Za-z-]+\s*:\s*write\b/m.test(t) || /\bwrite-all\b/.test(t)) reasons.push('it grants a write permission');
-  if (/self-hosted/i.test(t)) reasons.push('it can run on a self-hosted runner');
-  return { ok: reasons.length === 0, reasons };
+  const refuse = (r) => ({ ok: false, reasons: [...reasons, r] });
+  if (!DISPATCH_ALLOWLIST.includes(basename(String(file ?? '')))) {
+    return refuse(`${basename(String(file ?? ''))} is not on the dispatch allowlist (${DISPATCH_ALLOWLIST.join(', ')})`);
+  }
+
+  // Contexts that carry secrets or configuration: raw text, since expressions
+  // are plain strings to a YAML parser.
+  const code = codeText(text).replace(/\bsecrets\.GITHUB_TOKEN\b/g, '');
+  if (/\bsecrets\b/i.test(code)) reasons.push('it references the secrets context');
+  if (/\bvars\b/i.test(code)) reasons.push('it references the vars context');
+  if (/id-token/i.test(code)) reasons.push('it mentions id-token');
+
+  let wf;
+  try {
+    wf = parse(String(text ?? ''));
+  } catch (e) {
+    return refuse(`it does not parse as YAML: ${String(e?.message ?? e).split('\n')[0]}`);
+  }
+  if (!isMap(wf) || !isMap(wf.jobs) || Object.keys(wf.jobs).length === 0) return refuse('it has no recognisable jobs mapping');
+
+  const on = wf.on;
+  const dispatchable = on === 'workflow_dispatch' || (Array.isArray(on) && on.includes('workflow_dispatch')) || (isMap(on) && 'workflow_dispatch' in on);
+  if (!dispatchable) reasons.push('it has no workflow_dispatch trigger');
+
+  if (!('permissions' in wf)) reasons.push('it has no top-level permissions block (the run would get the repository default token permissions)');
+  else {
+    const p = permissionsProblem(wf.permissions, 'top-level');
+    if (p) reasons.push(p);
+  }
+
+  if (findKey(wf, 'environment').length > 0) reasons.push(`it uses an environment (${findKey(wf, 'environment').join(', ')})`);
+  if (findKey(wf, 'id-token').length > 0) reasons.push('it requests an id-token');
+
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    if (!isMap(job)) { reasons.push(`job ${name} is not a mapping`); continue; }
+    if ('uses' in job) { reasons.push(`job ${name} calls a reusable workflow`); continue; }
+    if ('permissions' in job) {
+      const p = permissionsProblem(job.permissions, `job ${name}`);
+      if (p) reasons.push(p);
+    }
+    const r = runsOnProblem(name, job);
+    if (r) reasons.push(r);
+    if (job.steps !== undefined && !Array.isArray(job.steps)) reasons.push(`job ${name} steps are not a list`);
+    for (const step of Array.isArray(job.steps) ? job.steps : []) {
+      if (!isMap(step)) { reasons.push(`job ${name} has a step that is not a mapping`); continue; }
+      if (typeof step.uses === 'string' && /\.ya?ml(@|$)/i.test(step.uses)) reasons.push(`job ${name} has a step that uses a workflow file: ${step.uses}`);
+      else if (step.uses !== undefined && typeof step.uses !== 'string') reasons.push(`job ${name} has a step with a non-literal uses`);
+    }
+  }
+  return { ok: reasons.length === 0, reasons: [...new Set(reasons)] };
 }
 
 function main() {
   const file = process.argv[2];
   if (!file) { console.error('usage: main-guard-dispatch-gate.mjs <workflow file>'); process.exit(2); }
-  const r = checkDispatchable(readFileSync(file, 'utf8'));
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { console.log('[REFUSED] the workflow file cannot be read'); process.exit(1); }
+  const r = checkDispatchable(text, file);
   console.log(r.ok ? '[OK] safe to dispatch on an unreviewed branch' : `[REFUSED] ${r.reasons.join('; ')}`);
   process.exit(r.ok ? 0 : 1);
 }

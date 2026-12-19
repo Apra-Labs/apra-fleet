@@ -26,9 +26,10 @@ name: Main guard - rerun, claim and autofix red main CI
 #              touches only workflow files is posted there as a diff for a
 #              human to apply).
 #   verify-nightly -> for a nightly fix PR, dispatches that nightly on the
-#              fix branch with a job-scoped GITHUB_TOKEN, only when its
-#              default-branch copy exposes nothing to unreviewed code
-#              (scripts/ci/main-guard-dispatch-gate.mjs).
+#              fix branch with a job-scoped GITHUB_TOKEN, only when it is on
+#              the gate's allowlist and its default-branch copy exposes
+#              nothing to unreviewed code (scripts/ci/main-guard-dispatch-gate.mjs,
+#              fail closed).
 # When a watched workflow goes green on main, its own open main-red issues are
 # closed.
 # Claim protocol, safety model, owner setup and how to disable:
@@ -806,7 +807,26 @@ jobs:
             scripts/ci
             .github/workflows
 
+      - name: Set up the dispatch gate (its YAML parser, pinned to the lockfile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The gate needs only the zero-dependency `yaml` package. Install that
+          # one package, at the default branch's locked version, into a private
+          # directory with install scripts off, and check its integrity hash
+          # against package-lock.json.
+          g="$RUNNER_TEMP/gate"
+          mkdir -p "$g"
+          cp scripts/ci/main-guard-dispatch-gate.mjs "$g/"
+          read -r version integrity < <(node -e 'const p=require("./package-lock.json").packages["node_modules/yaml"]; console.log(p.version, p.integrity)')
+          echo '{"private":true}' > "$g/package.json"
+          npm install --prefix "$g" --ignore-scripts --no-audit --no-fund "yaml@${version}"
+          got="$(node -e 'console.log(require(process.argv[1]).packages["node_modules/yaml"].integrity)' "$g/package-lock.json")"
+          [ "$got" = "$integrity" ] || { echo "::error::yaml@${version} integrity mismatch"; exit 1; }
+
       - name: Dispatch the nightly on the fix branch, if its default-branch copy is safe for unreviewed code
+        # Also when the gate setup failed: the gate then cannot run, which refuses.
+        if: always()
         shell: bash
         run: |
           set -uo pipefail
@@ -814,13 +834,14 @@ jobs:
           file="${wf##*/}"
           cmd="gh workflow run ${file} --repo ${GH_REPO} --ref ${BRANCH}"
           # The run executes the fix branch's agent-written, unreviewed code
-          # with this workflow's own token and runners: dispatch only when the
-          # default-branch copy exposes no secret, environment, OIDC token,
-          # write permission or self-hosted runner to it.
+          # with this workflow's own token and runners. The gate fails closed:
+          # only allowlisted nightlies whose default-branch copy parses into a
+          # read-only, GitHub-hosted, secret- and vars-free shape.
           if ! [[ "$wf" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || [ ! -f "$wf" ]; then
             msg="main-guard could not find the workflow file of \`${WORKFLOW_NAME}\` on the default branch, so it did not run it on the fix branch. After reviewing the PR, run it yourself if it supports manual dispatch: \`${cmd}\`"
-          elif ! verdict="$(node scripts/ci/main-guard-dispatch-gate.mjs "$wf")"; then
-            msg="main-guard did not run \`${WORKFLOW_NAME}\` on the fix branch automatically: ${verdict#\[REFUSED\] }. After reviewing the PR, run it yourself: \`${cmd}\`"
+          elif ! verdict="$(node "$RUNNER_TEMP/gate/main-guard-dispatch-gate.mjs" "$wf")"; then
+            why="${verdict#\[REFUSED\] }"
+            msg="main-guard did not run \`${WORKFLOW_NAME}\` on the fix branch automatically: ${why:-the dispatch gate could not run}. After reviewing the PR, run it yourself: \`${cmd}\`"
           elif gh api -X POST "repos/${GH_REPO}/actions/workflows/${file}/dispatches" -f ref="$BRANCH" >/dev/null; then
             # The dispatch API returns no run id: look the run up on the fresh branch.
             url=""

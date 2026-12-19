@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 // @ts-expect-error -- plain .mjs helper
-import { checkDispatchable } from '../scripts/ci/main-guard-dispatch-gate.mjs';
+import { checkDispatchable, DISPATCH_ALLOWLIST } from '../scripts/ci/main-guard-dispatch-gate.mjs';
 
 // main-guard dispatches a failed nightly on the autofix branch, whose code is
-// agent-written and unreviewed. It may do that automatically only when the
-// default-branch workflow exposes nothing to that code.
+// agent-written and unreviewed. The gate fails closed: only allowlisted files
+// whose default-branch copy parses into a recognised read-only, hosted,
+// secret-free shape are dispatched.
 
+const NAME = 'regression.yml';
 const base = `name: nightly
 on:
   schedule:
@@ -18,65 +20,110 @@ jobs:
   t:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
       - run: npm test
         env:
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
 `;
-const refused = (text: string, reason: RegExp) => {
-  const r = checkDispatchable(text);
+const check = (text: string, file = NAME) => checkDispatchable(text, file);
+const refused = (text: string, reason: RegExp, file = NAME) => {
+  const r = check(text, file);
   expect(r.ok).toBe(false);
   expect(r.reasons.join('; ')).toMatch(reason);
 };
+const withJob = (job: string) => base.replace(/jobs:\n[\s\S]*$/, `jobs:\n${job}`);
 
 describe('main-guard dispatch gate', () => {
-  it('allows a read-only, secret-free workflow on hosted runners (GITHUB_TOKEN is fine)', () => {
-    expect(checkDispatchable(base)).toEqual({ ok: true, reasons: [] });
+  it('allows a read-only, secret-free, hosted workflow on the allowlist (GITHUB_TOKEN is fine)', () => {
+    expect(check(base)).toEqual({ ok: true, reasons: [] });
   });
 
-  it('refuses a workflow without a workflow_dispatch trigger', () => {
+  it('refuses every file not on the allowlist, however harmless', () => {
+    refused(base, /not on the dispatch allowlist/, 'harmless.yml');
+    expect(DISPATCH_ALLOWLIST).toEqual(['regression.yml', 'regression-nightly.yml', 'macos-arm-nightly.yml']);
+  });
+
+  it('refuses unparseable or unrecognised files', () => {
+    refused('on: [\n  : :', /does not parse/);
+    refused('name: x\non: workflow_dispatch\npermissions: {}\n', /no recognisable jobs/);
+    refused(`${base}permissions:\n  contents: read\n`, /does not parse/); // duplicate key
+  });
+
+  it('refuses a workflow without a workflow_dispatch trigger, and accepts its flow forms', () => {
     refused(base.replace('  workflow_dispatch:\n', ''), /no workflow_dispatch/);
+    expect(check(base.replace(/on:\n[\s\S]*?permissions:/, 'on: [schedule, workflow_dispatch]\npermissions:')).ok).toBe(true);
+    expect(check(base.replace('  workflow_dispatch:', "  'workflow_dispatch':")).ok).toBe(true);
   });
 
-  it('refuses any secret other than GITHUB_TOKEN, also by computed name', () => {
-    refused(base.replace('secrets.GITHUB_TOKEN', 'secrets.NPM_TOKEN'), /uses secrets: NPM_TOKEN/);
-    refused(base.replace('secrets.GITHUB_TOKEN', "secrets['NPM_TOKEN']"), /computed name/);
+  it('refuses the whole secrets context, also via toJSON(secrets), computed names and inherit', () => {
+    refused(base.replace('secrets.GITHUB_TOKEN', 'secrets.NPM_TOKEN'), /secrets context/);
+    refused(base.replace('secrets.GITHUB_TOKEN', 'toJSON(secrets)'), /secrets context/);
+    refused(base.replace('secrets.GITHUB_TOKEN', "secrets['NPM_TOKEN']"), /secrets context/);
+    refused(withJob('  r:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n'), /secrets context/);
   });
 
-  it('refuses secrets: inherit', () => {
-    refused(`${base}  r:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n`, /secrets: inherit/);
+  it('refuses the vars context', () => {
+    refused(base.replace('secrets.GITHUB_TOKEN', 'vars.API_URL'), /vars context/);
+    refused(base.replace('secrets.GITHUB_TOKEN', 'toJSON(vars)'), /vars context/);
   });
 
-  it('refuses a deployment environment', () => {
-    refused(base.replace('    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    environment: prod\n'), /environment/);
+  it('refuses reusable workflows, local or remote, at job or step level', () => {
+    refused(withJob('  r:\n    uses: ./.github/workflows/fleet-e2e.yml\n'), /reusable workflow/);
+    refused(withJob('  r:\n    uses: some-org/some-repo/.github/workflows/e.yml@v1\n'), /reusable workflow/);
+    refused(base.replace('actions/checkout@v5', './.github/workflows/e.yml'), /uses a workflow file/);
   });
 
-  it('refuses an OIDC id-token', () => {
-    refused(base.replace('  contents: read\n', '  contents: read\n  id-token: write\n'), /id-token/);
+  it('refuses custom (self-hosted) labels, expressions, runner groups and lists with any of them', () => {
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: fleet-linux'), /not a GitHub-hosted label: fleet-linux/);
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, linux]'), /non-GitHub-hosted/);
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: ${{ vars.RUNNER }}'), /vars context|not a GitHub-hosted/);
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: ${{ github.event.inputs.r }}'), /not a GitHub-hosted/);
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on:\n      group: fleet\n      labels: [linux]'), /runs-on is missing or not/);
+    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: [ubuntu-latest, fleet-linux]'), /fleet-linux/);
   });
 
-  it('refuses any write permission, including write-all and job-level ones', () => {
-    refused(base.replace('  contents: read\n', '  contents: write\n'), /write permission/);
-    refused(base.replace('permissions:\n  contents: read\n', 'permissions: write-all\n'), /write permission/);
-    refused(base.replace('    runs-on: ubuntu-latest\n', '    permissions:\n      pull-requests: write\n    runs-on: ubuntu-latest\n'), /write permission/);
+  it('resolves a matrix runs-on and refuses a non-hosted matrix value, including in include:', () => {
+    const matrix = (m: string) => base.replace('    runs-on: ubuntu-latest\n', `    strategy:\n      matrix:\n${m}    runs-on: \${{ matrix.os }}\n`);
+    expect(check(matrix('        os: [ubuntu-latest, windows-2022, macos-15]\n')).ok).toBe(true);
+    refused(matrix('        os: [ubuntu-latest, fleet-windows]\n'), /fleet-windows/);
+    refused(matrix('        os: [ubuntu-latest]\n        include:\n          - os: fleet-macos\n'), /fleet-macos/);
+    refused(matrix('        os: ${{ fromJSON(github.event.inputs.m) }}\n'), /not a literal list/);
+    refused(base.replace('    runs-on: ubuntu-latest\n', '    strategy:\n      matrix: ${{ fromJSON(x) }}\n    runs-on: ${{ matrix.os }}\n'), /not a literal mapping/);
   });
 
-  it('refuses a self-hosted runner, also through a matrix', () => {
-    refused(base.replace('runs-on: ubuntu-latest', 'runs-on: [self-hosted, linux]'), /self-hosted/);
-    refused(base.replace('runs-on: ubuntu-latest', "runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: ['ubuntu-latest', 'Self-Hosted']"), /self-hosted/);
+  it('requires a read-only top-level permissions block in any YAML form', () => {
+    refused(base.replace('permissions:\n  contents: read\n', ''), /no top-level permissions/);
+    refused(base.replace('permissions:\n  contents: read\n', 'permissions: { contents: write }\n'), /contents: write/);
+    refused(base.replace('  contents: read\n', "  contents: 'write'\n"), /contents: write/);
+    refused(base.replace('permissions:\n  contents: read\n', 'permissions: write-all\n'), /not a mapping/);
+    refused(base.replace('permissions:\n  contents: read\n', 'permissions: read-all\n'), /not a mapping/);
+    expect(check(base.replace('permissions:\n  contents: read\n', 'permissions: {}\n')).ok).toBe(true);
+  });
+
+  it('refuses job permissions that are anything but read or none', () => {
+    refused(base.replace('    runs-on: ubuntu-latest\n', '    permissions:\n      pull-requests: write\n    runs-on: ubuntu-latest\n'), /job t permissions grant more than read/);
+    refused(base.replace('    runs-on: ubuntu-latest\n', '    permissions: write-all\n    runs-on: ubuntu-latest\n'), /job t permissions are not a mapping/);
+  });
+
+  it('refuses an environment key in any form, and id-token', () => {
+    refused(base.replace('    runs-on: ubuntu-latest\n', '    environment: prod\n    runs-on: ubuntu-latest\n'), /environment/);
+    refused(base.replace('    runs-on: ubuntu-latest\n', "    'environment': prod\n    runs-on: ubuntu-latest\n"), /environment/);
+    refused(withJob('  t: { runs-on: ubuntu-latest, environment: prod, steps: [ { run: x } ] }\n'), /environment/);
+    refused(base.replace('  contents: read\n', '  contents: read\n  id-token: none\n'), /id-token/);
   });
 
   it('ignores plain comments but not an expression GitHub would expand inside one', () => {
-    expect(checkDispatchable(`# needs secrets.FOO on a self-hosted runner some day\n${base}`).ok).toBe(true);
-    refused(base.replace('      - run: npm test\n', '      - run: |\n          # ${{ secrets.NPM_TOKEN }}\n          npm test\n'), /NPM_TOKEN/);
+    expect(check(`# no secrets or vars here, ever\n${base}`).ok).toBe(true);
+    refused(base.replace('      - run: npm test\n', '      - run: |\n          # ${{ secrets.NPM_TOKEN }}\n          npm test\n'), /secrets context/);
   });
 
-  it('passes the watched nightlies and refuses the secret-bearing e2e workflows of this repo', () => {
+  it('accepts the three watched nightlies and refuses the secret-bearing e2e workflows even if renamed', () => {
     const read = (f: string) => fs.readFileSync(`.github/workflows/${f}`, 'utf8');
-    for (const f of ['regression.yml', 'regression-nightly.yml', 'macos-arm-nightly.yml']) {
-      expect(checkDispatchable(read(f)), f).toEqual({ ok: true, reasons: [] });
-    }
-    for (const f of ['fleet-e2e.yml', 'pm-e2e.yml', 'fleet-lite-e2e.yml']) {
-      expect(checkDispatchable(read(f)).ok, f).toBe(false);
+    for (const f of DISPATCH_ALLOWLIST) expect(check(read(f), f), f).toEqual({ ok: true, reasons: [] });
+    for (const f of ['fleet-e2e.yml', 'pm-e2e.yml', 'fleet-lite-e2e.yml', 'ci.yml']) {
+      expect(check(read(f), f).ok, f).toBe(false);
+      // The structural checks refuse them too, not only the allowlist.
+      expect(check(read(f), NAME).ok, `${f} as ${NAME}`).toBe(false);
     }
   });
 });

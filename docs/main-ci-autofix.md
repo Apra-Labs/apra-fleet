@@ -62,14 +62,23 @@ and `macOS Apple silicon - full lane nightly`.
      its own job-scoped `GITHUB_TOKEN` (`actions: write`, `issues: write`),
      not the App: `workflow_dispatch` is one of the two events a
      `GITHUB_TOKEN` can trigger that still create a run (GitHub Actions docs,
-     "Triggering a workflow from a workflow"). It dispatches only when the
-     DEFAULT-BRANCH copy of that workflow has a `workflow_dispatch` trigger
-     and exposes nothing to the fix branch's unreviewed code: no secret other
-     than `GITHUB_TOKEN`, no `secrets: inherit`, no `environment`, no
-     `id-token`, no write permission, no self-hosted runner
+     "Triggering a workflow from a workflow"). The dispatch gate
      (`scripts/ci/main-guard-dispatch-gate.mjs`, tested in
-     `tests/main-guard-dispatch-gate.test.ts`). Otherwise the comment gives
-     the reason and the exact
+     `tests/main-guard-dispatch-gate.test.ts`) fails closed. It dispatches
+     only a workflow file on its allowlist (the three watched nightlies)
+     whose DEFAULT-BRANCH copy parses with a YAML parser into a shape it
+     fully recognises:
+     - a `workflow_dispatch` trigger;
+     - a top-level `permissions` mapping of only `read`/`none` scopes, and
+       no job permissions beyond that;
+     - every `runs-on` a GitHub-hosted literal (`ubuntu-*`, `windows-*`,
+       `macos-*`), a list of them, or `${{ matrix.<key> }}` whose every
+       value is one;
+     - no reusable workflow, no `environment`, no `id-token`;
+     - no `secrets` (except `secrets.GITHUB_TOKEN`) or `vars` context
+       anywhere in the file outside plain comments.
+     Anything else, including a file that does not parse, is refused, and
+     the comment gives the reason and the exact
      `gh workflow run <file> --repo <repo> --ref fix/main-ci-<run id>`
      command to run after reviewing the PR.
    - Workflow change: a fix whose ONLY changes are under
@@ -206,12 +215,18 @@ Residual risks, stated plainly:
   CI runs. Accepted for now; most failures route to Linux.
 - The nightly verification run (`verify-nightly`) executes the fix branch's
   agent-written, gate-passed but unreviewed code with that nightly's own
-  token and runners. The dispatch gate keeps it to workflows that give that
-  code no secret, environment, OIDC token, write permission or self-hosted
-  runner, so what is left is a read-only `GITHUB_TOKEN` on a GitHub-hosted
-  runner and its open network egress. The gate is a textual check of the
-  default-branch file and refuses on any match; adding a secret or write
-  scope to a nightly turns its automatic verification off, not on.
+  token and runners. The dispatch gate fails closed (allowlisted files only,
+  parsed and checked against a recognised read-only, GitHub-hosted, secret-
+  and vars-free shape), so what is left is a read-only `GITHUB_TOKEN` on a
+  GitHub-hosted runner, its open network egress, and the fix branch's own
+  copies of local composite actions and scripts, which the run executes
+  like any other fix-branch code. Adding a secret, a write scope, an
+  environment or a custom runner label to a nightly, or a new nightly that
+  is not on the allowlist, turns its automatic verification off, not on;
+  the PR and issue then get the reason and the command to run by hand.
+- The gate reads the default-branch copy of the workflow. The run itself
+  uses the fix branch's copy, which can differ only through a change the
+  publish gate already refuses (`.github/` is forbidden there).
 - Branch protection on main (pull requests and checks required, no force
   push, updates restricted to maintainers) is the backstop for everything
   else.
