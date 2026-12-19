@@ -21,29 +21,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/**
- * Env for the npm children: the REAL profile's npm cache, not the per-file
- * sandbox one. tests/setup.ts points HOME/USERPROFILE/LOCALAPPDATA at a fresh
- * per-file dir, and on Windows npm's default cache is
- * %LOCALAPPDATA%\\npm-cache, so every file got an empty cache and `npm install`
- * of ~230 packages refetched all of them: 77 s before the per-file sandbox
- * (regression run 49686256485) vs >300 s and a spawnSync ETIMEDOUT after it
- * (run 50279319499), with a second heavy install running in parallel. The
- * real cache is warm after the job's `npm ci`. `base` is returned unchanged
- * when the real home is unknown or the caller already set npm_config_cache.
- */
-export function sharedNpmCacheEnv(
-  base: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): NodeJS.ProcessEnv {
-  const realHome = base.APRA_TEST_REAL_HOME;
-  if (!realHome || base.npm_config_cache || base.NPM_CONFIG_CACHE) return base;
-  const cache = platform === 'win32'
-    ? path.win32.join(realHome, 'AppData', 'Local', 'npm-cache')
-    : path.posix.join(realHome, '.npm');
-  return { ...base, npm_config_cache: cache };
-}
-
 export interface PackInstallResult {
   /** The fresh temp scratch dir containing the throwaway consumer project. */
   scratchDir: string;
@@ -83,7 +60,7 @@ export function packAndInstall(repoRoot: string): PackInstallResult {
   const packOutputRaw = execFileSync(
     'npm',
     ['pack', '--json', '--pack-destination', scratchDir],
-    { cwd: repoRoot, encoding: 'utf8', shell: true, env: sharedNpmCacheEnv() }
+    { cwd: repoRoot, encoding: 'utf8', shell: true }
   );
   const packStart = packOutputRaw.indexOf('[');
   const packEnd = packOutputRaw.lastIndexOf(']');
@@ -104,10 +81,15 @@ export function packAndInstall(repoRoot: string): PackInstallResult {
   // scratch dir (kept separate from the tarball itself for clarity).
   const consumerDir = path.join(scratchDir, 'consumer');
   fs.mkdirSync(consumerDir, { recursive: true });
-  execFileSync('npm', ['init', '-y'], { cwd: consumerDir, encoding: 'utf8', shell: true, env: sharedNpmCacheEnv() });
+  execFileSync('npm', ['init', '-y'], { cwd: consumerDir, encoding: 'utf8', shell: true });
+
+  // Log the cache npm resolves under the sandboxed env: a slow install on one OS
+  // is then attributable to a cold cache or not from the log alone.
+  const npmCache = execFileSync('npm', ['config', 'get', 'cache'], { cwd: consumerDir, encoding: 'utf8', shell: true }).trim();
+  console.log(`[pack-install] npm cache: ${npmCache}`);
 
   // 3. Install the packed tarball as a real dependency of the consumer project.
-  execFileSync('npm', ['install', tarballPath], { cwd: consumerDir, encoding: 'utf8', shell: true, env: sharedNpmCacheEnv(), timeout: 5 * 60 * 1000 });
+  execFileSync('npm', ['install', tarballPath], { cwd: consumerDir, encoding: 'utf8', shell: true, timeout: 5 * 60 * 1000 });
 
   const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const packageName: string = pkgJson.name;
