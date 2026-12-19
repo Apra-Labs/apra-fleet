@@ -66,9 +66,13 @@ function codeText(text) {
     .join('\n');
 }
 
-/** Why a piece of workflow text reaches the secrets or vars context, or []. */
-function contextProblems(text) {
-  const code = codeText(text).replace(/\bsecrets\.GITHUB_TOKEN\b/g, '');
+/**
+ * Why a piece of workflow text reaches the secrets or vars context, or [].
+ * Raw YAML drops its comment lines first; a decoded scalar has no YAML
+ * comments, so every line of it (a `#` line included) is content.
+ */
+function contextProblems(text, { raw = false } = {}) {
+  const code = (raw ? codeText(text) : String(text)).replace(/\bsecrets\.GITHUB_TOKEN\b/g, '');
   const out = [];
   if (/\bsecrets\b/i.test(code)) out.push('it references the secrets context');
   if (/\bvars\b/i.test(code)) out.push('it references the vars context');
@@ -148,7 +152,7 @@ export function checkDispatchable(text, file) {
 
   // Contexts that carry secrets or configuration: raw text, since expressions
   // are plain strings to a YAML parser.
-  reasons.push(...contextProblems(text));
+  reasons.push(...contextProblems(text, { raw: true }));
 
   let wf;
   try {

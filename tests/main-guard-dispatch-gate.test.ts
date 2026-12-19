@@ -133,6 +133,12 @@ describe('main-guard dispatch gate', () => {
     refused(withJob('  t: { runs-on: ubuntu-latest, environment: prod, steps: [ { run: x } ] }\n'), /environment/);
   });
 
+  it('scans every line of a decoded multi-line string, # lines included', () => {
+    const probe = base.replace('      - run: npm test\n', "      - run: |\n          echo \"${{ format('{0}{1}', '\n          #', toJSON(secrets)) }}\"\n")
+      .replace('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}', 'X: y').replace('        env:\n          X: y\n', '');
+    expect(check(probe)).toEqual({ ok: false, reasons: ['it references the secrets context'] });
+  });
+
   it('raw-text rule alone: refuses an expression in a YAML comment line, which no parsed scalar holds', () => {
     expect(check(`# \${{ toJSON(secrets) }}\n${base}`)).toEqual({ ok: false, reasons: ['it references the secrets context'] });
     expect(check(`# \${{ id-token }}\n${base}`)).toEqual({ ok: false, reasons: ['it mentions id-token'] });
