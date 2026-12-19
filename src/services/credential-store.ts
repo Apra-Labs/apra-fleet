@@ -917,6 +917,21 @@ export function readBoundSecret(name: string): BoundSecretRead {
   return { status: 'ok', value: decryptPassword(rec.encryptedValue), expiresAt: rec.expiresAt };
 }
 
+/**
+ * The plaintext of every static secret this device holds (session and
+ * persistent, expired ones included; live records hold no value). In memory
+ * only, for redacting text that leaves the device (the cloud beads
+ * snapshot); never logged or stored. A record that cannot be decrypted is
+ * skipped.
+ */
+export function localSecretValuesForRedaction(): string[] {
+  const out: string[] = [];
+  const take = (enc: string) => { try { out.push(decryptPassword(enc)); } catch { /* unreadable: skipped */ } };
+  for (const entry of sessionStore.values()) take(entry.encryptedValue);
+  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue);
+  return out;
+}
+
 export function credentialList(): CredentialMeta[] {
   const results: CredentialMeta[] = [];
 

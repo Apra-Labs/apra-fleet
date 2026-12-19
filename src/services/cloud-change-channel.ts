@@ -43,8 +43,12 @@ export interface ChangeChannel {
   configure?(offer: ChannelOffer | null): void;
   start(): void;
   stop(): void;
-  /** The one consumer of this channel's hints (a raw changeSeq; the sync validates it). */
-  onHint(cb: (changeSeq: unknown) => void): void;
+  /**
+   * The one consumer of this channel's hints: a raw changeSeq, and the raw
+   * beadsSeq when the frame or reply carried one (the sync validates both).
+   * beadsSeq is a separate marker: it never moves the manifest pull.
+   */
+  onHint(cb: (changeSeq: unknown, beadsSeq?: unknown) => void): void;
   /** The device credential changed or was refused: re-check now (a channel bound to a credential reconnects or closes). */
   refresh?(): void;
   /** A new keep-alive period (used from the next tick on). True when the channel uses it (it is offered). */
@@ -137,8 +141,8 @@ export function resolveChangeChannels(raw: unknown, log: (msg: string) => void):
  * only passes the reply's changeSeq on while it is started. `feed` is what
  * the heartbeat calls.
  */
-export function createHeartbeatChannel(now: () => number = Date.now): { channel: ChangeChannel; feed(changeSeq: unknown): void } {
-  let cb: ((changeSeq: unknown) => void) | null = null;
+export function createHeartbeatChannel(now: () => number = Date.now): { channel: ChangeChannel; feed(changeSeq: unknown, beadsSeq?: unknown): void } {
+  let cb: ((changeSeq: unknown, beadsSeq?: unknown) => void) | null = null;
   let started = false;
   let stopped = false;
   let lastHintAt: number | null = null;
@@ -154,10 +158,11 @@ export function createHeartbeatChannel(now: () => number = Date.now): { channel:
   };
   return {
     channel,
-    feed: (changeSeq) => {
+    feed: (changeSeq, beadsSeq?) => {
       if (!started || !offered || !cb) return;
       lastHintAt = now();
-      cb(changeSeq);
+      if (beadsSeq !== undefined) cb(changeSeq, beadsSeq);
+      else cb(changeSeq);
     },
   };
 }

@@ -275,6 +275,21 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
+  it('hands beadsSeq beside changeSeq; a redirected reply hands neither', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 4, beadsSeq: 7 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, redirected: true, url: 'https://elsewhere.example.test/x', json: async () => ({ serverTime: 1, changeSeq: 5, beadsSeq: 8 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 6 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[][] = [];
+    deps.onChangeSeq = (...a: unknown[]) => { got.push(a); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(got).toEqual([[4, 7], [6]]);
+    hb.stop();
+  });
+
   it('a reply without changeSeq, or a failed beat, calls no onChangeSeq', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) })

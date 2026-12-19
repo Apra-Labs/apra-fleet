@@ -26,6 +26,7 @@ import {
 import { CloudSecretStore, activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDetachedPath, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { realHeartbeatDeps, type DeviceCredentials } from '../src/services/cloud-device.js';
 import { MIN_PING_GAP_MS, PING_INTERVAL_MS } from '../src/services/cloud-change-tracker.js';
+import { cloudBeadsStatePath } from '../src/services/cloud-beads-sync.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
 const MARK = crypto.randomBytes(12).toString('hex');
@@ -625,6 +626,8 @@ describe('the guard: not joined, or cloud.deviceSync off', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(activeCloudSecretStore()).toBeNull();
       expect(cloud.hits.upgrades).toBe(0);
+      // No beads traffic (device/beads, upload-link) and no beads state file.
+      expect(fs.existsSync(cloudBeadsStatePath())).toBe(false);
     } finally {
       fetchSpy.mockRestore();
     }

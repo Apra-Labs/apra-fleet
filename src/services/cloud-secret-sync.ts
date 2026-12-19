@@ -64,6 +64,10 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
+import { createCloudBeadsSync, type CloudBeadsSync } from './cloud-beads-sync.js';
+import { getStrategy } from './strategy.js';
+import { commandInWorkFolder, resolveCommandShell } from '../tools/execute-command.js';
+import { localSecretValuesForRedaction } from './credential-store.js';
 
 export { readJsonCapped };
 export {
@@ -126,6 +130,12 @@ export interface CloudSecretSyncDeps {
    * successful manifest pull. Absent: nothing is uploaded.
    */
   upload?(ctx: DeviceUploadContext): Promise<UploadOutcome>;
+  /**
+   * The cloud beads sync (cloud-beads-sync.ts): gets every beadsSeq a channel
+   * delivers and a detection with each start and periodic pull. Absent:
+   * beadsSeq is ignored.
+   */
+  beads?: CloudBeadsSync;
 }
 
 export interface CloudSecretSyncHandle {
@@ -137,7 +147,7 @@ export interface CloudSecretSyncHandle {
   /** A changeSeq hint from any source, as a channel would deliver it (tests). */
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
-  heartbeatFeed?(changeSeq: unknown): void;
+  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown): void;
   /**
    * The authenticated heartbeat reply's channel fields, raw (channels, wsUrl,
    * pingIntervalSec): which channels run, the socket URL and the ping period.
@@ -384,6 +394,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     forgetIfCredentialChanged(c);
     // Anything a changeSeq or the periodic pull reports may include a member change.
     if (reason === 'change' || reason === 'follow-up' || reason === 'periodic') membersStale = true;
+    // The beads detection rides on the start and periodic pulls: no poller of its own.
+    if (reason === 'start' || reason === 'periodic') deps.beads?.detect();
     // An unreadable upload state file blocks cloud values (fail closed); it is
     // read again here, so fixing it needs no restart.
     const stateError = store.retryUploadState();
@@ -434,7 +446,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     refuse: (c, status) => refused(c, status),
     credentialChanged: () => { void tracker.pullNow('start'); },
   };
-  let heartbeatFeed: ((changeSeq: unknown) => void) | undefined;
+  let heartbeatFeed: ((changeSeq: unknown, beadsSeq?: unknown) => void) | undefined;
   let channels: ChangeChannel[];
   if (deps.channels) {
     channels = deps.channels;
@@ -448,7 +460,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       heartbeatFeed = hb.feed;
     }
   }
-  for (const ch of channels) ch.onHint((seq) => announce(seq, ch.name));
+  // beadsSeq is a separate marker: it goes to the beads sync only and never
+  // moves the manifest pull.
+  for (const ch of channels) {
+    ch.onHint((seq, beadsSeq) => {
+      if (beadsSeq !== undefined && !stopped) { try { deps.beads?.hint(beadsSeq); } catch { /* never blocks the hint */ } }
+      announce(seq, ch.name);
+    });
+  }
 
   let pingIntervalMs = deps.pingIntervalMs ?? PING_INTERVAL_MS;
   function setPingInterval(raw: unknown): void {
@@ -497,6 +516,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     tracker.stop();
+    try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
     store.clear();
     setActiveCloudSecretStore(null);
@@ -528,7 +548,27 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
   }
 }
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecretSyncDeps => ({
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore()): CloudSecretSyncDeps => ({
+  beads: createCloudBeadsSync({
+    fetch: (...a) => globalThis.fetch(...a),
+    readCredentials: readDeviceCredentials,
+    log,
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    listAgents: getAllAgents,
+    // bd runs in the member's work folder through the member's own shell
+    // (POSIX or PowerShell, local or remote), with fixed arguments only.
+    runOnMember: async (agent, command, timeoutMs) => {
+      const r = await getStrategy(agent).execCommand(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
+      return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    },
+    secretValues: () => {
+      let local: string[] = [];
+      try { local = localSecretValuesForRedaction(); } catch { /* the token shapes still apply */ }
+      return [...local, ...store.heldValues()];
+    },
+    minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
+  }),
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),
     log,
@@ -541,7 +581,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void): CloudSecret
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,
-  store: new CloudSecretStore(),
+  store,
   changeChannel: loadUserConfig().cloud?.changeChannel,
   log,
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },

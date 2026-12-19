@@ -268,7 +268,7 @@ export function resolveCommandShell(agent: Agent): {
  * The command as the member's shell runs it from `folder`. A POSIX shell gets
  * the command as DATA (`eval '<command>'`), never spliced in as raw syntax.
  */
-function commandInWorkFolder(sh: ReturnType<typeof resolveCommandShell>, folder: string, command: string): string {
+export function commandInWorkFolder(sh: ReturnType<typeof resolveCommandShell>, folder: string, command: string): string {
   return sh.cmds.wrapInWorkFolder(folder, sh.posix ? 'eval ' + escapeShellArg(command) : command);
 }
 

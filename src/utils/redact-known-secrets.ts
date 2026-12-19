@@ -121,6 +121,17 @@ const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
 ];
 
 /**
+ * Replaces every match of the known token formats with `mask`; a PEM private
+ * key loses its whole block, not just the header. Shapes only: no value is
+ * needed. Used where text leaves the device (the cloud beads snapshot).
+ */
+export function redactTokenShapes(text: string, mask = MASK): string {
+  let out = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, mask);
+  for (const { re } of KNOWN_TOKEN_FORMATS) out = out.replace(new RegExp(re.source, 'g'), mask);
+  return out;
+}
+
+/**
  * The label of the first known token format found in `text`, or null. Best
  * effort only: a value of no recognisable shape is not caught. Returns the
  * label, never the match, so a caller can report it without echoing the value.
