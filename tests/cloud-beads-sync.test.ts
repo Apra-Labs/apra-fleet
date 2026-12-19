@@ -696,6 +696,26 @@ describe('beadsSeq hint path', () => {
     }
   });
 
+  it('fail closed: complete values go incomplete when a pull adds an entry whose value cannot be fetched', async () => {
+    const beads = { hints: [] as unknown[], detects: 0 };
+    const complete: boolean[] = [];
+    const entry = { id: 's2', name: 'Y', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: 2, networkPolicy: 'allow', deviceLinked: true };
+    let manifest: { changeSeq: number; secrets: unknown[] } = { changeSeq: 1, secrets: [] };
+    const handle = startWith((async (u: string) => (String(u).endsWith('/value') ? new Response('{}', { status: 500 }) : new Response(JSON.stringify(manifest), { status: 200 }))) as typeof fetch, beads, complete);
+    try {
+      await handle.firstPull;
+      expect(complete).toEqual([true]);
+      const detectsBefore = beads.detects;
+      manifest = { changeSeq: 2, secrets: [entry] };
+      await handle.pull();
+      expect(complete.at(-1)).toBe(false);
+      expect(beads.detects).toBe(detectsBefore);
+    } finally {
+      handle.stop();
+      setActiveCloudSecretStore(null);
+    }
+  });
+
   it('the first detection runs only after every cloud value arrived', async () => {
     const beads = { hints: [] as unknown[], detects: 0 };
     const complete: boolean[] = [];
