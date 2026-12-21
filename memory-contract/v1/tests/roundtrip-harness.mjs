@@ -240,7 +240,7 @@ export const ENVIRONMENT = {
     FULL_A: { kind: 'full', repo: 'A' },
     // A kb_maintainer member session over an http project KB (kbHttp names the
     // sample-server variant): records kb_bible_commit's bible_skipped,
-    // kb_invalidate ids' E-KB-HTTP-UNSUPPORTED, and member own-scope over http
+    // and member own-scope over http
     // (another member's entry is absent from kb_query).
     HTTP_A: { member: 'contract-http-a', kind: 'local', repo: 'HTTP', kbMaintainer: true, kbHttp: 'tagged' },
     // The same over a server for a DIFFERENT project (409 PROJECT_MISMATCH on
@@ -752,9 +752,8 @@ export const SCENARIO = [
   },
   { tool: 'kb_bible_commit', case: 'restore', derive: { restore_ids: ['WITHDRAWN'] }, assertParsed: idListIs('restored', 'WITHDRAWN') },
   // Over an http project KB: kb_bible_commit skips (nothing merged or
-  // committed) and kb_invalidate {ids} is refused with a typed code.
+  // committed).
   { tool: 'kb_bible_commit', case: 'http-skip', assertParsed: assertBibleSkipped },
-  { tool: 'kb_invalidate', case: 'refusal-kb-http-unsupported' },
   // kb_capabilities over an http project KB: the sample kb-server's body,
   // passed through unchanged.
   { tool: 'kb_capabilities', case: 'http-happy', assertParsed: assertLocalCapabilities },

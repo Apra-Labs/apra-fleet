@@ -1205,8 +1205,78 @@ export class HttpKbProvider implements MemoryProvider {
     return this.keepOwnedSummaries(result.results, await this.ownedIds(ownerTag));
   }
 
-  async discard(_ids: string[], _opts?: RetireOptions): Promise<DiscardResult> {
-    throw new KbHttpUnsupportedError('kb_invalidate {ids} (id-level discard)');
+  /**
+   * POST /api/kb/invalidate {ids}: id-level discard through the same write
+   * path as invalidate(). opts are applied here BEFORE anything is sent, so an
+   * id the caller may not discard never leaves the process:
+   *  - ownerTag (MEMBER own-scope): ids not among the caller's own entries are
+   *    reported in not_found (indistinguishable from unknown ids, as the
+   *    SQLite provider does) and not sent;
+   *  - keepConfirmed: live CONFIRMED ids are reported in refused and not sent.
+   * The reply is mapped faithfully: per-id lists ({discarded, not_found,
+   * already_discarded, refused}) are used as given; a bare {invalidated: N}
+   * confirms every sent id only when N covers them all, otherwise none is
+   * claimed and the sent ids are reported in `unconfirmed`.
+   */
+  async discard(ids: string[], opts?: RetireOptions): Promise<DiscardResult> {
+    const result: DiscardResult = { discarded: [], not_found: [], already_discarded: [] };
+    if (opts?.keepConfirmed) result.refused = [];
+    let candidates = [...new Set(ids)];
+    let confirmed: Set<string> | undefined;
+    if (opts?.ownerTag) {
+      const owned = await this.ownedEntries(opts.ownerTag);
+      const ownedIds = new Set(owned.map(e => e.id));
+      result.not_found.push(...candidates.filter(id => !ownedIds.has(id)));
+      candidates = candidates.filter(id => ownedIds.has(id));
+      if (opts.keepConfirmed) confirmed = new Set(owned.filter(e => e.confidence === 'CONFIRMED').map(e => e.id));
+    } else if (opts?.keepConfirmed && candidates.length > 0) {
+      const listed = await this.listRequest({ confidence: 'CONFIRMED', limit: String(OWNED_LOOKUP_LIMIT) });
+      const entries = listed.results ?? [];
+      if (entries.length >= OWNED_LOOKUP_LIMIT) {
+        throw new KbHttpUnsupportedError(
+          'kb_invalidate {ids} without the kb_maintainer grant (more CONFIRMED entries than can be checked)',
+          'nothing was discarded',
+          'run it from a session with the kb_maintainer grant.',
+        );
+      }
+      confirmed = new Set(entries.map(e => e.id));
+    }
+    if (confirmed) {
+      result.refused!.push(...candidates.filter(id => confirmed!.has(id)));
+      candidates = candidates.filter(id => !confirmed!.has(id));
+    }
+    if (candidates.length === 0) return result;
+
+    const reply = await this.writeRequest<Record<string, unknown>>('invalidate', '/api/kb/invalidate', { ids: candidates });
+    const strings = (v: unknown): string[] | undefined =>
+      Array.isArray(v) && v.every(x => typeof x === 'string') ? v as string[] : undefined;
+    const discarded = strings(reply?.discarded);
+    if (discarded) {
+      const sent = new Set(candidates);
+      result.discarded.push(...discarded.filter(id => sent.has(id)));
+      result.not_found.push(...(strings(reply.not_found) ?? []));
+      result.already_discarded.push(...(strings(reply.already_discarded) ?? []));
+      result.refused?.push(...(strings(reply.refused) ?? []));
+      // An id the server's lists do not account for is not claimed as discarded.
+      const accounted = new Set([...result.discarded, ...result.not_found, ...result.already_discarded, ...(result.refused ?? [])]);
+      const missing = candidates.filter(id => !accounted.has(id));
+      if (missing.length > 0) result.unconfirmed = missing;
+      return result;
+    }
+    const n = reply?.invalidated;
+    if (typeof n !== 'number') {
+      throw new Error(
+        `kb_invalidate: KB server at ${this.displayUrl} returned an ids reply with neither `
+        + `discarded nor invalidated: ${JSON.stringify(reply)}`,
+      );
+    }
+    if (n >= candidates.length) {
+      result.discarded.push(...candidates);
+    } else {
+      result.unconfirmed = candidates;
+      result.server_invalidated = n;
+    }
+    return result;
   }
 
   async invalidate(files: string[]): Promise<{ invalidated: number }> {
@@ -1333,7 +1403,11 @@ export class HttpKbProvider implements MemoryProvider {
         && ((f as PromoteUnstampedFile).reason === 'absent_at_head' || (f as PromoteUnstampedFile).reason === 'uncommitted_edit'));
       out.unstamped_files = files;
     }
-    if (out.basis_stamped === undefined) {
+    // Tolerant read of an optional deferral: the server accepted the promote
+    // but did not change the tier (confidence_before === confidence_after).
+    if (typeof result.deferred === 'boolean') out.deferred = result.deferred;
+    if (typeof result.deferred_reason === 'string') out.deferred_reason = result.deferred_reason;
+    if (out.basis_stamped === undefined && out.deferred !== true) {
       out.basis_stamp_unsupported = 'E-KB-HTTP-UNSUPPORTED: re-stamping the source-file basis at HEAD is not supported by the KB server at '
         + this.displayUrl + ' (its promote reply carries no basis_stamped); the confidence change was applied, the stored basis was not re-based.';
     }

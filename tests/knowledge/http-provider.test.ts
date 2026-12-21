@@ -197,3 +197,151 @@ describe('HttpKbProvider', () => {
     }
   });
 });
+
+describe('HttpKbProvider id-level discard and deferred promote', () => {
+  const PORT = 27879;
+  let server: http.Server;
+  const invalidateBodies: Array<Record<string, unknown>> = [];
+  let invalidateStatus = 200;
+  let invalidateReply: Record<string, unknown> = { invalidated: 0 };
+  let promoteReply: Record<string, unknown> = {};
+  const entries = [
+    { id: 'mine-inferred', confidence: 'INFERRED', tags: ['member:m1'] },
+    { id: 'mine-confirmed', confidence: 'CONFIRMED', tags: ['member:m1'] },
+    { id: 'theirs', confidence: 'INFERRED', tags: ['member:m2'] },
+    { id: 'other-confirmed', confidence: 'CONFIRMED', tags: ['member:m2'] },
+  ];
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => { body += c.toString(); });
+      req.on('end', () => {
+        const url = new URL(req.url ?? '', 'http://h');
+        res.setHeader('Content-Type', 'application/json');
+        if (req.method === 'POST' && url.pathname === '/api/kb/invalidate') {
+          invalidateBodies.push(JSON.parse(body) as Record<string, unknown>);
+          res.writeHead(invalidateStatus);
+          res.end(JSON.stringify(invalidateReply));
+        } else if (req.method === 'POST' && url.pathname === '/api/kb/promote') {
+          res.writeHead(200);
+          res.end(JSON.stringify(promoteReply));
+        } else if (req.method === 'GET' && url.pathname === '/api/kb/list') {
+          const tag = url.searchParams.get('tag');
+          const conf = url.searchParams.get('confidence')?.split(',');
+          const results = entries.filter(e => (!tag || e.tags.includes(tag)) && (!conf || conf.includes(e.confidence)));
+          res.writeHead(200);
+          res.end(JSON.stringify({ results, total: results.length }));
+        } else {
+          res.writeHead(404);
+          res.end(JSON.stringify({ error: 'not found' }));
+        }
+      });
+    });
+    await new Promise<void>(resolve => server.listen(PORT, '127.0.0.1', resolve));
+  });
+  afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+  beforeEach(() => {
+    invalidateBodies.length = 0;
+    invalidateStatus = 200;
+    invalidateReply = { invalidated: 0 };
+    promoteReply = {};
+  });
+
+  async function provider(url = `http://127.0.0.1:${PORT}`): Promise<HttpKbProvider> {
+    const p = new HttpKbProvider(url, MOCK_TOKEN);
+    await p.init();
+    return p;
+  }
+
+  it('discard: POSTs /api/kb/invalidate {ids} and reports every id when invalidated covers them', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { invalidated: 2 };
+      const r = await p.discard(['a', 'b', 'a']);
+      expect(invalidateBodies).toEqual([{ ids: ['a', 'b'] }]);
+      expect(r).toEqual({ discarded: ['a', 'b'], not_found: [], already_discarded: [] });
+    } finally { p.dispose(); }
+  });
+
+  it('discard: a partial or zero {invalidated: N} claims no discard and names the unconfirmed ids', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { invalidated: 1 };
+      expect(await p.discard(['a', 'b'])).toMatchObject({ discarded: [], unconfirmed: ['a', 'b'], server_invalidated: 1 });
+      invalidateReply = { invalidated: 0 };
+      expect(await p.discard(['a'])).toMatchObject({ discarded: [], unconfirmed: ['a'], server_invalidated: 0 });
+    } finally { p.dispose(); }
+  });
+
+  it('discard: per-id lists from the server are used as given', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { discarded: ['a'], not_found: ['b'], already_discarded: ['c'] };
+      expect(await p.discard(['a', 'b', 'c'])).toEqual({ discarded: ['a'], not_found: ['b'], already_discarded: ['c'] });
+    } finally { p.dispose(); }
+  });
+
+  it('discard: ownerTag keeps others ids out of the request and reports them as not_found', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { invalidated: 1 };
+      const r = await p.discard(['mine-inferred', 'theirs', 'unknown'], { ownerTag: 'member:m1' });
+      expect(invalidateBodies).toEqual([{ ids: ['mine-inferred'] }]);
+      expect(r.discarded).toEqual(['mine-inferred']);
+      expect(r.not_found.sort()).toEqual(['theirs', 'unknown']);
+    } finally { p.dispose(); }
+  });
+
+  it('discard: nothing is sent when every id is filtered out', async () => {
+    const p = await provider();
+    try {
+      const r = await p.discard(['theirs'], { ownerTag: 'member:m1' });
+      expect(invalidateBodies).toEqual([]);
+      expect(r).toEqual({ discarded: [], not_found: ['theirs'], already_discarded: [] });
+    } finally { p.dispose(); }
+  });
+
+  it('discard: keepConfirmed refuses CONFIRMED ids, with and without ownerTag, and never sends them', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { invalidated: 1 };
+      const own = await p.discard(['mine-inferred', 'mine-confirmed'], { ownerTag: 'member:m1', keepConfirmed: true });
+      expect(invalidateBodies).toEqual([{ ids: ['mine-inferred'] }]);
+      expect(own).toEqual({ discarded: ['mine-inferred'], not_found: [], already_discarded: [], refused: ['mine-confirmed'] });
+
+      invalidateBodies.length = 0;
+      const any = await p.discard(['theirs', 'other-confirmed'], { keepConfirmed: true });
+      expect(invalidateBodies).toEqual([{ ids: ['theirs'] }]);
+      expect(any.refused).toEqual(['other-confirmed']);
+    } finally { p.dispose(); }
+  });
+
+  it('discard: an unreachable server is E-KB-HTTP-UNREACHABLE and a 4xx is surfaced', async () => {
+    const down = new HttpKbProvider(OFFLINE_URL, MOCK_TOKEN);
+    await down.init();
+    try { await expectUnreachable(down.discard(['a'])); } finally { down.dispose(); }
+
+    const p = await provider();
+    try {
+      invalidateStatus = 400;
+      invalidateReply = { error: 'bad request' };
+      await expect(p.discard(['a'])).rejects.toThrow(/400/);
+    } finally { p.dispose(); }
+  });
+
+  it('promote: passes deferred and deferred_reason through, and omits them when the server sends none', async () => {
+    const p = await provider();
+    try {
+      promoteReply = { id: 'e1', previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true, deferred_reason: 'awaiting approval' };
+      const r = await p.promote('e1', 'a reason long enough to pass the floor');
+      expect(r).toMatchObject({ confidence_before: 'INFERRED', confidence_after: 'INFERRED', deferred: true, deferred_reason: 'awaiting approval' });
+      expect(r.basis_stamp_unsupported).toBeUndefined();
+
+      promoteReply = { id: 'e1', previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED', basis_stamped: true };
+      const plain = await p.promote('e1', 'a reason long enough to pass the floor');
+      expect('deferred' in plain).toBe(false);
+      expect('deferred_reason' in plain).toBe(false);
+    } finally { p.dispose(); }
+  });
+});

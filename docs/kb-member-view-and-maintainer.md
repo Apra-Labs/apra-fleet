@@ -25,7 +25,7 @@ member's own checkout.
 A MEMBER capture is tagged `member:<uuid>`. INFERRED reads, `kb_promote` and
 `kb_invalidate` in a MEMBER session only see entries carrying that member's
 own tag, so a member cannot promote or discard another member's entries.
-`kb_invalidate {ids}` discards entries by setting `superseded_at`.
+`kb_invalidate {ids}` discards entries by setting `superseded_at` (over an http KB it is sent to the server as `POST /api/kb/invalidate {ids}`).
 `kb_feedback` is rejected in a member session with
 `E-MEMBER-VIEW-READ-ONLY`, since the view is a read-only projection.
 

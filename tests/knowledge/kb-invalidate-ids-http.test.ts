@@ -18,8 +18,8 @@ import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../
 import type { KBEntryInput } from '../../src/services/knowledge/types.js';
 import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
-// kb_invalidate {ids}, and a MEMBER session's kb_invalidate {files}, under
-// the http KB provider are typed refusals. Real
+// kb_invalidate {ids} under the http KB provider POSTs /api/kb/invalidate
+// {ids}; a MEMBER session's kb_invalidate {files} stays a typed refusal. Real
 // kb_setup, real HttpKbProvider / SqliteProvider selected through
 // getKbProviders, and a real local node http server standing in for the KB
 // endpoint. No mocks.
@@ -71,6 +71,8 @@ function supersededCount(sqlite: SqliteProvider): number {
 let server: http.Server;
 let port: number;
 let requestCount = 0;
+const invalidateBodies: Array<Record<string, unknown>> = [];
+let invalidateReply: Record<string, unknown> = { invalidated: 0 };
 let token: string;
 let folder: string;
 let remoteUrl: string;
@@ -79,9 +81,18 @@ beforeAll(async () => {
   token = loadTestToken();
   server = http.createServer((req, res) => {
     requestCount += 1;
-    req.resume();
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'not found' }));
+    let body = '';
+    req.on('data', (c: Buffer) => { body += c.toString(); });
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/api/kb/invalidate') {
+        invalidateBodies.push(JSON.parse(body) as Record<string, unknown>);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(invalidateReply));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -97,6 +108,8 @@ beforeEach(() => {
   fs.rmSync(KB_CONFIG_PATH, { force: true });
   resetKbProviders();
   requestCount = 0;
+  invalidateBodies.length = 0;
+  invalidateReply = { invalidated: 0 };
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-invalidate-http-'));
   fs.writeFileSync(path.join(folder, 'fixture.ts'), '// fixture cited by captured entries\n');
   remoteUrl = `https://example.invalid/kb-invalidate-http-${crypto.randomUUID()}.git`;
@@ -109,22 +122,40 @@ afterEach(() => {
 }, GIT_HEAVY_TIMEOUT_MS);
 
 describe('kb_invalidate {ids} under the http KB provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
-  it('rejects with the typed E-KB-HTTP-UNSUPPORTED error and sends nothing to the server', async () => {
+  it('sends POST /api/kb/invalidate {ids} and reports the discard when the server confirms every id', async () => {
     await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder });
     const providers = await getKbProviders(folder, remoteUrl);
     expect(providers.project).toBeInstanceOf(HttpKbProvider);
-    const id = 'an-entry-the-server-holds';
-    const requestsBefore = requestCount;
+    invalidateReply = { invalidated: 2 };
 
-    const err = await kbInvalidate({ ids: [id] }, { folder, remoteUrl }).then(
-      () => { throw new Error('expected kbInvalidate to reject under the http provider'); },
-      (e: unknown) => e as Error & { code?: string },
-    );
+    const result = JSON.parse(await kbInvalidate({ ids: ['e1', 'e2'] }, { folder, remoteUrl }));
 
-    expect(err.code).toBe('E-KB-HTTP-UNSUPPORTED');
-    expect(err.message.startsWith('E-KB-HTTP-UNSUPPORTED: ')).toBe(true);
-    expect(err.message).toContain('id-level discard');
-    expect(requestCount).toBe(requestsBefore);
+    expect(invalidateBodies).toEqual([{ ids: ['e1', 'e2'] }]);
+    expect(result.discarded).toEqual(['e1', 'e2']);
+    expect(result.not_found).toEqual([]);
+    expect(result.unconfirmed).toBeUndefined();
+  });
+
+  it('does not claim success when the server invalidated fewer ids than were sent', async () => {
+    await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder });
+    await getKbProviders(folder, remoteUrl);
+    invalidateReply = { invalidated: 0 };
+
+    const result = JSON.parse(await kbInvalidate({ ids: ['e1'] }, { folder, remoteUrl }));
+
+    expect(result.discarded).toEqual([]);
+    expect(result.unconfirmed).toEqual(['e1']);
+    expect(result.server_invalidated).toBe(0);
+  });
+
+  it('uses per-id lists when the server returns them', async () => {
+    await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder });
+    await getKbProviders(folder, remoteUrl);
+    invalidateReply = { discarded: ['e1'], not_found: ['e2'], already_discarded: ['e3'] };
+
+    const result = JSON.parse(await kbInvalidate({ ids: ['e1', 'e2', 'e3'] }, { folder, remoteUrl }));
+
+    expect(result).toEqual({ discarded: ['e1'], not_found: ['e2'], already_discarded: ['e3'] });
   });
 });
 
