@@ -102,6 +102,42 @@ describe('KB write routing: the queue and the maintainer session', () => {
         assert.equal(h.logs.filter((l) => l.includes('not promoted')).length, 4);
     });
 
+    test('a deferred promote reply is counted as deferred: not promoted, not a confirmation, not retried', async () => {
+        const results = {
+            d1: { id: 'd1', previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true, deferred_reason: 'awaiting a governance decision' },
+            d2: { id: 'd2', previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true },
+            c1: { id: 'c1', previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' },
+            n1: { id: 'n1', previous_confidence: 'INFERRED', new_confidence: 'INFERRED' },
+        };
+        const h = harness({ memberCall: (m, tool, args) => (tool === 'kb_promote' ? results[args.id] : {}) });
+        await h.offer('doer-a', ['d1', 'd2', 'c1', 'n1']);
+        const out = await h.client.apply('reviewer', 'doer-a', {
+            kb_promotions: ['d1', 'd2', 'c1', 'n1'].map((id) => ({ id, reason: REASON })),
+        });
+        assert.equal(out.deferred, 2);
+        assert.equal((await h.client.flushAll()).deferred, undefined, 'the key exists only when a reply was deferred');
+        assert.equal(out.promoted, 1, 'only the ordinary CONFIRMED reply is a promotion');
+        assert.deepEqual(h.client.pendingConfirmations(REPO_A), ['c1'], 'a deferred promote is never queued for the bible');
+        assert.equal(h.calls().filter((c) => c.tool === 'kb_promote').length, 4, 'no retry');
+        assert.ok(h.logs.includes('[kb-work] kb_promote: d1 deferred by the KB server (awaiting a governance decision) (INFERRED -> INFERRED); not counted as promoted'), JSON.stringify(h.logs));
+        assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_promote: d2 deferred by the KB server (INFERRED')), JSON.stringify(h.logs));
+        assert.ok(!h.logs.some((l) => l.includes('d1 not promoted') || l.includes('d2 not promoted')));
+        assert.ok(h.logs.includes('[kb-work] kb_promote: n1 not promoted (INFERRED -> INFERRED)'), 'a reply without deferred behaves as before');
+        assert.ok(h.logs.some((l) => l.includes('promoted 1') && l.includes('deferred 2')), JSON.stringify(h.logs));
+    });
+
+    test('a discard the KB server did not confirm is logged and not counted', async () => {
+        const h = harness({
+            memberCall: (m, tool, args) => (tool === 'kb_invalidate'
+                ? { discarded: [], not_found: [], already_discarded: [], unconfirmed: args.ids, server_invalidated: 0 }
+                : {}),
+        });
+        await h.offer('doer-a', ['x1']);
+        const out = await h.client.apply('reviewer', 'doer-a', { kb_discards: [{ id: 'x1', reason: REASON }] });
+        assert.equal(out.discarded, 0);
+        assert.ok(h.logs.some((l) => l.includes('did not confirm discarding x1')), JSON.stringify(h.logs));
+    });
+
     test('a bare member name routes the same way as a member record', async () => {
         const h = harness();
         await h.client.apply('doer', 'doer-a', { kb_captures: [CAPTURE] });

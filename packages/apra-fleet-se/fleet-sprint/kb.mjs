@@ -1224,6 +1224,15 @@ export function createKbWorkClient(opts = {}) {
             accept: (p, res) => {
                 const parsed = parseResult(res);
                 if (parsed && typeof parsed === 'object') {
+                    // A remote KB server may accept a promote but defer the
+                    // tier change (deferred: true, previous === new): it is
+                    // neither a promotion nor a failure. Counted separately,
+                    // never queued as a confirmation, and not retried.
+                    if (parsed.deferred === true) {
+                        const why = typeof parsed.deferred_reason === 'string' && parsed.deferred_reason ? ` (${parsed.deferred_reason})` : '';
+                        log(`[kb-work] kb_promote: ${p.id} deferred by the KB server${why} (${parsed.previous_confidence} -> ${parsed.new_confidence}); not counted as promoted`);
+                        return 'deferred';
+                    }
                     // A re-verification CONFIRM promotes an entry that is
                     // already CONFIRMED: kb_promote re-stamps its basis at
                     // HEAD (rebased: true) or finds it matching already.
@@ -1253,6 +1262,10 @@ export function createKbWorkClient(opts = {}) {
                 const parsed = parseResult(res);
                 if (parsed && Array.isArray(parsed.not_found) && parsed.not_found.includes(p.id)) {
                     log(`[kb-work] kb_invalidate: entry ${p.id} not found on the maintainer -- already gone (non-fatal)`);
+                    return false;
+                }
+                if (parsed && Array.isArray(parsed.unconfirmed) && parsed.unconfirmed.includes(p.id)) {
+                    log(`[kb-work] kb_invalidate: the KB server did not confirm discarding ${p.id} (it reported ${parsed.server_invalidated ?? 0} invalidated) -- not counted (non-fatal)`);
                     return false;
                 }
                 if (parsed && Array.isArray(parsed.already_discarded) && parsed.already_discarded.includes(p.id)) {
@@ -1364,7 +1377,9 @@ export function createKbWorkClient(opts = {}) {
                 log(`[kb-work] ${spec.tool} rejected for ${spec.subject(op.payload)} (non-fatal): ${text}`);
                 continue;
             }
-            if (typeof spec.accept === 'function' && !spec.accept(op.payload, res)) continue;
+            const verdict = typeof spec.accept === 'function' ? spec.accept(op.payload, res) : true;
+            if (verdict === 'deferred') { counts.deferred = (counts.deferred || 0) + 1; continue; } // key present only when a reply was deferred
+            if (!verdict) continue;
             counts[spec.counter]++;
             if (op.kind === 'discard') retirements.add(repo);
             if (op.kind === 'promote') {
@@ -1381,8 +1396,8 @@ export function createKbWorkClient(opts = {}) {
                 }
             }
         }
-        if (counts.captured || counts.promoted || counts.discarded) {
-            log(`[kb-work] maintainer '${maintainer}' (${repo}): captured ${counts.captured}, promoted ${counts.promoted}, discarded ${counts.discarded}`);
+        if (counts.captured || counts.promoted || counts.discarded || counts.deferred) {
+            log(`[kb-work] maintainer '${maintainer}' (${repo}): captured ${counts.captured}, promoted ${counts.promoted}, discarded ${counts.discarded}${counts.deferred ? `, deferred ${counts.deferred}` : ''}`);
         }
         return counts;
     }
@@ -2598,7 +2613,7 @@ export function createKbWorkClient(opts = {}) {
             const counts = zeroCounts();
             for (const repo of [...queues.keys()]) {
                 const c = await flush(repo);
-                for (const k of Object.keys(counts)) counts[k] += c[k];
+                for (const k of Object.keys(c)) counts[k] = (counts[k] || 0) + c[k];
             }
             return counts;
         },
@@ -3384,7 +3399,7 @@ export function createKbWorkClient(opts = {}) {
             const counts = zeroCounts();
             for (const repo of repos) {
                 const c = await flush(repo);
-                for (const k of Object.keys(counts)) counts[k] += c[k];
+                for (const k of Object.keys(c)) counts[k] = (counts[k] || 0) + c[k];
             }
             return done(counts);
         },
