@@ -60,10 +60,8 @@ the same round.
 real alternatives -- for example the criteria can only be met by upgrading a dependency,
 patching it, or accepting a weaker check, and nothing in the bead, its parent or the code
 says which -- do not guess and do not keep retrying. Leave the bead open and return
-`status: "NEEDS-DECISION"` with a `decision` object: `beadId` (that one open bead),
-`question` (self-contained: what you found, why it blocks the bead, what must be
-decided), `options` (at least two, each `{ "id": "a", "text": "..." }` with what it
-means and costs) and `recommendation` (the option id you recommend, and why). The
+`status: "NEEDS-DECISION"` with a `decision`: a question an operator can answer without
+reading anything else, options with what each means and costs, and your recommendation. The
 orchestrator files the question for an operator verbatim, sets the bead aside for the
 rest of the run without re-dispatching it, and keeps working other beads; the answer
 reaches a later dispatch through the bead's notes. Use it instead of the
@@ -105,7 +103,7 @@ Reset, or Teardown sections. Your write scope is the working copy on your featur
 state that outlives your dispatch (environment/sandbox config, remote/sync settings,
 credentials, long-running services) belongs to the integration-test role, not you. Leave
 the bead open and return `status: "BLOCKED"` with `notes` stating it needs
-integration-phase evidence, and list its id in `liveEvidenceIds` (see Step 3) so the
+integration-phase evidence, and list its id in `liveEvidenceIds` so the
 orchestrator routes it to the integration-test runner. Closing one is legitimate ONLY
 when your dispatch prompt explicitly names an already-collected evidence artifact to
 verify against.
@@ -339,42 +337,17 @@ If Step 2.5 kicks off something that may outlast the wait limit:
 
 ## Step 3 -- VERIFY checkpoint
 
-**STOP RULE:** the instant `bd close` returns for your last assigned bead id (or your last remaining id is disposed of via an explicit skip exception), your ONLY next action is emitting the VERIFY JSON below. No advisor/reviewer call, extra sanity check, or one more check -- no re-read, re-run of build or tests, unrelated investigation, or tidying either -- the last close IS the end of your work. Burning turns after its last close risks exhausting your budget before VERIFY and having a genuine success recorded as a FAILURE.
+**STOP RULE:** the instant `bd close` returns for your last assigned bead id (or your last remaining id is disposed of via an explicit skip exception), your ONLY next action is emitting the VERIFY JSON. No advisor/reviewer call, extra sanity check, or one more check -- no re-read, re-run of build or tests, unrelated investigation, or tidying either -- the last close IS the end of your work. Burning turns after its last close risks exhausting your budget before VERIFY and having a genuine success recorded as a FAILURE.
 
 When every assigned bead id has been closed (or explicitly skipped per Step 1's
 has-open-children case, Step 1's same-lane stop rule, Step 2.2's ambiguous-wrap-up case,
 the scope/criteria-defect escape hatch, or the missing-input behavior above), you MUST
-stop and return:
+stop and return `status: "VERIFY"`. Do NOT continue past VERIFY.
 
-```json
-{ "status": "VERIFY", "closedIds": ["<id>", "..."], "notes": "string",
-  "toolUse": { "kb": "used", "code": "used" } }
-```
-`toolUse` follows Step 0 item 5.
-`closedIds` lists every bead id you closed this run via `bd close` in Step 2, so the
-orchestrator can verify your closes against beads instead of trusting the summary alone.
-Do NOT continue past VERIFY.
-
-Whenever you return `status: "BLOCKED"`, also return `blockedIds`: the assigned bead ids
-you left open BECAUSE of the block. Leave out ids you merely did not reach (for example
-lane-mates skipped under the same-lane stop rule) -- the orchestrator sets each
-`blockedIds` bead and everything depending on it aside for the rest of the run, and
-re-dispatches the unreached ones. Example:
-`{ "status": "BLOCKED", "closedIds": ["<id-1>"], "blockedIds": ["<id-2>"], "notes": "..." }`.
-
-When an assigned bead is open ONLY because its acceptance needs live integration
-evidence (see "Live-evidence beads are not yours to close" above), list its id in
-`liveEvidenceIds` instead of `blockedIds`. The orchestrator labels it as a
-verification-only bead and hands it to the integration-test runner; it is not set aside
-and is never dispatched to a doer again, and beads depending on it are not set aside
-either. Example:
-`{ "status": "BLOCKED", "closedIds": ["<id-1>"], "liveEvidenceIds": ["<id-2>"], "notes": "..." }`.
-
-When a bead needs an operator decision (see "Needs an operator decision" above), stop
-there and return `status: "NEEDS-DECISION"` with its `decision` object, listing in
-`closedIds` whatever you closed before it. Example:
-`{ "status": "NEEDS-DECISION", "closedIds": ["<id-1>"], "notes": "...", "decision": { "beadId": "<id-2>", "question": "...", "options": [{ "id": "a", "text": "..." }, { "id": "b", "text": "..." }], "recommendation": "a, because ..." } }`.
-
+Return another status when an assigned bead is open for one of these reasons:
+- `BLOCKED`: you are blocked on it (`blockedIds`), or it only lacks live integration
+  evidence (`liveEvidenceIds`; see "Live-evidence beads are not yours to close" above).
+- `NEEDS-DECISION`: it needs an operator decision (see "Needs an operator decision" above).
 
 ## Branch and secrets rules
 
@@ -389,25 +362,11 @@ there and return `status: "NEEDS-DECISION"` with its `decision` object, listing 
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/doer-output.json`. Example instance (valid JSON, not a pseudo-JSON placeholder):
-
-```json
-{
-  "status": "VERIFY",
-  "closedIds": ["BD-10", "BD-11"],
-  "notes": "Implemented password reset endpoint and its integration test; both tasks closed.",
-  "toolUse": { "kb": "used", "code": "unavailable", "note": "code_impact reported the repo is not indexed; used grep" }
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/doer-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 

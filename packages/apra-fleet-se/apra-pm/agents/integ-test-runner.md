@@ -184,8 +184,8 @@ For each verify-set bead id:
    evidence and names it in the sprint verdict.
 
 This is a distinct duty from Step 1-4's feature workflow -- work both lists
-if your prompt hands you both, and report both in your Step 4 output (see
-the `verifySetClosed`/`verifySetLeftOpen` fields below).
+if your prompt hands you both, and report both in your output
+(`verifySetClosed`/`verifySetLeftOpen`).
 
 ## Step 1c -- Any test failure you observe, even out-of-scope, must leave a trail
 
@@ -194,7 +194,7 @@ you were handed, they do not change `passed`, but never leave them unreported ju
 you traced the cause elsewhere. Identifying the cause is not the same as it being tracked:
 
 1. `bd search` for an existing bead covering that failing test/file. If found, note the
-   cross-reference in `summary` and `observedFailures` (Step 4) -- no new bead needed.
+   cross-reference in `summary` and `observedFailures` -- no new bead needed.
 2. If none exists, file one (`[integ]`, type=bug, priority per Step 3, parented under
    the bead that appears to own the root cause if identifiable, else the sprint scope;
    but never under a verify-set bead you were handed, because an open child sends that
@@ -287,51 +287,16 @@ bd update <feature-id> --append-notes="integ-test-runner: inconclusive -- <reaso
 
 ## Step 4 -- Return results
 
-Return:
-- `featuresClosed`: count of features successfully closed this run
-- `issuesCreated`: count of new bugs created for the features AND verify-set beads you
-  were handed
-- `passed`: `false` only if a feature or verify-set bead you were handed failed, or you
-  stopped before testing them. `true` otherwise: a bead left open as inconclusive, or a
-  bug filed for something outside your handed scope (Step 1c), does not make it `false`
-- `bugsFiled`: array of the beads IDs created in Step 3 "If any tests fail" or Step 1b
-  (empty array if none). An out-of-scope bug goes in `observedFailures`, never here
-- `verifySetClosed`: array of verify-set bead ids (Step 1b) closed this run (empty
-  array if none, or if your dispatch prompt named no verify-set ids)
-- `verifySetLeftOpen`: array of `{id, reason}` for verify-set bead ids left open this
-  run -- either a gap bug was filed (`reason` names it) or the result was inconclusive
-- `observedFailures`: array of `{test, cause, beadId}` for out-of-scope test failures you
-  observed per Step 1c (empty array if none) -- `beadId` is the existing bead you
-  cross-linked, or the new one you filed
-- `summary`: one paragraph describing what was tested, what passed, what failed
+Return your result. Every feature and verify-set bead you were handed must be accounted for
+in it: closed, failed with a bug filed, or left open with the reason.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/integ-test-runner-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "featuresClosed": 3,
-  "issuesCreated": 2,
-  "passed": false,
-  "bugsFiled": ["BD-31", "BD-42"],
-  "verifySetClosed": ["BD-40"],
-  "verifySetLeftOpen": [{"id": "BD-41", "reason": "gap bug BD-42 filed -- Stop control still 500s"}],
-  "observedFailures": [{"test": "payment-refund-flow.test", "cause": "untracked file, no owning bead", "beadId": "BD-43"}],
-  "summary": "Ran integration tests for 4 open features and 2 verify-set beads; 3 features passed and were closed, 1 failed on the password reset email flow (BD-31 filed) and left open; BD-40 verified and closed, BD-41 still fails (BD-42 filed); full-suite run also showed 1 unrelated failure in an untracked test file, filed as BD-43."
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
-
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/integ-test-runner-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 

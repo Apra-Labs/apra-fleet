@@ -277,7 +277,7 @@ For each open feature and its tasks, run `bd show <id>` to read the full descrip
     conflicting text from BOTH the parent's correction and the child's contradicting
     passage in `detail` -- a vague "may not be aligned with parent notes" is not
     sufficient; the finding must be falsifiable by inspection. Use `kind: "other"` for
-    findings of this type (Step 4's closed vocabulary has no dedicated kind for it).
+    findings of this type (the `kind` vocabulary has no dedicated value for it).
 13. **No CI-status criterion**: no bead in the plan (task, feature or bug) may carry an
     acceptance criterion that depends on a CI run -- "CI is green", "the CI workflow
     passes on every OS", "the pipeline succeeds". Doers and reviewers do not trigger,
@@ -349,31 +349,7 @@ Compare your bucket with the task's recorded `size`. Agreement, or a one-step di
 recorded `size` of `S`, or the reverse -- is a finding under criterion 4
 (`kind: "task_size"`), not a silent override.
 
-## Step 4 -- Output verdict
-
-Return your verdict:
-- `verdict`: `"APPROVED"` or `"CHANGES_NEEDED"` (exact strings -- the machine-readable
-  enum in the output schema uses the underscore form, never "CHANGES NEEDED" with a space)
-- `notes`: specific, actionable findings referencing beads IDs
-- `findings`: array with one entry per bead that must change -- `{ id, kind, detail }`.
-  `id` is a task id, a feature id, or `plan` for the whole plan. When the plan rounds run
-  out, tasks named in `findings` are deferred and the rest goes to development; any finding
-  on a feature, on `plan` or on an id not in `taskAssignments` blocks the whole plan
-  instead. So name the task when fixing that task is enough. `kind` is a closed
-  vocabulary naming the criterion that failed, one of `coverage`, `missing_test_task`,
-  `acceptance_criteria`, `task_size`, `dependency_wiring`, `scope_creep`, `duplicate_work`,
-  `feasibility`, `ready_work`, `model_metadata`, `lane_cohesion`, `tier_cap`,
-  `tier_reason`, `tier_split`, `lane_tier`, `other` -- in the order of the numbered
-  criteria in Step 2 (the four `tier_*`/`lane_tier` kinds are criterion 14: premium cap
-  exceeded, missing/invalid or uncited tierReason, separable non-hard work, mixed-tier
-  lane), with `other` covering both criterion 12 (NOTES-vs-child contradiction) and any
-  failure none of the listed kinds describes.
-  `detail` is the human explanation for that bead.
-- `taskAssignments`: array with one entry per open task -- `{ id, bucket, model }`
-
-`notes` must also state the expected number of review rounds (the longest chain of lanes
-joined by `blocks` edges) so the orchestrator can see review cadence before development
-starts.
+## Step 4 -- Verdict
 
 **APPROVED** means all fourteen criteria in Step 2 pass.
 
@@ -382,44 +358,13 @@ and what is wrong. Do not return CHANGES_NEEDED for minor style preferences -- b
 that is correct yet needs more review rounds than necessary (lanes that should be merged
 per criterion 11's under-batched-lanes check) IS CHANGES_NEEDED, not a style preference.
 
-Always populate `taskAssignments` even on CHANGES_NEEDED -- cost estimation uses it regardless.
-
-Always populate `findings` on every CHANGES_NEEDED verdict, for the same reason: it is the
-machine-readable channel a caller routes on, so an objection that exists only in `notes` is
-an objection the caller cannot act on. One entry per bead you are objecting to. For a
-plan-wide objection add an entry with id `plan`, also next to findings on beads. A
-CHANGES_NEEDED with `findings: []` is read as plan-wide too. On APPROVED, omit `findings` or return `[]`. `notes` remains the narration
-channel and must stay readable on its own; `findings` does not replace it.
-
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/plan-reviewer-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "verdict": "CHANGES_NEEDED",
-  "notes": "Expected review rounds: 2. Feature BD-9 missing [test] task; BD-22 has no model tier metadata set",
-  "findings": [
-    { "id": "BD-9", "kind": "missing_test_task", "detail": "Feature has an [impl] task but no [test] task covering it." },
-    { "id": "BD-22", "kind": "model_metadata", "detail": "No model key in beads metadata; classified as standard under the Step 3 fallback." }
-  ],
-  "taskAssignments": [
-    { "id": "BD-10", "bucket": "M", "model": "standard" },
-    { "id": "BD-14", "bucket": "S", "model": "cheap" },
-    { "id": "BD-22", "bucket": "S", "model": "standard" }
-  ]
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/plan-reviewer-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 

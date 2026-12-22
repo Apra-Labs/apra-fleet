@@ -183,23 +183,8 @@ Priority rules:
 
 Confirm the playbook's `## Teardown` (if it defines one) has run -- Step 1
 already ran it; if you stopped earlier via the missing-input paths above,
-run it now if the playbook's environment was ever brought up. Then return:
-
-- `passed`: `true` only if every part the playbook defines passed AND no
-  `[regression][carry-over]` bead was filed this run
-- `sections`: one `{ "name", "passed", "detail"? }` entry per part the
-  playbook defines, `name` exactly as the playbook names that part (a
-  playbook with a single part yields one entry)
-- `bugsFiled`: array of the parent-less `[regression][carry-over]` bead ids created in Step 3 (empty array if none)
-- `summary`: one paragraph describing what was run, what passed, what
-  failed, reiterating that this result is informational and any filed bugs
-  carry over to a future sprint
-- `smokeEvidence` (optional): structured evidence, in whatever shape the
-  target repo's own regression-test-playbook.md defines. Omit this field
-  (or return an empty object) if that playbook defines no structured
-  evidence.
-- `verdict`, `testedSha`, `evidence` (optional): only per the Verdict-file
-  rule below; omit all three otherwise.
+run it now if the playbook's environment was ever brought up. Then return your
+result, with one `sections` entry per part the playbook defines.
 
 ### Verdict-file rule
 
@@ -210,41 +195,17 @@ run writes, not you), read it and copy its `verdict` (`PASS`, `FAIL` or
 `inventoryMissing[]`, as the file provides them) VERBATIM. NEVER author,
 infer, or "correct" these values yourself; if the file is missing or
 unreadable, omit them and report that in `summary`. When `verdict` is
-present, set `passed` = (`verdict` == `"PASS"`), replacing the `passed` rule
-above. `INCONCLUSIVE` means the run proved nothing either way -- report it
+present, set `passed` = (`verdict` == `"PASS"`), replacing the usual `passed`
+rule. `INCONCLUSIVE` means the run proved nothing either way -- report it
 as such, never as a failure.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the
-sibling file `agents/schemas/regression-test-runner-output.json`. Example
-instance (valid JSON, not a pseudo-JSON placeholder):
-
-```json
-{
-  "passed": false,
-  "sections": [
-    { "name": "Unit suite", "passed": true },
-    { "name": "End-to-end scenario", "passed": false, "detail": "post-deploy assertion failed" }
-  ],
-  "bugsFiled": ["BD-42"],
-  "summary": "Ran both parts the playbook defines: the unit suite was green; the end-to-end scenario's post-deploy assertion failed, filed BD-42 as a parent-less carry-over bug. This result is informational and does not gate the current sprint.",
-  "smokeEvidence": {
-    "checksRun": ["..."],
-    "notes": "..."
-  }
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction,
-that schema is authoritative -- respond with exactly that JSON and nothing
-else. It is expected to match this contract; if it differs, follow the
-dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g.
-informal/manual use), report the same decision fields, in this JSON shape
-if the caller is an orchestrator, or as prose if you are answering a human
-directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/regression-test-runner-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 

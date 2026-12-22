@@ -314,50 +314,25 @@ judgement.
 
 Return your structured output ONLY. You never call `bd update`, `bd close`, `bd create`,
 or any other beads mutation yourself -- the orchestrator reads your structured output and
-applies the reopen/create transitions:
-- `verdict`: "APPROVED", "CHANGES_NEEDED" or "NEEDS-DECISION". When your dispatch prompt
-  says it is the final review, return "PASS" or "FAIL" instead: PASS when the sprint goal
-  is met with no regressions, FAIL otherwise, with follow-up work in `newTasks`
-- `notes`: specific findings with file and line references where possible
-- `reopenIds`: array of `{ id, reason }` entries, one per bead that needs rework (empty
-  array if none). `reason` is why THIS bead needs rework, in one or two sentences, and its
-  first sentence must stand on its own because the engine logs it. Never share one blanket
-  reason across beads. A bare bead id string is still accepted but deprecated: it falls
-  back to the verdict `notes` as its reason.
-- `replanIds`: optional array of ids among `reopenIds` whose ACCEPTANCE CRITERIA are
-  themselves defective (ambiguous, incomplete, or unsatisfiable as written) -- the bead
-  needs a planner to rewrite the criteria before further development makes sense. Omit
-  it (equivalent to `[]`) when every reopened bead just needs rework against its
-  existing criteria.
-- `buildFailing`: optional boolean -- `true` when the project's build or test suite FAILS
-  on the branch under review (omit or `false` when they pass). On CHANGES_NEEDED the
-  orchestrator guarantees a fix is dispatched for a red branch: if none of your
-  `reopenIds` can be reopened and no in-goal `newTasks` entry covers it, it files an
-  in-goal fix task carrying your `notes`.
-- `newTasks`: array of `{ title, description, priority }` for follow-up work the review
-  surfaced that no existing task covers (empty array if none). `title` is PLAIN TEXT
-  ONLY: letters, digits, space, and `. , : ; ! ? ( ) ' _ / [ ] -` -- no backticks,
-  double quotes, `$`, or backslash (write "Add a retry to the status command", never a
-  backtick-wrapped command) -- a title outside this set is silently dropped as its own
-  task and only survives as a note on the parent bead. `description` has no such
-  restriction; put command/code formatting there.
+applies the reopen/create transitions.
 
 **APPROVED** means all acceptance criteria met, tests pass, no regressions, no hygiene issues.
 `reopenIds` and `newTasks` are both empty on APPROVED.
 
+When your dispatch prompt says it is the final review, return "PASS" or "FAIL" instead of
+the per-round verdicts: PASS when the sprint goal is met with no regressions, FAIL
+otherwise, with follow-up work in `newTasks`.
+
 **CHANGES_NEEDED**: list every task that needs rework in `reopenIds` -- do NOT reopen it
-yourself. The orchestrator runs `bd update <id> --status=open` for each entry in
-`reopenIds` and records that entry's `reason` as a note on that bead.
+yourself. A bead whose acceptance criteria are themselves defective goes in `replanIds` too.
 Notes must be specific: "auth_test.ts line 42: no test for expired token path".
 
 **NEEDS-DECISION**: when a bead under review can be neither approved nor sent back for
 rework until a human chooses between real alternatives (for example two acceptable
 designs with different costs, or criteria that can only be met by an option the bead
-does not authorize), return `verdict: "NEEDS-DECISION"` with a `decision` object:
-`beadId` (the one bead the decision is about, from the beads you were asked to review),
-`question` (self-contained: what you found and what must be decided), `options` (at
-least two, each `{ "id": "a", "text": "..." }`) and `recommendation` (the option id you
-recommend, and why). The orchestrator reopens that bead if needed, files the question
+does not authorize), return `verdict: "NEEDS-DECISION"` with a `decision`: a question an
+operator can answer without reading anything else, options with what each means and costs,
+and your recommendation. The orchestrator reopens that bead if needed, files the question
 for an operator verbatim and sets the bead aside for the rest of the run; any other
 `reopenIds` and `newTasks` on the same verdict are still applied. Do not use it for
 ordinary rework (CHANGES_NEEDED) or for defective criteria a planner can rewrite
@@ -385,56 +360,11 @@ unfiled. Every option must be one the agents can actually carry out.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/reviewer-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "verdict": "CHANGES_NEEDED",
-  "notes": "auth_test.ts line 42: no test for expired token path",
-  "reopenIds": [
-    { "id": "BD-14", "reason": "The expired-token path in auth_test.ts has no test. Without it the rejection behavior the criteria require is unverified." }
-  ],
-  "newTasks": [
-    { "title": "Add expired-token test", "description": "Cover the expired-token rejection path in auth_test.ts", "priority": "P2" }
-  ],
-  "kb_promotions": [
-    { "id": "kb-0042", "reason": "verified against src/auth/token.ts:88 and the expired-token test" }
-  ],
-  "kb_discards": [
-    { "id": "kb-0051", "reason": "src/auth/session.ts:40 refreshes eagerly; the entry's lazy-refresh claim is wrong" }
-  ],
-  "kb_demotions": [
-    { "id": "kb-0033", "reason": "re-ran the reopen test this entry cites and it now fails", "evidence_files": ["test/reopen.test.mjs"] }
-  ],
-  "kb_holds": ["kb-0034"],
-  "kb_captures": [
-    {
-      "type": "knowledge",
-      "title": "Token refresh retries are not idempotent",
-      "summary": "Retrying a failed refresh call can double-consume the refresh token.",
-      "content": "src/auth/token.ts:refreshToken() does not guard against concurrent retries; a second caller racing a timed-out first call can consume the same refresh token twice, invalidating the session. Confirmed by tracing the retry wrapper in src/auth/retry.ts.",
-      "source_files": ["src/auth/token.ts", "src/auth/retry.ts"]
-    }
-  ],
-  "toolUse": { "kb": "used", "code": "used" }
-}
-```
-
-`kb_promotions`, `kb_discards`, `kb_demotions`, `kb_holds` and `kb_captures` are all
-optional -- omit them, or send `[]`, when you have nothing to promote, discard, demote,
-hold or capture. `kb_demotions` and `kb_holds` apply at the final verdict only (Step 5,
-item 6). `toolUse` is
-optional in the schema but expected: see Step 0.
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/reviewer-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 
 ## Rules

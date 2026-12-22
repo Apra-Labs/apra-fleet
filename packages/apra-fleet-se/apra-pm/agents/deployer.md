@@ -160,34 +160,11 @@ with the failing command and its output in `notes`.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/deployer-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "deployed": true,
-  "notes": "Smoke test exited 0."
-}
-```
-
-A Step 0a stop (missing permissions, no deploy command ran):
-
-```json
-{
-  "deployed": false,
-  "failedStep": "permissions",
-  "notes": "Missing permission grant(s): <entries>. Run compose_permissions with them, then re-trigger the sprint."
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/deployer-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 
