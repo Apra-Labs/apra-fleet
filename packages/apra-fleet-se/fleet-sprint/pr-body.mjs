@@ -872,6 +872,31 @@ export function buildKbUsageSection(report) {
     };
 }
 
+/**
+ * The "KB harvest review" section for buildSprintPrBody's `sections` hook:
+ * the promotions and discards of the harvest review the KB has already
+ * applied (kbWork.harvestWrites()). No review runs after the harvest, so this
+ * list is where a human sees them. Its withdrawals are in "KB changes on
+ * merge". Returns null when there is none.
+ * @param {Array<{ kind: string, id: string, title?: string, reason?: string }>} [writes]
+ * @returns {{ id: string, priority: number, heading: string, text: string, placement: string }|null}
+ */
+export function buildKbHarvestSection(writes) {
+    const list = (Array.isArray(writes) ? writes : []).filter((w) => w && w.id && (w.kind === 'promote' || w.kind === 'discard'));
+    if (list.length === 0) return null;
+    const clip = (t, n) => { const x = inline(t); return x.length > n ? `${x.slice(0, n - 3)}...` : x; };
+    const promoted = list.filter((w) => w.kind === 'promote').length;
+    const lines = list.map((w) => `- ${w.kind === 'promote' ? 'confirmed' : 'discarded'} ${String(w.id).slice(0, 8)}`
+        + `${w.title ? ` "${clip(w.title, 60)}"` : ''}${w.reason ? ` -- ${clip(w.reason, 120)}` : ''}`);
+    return {
+        id: 'kb-harvest',
+        priority: SECTION_PRIORITY.kbUsage,
+        heading: 'KB harvest review',
+        text: [`The harvester confirmed ${promoted} and discarded ${list.length - promoted} unconfirmed KB entries. The KB already has these changes, whether or not this PR merges:`, ...lines].join('\n'),
+        placement: 'tail',
+    };
+}
+
 /** merge_assessment.recommendation values the section renders as a code span.
  *  Kept local so this module stays pure (contracts.mjs reads schema files at
  *  load); pinned equal to contracts.mjs MERGE_RECOMMENDATIONS by test. */

@@ -1371,6 +1371,32 @@ await withSession('HTTP_A', () => recordHappy('kb_query', 'http-own-scope', {
     console.log('  [FAIL] kb_capture/setup-for-http-withdrawal returned no id');
   }
 }
+// Id-level discard over an http project KB, against the sample kb-server's
+// POST /api/kb/invalidate {ids}: the session's own entry is discarded, and
+// discarding it again reports it as already discarded.
+{
+  const captureHttpDiscard = await withSession('HTTP_A', () => recordHappy('kb_capture', 'setup-for-http-discard', {
+    type: 'knowledge',
+    title: 'Widget is exported for the discard fixture',
+    summary: 'src/widget.ts exports widget; set up for the http discard fixtures.',
+    content: 'widget in src/widget.ts is exported. Captured as a synthetic fixture for discards over http.',
+    source_files: ['src/widget.ts'],
+    symbols: ['widgetDiscardFixture'],
+    role: 'doer',
+  }));
+  const idHttpDiscard = parseEnvelopeText(captureHttpDiscard)?.id;
+  if (idHttpDiscard) {
+    const discarded = await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-happy', { ids: [idHttpDiscard] }));
+    if (JSON.stringify(parseEnvelopeText(discarded)?.discarded) !== JSON.stringify([idHttpDiscard])) {
+      failures++;
+      console.log(`  [FAIL] kb_invalidate/http-happy did not report ${idHttpDiscard} discarded`);
+    }
+    await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-already-discarded', { ids: [idHttpDiscard] }));
+  } else {
+    failures++;
+    console.log('  [FAIL] kb_capture/setup-for-http-discard returned no id');
+  }
+}
 // A server for a different project: a read and a promote by id are both
 // refused with the server's 409, not answered locally.
 {

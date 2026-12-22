@@ -790,6 +790,12 @@ export const SCENARIO = [
     setup: [{ op: 'ref', repo: 'HTTP', name: 'refs/remotes/origin/main' }],
     assertParsed: idListIs('withdrawals.withdrawn', 'HTTP_WITHDRAWN'),
   },
+  // Id-level discard over an http project KB, served by the sample
+  // kb-server's POST /api/kb/invalidate {ids}: the session's own entry is
+  // discarded, and a second discard reports it as already discarded.
+  { tool: 'kb_capture', case: 'setup-for-http-discard', captureId: 'HTTP_DISCARDED' },
+  { tool: 'kb_invalidate', case: 'http-happy', derive: { ids: ['HTTP_DISCARDED'] }, assertParsed: idListIs('discarded', 'HTTP_DISCARDED') },
+  { tool: 'kb_invalidate', case: 'http-already-discarded', derive: { ids: ['HTTP_DISCARDED'] }, assertParsed: idListIs('already_discarded', 'HTTP_DISCARDED') },
   // A server for another project is reachable but wrong: a read and a
   // promote by id are refused, never answered from a local store.
   { tool: 'kb_query', case: 'refusal-http-project-mismatch' },

@@ -1055,6 +1055,8 @@ export function createKbWorkClient(opts = {}) {
     const harvestOffers = new Map();
     /** CONFIRMED ids the harvest review was offered, and those it demoted (the PR body KB report). */
     const harvestVerdicts = { offered: new Set(), demoted: new Set() };
+    /** Harvest review writes that landed in the KB: [{ kind, id, title, reason }] (the PR body). */
+    const harvestWrites = [];
     /** repo -> the final review's demotion verdicts: { offered, demoted, held, noVerdict } (id lists). */
     const demotionVerdicts = new Map();
     /**
@@ -1481,6 +1483,9 @@ export function createKbWorkClient(opts = {}) {
             }
             if (!verdict) continue;
             counts[spec.counter]++;
+            if (op.role === ROLE_HARVESTER && op.kind !== 'capture') {
+                harvestWrites.push({ kind: op.kind, id: op.payload.id, title: (entryDetails.get(op.payload.id) || {}).title || '', reason: op.payload.reason });
+            }
             if (op.kind === 'discard') retirements.add(repo);
             if (op.kind === 'promote') {
                 if (!confirmations.has(repo)) confirmations.set(repo, new Set());
@@ -3033,6 +3038,10 @@ export function createKbWorkClient(opts = {}) {
                 });
             }
             return out;
+        },
+        /** Promotions and discards of the harvest review the KB applied: [{ kind, id, title, reason }]. */
+        harvestWrites() {
+            return harvestWrites.map((w) => ({ ...w }));
         },
         /** The harvest review's CONFIRMED half: { offered: id[], demoted: id[] }. */
         harvestVerdicts() {

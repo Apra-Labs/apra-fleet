@@ -5,10 +5,10 @@ import {
 } from '../fleet-sprint/kb.mjs';
 import { harvesterReport, finalVerdict, VALIDATORS } from '../fleet-sprint/contracts.mjs';
 import { buildHarvesterPrompt } from '../fleet-sprint/prompts.mjs';
-import { buildKbChangesSection, buildKbUsageSection } from '../fleet-sprint/pr-body.mjs';
+import { buildKbChangesSection, buildKbHarvestSection, buildKbUsageSection } from '../fleet-sprint/pr-body.mjs';
 import { createKbUsageTracker, buildKbUsageReport } from '../fleet-sprint/kb-usage.mjs';
 import { selfMaintainer, currentServerKbWork } from './helpers/kb-maintainer-fakes.mjs';
-import { runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
+import { runDevelopLoopScenario, withScenarioMarkers, withStagedBodies } from './helpers/mock-sprint-harness.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { memberUuid, createFakeFleet, buildCallTool, buildOnCommand } from './helpers/kb-bible-fake-fleet.mjs';
@@ -268,6 +268,23 @@ describe('apply(): the harvester judges only what it was offered', () => {
         assert.ok(h.logs.some((l) => /refused to discard bad/.test(l)) && h.logs.some((l) => /good not promoted .*gave no reason/.test(l)), h.logs.join('\n'));
     });
 
+    test('the PR body lists what the harvest review confirmed and discarded, and only what landed', async () => {
+        const h = harness({ unconfirmed: [inferred('good'), inferred('bad')] });
+        await h.client.promotionCandidates('harv');
+        await h.client.apply('reviewer', 'harv', { kb_captures: [] });
+        assert.equal(buildKbHarvestSection(h.client.harvestWrites()), null);
+        await h.client.harvestCandidates('harv');
+        await h.client.apply('harvester', 'harv', { kb_promotions: [{ id: 'good', reason: REASON }], kb_discards: [{ id: 'bad', reason: REASON }] });
+        const text = buildKbHarvestSection(h.client.harvestWrites()).text;
+        assert.match(text, /confirmed 1 and discarded 1 unconfirmed KB entries.*whether or not this PR merges/);
+        assert.ok(text.includes('- confirmed good ') && text.includes('- discarded bad ') && text.includes(REASON), text);
+
+        const refused = harness({ unconfirmed: [inferred('bad')], discardReply: (sent) => ({ discarded: [], not_found: [], already_discarded: [], refused: sent }) });
+        await refused.client.harvestCandidates('harv');
+        await refused.client.apply('harvester', 'harv', { kb_discards: [{ id: 'bad', reason: REASON }] });
+        assert.deepEqual(refused.client.harvestWrites(), []);
+    });
+
     test('the offer is used once, and without one the harvester judges nothing', async () => {
         const h = harness({ unconfirmed: [inferred('u')], bible: [confirmed('c')] });
         const judge = { kb_promotions: [{ id: 'u', reason: REASON }], kb_demotions: [{ id: 'c', reason: REASON, evidence_files: [FILE] }] };
@@ -380,6 +397,10 @@ describe('mock sprint: the harvester corrects the knowledge bank', () => {
             assert.ok(fleet.bible.tombstones.has(STALE));
             const kept = fleet.kbOf(memberUuid('maint')).find((e) => e.id === STALE);
             assert.equal(kept.confidence, 'CONFIRMED', 'the maintainer\'s own entry only changes when the branch merges');
+            const create = withStagedBodies(r.commandLog).find((c) => c.startsWith('curl -sS -X POST') && c.includes('/pulls'));
+            assert.ok(create, 'a PR was created');
+            assert.match(create, /### KB harvest review/);
+            assert.ok(create.includes(`- confirmed ${LEFT.slice(0, 8)} `), create);
         });
     });
 

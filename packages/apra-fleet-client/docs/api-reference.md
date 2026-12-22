@@ -954,13 +954,15 @@ so a following `kbBibleCommit` admits it; otherwise nothing changes
 (`rebased: false`). A member session is served `kb_promote` only with the
 kb_maintainer grant. Over a remote (http) KB a server whose reply carries no
 `basis_stamped` leaves the basis as it was, stated in `basis_stamp_unsupported`.
+Such a server may also accept the promote but defer the tier change: `deferred`
+is then true, with an optional `deferred_reason`, and the confidence is unchanged.
 Like `kbExport` / `kbBibleCommit`, the removed scope keys (`repo_path`, `repo`,
 `repo_remote_url`) are refused client-side with `E-SCOPE-KEY-REMOVED` before
 anything is sent.
 
 Result JSON (`KbPromoteResult`): `{id, previous_confidence, new_confidence,
 basis_stamped?, rebased?, previous_basis_files_changed?, unstamped_files?,
-basis_stamp_unsupported?}`.
+basis_stamp_unsupported?, deferred?, deferred_reason?}`.
 
 #### `kbDemote(options: KbDemoteOptions)`
 

@@ -371,8 +371,32 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
       invalidateStatus = 400;
       invalidateReply = { error: 'bad request' };
       await expect(p.discard(['a'])).rejects.toThrow(/400/);
-      invalidateStatus = 422;
-      await expect(p.discard(['a'])).rejects.toMatchObject({ code: 'E-KB-HTTP-UNSUPPORTED' });
+      for (const status of [404, 422, 501]) {
+        invalidateStatus = status;
+        await expect(p.discard(['a'])).rejects.toMatchObject({ code: 'E-KB-HTTP-UNSUPPORTED' });
+      }
+    } finally { p.dispose(); }
+  });
+
+  it('promote: a deferred claim on a reply that changed the tier is ignored', async () => {
+    const p = await provider();
+    try {
+      promoteReply = { id: 'e1', previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED', deferred: true, deferred_reason: 'x' };
+      const r = await p.promote('e1', 'checked against the code');
+      expect(r.confidence_after).toBe('CONFIRMED');
+      expect('deferred' in r || 'deferred_reason' in r).toBe(false);
+    } finally { p.dispose(); }
+  });
+
+  it('discard: ids the server lists but was not sent are dropped, and an unusable reply is not echoed', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { discarded: ['a', 'z'], not_found: ['b', 'z'], already_discarded: ['z'], refused: ['z'] };
+      expect(await p.discard(['a', 'b'])).toEqual({ discarded: ['a'], not_found: ['b'], already_discarded: [] });
+      invalidateReply = { echoed_headers: 'Bearer secret-value' };
+      const err = await p.discard(['a']).then(() => null, (e: Error) => e);
+      expect(err?.message).toContain('echoed_headers');
+      expect(err?.message).not.toContain('secret-value');
     } finally { p.dispose(); }
   });
 

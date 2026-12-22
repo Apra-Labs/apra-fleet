@@ -243,7 +243,7 @@ describe('memory-contract/v1 round trip (sqlite provider)', () => {
   it('dispatched every committed fixture live (no case silently skipped)', () => {
     const undispatched = report.steps.filter((s) => !s.dispatched).map((s) => s.key);
     expect(undispatched).toEqual([]);
-    expect(report.steps.length).toBe(125); // one SCENARIO step per committed fixture outside FIXTURES_OUTSIDE_SCENARIO: 125 of 126 (78 responses + 48 thrown refusals)
+    expect(report.steps.length).toBe(128); // one SCENARIO step per committed fixture outside FIXTURES_OUTSIDE_SCENARIO: 128 of 130 (81 responses + 49 thrown refusals)
   });
 
   it('covers all 28 inventoried tools', () => {

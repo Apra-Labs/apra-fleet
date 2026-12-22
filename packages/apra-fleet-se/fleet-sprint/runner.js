@@ -5432,6 +5432,7 @@ async function runSprintCycle(context) {
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
             { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls,
               harvest: typeof kbWork.harvestVerdicts === 'function' ? kbWork.harvestVerdicts() : undefined }),
+        kbHarvest: typeof kbWork.harvestWrites === 'function' ? kbWork.harvestWrites() : [],
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

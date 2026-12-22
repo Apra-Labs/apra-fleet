@@ -1191,6 +1191,9 @@
  *   uncommitted_edit (the work tree differs from HEAD).
  * @property {string} [basis_stamp_unsupported] - Remote (http) KB only: an
  *   E-KB-HTTP-UNSUPPORTED message when the KB server's reply carries no basis_stamped.
+ * @property {boolean} [deferred] - Remote (http) KB only: true when the KB server accepted
+ *   the promote but deferred the tier change (previous_confidence equals new_confidence).
+ * @property {string} [deferred_reason] - Remote (http) KB only: why the server deferred it.
  */
 
 /**

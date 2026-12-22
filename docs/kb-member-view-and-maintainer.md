@@ -181,7 +181,9 @@ sprint touches. The harvester closes both the way it corrects `docs/`.
 3. **Record.** The engine accepts only offered ids, once. A promotion runs on
    the maintainer after it pulls the harvester's commits, a discard as a
    discard, and a demotion becomes a merge-carried withdrawal exactly like the
-   final review's, listed in the PR body. All of it goes into the harvest
+   final review's. Promotions and discards change the KB at once, whether or
+   not the PR merges, and are listed under "KB harvest review" in the PR body;
+   withdrawals are listed under "KB changes on merge". All of it goes into the harvest
    bible commit. Without an open offer the harvester judges nothing, and it
    can never judge what it captures in the same run (those have no id yet).
 4. **When nothing is offered.** After a FAIL verdict or an abort, with

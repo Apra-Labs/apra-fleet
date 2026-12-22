@@ -1244,8 +1244,9 @@ export class HttpKbProvider implements MemoryProvider {
     try {
       reply = await this.writeRequest<Record<string, unknown>>('invalidate', '/api/kb/invalidate', { ids: candidates });
     } catch (err) {
-      // A server whose invalidate route takes only {files} answers 400 or 422.
-      if (!['HTTP_400', 'HTTP_422'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+      // A server whose invalidate route takes only {files} answers 400 or 422;
+      // one without the route answers 404 or 501.
+      if (!['HTTP_400', 'HTTP_404', 'HTTP_422', 'HTTP_501'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
       throw new KbHttpUnsupportedError(
         `kb_invalidate {ids} (the KB server at ${this.displayUrl} refused it: ${(err as Error).message})`,
         'nothing was discarded',
@@ -1258,9 +1259,10 @@ export class HttpKbProvider implements MemoryProvider {
     if (discarded) {
       const sent = new Set(candidates);
       result.discarded.push(...discarded.filter(id => sent.has(id)));
-      result.not_found.push(...(strings(reply.not_found) ?? []));
-      result.already_discarded.push(...(strings(reply.already_discarded) ?? []));
-      const refused = strings(reply.refused) ?? [];
+      const sentOnly = (v: unknown) => (strings(v) ?? []).filter(id => sent.has(id));
+      result.not_found.push(...sentOnly(reply.not_found));
+      result.already_discarded.push(...sentOnly(reply.already_discarded));
+      const refused = sentOnly(reply.refused);
       if (refused.length > 0) (result.refused ??= []).push(...refused);
       // An id the server's lists do not account for is not claimed as discarded.
       const accounted = new Set([...result.discarded, ...result.not_found, ...result.already_discarded, ...(result.refused ?? [])]);
@@ -1272,7 +1274,8 @@ export class HttpKbProvider implements MemoryProvider {
     if (typeof n !== 'number') {
       throw new Error(
         `kb_invalidate: KB server at ${this.displayUrl} returned an ids reply with neither `
-        + `discarded nor invalidated: ${JSON.stringify(reply)}`,
+        // Only the key names: the body itself is not redacted or bounded.
+        + `discarded nor invalidated (keys: ${boundErrorText(Object.keys(reply ?? {}).join(', '))})`,
       );
     }
     if (n >= candidates.length) {
@@ -1441,9 +1444,12 @@ export class HttpKbProvider implements MemoryProvider {
       out.unstamped_files = files;
     }
     // Tolerant read of an optional deferral: the server accepted the promote
-    // but did not change the tier (confidence_before === confidence_after).
-    if (typeof result.deferred === 'boolean') out.deferred = result.deferred;
-    if (typeof result.deferred_reason === 'string') out.deferred_reason = result.deferred_reason;
+    // but did not change the tier. A reply that did change it is not deferred,
+    // whatever it claims.
+    if (out.confidence_before === out.confidence_after) {
+      if (typeof result.deferred === 'boolean') out.deferred = result.deferred;
+      if (typeof result.deferred_reason === 'string') out.deferred_reason = result.deferred_reason;
+    }
     if (out.basis_stamped === undefined && out.deferred !== true) {
       out.basis_stamp_unsupported = 'E-KB-HTTP-UNSUPPORTED: re-stamping the source-file basis at HEAD is not supported by the KB server at '
         + this.displayUrl + ' (its promote reply carries no basis_stamped); the confidence change was applied, the stored basis was not re-based.';
