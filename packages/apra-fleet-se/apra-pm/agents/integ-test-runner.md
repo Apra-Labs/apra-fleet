@@ -262,6 +262,8 @@ Repro: <minimal steps to reproduce>" \
   --parent=<the scope id named in your dispatch prompt>
 ```
 
+Leave `--parent` out when your prompt says to file bugs without a parent.
+
 Priority rules:
 - **P0**: system will not start or core path is completely broken
 - **P1**: requirement from the sprint goal is explicitly not met

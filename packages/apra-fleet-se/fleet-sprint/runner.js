@@ -4754,6 +4754,7 @@ async function runSprintCycle(context) {
             const { gapParentIds } = await applyVerifyGapAccounting({
                 log, command, cycle, backlogMember,
                 bugsFiled: integVerifyOutcome.bugsFiled,
+                namedGaps: integVerifyOutcome.namedGaps,
                 verifySetIds: integVerifyOutcome.dispatchedIds,
                 verifyGapCounts, integFailures, deferredVerifyIds,
                 parseBdJson, VERIFY_GAP_LIMIT,
