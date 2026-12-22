@@ -42,6 +42,7 @@
 // =============================================================================
 
 import { decisionReadPollIntervalMs, formatInterval } from './decision-wait.mjs';
+import { SECRET_VALUE_WARNING } from './decisions.mjs';
 
 export const DEFAULT_NOTIFY_TIMEOUT_MS = 30_000;
 export const NO_CHANNEL_REASON = 'no channel configured';
@@ -238,6 +239,7 @@ export function formatNotificationBody(decision, { dashboardUrl, readPollInterva
         lines.push('- the decision bead could not be filed; record the decision in the work bead notes and re-run the sprint');
     }
     if (dashboardUrl) lines.push(`- or answer in the sprint dashboard (resumes the run at once): ${dashboardUrl}`);
+    if (decision.category === 'environment') lines.push('', SECRET_VALUE_WARNING);
     return lines.join('\n');
 }
 

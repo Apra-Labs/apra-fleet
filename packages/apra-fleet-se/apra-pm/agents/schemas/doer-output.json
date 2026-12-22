@@ -18,7 +18,7 @@
         "BLOCKED",
         "NEEDS-DECISION"
       ],
-      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something you cannot fix, such as a missing secret, access or prerequisite, stops a bead; leave it open and name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives; fill decision."
+      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something with one fix that you cannot make, such as a missing permission grant or an unmet prerequisite, stops a bead; leave it open and name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives, or provide a missing secret, token or login; fill decision."
     },
     "closedIds": {
       "type": "array",
@@ -29,11 +29,11 @@
     },
     "notes": {
       "type": "string",
-      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing (for a secret its name, never a value): an operator reads this to unblock the bead."
+      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing: an operator reads this to unblock the bead."
     },
     "decision": {
       "type": "object",
-      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret or an unmet prerequisite (BLOCKED), and not for an ordinary failure. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
+      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it for a real choice between alternatives you cannot settle from the bead, its parent or the code, and for a missing secret, token or login (category environment: name it, what it is for and where it must be available) -- not for a missing permission grant or an unmet prerequisite (BLOCKED), and not for an ordinary failure. The question and the answer are stored in bead notes that can become public: never put a secret's value in them, only its name. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
       "required": [
         "beadId",
         "question",
@@ -103,7 +103,7 @@
     },
     "blockedIds": {
       "type": "array",
-      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block, not ids you merely did not reach (e.g. same-lane stop rule). These beads, and every open bead depending on them, are set aside for the rest of the run; other work goes on. Always send it when you were assigned more than one bead: without it nothing is set aside and the blocked work is sent out again. Omit or send [] with status VERIFY.",
+      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block, not ids you merely did not reach (e.g. same-lane stop rule). These beads, and every open bead depending on them, are set aside for the rest of the run; other work goes on. A missing secret is NEEDS-DECISION, not this. Always send it when you were assigned more than one bead: without it nothing is set aside and the blocked work is sent out again. Omit or send [] with status VERIFY.",
       "items": {
         "type": "string"
       }

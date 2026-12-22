@@ -75,9 +75,12 @@ test('doer.md Step 3 names the failure mode this rule prevents (burning turns pa
   );
 });
 
-test('a missing secret is an ordinary block: the bead stays open and is named in blockedIds', () => {
-  const text = readFileSync(join(__dir, '..', 'agents', 'doer.md'), 'utf-8');
-  assert.doesNotMatch(text, /bd close[^\n]*blocked/i, 'doer.md must not tell the doer to close a blocked bead');
-  const rule = text.slice(text.indexOf('## Branch and secrets rules'), text.indexOf('## Output schema'));
-  assert.match(rule, /secret[\s\S]*leave it\s+open[\s\S]*BLOCKED[\s\S]*blockedIds/);
+test('a missing secret is an operator decision: the bead stays open and only the NAME is ever written', () => {
+  assert.doesNotMatch(doerMd, /bd close[^\n]*blocked/i, 'doer.md must not tell the doer to close a blocked bead');
+  const rule = doerMd.slice(doerMd.indexOf('## Branch and secrets rules'), doerMd.indexOf('## Output schema'));
+  assert.match(rule, /secret, token or login[\s\S]*leave it open[\s\S]*NEEDS-DECISION[\s\S]*environment/);
+  assert.match(rule, /never put a secret's value in either, only its name/);
+  assert.doesNotMatch(rule, /BLOCKED/);
+  const schema = JSON.parse(readFileSync(join(__dir, '../agents/schemas/doer-output.json'), 'utf-8'));
+  assert.match(schema.properties.decision.description, /missing secret[\s\S]*never put a secret's value in them/);
 });

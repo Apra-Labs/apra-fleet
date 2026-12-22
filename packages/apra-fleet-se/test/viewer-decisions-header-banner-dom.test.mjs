@@ -20,6 +20,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createDashboardViewer } from '@apralabs/apra-fleet-workflow/viewer';
 import { resolveStringRefs } from '@apralabs/apra-fleet-workflow/viewer/lean-state';
+import { SECRET_VALUE_WARNING } from '../fleet-sprint/decisions.mjs';
 import { createDecisionsExtension } from '../fleet-sprint/viewer-extensions.mjs';
 import { createSupervisor } from '../src/supervisor/server.mjs';
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
@@ -164,6 +165,16 @@ describe('decision banner on every live viewer tab (proxied through the supervis
         wf.emit('state', { namespace: 'decisions', data: { state: 'paused-awaiting-decision', pending: [pending()], waitingSince: 't' } });
         await syncFromServer();
         assertBannerShownOnEveryTab();
+    });
+
+    test('an environment decision warns next to the answer box never to write a secret value; others do not', async () => {
+        const shown = () => banner().querySelector('[data-decision-secret-warning]');
+        assert.equal(shown(), null, 'the decision on screen has no environment category');
+        wf.emit('state', { namespace: 'decisions', data: { state: 'paused-awaiting-decision', pending: [{ ...pending(), category: 'environment' }], waitingSince: 't' } });
+        await syncFromServer();
+        assert.ok(shown().textContent.includes(SECRET_VALUE_WARNING), shown().textContent);
+        wf.emit('state', { namespace: 'decisions', data: { state: 'paused-awaiting-decision', pending: [pending()], waitingSince: 't' } });
+        await syncFromServer();
     });
 
     test('decision text containing HTML is rendered escaped: no injected element', () => {

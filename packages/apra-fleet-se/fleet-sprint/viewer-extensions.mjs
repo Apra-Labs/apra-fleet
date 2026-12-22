@@ -1446,6 +1446,7 @@ export function renderDecisionsBannerHtml(data, opts) {
             html += '</fieldset>'
                 + '<div data-decision-recommendation="true" class="fsd-rec">Recommendation: ' + escapeHtml(String(d.recommendation || '')) + '</div>'
                 + '<label class="fsd-label" for="fsd-text-' + id + '">Your answer or extra instructions (optional when an option is picked)</label>'
+                + (d.category === 'environment' ? '<div data-decision-secret-warning="true" class="fsd-meta">Never put the value of a secret in your answer, only its name: the answer is stored in bead notes, which can become public.</div>' : '')
                 + '<textarea id="fsd-text-' + id + '" class="fsd-text" name="text" maxlength="4000" rows="3" placeholder="Write your own answer, or add instructions to the option you picked"></textarea>'
                 + '<div class="fsd-actions"><button type="submit" class="fsd-submit">Submit answer</button>'
                 + '<span data-decision-result="true" class="fsd-result" role="status" aria-live="polite"></span></div>'

@@ -105,6 +105,13 @@ export function validateDecisionRequest(decision) {
 }
 
 /**
+ * Added to every operator-facing text of an `environment` decision (a missing
+ * secret is one): question and answer are kept in bead notes, which can be
+ * pushed to a public repository.
+ */
+export const SECRET_VALUE_WARNING = 'Never put the value of a secret in your answer, only its name: the answer is stored in bead notes, which can become public.';
+
+/**
  * The full, untruncated decision request text: the body of the decision
  * bead and of the note appended to the work bead.
  *
@@ -127,6 +134,7 @@ export function formatDecisionRequest(decision, { raisedBy, cycle, round, decisi
         decision.recommendation,
     ];
     if (decision.category) lines.push('', `Category: ${decision.category}`);
+    if (decision.category === 'environment') lines.push('', SECRET_VALUE_WARNING);
     // A request that revisits an answered decision on its lineage is filed
     // only with new information (decision-binding.mjs screenDecisionRequest)
     // and quotes the earlier answer(s), so the operator sees both.
