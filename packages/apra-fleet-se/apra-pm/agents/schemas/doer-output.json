@@ -18,7 +18,7 @@
         "BLOCKED",
         "NEEDS-DECISION"
       ],
-      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something you cannot fix stops a bead; name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives; fill decision."
+      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something you cannot fix, such as a missing secret, access or prerequisite, stops a bead; leave it open and name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives; fill decision."
     },
     "closedIds": {
       "type": "array",
@@ -29,7 +29,7 @@
     },
     "notes": {
       "type": "string",
-      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing: an operator reads this to unblock the bead."
+      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing (for a secret its name, never a value): an operator reads this to unblock the bead."
     },
     "decision": {
       "type": "object",

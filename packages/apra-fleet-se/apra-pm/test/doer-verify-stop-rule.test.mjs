@@ -74,3 +74,10 @@ test('doer.md Step 3 names the failure mode this rule prevents (burning turns pa
     'Step 3 must state that this failure mode converts a real success into a falsely-reported FAILURE'
   );
 });
+
+test('a missing secret is an ordinary block: the bead stays open and is named in blockedIds', () => {
+  const text = readFileSync(join(__dir, '..', 'agents', 'doer.md'), 'utf-8');
+  assert.doesNotMatch(text, /bd close[^\n]*blocked/i, 'doer.md must not tell the doer to close a blocked bead');
+  const rule = text.slice(text.indexOf('## Branch and secrets rules'), text.indexOf('## Output schema'));
+  assert.match(rule, /secret[\s\S]*leave it\s+open[\s\S]*BLOCKED[\s\S]*blockedIds/);
+});

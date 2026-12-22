@@ -225,7 +225,7 @@ later leave an earlier assigned bead OPEN (a legitimate skip or a failure), chec
 for a later assigned bead sharing its `streak` value -- tasks in the same lane were planned
 as one dependent increment. If one shares it, do NOT claim that later bead: stop, and
 return VERIFY listing what you closed and why you stopped (this is a legal early VERIFY,
-see Step 3). A later assigned bead in a DIFFERENT lane, or with no `streak` shared with the
+see Step 3) -- or BLOCKED when a block is why the earlier bead is open. A later assigned bead in a DIFFERENT lane, or with no `streak` shared with the
 skipped one, is unaffected -- keep working it normally; your assignment may bundle several
 independent lanes into one session.
 
@@ -377,9 +377,10 @@ there and return `status: "NEEDS-DECISION"` with its `decision` object, listing 
 ## Branch and secrets rules
 
 - NEVER push to the base branch -- always work on the sprint feature branch
-- If a task needs a secret or token you do not have, close the task with
-  `bd close <id> --reason="blocked: missing secret <name>"`, then STOP and return
-  `{ "status": "BLOCKED", "closedIds": [...closed so far...], "notes": "blocked: missing secret <name>", "toolUse": { "kb": "used", "code": "not_needed", "note": "no source edit before the block" } }`
+- A bead that needs a secret or token you do not have is blocked like any other: leave it
+  open, apply the same-lane stop rule (Step 1) to the beads after it, and return
+  `status: "BLOCKED"` with the bead in `blockedIds` and the NAME of the missing secret in
+  `notes`. Never write a secret's value anywhere.
 
 ## Output schema
 
@@ -414,9 +415,9 @@ or as prose if you are answering a human directly.
 - NEVER skip an assigned bead id for convenience -- work them in dependency order. The
   only skip exceptions: has open children, the same-lane stop rule (Step 1) after an
   earlier lane-mate was left open, an unresolved wrap-up ambiguity, missing acceptance
-  criteria/context, a recorded criteria defect (escape hatch above), or a bead that needs
-  an operator decision (returned as NEEDS-DECISION). A missing secret
-  is NOT a skip -- close with a blocked reason per Branch and secrets rules.
+  criteria/context, a recorded criteria defect (escape hatch above), a bead that needs
+  an operator decision (returned as NEEDS-DECISION), or a bead you are blocked on, such as
+  a missing secret (returned as BLOCKED). Never close a bead you could not finish.
 - Tests for the changed area must pass before each commit (Step 2.5)
 - No PLAN.md, no progress.json -- beads is the only work tracker
 - NEVER terminate a process you did not start: no `kill`, `pkill`, `killall`,
