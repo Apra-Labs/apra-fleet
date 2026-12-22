@@ -4021,16 +4021,20 @@ export function kbKnowledgeBlock(entries, { captureChannel = true, source = 'pri
  * `limit` is explicit because a member read that omits it answers with summary
  * rows and no content. The read can come back empty (a member session sees only
  * its own INFERRED captures, and a session may have no KB tools), so the text
- * says what to do then.
+ * says what to do then. It reads both tiers, so an entry on the same topic that
+ * disagrees with the candidate comes back beside it; the reviewer settles that
+ * against the code, and reports a wrong unlisted entry through kb_wrong, which
+ * the final review offers for demotion.
  *
- * @param {'INFERRED'|'CONFIRMED'} tier tier of the listed entries
  * @returns {string}
  */
-function kbReadCandidateNote(tier) {
+function kbReadCandidateNote() {
     return 'Each row below is a summary. Before you judge an entry you may read it in full with '
-        + '`kb_query`: its title as `query`, `confidence: ["' + tier + '"]` and `limit: 5`. If the tool '
+        + '`kb_query`: its title as `query`, `confidence: ["CONFIRMED", "INFERRED"]` and `limit: 5`. If the tool '
         + 'is not available or does not return the entry, judge from the row and the cited files. '
-        + 'Judge only the ids listed below, never another entry the query returns.\n';
+        + 'If another entry it returns disagrees with the one you are judging, check the code to see which is '
+        + 'wrong. A wrong listed entry is judged as described below; report a wrong entry that is not listed in '
+        + '`kb_wrong`, or in `notes` when your output has no such field. Judge only the ids listed below, never another entry the query returns.\n';
 }
 
 /**
@@ -4056,7 +4060,7 @@ export function kbDemotionBlock(kbCandidates) {
         + 'cites a file this sprint changed or was reported wrong by a role. Judge every one of them against the code at the '
         + 'sprint branch HEAD. Do NOT call a kb_* tool to demote or hold an entry: return your '
         + 'decisions in your structured output and the orchestrator records them.\n'
-        + kbReadCandidateNote('CONFIRMED')
+        + kbReadCandidateNote()
         + 'Demote an entry if and only if its claim is false at the sprint branch HEAD -- '
         + 'including when this sprint\'s own changes made it false. Otherwise hold it: its claim '
         + 'still holds at HEAD. A demotion is recorded on this branch and takes effect only if '
@@ -4120,9 +4124,11 @@ export function kbHarvestReviewBlock(review) {
             + 'tool to promote, discard or demote an entry; return your decisions in your structured output and '
             + 'the orchestrator records them. Judge only the ids listed here, and only on what you checked in '
             + 'the code. Judge what you can verify and leave out the rest: an entry you do not list stays as it is.\n'
-            + 'Each row is a summary. To read an entry in full, use `kb_query` with its title as `query`, its '
-            + 'tier as `confidence` (["INFERRED"] or ["CONFIRMED"]) and `limit: 5`; if the tool is not available '
-            + 'or does not return the entry, judge from the row and the cited files.\n'
+            + 'Each row is a summary. To read an entry in full, use `kb_query` with its title as `query`, '
+            + '`confidence: ["CONFIRMED", "INFERRED"]` and `limit: 5`; if the tool is not available '
+            + 'or does not return the entry, judge from the row and the cited files. If another entry it returns '
+            + 'disagrees with a listed one, check the code to see which is wrong: judge the listed one, and name '
+            + 'a wrong entry that is not listed in `notes`.\n'
             + 'Every `reason` states what you checked (at least 20 characters).\n'
             + (promotions.length > 0
                 ? '- `unconfirmed` entries: list one in `kb_promotions` as {id, reason} when you verified its claim '
@@ -4171,7 +4177,7 @@ export function kbReverifyBlock(rows) {
         + 'names each such file and why it no longer matches (changed, absent, or no recorded '
         + 'basis). Check every claim against those files at the sprint branch HEAD. Do NOT call '
         + 'a kb_* tool to promote or discard an entry: return your decisions in your structured output.\n'
-        + kbReadCandidateNote('CONFIRMED')
+        + kbReadCandidateNote()
         + 'If the claim still holds at HEAD, list it in `kb_promotions` as {id, reason}, the '
         + 'reason stating what you checked (at least 20 characters): its basis is re-recorded at '
         + 'HEAD and it is published. If it no longer holds, list it in `kb_discards` as {id, '
@@ -4202,7 +4208,7 @@ function kbInferredPromotionBlock(kbCandidates) {
         + 'return your decisions in your structured output and the orchestrator executes them -- '
         + '`kb_promotions` as [{id, reason}] for entries to CONFIRM, `kb_discards` as '
         + '[{id, reason}] for entries to DISCARD.\n'
-        + kbReadCandidateNote('INFERRED')
+        + kbReadCandidateNote()
         + 'Promote ONLY entries whose claim you independently verified during THIS review '
         + '-- by reading the diff, running the tests, or checking the cited files yourself. '
         + 'The `reason` must state that evidence (at least 20 characters, e.g. "verified '

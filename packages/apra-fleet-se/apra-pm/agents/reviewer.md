@@ -257,7 +257,9 @@ and the cited files. A query never adds candidates: judge only the ids a block l
    `kb_discards` field as `[{id, reason}]` with the same evidence bar (minimum 20
    characters, stating what you checked that contradicts the claim). The orchestrator
    discards it, so it drops out of every later read. An entry you merely could not
-   confirm is not wrong: leave it INFERRED. Never list the same id in both
+   confirm is not wrong: leave it INFERRED. When a candidate and another entry on the
+   same topic disagree, check the code and reject whichever is wrong: discard the
+   candidate, or report the other entry in `kb_wrong`. Never list the same id in both
    `kb_promotions` and `kb_discards` -- the orchestrator refuses both.
    `kb_discards: []` is a valid, common answer.
    **Re-verification candidates.** A **KNOWLEDGE BANK -- re-verification candidates**

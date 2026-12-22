@@ -161,7 +161,10 @@ documentation too: correct the entries the block lists the way you correct `docs
      shows to be wrong goes in `kb_discards`.
    - A confirmed entry whose claim is false now goes in `kb_demotions`, with the files you
      checked in `evidence_files`.
-3. Leave out any entry you could not verify: it stays as it is. Never judge an id the
+3. When a listed entry and another entry on the same topic disagree, check the code to
+   see which is wrong. Judge the listed one; name a wrong entry that is not listed in
+   `notes`.
+4. Leave out any entry you could not verify: it stays as it is. Never judge an id the
    block does not list, or an entry you add to `kb_captures` in this same run.
 
 If the block is absent, omit all three fields.
