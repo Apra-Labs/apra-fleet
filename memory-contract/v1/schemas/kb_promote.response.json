@@ -103,6 +103,14 @@
             },
             "basis_stamp_unsupported": {
               "type": "string"
+            },
+            "deferred": {
+              "type": "boolean",
+              "description": "http KB only: the server accepted the promote but deferred the tier change."
+            },
+            "deferred_reason": {
+              "type": "string",
+              "description": "http KB only: the server's reason for deferring, when it gave one."
             }
           },
           "required": [

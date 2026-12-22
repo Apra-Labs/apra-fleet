@@ -70,7 +70,7 @@ import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { capabilities as vcsCapabilities } from '../vcs-module.mjs';
 import { raiseVcsPrForMember } from '../vcs-auth.mjs';
 import { PR_RESPONSE_UNMAPPED } from '../vcs-providers/index.mjs';
-import { buildSprintPrBody, buildSprintPrTitle, buildKbChangesSection, buildKbUsageSection, buildReopenedSection, sprintPrTitleFor } from '../pr-body.mjs';
+import { buildSprintPrBody, buildSprintPrTitle, buildKbChangesSection, buildKbUsageSection, buildKbHarvestSection, buildReopenedSection, sprintPrTitleFor } from '../pr-body.mjs';
 import { DoltSync } from '../dolt-sync.mjs';
 
 /** Reason recorded when beads changes still have not reached the shared remote
@@ -183,6 +183,8 @@ export async function runPublishPrPhase({
     // buildKbUsageReport(): what roles reported using and finding wrong, and
     // the kb_* query counts per role (kb-usage.mjs), or null.
     kbUsage = null,
+    // kbWork.harvestWrites(): what the harvest review confirmed or discarded.
+    kbHarvest = [],
 }) {
     phase(`Publish PR C${finalCycleLabel}`);
     // The branch push is the LAST step of a sprint that has already done all of
@@ -379,7 +381,7 @@ export async function runPublishPrPhase({
             setAside,
             waited,
             costAnalysis,
-            sections: [buildReopenedSection(reopenLog), kbChangesSection, kbUsageSection].filter(Boolean),
+            sections: [buildReopenedSection(reopenLog), kbChangesSection, buildKbHarvestSection(kbHarvest), kbUsageSection].filter(Boolean),
             previousBody,
             ...(limits.descriptionMaxLength ? { maxLength: limits.descriptionMaxLength } : {}),
             ...(limits.commentMaxLength ? { commentMaxLength: limits.commentMaxLength } : {}),

@@ -107,6 +107,17 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "unconfirmed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Ids sent to the KB server that its reply did not confirm as discarded (http KB only)."
+                },
+                "server_invalidated": {
+                  "type": "integer",
+                  "description": "The invalidated count the KB server reported (http KB only; present with unconfirmed)."
                 }
               },
               "required": [
