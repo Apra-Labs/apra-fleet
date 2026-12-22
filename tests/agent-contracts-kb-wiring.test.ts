@@ -170,17 +170,18 @@ describe('the code index is reachable from the roles that read code', () => {
   });
 });
 
-describe('promotion stays reviewer-only', () => {
+describe('only the reviewer and the harvest review promote', () => {
   const byRole = assetsByRole();
 
-  it('reviewer is the sole role that returns promotions (kb_promotions), and no member-run role names kb_promote', () => {
-    // Promotions are returned in the reviewer's kb_promotions output and applied
+  it('reviewer and harvester are the only roles that return promotions (kb_promotions), and no member-run role names kb_promote', () => {
+    // The harvester judges only the entries its KB REVIEW block offers.
+    // Promotions are returned in the role's kb_promotions output and applied
     // by the engine in the kb_maintainer session; a member session is not
     // served kb_promote, so no role run on a member names it at all.
     // kb-reconciler is excluded: it runs in the PM's own FULL session and
     // mentions kb_promote only to forbid composing it with kb_feedback.
     const promoters = ROLES.filter((r) => byRole.get(r)!.includes('kb_promotions'));
-    expect(promoters).toEqual(['reviewer']);
+    expect([...promoters].sort()).toEqual(['harvester', 'reviewer']);
     const namesPromoteTool = ROLES.filter((r) => r !== 'kb-reconciler' && /\bkb_promote\b/.test(byRole.get(r)!));
     expect(namesPromoteTool).toEqual([]);
   });
@@ -188,6 +189,12 @@ describe('promotion stays reviewer-only', () => {
   it('reviewer still carries the promote contract that mints CONFIRMED', () => {
     const reviewer = byRole.get('reviewer')!;
     expect(reviewer).toMatch(/^## Step 5 -- Promote, discard, or demote knowledge you verified/m);
+  });
+
+  it('harvester judges only what its dispatch prompt offers, and never its own captures', () => {
+    const harvester = byRole.get('harvester')!;
+    expect(harvester).toContain('Only when your dispatch prompt carries a "KB REVIEW" block');
+    expect(harvester.replace(/\s+/g, ' ')).toContain('Never judge an id the block does not list, or an entry you add to `kb_captures` in this same run');
   });
 
   it('ci-watcher is told not to capture -- it verifies no claim about the repo', () => {
