@@ -41,7 +41,8 @@ pass a repository path or other scope argument to them. Otherwise, or if a KB or
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -55,8 +56,9 @@ record the fallback. Never poll `code_status` in a loop waiting for the index.
    relevant to the modules touched during the sprint.
 2. When you extract durable knowledge during harvest -- anything non-obvious that future
    sprints should know -- add it to the `kb_captures` array of your structured output
-   (type "knowledge" or "learning"; dedupe against the KB first, with `kb_query` when
-   present). The engine records it from that field; do not write to
+   (type "knowledge" or "learning"; dedupe against the KB first, with `kb_query` and
+   `confidence: ["CONFIRMED", "INFERRED"]` when present -- the default hides the captures
+   this sprint has not confirmed). The engine records it from that field; do not write to
    the KB yourself.
 3. If a retrieved KB entry proves wrong in practice, say so in your `notes`, naming the
    entry and what was wrong.

@@ -3814,8 +3814,8 @@ export function kbKnowledgeBlock(entries, { captureChannel = true, source = 'pri
         + 'You do not need a kb_* tool to read these entries; they do not replace any kb_* lookup '
         + 'your role instructions call for. '
         + 'A summary ending in "..." was cut short and carries its id; if you have kb_query, '
-        + 'query it with the entry title to read the full entry. "+N more" counts unlisted '
-        + 'source files.\n'
+        + 'query it with the entry title and an explicit `limit` (such as 5) to read the full entry: '
+        + 'without a `limit` you may get summaries only. "+N more" counts unlisted source files.\n'
         + captureLine
         // Compact on purpose: no indentation, no confidence (always CONFIRMED
         // here), capped summary, trimmed file list, and an id only on a row

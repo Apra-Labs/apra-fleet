@@ -553,8 +553,8 @@ export function buildStreakAssignmentPrompt({ readyBeadIds }) {
  * doer dispatched without one must return "BLOCKED" rather than guess whatever
  * branch happens to be checked out.
  * `kbKnowledge` carries the entries kb_session_prime returned for this member
- * (see kbKnowledgeBlock): the doer cannot read the KB itself on a member
- * dispatch, so this prompt is its only route to prior knowledge.
+ * (see kbKnowledgeBlock): a non-maintainer member's own KB is not primed, so
+ * this prompt is its reliable route to prior knowledge.
  * `kbBlock`, when an array, is the engine-gated KNOWLEDGE BANK block
  * (kb-injection.mjs) and replaces `kbKnowledge`: [] means none is injected.
  * @param {{ beadIds: string[], branch: string, feedback: string|null, kbKnowledge?: object[], kbBlock?: string[] }} opts

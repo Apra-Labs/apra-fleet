@@ -43,7 +43,8 @@ the orchestrator fetched for the files changed in this review round.
 If a KB or code tool call fails, use that block if your prompt has one; otherwise
 continue without KB. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From whichever source you have,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -79,10 +80,10 @@ silently.
    non-obvious constraints) to the `kb_captures` array of your structured output (type
    `knowledge`, `learning`, or `runbook`; shape in Output schema below); the engine
    records them. Captures are clamped to INFERRED regardless of route -- CONFIRMED is
-   minted only via Step 5. Dedupe against the KB first (`kb_query` when present,
-   otherwise the block). Only durable, non-obvious findings qualify (no task logs, no
-   obvious facts); one concern per entry; cite real symbols and source_files. Do not
-   call `kb_list`, promote entries or write to the KB yourself (your session is not
+   minted only via Step 5. Dedupe against the KB first (`kb_query` with
+   `confidence: ["CONFIRMED", "INFERRED"]` when present, otherwise the block). Only
+   durable, non-obvious findings qualify (no task logs, no obvious facts); one concern
+   per entry; cite real symbols and source_files. Do not call `kb_list`, promote entries or write to the KB yourself (your session is not
    served the promotion tool) -- promotions go through Step 5 and captures through
    this field.
 5. If a KB entry you retrieved proves wrong in practice, name the entry and what was
@@ -241,9 +242,9 @@ one you get summary rows, not content). If the entry is not returned, judge from
 and the cited files. A query never adds candidates: judge only the ids a block lists.
 
 1. Read the **KNOWLEDGE BANK -- promotion candidates** block in your dispatch prompt. It
-   lists every INFERRED entry for the repo under review as `{id, title, summary,
-   source_files}`. If that block is absent, there is nothing to promote or discard:
-   return `[]` for both and move on.
+   lists INFERRED entries captured during this sprint for the repo under review (at most a
+   bounded number) as `{id, title, summary, source_files}`. If that block is absent, there
+   is nothing to promote or discard: return `[]` for both and move on.
 2. Promote **only** entries whose claim you independently verified during THIS review --
    by reading the diff, running the tests, or checking the cited files yourself.
 3. Return them in the `kb_promotions` field of your structured output as

@@ -18,7 +18,8 @@ pass a repository path or other scope argument to them. Otherwise, or if a KB or
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
