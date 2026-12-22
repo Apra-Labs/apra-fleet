@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {
     createKbWorkClient, kbHarvestReviewBlock, rotateForHarvest, splitHarvestBudget, vetKbWork, KB_HARVEST_REVIEW_LIMIT,
 } from '../fleet-sprint/kb.mjs';
-import { harvesterReport } from '../fleet-sprint/contracts.mjs';
+import { harvesterReport, finalVerdict, VALIDATORS } from '../fleet-sprint/contracts.mjs';
 import { buildHarvesterPrompt } from '../fleet-sprint/prompts.mjs';
-import { buildKbChangesSection } from '../fleet-sprint/pr-body.mjs';
+import { buildKbChangesSection, buildKbUsageSection } from '../fleet-sprint/pr-body.mjs';
+import { createKbUsageTracker, buildKbUsageReport } from '../fleet-sprint/kb-usage.mjs';
 import { selfMaintainer, currentServerKbWork } from './helpers/kb-maintainer-fakes.mjs';
 import { runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
@@ -30,7 +31,7 @@ const row = (id, extra = {}) => ({ id, type: 'knowledge', title: `title ${id}`, 
 const inferred = (id, extra = {}) => row(id, { confidence: 'INFERRED', created_at: '2026-01-10T01:00:00.000Z', ...extra });
 const confirmed = (id, extra = {}) => row(id, { confidence: 'CONFIRMED', ...extra });
 
-function harness({ unconfirmed = [], bible = [], listError, extra = {} } = {}) {
+function harness({ unconfirmed = [], bible = [], listError, promoteReply, discardReply, extra = {} } = {}) {
     const events = [];
     const logs = [];
     const memberCall = async (member, tool, args) => {
@@ -44,6 +45,8 @@ function harness({ unconfirmed = [], bible = [], listError, extra = {} } = {}) {
             if (args.own_scope) return { l1_results: [] };
             return { l1_results: unconfirmed };
         }
+        if (tool === 'kb_promote' && promoteReply) return { id: args.id, ...promoteReply };
+        if (tool === 'kb_invalidate' && discardReply) return discardReply(args.ids);
         if (tool === 'kb_promote') return { id: args.id, previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' };
         if (tool === 'kb_invalidate') return { discarded: args.ids, not_found: [], already_discarded: [] };
         if (tool === 'kb_bible_commit') {
@@ -80,7 +83,7 @@ describe('harvestCandidates(): what the harvester is offered', () => {
         assert.equal(out.promotions[0].id, 'new-1');
         assert.deepEqual(ids(out.promotions).sort(), ['new-1', 'old-1', 'old-2']);
         assert.deepEqual(ids(out.demotions).sort(), ['c-1', 'c-2'], 'an entry whose files the sprint never touched is offered too');
-        assert.deepEqual(h.calls('kb_list').map((c) => c.args), [{ confidence: ['CONFIRMED'], limit: 500 }]);
+        assert.deepEqual(h.calls('kb_list').map((c) => c.args), [{ confidence: ['CONFIRMED'] }]);
     });
 
     test('the offer is capped, and neither kind starves the other', async () => {
@@ -113,6 +116,49 @@ describe('harvestCandidates(): what the harvester is offered', () => {
         });
         const out = await h.client.harvestCandidates('harv');
         assert.deepEqual(ids(out.demotions), ['fresh']);
+    });
+
+    test('an entry reported wrong this sprint is offered first, marked, and never lost to the budget', async () => {
+        const bible = Array.from({ length: 150 }, (_, i) => confirmed(`c-${i}`));
+        const plain = harness({ bible });
+        const first = ids((await plain.client.harvestCandidates('harv')).demotions);
+        const target = bible.map((e) => e.id).find((id) => !first.includes(id));
+        assert.ok(target, 'the budget leaves entries out');
+        const usage = createKbUsageTracker();
+        usage.record({ role: 'reviewer', result: { kb_wrong: [{ id: target, reason: 'the code does the opposite' }] } });
+        const h = harness({ bible, extra: { reportedWrong: () => usage.wrongEntries() } });
+        const out = await h.client.harvestCandidates('harv');
+        assert.equal(out.demotions[0].id, target);
+        assert.equal(out.demotions.length, KB_HARVEST_REVIEW_LIMIT);
+        assert.match(kbHarvestReviewBlock(out).join('\n'), /"reported_wrong_by_a_role": \[\s*"the code does the opposite"/);
+        await h.client.apply('harvester', 'harv', { kb_demotions: [{ id: target, reason: REASON, evidence_files: [FILE] }] });
+        const report = buildKbUsageReport(usage, h.client.demotionVerdicts(), { harvest: h.client.harvestVerdicts() });
+        assert.match(JSON.stringify(buildKbUsageSection(report)), /withdrawn by the harvest review/);
+        assert.equal(h.calls('kb_list')[0].args.limit, undefined, 'the whole bible is read before the budget applies');
+    });
+
+    test('a deferred promotion is not offered again until a file it was judged against changes', async () => {
+        let hash = 'h1';
+        const h = harness({
+            unconfirmed: [inferred('p'), inferred('other')],
+            promoteReply: { previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true },
+            extra: { currentFileHashes: async (_m, files) => Object.fromEntries(files.map((f) => [f, hash])) },
+        });
+        await h.client.promotionCandidates('harv');
+        await h.client.apply('reviewer', 'harv', { kb_promotions: [{ id: 'p', reason: REASON }] });
+        assert.deepEqual(ids(await h.client.promotionCandidates('harv')), ['other']);
+        assert.deepEqual(ids((await h.client.harvestCandidates('harv')).promotions), ['other']);
+        hash = 'h2';
+        assert.deepEqual(ids(await h.client.promotionCandidates('harv')).sort(), ['other', 'p']);
+    });
+
+    test('an entry whose judgement is still queued is not offered a second time', async () => {
+        let down = false;
+        const h = harness({ unconfirmed: [inferred('p'), inferred('other')], extra: { gPull: async () => { if (down) throw new Error('no route'); } } });
+        await h.client.promotionCandidates('harv');
+        down = true;
+        await h.client.apply('reviewer', 'harv', { kb_promotions: [{ id: 'p', reason: REASON }] });
+        assert.deepEqual(ids((await h.client.harvestCandidates('harv')).promotions), ['other']);
     });
 
     test('superseded, stale-tier and user-directive rows are never offered for demotion', async () => {
@@ -190,6 +236,38 @@ describe('apply(): the harvester judges only what it was offered', () => {
         assert.deepEqual([out.promoted, out.demoted, out.refused], [0, 0, 2]);
     });
 
+    test('one demotion citing no repo-relative file is refused alone: the rest still reaches the bible commit', async () => {
+        const h = harness({ unconfirmed: [inferred('good')], bible: [confirmed('abs'), confirmed('up'), confirmed('mixed')] });
+        await h.client.harvestCandidates('harv');
+        const out = await h.client.apply('harvester', 'harv', {
+            kb_promotions: [{ id: 'good', reason: REASON }],
+            kb_demotions: [
+                { id: 'abs', reason: REASON, evidence_files: ['C:\\work\\repo\\src\\thing.js'] },
+                { id: 'up', reason: REASON, evidence_files: ['../thing.js', '/repo/src/thing.js'] },
+                { id: 'mixed', reason: `  spaced \n   ${REASON}`, evidence_files: ['/repo/src/thing.js', FILE] },
+            ],
+        });
+        assert.deepEqual([out.promoted, out.demoted, out.refused], [1, 1, 2]);
+        await h.client.commitRound('harvest');
+        const commit = h.calls('kb_bible_commit')[0].args;
+        assert.deepEqual(commit.withdrawals, [{ id: 'mixed', note: `spaced ${REASON}`, evidence_files: [FILE] }]);
+        assert.ok(h.logs.some((l) => /demotion abs names no evidence file by a repo-relative path \(got C:/.test(l)), h.logs.join('\n'));
+        assert.equal(vetKbWork('reviewer', { kb_demotions: [{ id: 'x', reason: `too${' '.repeat(30)}short`, evidence_files: [FILE] }] }).demotions.length, 0,
+            'the reason is measured as kb_bible_commit measures it');
+    });
+
+    test('a discard the KB refuses is not counted, and a promote that changes nothing says so', async () => {
+        const h = harness({
+            unconfirmed: [inferred('good'), inferred('bad')],
+            promoteReply: { previous_confidence: 'INFERRED', new_confidence: 'INFERRED' },
+            discardReply: (sent) => ({ discarded: [], not_found: [], already_discarded: [], refused: sent }),
+        });
+        await h.client.harvestCandidates('harv');
+        const out = await h.client.apply('harvester', 'harv', { kb_promotions: [{ id: 'good', reason: REASON }], kb_discards: [{ id: 'bad', reason: REASON }] });
+        assert.deepEqual([out.promoted, out.discarded], [0, 0]);
+        assert.ok(h.logs.some((l) => /refused to discard bad/.test(l)) && h.logs.some((l) => /good not promoted .*gave no reason/.test(l)), h.logs.join('\n'));
+    });
+
     test('the offer is used once, and without one the harvester judges nothing', async () => {
         const h = harness({ unconfirmed: [inferred('u')], bible: [confirmed('c')] });
         const judge = { kb_promotions: [{ id: 'u', reason: REASON }], kb_demotions: [{ id: 'c', reason: REASON, evidence_files: [FILE] }] };
@@ -235,6 +313,13 @@ describe('the harvest prompt and output contract', () => {
     test('the harvester report declares the three optional fields', () => {
         for (const f of ['kb_promotions', 'kb_discards', 'kb_demotions']) assert.ok(harvesterReport.properties[f], f);
         assert.deepEqual(harvesterReport.required, ['status', 'notes']);
+    });
+
+    test('one weak judgement never voids the whole harvest report or final verdict', () => {
+        const harvest = { status: 'OK', notes: 'n', kb_promotions: [{ id: 'a', reason: 'ok' }], kb_demotions: [{ id: 'b', reason: 'no', evidence_files: [] }] };
+        assert.ok(VALIDATORS.harvesterReport(harvest), JSON.stringify(VALIDATORS.harvesterReport.errors));
+        assert.ok(finalVerdict.properties.kb_wrong && finalVerdict.properties.kb_used);
+        assert.ok(VALIDATORS.finalVerdict({ verdict: 'PASS', notes: 'n', kb_used: [1], kb_wrong: ['x', { id: 'c' }] }));
     });
 });
 

@@ -228,8 +228,9 @@ completed step.
 This step covers judgements on existing candidates: promote an INFERRED one to
 CONFIRMED, discard an INFERRED one you showed to be wrong, or demote a CONFIRMED one
 back to INFERRED. Fresh findings go in `kb_captures` (Step 0, item 4) -- the fields are
-independent and can all be returned. You are the only role permitted to mint CONFIRMED
-or to demote it (demotion is judged at the final verdict only). **You do not call a `kb_*`
+independent and can all be returned. Judge entries only here, on
+what you verified (demotion is judged at the final verdict only); the harvester later
+checks some of what nobody judged. **You do not call a `kb_*`
 tool to promote, discard or demote** -- for all three, you RETURN your judgement in the
 named field of your structured output (`kb_promotions`, `kb_discards`, `kb_demotions`),
 and the orchestrator reads that output and executes your judgement on your behalf; you

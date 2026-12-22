@@ -107,7 +107,8 @@ is imported (`kb_import`).
    `kb_demotion_loop: "off"` (CLI: `--kb-demotion-loop off`; supervisor launch
    API: `"kbDemotionLoop": "off"` in the `POST /api/sprints` body) offers the
    final reviewer no demotion candidates and drops any `kb_demotions` or
-   `kb_holds` returned, so no withdrawal is recorded. The engine logs that the
+   `kb_holds` returned, and offers the harvester no entries at all (see "The
+   harvest review"), so no withdrawal is recorded. The engine logs that the
    loop is disabled and by which setting. Any value other than `on` or `off`
    is rejected at launch with an error naming the value (a 400 from the
    supervisor API); it never falls back silently.
@@ -161,15 +162,22 @@ sprint touches. The harvester closes both the way it corrects `docs/`.
    `KB_HARVEST_REVIEW_LIMIT` (20) entries, read on the repository's
    kb_maintainer, in a `KB REVIEW` prompt block. Unconfirmed entries: this
    sprint's captures first, then older ones. Confirmed entries: `kb_list`
-   over the repository's whole bible, minus what this sprint already offered
-   to the final review, withdrew or confirmed. Each kind is guaranteed half of
+   over the repository's bible (entries already marked stale are hidden from
+   reads and are not offered), minus what this sprint already offered to the
+   final review, withdrew or confirmed. Entries a role reported in `kb_wrong`
+   this sprint, the final reviewer included, come first. An unconfirmed entry
+   whose judgement is still queued, or whose promotion the KB server deferred
+   and whose cited files have not changed since, is not offered again. Each kind is guaranteed half of
    the budget and may use what the other leaves. Older and confirmed entries
    are taken in an order derived from the sprint, so successive sprints look
    at different ones and no review state is stored. Entries awaiting
-   re-verification are listed on top of the budget.
+   re-verification are listed on top of the budget. In a sprint over several
+   repositories, only the harvester's own repository is reviewed.
 2. **Propose.** The harvester returns `kb_promotions`, `kb_discards` and
    `kb_demotions` with the reviewer's shapes and evidence bar, and lists only
-   what it could verify: an entry it leaves out stays as it is.
+   what it could verify: an entry it leaves out stays as it is. An item with a
+   reason under 20 characters, or a demotion with no repo-relative evidence
+   file, is refused on its own; the rest of the report counts.
 3. **Record.** The engine accepts only offered ids, once. A promotion runs on
    the maintainer after it pulls the harvester's commits, a discard as a
    discard, and a demotion becomes a merge-carried withdrawal exactly like the

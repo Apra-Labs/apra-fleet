@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { usageCounted } from './kb-usage-counting.js';
+import { runWithUsageCounting, usageCounted } from './kb-usage-counting.js';
 import type { SqliteProvider } from './sqlite-provider.js';
 import type {
   MemoryProvider,
@@ -49,6 +49,8 @@ export { DEFAULT_REQUEST_TIMEOUT_MS };
 // Most entries one owner-tag lookup reads back. An owned entry beyond it is
 // reported not-found (a refusal, never a wrong promote).
 const OWNED_LOOKUP_LIMIT = 1000;
+/** Ids per GET /api/kb/query?ids= request (they travel in the URL). */
+const IDS_PER_LOOKUP = 50;
 
 // Servers already warned about refusing count_usage (one WARN per server URL
 // per process, not one per read).
@@ -1213,6 +1215,8 @@ export class HttpKbProvider implements MemoryProvider {
    *    reported in not_found (indistinguishable from unknown ids, as the
    *    SQLite provider does) and not sent;
    *  - keepConfirmed: live CONFIRMED ids are reported in refused and not sent.
+   * Either option looks up exactly the given ids, so the answer does not depend
+   * on how many entries the KB or the member holds.
    * The reply is mapped faithfully: per-id lists ({discarded, not_found,
    * already_discarded, refused}) are used as given; a bare {invalidated: N}
    * confirms every sent id only when N covers them all, otherwise none is
@@ -1222,28 +1226,17 @@ export class HttpKbProvider implements MemoryProvider {
     const result: DiscardResult = { discarded: [], not_found: [], already_discarded: [] };
     if (opts?.keepConfirmed) result.refused = [];
     let candidates = [...new Set(ids)];
-    let confirmed: Set<string> | undefined;
-    if (opts?.ownerTag) {
-      const owned = await this.ownedEntries(opts.ownerTag);
-      const ownedIds = new Set(owned.map(e => e.id));
-      result.not_found.push(...candidates.filter(id => !ownedIds.has(id)));
-      candidates = candidates.filter(id => ownedIds.has(id));
-      if (opts.keepConfirmed) confirmed = new Set(owned.filter(e => e.confidence === 'CONFIRMED').map(e => e.id));
-    } else if (opts?.keepConfirmed && candidates.length > 0) {
-      const listed = await this.listRequest({ confidence: 'CONFIRMED', limit: String(OWNED_LOOKUP_LIMIT) });
-      const entries = listed.results ?? [];
-      if (entries.length >= OWNED_LOOKUP_LIMIT) {
-        throw new KbHttpUnsupportedError(
-          'kb_invalidate {ids} without the kb_maintainer grant (more CONFIRMED entries than can be checked)',
-          'nothing was discarded',
-          'run it from a session with the kb_maintainer grant.',
-        );
+    if (opts?.ownerTag || opts?.keepConfirmed) {
+      const held = await this.entriesById(candidates);
+      const sendable: string[] = [];
+      for (const id of candidates) {
+        const entry = held.get(id);
+        if (!entry || (opts.ownerTag && !hasTag(entry, opts.ownerTag))) result.not_found.push(id);
+        else if (entry.superseded_at) result.already_discarded.push(id);
+        else if (opts.keepConfirmed && entry.confidence === 'CONFIRMED') result.refused!.push(id);
+        else sendable.push(id);
       }
-      confirmed = new Set(entries.map(e => e.id));
-    }
-    if (confirmed) {
-      result.refused!.push(...candidates.filter(id => confirmed!.has(id)));
-      candidates = candidates.filter(id => !confirmed!.has(id));
+      candidates = sendable;
     }
     if (candidates.length === 0) return result;
 
@@ -1251,12 +1244,12 @@ export class HttpKbProvider implements MemoryProvider {
     try {
       reply = await this.writeRequest<Record<string, unknown>>('invalidate', '/api/kb/invalidate', { ids: candidates });
     } catch (err) {
-      // A server whose invalidate route takes only {files} answers 400.
-      if ((err as NodeJS.ErrnoException).code !== 'HTTP_400') throw err;
+      // A server whose invalidate route takes only {files} answers 400 or 422.
+      if (!['HTTP_400', 'HTTP_422'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
       throw new KbHttpUnsupportedError(
         `kb_invalidate {ids} (the KB server at ${this.displayUrl} refused it: ${(err as Error).message})`,
         'nothing was discarded',
-        'upgrade the KB server to one whose POST /api/kb/invalidate accepts {ids}.',
+        'upgrade the KB server if its POST /api/kb/invalidate does not accept {ids}; otherwise correct what its message names.',
       );
     }
     const strings = (v: unknown): string[] | undefined =>
@@ -1267,7 +1260,8 @@ export class HttpKbProvider implements MemoryProvider {
       result.discarded.push(...discarded.filter(id => sent.has(id)));
       result.not_found.push(...(strings(reply.not_found) ?? []));
       result.already_discarded.push(...(strings(reply.already_discarded) ?? []));
-      result.refused?.push(...(strings(reply.refused) ?? []));
+      const refused = strings(reply.refused) ?? [];
+      if (refused.length > 0) (result.refused ??= []).push(...refused);
       // An id the server's lists do not account for is not claimed as discarded.
       const accounted = new Set([...result.discarded, ...result.not_found, ...result.already_discarded, ...(result.refused ?? [])]);
       const missing = candidates.filter(id => !accounted.has(id));
@@ -1288,6 +1282,38 @@ export class HttpKbProvider implements MemoryProvider {
       result.server_invalidated = n;
     }
     return result;
+  }
+
+  /**
+   * The entries the server holds for exactly these ids, any tier, stale and
+   * superseded ones included. Not counted as a retrieval. Sent in chunks, since
+   * the ids travel in the URL. Throws KbHttpUnsupportedError when the server
+   * ignores the ids filter or returns an entry without a tags array: neither
+   * ownership nor tier can be decided then.
+   */
+  private async entriesById(ids: string[]): Promise<Map<string, KBEntry>> {
+    const held = new Map<string, KBEntry>();
+    for (let i = 0; i < ids.length; i += IDS_PER_LOOKUP) {
+      const chunk = ids.slice(i, i + IDS_PER_LOOKUP);
+      const { results } = await runWithUsageCounting(false, () => this.query({
+        ids: chunk,
+        limit: chunk.length,
+        confidence: ['CONFIRMED', 'INFERRED', 'UNVERIFIED'],
+        include_stale: true,
+        include_superseded: true,
+      }));
+      for (const e of results ?? []) {
+        if (!chunk.includes(e.id) || !Array.isArray((e as { tags?: unknown }).tags)) {
+          throw new KbHttpUnsupportedError(
+            `kb_invalidate {ids} in a MEMBER session (the KB server at ${this.displayUrl} did not answer GET /api/kb/query?ids= with just those entries and their tags)`,
+            'nothing was discarded',
+            'use a KB server that serves the ids filter, or a local SQLite KB (kb_setup provider sqlite).',
+          );
+        }
+        held.set(e.id, e);
+      }
+    }
+    return held;
   }
 
   async invalidate(files: string[]): Promise<{ invalidated: number }> {

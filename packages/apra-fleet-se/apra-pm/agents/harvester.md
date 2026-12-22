@@ -150,8 +150,9 @@ writing the sprint summary.
 
 ## Step 6 -- Review the offered knowledge entries
 
-Only when your dispatch prompt carries a "KB REVIEW" block. The knowledge bank is
-documentation too: correct the entries the block lists the way you correct `docs/`.
+Only when your dispatch prompt carries a "KB REVIEW" block or a "re-verification
+candidates" block. The knowledge bank is
+documentation too: correct the entries they list the way you correct `docs/`.
 
 1. For each listed entry, compare its claim with the code on the sprint branch, starting
    from its `source_files`.
@@ -160,14 +161,16 @@ documentation too: correct the entries the block lists the way you correct `docs
    - An unconfirmed entry whose claim you verified goes in `kb_promotions`; one the code
      shows to be wrong goes in `kb_discards`.
    - A confirmed entry whose claim is false now goes in `kb_demotions`, with the files you
-     checked in `evidence_files`.
+     checked in `evidence_files` as repo-relative paths.
+   - A re-verification candidate goes in `kb_promotions` when its claim still holds and in
+     `kb_discards` when it does not, as its block says -- never in `kb_demotions`.
 3. When a listed entry and another entry on the same topic disagree, check the code to
    see which is wrong. Judge the listed one; name a wrong entry that is not listed in
    `notes`.
 4. Leave out any entry you could not verify: it stays as it is. Never judge an id the
-   block does not list, or an entry you add to `kb_captures` in this same run.
+   blocks do not list, or an entry you add to `kb_captures` in this same run.
 
-If the block is absent, omit all three fields.
+If both blocks are absent, omit all three fields.
 
 ## Step 7 -- Push
 

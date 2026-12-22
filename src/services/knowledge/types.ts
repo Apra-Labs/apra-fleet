@@ -319,7 +319,8 @@ export interface DiscardResult {
   /**
    * Live CONFIRMED ids left untouched because the call asked to keep CONFIRMED
    * entries (keepConfirmed: a member session without the kb_maintainer grant).
-   * Present only when keepConfirmed was set.
+   * Present when keepConfirmed was set, or when a remote KB server itself
+   * refused some of the ids.
    */
   refused?: string[];
   /**

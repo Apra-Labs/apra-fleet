@@ -25,6 +25,7 @@
 // learn each member's id and type.
 
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { ROLES, wrapUntrustedBlock } from './contracts.mjs';
 import { toolErrorText } from './mcp-result.mjs';
 import { cleanQueryTerms } from './kb-hints.mjs';
@@ -356,6 +357,12 @@ function isToolError(res) {
     return !!(res && typeof res === 'object' && res.isError === true);
 }
 
+/** The path rule kb_bible_commit applies to evidence_files: relative, no `..` segment, no drive or UNC root. */
+function isRepoRelativePath(file) {
+    if (path.posix.isAbsolute(file) || path.win32.isAbsolute(file) || /^[A-Za-z]:/.test(file)) return false;
+    return !file.split(/[\\/]+/).includes('..');
+}
+
 /**
  * @param {string} role
  * @param {object} result the role's structured output
@@ -413,7 +420,7 @@ export function vetKbWork(role, result, { mayJudge = KB_PROMOTER_ROLES.has(role)
 
     const rawPromotions = (result && Array.isArray(result.kb_promotions)) ? result.kb_promotions : [];
     if (rawPromotions.length > 0 && !mayJudge) {
-        refused.push(`${role}: kb_promotions refused -- promotion is reviewer-only`);
+        refused.push(`${role}: kb_promotions refused -- this role was not offered entries to judge`);
     } else {
         for (const p of rawPromotions) {
             if (!p || typeof p.id !== 'string' || p.id.length === 0) {
@@ -434,7 +441,7 @@ export function vetKbWork(role, result, { mayJudge = KB_PROMOTER_ROLES.has(role)
     const discards = [];
     const rawDiscards = (result && Array.isArray(result.kb_discards)) ? result.kb_discards : [];
     if (rawDiscards.length > 0 && !mayJudge) {
-        refused.push(`${role}: kb_discards refused -- discard is reviewer-only`);
+        refused.push(`${role}: kb_discards refused -- this role was not offered entries to judge`);
     } else {
         for (const d of rawDiscards) {
             if (!d || typeof d.id !== 'string' || d.id.length === 0) {
@@ -456,25 +463,32 @@ export function vetKbWork(role, result, { mayJudge = KB_PROMOTER_ROLES.has(role)
     // `withdrawals`) refuses one without, so it is refused here first.
     const rawDemotions = (result && Array.isArray(result.kb_demotions)) ? result.kb_demotions : [];
     if (rawDemotions.length > 0 && !mayJudge) {
-        refused.push(`${role}: kb_demotions refused -- demotion is reviewer-only`);
+        refused.push(`${role}: kb_demotions refused -- this role was not offered entries to judge`);
     } else {
         for (const d of rawDemotions) {
             if (!d || typeof d.id !== 'string' || d.id.length === 0) {
                 refused.push(`${role}: demotion missing id`);
                 continue;
             }
-            if (typeof d.reason !== 'string' || d.reason.trim().length < KB_MIN_PROMOTE_REASON) {
+            // kb_bible_commit measures the note after collapsing whitespace
+            // and takes only repo-relative paths, and one bad withdrawal makes
+            // it reject the WHOLE call. Apply its rules here, so a bad
+            // demotion costs only itself.
+            const reason = typeof d.reason === 'string' ? d.reason.replace(/\s+/g, ' ').trim() : '';
+            if (reason.length < KB_MIN_PROMOTE_REASON) {
                 refused.push(`${role}: demotion ${d.id} has no recorded evidence`);
                 continue;
             }
-            const evidenceFiles = Array.isArray(d.evidence_files)
+            const named = Array.isArray(d.evidence_files)
                 ? d.evidence_files.filter((f) => typeof f === 'string' && f.length > 0)
                 : [];
+            const evidenceFiles = named.filter(isRepoRelativePath);
             if (evidenceFiles.length === 0) {
-                refused.push(`${role}: demotion ${d.id} names no evidence file`);
+                refused.push(`${role}: demotion ${d.id} names no evidence file`
+                    + (named.length > 0 ? ` by a repo-relative path (got ${named.join(', ')})` : ''));
                 continue;
             }
-            demotions.push({ id: d.id, reason: d.reason.trim(), evidence_files: evidenceFiles });
+            demotions.push({ id: d.id, reason, evidence_files: evidenceFiles });
         }
     }
 
@@ -1039,6 +1053,8 @@ export function createKbWorkClient(opts = {}) {
      * judges nothing, exactly like any other non-reviewer role.
      */
     const harvestOffers = new Map();
+    /** CONFIRMED ids the harvest review was offered, and those it demoted (the PR body KB report). */
+    const harvestVerdicts = { offered: new Set(), demoted: new Set() };
     /** repo -> the final review's demotion verdicts: { offered, demoted, held, noVerdict } (id lists). */
     const demotionVerdicts = new Map();
     /**
@@ -1066,6 +1082,8 @@ export function createKbWorkClient(opts = {}) {
     const busy = new Map();
     /** member name -> the write currently in flight to it, if any. */
     const inFlight = new Map();
+    /** repo -> (id -> file hashes it was judged against): promotions the KB server deferred this sprint. */
+    const deferredBasis = new Map();
     /** repo -> ids the maintainer CONFIRMED that are not yet in a pushed bible commit (insertion order). */
     const confirmations = new Map();
     /**
@@ -1292,7 +1310,8 @@ export function createKbWorkClient(opts = {}) {
                         return true;
                     }
                     if (parsed.new_confidence === 'CONFIRMED' && parsed.previous_confidence !== 'CONFIRMED') return true;
-                    log(`[kb-work] kb_promote: ${p.id} not promoted (${parsed.previous_confidence} -> ${parsed.new_confidence})`);
+                    log(`[kb-work] kb_promote: ${p.id} not promoted (${parsed.previous_confidence} -> ${parsed.new_confidence})`
+                        + `${parsed.new_confidence !== 'CONFIRMED' && parsed.previous_confidence === parsed.new_confidence ? ' -- the KB kept the tier and gave no reason' : ''}`);
                     return false;
                 }
                 log(`[kb-work] kb_promote: ${p.id} not promoted (unparseable result)`);
@@ -1314,6 +1333,10 @@ export function createKbWorkClient(opts = {}) {
                     log(`[kb-work] kb_invalidate: entry ${p.id} not found on the maintainer -- already gone (non-fatal)`);
                     return false;
                 }
+                if (parsed && Array.isArray(parsed.refused) && parsed.refused.includes(p.id)) {
+                    log(`[kb-work] kb_invalidate: the KB refused to discard ${p.id} -- not counted (non-fatal)`);
+                    return false;
+                }
                 if (parsed && Array.isArray(parsed.unconfirmed) && parsed.unconfirmed.includes(p.id)) {
                     log(`[kb-work] kb_invalidate: the KB server did not confirm discarding ${p.id} (it reported ${parsed.server_invalidated ?? 0} invalidated) -- not counted (non-fatal)`);
                     return false;
@@ -1326,6 +1349,28 @@ export function createKbWorkClient(opts = {}) {
             },
         },
     };
+
+    /**
+     * Remember promotions the KB server accepted but deferred, with the hashes
+     * of the files each one was judged against: until one of those changes the
+     * judgement stands, so the entry is not offered again (promotionCandidates).
+     */
+    async function recordDeferred(repo, maintainer, ids) {
+        const filesOf = (id) => (entryDetails.get(id) || {}).source_files || [];
+        const files = [...new Set(ids.flatMap(filesOf))];
+        let current = {};
+        if (files.length > 0 && typeof currentFileHashes === 'function') {
+            try {
+                current = (await currentFileHashes(maintainer, files)) || {};
+            } catch (err) {
+                log(`[kb-work] could not hash the files of ${ids.length} deferred promotion(s) for ${repo} (non-fatal): ${errText(err)}`);
+            }
+        }
+        if (!deferredBasis.has(repo)) deferredBasis.set(repo, new Map());
+        for (const id of ids) {
+            deferredBasis.get(repo).set(id, Object.fromEntries(filesOf(id).filter((f) => typeof current[f] === 'string').map((f) => [f, current[f]])));
+        }
+    }
 
     /**
      * Apply one repository's queue in the maintainer's session. Never throws.
@@ -1366,6 +1411,7 @@ export function createKbWorkClient(opts = {}) {
             }
         }
         const batch = queue.splice(0, queue.length);
+        const deferredNow = [];
         // The KB server (not the maintainer) cannot be reached or refused the
         // token: this write and every one behind it go back to the head of the
         // queue for the next flush.
@@ -1428,7 +1474,11 @@ export function createKbWorkClient(opts = {}) {
                 continue;
             }
             const verdict = typeof spec.accept === 'function' ? spec.accept(op.payload, res) : true;
-            if (verdict === 'deferred') { counts.deferred = (counts.deferred || 0) + 1; continue; } // key present only when a reply was deferred
+            if (verdict === 'deferred') {
+                counts.deferred = (counts.deferred || 0) + 1; // key present only when a reply was deferred
+                deferredNow.push(op.payload.id);
+                continue;
+            }
             if (!verdict) continue;
             counts[spec.counter]++;
             if (op.kind === 'discard') retirements.add(repo);
@@ -1446,6 +1496,7 @@ export function createKbWorkClient(opts = {}) {
                 }
             }
         }
+        if (deferredNow.length > 0) await recordDeferred(repo, maintainer, deferredNow);
         if (counts.captured || counts.promoted || counts.discarded || counts.deferred) {
             log(`[kb-work] maintainer '${maintainer}' (${repo}): captured ${counts.captured}, promoted ${counts.promoted}, discarded ${counts.discarded}${counts.deferred ? `, deferred ${counts.deferred}` : ''}`);
         }
@@ -2079,7 +2130,7 @@ export function createKbWorkClient(opts = {}) {
         }
         let rows;
         try {
-            const res = await memberCall(target.record, 'kb_list', { confidence: ['CONFIRMED'], limit: KB_DEMOTION_READ_LIMIT });
+            const res = await memberCall(target.record, 'kb_list', { confidence: ['CONFIRMED'] });
             if (isToolError(res)) throw new Error(toolErrorText(res));
             const parsed = parseResult(res);
             rows = parsed && Array.isArray(parsed.results) ? parsed.results : [];
@@ -2094,7 +2145,14 @@ export function createKbWorkClient(opts = {}) {
             ...(sprintMerged.get(target.repo) || []),
             ...(offeredReverify.get(target.repo) || []),
         ]);
-        return rotateForHarvest(rows.filter((e) => isDemotableCandidate(e) && !judged.has(e.id)), sprintStartMs());
+        const offerable = rotateForHarvest(rows.filter((e) => isDemotableCandidate(e) && !judged.has(e.id)), sprintStartMs());
+        // An entry a role reported wrong this sprint (the final reviewer
+        // included) goes first, so the budget can never leave it out.
+        const reported = new Map(reportedWrongEntries().map((r) => [r.id, r.reasons]));
+        return [
+            ...offerable.filter((e) => reported.has(e.id)).map((e) => ({ ...e, reported_wrong: reported.get(e.id) })),
+            ...offerable.filter((e) => !reported.has(e.id)),
+        ];
     }
 
     /** The kb_wrong reports so far, [{ id, count, reasons }] (never throws). */
@@ -2976,6 +3034,10 @@ export function createKbWorkClient(opts = {}) {
             }
             return out;
         },
+        /** The harvest review's CONFIRMED half: { offered: id[], demoted: id[] }. */
+        harvestVerdicts() {
+            return { offered: [...harvestVerdicts.offered], demoted: [...harvestVerdicts.demoted] };
+        },
         /**
          * The FINAL review's demotion verdicts per repository, as recorded
          * when its output was applied: [{ repo, offered, demoted, held,
@@ -3103,13 +3165,16 @@ export function createKbWorkClient(opts = {}) {
             // after they were confirmed). Each row is marked reverify: true
             // and names the changed files; kbPromotionBlock renders them as
             // their own block. Offered even when the INFERRED read fails.
+            // An entry whose judgement is still queued (the flush above could
+            // not run it) is already decided: never offer it a second time.
+            const queuedIds = new Set((queues.get(target.repo) || []).filter((op) => op.kind !== 'capture').map((op) => op.payload.id));
             const withReverify = (rows) => {
                 const pendingRe = reverifyPending.get(target.repo);
                 if (!pendingRe || pendingRe.size === 0) return rows;
                 const seen = new Set(rows.map((e) => e.id));
                 const extra = [];
                 for (const r of pendingRe.values()) {
-                    if (seen.has(r.id) || withdrawnIds.has(r.id)) continue;
+                    if (seen.has(r.id) || withdrawnIds.has(r.id) || queuedIds.has(r.id)) continue;
                     const d = entryDetails.get(r.id) || {};
                     extra.push({
                         id: r.id,
@@ -3151,7 +3216,7 @@ export function createKbWorkClient(opts = {}) {
                     // promote() refuses type='user-directive' outright (activation
                     // is human-terminal, CLI-only), so offering one as a candidate
                     // can only produce a guaranteed refusal.
-                    .filter((e) => e && typeof e.id === 'string' && e.type !== 'user-directive' && (anyAge || inWindow(e)));
+                    .filter((e) => e && typeof e.id === 'string' && e.type !== 'user-directive' && !queuedIds.has(e.id) && (anyAge || inWindow(e)));
                 // D6 ping-pong guard (see the method comment): only entries
                 // demoted THIS sprint are even candidates for exclusion, and
                 // only a disk re-hash can tell whether their basis moved on
@@ -3160,16 +3225,22 @@ export function createKbWorkClient(opts = {}) {
                 // and skipped entirely when there is nothing to check or no
                 // callback wired, so the common case (no in-sprint demotion)
                 // costs nothing extra.
-                const pingPonged = eligible.filter((e) => wasDemotedThisSprint(e, since));
-                let unchanged = new Set();
+                // The same guard covers a promotion the KB server deferred: the
+                // judgement stands until a file it was made against changes.
+                const deferred = deferredBasis.get(target.repo) || new Map();
+                const basisOf = (e) => (deferred.has(e.id) ? deferred.get(e.id) : e.demoted_basis_hashes);
+                const pingPonged = eligible.filter((e) => deferred.has(e.id) || wasDemotedThisSprint(e, since));
+                // A deferred entry with no recorded hashes cannot be shown to
+                // have changed: the judgement stands.
+                const unchanged = new Set(pingPonged.filter((e) => deferred.has(e.id) && Object.keys(basisOf(e)).length === 0).map((e) => e.id));
                 if (pingPonged.length > 0 && typeof currentFileHashes === 'function') {
                     const files = new Set();
-                    for (const e of pingPonged) for (const f of Object.keys(e.demoted_basis_hashes || {})) files.add(f);
+                    for (const e of pingPonged) for (const f of Object.keys(basisOf(e) || {})) files.add(f);
                     if (files.size > 0) {
                         try {
                             const current = await currentFileHashes(target.member, [...files]);
                             for (const e of pingPonged) {
-                                if (demotionBasisUnchanged(e.demoted_basis_hashes, current)) unchanged.add(e.id);
+                                if (demotionBasisUnchanged(basisOf(e), current)) unchanged.add(e.id);
                             }
                         } catch (err) {
                             log(`[kb-work] could not re-hash the in-sprint ping-pong basis on maintainer '${target.member}' (non-fatal, nothing excluded): ${err.message}`);
@@ -3335,6 +3406,7 @@ export function createKbWorkClient(opts = {}) {
                 const promotions = inferred.slice(0, share.promotions);
                 const demotions = demotable.slice(0, share.demotions);
                 offeredCandidates.set(target.repo, new Set(promotions.map((e) => e.id)));
+                for (const e of demotions) harvestVerdicts.offered.add(e.id);
                 harvestOffers.set(target.repo, new Map(demotions.map((e) => [e.id, typeof e.title === 'string' ? e.title : ''])));
                 if (promotions.length + reverify.length + demotions.length > 0) {
                     log(`[kb-work] harvest review for ${target.repo}: offering the harvester ${promotions.length} INFERRED, ${reverify.length} re-verification and ${demotions.length} CONFIRMED entr(ies)`);
@@ -3472,6 +3544,7 @@ export function createKbWorkClient(opts = {}) {
                     const rec = recordFor(harvestRepo);
                     const det = detailFor(rec);
                     for (const d of accepted) {
+                        harvestVerdicts.demoted.add(d.id);
                         rec.offered.add(d.id);
                         rec.verdicts.set(d.id, 'demote');
                         det.titles.set(d.id, harvestOffer.get(d.id));
@@ -4044,7 +4117,7 @@ function kbReadCandidateNote() {
         + 'is not available or does not return the entry, judge from the row and the cited files. '
         + 'If another entry it returns disagrees with the one you are judging, check the code to see which is '
         + 'wrong. A wrong listed entry is judged as described below; report a wrong entry that is not listed in '
-        + '`kb_wrong`, or in `notes` when your output has no such field. Judge only the ids listed below, never another entry a query returns.\n';
+        + '`kb_wrong`. Judge only the ids listed below, never another entry a query returns.\n';
 }
 
 /**
@@ -4149,10 +4222,16 @@ export function kbHarvestReviewBlock(review) {
                   + 'claim is false on the sprint branch now; `evidence_files` names the repo-relative files you '
                   + 'checked, at least one. The demotion takes effect only if the branch merges.\n'
                 : '')
+            + (demotions.some((e) => e && Array.isArray(e.reported_wrong))
+                ? '- An entry marked `reported_wrong_by_a_role` was reported wrong this sprint, with the reasons '
+                  + 'given: check it first, as a lead and not a verdict.\n'
+                : '')
             + 'Never list the same id in more than one field.\n'
             + wrapUntrustedBlock('kb_list and kb_query rows for the harvest review', JSON.stringify({
                 ...(promotions.length > 0 ? { unconfirmed: promotions.map(row) } : {}),
-                ...(demotions.length > 0 ? { confirmed: demotions.map(row) } : {}),
+                ...(demotions.length > 0
+                    ? { confirmed: demotions.map((e) => ({ ...row(e), ...(Array.isArray(e.reported_wrong) ? { reported_wrong_by_a_role: e.reported_wrong } : {}) })) }
+                    : {}),
             }, null, 2)),
         );
     }

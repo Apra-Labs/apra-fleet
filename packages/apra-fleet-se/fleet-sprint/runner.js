@@ -2015,7 +2015,8 @@ async function runSprintCycle(context) {
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
         // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
-        // final review's demotion block, never demoted by the engine itself.
+        // final review's demotion block and first in the harvest review, never
+        // demoted by the engine itself.
         reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
@@ -5429,7 +5430,8 @@ async function runSprintCycle(context) {
         },
         reopenLog: sprintState.reopenLog,
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
-            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls,
+              harvest: typeof kbWork.harvestVerdicts === 'function' ? kbWork.harvestVerdicts() : undefined }),
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

@@ -210,7 +210,11 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
     { id: 'mine-confirmed', confidence: 'CONFIRMED', tags: ['member:m1'] },
     { id: 'theirs', confidence: 'INFERRED', tags: ['member:m2'] },
     { id: 'other-confirmed', confidence: 'CONFIRMED', tags: ['member:m2'] },
+    { id: 'stale-confirmed', confidence: 'CONFIRMED', tags: ['member:m1'], stale: true },
+    { id: 'mine-gone', confidence: 'CONFIRMED', tags: ['member:m1'], superseded_at: '2026-01-01T00:00:00.000Z' },
   ];
+  const idQueries: URLSearchParams[] = [];
+  let ignoresIds = false;
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
@@ -226,10 +230,10 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
         } else if (req.method === 'POST' && url.pathname === '/api/kb/promote') {
           res.writeHead(200);
           res.end(JSON.stringify(promoteReply));
-        } else if (req.method === 'GET' && url.pathname === '/api/kb/list') {
-          const tag = url.searchParams.get('tag');
-          const conf = url.searchParams.get('confidence')?.split(',');
-          const results = entries.filter(e => (!tag || e.tags.includes(tag)) && (!conf || conf.includes(e.confidence)));
+        } else if (req.method === 'GET' && url.pathname === '/api/kb/query') {
+          idQueries.push(url.searchParams);
+          const ids = JSON.parse(url.searchParams.get('ids') ?? '[]') as string[];
+          const results = ignoresIds ? entries : entries.filter(e => ids.includes(e.id));
           res.writeHead(200);
           res.end(JSON.stringify({ results, total: results.length }));
         } else {
@@ -243,6 +247,8 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
   afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
   beforeEach(() => {
     invalidateBodies.length = 0;
+    idQueries.length = 0;
+    ignoresIds = false;
     invalidateStatus = 200;
     invalidateReply = { invalidated: 0 };
     promoteReply = {};
@@ -317,6 +323,44 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
     } finally { p.dispose(); }
   });
 
+  it('discard: a stale CONFIRMED entry is refused too, and one already discarded is reported as such', async () => {
+    const p = await provider();
+    try {
+      const r = await p.discard(['stale-confirmed', 'mine-gone'], { ownerTag: 'member:m1', keepConfirmed: true });
+      expect(r).toEqual({ discarded: [], not_found: [], already_discarded: ['mine-gone'], refused: ['stale-confirmed'] });
+      expect((await p.discard(['stale-confirmed'], { keepConfirmed: true })).refused).toEqual(['stale-confirmed']);
+      expect(invalidateBodies).toEqual([]);
+      expect(idQueries[0].get('include_stale')).toBe('true');
+      expect(idQueries[0].get('include_superseded')).toBe('true');
+      expect(idQueries[0].get('count_usage')).toBe('false');
+    } finally { p.dispose(); }
+  });
+
+  it('discard: many ids are looked up in chunks, and a server that ignores the ids filter is refused', async () => {
+    const p = await provider();
+    try {
+      const unknown = Array.from({ length: 120 }, (_, i) => `u-${i}`);
+      invalidateReply = { invalidated: 1 };
+      const r = await p.discard([...unknown, 'mine-inferred'], { ownerTag: 'member:m1' });
+      expect(idQueries).toHaveLength(3);
+      expect(r.not_found).toHaveLength(120);
+      expect(r.discarded).toEqual(['mine-inferred']);
+
+      invalidateBodies.length = 0;
+      ignoresIds = true;
+      await expect(p.discard(['mine-inferred'], { ownerTag: 'member:m1' })).rejects.toThrow(/did not answer GET \/api\/kb\/query\?ids=/);
+      expect(invalidateBodies).toEqual([]);
+    } finally { p.dispose(); }
+  });
+
+  it('discard: ids the server itself refused are reported as refused, without keepConfirmed too', async () => {
+    const p = await provider();
+    try {
+      invalidateReply = { discarded: ['a'], not_found: [], already_discarded: [], refused: ['x'] };
+      expect(await p.discard(['a', 'x'])).toEqual({ discarded: ['a'], not_found: [], already_discarded: [], refused: ['x'] });
+    } finally { p.dispose(); }
+  });
+
   it('discard: an unreachable server is E-KB-HTTP-UNREACHABLE and a 4xx is surfaced', async () => {
     const down = new HttpKbProvider(OFFLINE_URL, MOCK_TOKEN);
     await down.init();
@@ -327,6 +371,8 @@ describe('HttpKbProvider id-level discard and deferred promote', () => {
       invalidateStatus = 400;
       invalidateReply = { error: 'bad request' };
       await expect(p.discard(['a'])).rejects.toThrow(/400/);
+      invalidateStatus = 422;
+      await expect(p.discard(['a'])).rejects.toMatchObject({ code: 'E-KB-HTTP-UNSUPPORTED' });
     } finally { p.dispose(); }
   });
 

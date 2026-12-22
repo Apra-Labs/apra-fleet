@@ -815,6 +815,8 @@ export function buildKbUsageSection(report) {
     const id8 = (id) => String(id).slice(0, 8);
     const usedPart = (u) => `${id8(u.id)} x${u.count || 1}`;
     const status = (w) => {
+        if (w.harvest === 'demote') return 'withdrawn by the harvest review';
+        if (w.harvest === 'kept') return 'offered to the harvest review: left as it is';
         if (w.offered === false) return 'not offered to the final review';
         if (w.offered === true) {
             const v = w.verdict === 'demote' ? 'demote' : (w.verdict === 'holds' ? 'holds' : 'no verdict');

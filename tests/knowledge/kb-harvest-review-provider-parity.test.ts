@@ -162,6 +162,16 @@ async function runFlow(kind: 'sqlite' | 'http'): Promise<Record<string, unknown>
     kb_discards: [{ id: idOf('Pinion claim from the sprint'), reason: REASON }],
     kb_demotions: [{ id: 'bible-false', reason: REASON, evidence_files: ['src/cog.ts'] }],
   });
+  // Discards through the tool itself: a second discard of one entry, one the
+  // member does not own, an unknown one, and its own CONFIRMED one -- refused
+  // without the kb_maintainer grant, retired with it.
+  const names = new Map([[idOf('Pinion claim from the sprint'), 'pinion'], [idOf('Axle claim from the sprint'), 'axle']]);
+  const discardAs = async (kbMaintainer: boolean) => {
+    const r = JSON.parse(await runWithSessionMember(
+      maintainer.id, () => kbInvalidate({ ids: [...names.keys(), 'bible-true', 'unknown'] }), { kbMaintainer })) as Record<string, string[]>;
+    return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.map(id => names.get(id) ?? id)]));
+  };
+  const discards = { member: await discardAs(false), maintainer: await discardAs(true) };
   const left = JSON.parse(await asMember(() => kbList({ confidence: ['CONFIRMED', 'INFERRED', 'UNVERIFIED'] })));
 
   return {
@@ -170,6 +180,7 @@ async function runFlow(kind: 'sqlite' | 'http'): Promise<Record<string, unknown>
     offeredDemotions: offer.demotions.map(title).sort(),
     lookups,
     applied: { promoted: applied.promoted, discarded: applied.discarded, refused: applied.refused },
+    discards,
     left: left.results.map((e: { title: string; confidence: string }) => `${e.confidence} ${e.title}`).sort(),
     problems: logs.filter(l => /failed|rejected|WARN|refused|not confirm/i.test(l)),
   };
@@ -208,8 +219,12 @@ describe('the sprint KB judgements over the SQLite KB and over http', { timeout:
         confirmed: ['CONFIRMED Cog fact in the bible', 'CONFIRMED Gear fact in the bible'],
       },
       applied: { promoted: 1, discarded: 1, refused: 0 },
+      discards: {
+        member: { discarded: [], not_found: ['bible-true', 'unknown'], already_discarded: ['pinion'], refused: ['axle'] },
+        maintainer: { discarded: ['axle'], not_found: ['bible-true', 'unknown'], already_discarded: ['pinion'] },
+      },
       // The demotion is carried by the branch's bible commit, so nothing changes tier here.
-      left: ['CONFIRMED Axle claim from the sprint', 'CONFIRMED Cog fact in the bible', 'CONFIRMED Gear fact in the bible', 'UNVERIFIED Axle claim that disagrees'],
+      left: ['CONFIRMED Cog fact in the bible', 'CONFIRMED Gear fact in the bible', 'UNVERIFIED Axle claim that disagrees'],
       problems: [],
     });
   });

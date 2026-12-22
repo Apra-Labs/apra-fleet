@@ -96,7 +96,8 @@ describe('KB write routing: the queue and the maintainer session', () => {
         assert.equal(out.captured, 1, 'other ops in the batch still apply');
         assert.equal(h.calls().filter((c) => c.tool === 'kb_promote').length, 5);
         for (const [id, from, to] of [['p2', 'INFERRED', 'INFERRED'], ['p3', 'CONFIRMED', 'CONFIRMED'], ['p4', 'UNVERIFIED', 'INFERRED']]) {
-            assert.ok(h.logs.includes(`[kb-work] kb_promote: ${id} not promoted (${from} -> ${to})`), JSON.stringify(h.logs));
+            const why = id === 'p2' ? ' -- the KB kept the tier and gave no reason' : '';
+            assert.ok(h.logs.includes(`[kb-work] kb_promote: ${id} not promoted (${from} -> ${to})${why}`), JSON.stringify(h.logs));
         }
         assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_promote: p5 not promoted')), JSON.stringify(h.logs));
         assert.equal(h.logs.filter((l) => l.includes('not promoted')).length, 4);
@@ -122,7 +123,7 @@ describe('KB write routing: the queue and the maintainer session', () => {
         assert.ok(h.logs.includes('[kb-work] kb_promote: d1 deferred by the KB server (awaiting a governance decision) (INFERRED -> INFERRED); not counted as promoted'), JSON.stringify(h.logs));
         assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_promote: d2 deferred by the KB server (INFERRED')), JSON.stringify(h.logs));
         assert.ok(!h.logs.some((l) => l.includes('d1 not promoted') || l.includes('d2 not promoted')));
-        assert.ok(h.logs.includes('[kb-work] kb_promote: n1 not promoted (INFERRED -> INFERRED)'), 'a reply without deferred behaves as before');
+        assert.ok(h.logs.includes('[kb-work] kb_promote: n1 not promoted (INFERRED -> INFERRED) -- the KB kept the tier and gave no reason'), JSON.stringify(h.logs));
         assert.ok(h.logs.some((l) => l.includes('promoted 1') && l.includes('deferred 2')), JSON.stringify(h.logs));
     });
 

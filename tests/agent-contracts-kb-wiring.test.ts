@@ -194,7 +194,7 @@ describe('only the reviewer and the harvest review promote', () => {
   it('harvester judges only what its dispatch prompt offers, and never its own captures', () => {
     const harvester = byRole.get('harvester')!;
     expect(harvester).toContain('Only when your dispatch prompt carries a "KB REVIEW" block');
-    expect(harvester.replace(/\s+/g, ' ')).toContain('Never judge an id the block does not list, or an entry you add to `kb_captures` in this same run');
+    expect(harvester.replace(/\s+/g, ' ')).toContain('Never judge an id the blocks do not list, or an entry you add to `kb_captures` in this same run');
   });
 
   it('ci-watcher is told not to capture -- it verifies no claim about the repo', () => {

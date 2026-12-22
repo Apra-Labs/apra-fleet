@@ -84,13 +84,12 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The entry id, copied verbatim from the 'KB REVIEW' block in your dispatch prompt. That block is the ONLY source of ids you may judge -- never invent one.",
+            "description": "The entry id, copied verbatim from the 'KB REVIEW' or 're-verification candidates' block in your dispatch prompt. Those blocks are the ONLY source of ids you may judge -- never invent one.",
             "minLength": 1
           },
           "reason": {
             "type": "string",
-            "description": "The evidence for this promotion -- what you actually checked. kb_promote refuses a trivial reason.",
-            "minLength": 20
+            "description": "The evidence for this promotion -- what you actually checked. kb_promote refuses a trivial reason. At least 20 characters; the engine refuses a shorter one, and only that item."
           }
         }
       }
@@ -107,13 +106,12 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The entry id, copied verbatim from the 'KB REVIEW' block in your dispatch prompt. That block is the ONLY source of ids you may judge -- never invent one.",
+            "description": "The entry id, copied verbatim from the 'KB REVIEW' or 're-verification candidates' block in your dispatch prompt. Those blocks are the ONLY source of ids you may judge -- never invent one.",
             "minLength": 1
           },
           "reason": {
             "type": "string",
-            "description": "The evidence that the entry is wrong -- what you actually checked that contradicts its claim.",
-            "minLength": 20
+            "description": "The evidence that the entry is wrong -- what you actually checked that contradicts its claim. At least 20 characters; the engine refuses a shorter one, and only that item."
           }
         }
       }
@@ -136,16 +134,13 @@
           },
           "reason": {
             "type": "string",
-            "description": "What you re-checked this review that the claim does not hold up against.",
-            "minLength": 20
+            "description": "What you re-checked this review that the claim does not hold up against. At least 20 characters; the engine refuses a shorter one, and only that item."
           },
           "evidence_files": {
             "type": "array",
-            "description": "The repo-relative files you re-checked -- at least one, each a real file in the repo.",
-            "minItems": 1,
+            "description": "The files you re-checked, as repo-relative paths (never absolute, no \"..\"), at least one. The engine refuses a demotion that names none, and only that item.",
             "items": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             }
           }
         }
