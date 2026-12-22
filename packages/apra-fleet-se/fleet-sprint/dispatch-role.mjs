@@ -814,26 +814,13 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             }
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
             // policy.unvalidatedTextFallback: the role's real work is not in
-            // its reply, so once it HAS replied, a reply that never validates
-            // (or a repair round that fails to dispatch) resolves to the raw
-            // reply text instead of failing -- and so repeating -- the work.
+            // its reply, so its invalid replies are kept (used below).
             const invalidReplies = [];
-            const dispatched = agent(dispatchedPrompt, {
+            const inFlight = agent(dispatchedPrompt, {
                 ...options,
                 ...(policy.unvalidatedTextFallback ? { onInvalidOutput: (text) => invalidReplies.push(text) } : {}),
                 watchdogLease,
                 member_name: member,
-            });
-            const inFlight = !policy.unvalidatedTextFallback ? dispatched : dispatched.catch((err) => {
-                const fallsBack = invalidReplies.length > 0
-                    && (err instanceof AgentOutputError || err instanceof AgentDispatchError || err instanceof FleetTransportError);
-                if (!fallsBack) throw err;
-                ctx.log(
-                    `WARN: ${roleLabel}: the dispatch did its work but never returned a valid JSON result (${err.message}) -- ` +
-                    `continuing with its reply text (${invalidReplies.length} repl${invalidReplies.length === 1 ? 'y' : 'ies'}); ` +
-                    'a status or decision it reported is honoured only if it can be read from that text.'
-                );
-                return invalidReplies.join('\n\n');
             });
             // Raced against a client-side watchdog so a frozen-but-alive
             // member session can never leave this await silently hanging past
@@ -849,7 +836,7 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 );
             };
             const loggedInFlight = inFlight.then((v) => { logModel(); return v; }, (e) => { logModel(e); throw e; });
-            const settled = !dispatch.watchdog.armed
+            const raced = !dispatch.watchdog.armed
                 ? loggedInFlight
                 : ctx.withDispatchWatchdog(loggedInFlight, {
                     timeoutS: resolveBudget(ctx, dispatch.watchdog.timeoutS),
@@ -858,6 +845,26 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                     log: ctx.log,
                     lease: watchdogLease,
                 });
+            // Once the role HAS replied, a reply that never validates, or a
+            // repair round that fails to dispatch or outlives the watchdog,
+            // resolves to its raw replies instead of failing -- and so
+            // repeating -- the work. Applied to the settled race, so the
+            // watchdog's own timeout is covered too.
+            const settled = !policy.unvalidatedTextFallback ? raced : raced.catch(async (err) => {
+                const fallsBack = invalidReplies.length > 0
+                    && (err instanceof AgentOutputError || err instanceof AgentDispatchError || err instanceof FleetTransportError);
+                if (!fallsBack) throw err;
+                const replies = [...invalidReplies];
+                ctx.log(
+                    `WARN: ${roleLabel}: the dispatch did its work but never returned a valid JSON result (${err.message}) -- ` +
+                    `continuing with its reply text (${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}); ` +
+                    'a status or decision it reported is honoured only if it can be read from that text.'
+                );
+                // The abandoned repair round may still be running: stop it, so
+                // it cannot write beads next to whatever is dispatched next.
+                if (err.details && err.details.reason === 'watchdog_timeout') await runPreDispatchSteps(ctx, { preDispatch: ['kill-stale-session'] }, member);
+                return replies;
+            });
             if (!opts.onDispatchWindow) return settled;
             const windowResult = await settled;
             await opts.onDispatchWindow('after');

@@ -675,8 +675,9 @@ function jsonObjectsIn(text) {
  * Reads the planner's structured result (planner-output.json) out of its
  * dispatch value: normally the validated object, taken as is. A planner whose
  * reply never validated still counts as having planned (role-policies.mjs
- * unvalidatedTextFallback), and then the value is its reply text, with the
- * JSON result object possibly somewhere in it. For text, returns
+ * unvalidatedTextFallback), and then the value is the list of its replies,
+ * oldest first, each read on its own so one broken reply cannot hide another:
+ * the newest `decision` wins, else the newest known `status`. For one text, returns
  * the LAST object that carries a `decision` key, else the last object that
  * carries a `status`, else null. Never throws.
  *
@@ -684,6 +685,10 @@ function jsonObjectsIn(text) {
  * @returns {object|null}
  */
 export function parsePlannerReport(value) {
+    if (Array.isArray(value)) {
+        const reports = value.filter((v) => typeof v === 'string').map(parsePlannerReport).filter(Boolean).reverse();
+        return reports.find((r) => 'decision' in r) || reports.find((r) => r.status === 'OK' || r.status === 'BLOCKED') || null;
+    }
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
     if (typeof value !== 'string') return null;
     const objects = jsonObjectsIn(value);

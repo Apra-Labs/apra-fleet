@@ -26,8 +26,9 @@ function fakeBd() {
     return { commands, command };
 }
 
-function harness({ responses, scope, decisionWait = null, sprintState = {}, allBeads = null, extract = null }) {
+function harness({ responses, scope, decisionWait = null, sprintState = {}, allBeads = null, extract = null, tweakCtx = () => {} }) {
     const { ctx, rec } = createRecordingCtx({ responses });
+    tweakCtx(ctx);
     const bd = fakeBd();
     const logs = [];
     const gitSync = {
@@ -213,4 +214,32 @@ test('control: a planner dispatch that never replied is retried, and a cancelled
     assert.equal(retried.rec.dispatches.length, 3, 'planner, planner again, plan-reviewer');
     const cancelled = harness({ responses: [invalidReplies(['Planned.'], new CancelledError('stop'))], scope: SCOPE });
     await assert.rejects(cancelled.run(), CancelledError);
+});
+
+test('the watchdog fires during a repair round: the recorded reply is used, the stale session is stopped, nothing is planned twice', async () => {
+    const h = harness({
+        responses: [(entry) => { entry.options.onInvalidOutput('Planned 3 tasks.'); return new Promise(() => {}); }, okVerdict],
+        scope: SCOPE,
+        tweakCtx: (ctx) => {
+            const race = ctx.withDispatchWatchdog;
+            let first = true;
+            ctx.withDispatchWatchdog = (p, o) => {
+                race(p, o);
+                if (!first) return p;
+                first = false;
+                return Promise.reject(new AgentDispatchError('watchdog', { details: { reason: 'watchdog_timeout' } }));
+            };
+        },
+    });
+    assert.equal((await h.run()).lastVerdict.verdict, 'APPROVED');
+    assert.deepEqual(h.rec.dispatches.map((d) => d.options.agentType), ['planner', 'plan-reviewer']);
+    assert.deepEqual(h.rec.kills, ['member:planner'], 'the abandoned repair round must not keep writing beads');
+});
+
+test('an unclosed brace in an early planner reply does not hide a BLOCKED in a later one', async () => {
+    const h = harness({
+        responses: [invalidReplies(['Planning { still open', `{"status": "BLOCKED", "notes": ${JSON.stringify(NOTES)}, "taskIds": 1}`], new AgentOutputError('invalid'))],
+        scope: SCOPE,
+    });
+    await assert.rejects(h.run(), (err) => err instanceof SprintBlockedOnOperatorError && err.question === NOTES);
 });
