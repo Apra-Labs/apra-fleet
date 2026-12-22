@@ -56,7 +56,10 @@
 
 import { dispatchRole } from '../dispatch-role.mjs';
 import { buildPlannerPrompt, buildPlanReviewerPrompt } from '../prompts.mjs';
-import { applyPlannerDecision, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings } from '../decisions.mjs';
+import {
+    applyPlannerDecision, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings,
+    parsePlannerReport, plannerBlockedDecisionRequest, recordPendingDecision,
+} from '../decisions.mjs';
 import { decisionReworkLift } from '../decision-binding.mjs';
 
 /**
@@ -215,6 +218,7 @@ export async function runReplanPhase({
         roleLabel: 'Scoped Replan Plan',
     });
     const scopedPlannerOk = scopedPlannerOutcome.ok;
+    let blockedOnOperator = false;
     if (scopedPlannerOk) {
         const { value } = scopedPlannerOutcome;
         log(`Scoped Replan Planner: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
@@ -222,18 +226,38 @@ export async function runReplanPhase({
         // in phases/plan.mjs: a separate decision bead, the work bead set
         // aside (never labelled human). No decision: no bd call runs here.
         if (scopedPlannerOutcome.value !== undefined && sprintState) {
+            let returned = false;
             const recorded = await gitSync.withOpenSyncBracket(() => applyPlannerDecision({
                 value: scopedPlannerOutcome.value, sprintState, command, member: backlogMember, bdListScoped,
                 cycle, round: devRounds, site: `Replan C${cycle} R${devRounds}`, log,
+                onRejected: () => { returned = true; },
             }));
-            if (recorded) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+            // BLOCKED: there is no plan to review. Without a decision of its
+            // own (filed, or returned to it as already answered) its notes are
+            // the question, as in phases/plan.mjs; the first flagged bead is
+            // set aside and the sprint goes on. Not for a premium-cap re-plan:
+            // that gate raises its own operator decision.
+            const report = parsePlannerReport(value);
+            blockedOnOperator = !capReplan && Boolean(report) && report.status === 'BLOCKED';
+            const request = blockedOnOperator && !recorded && !returned
+                ? plannerBlockedDecisionRequest(report, replanScopeIds) : null;
+            let blockedRecord = null;
+            if (request && request.ok) {
+                log(`[fleet-sprint] in-cycle scoped replan: planner reported BLOCKED on an operator -- filing its question on ${request.decision.beadId}; no plan-review.`);
+                const scopeBeads = typeof bdListScoped === 'function' ? await bdListScoped('') : [];
+                blockedRecord = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
+                    sprintState, decision: request.decision, raisedBy: `planner (Replan C${cycle} R${devRounds})`,
+                    cycle, round: devRounds, command, member: backlogMember, scopeBeads, log,
+                }));
+            }
+            if (recorded || blockedRecord) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
         }
     } else {
         log(`[fleet-sprint] in-cycle scoped replan: planner dispatch failed (${scopedPlannerOutcome.error.message}) -- leaving bead(s) ${replanScopeIds.join(', ')} flagged for the next cycle's planner.`);
     }
     // --- Scoped plan-review pass ---
     let scopedReplanApproved = false;
-    if (scopedPlannerOk) {
+    if (scopedPlannerOk && !blockedOnOperator) {
         // The 'scoped-replan-plan-reviewer' row of
         // role-policies.mjs, executed by dispatchRole. That row
         // owns the turn budget, the read-side bracket, the single
