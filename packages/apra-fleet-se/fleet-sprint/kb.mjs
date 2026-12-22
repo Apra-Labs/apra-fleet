@@ -4012,6 +4012,16 @@ export function kbKnowledgeBlock(entries, { captureChannel = true, source = 'pri
 }
 
 /**
+ * How a judging role reads an entry and what else is recorded on its topic,
+ * shared by every candidate block. Two calls, not one: a member read naming
+ * CONFIRMED together with other tiers lists the CONFIRMED rows first, so a short
+ * limit could leave out the very capture being judged.
+ */
+const KB_LOOKUP_TEXT = 'look it up, with anything else recorded on its topic, in two `kb_query` calls: its title as '
+    + '`query` and `limit: 5`, once with `confidence: ["INFERRED", "UNVERIFIED"]` and once with '
+    + '`confidence: ["CONFIRMED"]` (one call naming every tier lists CONFIRMED entries first and can leave the others out).';
+
+/**
  * How a reviewer may use the KB while judging offered candidates: READING one
  * of them in full is allowed, RECORDING a decision is not (the orchestrator
  * executes the returned judgements). Shared by the promotion, re-verification
@@ -4021,20 +4031,20 @@ export function kbKnowledgeBlock(entries, { captureChannel = true, source = 'pri
  * `limit` is explicit because a member read that omits it answers with summary
  * rows and no content. The read can come back empty (a member session sees only
  * its own INFERRED captures, and a session may have no KB tools), so the text
- * says what to do then. It reads both tiers, so an entry on the same topic that
+ * says what to do then. It covers every tier (KB_LOOKUP_TEXT), so an entry on the same topic that
  * disagrees with the candidate comes back beside it; the reviewer settles that
  * against the code, and reports a wrong unlisted entry through kb_wrong, which
- * the final review offers for demotion.
+ * the final review offers for demotion. UNVERIFIED is included because a capture
+ * that contradicts a stored entry is saved at that tier.
  *
  * @returns {string}
  */
 function kbReadCandidateNote() {
-    return 'Each row below is a summary. Before you judge an entry you may read it in full with '
-        + '`kb_query`: its title as `query`, `confidence: ["CONFIRMED", "INFERRED"]` and `limit: 5`. If the tool '
+    return `Each row below is a summary. Before you judge an entry you may ${KB_LOOKUP_TEXT} If the tool `
         + 'is not available or does not return the entry, judge from the row and the cited files. '
         + 'If another entry it returns disagrees with the one you are judging, check the code to see which is '
         + 'wrong. A wrong listed entry is judged as described below; report a wrong entry that is not listed in '
-        + '`kb_wrong`, or in `notes` when your output has no such field. Judge only the ids listed below, never another entry the query returns.\n';
+        + '`kb_wrong`, or in `notes` when your output has no such field. Judge only the ids listed below, never another entry a query returns.\n';
 }
 
 /**
@@ -4124,8 +4134,7 @@ export function kbHarvestReviewBlock(review) {
             + 'tool to promote, discard or demote an entry; return your decisions in your structured output and '
             + 'the orchestrator records them. Judge only the ids listed here, and only on what you checked in '
             + 'the code. Judge what you can verify and leave out the rest: an entry you do not list stays as it is.\n'
-            + 'Each row is a summary. To read an entry in full, use `kb_query` with its title as `query`, '
-            + '`confidence: ["CONFIRMED", "INFERRED"]` and `limit: 5`; if the tool is not available '
+            + `Each row is a summary. You may ${KB_LOOKUP_TEXT} If the tool is not available `
             + 'or does not return the entry, judge from the row and the cited files. If another entry it returns '
             + 'disagrees with a listed one, check the code to see which is wrong: judge the listed one, and name '
             + 'a wrong entry that is not listed in `notes`.\n'

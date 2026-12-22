@@ -1247,7 +1247,18 @@ export class HttpKbProvider implements MemoryProvider {
     }
     if (candidates.length === 0) return result;
 
-    const reply = await this.writeRequest<Record<string, unknown>>('invalidate', '/api/kb/invalidate', { ids: candidates });
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.writeRequest<Record<string, unknown>>('invalidate', '/api/kb/invalidate', { ids: candidates });
+    } catch (err) {
+      // A server whose invalidate route takes only {files} answers 400.
+      if ((err as NodeJS.ErrnoException).code !== 'HTTP_400') throw err;
+      throw new KbHttpUnsupportedError(
+        `kb_invalidate {ids} (the KB server at ${this.displayUrl} refused it: ${(err as Error).message})`,
+        'nothing was discarded',
+        'upgrade the KB server to one whose POST /api/kb/invalidate accepts {ids}.',
+      );
+    }
     const strings = (v: unknown): string[] | undefined =>
       Array.isArray(v) && v.every(x => typeof x === 'string') ? v as string[] : undefined;
     const discarded = strings(reply?.discarded);

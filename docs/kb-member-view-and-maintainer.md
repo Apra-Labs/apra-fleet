@@ -207,8 +207,9 @@ maintainer by member tag within the sprint window; `kb_promotions` confirm and
 `kb_discards` invalidate there.
 
 The candidate blocks in a review prompt carry summaries. The reviewer may read a
-listed entry in full with `kb_query` (title, both tiers, explicit `limit`) but
-records no decision through a tool. Entries on the same topic come back beside it:
+listed entry in full with `kb_query` (title and an explicit `limit`, one call for
+INFERRED and UNVERIFIED and one for CONFIRMED, because a member read of both
+lists CONFIRMED rows first) but records no decision through a tool. Entries on the same topic come back beside it:
 when one disagrees with the candidate, the reviewer checks the code and rejects
 whichever is wrong -- the candidate as a discard, a CONFIRMED entry as a `kb_wrong`
 report, which the final review offers for demotion. An INFERRED candidate is visible to the reviewer's

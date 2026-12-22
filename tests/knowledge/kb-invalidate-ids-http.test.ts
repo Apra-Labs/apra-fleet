@@ -73,6 +73,7 @@ let port: number;
 let requestCount = 0;
 const invalidateBodies: Array<Record<string, unknown>> = [];
 let invalidateReply: Record<string, unknown> = { invalidated: 0 };
+let invalidateStatus = 200;
 let token: string;
 let folder: string;
 let remoteUrl: string;
@@ -86,7 +87,7 @@ beforeAll(async () => {
     req.on('end', () => {
       if (req.method === 'POST' && req.url === '/api/kb/invalidate') {
         invalidateBodies.push(JSON.parse(body) as Record<string, unknown>);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(invalidateStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(invalidateReply));
         return;
       }
@@ -110,6 +111,7 @@ beforeEach(() => {
   requestCount = 0;
   invalidateBodies.length = 0;
   invalidateReply = { invalidated: 0 };
+  invalidateStatus = 200;
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-invalidate-http-'));
   fs.writeFileSync(path.join(folder, 'fixture.ts'), '// fixture cited by captured entries\n');
   remoteUrl = `https://example.invalid/kb-invalidate-http-${crypto.randomUUID()}.git`;
@@ -156,6 +158,19 @@ describe('kb_invalidate {ids} under the http KB provider', { timeout: GIT_HEAVY_
     const result = JSON.parse(await kbInvalidate({ ids: ['e1', 'e2', 'e3'] }, { folder, remoteUrl }));
 
     expect(result).toEqual({ discarded: ['e1'], not_found: ['e2'], already_discarded: ['e3'] });
+  });
+
+  it('a server whose invalidate route takes only files (400) is E-KB-HTTP-UNSUPPORTED, naming the upgrade', async () => {
+    await kbSetup({ provider: 'http', remote: `http://127.0.0.1:${port}`, token }, { folder });
+    await getKbProviders(folder, remoteUrl);
+    invalidateStatus = 400;
+    invalidateReply = { error: 'files must be an array', code: 'BAD_REQUEST' };
+
+    const err = await kbInvalidate({ ids: ['e1'] }, { folder, remoteUrl }).then(
+      () => { throw new Error('expected the discard to reject'); }, (e: unknown) => e as Error);
+
+    expect(err).toBeInstanceOf(KbHttpUnsupportedError);
+    expect(err.message).toMatch(/files must be an array[\s\S]*nothing was discarded[\s\S]*upgrade the KB server/);
   });
 });
 

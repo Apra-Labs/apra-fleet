@@ -990,7 +990,7 @@ Another server can stand in for `kb-server` by serving the same routes:
 | `GET /api/kb/list` (`tag`, `confidence`, `type`, `module`, `symbol`, `exclude_disputed`, `include_stale`, `limit`; no-bump read, entries carry their `tags`) | kb_list, and the member own-scope filter of `kb_context` and `kb_session_prime` reads (never `kb_promote`). A 404 from it surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `GET /api/kb/context` (`files` comma-separated, required; `confidence` comma-separated; `exclude_disputed`; `tag`) | kb_context. `tag=member:<uuid>` is the member own-scope: each file's newest entry is chosen among the entries carrying that tag, not the newest overall |
 | `POST /api/kb/prime` | kb_session_prime |
-| `POST /api/kb/invalidate` (`{files}`) | kb_invalidate with files |
+| `POST /api/kb/invalidate` (`{files}` or `{ids}`, exactly one; `{ids}` -> `{discarded, not_found, already_discarded}`) | kb_invalidate with files, and the id-level discard. A server that answers `{ids}` with 400 surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `POST /api/kb/promote` (`{id, reason}` -> `{id, previous_confidence, new_confidence}`; 404 unknown id, 422 refused) | kb_promote |
 | `POST /api/kb/demote` (`{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`; optional, served by the bundled `kb-server`: 404 `ENTRY_NOT_FOUND` for an unknown id, 422 with the `E-DEMOTE-*` code for a demote refusal, an absolute or `..` evidence path refused with 422 `E-DEMOTE-EVIDENCE-UNRESOLVED`) | kb_demote, and the gate for a MEMBER `kb_query` `own_scope` read |
 

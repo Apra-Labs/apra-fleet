@@ -528,11 +528,21 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
         return jsonResponse(res, 200, { results });
       }
 
-      // POST /api/kb/invalidate
+      // POST /api/kb/invalidate  {files} | {ids}
       if (pathname === '/api/kb/invalidate' && method === 'POST') {
         const body = await readBody(req);
-        const { files } = JSON.parse(body) as { files: string[] };
+        const { files, ids } = JSON.parse(body) as { files?: string[]; ids?: unknown };
 
+        if ((files === undefined) === (ids === undefined)) {
+          return jsonResponse(res, 400, { error: 'provide exactly one of files or ids', code: 'BAD_REQUEST' });
+        }
+        // {ids}: the id-level discard, answered with the per-id lists.
+        if (ids !== undefined) {
+          if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id): id is string => typeof id === 'string' && id.length > 0)) {
+            return jsonResponse(res, 400, { error: 'ids must be a non-empty array of strings', code: 'BAD_REQUEST' });
+          }
+          return jsonResponse(res, 200, await provider.discard(ids) as unknown as Record<string, unknown>);
+        }
         if (!Array.isArray(files)) {
           return jsonResponse(res, 400, { error: 'files must be an array', code: 'BAD_REQUEST' });
         }

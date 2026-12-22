@@ -216,7 +216,7 @@ describe('the harvest prompt and output contract', () => {
         assert.match(text, /^KB REVIEW/);
         assert.match(text, /"unconfirmed"[\s\S]*"u-1"[\s\S]*"confirmed"[\s\S]*"c-1"/);
         assert.match(text, /`limit: 5`/);
-        assert.match(text, /`confidence: \["CONFIRMED", "INFERRED"\]`/);
+        assert.match(text, /`confidence: \["INFERRED", "UNVERIFIED"\]` and once with `confidence: \["CONFIRMED"\]`/);
         assert.match(text, /disagrees with a listed one, check the code/);
         assert.match(text, /leave out the rest/);
         assert.deepEqual(kbHarvestReviewBlock({ promotions: [], demotions: [] }), []);

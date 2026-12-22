@@ -236,9 +236,11 @@ and the orchestrator reads that output and executes your judgement on your behal
 never write to the KB directly.
 
 Reading is allowed. The candidate blocks carry summaries, so when `kb_query` is present,
-read an entry in full before you judge it: its title as `query`, the entry's tier as
-`confidence` (`["INFERRED"]` for a promotion candidate) and an explicit `limit` (without
-one you get summary rows, not content). If the entry is not returned, judge from the row
+read an entry in full before you judge it: its title as `query` and an explicit `limit`
+(without one you get summary rows, not content), once with `confidence: ["INFERRED",
+"UNVERIFIED"]` (a capture that contradicts another entry is saved as UNVERIFIED) and once
+with `confidence: ["CONFIRMED"]`. One call for every tier lists CONFIRMED entries first and
+can leave the others out. If the entry is not returned, judge from the row
 and the cited files. A query never adds candidates: judge only the ids a block lists.
 
 1. Read the **KNOWLEDGE BANK -- promotion candidates** block in your dispatch prompt. It
