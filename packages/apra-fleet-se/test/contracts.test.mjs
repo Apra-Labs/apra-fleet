@@ -419,18 +419,11 @@ describe('withoutSchemaFileMetadata', () => {
 });
 
 describe('finalVerdict asks for what the final review prompt and the reviewer role ask for', () => {
-    test('kb_captures and toolUse are the per-round reviewer fields, both optional', () => {
-        for (const field of ['kb_captures', 'toolUse']) {
-            assert.ok(SCHEMAS.finalVerdict.properties[field], `finalVerdict must declare ${field}`);
-            assert.strictEqual(SCHEMAS.finalVerdict.properties[field], SCHEMAS.reviewerVerdict.properties[field]);
-            assert.ok(!SCHEMAS.finalVerdict.required.includes(field));
-        }
-        const good = {
-            type: 'knowledge', title: 'Token refresh is not idempotent', summary: 'Retrying a refresh consumes the token twice.',
-            content: 'refreshToken() has no guard against a concurrent retry of the same token.', source_files: ['src/token.ts'],
-        };
-        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', kb_captures: [good] }).valid, true);
-        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', kb_captures: [{ title: 'x' }] }).valid, false);
+    test('toolUse is the per-round reviewer field, and optional', () => {
+        assert.ok(SCHEMAS.finalVerdict.properties.toolUse, 'finalVerdict must declare toolUse');
+        assert.strictEqual(SCHEMAS.finalVerdict.properties.toolUse, SCHEMAS.reviewerVerdict.properties.toolUse);
+        assert.ok(!SCHEMAS.finalVerdict.required.includes('toolUse'));
+        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', toolUse: { kb: 'used', code: 'used' } }).valid, true);
     });
 
     test('the prompt and the role both name PASS and FAIL as the final review verdicts', () => {
