@@ -174,6 +174,12 @@ while the maintainer is unreachable. Review candidates are read from the
 maintainer by member tag within the sprint window; `kb_promotions` confirm and
 `kb_discards` invalidate there.
 
+The candidate blocks in a review prompt carry summaries. The reviewer may read a
+listed entry in full with `kb_query` (title, tier, explicit `limit`) but records
+no decision through a tool. An INFERRED candidate is visible to the reviewer's
+own session only when its member is also the maintainer; otherwise the read comes
+back empty and it judges from the summary and the cited files.
+
 ### Invariant: the maintainer must be on the sprint branch
 
 The fast-forward pull, the bible commit and the push all assume the

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildFinalVerdictPrompt, buildReviewerPrompt, kbPromotionBlock } from '../fleet-sprint/runner.js';
 import { finalVerdict } from '../fleet-sprint/contracts.mjs';
+import { kbDemotionBlock } from '../fleet-sprint/kb.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
@@ -67,6 +68,28 @@ test('both reviewer prompts render the identical promotion block', () => {
         }).includes(block),
         'per-round reviewer prompt must embed the same shared block verbatim'
     );
+});
+
+// The reviewer role file expects a kb_query in every review, so a candidate
+// block must not ban every KB call: only recording a decision through a tool is
+// off limits. Reading an offered entry in full is allowed, and the read must
+// name an explicit limit (without one a member read carries no content).
+test('every candidate block allows reading an entry and forbids only recording through a tool', () => {
+    const blocks = [
+        ['promotion', 'INFERRED', kbPromotionBlock(CANDIDATES)],
+        ['re-verification', 'CONFIRMED', kbPromotionBlock([{ ...CANDIDATES[0], reverify: true, changed_files: [] }])],
+        ['demotion', 'CONFIRMED', kbDemotionBlock(CANDIDATES)],
+    ];
+    for (const [name, tier, rendered] of blocks) {
+        assert.equal(rendered.length, 1, `${name}: exactly one block`);
+        const block = rendered[0];
+        check(!/any kb_\* tool/.test(block), `${name}: must not ban every kb_* call`);
+        assert.match(block, /Do NOT call a kb_\* tool to (promote|demote)/, `${name}: recording through a tool stays forbidden`);
+        check(block.includes('`kb_query`'), `${name}: must name the read tool`);
+        check(block.includes(`\`confidence: ["${tier}"]\` and \`limit: 5\``), `${name}: must name the ${tier} tier and an explicit limit`);
+        check(block.includes('does not return the entry'), `${name}: must say what to do when the read comes back empty`);
+        check(block.includes('Judge only the ids listed below'), `${name}: a read must not add candidates`);
+    }
 });
 
 test('kbPromotionBlock demands evidence, not plausibility', () => {

@@ -2970,12 +2970,12 @@ export function createKbWorkClient(opts = {}) {
          * The engine's contract is "judgment belongs to the role, execution
          * belongs here" -- the reviewer returns `kb_promotions:[{id, reason}]`
          * and `apply()` calls kb_promote. But an entry id exists only inside
-         * the KB, and the reviewer subagent has no apra-fleet MCP tools to
-         * look one up, so it could never name an id: `kb_promotions` was
-         * structurally always empty and nothing was ever promoted. (kb_captures
-         * worked only because a capture needs no pre-existing id.) This is the
-         * missing input: the engine reads the candidates and hands them to the
-         * reviewer in its prompt.
+         * the KB, so without a list the reviewer could never name one and
+         * `kb_promotions` stayed empty. (kb_captures works without it because a
+         * capture needs no pre-existing id.) This is the missing input: the
+         * engine reads the candidates and hands them to the reviewer in its
+         * prompt. That list also bounds the judgement: an id not offered is
+         * refused, whatever the reviewer finds with its own kb_query reads.
          *
          * Best-effort by design -- a cold or unreachable KB must degrade to
          * "nothing to promote", never fail the review dispatch.
@@ -3835,6 +3835,28 @@ export function kbKnowledgeBlock(entries, { captureChannel = true, source = 'pri
 }
 
 /**
+ * How a reviewer may use the KB while judging offered candidates: READING one
+ * of them in full is allowed, RECORDING a decision is not (the orchestrator
+ * executes the returned judgements). Shared by the promotion, re-verification
+ * and demotion blocks so the three cannot drift apart, and worded to agree with
+ * reviewer.md Step 0, which expects a kb_query in every review.
+ *
+ * `limit` is explicit because a member read that omits it answers with summary
+ * rows and no content. The read can come back empty (a member session sees only
+ * its own INFERRED captures, and a session may have no KB tools), so the text
+ * says what to do then.
+ *
+ * @param {'INFERRED'|'CONFIRMED'} tier tier of the listed entries
+ * @returns {string}
+ */
+function kbReadCandidateNote(tier) {
+    return 'Each row below is a summary. Before you judge an entry you may read it in full with '
+        + '`kb_query`: its title as `query`, `confidence: ["' + tier + '"]` and `limit: 5`. If the tool '
+        + 'is not available or does not return the entry, judge from the row and the cited files. '
+        + 'Judge only the ids listed below, never another entry the query returns.\n';
+}
+
+/**
  * KNOWLEDGE BANK -- demotion candidates, rendered into the FINAL verdict
  * prompt only (a round review is offered none). Same bounded shape as
  * kbPromotionBlock (list the offered ids with enough context to judge, say
@@ -3855,8 +3877,9 @@ export function kbDemotionBlock(kbCandidates) {
     return [
         'KNOWLEDGE BANK -- demotion candidates. These entries are currently CONFIRMED and each '
         + 'cites a file this sprint changed or was reported wrong by a role. Judge every one of them against the code at the '
-        + 'sprint branch HEAD. Do NOT call any kb_* tool yourself: return your decisions in your '
-        + 'structured output and the orchestrator records them.\n'
+        + 'sprint branch HEAD. Do NOT call a kb_* tool to demote or hold an entry: return your '
+        + 'decisions in your structured output and the orchestrator records them.\n'
+        + kbReadCandidateNote('CONFIRMED')
         + 'Demote an entry if and only if its claim is false at the sprint branch HEAD -- '
         + 'including when this sprint\'s own changes made it false. Otherwise hold it: its claim '
         + 'still holds at HEAD. A demotion is recorded on this branch and takes effect only if '
@@ -3922,7 +3945,8 @@ export function kbReverifyBlock(rows) {
         + 'matches and it cannot be published to the knowledge bible as it is. `changed_files` '
         + 'names each such file and why it no longer matches (changed, absent, or no recorded '
         + 'basis). Check every claim against those files at the sprint branch HEAD. Do NOT call '
-        + 'any kb_* tool yourself: return your decisions in your structured output.\n'
+        + 'a kb_* tool to promote or discard an entry: return your decisions in your structured output.\n'
+        + kbReadCandidateNote('CONFIRMED')
         + 'If the claim still holds at HEAD, list it in `kb_promotions` as {id, reason}, the '
         + 'reason stating what you checked (at least 20 characters): its basis is re-recorded at '
         + 'HEAD and it is published. If it no longer holds, list it in `kb_discards` as {id, '
@@ -3949,10 +3973,11 @@ function kbInferredPromotionBlock(kbCandidates) {
     return [
         'KNOWLEDGE BANK -- promotion candidates. These entries were captured during this '
         + 'sprint and sit at INFERRED. You are the only role that can promote them to '
-        + 'CONFIRMED, or discard them. Do NOT call any kb_* tool yourself: return your '
-        + 'decisions in your structured output and the orchestrator executes them -- '
+        + 'CONFIRMED, or discard them. Do NOT call a kb_* tool to promote or discard an entry: '
+        + 'return your decisions in your structured output and the orchestrator executes them -- '
         + '`kb_promotions` as [{id, reason}] for entries to CONFIRM, `kb_discards` as '
         + '[{id, reason}] for entries to DISCARD.\n'
+        + kbReadCandidateNote('INFERRED')
         + 'Promote ONLY entries whose claim you independently verified during THIS review '
         + '-- by reading the diff, running the tests, or checking the cited files yourself. '
         + 'The `reason` must state that evidence (at least 20 characters, e.g. "verified '

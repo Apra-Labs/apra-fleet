@@ -2848,10 +2848,9 @@ async function runSprintCycle(context) {
             return normalizeReviewerVerdict(degradedReviewForReviewBase(err), { log });
         }
         // apra-fleet-0ef: fetch the INFERRED entries this reviewer may promote
-        // and hand them to it in the prompt. The reviewer has no MCP kb_* tools
-        // of its own, so without this it can never name an entry id and
-        // `kb_promotions` comes back empty every round -- which is exactly why
-        // kb_promote had never once fired. Read from the reviewer's
+        // and hand them to it in the prompt. The list is the reviewer's only
+        // source of promotable ids: without it `kb_promotions` comes back empty
+        // every round. Read from the reviewer's
         // repository kb_maintainer -- the session every KB write is routed to,
         // so the one holding this sprint's captures -- and best-effort: a
         // cold KB must not fail the review.

@@ -72,8 +72,9 @@ silently.
    back -- never poll `code_status` in a loop.
 3. Call `kb_query` at least once per review, on the changed files' topics, to check the
    doer's claims and the diff against what the KB already records, and to dedupe your
-   captures (item 4). This is for verification only; promotion candidates still come
-   solely from the block named in Step 5.
+   captures (item 4). This is for verification only, including reading a Step 5 candidate
+   in full before you judge it; the candidates themselves still come solely from the
+   blocks named in Step 5.
 4. **Capture through output, not a tool call.** Add findings (gotchas, missed invariants,
    non-obvious constraints) to the `kb_captures` array of your structured output (type
    `knowledge`, `learning`, or `runbook`; shape in Output schema below); the engine
@@ -227,11 +228,17 @@ This step covers judgements on existing candidates: promote an INFERRED one to
 CONFIRMED, discard an INFERRED one you showed to be wrong, or demote a CONFIRMED one
 back to INFERRED. Fresh findings go in `kb_captures` (Step 0, item 4) -- the fields are
 independent and can all be returned. You are the only role permitted to mint CONFIRMED
-or to demote it (demotion is judged at the final verdict only). **You do not call any `kb_*` tool for any of promotion, discard or
-demotion** -- for all three, you RETURN your judgement in the named field of your
-structured output (`kb_promotions`, `kb_discards`, `kb_demotions`), and the orchestrator
-reads that output and executes your judgement on your behalf; you never touch the KB
-directly.
+or to demote it (demotion is judged at the final verdict only). **You do not call a `kb_*`
+tool to promote, discard or demote** -- for all three, you RETURN your judgement in the
+named field of your structured output (`kb_promotions`, `kb_discards`, `kb_demotions`),
+and the orchestrator reads that output and executes your judgement on your behalf; you
+never write to the KB directly.
+
+Reading is allowed. The candidate blocks carry summaries, so when `kb_query` is present,
+read an entry in full before you judge it: its title as `query`, the entry's tier as
+`confidence` (`["INFERRED"]` for a promotion candidate) and an explicit `limit` (without
+one you get summary rows, not content). If the entry is not returned, judge from the row
+and the cited files. A query never adds candidates: judge only the ids a block lists.
 
 1. Read the **KNOWLEDGE BANK -- promotion candidates** block in your dispatch prompt. It
    lists every INFERRED entry for the repo under review as `{id, title, summary,

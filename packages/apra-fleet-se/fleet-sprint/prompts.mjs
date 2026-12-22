@@ -691,11 +691,10 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
                   `needs rework (for example it broke the build or tests), name it in reopenIds.`),
         ] : []),
         // apra-fleet-0ef: the reviewer is the ONLY role permitted to mint
-        // CONFIRMED, but a KB entry id can only come from the KB, and the
-        // reviewer subagent has no apra-fleet MCP tools to look one up. Without
-        // this block it could never name an id, so `kb_promotions` came back
-        // empty on every round and nothing was ever promoted. The engine reads
-        // the candidates and executes; the judgment stays with the reviewer.
+        // CONFIRMED, and this block is its only source of promotable ids: without
+        // it `kb_promotions` comes back empty on every round. The engine reads the
+        // candidates and executes; the judgment stays with the reviewer, which may
+        // read a listed entry in full with kb_query but never records a decision.
         // Prior knowledge FIRST, then the promotion candidates: the reviewer
         // judges the work against what the repo already knows before it decides
         // which of this sprint's captures earned CONFIRMED.
