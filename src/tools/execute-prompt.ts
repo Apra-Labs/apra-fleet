@@ -107,6 +107,11 @@ export interface ExecutePromptStructured {
   // reply reaches them at all, rather than being stranded in the display text.
   response?: string;
   usage?: StructuredUsage;
+  /** The session of the latest attempt, on every result of a launched
+   *  dispatch (success and failure) when fleet knows it; an explicit resume of
+   *  it is accepted. Absent when nothing was launched, the agent never started,
+   *  or the provider creates its own id and had not reported it. On
+   *  session_not_found: the id that was asked for. */
   sessionId?: string;
   /** The model id the dispatch ran on: the id the provider reported when it
    *  named one (modelSource 'reported'), else the id handed to the provider
@@ -850,6 +855,46 @@ interface PromptResolution {
   warnings?: string[];
 }
 
+/** What the dispatch learns while it runs, for the result that ends it. */
+interface DispatchTap {
+  model?: string;
+  reportedModel?: string;
+  onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void;
+  /** The latest attempt that was launched, absent when nothing was. sessionId:
+   *  the id its command line named, replaced by the id the provider reported
+   *  when its output could be read. Absent when the provider creates its own
+   *  id and has not reported it. */
+  attempt?: { agent: Agent; providerName: string; sessionId?: string };
+}
+
+/**
+ * GitHub #1005: every result of a launched dispatch returns the session id of
+ * its latest attempt, however it ended, and records it so that an explicit
+ * resume of that id is accepted. Applied once here, so a new error path cannot
+ * forget it. Not applied when:
+ * - nothing was launched;
+ * - the agent never started, so no session exists;
+ * - the result is session_not_found, which names the id that was asked for.
+ */
+function withAttemptSession(result: string | ExecutePromptResult, attempt: DispatchTap['attempt']): string | ExecutePromptResult {
+  if (!attempt || typeof result === 'string' || !result.structuredContent) return result;
+  const sc = result.structuredContent;
+  if (sc.reason === 'session_not_found') return result;
+  if (sc.reason === 'agent_never_started') {
+    return { ...result, text: `${result.text}\n\nThere is no session to resume.` };
+  }
+  const sessionId = sc.sessionId ?? attempt.sessionId;
+  if (!sessionId) {
+    if (!sc.isError) return result;
+    return { ...result, text: `${result.text}\n\nNo session id to resume: ${attempt.providerName} creates its own session id and had not reported it yet.` };
+  }
+  recordKnownSession(attempt.agent.id, sessionId);
+  const hint = sc.isError
+    ? `\n\nSession: ${sessionId}. To continue it, call execute_prompt with resume: "${sessionId}".`
+    : '';
+  return { ...result, text: `${result.text}${hint}`, structuredContent: { ...sc, sessionId } };
+}
+
 /**
  * The concrete model id a dispatch ran on (after tier mapping) is stamped onto
  * every structuredContent produced once it was resolved -- success and typed
@@ -860,7 +905,7 @@ interface PromptResolution {
  */
 async function executePromptResolved(input: ExecutePromptInput, extra: any, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   const resolution: PromptResolution = {};
-  const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
+  const tap: DispatchTap = {};
   let result: string | ExecutePromptResult;
   // kb_off: mark the member KB-off for exactly this call (released in the
   // finally, however the call ends).
@@ -873,6 +918,7 @@ async function executePromptResolved(input: ExecutePromptInput, extra: any, trac
   } finally {
     releaseKbOff?.();
   }
+  result = withAttemptSession(result, tap.attempt);
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
   tap.onDetachedEnd?.(result);
@@ -921,7 +967,7 @@ function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefi
   return beginMemberKbOff(agentOrError.id, input.sprint_id);
 }
 
-async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution, track: DispatchTrack): Promise<string | ExecutePromptResult> {
+async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: DispatchTap, resolution: PromptResolution, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   // GitHub #563: max_total_s is measured from HERE, handler entry -- cloud
   // readiness, preflight and agent provisioning are all charged to it, since
   // the client's own deadline (max_total_s + a fixed grace) starts at the call.
@@ -1974,7 +2020,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // Compared against the UNPREFIXED cmd: the auth-env prefix is added here,
   // per attempt, so it never affects the resume-cost-delta decision.
   let lastAttemptContinues: string | undefined;
-  const dispatchAttempt = async (cmd: string, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
+  // sessionId: the id this attempt's command line names. Every retry mints a
+  // new one, so it must be passed with the command, never read from mintedId.
+  const dispatchAttempt = async (cmd: string, sessionId: string | undefined, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
     track.agent = agent;
     lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
     lastAttemptContinues = cmd === claudeCmd
@@ -1986,6 +2034,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       staged = await stageAuthEnv(agent);
       if (staged.path) stagedEnvPaths.push(staged.path);
     }
+    tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
     return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal);
@@ -2005,15 +2054,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   let _epError: string | undefined;
   let _epUsage: TokenUsage | undefined;
   let _epOffline = false;
-  // The last session id a provider parse produced. Typed failures that follow a
-  // parse (max_turns_exhausted, empty_response, dispatch_failed) carry it so an
-  // explicit-id resume of that exact session passes isKnownSession.
-  let _epParsedSid: string | undefined;
-  const sessionIdField = (sid: string | undefined): { sessionId?: string } => {
-    if (!sid) return {};
-    recordKnownSession(agent.id, sid);
-    return { sessionId: sid };
-  };
+  // The id the first command line names (retries mint their own). A provider
+  // that creates its own ids is only given one when it resumes, and Codex and
+  // Copilot continue "the last session" without naming it: then the id is not
+  // known to be the session that ran.
+  const commandSessionId = isCallerMinted
+    ? (forkDescriptor?.newSessionId ?? mintedId)
+    : (mintedId && provider.resumeFlag(mintedId, true).includes(mintedId) ? mintedId : undefined);
   // GitHub #563: the typed result for a dispatch that ran out of max_total_s
   // (measured from handler entry), so callers never see a raw transport timeout.
   // dispatched=false: the budget ran out before anything was sent to the
@@ -2083,7 +2130,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       }
     }
     return {
-      text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- resumed session mismatch. Expected session "${expectedSid}", but provider returned "${p.sessionId}".`,
+      text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- resumed session mismatch. Expected session "${expectedSid}", but provider returned "${p.sessionId}". To continue the session that ran, call execute_prompt with resume: "${p.sessionId}".`,
       structuredContent: {
         isError: true,
         reason: 'session_not_found',
@@ -2146,7 +2193,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // token counts instead.
   const parseDispatch = (r: SSHExecResult): ParsedResponse => {
     const p = provider.parseResponse(r, parseCtx);
-    _epParsedSid = p.sessionId;
+    if (p.sessionId && tap.attempt) tap.attempt.sessionId = p.sessionId;
     if (p.reportedModel) tap.reportedModel = p.reportedModel;
     if (typeof p.sessionCostUsd === 'number') {
       const landedOn = p.sessionId ?? (lastAttemptContinues && !forkDescriptor ? lastAttemptContinues : undefined);
@@ -2194,7 +2241,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       return maxTotalTimeResult(false);
     }
     try {
-      result = await dispatchAttempt(claudeCmd, firstBudget.timeoutMs, firstBudget.maxTotalMs);
+      result = await dispatchAttempt(claudeCmd, commandSessionId, firstBudget.timeoutMs, firstBudget.maxTotalMs);
     } catch (dispatchErr: any) {
       // apra-fleet-02s.1: a genuine command-execution exception (e.g. an
       // inactivity timeout, or any other error strategy.execCommand throws)
@@ -2226,7 +2273,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       await tryKillPid(agent, strategy, cmds);
       const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
       const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-      result = await dispatchAttempt(retryCmd, budget.timeoutMs, budget.maxTotalMs);
+      result = await dispatchAttempt(retryCmd, freshOpts.sessionId, budget.timeoutMs, budget.maxTotalMs);
     }
     let parsed = parseDispatch(result);
     if (parsed.usage) _epUsage = parsed.usage;
@@ -2299,7 +2346,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         fallbackModel: fallback,
         message: `Model "${rejectedModel}" is not accepted by the ${provider.name} CLI on "${agent.friendlyName}"; this dispatch ran on "${fallback}" (the first model the CLI lists) instead. Update ${fixHint}.`,
       };
-      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), budget.timeoutMs, budget.maxTotalMs);
+      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), commandSessionId, budget.timeoutMs, budget.maxTotalMs);
       parsed = parseDispatch(result);
       if (parsed.usage) _epUsage = parsed.usage;
       const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
@@ -2354,7 +2401,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         await tryKillPid(agent, strategy, cmds);
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-        result = await dispatchAttempt(retryCmd, staleBudget.timeoutMs, staleBudget.maxTotalMs);
+        result = await dispatchAttempt(retryCmd, freshOpts.sessionId, staleBudget.timeoutMs, staleBudget.maxTotalMs);
         parsed = parseDispatch(result);
         if (parsed.usage) _epUsage = parsed.usage;
         const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2375,7 +2422,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         await new Promise(r => setTimeout(r, SERVER_RETRY_DELAY_MS));
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-        result = await dispatchAttempt(retryCmd, overloadBudget.timeoutMs, overloadBudget.maxTotalMs);
+        result = await dispatchAttempt(retryCmd, freshOpts.sessionId, overloadBudget.timeoutMs, overloadBudget.maxTotalMs);
         parsed = parseDispatch(result);
         if (parsed.usage) _epUsage = parsed.usage;
         const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2384,6 +2431,17 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     }
 
     _epExitCode = result.code;
+
+    // The CLI has no conversation under the id it was asked to resume or fork
+    // (the run was killed before the session was created, or its transcript is
+    // gone). Same answer as the pre-launch gate, so callers handle both alike.
+    const askedForId = explicitResumeId ?? explicitForkId;
+    if (askedForId && provider.isSessionNotFound?.(result, askedForId)) {
+      return {
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- the member has no conversation with session id "${askedForId}", so there is nothing to continue. Send a full, self-contained prompt in a new session (resume=false).`,
+        structuredContent: { isError: true, reason: 'session_not_found', sessionId: askedForId },
+      };
+    }
 
     // Permission refusals (parsed.permissionDenial). Order matters:
     //
@@ -2487,7 +2545,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           // stats.totalCost of $0). Attach it here whenever it's available so
           // the caller can record the real partial cost instead of nothing.
           ...(_epUsage ? { usage: toStructuredUsage(_epUsage) } : {}),
-          ...sessionIdField(parsed.sessionId),
           ...carriedDenialField,
         },
       };
@@ -2578,7 +2635,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           await tryKillPid(agent, strategy, cmds);
           const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
           const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-          result = await dispatchAttempt(retryCmd, healBudget.timeoutMs, healBudget.maxTotalMs);
+          result = await dispatchAttempt(retryCmd, freshOpts.sessionId, healBudget.timeoutMs, healBudget.maxTotalMs);
           parsed = parseDispatch(result);
           if (parsed.usage) _epUsage = parsed.usage;
           const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2593,7 +2650,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           text: trustClassified
             ? `[FAIL] ${workspaceNotTrustedAdvice(agent.friendlyName)}\n${stderrTail}`
             : `[FAIL] execute_prompt on "${agent.friendlyName}" exited 0 but produced no parseable output (empty result -- the member CLI likely died mid-turn without printing its result envelope).${stderrTail ? `\n[stderr tail]\n${stderrTail}` : ''}`,
-          structuredContent: { isError: true, reason: trustClassified ? 'workspace_not_trusted' : 'empty_response', ...(trustClassified ? {} : sessionIdField(parsed.sessionId)), ...carriedDenialField },
+          structuredContent: { isError: true, reason: trustClassified ? 'workspace_not_trusted' : 'empty_response', ...carriedDenialField },
         };
       }
     }
@@ -2607,7 +2664,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     } else {
       touchAgent(agent.id, parsed.sessionId ?? expectedSid);
     }
-    recordLandedSession(parsed.sessionId ?? expectedSid);
+    recordLandedSession(parsed.sessionId ?? tap.attempt?.sessionId ?? expectedSid);
     clearStoredPid(agent.id);
 
     if (parsed.usage) {
@@ -2641,10 +2698,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     let output = `[RESULT] Response from ${agent.friendlyName}:
 
 ${parsed.result}`;
-    if (parsed.sessionId) output += `
+    const repliedSid = parsed.sessionId ?? tap.attempt?.sessionId;
+    if (repliedSid) output += `
 
 ---
-session: ${parsed.sessionId}`;
+session: ${repliedSid}`;
     // Auto-harvest learnings from session output (fire-and-forget)
     if (parsed.result) {
       // apra-fleet-tm7.2: always pass resolvedWorkFolder, local or remote.
@@ -2749,14 +2807,14 @@ session: ${parsed.sessionId}`;
     _epError = err.message;
     return {
       text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
-      structuredContent: { isError: true, reason: 'dispatch_failed', ...sessionIdField(_epParsedSid) },
+      structuredContent: { isError: true, reason: 'dispatch_failed' },
     };
   } finally {
     caller.detach();
     if (caller.detached()) {
       const inv = scope.getInv();
       const exitCode = typeof _epExitCode === 'number' ? _epExitCode : undefined;
-      const parsedSid = _epParsedSid;
+      const lastSid = tap.attempt?.sessionId;
       const epError = _epError;
       tap.onDetachedEnd = (res, thrown) => {
         const sc = typeof res === 'object' && res ? res.structuredContent : undefined;
@@ -2766,7 +2824,7 @@ session: ${parsed.sessionId}`;
             : thrown !== undefined ? `exception: ${String((thrown as Error)?.message ?? thrown)}`
             : (epError ?? 'no structured result'))
           : undefined;
-        const sessionId = typeof sc?.sessionId === 'string' ? sc.sessionId : parsedSid;
+        const sessionId = typeof sc?.sessionId === 'string' ? sc.sessionId : lastSid;
         const end = { outcome: failed ? 'failed' as const : 'ok' as const, exitCode, reason, sessionId };
         finishDetached(agent.id, 'execute_prompt', inv, end);
         logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${exitCode !== undefined ? ` exit=${exitCode}` : ''}${reason ? ` reason=${reason}` : ''}${sessionId ? ` session=${sessionId}` : ''}`, agent, inv);

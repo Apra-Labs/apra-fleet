@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
+import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, decodePowerShellEncodedCommand } from './test-helpers.js';
 import { addAgent } from '../src/services/registry.js';
 import type { Agent, SSHExecResult } from '../src/types.js';
 
@@ -83,6 +83,42 @@ describe('execute_prompt max_total_s with real timers', () => {
     expect((result as any).structuredContent.dispatched).toBeUndefined();
     expect(elapsed).toBeLessThan(3000 + 30_000);
   }, 30_000);
+
+  // GitHub #1005: a real process, really killed at the limit. The provider
+  // command is built for a POSIX and for a Windows member; the process that is
+  // killed is node on whatever OS runs this test.
+  it.each(['linux', 'windows'] as const)('a process killed at max_total_s returns its session id, and a resume by that id continues it (%s member)', async (memberOs) => {
+    const local = (await vi.importActual<typeof import('../src/services/strategy.js')>('../src/services/strategy.js'))
+      .getStrategy(makeTestLocalAgent({ friendlyName: 'child', workFolder: tmpDir }));
+    const run = (script: string) => {
+      const file = path.join(tmpDir, 'child.cjs');
+      fs.writeFileSync(file, script);
+      return `node "${file.replace(/\\/g, '/')}"`;
+    };
+    const pidFile = path.join(tmpDir, 'pid');
+    const launched: string[] = [];
+    realExec.fn = (cmd, t, m, p, s) => {
+      launched.push(decodePowerShellEncodedCommand(cmd));
+      const script = launched.length === 1
+        ? `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`
+        : `console.log(JSON.stringify({ type: 'result', result: 'continued' }));`;
+      return local.execCommand(run(script), t, m, p, s);
+    };
+    const member = makeTestAgent({ friendlyName: `killed-${memberOs}`, os: memberOs });
+    addAgent(member);
+
+    const killed = await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 4, max_total_s: 4 }) as any;
+    expect(killed.structuredContent).toMatchObject({ isError: true, reason: 'max_total_time' });
+    const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    await vi.waitFor(() => expect(() => process.kill(childPid, 0)).toThrow(), { timeout: 5000 });
+    const id = killed.structuredContent.sessionId;
+    expect(id).toBeTruthy();
+    expect(launched[0]).toContain(`--session-id "${id}"`);
+
+    const resumed = await executePrompt({ member_id: member.id, prompt: 'go on', resume: id, timeout_s: 20 }) as any;
+    expect(launched[1]).toContain(`--resume "${id}"`);
+    expect(resumed.structuredContent).toMatchObject({ response: 'continued', sessionId: id });
+  }, 60_000);
 
   it('timeout_s < max_total_s: a genuine inactivity kill stays a dispatch failure (not max_total_time)', async () => {
     // codex arms the exec timer from timeout_s (inactivity_timeout), so there is no tie.
