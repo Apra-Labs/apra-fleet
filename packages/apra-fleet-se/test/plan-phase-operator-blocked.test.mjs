@@ -4,6 +4,7 @@ import { runPlanPhase } from '../fleet-sprint/phases/plan.mjs';
 import { extractContestedBeadIds as realExtract } from '../fleet-sprint/newtask-text.mjs';
 import { createRecordingCtx } from './helpers/dispatch-role-harness.mjs';
 import { SprintBlockedOnOperatorError, SprintPlanRejectedError } from '../fleet-sprint/errors.mjs';
+import { SECRET_VALUE_WARNING } from '../fleet-sprint/decisions.mjs';
 import { AgentOutputError, AgentDispatchError, CancelledError } from '@apralabs/apra-fleet-workflow';
 
 // The Plan phase driven directly (real dispatchRole engine over a recording
@@ -242,4 +243,16 @@ test('an unclosed brace in an early planner reply does not hide a BLOCKED in a l
         scope: SCOPE,
     });
     await assert.rejects(h.run(), (err) => err instanceof SprintBlockedOnOperatorError && err.question === NOTES);
+});
+
+test('the decision filed for a BLOCKED planner never asks for a value, and carries the secret warning', async () => {
+    const h = harness({ responses: [blocked], scope: SCOPE });
+    await assert.rejects(h.run(), SprintBlockedOnOperatorError);
+    const bodies = h.bd.commands.filter((c) => c.startsWith('node -e') && !c.includes('rmSync'))
+        .map((c) => Buffer.from(c.match(/"([A-Za-z0-9+/=]+)"$/)[1], 'base64').toString('utf8'));
+    assert.ok(bodies.length > 0);
+    for (const body of bodies) {
+        assert.ok(body.includes(SECRET_VALUE_WARNING), body);
+        assert.match(body, /\(answer\) .*never its value/);
+    }
 });

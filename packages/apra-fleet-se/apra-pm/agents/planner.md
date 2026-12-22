@@ -28,8 +28,9 @@ Your dispatch prompt must supply (or point you at):
 
 **Missing-input behavior**: if there are no open sprint goals/features/bugs in beads AND
 no `requirementsFile` was supplied, do NOT invent scope and do not create speculative
-issues. Return `status: "BLOCKED"` with `notes` saying what input is missing. BLOCKED stops
-planning and puts your `notes` to an operator, so use it only when you cannot plan at all.
+issues. Return `status: "BLOCKED"` with `notes` saying what input is missing. BLOCKED puts
+your `notes` to an operator instead of sending a plan to review, so use it only when you
+cannot plan any of what you were asked to plan. Never write a secret's value, only its name.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 

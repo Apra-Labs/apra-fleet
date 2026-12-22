@@ -193,8 +193,11 @@ test('unit: a missing secret reported by a doer is filed for a human with a warn
     for (const body of bodies) check(body.includes(SECRET_VALUE_WARNING), `the warning must be in: ${body}`);
     check(formatNotificationBody(rec).includes(SECRET_VALUE_WARNING), 'the message and email carry it too');
 
-    // Other categories are unchanged.
-    check(!formatDecisionRequest({ ...checked.decision, category: 'product' }).includes(SECRET_VALUE_WARNING), 'environment only');
+    // The category is optional and set by the agent, so the warning never depends on it.
+    for (const category of ['product', undefined]) {
+        check(formatDecisionRequest({ ...checked.decision, category }).includes(SECRET_VALUE_WARNING), `request, category ${category}`);
+        check(formatNotificationBody({ ...rec, category }).includes(SECRET_VALUE_WARNING), `notification, category ${category}`);
+    }
 });
 
 test('unit: a failed decision-bead create is non-fatal -- the bead is still set aside', async () => {

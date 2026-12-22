@@ -10,11 +10,11 @@
     "status": {
       "type": "string",
       "enum": ["OK", "BLOCKED"],
-      "description": "OK: the plan in beads is ready for review. BLOCKED: nothing can be planned without an operator. Planning then stops without a review, your notes go to an operator as the question, and the sprint waits for the answer or ends. When only one bead is affected, plan the rest and return OK with a decision."
+      "description": "OK: the plan in beads is ready for review. BLOCKED: nothing you were asked to plan can be planned without an operator. Planning stops without a review and your notes go to an operator as the question. When you were planning the whole sprint, it waits for the answer or ends; when you were re-planning flagged beads, the first of them is set aside until the answer comes and the sprint goes on. When only part of the work is affected, plan the rest and return OK with a decision."
     },
     "notes": {
       "type": "string",
-      "description": "What you created or changed, and the expected number of review rounds. With status BLOCKED, the complete question: what is missing and why planning cannot go on; an operator reads only this."
+      "description": "What you created or changed, and the expected number of review rounds. With status BLOCKED, the complete question: what is missing and why planning cannot go on; an operator reads only this. The text is stored in bead notes that can become public: for a missing secret give only its name, never its value."
     },
     "featureIds": {
       "type": "array",
@@ -28,7 +28,7 @@
     },
     "decision": {
       "type": "object",
-      "description": "Optional. Send it only when a finding needs an operator decision that no change you can make in the repository or in beads can settle, and nothing in the bead, its parent or the code says which alternative to take. Same shape as the doer and reviewer NEEDS-DECISION decision. The orchestrator files it for an operator verbatim (never truncated) as a separate decision bead, sets the named work bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Never add a human label to the work bead yourself: answering a bead with the human-respond command closes it. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
+      "description": "Optional. Send it only when a finding needs an operator decision that no change you can make in the repository or in beads can settle, and nothing in the bead, its parent or the code says which alternative to take. Same shape as the doer and reviewer NEEDS-DECISION decision. The orchestrator files it for an operator verbatim (never truncated) as a separate decision bead, sets the named work bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Never add a human label to the work bead yourself: answering a bead with the human-respond command closes it. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out. The question and the answer are stored in bead notes that can become public: for a secret give only its name, never its value.",
       "required": ["beadId", "question", "options", "recommendation"],
       "properties": {
         "beadId": {

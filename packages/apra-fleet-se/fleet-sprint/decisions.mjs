@@ -105,9 +105,9 @@ export function validateDecisionRequest(decision) {
 }
 
 /**
- * Added to every operator-facing text of an `environment` decision (a missing
- * secret is one): question and answer are kept in bead notes, which can be
- * pushed to a public repository.
+ * In every operator-facing text of a decision request, whatever its category
+ * (optional, and chosen by the agent): question and answer are kept in bead
+ * notes, which can be pushed to a public repository.
  */
 export const SECRET_VALUE_WARNING = 'Never put the value of a secret in your answer, only its name: the answer is stored in bead notes, which can become public.';
 
@@ -134,7 +134,7 @@ export function formatDecisionRequest(decision, { raisedBy, cycle, round, decisi
         decision.recommendation,
     ];
     if (decision.category) lines.push('', `Category: ${decision.category}`);
-    if (decision.category === 'environment') lines.push('', SECRET_VALUE_WARNING);
+    lines.push('', SECRET_VALUE_WARNING);
     // A request that revisits an answered decision on its lineage is filed
     // only with new information (decision-binding.mjs screenDecisionRequest)
     // and quotes the earlier answer(s), so the operator sees both.
@@ -773,7 +773,7 @@ export function plannerBlockedDecisionRequest(report, targetIssues) {
         beadId,
         question: notes || 'The planner reported that planning is blocked on an operator input but gave no detail.',
         options: [
-            { id: 'answer', text: 'Answer the question above (reply with the answer); planning then runs again with it.' },
+            { id: 'answer', text: 'Answer the question above (for a secret: say that it is available, never its value); planning then runs again with it.' },
             { id: 'drop', text: 'Drop the blocked scope from this sprint (say which beads); planning then runs again without it.' },
         ],
         recommendation: 'answer, because planning cannot go on without the missing input.',

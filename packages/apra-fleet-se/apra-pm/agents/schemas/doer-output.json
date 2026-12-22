@@ -3,7 +3,7 @@
   "$id": "apra-pm/doer-output@1",
   "version": 1,
   "title": "doer output",
-  "description": "Canonical machine-readable output contract for the doer role. See agents/doer.md Step 3 (VERIFY checkpoint) and Branch and secrets rules (BLOCKED) for the prose contract this mirrors.",
+  "description": "Canonical machine-readable output contract for the doer role. See agents/doer.md Step 3 (VERIFY checkpoint) and Branch and secrets rules (a missing secret is NEEDS-DECISION) for how the role works.",
   "type": "object",
   "required": [
     "status",

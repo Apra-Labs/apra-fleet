@@ -83,4 +83,7 @@ test('a missing secret is an operator decision: the bead stays open and only the
   assert.doesNotMatch(rule, /BLOCKED/);
   const schema = JSON.parse(readFileSync(join(__dir, '../agents/schemas/doer-output.json'), 'utf-8'));
   assert.match(schema.properties.decision.description, /missing secret[\s\S]*never put a secret's value in them/);
+  assert.doesNotMatch(schema.description, /secrets rules \(BLOCKED\)/);
+  const planner = JSON.parse(readFileSync(join(__dir, '../agents/schemas/planner-output.json'), 'utf-8'));
+  for (const field of ['notes', 'decision']) assert.match(planner.properties[field].description, /secret[\s\S]*only its name/, `planner ${field}`);
 });
