@@ -124,8 +124,8 @@ describe('directory exists but a specific expected role output file is missing',
 describe('allowlist: roles with no legitimate output schema never warn', () => {
     // KB trust pipeline Phase 2 (2026-08-03): the planner used to be the sole
     // allow-listed role, on the layering proposal's reasoning that its output IS
-    // the beads DAG. It now has agents/schemas/planner-output.json so it can
-    // carry kb_captures, which means a MISSING planner-output.json is once again
+    // the beads DAG. It now has agents/schemas/planner-output.json, attached to
+    // its dispatches, which means a MISSING planner-output.json is once again
     // a real defect -- the exact inverse of what this used to assert.
     test('planner now HAS an output schema and is no longer allow-listed', async () => {
         const wired = await importWired(FIXTURES_DIR);

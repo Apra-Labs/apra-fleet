@@ -37,7 +37,7 @@ test('mock sprint: round-resume -- planner warm within-cycle resume, reviewer al
             plannerHandler: async () => {
                 plannerCalls++;
                 return {
-                    content: [{ text: `Planned round-resume scenario (planner call ${plannerCalls}).` }],
+                    content: [{ text: JSON.stringify({ status: 'OK', notes: `Planned round-resume scenario (planner call ${plannerCalls}).` }) }],
                     structuredContent: { sessionId: `sess-plan-c${plannerCalls}` },
                 };
             },
