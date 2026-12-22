@@ -9,7 +9,12 @@ import { fleetToolFailureOf, commandFailureOf } from '@apralabs/apra-fleet-clien
 
 export { WorkflowError, MemberNotFoundError, AgentOutputError, AgentDispatchError, CommandError, FleetTransportError, BudgetExceededError, CancelledError, AGENT_ERROR_LOG_MAX_CHARS, AGENT_ERROR_LOG_TRUNCATION_MARKER, boundedLogText, markErrorLogged, isErrorLogged } from './errors.mjs';
 
-const ajv = new Ajv({ strict: false });
+// allErrors: a repair round costs a full dispatch, so the re-ask names every
+// problem at once (bounded by summarizeValidationErrors).
+const ajv = new Ajv({ strict: false, allErrors: true });
+
+/** Character cap on one candidate's validation-error list in a repair prompt. */
+const VALIDATION_ERRORS_MAX_CHARS = 2000;
 
 // --- Per-run execution context (apra-fleet-unw.9, F11) --------------------
 //
@@ -228,6 +233,28 @@ function extractStructuredOutput(text, compiledSchema) {
 }
 
 /**
+ * One candidate's validation errors as text, bounded. Duplicates are dropped,
+ * and errors from inside an anyOf/oneOf branch (one per branch that did not
+ * match, so mostly noise) go last, where the cap cuts first.
+ * @param {object[]} errors - ajv errors
+ */
+function summarizeValidationErrors(errors) {
+    const inBranch = (e) => /\/(anyOf|oneOf)\/\d+\//.test(e.schemaPath);
+    const ordered = [...errors.filter((e) => !inBranch(e)), ...errors.filter(inBranch)];
+    const texts = [...new Set(ordered.map((e) => ajv.errorsText([e])))];
+    const kept = [];
+    let length = 0;
+    for (const text of texts) {
+        length += text.length + 2;
+        if (length > VALIDATION_ERRORS_MAX_CHARS) break;
+        kept.push(text);
+    }
+    if (kept.length === 0) return boundedLogText(texts.join(', '));
+    const omitted = texts.length - kept.length;
+    return kept.join(', ') + (omitted > 0 ? `, and ${omitted} more error(s)` : '');
+}
+
+/**
  * Summarizes why every extraction attempt failed, for both the repair-prompt
  * re-ask and the final AgentOutputError message.
  * @param {Array<{raw: string, parseError?: Error, validationErrors?: object[]}>} attempts
@@ -241,7 +268,7 @@ function summarizeExtractionAttempts(attempts) {
             if (a.parseError) {
                 return `Candidate ${idx + 1}: JSON parse error: ${a.parseError.message}`;
             }
-            return `Candidate ${idx + 1}: schema validation failed: ${ajv.errorsText(a.validationErrors)}`;
+            return `Candidate ${idx + 1}: schema validation failed: ${summarizeValidationErrors(a.validationErrors)}`;
         })
         .join('\n');
 }

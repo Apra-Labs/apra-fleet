@@ -591,3 +591,38 @@ describe('apra-fleet-dnri.4: repair dispatch resume targets the failed attempt\'
         assert.ok(calls <= 3, `expected the session_not_found recovery to stay within the existing maxRepairs budget, but saw ${calls} total dispatches`);
     });
 });
+
+describe('the repair prompt lists every validation error, bounded', () => {
+    async function repairPromptFor(schema, badReply) {
+        const prompts = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            prompts.push(payload.prompt);
+            return { content: [{ text: JSON.stringify(badReply) }], usage: { total_tokens: 5 } };
+        }));
+        await assert.rejects(() => wf.agent('give me json', { member_name: KNOWN_MEMBER, schema, schemaRetries: 1 }), AgentOutputError);
+        return prompts[1].slice(0, prompts[1].indexOf('--- BEGIN ORIGINAL REQUEST ---'));
+    }
+
+    test('all missing fields are named in one repair round', async () => {
+        const fields = ['alpha', 'beta', 'gamma', 'delta'];
+        const errors = await repairPromptFor({ type: 'object', required: fields }, { passed: false });
+        for (const f of fields) assert.ok(errors.includes(`must have required property '${f}'`), errors);
+    });
+
+    test('a long anyOf error list is cut, and never pushes out the plain errors', async () => {
+        const schema = {
+            type: 'object',
+            required: ['reopenIds', 'notes'],
+            properties: {
+                reopenIds: {
+                    type: 'array',
+                    items: { anyOf: [{ type: 'string' }, { type: 'object', required: ['id', 'reason'] }] },
+                },
+            },
+        };
+        const errors = await repairPromptFor(schema, { reopenIds: Array.from({ length: 200 }, () => ({ bead: 'x' })) });
+        assert.ok(errors.includes("must have required property 'notes'"), errors.slice(0, 300));
+        assert.match(errors, /and \d+ more error\(s\)/);
+        assert.ok(errors.length < 2400, `errors section is ${errors.length} characters`);
+    });
+});
