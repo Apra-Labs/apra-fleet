@@ -17,16 +17,19 @@
         "VERIFY",
         "BLOCKED",
         "NEEDS-DECISION"
-      ]
+      ],
+      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something you cannot fix stops a bead; name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives; fill decision."
     },
     "closedIds": {
       "type": "array",
+      "description": "The assigned beads you closed with bd close in this run, and no others. Each one is checked against beads. Send [] when you closed none.",
       "items": {
         "type": "string"
       }
     },
     "notes": {
-      "type": "string"
+      "type": "string",
+      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing: an operator reads this to unblock the bead."
     },
     "decision": {
       "type": "object",
@@ -100,7 +103,7 @@
     },
     "blockedIds": {
       "type": "array",
-      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block -- not ids you merely did not reach (e.g. same-lane stop rule). The engine sets these beads, and every open bead depending on them, aside for the rest of the run. Optional -- omitted on a single-bead assignment it means that bead; omit or send [] with status VERIFY.",
+      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block, not ids you merely did not reach (e.g. same-lane stop rule). These beads, and every open bead depending on them, are set aside for the rest of the run; other work goes on. Always send it when you were assigned more than one bead: without it nothing is set aside and the blocked work is sent out again. Omit or send [] with status VERIFY.",
       "items": {
         "type": "string"
       }
@@ -140,7 +143,7 @@
     },
     "kb_captures": {
       "type": "array",
-      "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
+      "description": "Durable, non-obvious knowledge you verified during this run, one concern per entry. The engine records them for later sessions. Omit or send [] when there is nothing to capture.",
       "items": {
         "type": "object",
         "description": "Capture quality rules. The engine refuses a capture that breaks any of them and records nothing for it; the rest of the output is unaffected. No control characters, bidi controls or invisible operators (U+2060-2064); other invisible formatting characters are removed. Lengths in characters, a character of a script written without spaces (Chinese, Japanese, Thai) counting twice toward the minimums: title 8-160, summary 20-500, content 40-2000; longer text is cut. No first-person narrative words (me, my, we, our, us, I) outside quoted or backticked text. A file:line or 'line N' (or 'line N of <file>') reference needs at least one name in symbols. No double-brace placeholder tokens outside code and no credentials or token-shaped secrets. Content must add detail beyond the summary, not repeat it.",
@@ -170,12 +173,12 @@
           },
           "content": {
             "type": "string",
-            "description": "Full detail of the entry. REQUIRED -- kbCaptureSchema declares content as z.string().min(1), so a capture without it is rejected at the MCP boundary and persists nothing.",
+            "description": "Full detail of the entry. REQUIRED -- a capture without it is rejected and persists nothing.",
             "minLength": 20
           },
           "source_files": {
             "type": "array",
-            "description": "Files that make this claim checkable. At least one is REQUIRED -- SqliteProvider.capture() rejects an entry with no basis, because the freshness sweep can never stale it.",
+            "description": "Files that make this claim checkable. At least one is REQUIRED -- an entry with no basis is rejected, because nothing could later show it to be out of date.",
             "items": {
               "type": "string"
             },
@@ -192,7 +195,7 @@
     },
     "toolUse": {
       "type": "object",
-      "description": "How this run used the kb_* and code_* tools its role prompt expects (Step 0). Optional for backward compatibility, but expected: report \"unavailable\" or \"not_needed\" with a note rather than skipping the calls silently.",
+      "description": "How this run used the kb_* and code_* tools your role instructions expect. Always send it: when a tool was missing or no lookup was called for, report \"unavailable\" or \"not_needed\" with a note.",
       "required": [
         "kb",
         "code"

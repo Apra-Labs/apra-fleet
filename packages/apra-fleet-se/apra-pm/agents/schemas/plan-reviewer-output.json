@@ -9,10 +9,12 @@
   "properties": {
     "verdict": {
       "type": "string",
-      "enum": ["APPROVED", "CHANGES_NEEDED"]
+      "enum": ["APPROVED", "CHANGES_NEEDED"],
+      "description": "APPROVED means every criterion passes, and development starts. CHANGES_NEEDED sends the plan back to the planner; never use it for style preferences."
     },
     "notes": {
-      "type": "string"
+      "type": "string",
+      "description": "Expected number of review rounds, then every objection with its bead id and what would fix it. On CHANGES_NEEDED this text is what the planner receives, so repeat here what you put in findings."
     },
     "findings": {
       "type": "array",
@@ -58,13 +60,21 @@
     },
     "taskAssignments": {
       "type": "array",
+      "description": "One entry per open task, on both verdicts. A finding on a task you leave out here counts as an objection to the whole plan.",
       "items": {
         "type": "object",
         "required": ["id", "bucket", "model"],
         "properties": {
-          "id": { "type": "string" },
-          "bucket": { "type": "string", "enum": ["S", "M", "L"] },
-          "model": { "type": "string" }
+          "id": { "type": "string", "description": "The task's bead id." },
+          "bucket": {
+            "type": "string",
+            "enum": ["S", "M", "L"],
+            "description": "Task size as you judge it: S is 1 file with narrow scope, M is 2-3 files with moderate logic, L is 3 or more files or non-trivial design."
+          },
+          "model": {
+            "type": "string",
+            "description": "The tier recorded under model in the task's beads metadata: cheap, standard or premium. Use standard when none is recorded, and add a model_metadata finding."
+          }
         }
       }
     }

@@ -8,7 +8,8 @@
   "required": ["featuresClosed", "issuesCreated", "passed", "bugsFiled", "summary"],
   "properties": {
     "featuresClosed": {
-      "type": "number"
+      "type": "number",
+      "description": "How many of the features you were handed you closed this run."
     },
     "issuesCreated": {
       "type": "number"
@@ -21,16 +22,17 @@
       "items": { "type": "string" }
     },
     "summary": {
-      "type": "string"
+      "type": "string",
+      "description": "One paragraph: what was tested, what passed, what failed. When you stopped early (missing playbook, missing permissions, no scoped list), the reason goes here; there is no notes field."
     },
     "deployedSha": {
       "type": "string",
-      "description": "The git commit the verification actually ran against. Optional for backward compatibility, but an orchestrator that supplied a deployed SHA in the dispatch prompt treats a missing or mismatching value as INCONCLUSIVE evidence (never a pass). See integ-test-runner.md Step 4."
+      "description": "No longer used; leave it out."
     },
     "verifySetClosed": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Verify-set bead ids (any issue_type, Step 1b) closed this run. Optional for backward compatibility -- absent/omitted on a dispatch that named no verify-set ids."
+      "description": "The verify-set beads you were handed and closed this run. Omit it when your prompt named none."
     },
     "verifySetLeftOpen": {
       "type": "array",
@@ -42,7 +44,7 @@
           "reason": { "type": "string" }
         }
       },
-      "description": "Verify-set bead ids (Step 1b) left open this run, with why (gap bug filed, or inconclusive). Optional for backward compatibility."
+      "description": "The verify-set beads you were handed and left open, each with its reason: the gap bug you filed, or the evidence that could not be produced here. The reason is shown to the operator. Omit it when there are none."
     },
     "observedFailures": {
       "type": "array",

@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import {
+    withoutSchemaFileMetadata,
     ROLES,
     normalizeRole,
     validateRole,
@@ -398,5 +399,19 @@ describe('appendSchemaInstruction', () => {
     test('throws on invalid arguments', () => {
         assert.throws(() => appendSchemaInstruction(42, SCHEMAS.finalVerdict));
         assert.throws(() => appendSchemaInstruction('prompt', null));
+    });
+});
+
+describe('withoutSchemaFileMetadata', () => {
+    test('drops the file-level keys only; the contract and its field descriptions stay', () => {
+        const { reviewerVerdict } = withoutSchemaFileMetadata({ reviewerVerdict: SCHEMAS.reviewerVerdict });
+        for (const key of ['$schema', 'version', 'title', 'description']) assert.ok(!(key in reviewerVerdict), key);
+        assert.deepStrictEqual(reviewerVerdict.properties, SCHEMAS.reviewerVerdict.properties);
+        assert.deepStrictEqual(reviewerVerdict.required, SCHEMAS.reviewerVerdict.required);
+        assert.deepStrictEqual(reviewerVerdict.allOf, SCHEMAS.reviewerVerdict.allOf);
+        assert.equal(reviewerVerdict.$id, SCHEMAS.reviewerVerdict.$id);
+        assert.ok(SCHEMAS.reviewerVerdict.title, 'the shared schema object is not mutated');
+        assert.equal(withoutSchemaFileMetadata({ reviewerVerdict: SCHEMAS.reviewerVerdict }).reviewerVerdict, reviewerVerdict,
+            'a second sprint in the same process gets the same object: the validator refuses a second schema with the same $id');
     });
 });

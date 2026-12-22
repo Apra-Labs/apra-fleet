@@ -30,8 +30,13 @@ Everything else (their `[test]` tasks) is read directly by you from beads in Ste
 not passed in the prompt.
 
 **Missing-input behavior**: if `integ-test-playbook.md` is entirely absent, stop and
-return `passed: false` with `notes` naming the missing file -- do not improvise test
+return `passed: false` with `summary` naming the missing file -- do not improvise test
 steps that are not written down.
+
+On this early exit, on the Step 0a permissions stop and when the scoped list is missing
+(Step 1), still return the complete required field set, with zero counts and
+`bugsFiled: []`. There is no `notes` field: a partial object such as
+`{"passed": false, "notes": "..."}` is invalid and is sent back for repair.
 
 ## Step 0a -- Check permissions before running anything
 
@@ -45,7 +50,7 @@ fleet's `compose_permissions` tool writes to; see
 command -- by-eye reads that stop at an empty first file miss real grants.
 Other providers keep the equivalent allowlist in their own native config
 file. If any required prefix is uncovered, STOP immediately and return
-`passed: false`, listing every missing entry in notes and asking the
+`passed: false`, listing every missing entry in `summary` and asking the
 orchestrator/operator to run `compose_permissions` with the missing
 grant(s). NEVER add permissions yourself: `.claude/settings.json` changes
 require a team PR, and `.claude/settings.local.json` must be provisioned via
@@ -122,7 +127,7 @@ a time.
 - Only treat the feature-id input as genuinely missing (not merely empty) when your
   dispatch prompt gives no indication a scoped list was computed at all -- in that case,
   do not guess and do not scan the DB; stop and report that the scoped list is missing
-  (return `featuresClosed: 0`, note the reason).
+  (return `passed: false`, `featuresClosed: 0` and the reason in `summary`).
 
 ### Scope discipline and turn economy (stay within budget)
 
@@ -295,10 +300,6 @@ Return:
 - `observedFailures`: array of `{test, cause, beadId}` for out-of-scope test failures you
   observed per Step 1c (empty array if none) -- `beadId` is the existing bead you
   cross-linked, or the new one you filed
-- `deployedSha` (optional): when your dispatch prompt named a deployed SHA, the git
-  commit your verification actually ran against -- an orchestrator that supplied a SHA
-  treats a missing or mismatching value as INCONCLUSIVE evidence, never a pass. Omit
-  when no SHA was supplied.
 - `summary`: one paragraph describing what was tested, what passed, what failed
 
 ## Output schema

@@ -566,13 +566,13 @@ export function buildDoerPrompt({ beadIds, branch, baseBranch, feedback, kbKnowl
         `Assigned bead ids (comma-separated): ${beadIds.join(', ')}`,
         'Work each assigned bead per your agent contract: read `bd show <id>` for its ' +
         'full acceptance criteria, implement and verify the change, then `bd close <id>` ' +
-        'once it is done. Return your report strictly as the required JSON schema ' +
-        '(status, closedIds, notes).',
+        'once it is done. Return ONLY the JSON object the schema below describes.',
         // Stated in the dispatch prompt so CLAUDE.md's permission-block policy
         // travels with every doer regardless of what its agent file says.
         'PERMISSION BLOCKS MUST BE SURFACED, NOT ROUTED AROUND: if any tool or git ' +
         'invocation (e.g. Edit/Write, git push) is blocked by the permission layer, STOP ' +
-        'and report the block in your notes with status "BLOCKED" -- do NOT substitute a ' +
+        'and return status "BLOCKED", with the block in `notes` and the bead(s) it stops in ' +
+        '`blockedIds` -- do NOT substitute a ' +
         'Bash heredoc/`cat > file`, a wrapper script, an alternate binary, or any other ' +
         'workaround whose purpose is to bypass the block, even for a brand-new file and ' +
         'even if you judge the underlying operation safe. This matches this repo\'s ' +
@@ -717,8 +717,7 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
         'Set `buildFailing: true` when the build or test suite fails on the branch under review ' +
         '(omit it or set false when they pass): on CHANGES_NEEDED the orchestrator then guarantees ' +
         'a fix is dispatched even if none of your reopenIds can be reopened. ' +
-        'Return ONLY your structured verdict (verdict, notes, reopenIds, replanIds, ' +
-        'buildFailing, newTasks) strictly as the required JSON schema; never touch beads yourself.',
+        'Return ONLY the JSON object the schema below describes; never touch beads yourself.',
     ].join('\n\n');
 }
 

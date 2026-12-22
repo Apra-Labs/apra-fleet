@@ -680,10 +680,7 @@ const FALLBACK_integReport = {
         passed: { type: 'boolean' },
         bugsFiled: { type: 'array', items: { type: 'string' } },
         summary: { type: 'string' },
-        deployedSha: {
-            type: 'string',
-            description: "The deploy-verified git commit part 2 (smoke test) actually ran against. Optional for backward compatibility, but an orchestrator that supplied a deployed SHA in the dispatch prompt treats a missing or mismatching value as INCONCLUSIVE evidence (never a pass). See integ-test-runner.md 'Part-2 evidence freshness'.",
-        },
+        deployedSha: { type: 'string' },
         // apra-fleet-jfo: verify-set (any issue_type, all children closed) closure
         // reporting. Both optional for backward compatibility -- absent on a
         // dispatch that named no verify-set ids. Mirrors
@@ -788,6 +785,27 @@ const FALLBACK_harvesterReport = {
     required: ['status', 'notes'],
 };
 
+const promptSchemas = new WeakMap();
+
+/**
+ * `schemas` (name -> schema) as they go into a dispatch prompt: without the
+ * top-level keys that describe the FILE ($schema, version, title, description)
+ * and mean nothing to the agent. $id stays: it names the contract in a
+ * transcript. One copy per schema object, because the validator accepts each
+ * $id once per process.
+ * @param {Record<string, object>} schemas
+ * @returns {Record<string, object>}
+ */
+export function withoutSchemaFileMetadata(schemas) {
+    return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => {
+        if (!promptSchemas.has(schema)) {
+            const { $schema: _s, version: _v, title: _t, description: _d, ...contract } = schema;
+            promptSchemas.set(schema, contract);
+        }
+        return [name, promptSchemas.get(schema)];
+    }));
+}
+
 // finalVerdict has no corresponding vendored agents/*.md file -- it is the
 // orchestrator's own synthesized pass/fail gate at the end of a sprint
 // cycle (feedback.md finding A6: today's "Fail" verdict is a no-op).
@@ -889,13 +907,13 @@ export const finalVerdict = {
         // test/kb-review-judgements.test.mjs.
         kb_discards: {
             type: 'array',
-            description: 'Promotion candidates the final review showed to be WRONG and is discarding (the entry drops out of every later read). Same evidence bar as kb_promotions. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both. The engine makes the discard calls.',
+            description: 'Candidate entries you showed to be WRONG during this review. A promotion candidate drops out of every later read; a re-verification candidate is only kept out of the bible -- it is not deleted or demoted. Same evidence bar as kb_promotions; an entry you merely could not confirm is not wrong. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both.',
             items: {
                 type: 'object',
                 properties: {
                     id: {
                         type: 'string',
-                        description: "The entry id, copied verbatim from the 'KNOWLEDGE BANK -- promotion candidates' block in your dispatch prompt. Never invent one.",
+                        description: "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Never invent one.",
                         minLength: 1,
                     },
                     reason: {
@@ -919,7 +937,7 @@ export const finalVerdict = {
         // dependency-free, pinned equal by test/kb-review-judgements.test.mjs.
         kb_demotions: {
             type: 'array',
-            description: 'Offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. Same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in every list it appears in. The engine records the demotions.',
+            description: 'Offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. Same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in every list it appears in.',
             items: {
                 type: 'object',
                 properties: {

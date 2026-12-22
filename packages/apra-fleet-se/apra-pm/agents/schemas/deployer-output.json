@@ -8,10 +8,12 @@
   "required": ["deployed", "notes"],
   "properties": {
     "deployed": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "true only when every deploy command and the smoke test succeeded."
     },
     "notes": {
-      "type": "string"
+      "type": "string",
+      "description": "On success, the smoke test result and whatever deploy.md says a later phase needs to find the deployed instance. On failure, the exact command, its exit code and its full error output."
     },
     "failedStep": {
       "type": "string",

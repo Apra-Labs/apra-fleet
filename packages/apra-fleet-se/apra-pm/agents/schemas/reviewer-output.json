@@ -18,14 +18,16 @@
         "APPROVED",
         "CHANGES_NEEDED",
         "NEEDS-DECISION"
-      ]
+      ],
+      "description": "APPROVED: all acceptance criteria met, tests pass, no regressions; reopenIds and newTasks are empty. CHANGES_NEEDED: list the work in reopenIds or newTasks, or set buildFailing; with none of these the verdict is rejected and the review runs again. NEEDS-DECISION: one bead can be neither approved nor reworked until an operator chooses; fill decision."
     },
     "notes": {
-      "type": "string"
+      "type": "string",
+      "description": "Specific findings, with file and line where possible."
     },
     "decision": {
       "type": "object",
-      "description": "REQUIRED when verdict is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret or an unmet prerequisite (BLOCKED), and not for an ordinary failure. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
+      "description": "REQUIRED when verdict is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for ordinary rework (CHANGES_NEEDED), and not for defective criteria a planner can rewrite (replanIds). Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
       "required": [
         "beadId",
         "question",
@@ -95,7 +97,7 @@
     },
     "reopenIds": {
       "type": "array",
-      "description": "Beads to reopen for rework. Each entry is an object {id, reason}: the bead id and the reason THIS bead is reopened, both required. A bare bead id string is still accepted for one release only; it takes the verdict notes as its reason.",
+      "description": "Beads that need rework, one {id, reason} per bead; the engine reopens each and records its reason on it. Send [] when there are none. A bare bead id string is still accepted but deprecated; it takes the verdict notes as its reason.",
       "items": {
         "anyOf": [
           {
@@ -116,7 +118,7 @@
               "reason": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Why this bead is reopened: what is wrong or missing in its work."
+                "description": "Why THIS bead needs rework, in one or two sentences; the first must stand on its own. Never share one reason across beads."
               }
             }
           }
@@ -125,6 +127,7 @@
     },
     "replanIds": {
       "type": "array",
+      "description": "Ids whose ACCEPTANCE CRITERIA are defective (ambiguous, incomplete or impossible as written), so a planner must rewrite them before more development. Every id here must also be in reopenIds, otherwise it is dropped. Omit it when the beads only need rework against their criteria.",
       "items": {
         "type": "string"
       }
@@ -135,6 +138,7 @@
     },
     "newTasks": {
       "type": "array",
+      "description": "Follow-up work the review found that no existing bead covers; the engine creates a bead for each. Send [] when there is none.",
       "items": {
         "type": "object",
         "required": [
@@ -160,7 +164,7 @@
     },
     "kb_promotions": {
       "type": "array",
-      "description": "Entries this reviewer VERIFIED against the tree and is promoting to CONFIRMED. Reviewer-only: promotion is the sole path that mints CONFIRMED, and widening capture does not widen promotion. The engine makes the kb_promote calls.",
+      "description": "Candidate entries whose claim you verified yourself during this review, never on plausibility. A promotion candidate becomes CONFIRMED and later sessions trust it fully; a re-verification candidate is published again. Omit or send [] when there are none.",
       "items": {
         "type": "object",
         "required": [
@@ -170,12 +174,12 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The entry id, copied verbatim from the 'KNOWLEDGE BANK -- promotion candidates' block in your dispatch prompt. That block is the ONLY source of promotable ids -- do not call a kb_* tool to find one, and never invent one.",
+            "description": "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Those blocks are the ONLY source of promotable ids -- do not call a kb_* tool to find one, and never invent one.",
             "minLength": 1
           },
           "reason": {
             "type": "string",
-            "description": "The evidence for this promotion -- what you actually checked. kb_promote refuses a trivial reason.",
+            "description": "The evidence for this promotion -- what you actually checked. A trivial reason is refused.",
             "minLength": 20
           }
         }
@@ -183,7 +187,7 @@
     },
     "kb_discards": {
       "type": "array",
-      "description": "Promotion candidates this reviewer showed to be WRONG and is discarding (the entry drops out of every later read). Reviewer-only, with the same evidence bar as kb_promotions. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both. The engine makes the discard calls.",
+      "description": "Candidate entries you showed to be WRONG during this review. A promotion candidate drops out of every later read; a re-verification candidate is only kept out of the bible -- it is not deleted or demoted. Same evidence bar as kb_promotions; an entry you merely could not confirm is not wrong. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both.",
       "items": {
         "type": "object",
         "required": [
@@ -193,7 +197,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The entry id, copied verbatim from the 'KNOWLEDGE BANK -- promotion candidates' block in your dispatch prompt. That block is the ONLY source of discardable ids -- do not call a kb_* tool to find one, and never invent one.",
+            "description": "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Those blocks are the ONLY source of discardable ids -- do not call a kb_* tool to find one, and never invent one.",
             "minLength": 1
           },
           "reason": {
@@ -206,7 +210,7 @@
     },
     "kb_demotions": {
       "type": "array",
-      "description": "Final verdict only: offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. A per-round review is offered no demotion candidates; kb_demotions from a round review are logged and dropped. Reviewer-only, with the same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in all lists it appears in. The engine records the demotions.",
+      "description": "Final verdict only: offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. A per-round review is offered no demotion candidates; kb_demotions from a round review are logged and dropped. Same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in all lists it appears in.",
       "items": {
         "type": "object",
         "required": [
@@ -274,7 +278,7 @@
     },
     "kb_captures": {
       "type": "array",
-      "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
+      "description": "Durable, non-obvious knowledge you verified during this run, one concern per entry. The engine records them for later sessions. Omit or send [] when there is nothing to capture.",
       "items": {
         "type": "object",
         "description": "Capture quality rules. The engine refuses a capture that breaks any of them and records nothing for it; the rest of the output is unaffected. No control characters, bidi controls or invisible operators (U+2060-2064); other invisible formatting characters are removed. Lengths in characters, a character of a script written without spaces (Chinese, Japanese, Thai) counting twice toward the minimums: title 8-160, summary 20-500, content 40-2000; longer text is cut. No first-person narrative words (me, my, we, our, us, I) outside quoted or backticked text. A file:line or 'line N' (or 'line N of <file>') reference needs at least one name in symbols. No double-brace placeholder tokens outside code and no credentials or token-shaped secrets. Content must add detail beyond the summary, not repeat it.",
@@ -309,7 +313,7 @@
           },
           "source_files": {
             "type": "array",
-            "description": "Files that make this claim checkable. At least one is REQUIRED -- an entry with no basis is rejected, because the freshness sweep can never stale it.",
+            "description": "Files that make this claim checkable. At least one is REQUIRED -- an entry with no basis is rejected, because nothing could later show it to be out of date.",
             "items": {
               "type": "string"
             },
@@ -326,7 +330,7 @@
     },
     "toolUse": {
       "type": "object",
-      "description": "How this run used the kb_* and code_* tools its role prompt expects (Step 0). Optional for backward compatibility, but expected: report \"unavailable\" or \"not_needed\" with a note rather than skipping the calls silently.",
+      "description": "How this run used the kb_* and code_* tools your role instructions expect. Always send it: when a tool was missing or no lookup was called for, report \"unavailable\" or \"not_needed\" with a note.",
       "required": [
         "kb",
         "code"
