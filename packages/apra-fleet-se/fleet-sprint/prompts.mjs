@@ -819,7 +819,8 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
     const finalProjectRequirements = projectRequirementsLine(baseBranch);
     if (finalProjectRequirements) lines.push(finalProjectRequirements);
     lines.push(
-        'Return a PASS/FAIL verdict per your agent contract, grounded in the evidence above -- ' +
+        'Return the verdict PASS or FAIL, grounded in the evidence above. This is the final review: ' +
+        'PASS and FAIL replace the per-round verdicts (APPROVED, CHANGES_NEEDED, NEEDS-DECISION) in your role instructions -- ' +
         'never rubber-stamp PASS regardless of open goal-priority beads or deploy/integration failures.'
     );
     lines.push(

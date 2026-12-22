@@ -315,7 +315,9 @@ judgement.
 Return your structured output ONLY. You never call `bd update`, `bd close`, `bd create`,
 or any other beads mutation yourself -- the orchestrator reads your structured output and
 applies the reopen/create transitions:
-- `verdict`: "APPROVED", "CHANGES_NEEDED" or "NEEDS-DECISION"
+- `verdict`: "APPROVED", "CHANGES_NEEDED" or "NEEDS-DECISION". When your dispatch prompt
+  says it is the final review, return "PASS" or "FAIL" instead: PASS when the sprint goal
+  is met with no regressions, FAIL otherwise, with follow-up work in `newTasks`
 - `notes`: specific findings with file and line references where possible
 - `reopenIds`: array of `{ id, reason }` entries, one per bead that needs rework (empty
   array if none). `reason` is why THIS bead needs rework, in one or two sentences, and its

@@ -1,5 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import { buildFinalVerdictPrompt } from '../fleet-sprint/runner.js';
 import {
     withoutSchemaFileMetadata,
     ROLES,
@@ -413,5 +415,33 @@ describe('withoutSchemaFileMetadata', () => {
         assert.ok(SCHEMAS.reviewerVerdict.title, 'the shared schema object is not mutated');
         assert.equal(withoutSchemaFileMetadata({ reviewerVerdict: SCHEMAS.reviewerVerdict }).reviewerVerdict, reviewerVerdict,
             'a second sprint in the same process gets the same object: the validator refuses a second schema with the same $id');
+    });
+});
+
+describe('finalVerdict asks for what the final review prompt and the reviewer role ask for', () => {
+    test('kb_captures and toolUse are the per-round reviewer fields, both optional', () => {
+        for (const field of ['kb_captures', 'toolUse']) {
+            assert.ok(SCHEMAS.finalVerdict.properties[field], `finalVerdict must declare ${field}`);
+            assert.strictEqual(SCHEMAS.finalVerdict.properties[field], SCHEMAS.reviewerVerdict.properties[field]);
+            assert.ok(!SCHEMAS.finalVerdict.required.includes(field));
+        }
+        const good = {
+            type: 'knowledge', title: 'Token refresh is not idempotent', summary: 'Retrying a refresh consumes the token twice.',
+            content: 'refreshToken() has no guard against a concurrent retry of the same token.', source_files: ['src/token.ts'],
+        };
+        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', kb_captures: [good] }).valid, true);
+        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', kb_captures: [{ title: 'x' }] }).valid, false);
+    });
+
+    test('the prompt and the role both name PASS and FAIL as the final review verdicts', () => {
+        const prompt = buildFinalVerdictPrompt({
+            targetIssues: ['x-1'], branch: 'b', baseBranch: 'main', mergeBaseSha: 'a'.repeat(40), goal: 'P1', cyclesRun: 1,
+            closedCount: 1, openAtGoalCount: 0, deployFailures: [], integFailures: [],
+        });
+        assert.ok(!prompt.includes('per your agent contract'), 'the role file lists the per-round verdicts');
+        assert.match(prompt, /PASS and FAIL replace the per-round verdicts/);
+        const role = fs.readFileSync(new URL('../apra-pm/agents/reviewer.md', import.meta.url), 'utf8');
+        assert.match(role, /final review, return "PASS" or "FAIL" instead/);
+        assert.deepStrictEqual(SCHEMAS.finalVerdict.properties.verdict.enum, ['PASS', 'FAIL']);
     });
 });

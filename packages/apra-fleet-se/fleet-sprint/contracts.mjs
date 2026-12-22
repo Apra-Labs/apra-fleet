@@ -825,8 +825,15 @@ export const finalVerdict = {
     $id: 'finalVerdict',
     type: 'object',
     properties: {
-        verdict: { type: 'string', enum: ['PASS', 'FAIL'] },
-        notes: { type: 'string' },
+        verdict: {
+            type: 'string',
+            enum: ['PASS', 'FAIL'],
+            description: 'PASS only when the diff itself shows that the sprint goal is met; never on bead counts alone. FAIL when goal work is missing, open or broken.',
+        },
+        notes: {
+            type: 'string',
+            description: 'The most important findings first. This text is published in the pull request.',
+        },
         // Stabilization log iteration 5, widened 2026-08: the final reviewer's
         // actionable findings must land in BEADS (the only artifact the NEXT
         // sprint's planner reads) -- notes alone only reach the PR body and
@@ -870,11 +877,15 @@ export const finalVerdict = {
         // boilerplate.
         reopenIds: {
             type: 'array',
+            description: 'CLOSED beads whose work is not actually done; the engine reopens each. For anything else use newTasks. Omit it or send [] when there are none.',
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string' },
-                    reason: { type: 'string' },
+                    id: { type: 'string', description: 'The bead id to reopen.' },
+                    reason: {
+                        type: 'string',
+                        description: 'Why THIS bead is reopened; recorded as a note on it. Never share one reason across beads.',
+                    },
                 },
                 required: ['id', 'reason'],
             },
@@ -889,11 +900,18 @@ export const finalVerdict = {
         // kbWork.apply path. Optional: promoting nothing is the common answer.
         kb_promotions: {
             type: 'array',
+            description: 'Candidate entries whose claim you verified yourself during this review, never on plausibility. Omit it or send [] when there are none.',
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string' },
-                    reason: { type: 'string' },
+                    id: {
+                        type: 'string',
+                        description: "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Never invent one.",
+                    },
+                    reason: {
+                        type: 'string',
+                        description: 'What you actually checked, in at least 20 characters; a trivial reason is refused.',
+                    },
                 },
                 required: ['id', 'reason'],
             },
@@ -1016,6 +1034,11 @@ const OUTPUT_SCHEMA_MAJOR_VERSION = 1;
 export const plannerReport = resolveOutputSchema('planner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_plannerReport);
 export const planReviewerVerdict = resolveOutputSchema('plan-reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_planReviewerVerdict);
 export const reviewerVerdict = resolveOutputSchema('reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_reviewerVerdict);
+// The final review runs the reviewer role, whose instructions and KNOWLEDGE BANK
+// block ask for these two fields: report them the same way as a per-round review.
+for (const field of ['kb_captures', 'toolUse']) {
+    if (reviewerVerdict.properties[field]) finalVerdict.properties[field] = reviewerVerdict.properties[field];
+}
 export const doerReport = resolveOutputSchema('doer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_doerReport);
 export const deployerReport = resolveOutputSchema('deployer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_deployerReport);
 export const integReport = resolveOutputSchema('integ-test-runner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_integReport);
