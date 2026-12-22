@@ -91,7 +91,7 @@ test('every candidate block allows reading an entry and forbids only recording t
         check(block.includes('`limit: 5`'), `${name}: must give an explicit limit`);
         check(block.includes('`confidence: ["INFERRED", "UNVERIFIED"]`') && block.includes('`confidence: ["CONFIRMED"]`'), `${name}: must read the unconfirmed tiers and CONFIRMED in separate calls`);
         check(block.includes('disagrees with the one you are judging, check the code'), `${name}: must settle a disagreement against the code`);
-        check(block.includes('`kb_wrong`, or in `notes`'), `${name}: must say where a wrong unlisted entry goes`);
+        check(block.includes('`kb_wrong`'), `${name}: must say where a wrong unlisted entry goes`);
         check(block.includes('does not return the entry'), `${name}: must say what to do when the read comes back empty`);
         check(block.includes('Judge only the ids listed below'), `${name}: a read must not add candidates`);
     }

@@ -886,8 +886,13 @@ export function buildKbHarvestSection(writes) {
     if (list.length === 0) return null;
     const clip = (t, n) => { const x = inline(t); return x.length > n ? `${x.slice(0, n - 3)}...` : x; };
     const promoted = list.filter((w) => w.kind === 'promote').length;
-    const lines = list.map((w) => `- ${w.kind === 'promote' ? 'confirmed' : 'discarded'} ${String(w.id).slice(0, 8)}`
-        + `${w.title ? ` "${clip(w.title, 60)}"` : ''}${w.reason ? ` -- ${clip(w.reason, 120)}` : ''}`);
+    const lineOf = (w) => {
+        const verb = w.kind === 'promote' ? 'confirmed' : 'discarded';
+        const title = w.title ? ` "${clip(w.title, 60)}"` : '';
+        const reason = w.reason ? ` -- ${clip(w.reason, 120)}` : '';
+        return `- ${verb} ${String(w.id).slice(0, 8)}${title}${reason}`;
+    };
+    const lines = list.map(lineOf);
     return {
         id: 'kb-harvest',
         priority: SECTION_PRIORITY.kbUsage,
