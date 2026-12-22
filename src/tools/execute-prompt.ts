@@ -524,6 +524,11 @@ export function currentSprintId(): string | undefined {
 
 export { inFlightAgents };
 
+/** The execute_prompt that is past setup on each member. stop_prompt sets
+ *  `stopped`, so the run it kills is not taken for a stale session or a passing
+ *  fault and launched again by an internal retry. */
+export const runningDispatches = new Map<string, { stopped: boolean }>();
+
 // Member ids whose remote agent files (planner.md, doer.md, _shared/, schemas/, ...)
 // have already been probed/refreshed this server process uptime -- the #336
 // provisioner is a real SSH round trip, so we pay that cost once per member per
@@ -2007,6 +2012,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // due together and the inactivity one, armed first, wins the tie. That
   // kill IS the max_total_s ceiling, so it is classified as max_total_time.
   let lastAttempt: { timeoutMs: number; maxTotalMs: number | undefined } | undefined;
+  const running = { stopped: false };
+  // An internal retry in a fresh session: never for an explicit resume or fork,
+  // never after stop_prompt.
+  const mayRetryFresh = (): boolean => allowFreshSessionFallback && !running.stopped;
   // Stored auth env vars reach the CLI through a per-attempt owner-only file
   // the command loads and deletes (stageAuthEnv) -- never as inline values in
   // the command line, which would sit in the member shell's argv (readable
@@ -2023,6 +2032,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // sessionId: the id this attempt's command line names. Every retry mints a
   // new one, so it must be passed with the command, never read from mintedId.
   const dispatchAttempt = async (cmd: string, sessionId: string | undefined, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
+    // stop_prompt can arrive between two attempts, when no process runs.
+    if (running.stopped) throw new Error('stopped by stop_prompt');
     track.agent = agent;
     lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
     lastAttemptContinues = cmd === claudeCmd
@@ -2229,6 +2240,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     };
   };
   claimGuardActive = false;
+  runningDispatches.set(agent.id, running);
   try {
     let result;
     // GitHub #563: the FIRST attempt is capped by the same shared budget as
@@ -2262,7 +2274,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // apra-fleet-eft.78.1: an explicit-id resume must NOT retry in a fresh
       // session (that would run a context-dependent delta prompt with no
       // context). Let the exception surface as dispatch_failed instead.
-      if (!allowFreshSessionFallback) throw dispatchErr;
+      if (!mayRetryFresh()) throw dispatchErr;
       // apra-fleet-y8q.1: no budget left to share with a retry (the original
       // attempt already consumed the whole max_total_s) -- retrying here would
       // just re-burn a fresh full budget past what the client is waiting for.
@@ -2392,7 +2404,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // wrong-context fresh dispatch the explicit-fork gate exists to prevent.
     // allowFreshSessionFallback is false only for explicit resume/fork; it stays
     // true for resume=true and fork=true, which the AC permits to degrade.
-    if (result.code !== 0 && allowFreshSessionFallback && input.resume === true && agent.sessionId) {
+    if (result.code !== 0 && mayRetryFresh() && input.resume === true && agent.sessionId) {
       // apra-fleet-y8q.1: share the remaining max_total_s budget with this
       // retry too -- skip it outright once exhausted (see retryBudget above).
       const staleBudget = retryBudget();
@@ -2412,7 +2424,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // Server/overloaded error retry -- single attempt after delay. Skipped for
     // an explicit-id resume (apra-fleet-eft.78.1): the retry starts a fresh
     // session, which would discard the exact context the caller asked to resume.
-    if (result.code !== 0 && allowFreshSessionFallback && isRetryable(provider.classifyError(result.stderr || result.stdout))) {
+    if (result.code !== 0 && mayRetryFresh() && isRetryable(provider.classifyError(result.stderr || result.stdout))) {
       // apra-fleet-y8q.1: share the remaining max_total_s budget with this
       // retry too -- skip it outright once exhausted (see retryBudget above).
       const overloadBudget = retryBudget();
@@ -2624,7 +2636,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // onAuthFailure shape: a repeat failure after the heal is terminal, not
       // looped).
       if ((!parsed.result || parsed.result.trim() === '')
-        && allowFreshSessionFallback
+        && mayRetryFresh()
         && provider.classifyError(result.stderr || result.stdout) === 'workspace_not_trusted'
         && !trustHealAttempted) {
         trustHealAttempted = true;
@@ -2810,6 +2822,7 @@ session: ${repliedSid}`;
       structuredContent: { isError: true, reason: 'dispatch_failed' },
     };
   } finally {
+    if (runningDispatches.get(agent.id) === running) runningDispatches.delete(agent.id);
     caller.detach();
     if (caller.detached()) {
       const inv = scope.getInv();
