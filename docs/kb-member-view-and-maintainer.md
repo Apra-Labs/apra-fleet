@@ -149,6 +149,38 @@ is imported (`kb_import`).
    branch merges, `kb_import` replays the withdrawals to the KB server
    through its withdraw route.
 
+## The harvest review: the harvester corrects memories too
+
+The reviewer judges captures as the sprint runs, and the final review judges
+CONFIRMED entries that cite a changed file. That leaves two gaps: captures
+nobody judged (a reviewer leaves what it did not verify, and no review runs
+after the final reviewer's own captures), and CONFIRMED entries whose files no
+sprint touches. The harvester closes both the way it corrects `docs/`.
+
+1. **Offer.** Before the harvest dispatch the engine offers at most
+   `KB_HARVEST_REVIEW_LIMIT` (20) entries, read on the repository's
+   kb_maintainer, in a `KB REVIEW` prompt block. Unconfirmed entries: this
+   sprint's captures first, then older ones. Confirmed entries: `kb_list`
+   over the repository's whole bible, minus what this sprint already offered
+   to the final review, withdrew or confirmed. Each kind is guaranteed half of
+   the budget and may use what the other leaves. Older and confirmed entries
+   are taken in an order derived from the sprint, so successive sprints look
+   at different ones and no review state is stored. Entries awaiting
+   re-verification are listed on top of the budget.
+2. **Propose.** The harvester returns `kb_promotions`, `kb_discards` and
+   `kb_demotions` with the reviewer's shapes and evidence bar, and lists only
+   what it could verify: an entry it leaves out stays as it is.
+3. **Record.** The engine accepts only offered ids, once. A promotion runs on
+   the maintainer after it pulls the harvester's commits, a discard as a
+   discard, and a demotion becomes a merge-carried withdrawal exactly like the
+   final review's, listed in the PR body. All of it goes into the harvest
+   bible commit. Without an open offer the harvester judges nothing, and it
+   can never judge what it captures in the same run (those have no id yet).
+4. **When nothing is offered.** After a FAIL verdict or an abort, with
+   `kb_demotion_loop: "off"`, or with the KB switched off. A maintainer whose
+   KB server has no list or withdraw route is still offered the unconfirmed
+   half.
+
 ## One kb_maintainer per repository (writes)
 
 Every sprint KB write for a repository is routed to a single member, the

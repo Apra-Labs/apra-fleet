@@ -16,6 +16,7 @@ import { wrapUntrustedBlock, MERGE_RECOMMENDATIONS } from './contracts.mjs';
 import { formatStalenessBlock } from './parent-notes-staleness.mjs';
 import { LIVE_EVIDENCE_LABEL } from './beads-scope.mjs';
 import { formatPlannerReworkClause, formatPlanReviewerReworkClause } from './decision-binding.mjs';
+import { kbHarvestReviewBlock } from './kb.mjs';
 import { buildRejectedNewTaskResurfaceLines, kbKnowledgeBlock, kbPromotionBlock, kbDemotionBlock } from './runner.js';
 
 /**
@@ -894,7 +895,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
  * @param {{ branch: string, baseBranch: string, targetIssues: string[], analysisArtifactFile: string, analysisText: string }} opts
  * @returns {string}
  */
-export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysisArtifactFile, analysisText }) {
+export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysisArtifactFile, analysisText, kbReview }) {
     // analysisText is orchestrator-computed, not another agent's output, so
     // wrapUntrustedBlock does not apply. It still gets a fence sized past the
     // longest backtick run in it, so a literal fence line inside the content
@@ -907,5 +908,6 @@ export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysi
         'Update docs/ and README, and defer low-priority issues, per your agent contract.',
         `analysisArtifactFile: ${analysisArtifactFile}`,
         `analysisText (pre-computed by the orchestrator -- write verbatim to analysisArtifactFile, per Step 1 of your contract):\n${analysisFence}\n${analysisText}\n${analysisFence}`,
+        ...kbHarvestReviewBlock(kbReview),
     ].join('\n\n');
 }

@@ -148,7 +148,25 @@ never closes any issue, at any priority, for any reason** -- closing is the
 doer's/orchestrator's call against explicit acceptance criteria, not a side effect of
 writing the sprint summary.
 
-## Step 6 -- Push
+## Step 6 -- Review the offered knowledge entries
+
+Only when your dispatch prompt carries a "KB REVIEW" block. The knowledge bank is
+documentation too: correct the entries the block lists the way you correct `docs/`.
+
+1. For each listed entry, compare its claim with the code on the sprint branch, starting
+   from its `source_files`.
+2. Return your decisions in your structured output; the orchestrator checks and records
+   them. Never call a kb tool to promote, discard or demote.
+   - An unconfirmed entry whose claim you verified goes in `kb_promotions`; one the code
+     shows to be wrong goes in `kb_discards`.
+   - A confirmed entry whose claim is false now goes in `kb_demotions`, with the files you
+     checked in `evidence_files`.
+3. Leave out any entry you could not verify: it stays as it is. Never judge an id the
+   block does not list, or an entry you add to `kb_captures` in this same run.
+
+If the block is absent, omit all three fields.
+
+## Step 7 -- Push
 
 ```bash
 git push origin <branch>
@@ -157,7 +175,7 @@ git push origin <branch>
 Skip this step if the repo has no remote (local-only transport, `git remote` prints
 nothing) -- the commits on the branch already carry the harvest.
 
-## Step 7 -- Return status
+## Step 8 -- Return status
 
 Return:
 - `status`: "OK" if all steps completed successfully
@@ -178,6 +196,7 @@ placeholder):
 ```
 
 `kb_captures` is optional -- omit it or send `[]` when there is nothing to capture.
+`kb_promotions`, `kb_discards` and `kb_demotions` are optional too: see Step 6.
 
 **Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
 authoritative -- respond with exactly that JSON and nothing else. It is expected to match
