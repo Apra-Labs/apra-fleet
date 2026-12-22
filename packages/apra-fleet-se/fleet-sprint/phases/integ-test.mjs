@@ -403,12 +403,15 @@ export async function runIntegTestPhase({
             if (e && typeof e.id === 'string' && typeof e.reason === 'string') leftOpenReasons.set(e.id, e.reason);
         }
     }
+    // A bug the runner reports as out of scope never counts as a verify-set
+    // bead's failed verification, even if it is also listed in bugsFiled.
+    const outOfScopeBugIds = new Set((integResult.observedFailures || []).map((f) => f && f.beadId));
     const integVerifyOutcome = {
         dispatchedIds: [...verifySetForIntegTest],
         // Filled in by runner.js from applyVerifyGapAccounting() after Cycle
         // Evaluation's backlog D-pull; empty until then.
         gapParentIds: [],
-        bugsFiled: Array.isArray(integResult.bugsFiled) ? integResult.bugsFiled.filter((id) => typeof id === 'string' && id) : [],
+        bugsFiled: Array.isArray(integResult.bugsFiled) ? integResult.bugsFiled.filter((id) => typeof id === 'string' && id && !outOfScopeBugIds.has(id)) : [],
         leftOpenReasons,
         summary: typeof integResult.summary === 'string' ? integResult.summary : '',
         inconclusive: Boolean(integInfraInconclusive),

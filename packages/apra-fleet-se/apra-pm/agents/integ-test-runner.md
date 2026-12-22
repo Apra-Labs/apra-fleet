@@ -190,13 +190,15 @@ the `verifySetClosed`/`verifySetLeftOpen` fields below).
 ## Step 1c -- Any test failure you observe, even out-of-scope, must leave a trail
 
 If any run you execute in this role surfaces failures that do not belong to the beads
-you were handed, do not absorb them into a clean `passed: true` just because you traced
-the cause elsewhere. Identifying the cause is not the same as it being tracked:
+you were handed, they do not change `passed`, but never leave them unreported just because
+you traced the cause elsewhere. Identifying the cause is not the same as it being tracked:
 
 1. `bd search` for an existing bead covering that failing test/file. If found, note the
    cross-reference in `summary` and `observedFailures` (Step 4) -- no new bead needed.
 2. If none exists, file one (`[integ]`, type=bug, priority per Step 3, parented under
-   the bead that appears to own the root cause if identifiable, else the sprint scope)
+   the bead that appears to own the root cause if identifiable, else the sprint scope;
+   but never under a verify-set bead you were handed, because an open child sends that
+   bead back to development -- then file it without a parent)
    with a note that it was observed but not caused by your own handed work, e.g.
    "uncommitted WIP for another bead" or "untracked file, no owning bead."
 
@@ -287,12 +289,13 @@ bd update <feature-id> --append-notes="integ-test-runner: inconclusive -- <reaso
 
 Return:
 - `featuresClosed`: count of features successfully closed this run
-- `issuesCreated`: count of new bugs created (features AND verify-set beads combined)
-- `passed`: `true` only if every feature and verify-set bead tested this run either
-  closed clean or was left open as inconclusive (no bug filed) -- `false` if any bug
-  was filed
+- `issuesCreated`: count of new bugs created for the features AND verify-set beads you
+  were handed
+- `passed`: `false` only if a feature or verify-set bead you were handed failed, or you
+  stopped before testing them. `true` otherwise: a bead left open as inconclusive, or a
+  bug filed for something outside your handed scope (Step 1c), does not make it `false`
 - `bugsFiled`: array of the beads IDs created in Step 3 "If any tests fail" or Step 1b
-  (empty array if none)
+  (empty array if none). An out-of-scope bug goes in `observedFailures`, never here
 - `verifySetClosed`: array of verify-set bead ids (Step 1b) closed this run (empty
   array if none, or if your dispatch prompt named no verify-set ids)
 - `verifySetLeftOpen`: array of `{id, reason}` for verify-set bead ids left open this
@@ -311,9 +314,9 @@ placeholder):
 ```json
 {
   "featuresClosed": 3,
-  "issuesCreated": 1,
+  "issuesCreated": 2,
   "passed": false,
-  "bugsFiled": ["BD-31"],
+  "bugsFiled": ["BD-31", "BD-42"],
   "verifySetClosed": ["BD-40"],
   "verifySetLeftOpen": [{"id": "BD-41", "reason": "gap bug BD-42 filed -- Stop control still 500s"}],
   "observedFailures": [{"test": "payment-refund-flow.test", "cause": "untracked file, no owning bead", "beadId": "BD-43"}],

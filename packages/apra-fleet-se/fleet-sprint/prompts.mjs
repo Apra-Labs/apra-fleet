@@ -756,6 +756,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
     }
     if (integFailures.length > 0) {
         lines.push(
+            'An unrelated bug an integration run came across does not count as a failure; it has its own bead. ' +
             `Integration tests FAILED in ${integFailures.length} cycle(s): ` +
             integFailures.map((d) => `C${d.cycle} (bugsFiled: ${d.bugsFiled.join(', ') || 'none'}): ${d.notes}`).join(' | ')
         );

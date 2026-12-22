@@ -225,8 +225,9 @@ later leave an earlier assigned bead OPEN (a legitimate skip or a failure), chec
 for a later assigned bead sharing its `streak` value -- tasks in the same lane were planned
 as one dependent increment. If one shares it, do NOT claim that later bead: stop, and
 return VERIFY listing what you closed and why you stopped (this is a legal early VERIFY,
-see Step 3) -- or BLOCKED when a block is why the earlier bead is open. A later assigned bead in a DIFFERENT lane, or with no `streak` shared with the
-skipped one, is unaffected -- keep working it normally; your assignment may bundle several
+see Step 3) -- or BLOCKED when a block is why the earlier bead is open. A later assigned
+bead in a DIFFERENT lane, or with no `streak` shared with the skipped one, is unaffected --
+keep working it normally; your assignment may bundle several
 independent lanes into one session.
 
 If an assigned id turns out to HAVE OPEN CHILDREN (`bd list --parent <id> --json` -- no

@@ -12,13 +12,16 @@
       "description": "How many of the features you were handed you closed this run."
     },
     "issuesCreated": {
-      "type": "number"
+      "type": "number",
+      "description": "How many new bugs you filed for the features and verify-set beads you were handed; out-of-scope bugs are not counted."
     },
     "passed": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "false only when a feature or verify-set bead you were handed failed, or when you stopped before testing them; it is reported to the final review as a failed run. An inconclusive bead, or a bug filed for something outside your handed scope, leaves it true."
     },
     "bugsFiled": {
       "type": "array",
+      "description": "Ids of the new bugs filed for the features and verify-set beads you were handed; [] when there are none. A bug filed under a verify-set bead counts as a failed verification and sends that bead back to development. Out-of-scope bugs go in observedFailures instead.",
       "items": { "type": "string" }
     },
     "summary": {
@@ -52,12 +55,12 @@
         "type": "object",
         "required": ["test", "cause", "beadId"],
         "properties": {
-          "test": { "type": "string" },
-          "cause": { "type": "string" },
-          "beadId": { "type": "string" }
+          "test": { "type": "string", "description": "The failing test or file." },
+          "cause": { "type": "string", "description": "What causes it, as far as you know." },
+          "beadId": { "type": "string", "description": "The bead that tracks it: an existing one, or the one you filed." }
         }
       },
-      "description": "Out-of-scope test failures observed per integ-test-runner.md Step 1c, each cross-linked to an existing bead or a newly filed one. Optional for backward compatibility -- absent/omitted when no out-of-scope failures were observed."
+      "description": "Test failures you saw that do not belong to the beads you were handed, each tracked by a bead. They never make passed false. Omit it when there are none."
     }
   }
 }
