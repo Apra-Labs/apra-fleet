@@ -41,10 +41,18 @@ describe('validateNewTask', () => {
     });
 
     test('rejects bogus priority values', () => {
-        for (const priority of ['urgent', 'P99', '', 'p1', 'P1 ', ' P1', 'P1;rm -rf', undefined, null]) {
+        for (const priority of ['urgent', 'high', 'P99', 'P5', '5', '-1', '1.0', 'P1/P2', '', 'P1;rm -rf', undefined, null]) {
             const result = validateNewTask({ title: 'Safe title', description: 'Safe description.', priority });
             assert.strictEqual(result.ok, false, `expected priority ${JSON.stringify(priority)} to be rejected`);
             assert.match(result.reason, /priority/);
+        }
+    });
+
+    test('normalises harmless spellings of a priority to the P0-P4 form', () => {
+        for (const [priority, expected] of [['p1', 'P1'], ['1', 'P1'], ['0', 'P0'], [' P3 ', 'P3'], ['P4\n', 'P4']]) {
+            const result = validateNewTask({ title: 'Safe title', description: 'Safe description.', priority });
+            assert.strictEqual(result.ok, true, `expected priority ${JSON.stringify(priority)} to be accepted: ${result.reason}`);
+            assert.strictEqual(result.priority, expected);
         }
     });
 

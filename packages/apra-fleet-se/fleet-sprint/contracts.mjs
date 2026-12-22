@@ -821,12 +821,22 @@ export const finalVerdict = {
         // touches bd itself). Optional so a clean PASS needs no boilerplate.
         newTasks: {
             type: 'array',
+            description: 'Follow-up work for the next sprint, one task per distinct finding, on PASS as well as FAIL. A finding that is only in notes never reaches the backlog.',
             items: {
                 type: 'object',
                 properties: {
-                    title: { type: 'string' },
-                    description: { type: 'string' },
-                    priority: { type: 'string' },
+                    title: {
+                        type: 'string',
+                        description: "One line of plain text: letters, digits, spaces and . , : ; ! ? ( ) ' _ + / [ ] -. Put commands and code in description.",
+                    },
+                    description: {
+                        type: 'string',
+                        description: 'What is wrong or missing and what done looks like, naming the files or tests.',
+                    },
+                    priority: {
+                        type: 'string',
+                        description: 'P0 (most urgent) to P4, written exactly like that. Any other value, such as "high", means the task is not filed.',
+                    },
                 },
                 required: ['title', 'description', 'priority'],
             },

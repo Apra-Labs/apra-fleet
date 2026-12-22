@@ -145,13 +145,15 @@
         "properties": {
           "title": {
             "type": "string",
-            "description": "Plain text only: letters, digits, space, and . , : ; ! ? ( ) ' _ / [ ] - -- nothing else. No backticks, double quotes, $, or backslash (the title is interpolated into a shell command downstream). Do NOT wrap a command/flag/filename in backticks here -- write it plain (e.g. \"Surface the service registration mode in the status output\") or move the formatted detail into description instead, which has no such restriction. NOT enforced as a hard schema constraint here (deliberately no \"pattern\"): a single out-of-allowlist newTask title must never make ajv reject/retry the WHOLE structured verdict (verdict, notes, reopenIds, and the other newTasks) -- see validateNewTask() in fleet-sprint/runner.js, the actual (per-item, non-fatal) enforcement point, applied after parsing."
+            "description": "One line of plain text: letters, digits, spaces and . , : ; ! ? ( ) ' _ + / [ ] -. Write commands, flags and file names plain here and put formatted detail in description. A title containing other characters, such as a double quote, $, # or a backslash, may not be filed as a task; the finding survives only as a note on the parent bead."
           },
           "description": {
-            "type": "string"
+            "type": "string",
+            "description": "What is wrong or missing and what done looks like, naming the files or tests. No character limits; commands and code belong here."
           },
           "priority": {
-            "type": "string"
+            "type": "string",
+            "description": "P0 (most urgent) to P4, written exactly like that. A task at or above the sprint's goal priority is worked in this sprint; a lower one is left for a later sprint. Any other value, such as \"high\", means the task is not filed."
           }
         }
       }
