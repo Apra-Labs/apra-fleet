@@ -216,7 +216,8 @@ export async function runReplanPhase({
     });
     const scopedPlannerOk = scopedPlannerOutcome.ok;
     if (scopedPlannerOk) {
-        log(`Scoped Replan Planner: ${scopedPlannerOutcome.value}`);
+        const { value } = scopedPlannerOutcome;
+        log(`Scoped Replan Planner: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
         // A planner finding only an operator can settle is routed exactly as
         // in phases/plan.mjs: a separate decision bead, the work bead set
         // aside (never labelled human). No decision: no bd call runs here.

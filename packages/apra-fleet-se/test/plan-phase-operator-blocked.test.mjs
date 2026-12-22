@@ -4,6 +4,7 @@ import { runPlanPhase } from '../fleet-sprint/phases/plan.mjs';
 import { extractContestedBeadIds as realExtract } from '../fleet-sprint/newtask-text.mjs';
 import { createRecordingCtx } from './helpers/dispatch-role-harness.mjs';
 import { SprintBlockedOnOperatorError, SprintPlanRejectedError } from '../fleet-sprint/errors.mjs';
+import { AgentOutputError, AgentDispatchError, CancelledError } from '@apralabs/apra-fleet-workflow';
 
 // The Plan phase driven directly (real dispatchRole engine over a recording
 // ctx): a BLOCKED planner stops the loop and routes to a decision; contested
@@ -167,4 +168,49 @@ test('plan-cap exhaustion: a finding on a feature held by an open decision does 
     const { out, err } = await exhaustPlanRounds([finding('x-feature'), finding('x-1')], { scope: [...SCOPE, allBeads[2]], allBeads });
     assert.ok(!err, err && err.stack);
     assert.deepEqual(out.planCapDeferredIds, ['x-1']);
+});
+
+// A planner whose reply never validates did its real work in beads all the
+// same: the plan goes on to review on the reply text, and is never planned
+// again or failed over the JSON.
+const invalidReplies = (texts, err) => (entry) => {
+    for (const t of texts) entry.options.onInvalidOutput(t);
+    throw err;
+};
+const okVerdict = { verdict: 'APPROVED', notes: 'ok', taskAssignments: [] };
+
+test('planner JSON still malformed after repairs: logged, planned once, and the plan goes to review', async () => {
+    const h = harness({
+        responses: [invalidReplies(['Planned 3 tasks.', '{"status": "DONE"}', '{"notes": 1}'], new AgentOutputError('validation failed after 3 attempt(s)')), okVerdict],
+        scope: SCOPE,
+    });
+    const out = await h.run();
+    assert.equal(out.lastVerdict.verdict, 'APPROVED');
+    assert.equal(h.rec.dispatches.length, 2, 'one planner dispatch, one plan-reviewer dispatch');
+    assert.ok(h.rec.logs.some((l) => l.startsWith('WARN: Planner:') && l.includes('continuing with its reply text (3 replies)')), h.rec.logs.join('\n'));
+});
+
+test('planner whose repair round fails to dispatch: its first reply is used, the planning is not repeated', async () => {
+    const h = harness({
+        responses: [invalidReplies(['Planned 3 tasks.'], new AgentDispatchError('dispatch failed', { details: { reason: 'inactivity_timeout' } })), okVerdict],
+        scope: SCOPE,
+    });
+    assert.equal((await h.run()).lastVerdict.verdict, 'APPROVED');
+    assert.equal(h.rec.dispatches.length, 2);
+});
+
+test('planner BLOCKED in a reply that never validated is still honoured from the text', async () => {
+    const h = harness({
+        responses: [invalidReplies([`Stopped. {"status": "BLOCKED", "notes": ${JSON.stringify(NOTES)}, "taskIds": "none"}`], new AgentOutputError('invalid'))],
+        scope: SCOPE,
+    });
+    await assert.rejects(h.run(), (err) => err instanceof SprintBlockedOnOperatorError && err.question === NOTES);
+});
+
+test('control: a planner dispatch that never replied is retried, and a cancelled repair round is not swallowed', async () => {
+    const retried = harness({ responses: [new AgentDispatchError('dispatch failed', { details: { reason: 'empty_response' } }), { status: 'OK', notes: 'Planned.' }, okVerdict], scope: SCOPE });
+    await retried.run();
+    assert.equal(retried.rec.dispatches.length, 3, 'planner, planner again, plan-reviewer');
+    const cancelled = harness({ responses: [invalidReplies(['Planned.'], new CancelledError('stop'))], scope: SCOPE });
+    await assert.rejects(cancelled.run(), CancelledError);
 });

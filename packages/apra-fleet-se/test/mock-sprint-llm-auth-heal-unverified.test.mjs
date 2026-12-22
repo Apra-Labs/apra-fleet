@@ -94,7 +94,7 @@ test('mock sprint: control -- a provision_llm_auth that verifies (reason ok) hea
             plannerHandler: async () => {
                 plannerCalls += 1;
                 if (plannerCalls === 1) return AUTH_FAILURE();
-                return { content: [{ text: 'Planned the epic: tasks exist for implementation and e2e tests.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Planned the epic: tasks exist for implementation and e2e tests.' }) }] };
             },
         });
 

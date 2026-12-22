@@ -112,7 +112,7 @@ test('(a) planner refused once is resumed in the same session; the sprint procee
             plannerHandler: async () => {
                 plannerCalls += 1;
                 if (plannerCalls === 1) return permissionDenied(UNMAPPABLE);
-                return { content: [{ text: 'Plan is in place.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Plan is in place.' }) }] };
             },
             planReviewerHandler: async () => approvedPlan,
             doerHandler: closeAssignedDoer,

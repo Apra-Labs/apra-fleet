@@ -27,8 +27,9 @@ Your dispatch prompt must supply (or point you at):
   that may carry tier `premium` (see "Premium cap" in Step 3). No such line = no cap.
 
 **Missing-input behavior**: if there are no open sprint goals/features/bugs in beads AND
-no `requirementsFile` was supplied, do NOT invent scope. Stop and report back to the
-orchestrator that planning has no input to work from -- do not create speculative issues.
+no `requirementsFile` was supplied, do NOT invent scope and do not create speculative
+issues. Return `status: "BLOCKED"` with `notes` saying what input is missing. BLOCKED stops
+planning and puts your `notes` to an operator, so use it only when you cannot plan at all.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
@@ -492,7 +493,7 @@ Also check each open feature:
   coverage number (see Step 3)? Not required for tiers set on qualitative KB signals
   alone or when `kb_stats` was unavailable.
 
-Fix any gaps, then confirm you are done.
+Fix any gaps, then return your result (see Output schema).
 
 ## Re-planning behaviour (when called again after prior work)
 
@@ -510,18 +511,15 @@ dependency edges), which `plan-reviewer` evaluates against its own Output schema
 
 In addition, return a structured result matching the sibling file
 `agents/schemas/planner-output.json`: `status` (`OK` or `BLOCKED`), `notes`, the
-`featureIds`/`taskIds` you created or updated this round, an optional `decision` (see
-"Needs an operator decision" below), and an optional `kb_captures`
-array (see Step 0.4) -- the engine does not read or apply this field for the planner
-role today, so always omit it or send `[]`. Example instance:
+`featureIds`/`taskIds` you created or updated this round, and an optional `decision` (see
+"Needs an operator decision" below). Example instance:
 
 ```json
 {
   "status": "OK",
   "notes": "Created 2 features, 6 tasks across 3 streak lanes; expected review rounds: 2.",
   "featureIds": ["BD-20", "BD-21"],
-  "taskIds": ["BD-22", "BD-23", "BD-24", "BD-25", "BD-26", "BD-27"],
-  "kb_captures": []
+  "taskIds": ["BD-22", "BD-23", "BD-24", "BD-25", "BD-26", "BD-27"]
 }
 ```
 

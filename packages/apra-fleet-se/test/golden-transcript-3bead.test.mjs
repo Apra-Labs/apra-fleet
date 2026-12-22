@@ -463,7 +463,7 @@ function build3BeadFleetApi(tempDir, epicBead, dispatchLog) {
             if (opts.agent === 'planner' && !isStreakAssignment) {
                 return {
                     content: [{
-                        text: 'Analyzed the Fleet Member API epic. Confirmed the three independent implementation tasks are well-formed and ready to develop.'
+                        text: JSON.stringify({ status: 'OK', notes: 'Analyzed the Fleet Member API epic. Confirmed the three independent implementation tasks are well-formed and ready to develop.' })
                     }]
                 };
             }

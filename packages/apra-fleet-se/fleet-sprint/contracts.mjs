@@ -606,10 +606,9 @@ const FALLBACK_doerReport = {
 // packages/apra-fleet-se/apra-pm/agents/schemas/planner-output.json. The
 // optional `decision` is the same NEEDS-DECISION request a doer or reviewer
 // returns (FALLBACK_decisionRequest): a planner finding only an operator can
-// settle. The planner dispatch itself carries no schema (its primary output
-// is the beads DAG), so phases/plan.mjs validates a returned report against
-// this contract before routing its decision (decisions.mjs
-// applyPlannerDecision). kb_captures is accepted and ignored, as before.
+// settle. A planner reply that never validates falls back to its text, so
+// decisions.mjs applyPlannerDecision validates the report again before routing
+// its decision.
 const FALLBACK_plannerReport = {
     $id: 'plannerReport',
     type: 'object',
@@ -619,7 +618,6 @@ const FALLBACK_plannerReport = {
         featureIds: { type: 'array', items: { type: 'string' } },
         taskIds: { type: 'array', items: { type: 'string' } },
         decision: FALLBACK_decisionRequest,
-        kb_captures: { type: 'array' },
     },
     required: ['status', 'notes'],
 };

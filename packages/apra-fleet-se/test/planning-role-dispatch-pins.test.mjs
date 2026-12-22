@@ -822,7 +822,7 @@ describe('planning-role dispatch: returnable verdicts', () => {
         );
     });
 
-    test('streak assignment returns a streaks grouping, and the planner ladders return free text', () => {
+    test('streak assignment returns a streaks grouping, and the planner ladders return the planner report', () => {
         assert.deepStrictEqual(streakAssignment.required, ['streaks'], 'Streak Assignment returns a schema-validated streaks grouping.');
         assert.strictEqual(streakAssignment.properties.streaks.type, 'array');
         assert.strictEqual(streakAssignment.properties.streaks.items.type, 'array');
@@ -836,16 +836,16 @@ describe('planning-role dispatch: returnable verdicts', () => {
             const { merged } = effectiveOpts(siteFor(pin.anchor));
             assert.strictEqual(
                 merged.get('schema') ?? null,
-                null,
-                'A planner dispatch returns free-text prose, not a structured verdict -- its real output is the mutated bead DAG.'
+                'plannerReport',
+                'A planner dispatch reports on the bead DAG it changed through the plannerReport schema.'
             );
         }
         const engagedPlannerDispatches = ENGINE_LADDER.dispatches.filter((pin) => pin.role.includes('planner'));
         for (const pin of engagedPlannerDispatches) {
             assert.strictEqual(
                 pin.schema,
-                null,
-                `${pin.name} returns free-text prose, not a structured verdict.`
+                'plannerReport',
+                `${pin.name} reports through the plannerReport schema.`
             );
         }
         assert.strictEqual(

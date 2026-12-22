@@ -325,7 +325,7 @@ function buildTranscriptFleetApi(tempDir, epicBead, dispatchLog) {
             if (opts.agent === 'planner' && !isStreakAssignment) {
                 return {
                     content: [{
-                        text: 'Analyzed the Fleet Member API epic. Confirmed the implementation task for registerMember is well-formed and ready to develop.'
+                        text: JSON.stringify({ status: 'OK', notes: 'Analyzed the Fleet Member API epic. Confirmed the implementation task for registerMember is well-formed and ready to develop.' })
                     }]
                 };
             }

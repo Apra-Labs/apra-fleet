@@ -813,10 +813,27 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 if (notice) dispatchedPrompt = `${dispatchedPrompt}\n\n${notice}`;
             }
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
-            const inFlight = agent(dispatchedPrompt, {
+            // policy.unvalidatedTextFallback: the role's real work is not in
+            // its reply, so once it HAS replied, a reply that never validates
+            // (or a repair round that fails to dispatch) resolves to the raw
+            // reply text instead of failing -- and so repeating -- the work.
+            const invalidReplies = [];
+            const dispatched = agent(dispatchedPrompt, {
                 ...options,
+                ...(policy.unvalidatedTextFallback ? { onInvalidOutput: (text) => invalidReplies.push(text) } : {}),
                 watchdogLease,
                 member_name: member,
+            });
+            const inFlight = !policy.unvalidatedTextFallback ? dispatched : dispatched.catch((err) => {
+                const fallsBack = invalidReplies.length > 0
+                    && (err instanceof AgentOutputError || err instanceof AgentDispatchError || err instanceof FleetTransportError);
+                if (!fallsBack) throw err;
+                ctx.log(
+                    `WARN: ${roleLabel}: the dispatch did its work but never returned a valid JSON result (${err.message}) -- ` +
+                    `continuing with its reply text (${invalidReplies.length} repl${invalidReplies.length === 1 ? 'y' : 'ies'}); ` +
+                    'a status or decision it reported is honoured only if it can be read from that text.'
+                );
+                return invalidReplies.join('\n\n');
             });
             // Raced against a client-side watchdog so a frozen-but-alive
             // member session can never leave this await silently hanging past

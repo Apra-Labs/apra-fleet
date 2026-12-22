@@ -665,9 +665,10 @@ function jsonObjectsIn(text) {
 
 /**
  * Reads the planner's structured result (planner-output.json) out of its
- * dispatch value. The planner dispatch has no schema (its primary output is
- * the beads DAG), so the value is usually the reply text with the JSON result
- * object somewhere in it; an already-parsed object is taken as is. Returns
+ * dispatch value: normally the validated object, taken as is. A planner whose
+ * reply never validated still counts as having planned (role-policies.mjs
+ * unvalidatedTextFallback), and then the value is its reply text, with the
+ * JSON result object possibly somewhere in it. For text, returns
  * the LAST object that carries a `decision` key, else the last object that
  * carries a `status`, else null. Never throws.
  *

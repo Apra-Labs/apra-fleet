@@ -571,6 +571,7 @@ function policy(role, spec) {
         agentType: spec.agentType ?? null,
         model: spec.model,
         schema: spec.schema ?? null,
+        unvalidatedTextFallback: spec.unvalidatedTextFallback === true,
         resumeArg: spec.resumeArg ?? null,
         bracket: spec.bracket,
         timeouts: spec.timeouts,
@@ -645,7 +646,10 @@ const planner = policy('planner', {
     member: roleMember('planner'),
     agentType: 'planner',
     model: fixedTier('planner'),
-    schema: null,
+    schema: 'plannerReport',
+    // The plan itself is in beads by the time the planner answers, so a reply
+    // that never becomes valid JSON must not cost the plan (dispatch-role.mjs).
+    unvalidatedTextFallback: true,
     resumeArg: roundSessionResume('planner'),
     bracket: bracketed(false, true),
     timeouts: budgets('DISPATCH_INACTIVITY_TIMEOUT_S', 'DISPATCH_TIMEOUT_S'),
@@ -756,7 +760,8 @@ const scopedReplanPlanner = policy('scoped-replan-planner', {
     // Its own tier key, so tierOverrides can pin the re-planner apart from
     // the planner (every preset gives it the planner's tier).
     model: fixedTier('re-planner'),
-    schema: null,
+    schema: 'plannerReport',
+    unvalidatedTextFallback: true,
     // A scoped re-plan is a fresh, single-purpose instruction: it carries the
     // reviewer's scope in its own prompt and must not inherit the interactive
     // planner's (or anyone else's) stored session on this member.

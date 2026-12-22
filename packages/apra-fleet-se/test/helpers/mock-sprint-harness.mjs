@@ -1811,7 +1811,7 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                 }
                 return {
                     content: [{
-                        text: 'Analyzed the Fleet Member API epic. Ensured tasks exist for implementation and for e2e tests covering registerMember and listMembers.'
+                        text: JSON.stringify({ status: 'OK', notes: 'Analyzed the Fleet Member API epic. Ensured tasks exist for implementation and for e2e tests covering registerMember and listMembers.' })
                     }]
                 };
             }

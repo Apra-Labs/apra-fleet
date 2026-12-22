@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, CancelledError, BudgetExceededError } from '@apralabs/apra-fleet-workflow';
 
 import {
-    planReviewerVerdict,
+    plannerReport, planReviewerVerdict,
     streakAssignment,
     reviewerVerdict,
     doerReport,
@@ -113,6 +113,7 @@ export const DISPATCH_INACTIVITY_TIMEOUT_S = 6161;
 
 /** The real schema objects, keyed by the name role-policies.mjs records. */
 export const SCHEMAS = Object.freeze({
+    plannerReport,
     planReviewerVerdict,
     streakAssignment,
     reviewerVerdict,

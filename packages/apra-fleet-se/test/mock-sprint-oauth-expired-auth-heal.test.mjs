@@ -40,7 +40,7 @@ test('mock sprint: expired-OAuth planner failure -> exactly one provision_llm_au
             plannerHandler: async () => {
                 plannerCalls += 1;
                 if (plannerCalls === 1) return authFailure();
-                return { content: [{ text: 'Planned the epic: tasks exist for implementation and e2e tests.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Planned the epic: tasks exist for implementation and e2e tests.' }) }] };
             },
         });
         assert.equal(healCalls, 1, `expected exactly one provision_llm_auth call, got ${healCalls}`);

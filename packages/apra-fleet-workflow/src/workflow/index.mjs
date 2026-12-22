@@ -381,6 +381,10 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
  *   callback is caught and never breaks the dispatch. (apra-fleet-eft.78.3)
+ * @property {(text: string) => void} [onInvalidOutput]
+ *   Optional best-effort callback, only with `schema`: invoked with each reply that failed
+ *   validation, as the member wrote it. Lets a caller whose member did its real work elsewhere
+ *   fall back to the text when every repair fails. A throwing callback never breaks the dispatch.
  * @property {(toolErrors: object, meta: { member?: string, agent?: string }) => void} [onToolErrors]
  *   Optional best-effort callback invoked with execute_prompt's structuredContent.toolErrors
  *   (the member's tool-call errors during the dispatch; see ToolErrorsReport in
@@ -1630,13 +1634,21 @@ export class FleetWorkflow extends EventEmitter {
                         return hasStructuredResponse ? structured.response : text;
                     }
 
-                    const extraction = extractStructuredOutput(hasStructuredResponse ? structured.response : text, compiledSchema);
+                    const replyText = hasStructuredResponse ? structured.response : text;
+                    const extraction = extractStructuredOutput(replyText, compiledSchema);
                     if (extraction.ok) {
                         this.emit('activity:end', { ...activityMeta, duration, success: true, usage: result.usage, cost, output: JSON.stringify(extraction.parsed, null, 2) });
                         return extraction.parsed;
                     }
 
                     const errorsText = summarizeExtractionAttempts(extraction.attempts);
+                    if (typeof opts.onInvalidOutput === 'function') {
+                        try {
+                            opts.onInvalidOutput(replyText);
+                        } catch (cbErr) {
+                            console.error(`[Agent onInvalidOutput] callback threw (non-fatal): ${cbErr && cbErr.message ? cbErr.message : cbErr}`);
+                        }
+                    }
 
                     if (attempt < maxRepairs) {
                         // Bounded repair: re-dispatch to the SAME member with

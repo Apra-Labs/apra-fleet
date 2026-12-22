@@ -626,3 +626,17 @@ describe('the repair prompt lists every validation error, bounded', () => {
         assert.ok(errors.length < 2400, `errors section is ${errors.length} characters`);
     });
 });
+
+describe('onInvalidOutput hands the caller each reply that failed validation', () => {
+    test('called once per invalid reply, in order; not for the valid one; a throwing callback is harmless', async () => {
+        const replies = ['prose only', '{"value": 1}', '{"value": "ok"}'];
+        const wf = new FleetWorkflow(createMockFleetApi(async () => ({ content: [{ text: replies.shift() }], usage: { total_tokens: 5 } })));
+        const seen = [];
+        const result = await wf.agent('p', {
+            member_name: KNOWN_MEMBER, schema: SCHEMA,
+            onInvalidOutput: (text) => { seen.push(text); throw new Error('callback bug'); },
+        });
+        assert.deepStrictEqual(result, { value: 'ok' });
+        assert.deepStrictEqual(seen, ['prose only', '{"value": 1}']);
+    });
+});

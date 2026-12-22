@@ -83,7 +83,7 @@ export const PLANNING_ENGINE_DISPATCHES = [
         pushBeads: true,
         watchdog: true,
         watchdogLabel: 'Plan (interactive)',
-        schema: null,
+        schema: 'plannerReport',
         // 'call-site': the engine passes through whatever the runner's
         // per-round session lookup handed it (roundSessions.resumeArgFor).
         resume: 'call-site',
@@ -103,7 +103,7 @@ export const PLANNING_ENGINE_DISPATCHES = [
         pushBeads: true,
         watchdog: true,
         watchdogLabel: `Plan (resume, max_turns=${EXECUTE_PROMPT_MAX_TURNS})`,
-        schema: null,
+        schema: 'plannerReport',
         resume: true,
     },
     {
@@ -160,7 +160,7 @@ export const PLANNING_ENGINE_DISPATCHES = [
         pushBeads: true,
         watchdog: true,
         watchdogLabel: 'Scoped Replan Plan (interactive)',
-        schema: null,
+        schema: 'plannerReport',
         resume: false,
     },
     {
@@ -178,7 +178,7 @@ export const PLANNING_ENGINE_DISPATCHES = [
         pushBeads: true,
         watchdog: true,
         watchdogLabel: 'Scoped Replan Plan (resume)',
-        schema: null,
+        schema: 'plannerReport',
         resume: true,
     },
     {
