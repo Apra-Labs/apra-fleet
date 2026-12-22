@@ -89,14 +89,13 @@ test('an EMPTY findings array is the explicit plan-wide signal, not a fallback t
     assert.deepStrictEqual(contested, [], 'empty findings must yield an empty (whole-plan) contested set');
 });
 
-test('findings ids are intersected with taskAssignments and keep taskAssignments order', () => {
+test('findings on several tasks keep taskAssignments order', () => {
     const contested = extractContestedBeadIds({
         verdict: 'CHANGES_NEEDED',
         notes: '',
         findings: [
-            // Declared out of order, plus one id that is not in scope at all.
+            // Declared out of order.
             { id: 'BD-7', kind: 'scope_creep', detail: 'Grew past its lane.' },
-            { id: 'BD-999', kind: 'other', detail: 'Not part of this plan at all.' },
             { id: 'BD-14', kind: 'dependency_wiring', detail: 'Blocks edge points the wrong way.' },
         ],
         taskAssignments: TASKS,
@@ -123,7 +122,24 @@ test('a contested set spanning every task id is preserved through the structured
     assert.equal(contested.length, TASKS.length, 'whole-plan contested must remain detectable by length');
 });
 
-test('malformed findings entries are ignored rather than throwing', () => {
+test('a finding that is not on a known task makes the whole verdict plan-wide', () => {
+    // Deferring only the task finding next to it would drop the objection and
+    // send the unapproved plan to Develop.
+    const contestedFor = (...ids) => extractContestedBeadIds({
+        verdict: 'CHANGES_NEEDED',
+        notes: '',
+        findings: ids.map((id) => ({ id, kind: 'coverage', detail: 'd' })),
+        taskAssignments: TASKS,
+    }, { nonBlockingIds: ['BD-HELD'] });
+
+    assert.deepStrictEqual(contestedFor('BD-1', 'BD-14'), [], 'feature + task');
+    assert.deepStrictEqual(contestedFor('plan', 'BD-14'), [], 'plan + task');
+    assert.deepStrictEqual(contestedFor('BD-999'), [], 'unknown id');
+    assert.deepStrictEqual(contestedFor('BD-14'), ['BD-14'], 'task only');
+    assert.deepStrictEqual(contestedFor('BD-HELD', 'BD-14'), ['BD-14'], 'an operator-held bead is non-blocking');
+});
+
+test('findings entries without a usable id are plan-wide, not ignored, and never throw', () => {
     const contested = extractContestedBeadIds({
         verdict: 'CHANGES_NEEDED',
         notes: 'BD-22 is the real problem here.',
@@ -131,7 +147,7 @@ test('malformed findings entries are ignored rather than throwing', () => {
         taskAssignments: TASKS,
     });
 
-    assert.deepStrictEqual(contested, ['BD-22']);
+    assert.deepStrictEqual(contested, []);
 });
 
 test('the deprecated notes fallback keeps its non-identifier boundary rule', () => {

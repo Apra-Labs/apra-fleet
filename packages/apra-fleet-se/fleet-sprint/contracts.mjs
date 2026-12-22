@@ -432,7 +432,8 @@ const FALLBACK_planReviewerVerdict = {
         // be routed to the beads it concerns WITHOUT scanning free-text notes
         // for literal bead ids (the job extractContestedBeadIds does today in
         // fleet-sprint/newtask-text.mjs; retiring that scraper is a separate
-        // task). An EMPTY array is meaningful -- it is the explicit
+        // task). A finding on a feature, `plan` or an unknown id is plan-wide.
+        // An EMPTY array is meaningful -- it is the explicit
         // "plan-wide objection, no individual bead named" signal, which is the
         // same thing the prose scan expressed by matching no id. An ABSENT
         // field is schema-valid and means "this verdict predates the findings
@@ -444,7 +445,7 @@ const FALLBACK_planReviewerVerdict = {
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string' },
+                    id: { type: 'string', minLength: 1 },
                     kind: {
                         type: 'string',
                         enum: [

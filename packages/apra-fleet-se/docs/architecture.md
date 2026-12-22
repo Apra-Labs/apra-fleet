@@ -1664,7 +1664,9 @@ The approach was a strangler-fig extraction, not a rewrite:
   array on `CHANGES_NEEDED` is the explicit "the objection is plan-wide,
   names no individual bead" signal, distinct from a verdict that predates
   the field entirely (no `findings` key at all), which callers still fall
-  back to reading `notes` for. This replaced `extractContestedBeadIds`'s
+  back to reading `notes` for. A finding on anything but a known task (a
+  feature, `plan`, an unknown id) is plan-wide too, whatever other findings
+  sit next to it: the plan is rejected, never partly deferred. This replaced `extractContestedBeadIds`'s
   prose-scraping of `notes` to find contested bead ids -- contested-bead
   routing now reads `findings` directly instead of pattern-matching
   free text, and `newtask-text.mjs` carries the translation from a

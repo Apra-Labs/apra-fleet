@@ -34,12 +34,17 @@
  *
  * PRIMARY CHANNEL (structured): the plan-reviewer contract carries an optional
  * per-bead `findings` array of `{ id, kind, detail }`. When it is PRESENT the
- * contested set is read from it directly -- no text scanning at all. Per the
- * contract, an EMPTY findings array is the explicit "the objection is
- * plan-wide and names no individual bead" signal, so an empty array yields an
- * empty contested set, which the caller already treats as whole-plan
- * contested. `findings` ids are still intersected with `taskAssignments`, so
- * this function keeps returning a SUBSET of the in-scope task ids in
+ * contested set is read from it directly -- no text scanning at all. An EMPTY
+ * contested set is what the caller treats as whole-plan contested, and it is
+ * returned in two cases:
+ *   - `findings` is empty: the contract's explicit plan-wide signal;
+ *   - any finding is not on a known task (a feature, `plan`, an unknown or
+ *     missing id). Such an objection cannot be settled by deferring tasks, so
+ *     returning only the task findings next to it would drop it and send an
+ *     unapproved plan to Develop. A feature is deliberately not mapped to its
+ *     own tasks: a coverage or missing-test finding is about work that is in
+ *     no task yet.
+ * Otherwise the result is a SUBSET of the in-scope task ids, in
  * taskAssignments order -- exactly what the notes scan returned.
  *
  * FALLBACK CHANNEL (deprecated prose scan): a verdict produced against the
@@ -49,9 +54,12 @@
  * selects the fallback, which is why the two cases cannot be conflated.
  *
  * @param {{ notes?: string, findings?: Array<{ id?: string }>, taskAssignments?: Array<{ id?: string }> }} verdict
+ * @param {{ nonBlockingIds?: Iterable<string> }} [opts] ids held for an
+ *   operator decision: a finding on one is non-blocking, so it never makes the
+ *   verdict plan-wide
  * @returns {string[]} the subset of taskAssignments ids the verdict calls out
  */
-export function extractContestedBeadIds(verdict) {
+export function extractContestedBeadIds(verdict, { nonBlockingIds = [] } = {}) {
     if (!verdict || !Array.isArray(verdict.taskAssignments)) {
         return [];
     }
@@ -60,11 +68,9 @@ export function extractContestedBeadIds(verdict) {
         .filter((id) => typeof id === 'string' && id.length > 0);
 
     if (Array.isArray(verdict.findings)) {
-        const namedIds = new Set(
-            verdict.findings
-                .map((f) => f && f.id)
-                .filter((id) => typeof id === 'string' && id.length > 0)
-        );
+        const namedIds = new Set(verdict.findings.map((f) => f && f.id));
+        const known = new Set([...allIds, ...nonBlockingIds]);
+        if ([...namedIds].some((id) => !known.has(id))) return [];
         return allIds.filter((id) => namedIds.has(id));
     }
 

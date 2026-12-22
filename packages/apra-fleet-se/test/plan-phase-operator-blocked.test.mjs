@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runPlanPhase } from '../fleet-sprint/phases/plan.mjs';
+import { extractContestedBeadIds as realExtract } from '../fleet-sprint/newtask-text.mjs';
 import { createRecordingCtx } from './helpers/dispatch-role-harness.mjs';
 import { SprintBlockedOnOperatorError, SprintPlanRejectedError } from '../fleet-sprint/errors.mjs';
 
@@ -24,7 +25,7 @@ function fakeBd() {
     return { commands, command };
 }
 
-function harness({ responses, scope, decisionWait = null, sprintState = {}, allBeads = null }) {
+function harness({ responses, scope, decisionWait = null, sprintState = {}, allBeads = null, extract = null }) {
     const { ctx, rec } = createRecordingCtx({ responses });
     const bd = fakeBd();
     const logs = [];
@@ -41,8 +42,8 @@ function harness({ responses, scope, decisionWait = null, sprintState = {}, allB
         verifySetThisCycle: [], roundSessions: { resumeArgFor: () => false, record() {} },
         pendingRejectedNewTasks: [],
         resolveSettleShell: async () => '', parseBdJson: (raw) => JSON.parse(raw || '[]'),
-        extractContestedBeadIds: (v) => (v && Array.isArray(v.taskAssignments)
-            ? v.taskAssignments.map((a) => a.id).filter((id) => String(v.notes || '').includes(id)) : []),
+        extractContestedBeadIds: extract || ((v) => (v && Array.isArray(v.taskAssignments)
+            ? v.taskAssignments.map((a) => a.id).filter((id) => String(v.notes || '').includes(id)) : [])),
         reconcilePendingRejectedNewTasks: (p) => p, stageCommandBodyMemberSide: async () => '/tmp/n.txt',
         updateDashboard: async () => {},
         bdListScoped: async () => scope.map((b) => ({ ...b })),
@@ -125,4 +126,45 @@ test('planner BLOCKED that carries a decision while other work is unheld does no
     assert.equal(h.rec.dispatches.length, 2, 'planner, then plan-reviewer');
     assert.equal(h.bd.commands.filter((c) => c.startsWith('bd create')).length, 1, 'the decision is still filed once');
     assert.ok(h.logs.some((l) => l.includes('planning continues with the rest')), h.logs.join('\n'));
+});
+
+// Plan-cap exhaustion with the real extractContestedBeadIds: a finding on
+// anything but a known task (x-1..x-3) must block Develop, whatever else is
+// in `findings`.
+const finding = (id) => ({ id, kind: 'coverage', detail: `objection on ${id}` });
+async function exhaustPlanRounds(findings, opts = {}) {
+    const verdict = changesNeeded([], findings);
+    const h = harness({ responses: ['p1', verdict, 'p2', verdict, 'p3', verdict], scope: SCOPE, extract: realExtract, ...opts });
+    const outcome = await h.run().then((out) => ({ out }), (err) => ({ err }));
+    return { ...outcome, deferred: h.bd.commands.filter((c) => c.includes('--status=deferred') && c.startsWith('bd update')) };
+}
+
+for (const [name, ids] of [
+    ['feature + task', ['x-feature', 'x-1']],
+    ['plan + task', ['plan', 'x-1']],
+    ['unknown id + task', ['x-999', 'x-1']],
+    ['feature only', ['x-feature']],
+    ['unknown id only', ['x-999']],
+]) {
+    test(`plan-cap exhaustion, ${name}: the plan is rejected and nothing is deferred`, async () => {
+        const { err, deferred } = await exhaustPlanRounds(ids.map(finding));
+        assert.ok(err instanceof SprintPlanRejectedError, `expected a plan rejection, got ${err ? err.stack : 'a plan that went on to Develop'}`);
+        assert.deepEqual(deferred, []);
+        assert.deepEqual(err.details.findings.map((f) => f.id), ids, 'the objections stay on the error');
+    });
+}
+
+test('plan-cap exhaustion, task only: that task is deferred and the plan proceeds', async () => {
+    const { out, err, deferred } = await exhaustPlanRounds([finding('x-1')]);
+    assert.ok(!err, err && err.stack);
+    assert.deepEqual(out.planCapDeferredIds, ['x-1']);
+    assert.equal(deferred.length, 1);
+});
+
+test('plan-cap exhaustion: a finding on a feature held by an open decision does not make a task finding plan-wide', async () => {
+    const allBeads = [...SCOPE, { id: 'x-feature', status: 'open', dependencies: [] },
+        { id: 'x-dec', status: 'deferred', issue_type: 'decision', labels: ['human'], dependencies: [{ depends_on_id: 'x-feature', type: 'discovered-from' }] }];
+    const { out, err } = await exhaustPlanRounds([finding('x-feature'), finding('x-1')], { scope: [...SCOPE, allBeads[2]], allBeads });
+    assert.ok(!err, err && err.stack);
+    assert.deepEqual(out.planCapDeferredIds, ['x-1']);
 });

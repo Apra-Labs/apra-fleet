@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
     collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideItems, formatSetAsideStallMessage,
     DEPLOY_SET_ASIDE_ID, SET_ASIDE_CARRY_OVER_EXIT, closedWorkThisRun, buildSetAsideCarryOver,
-    formatCarryOverNotes, applyCarryOverVerdictGate,
+    buildPlanRejectedCarryOver, formatCarryOverNotes, applyCarryOverVerdictGate,
 } from '../fleet-sprint/set-aside.mjs';
 import { buildSprintPrBody as buildSprintPrBodyParts } from '../fleet-sprint/pr-body.mjs';
 
@@ -132,4 +132,13 @@ test('carry-over of only the set-aside deploy names it but leaves the verdict to
     const out = applyCarryOverVerdictGate({ verdict: 'PASS', notes: '' }, carryOver);
     assert.equal(out.verdict, 'PASS');
     assert.ok(out.notes.includes('deploy -- permissions (first seen C1)'), out.notes);
+});
+
+test('plan-rejected carry-over: a finding on a feature or on the plan is named even though no carried bead has that id', () => {
+    const findings = [{ id: 't-1', detail: 'too large' }, { id: 'f-1', detail: 'no test task' }, { id: 'plan', detail: 'a goal is not covered' }];
+    const notes = formatCarryOverNotes(buildPlanRejectedCarryOver({ where: 'Plan C2', cycle: 2, contestedIds: ['t-1'], closedIds: ['w-1'], findings }));
+    assert.ok(notes.includes('t-1 -- plan-reviewer finding: too large'), notes);
+    assert.ok(notes.includes('f-1: no test task; plan: a goal is not covered'), notes);
+    const taskOnly = formatCarryOverNotes(buildPlanRejectedCarryOver({ where: 'Plan C2', cycle: 2, contestedIds: ['t-1'], closedIds: ['w-1'], findings: findings.slice(0, 1) }));
+    assert.ok(!taskOnly.includes('Findings on the plan itself'), taskOnly);
 });
