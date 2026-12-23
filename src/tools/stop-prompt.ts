@@ -54,5 +54,8 @@ export async function stopPrompt(input: StopPromptInput): Promise<string> {
   if (pid !== undefined) {
     return `🛑 Agent "${agent.friendlyName}" stopped (killed PID ${pid}).`;
   }
+  if (running) {
+    return `\u{1F6D1} Agent "${agent.friendlyName}" stopped (no process to kill was known yet; the current run will not launch anything more).`;
+  }
   return `🛑 Agent "${agent.friendlyName}" stopped (no active session was running).`;
 }
