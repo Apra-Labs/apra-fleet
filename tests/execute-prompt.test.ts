@@ -3225,7 +3225,7 @@ describe('execute_prompt: typed failures carry a known sessionId', () => {
     expect(isKnownSession(member.id, 'sess-D')).toBe(true);
   });
 
-  it('no session_id in output -> no sessionId field and nothing recorded', async () => {
+  it('no session_id in output -> the id passed to the CLI is returned and recorded', async () => {
     const member = makeTestAgent({ friendlyName: 'typed-fail-nosid' });
     addAgent(member);
     mockExecCommand
@@ -3235,6 +3235,9 @@ describe('execute_prompt: typed failures carry a known sessionId', () => {
 
     const result = await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5 });
     expect(result.structuredContent).toMatchObject({ isError: true, reason: 'max_turns_exhausted' });
-    expect(result.structuredContent).not.toHaveProperty('sessionId');
+    const launched = mockExecCommand.mock.calls.map(([cmd]) => /--session-id "([^"]+)"/.exec(cmd)?.[1]).find(Boolean);
+    expect(launched).toBeTruthy();
+    expect(result.structuredContent?.sessionId).toBe(launched);
+    expect(isKnownSession(member.id, launched!)).toBe(true);
   });
 });

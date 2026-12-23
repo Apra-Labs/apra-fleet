@@ -248,8 +248,13 @@ to `resume: true`; an explicit session-ID string never falls back this way (see 
 | Codex | Partial | `resume` command supported |
 | Copilot | None | Always starts fresh regardless of `resume` value |
 
-Session IDs are parsed from `execute_prompt` output and stored server-side per member.
-The output footer contains: `session: <sessionId>` when the provider supports it.
+**Resume by id, not with `true`.** Every dispatch that was launched returns its session id,
+also when it failed: hit `max_total_s` or `max_turns`, stalled, was stopped or cancelled, or
+crashed. It is in `structuredContent.sessionId`; a success also shows `session: <sessionId>` in
+the footer, and an error text says how to resume. To continue that work, pass the id as
+`resume: "<sessionId>"`. There is no id when nothing was launched, when the agent never
+started, or when a provider other than Claude was killed before it reported the id of a new
+session.
 
 ## Unattended Execution Modes
 

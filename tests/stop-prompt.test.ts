@@ -5,6 +5,8 @@ import { setStoredPid, clearStoredPid, getStoredPid } from '../src/utils/agent-h
 import { stopPrompt } from '../src/tools/stop-prompt.js';
 import { inFlightAgents, executePrompt } from '../src/tools/execute-prompt.js';
 import { writeStatusline } from '../src/services/statusline.js';
+import { isKnownSession } from '../src/services/known-sessions.js';
+import { serverVersion } from '../src/version.js';
 import type { SSHExecResult } from '../src/types.js';
 
 vi.mock('../src/services/statusline.js', () => ({
@@ -148,5 +150,97 @@ describe('stop_prompt busy-clear (T6)', () => {
 
     expect(resultText(result)).not.toContain('already running');
     expect(resultText(result)).toContain('done');
+  });
+});
+
+// GitHub #1005: the run a stop_prompt kills ends as a nonzero exit, which must
+// not look like a stale session or a passing fault that deserves a new run.
+describe('stop_prompt ends the running execute_prompt', () => {
+  let memberId: string;
+
+  beforeEach(() => {
+    backupAndResetRegistry();
+    vi.clearAllMocks();
+    mockExecCommand.mockReset();
+  });
+
+  afterEach(() => {
+    restoreRegistry();
+    if (memberId) {
+      inFlightAgents.delete(memberId);
+      clearStoredPid(memberId);
+    }
+  });
+
+  it.each([
+    ['resume left at its default, with a stored session', { resume: true as const }, { stdout: '', stderr: 'Terminated', code: 143 }],
+    ['resume=false, killed while the provider was overloaded', { resume: false as const }, { stdout: '', stderr: 'overloaded_error: 529', code: 143 }],
+    ['resume=false, the kill surfaces as a thrown error', { resume: false as const }, new Error('channel closed')],
+  ])('launches nothing more and returns the stopped session id: %s', async (_name, args, ending) => {
+    const member = makeTestAgent({ friendlyName: 'stopped-run', sessionId: 'stored-1', sessionServerVersion: serverVersion });
+    memberId = member.id;
+    addAgent(member);
+
+    const launches: string[] = [];
+    let end!: () => void;
+    mockExecCommand.mockImplementation((async (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+      if (onPid) {
+        launches.push(cmd);
+        if (launches.length > 1) return { stdout: JSON.stringify({ result: 'ran again' }), stderr: '', code: 0 };
+        setStoredPid(memberId, 7777);
+        onPid(7777);
+        return new Promise<SSHExecResult>((resolve, reject) => {
+          end = () => (ending instanceof Error ? reject(ending) : resolve(ending));
+        });
+      }
+      if (cmd.includes('7777')) end(); // the kill ends the run
+      return { stdout: '', stderr: '', code: 0 };
+    }) as any);
+
+    const run = executePrompt({ member_id: memberId, prompt: 'work', timeout_s: 60, ...args });
+    await vi.waitFor(() => expect(launches).toHaveLength(1));
+    await stopPrompt({ member_id: memberId });
+    const result = await run as any;
+
+    expect(launches).toHaveLength(1);
+    expect(result.structuredContent.isError).toBe(true);
+    const id = /--(?:session-id|resume) "([^"]+)"/.exec(launches[0])![1];
+    expect(result.structuredContent.sessionId).toBe(id);
+    expect(isKnownSession(memberId, id)).toBe(true);
+  }, 15_000);
+
+  it('a stop that arrives while a retry is waiting prevents that retry', async () => {
+    const member = makeTestAgent({ friendlyName: 'stopped-between' });
+    memberId = member.id;
+    addAgent(member);
+    const launches: string[] = [];
+    mockExecCommand.mockImplementation((async (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+      if (!onPid) return { stdout: '', stderr: '', code: 0 };
+      launches.push(cmd);
+      return { stdout: '', stderr: 'overloaded_error: 529', code: 1 };
+    }) as any);
+    const run = executePrompt({ member_id: memberId, prompt: 'work', resume: false, timeout_s: 60 });
+    await vi.waitFor(() => expect(launches).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 200)); // now in the pause before the retry
+    await stopPrompt({ member_id: memberId });
+    const result = await run as any;
+    expect(launches).toHaveLength(1);
+    expect(result.text).toContain('stopped by stop_prompt');
+    expect(result.structuredContent.sessionId).toBe(/--session-id "([^"]+)"/.exec(launches[0])![1]);
+  }, 15_000);
+
+  it('a stop does not carry over: the next run still gets its normal retry', async () => {
+    const member = makeTestAgent({ friendlyName: 'after-stop' });
+    memberId = member.id;
+    addAgent(member);
+    await stopPrompt({ member_id: memberId });
+    let launched = 0;
+    mockExecCommand.mockImplementation((async (_cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+      if (onPid && ++launched === 1) throw new Error('hiccup');
+      return { stdout: onPid ? JSON.stringify({ result: 'fine' }) : '', stderr: '', code: 0 };
+    }) as any);
+    const result = await executePrompt({ member_id: memberId, prompt: 'work', resume: false, timeout_s: 60 }) as any;
+    expect(launched).toBe(2);
+    expect(result.structuredContent.response).toBe('fine');
   });
 });
