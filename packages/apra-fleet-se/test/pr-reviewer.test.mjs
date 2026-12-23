@@ -1,5 +1,6 @@
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import Ajv from 'ajv';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -130,11 +131,13 @@ const GOOD = {
 };
 
 let sessionNumber = 0;
+const ajv = new Ajv({ strict: false }); // one for all calls, like the workflow engine
 /** A member that writes the same records as the real one. */
 function fakeMember({ answers, tools = GOOD, ids = null }) {
     const projectsDir = path.join(tmp, 'projects'); fs.mkdirSync(path.join(projectsDir, 'p'), { recursive: true });
     const calls = [];
     const agent = async (prompt, opts) => {
+        if (opts.schema) ajv.compile(opts.schema);
         const id = ids ? ids[calls.length] : `session-number-${++sessionNumber}`;
         calls.push({ prompt, opts, id });
         const at = new Date().toISOString();

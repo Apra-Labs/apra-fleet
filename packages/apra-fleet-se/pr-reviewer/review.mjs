@@ -13,7 +13,12 @@ const STEP_S = 5400; // the most that one step may take
 export const WRAP_UP_S = { review: 600, part: 400, check: 240 };
 const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 
-export const schemaOf = (role) => JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8'));
+const schemas = new Map();
+/** The same object every time: the engine refuses a second schema with an id that it knows. */
+export function schemaOf(role) {
+    if (!schemas.has(role)) schemas.set(role, JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8')));
+    return schemas.get(role);
+}
 export const show = (data) => Object.entries(data).map(([k, v]) => `${k}:\n${typeof v === 'string' ? v : JSON.stringify(v, null, 1)}`).join('\n\n');
 
 export function createSteps({ agent, ledger, projectsDir, limitMinutes, log = () => {}, now = Date.now, tier = 'premium' }) {
