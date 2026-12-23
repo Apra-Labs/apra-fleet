@@ -3,6 +3,7 @@ import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } fr
 import { addAgent } from '../src/services/registry.js';
 import { executePrompt, inFlightAgents, provisionedRemoteAgents, runningDispatches } from '../src/tools/execute-prompt.js';
 import { stopPrompt } from '../src/tools/stop-prompt.js';
+import { writeStatusline } from '../src/services/statusline.js';
 import { preflightCheck } from '../src/services/preflight-check.js';
 import { _resetKnownSessions, recordKnownSession } from '../src/services/known-sessions.js';
 import { getStallDetector } from '../src/services/stall/index.js';
@@ -224,6 +225,179 @@ describe('execute_prompt never launches after a stop, cancel or stall', () => {
     expect(launches).toHaveLength(0);
     expect(sc(r)).toMatchObject({ reason: 'dispatch_failed', dispatched: false });
     expect(sc(r)).not.toHaveProperty('sessionId');
+  });
+
+  it('a stall during setup launches nothing and says so', async () => {
+    add('setup-stall', { encryptedEnvVars: { ANTHROPIC_API_KEY: encryptPassword('k') } });
+    onLaunch();
+    strategy.writeSecretFile.mockImplementationOnce(async (name: string) => {
+      getStallDetector().getEntry(memberId)!.onStall!();
+      return `/home/u/${name}`;
+    });
+    const r = await run();
+    expect(launches).toHaveLength(0);
+    expect(sc(r)).toMatchObject({ isError: true, reason: 'stalled', dispatched: false });
+    expect(resultText(r as any)).toContain('before anything was launched');
+    expect(others.some((c) => c.includes('base64 -d'))).toBe(false); // no prompt written
+    expect(getStallDetector().getEntry(memberId)).toBeUndefined();
+    expect(inFlightAgents.has(memberId)).toBe(false);
+  });
+
+  // stop_prompt releases the member at once, so a new run can hold it while the
+  // stopped one is still unwinding.
+  describe('a stopped run leaves a newer run on the member alone', () => {
+    /** The member's shared prompt file; null when absent. */
+    let promptFile: string | null;
+    let killed: string[];
+    let finishNew: () => void;
+    let releaseOld: () => void;
+
+    /** Drives the member: the old run's launch (if any) fails overloaded; the new run's launch reports pid 9001 and waits. */
+    const drive = (oldLaunches: number) => {
+      promptFile = null;
+      killed = [];
+      strategy.execCommand.mockImplementation(async (cmd: string, _t?: number, _m?: number, onPid?: OnPid) => {
+        if (onPid) {
+          launches.push(cmd);
+          if (launches.length <= oldLaunches) return { code: 1, stdout: '', stderr: 'overloaded_error: 529' };
+          setStoredPid(memberId, 9001);
+          onPid(9001);
+          return new Promise<SSHExecResult>((resolve) => {
+            finishNew = () => { clearStoredPid(memberId); resolve({ ...OK, stdout: JSON.stringify({ result: 'new done' }) }); };
+          });
+        }
+        if (cmd.startsWith('kill -0 ')) return { ...OK, stdout: 'ALIVE' };
+        const written = /echo '([^']+)' \| base64 -d >+ *\.fleet-task\.md/.exec(cmd);
+        if (written) promptFile = Buffer.from(written[1], 'base64').toString();
+        else if (/rm -f \.fleet-task\.md/.test(cmd)) promptFile = null;
+        else if (cmd.includes('9001')) killed.push(cmd);
+        return OK;
+      });
+    };
+
+    /** Start the old run and hold it at the named point. */
+    const oldRunAt: Record<string, (extra?: any) => Promise<unknown>> = {
+      preflight: (extra) => {
+        const g = gate();
+        releaseOld = g.open;
+        vi.mocked(preflightCheck).mockImplementationOnce(async () => { await g.opened; return { ok: true } as any; });
+        drive(0);
+        return run(extra, { prompt: 'old work' });
+      },
+      'credential staging': (extra) => {
+        const g = gate();
+        releaseOld = g.open;
+        strategy.writeSecretFile.mockImplementationOnce(async (name: string) => { await g.opened; return `/home/u/${name}`; });
+        drive(0);
+        return run(extra, { prompt: 'old work' });
+      },
+      'overload pause': (extra) => {
+        releaseOld = () => { vi.advanceTimersByTime(6000); };
+        drive(1);
+        return run(extra, { prompt: 'old work' });
+      },
+    };
+    const points = Object.keys(oldRunAt);
+
+    const startOldAndStop = async (point: string, extra?: any) => {
+      add('two-runs', { encryptedEnvVars: { ANTHROPIC_API_KEY: encryptPassword('k') } });
+      const oldRun = oldRunAt[point](extra);
+      await vi.advanceTimersByTimeAsync(0);
+      await stopPrompt({ member_id: memberId });
+      return { oldRun }; // wrapped: returned bare, awaiting this would await the run
+    };
+    const startNew = async () => {
+      const newRun = run(undefined, { prompt: 'new work' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(promptFile).toContain('new work');
+      return { newRun };
+    };
+    const expectReleased = () => {
+      expect(inFlightAgents.has(memberId)).toBe(false);
+      expect(runningDispatches.has(memberId)).toBe(false);
+      expect(getStallDetector().getEntry(memberId)).toBeUndefined();
+      expect(promptFile).toBeNull();
+      expect([...vi.mocked(writeStatusline).mock.lastCall![0]!.values()]).toEqual(['idle']);
+    };
+
+    it.each(points)('stopped in %s, the new run still active', async (point) => {
+      const { oldRun } = await startOldAndStop(point);
+      const { newRun } = await startNew();
+      const entry = getStallDetector().getEntry(memberId);
+      expect(entry).toBeDefined();
+
+      releaseOld();
+      expect(sc(await oldRun).isError).toBe(true);
+
+      expect(promptFile).toContain('new work');
+      expect(inFlightAgents.has(memberId)).toBe(true);
+      expect(getStallDetector().getEntry(memberId)).toBe(entry);
+      expect(killed).toEqual([]);
+      expect(sc(await run()).reason).toBe('busy');
+
+      finishNew();
+      expect(sc(await newRun).response).toBe('new done');
+      expectReleased();
+    });
+
+    it.each(points)('stopped in %s, the new run already finished', async (point) => {
+      const { oldRun } = await startOldAndStop(point);
+      const { newRun } = await startNew();
+      finishNew();
+      await newRun;
+      releaseOld();
+      expect(sc(await oldRun).isError).toBe(true);
+      expectReleased();
+    });
+
+    it.each(points)('stopped in %s, no newer run: everything is cleaned up', async (point) => {
+      const { oldRun } = await startOldAndStop(point);
+      releaseOld();
+      expect(sc(await oldRun).isError).toBe(true);
+      expectReleased();
+    });
+
+    it('its own staged credential file is still removed', async () => {
+      const { oldRun } = await startOldAndStop('overload pause');
+      const own = strategy.writeSecretFile.mock.calls[0][0] as string;
+      const { newRun } = await startNew();
+      others.length = 0;
+      const before = strategy.execCommand.mock.calls.length;
+      releaseOld();
+      await oldRun;
+      expect(strategy.execCommand.mock.calls.slice(before).some((c) => /rm -f/.test(c[0]) && c[0].includes(own))).toBe(true);
+      finishNew();
+      await newRun;
+    });
+
+    it('a late cancel of it does not kill the new run', async () => {
+      const cancel = new AbortController();
+      const { oldRun } = await startOldAndStop('overload pause', { cancelSignal: cancel.signal });
+      const { newRun } = await startNew();
+      cancel.abort('esc');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(killed).toEqual([]);
+      releaseOld();
+      await oldRun;
+      finishNew();
+      await newRun;
+    });
+
+    it('a preflight failure of it does not release the new run', async () => {
+      add('two-runs-preflight');
+      drive(0);
+      const g = gate();
+      vi.mocked(preflightCheck).mockImplementationOnce(async () => { await g.opened; return { ok: false, code: 'offline', reason: 'offline' } as any; });
+      const oldRun = run();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await stopPrompt({ member_id: memberId })).toContain('will not launch anything more');
+      const { newRun } = await startNew();
+      g.open();
+      expect(sc(await oldRun).reason).toBe('preflight_offline');
+      expect(inFlightAgents.has(memberId)).toBe(true);
+      finishNew();
+      await newRun;
+    });
   });
 
   it('an explicit resume stopped before its launch does not claim an id either', async () => {

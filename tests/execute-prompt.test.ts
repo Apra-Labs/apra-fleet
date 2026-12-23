@@ -895,6 +895,8 @@ describe('busy-state clear on all exit paths (T5)', () => {
       { signal: controller.signal },
     );
 
+    await vi.advanceTimersByTimeAsync(0); // past setup: the main command is running
+    expect(mockExecCommand).toHaveBeenCalledTimes(2);
     controller.abort();
     resolveMain({ stdout: '', stderr: 'killed', code: 1 });
 

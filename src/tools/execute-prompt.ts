@@ -156,9 +156,10 @@ export interface ExecutePromptStructured {
    *  safety classifier or deny rule -- never grant it), or any Claude refusal
    *  when fail_on_permission_denial was not set. A warning, not a failure. */
   permissionWarning?: PermissionDenial;
-  /** false when nothing was dispatched to the member: a max_total_time
-   *  failure that ran out of budget during setup (cloud start, before the
-   *  first attempt). Absent on every other result. */
+  /** false on a failure where no prompt reached the member: an early
+   *  rejection, a max_total_time that ran out of budget during setup, or a
+   *  stop, cancel or stall before the first launch. Absent on every result
+   *  of a launched dispatch; not every rejection sets it. */
   dispatched?: false;
   /** FYI, set when a dispatch ran: every error the member's fleet server
    *  recorded for this member in the last sinceSeconds seconds (this call's
@@ -423,9 +424,12 @@ async function writePromptFile(agent: Agent, strategy: AgentStrategy, promptFile
   }
 }
 
-async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFilePath: string, extraPaths: string[] = []): Promise<void> {
+/** Remove a dispatch's own files (extraPaths) and, unless keepPrompt, the
+ *  member's prompt file, which every dispatch to that folder shares. */
+async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFilePath: string, extraPaths: string[] = [], keepPrompt = false): Promise<void> {
+  if (keepPrompt && extraPaths.length === 0) return;
   if (agent.agentType === 'local') {
-    try { fs.unlinkSync(promptFilePath); } catch { /* ignore */ }
+    if (!keepPrompt) { try { fs.unlinkSync(promptFilePath); } catch { /* ignore */ } }
     for (const p of extraPaths) {
       try { fs.unlinkSync(p); } catch { /* ignore */ }
     }
@@ -444,7 +448,7 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
     // paths); PowerShell members have no durable stdout mirror.
     // Removed first, by absolute path, independent of the work folder.
     const extras = extraPaths.map(p => `Remove-Item -LiteralPath '${escapePowerShellArgInner(p)}' -Force -ErrorAction SilentlyContinue; `).join('');
-    const psScript = `${extras}Set-Location "${escapedFolder}"; Remove-Item "${promptFileName}" -Force -ErrorAction SilentlyContinue`;
+    const psScript = keepPrompt ? extras : `${extras}Set-Location "${escapedFolder}"; Remove-Item "${promptFileName}" -Force -ErrorAction SilentlyContinue`;
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     await strategy.execCommand(`powershell -EncodedCommand ${encoded}`).catch(() => { /* ignore */ });
   } else {
@@ -455,7 +459,7 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
     // extraPaths are absolute (durable mirror, staged credential files): removed
     // unconditionally, even when the work folder is gone and the cd fails.
     const extrasRm = extras ? `rm -f${extras}; ` : '';
-    await strategy.execCommand(`${extrasRm}cd "${escapedFolder}" && rm -f ${promptFileName}`).catch(() => { /* ignore */ });
+    await strategy.execCommand(keepPrompt ? extrasRm : `${extrasRm}cd "${escapedFolder}" && rm -f ${promptFileName}`).catch(() => { /* ignore */ });
   }
 }
 
@@ -532,10 +536,11 @@ export { inFlightAgents };
  *  launched again by an internal retry. */
 export const runningDispatches = new Map<string, { stopped: boolean }>();
 
-/** dispatchAttempt launched nothing: the dispatch was stopped, cancelled or
- *  declared stalled while no process was running. */
-class LaunchRefusedError extends Error {}
-const STOPPED_BEFORE_LAUNCH = 'stopped by stop_prompt';
+/** The dispatch was stopped, cancelled or declared stalled while no process
+ *  was running, so the launch that would have followed did not happen. */
+class LaunchRefusedError extends Error {
+  constructor(message: string, readonly reason: 'dispatch_failed' | 'stalled' = 'dispatch_failed') { super(message); }
+}
 
 // Member ids whose remote agent files (planner.md, doer.md, _shared/, schemas/, ...)
 // have already been probed/refreshed this server process uptime -- the #336
@@ -1186,8 +1191,33 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // the lock and stall entry here and rethrow. Body deliberately not
   // reindented to keep this release fix minimal.
   let claimGuardActive = true;
+  let clearedByStall = false;
   const running = { stopped: false };
   runningDispatches.set(agent.id, running);
+  // stop_prompt and a stall release the member at once, so a newer run can
+  // hold it while this one is still unwinding. From then on the busy lock, the
+  // stall entry, the statusline, the stored pid and the prompt file belong to
+  // the newer run. With no marker, nobody holds the member and cleaning up is
+  // both safe and needed.
+  const heldByNewerRun = (): boolean => {
+    const holder = runningDispatches.get(agent.id);
+    return holder !== undefined && holder !== running;
+  };
+  const releaseMember = (): void => {
+    if (heldByNewerRun()) return;
+    inFlightAgents.delete(agent.id);
+    getStallDetector().remove(agent.id);
+    writeStatusline(new Map([[agent.id, 'idle']]));
+  };
+  // A stop, cancel or stall can arrive while no process runs, when there is
+  // nothing to kill. What would follow must then be refused. Same choice of
+  // signal as watchCaller: a caller that only disconnects does not count.
+  const callerCancel: AbortSignal | undefined = extra?.cancelSignal ?? extra?.signal;
+  const refuseIfEnded = (): void => {
+    if (running.stopped) throw new LaunchRefusedError('stopped by stop_prompt');
+    if (callerCancel?.aborted) throw new LaunchRefusedError('cancelled by the caller');
+    if (clearedByStall) throw new LaunchRefusedError('stalled before anything was launched', 'stalled');
+  };
   try {
 
   // Peek at session state early so the preflight check can skip interactive
@@ -1216,7 +1246,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // stale-lock self-heal to recognize). Release and propagate unchanged
       // -- this preserves the exact same exception the caller would have
       // seen before the lock was claimed this early.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       throw err;
     }
     if (!preflight.ok) {
@@ -1231,7 +1261,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
         : 'dispatch_failed';
       // Release the lock claimed above -- this return happens before the
       // interactive/subprocess split's own add+finally cleanup ever runs.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       return {
         text: `[FAIL] Pre-dispatch check failed for "${agent.friendlyName}": ${preflight.reason}`,
         structuredContent: {
@@ -1350,16 +1380,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     writeStatusline(new Map([[agent.id, 'busy']]));
     claimGuardActive = false;
     try {
-      if (running.stopped) {
-        return {
-          text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${STOPPED_BEFORE_LAUNCH}`,
-          structuredContent: { isError: true, reason: 'dispatch_failed', dispatched: false },
-        };
-      }
+      refuseIfEnded();
       return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
     } finally {
-      inFlightAgents.delete(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
     }
   }
 
@@ -1377,8 +1401,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       agyProjectId = ensured.projectId;
       if (ensured.modelWarning) (resolution.warnings ??= []).push(ensured.modelWarning);
     } catch (e: any) {
-      inFlightAgents.delete(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- the member's agy project could not be provisioned: ${e?.message ?? String(e)}. No LLM call was made.`,
         structuredContent: { isError: true, reason: 'dispatch_failed' },
@@ -1388,7 +1411,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
 
   await ensureAgentFilesProvisioned(agent);
   const stallDetector = getStallDetector();
-  let clearedByStall = false;
   // GitHub #562: which stall fired -- a frozen transcript, or a session log
   // that never appeared at its authoritative path (the agent never started).
   let stallReason: StallReason = 'stalled';
@@ -1407,6 +1429,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // gets a 300s baseline (the schema default), a deliberate change from the
   // previously silent 150s DEFAULT_STALL_THRESHOLD_MS fallback.
   const stallThresholdMs = (input.timeout_s ?? 300) * 1000;
+  // Before the entry exists: a stopped run must not replace a newer run's.
+  refuseIfEnded();
   stallDetector.add(agent.id, {
     sessionId: null,
     logFilePath: null,
@@ -1451,6 +1475,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const strategy = getStrategy(agent);
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   const provider = getProvider(agent.llmProvider);
+  const killOwnProcess = async (): Promise<void> => {
+    if (!heldByNewerRun()) await tryKillPid(agent, strategy, cmds);
+  };
 
   const tiers = provider.modelTiers();
   let resolvedModel = input.model || 'standard';
@@ -1554,9 +1581,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       && (isKnownSession(agent.id, explicitResumeId) || explicitResumeId === agent.sessionId);
     if (!resumable) {
       scope.abort(`explicit resume rejected -- session "${explicitResumeId}" is unknown/expired (no LLM call)`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- session "${explicitResumeId}" cannot be resumed (unknown or expired). No LLM call was made. Rebuild the context and re-dispatch with a full, self-contained prompt (resume=false), or resume=true for best-effort recovery.`,
         structuredContent: { isError: true, reason: 'session_not_found', sessionId: explicitResumeId },
@@ -1577,9 +1602,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // silently downgraded to a plain fresh/resume dispatch (the wrong behavior).
     if (!provider.supportsFork?.()) {
       scope.abort(`fork rejected -- provider "${provider.name}" does not support fork-mode dispatch (no LLM call)`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- provider "${provider.name}" does not support fork-mode dispatch. No LLM call was made. Re-dispatch without fork (resume=true/false), or use a fork-capable provider.`,
         structuredContent: { isError: true, reason: 'fork_unsupported' },
@@ -1592,9 +1615,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const forkable = isKnownSession(agent.id, explicitForkId) || explicitForkId === agent.sessionId;
       if (!forkable) {
         scope.abort(`explicit fork rejected -- source session "${explicitForkId}" is unknown/expired (no LLM call)`);
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- source session "${explicitForkId}" cannot be forked (unknown or expired). No LLM call was made. Rebuild the context and re-dispatch with a full, self-contained prompt (fork=false/resume=false), or fork=true for best-effort branching from the member's stored session.`,
           structuredContent: { isError: true, reason: 'session_not_found', sessionId: explicitForkId },
@@ -1813,9 +1834,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const userPath = path.join(os.homedir(), dirs.home);
       agentFound = fs.existsSync(projPath) || fs.existsSync(userPath);
       if (!agentFound) {
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `execute_prompt: agent "${input.agent}" not found.\n\nExpected at:\n  ${projPath.replace(/\\/g, '/')}\n  ${userPath.replace(/\\/g, '/')}`,
           structuredContent: { isError: true, reason: 'agent_file_not_found', dispatched: false },
@@ -1855,9 +1874,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       }
 
       if (!agentFound) {
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `execute_prompt: agent "${input.agent}" not found on "${agent.friendlyName}".\n\nExpected at:\n  ${resolvedWorkFolder}/${dirs.project}\n  ~/${dirs.home}`,
           structuredContent: { isError: true, reason: 'agent_file_not_found', dispatched: false },
@@ -1881,9 +1898,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     });
     if (!admission.allowed) {
       scope.abort(`insufficient context headroom: demand=${admission.detail.demand} headroom=${admission.detail.headroom} window=${admission.detail.window}`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- insufficient context headroom (demand=${admission.detail.demand}, headroom=${admission.detail.headroom}, window=${admission.detail.window}). Start a fresh session, shrink the task, or split it.`,
         structuredContent: { isError: true, reason: 'insufficient_context_headroom', detail: admission.detail },
@@ -1904,9 +1919,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     const preBudget = await evaluateBudget({ scope: budgetScope, agent, provider });
     if (preBudget?.exhausted) {
       scope.abort(`budget exhausted: scope=${budgetScope} spent=${preBudget.block.spent} budget=${preBudget.block.budget} source=${preBudget.block.source}`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- budget exhausted (scope=${budgetScope}, spent=${preBudget.block.spent}, budget=${preBudget.block.budget} ${preBudget.block.unit}, source=${preBudget.block.source}). No LLM call was made; raise or reset the budget to resume.`,
         structuredContent: { isError: true, reason: 'budget_exhausted', budgetUsage: preBudget.block },
@@ -1926,9 +1939,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   } catch (err) {
     if (!(err instanceof SecretDeliveryError)) throw err;
     scope.abort(`secret delivery unavailable (no LLM call)`);
-    inFlightAgents.delete(agent.id);
-    stallDetector.remove(agent.id);
-    writeStatusline(new Map([[agent.id, 'idle']]));
+    releaseMember();
     return {
       text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- ${err.message} No LLM call was made.`,
       structuredContent: { isError: true, reason: 'secret_delivery_unavailable' },
@@ -1937,15 +1948,17 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
 
   try {
-    // Kill any leftover session from a previous (possibly zombie) execute_prompt call.
-    // Not once stopped: stop_prompt released the member, so the stored pid may
-    // already belong to a newer run.
-    if (!running.stopped) await tryKillPid(agent, strategy, cmds);
+    refuseIfEnded();
+    // Kill any leftover session from a previous (possibly zombie) execute_prompt call
+    await tryKillPid(agent, strategy, cmds);
 
+    // Again after the await: the prompt file is shared with a newer run.
+    refuseIfEnded();
     // Write the rendered prompt (with substitutions applied) to the prompt file before execution
     await writePromptFile(agent, strategy, promptFilePath, renderedPrompt);
   } catch (err) {
     if (preStaged.path) await removeMemberSecretFile(agent, preStaged.path);
+    if (err instanceof LaunchRefusedError) scope.abort(err.message);
     throw err;
   }
   if (sessionMcpPath) {
@@ -2011,7 +2024,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const caller = watchCaller(extra, {
     onCancel: (reason) => {
       scope.warn(`cancelled (${reason}) -- stopping the dispatch`);
-      tryKillPid(agent, strategy, cmds).catch(() => {});
+      killOwnProcess().catch(() => {});
     },
     onDisconnect: () => {
       scope.warn('MCP client disconnected -- the dispatch continues on the member');
@@ -2052,17 +2065,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // Compared against the UNPREFIXED cmd: the auth-env prefix is added here,
   // per attempt, so it never affects the resume-cost-delta decision.
   let lastAttemptContinues: string | undefined;
-  // A stop, cancel or stall can arrive while no process runs, when there is
-  // nothing to kill. The launch itself must then be refused.
-  const refuseLaunchIfEnded = (): void => {
-    if (running.stopped) throw new LaunchRefusedError(STOPPED_BEFORE_LAUNCH);
-    if (cancelSignal?.aborted) throw new LaunchRefusedError('cancelled by the caller');
-    if (stallAbortController.signal.aborted) throw new LaunchRefusedError('stalled');
-  };
   // sessionId: the id this attempt's command line names. Every retry mints a
   // new one, so it must be passed with the command, never read from mintedId.
   const dispatchAttempt = async (cmd: string, sessionId: string | undefined, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
-    refuseLaunchIfEnded();
+    refuseIfEnded();
     let staged = preStaged;
     preStaged = undefined;
     if (!staged) {
@@ -2071,7 +2077,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     }
     // Again after the await. Nothing may be awaited from here to the launch,
     // and only a real launch may be recorded as the latest attempt.
-    refuseLaunchIfEnded();
+    refuseIfEnded();
     track.agent = agent;
     lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
     lastAttemptContinues = cmd === claudeCmd
@@ -2152,9 +2158,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // returned session's usage still recorded. `extra` rides on structuredContent
   // (the permission_denied path attaches its denial).
   const terminalMismatchFailure = async (p: ParsedResponse, expectedSid: string | undefined, extra: Record<string, unknown> = {}): Promise<ExecutePromptResult> => {
-    inFlightAgents.delete(agent.id);
-    stallDetector.remove(agent.id);
-    writeStatusline(new Map([[agent.id, 'idle']]));
+    releaseMember();
     clearStoredPid(agent.id);
     if (p.sessionId) {
       recordKnownSession(agent.id, p.sessionId);
@@ -2313,7 +2317,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const budget = retryBudget();
       if (budget.exhausted) throw dispatchErr;
       scope.info(`[${resolvedModel}] retrying -- dispatch exception: ${dispatchErr.message}`);
-      await tryKillPid(agent, strategy, cmds);
+      await killOwnProcess();
       const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
       const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
       result = await dispatchAttempt(retryCmd, freshOpts.sessionId, budget.timeoutMs, budget.maxTotalMs);
@@ -2372,7 +2376,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const budget = retryBudget();
       if (budget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
       scope.info(`[${rejectedModel}] retrying -- model rejected by the CLI, falling back to ${fallback}`);
-      await tryKillPid(agent, strategy, cmds);
+      await killOwnProcess();
       promptOpts.model = fallback;
       resolvedModel = fallback;
       parseCtx.model = fallback;
@@ -2449,7 +2453,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const staleBudget = retryBudget();
       if (!staleBudget.exhausted) {
         scope.info(`[${resolvedModel}] retrying -- stale session`);
-        await tryKillPid(agent, strategy, cmds);
+        await killOwnProcess();
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
         result = await dispatchAttempt(retryCmd, freshOpts.sessionId, staleBudget.timeoutMs, staleBudget.maxTotalMs);
@@ -2469,7 +2473,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       const overloadBudget = retryBudget();
       if (!overloadBudget.exhausted) {
         scope.info(`[${resolvedModel}] retrying -- server overloaded`);
-        await tryKillPid(agent, strategy, cmds);
+        await killOwnProcess();
         await new Promise(r => setTimeout(r, SERVER_RETRY_DELAY_MS));
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
@@ -2683,7 +2687,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
         await seedWorkspaceTrust(agent, strategy, 'execute_prompt');
         const healBudget = retryBudget();
         if (!healBudget.exhausted) {
-          await tryKillPid(agent, strategy, cmds);
+          await killOwnProcess();
           const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
           const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
           result = await dispatchAttempt(retryCmd, freshOpts.sessionId, healBudget.timeoutMs, healBudget.maxTotalMs);
@@ -2830,6 +2834,10 @@ session: ${repliedSid}`;
       },
     };
   } catch (err: any) {
+    if (err instanceof LaunchRefusedError && !tap.attempt) {
+      _epError = err.message;
+      throw err; // the outer catch builds the result
+    }
     // apra-fleet-3c9.1: a confirmed stall aborted the in-flight execCommand (and
     // NOT the MCP client). Surface it as a typed 'stalled' error so the dispatch
     // settles here -- well under the client hard timeout -- instead of being
@@ -2858,11 +2866,7 @@ session: ${repliedSid}`;
     _epError = err.message;
     return {
       text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
-      structuredContent: {
-        isError: true,
-        reason: 'dispatch_failed',
-        ...(err instanceof LaunchRefusedError && !tap.attempt ? { dispatched: false as const } : {}),
-      },
+      structuredContent: { isError: true, reason: 'dispatch_failed' },
     };
   } finally {
     caller.detach();
@@ -2889,22 +2893,29 @@ session: ${repliedSid}`;
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);
     else scope.ok(`exit=0${_epTok}`);
-    // Skip if stall detector already cleared state -- a new execute_prompt may have
-    // claimed inFlightAgents and set busy again; clobbering it here would be wrong.
-    if (!clearedByStall) {
-      writeStatusline(new Map([[agent.id, _epOffline ? 'offline' : 'idle']]));
-      inFlightAgents.delete(agent.id);
+    // A stall already released the lock and wrote its own status.
+    const newerRun = heldByNewerRun();
+    if (!newerRun) {
+      if (!clearedByStall) {
+        writeStatusline(new Map([[agent.id, _epOffline ? 'offline' : 'idle']]));
+        inFlightAgents.delete(agent.id);
+      }
+      stallDetector.remove(agent.id);
     }
-    stallDetector.remove(agent.id);
-    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup]);
+    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], newerRun);
   }
   } catch (err) {
-    if (claimGuardActive) {
-      inFlightAgents.delete(agent.id);
-      getStallDetector().remove(agent.id);
-      // The stall detector writes busy(mm:ss) on every tick once its entry
-      // exists; removing the entry alone would leave that busy persisted.
-      writeStatusline(new Map([[agent.id, 'idle']]));
+    // The stall detector writes busy(mm:ss) on every tick once its entry
+    // exists; removing the entry alone would leave that busy persisted.
+    if (claimGuardActive) releaseMember();
+    // A stall released the lock and wrote its own status, but not its entry.
+    else if (clearedByStall && !heldByNewerRun()) getStallDetector().remove(agent.id);
+    if (err instanceof LaunchRefusedError) {
+      logLine('execute_prompt', `nothing launched: ${err.message}`, agent);
+      return {
+        text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
+        structuredContent: { isError: true, reason: err.reason, dispatched: false },
+      };
     }
     throw err;
   } finally {

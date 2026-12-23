@@ -56,7 +56,7 @@ describe('executePrompt -- interactive routing (apra-fleet-2xs.8)', () => {
     }
   });
 
-  it('a stop during setup prevents the delivery to the interactive session', async () => {
+  it.each(['stop', 'cancel'])('a %s during setup prevents the delivery to the interactive session', async (how) => {
     const member = makeTestAgent({ friendlyName: 'interactive-stopped' });
     memberId = member.id;
     addAgent(member);
@@ -70,9 +70,14 @@ describe('executePrompt -- interactive routing (apra-fleet-2xs.8)', () => {
       status: 'online',
       channelCapable: true,
     });
-    mockShadowCheck.mockImplementationOnce(async () => { await stopPrompt({ member_id: memberId }); return undefined; });
+    const cancel = new AbortController();
+    mockShadowCheck.mockImplementationOnce(async () => {
+      if (how === 'stop') await stopPrompt({ member_id: memberId });
+      else cancel.abort('esc');
+      return undefined;
+    });
 
-    const r = await executePrompt({ member_id: memberId, prompt: 'do the thing', resume: false, timeout_s: 1 }) as any;
+    const r = await executePrompt({ member_id: memberId, prompt: 'do the thing', resume: false, timeout_s: 1 }, { cancelSignal: cancel.signal }) as any;
 
     expect(notification).not.toHaveBeenCalled();
     expect(r.structuredContent).toMatchObject({ isError: true, reason: 'dispatch_failed', dispatched: false });
