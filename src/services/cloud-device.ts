@@ -26,9 +26,10 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
+import { INSTALL_ID_PATH, deviceHasJoined } from './cloud-joined.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
-export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
+export { INSTALL_ID_PATH };
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
@@ -152,8 +153,14 @@ export function readDeviceCredentials(): DeviceCredentials | null {
   return parsed as DeviceCredentials;
 }
 
+/**
+ * One stderr line for a credential file that exists but cannot be used. Only
+ * on a device that has joined (see cloud-joined.ts): a stray or leftover file
+ * on a device that never joined is not this device's credential, so it stays
+ * silent there.
+ */
 function warnUnreadableOnce(): void {
-  if (warnedUnreadableCredentials) return;
+  if (warnedUnreadableCredentials || !deviceHasJoined()) return;
   warnedUnreadableCredentials = true;
   console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
 }

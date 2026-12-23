@@ -573,18 +573,10 @@ async function startHttpServer() {
   reconcileStartupBusy();
   void checkForUpdate();
 
-  // Cloud device sync of workspace secrets: only on a joined device with
-  // cloud.deviceSync=true in config.json; otherwise nothing starts.
-  const { startCloudSecretSyncIfEnabled } = await import('./services/cloud-secret-sync.js');
-  const cloudSecretSync = startCloudSecretSyncIfEnabled((msg) => logLine('cloud', msg));
-  // Keeps a joined device marked Connected in the cloud (apra-fleet join).
-  // Its reply's changeSeq goes to the sync, and nowhere when the sync is off.
-  const { startDeviceHeartbeat, realHeartbeatDeps } = await import('./services/cloud-device.js');
-  const heartbeat = startDeviceHeartbeat(realHeartbeatDeps(
-    (msg) => logLine('cloud', msg),
-    cloudSecretSync?.heartbeatFeed,
-    cloudSecretSync?.setPingInterval,
-  ));
+  // Cloud device heartbeat and secret sync (see cloud-startup.ts). Never
+  // throws: a cloud module that fails to load cannot stop this server.
+  const { startCloudServices } = await import('./services/cloud-startup.js');
+  const cloudServices = await startCloudServices((msg) => logLine('cloud', msg));
 
   // GitHub #562: leave a trace when the event loop freezes.
   const { startEventLoopWatchdog } = await import('./services/event-loop-watchdog.js');
@@ -592,8 +584,7 @@ async function startHttpServer() {
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
   async function shutdown() {
-    try { heartbeat.stop(); } catch {}
-    try { cloudSecretSync?.stop(); } catch {}
+    try { cloudServices.stop(); } catch {}
     try { lock.release(); } catch {}
     try { fs.unlinkSync(SERVER_INFO_PATH); } catch {}
     try { await watchdog.stop(); } catch {}
