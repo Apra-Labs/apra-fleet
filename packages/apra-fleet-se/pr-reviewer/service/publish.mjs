@@ -18,7 +18,9 @@ export function clean(text, reviewFolder = null) {
 }
 
 export const CI_NOT_RUN = 'has not run yet';
-export const REVIEW_START = '**Second review of commit';
+const TITLE = '**Review of commit';
+/** Whether this is a review written by this service, also from before the title was changed. */
+export const isOwnReview = (text) => text.startsWith(TITLE) || text.startsWith('**Second review of commit');
 
 const numbered = (items) => items.map((x, i) => `${i + 1}. ${x}`).join('\n');
 const SEVERITY = { P1: 'Fix before merging', P2: 'Should be fixed', P3: 'Minor' };
@@ -44,16 +46,16 @@ export function buildReview({ result, request, config }) {
     const findings = r.findings.slice(0, 10);
     const inline = findings.filter((f) => result.lines?.[f.file]?.includes(f.line));
     const others = findings.filter((f) => !inline.includes(f));
-    const parts = [`${REVIEW_START} ${request.head.slice(0, 9)}.** It was written by an AI that read the code and ran nothing. A maintainer decides.`];
+    const parts = [`${TITLE} ${request.head.slice(0, 9)}**`];
     if (r.thanks && !request.authorIsBot) parts.push(c(r.thanks));
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
-    if (result.secondCheck === 'failed') parts.push('**Findings:** the findings could not be checked a second time, so none are shown.');
+    if (result.findingsCheck === 'failed') parts.push('**Findings:** there were possible problems, but they could not be confirmed, so none are shown.');
     else if (!findings.length) parts.push('**Findings:** no problems found.');
     else parts.push(`**Findings:** ${findings.length}${inline.length ? `, ${others.length ? `${inline.length} of them` : 'all'} as comments on the code` : ''}.${others.length ? `\n\n${others.map((f) => `**\`${c(f.file)}:${f.line}\`** ${textOf(f)}`).join('\n\n')}` : ''}`);
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
     if (result.merge) parts.push(mergeText(result.merge, c));
-    parts.push(`**The bigger picture:** ${c(r.biggerPicture.opinion)}${r.biggerPicture.betterWay ? ` ${c(r.biggerPicture.betterWay)}` : ''}`);
+    parts.push(`**The bigger picture**\n\n${numbered([].concat(r.biggerPicture.opinion, r.biggerPicture.betterWay ? `**A better way:** ${r.biggerPicture.betterWay}` : []).map(c))}`);
     parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
     if (request.outsideContributor && request.ciStatus === CI_NOT_RUN && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);
     const details = [];

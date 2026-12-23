@@ -10,7 +10,7 @@ import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPul
 import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, promptOf } from '../pr-reviewer/review.mjs';
 import { completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
-import { buildReview, clean, findSecret } from '../pr-reviewer/service/publish.mjs';
+import { buildReview, clean, findSecret, isOwnReview } from '../pr-reviewer/service/publish.mjs';
 import { GitHub } from '../pr-reviewer/service/github.mjs';
 import { nextRequest } from '../pr-reviewer/service/run.mjs';
 import { Watcher } from '../pr-reviewer/service/watch.mjs';
@@ -160,7 +160,7 @@ function fakeMember({ answers, tools = GOOD, ids = null }) {
 }
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
 const finding = (o = {}) => ({ severity: 'P2', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
-const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: 'fine', direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
+const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: ['fine'], direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
 const NO_HARM = { level: 'none', concerns: [] };
 const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'], fileDiffs: [{ file: 'src/a.js', text: 'diff a', lines: 3 }] };
 const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', body: '', author: 'someone', url: 'https://github.com/o/r/pull/1' };
@@ -221,7 +221,7 @@ describe('pr-reviewer stages', () => {
         const r = await t.review();
         assert.deepEqual(roles(t), ['pr-part-reviewer', 'pr-checker', 'pr-reviewer']);
         assert.ok(t.calls.every((c) => c.opts.resume === false && c.opts.model === 'premium')); assert.equal(new Set(t.calls.map((c) => c.id)).size, 3);
-        assert.deepEqual(r.review.findings.map((f) => f.title), ['Joined']); assert.equal(r.secondCheck, 'done'); assert.equal(r.merge, null);
+        assert.deepEqual(r.review.findings.map((f) => f.title), ['Joined']); assert.equal(r.findingsCheck, 'done'); assert.equal(r.merge, null);
     });
     test('every file ends up in exactly one group, whatever the model answers', () => {
         assert.deepEqual(completeGroups([{ name: 'A', files: ['a', 'b', 'made-up'] }, { name: 'B', files: ['b'] }], ['a', 'b', 'c']), [{ name: 'A', files: ['a', 'b'] }, { name: 'Other files', files: ['c'] }]);
@@ -279,8 +279,8 @@ describe('pr-reviewer stages', () => {
     });
     test('findings that could not be checked are not shown', async () => {
         const r = await team({ 'pr-part-reviewer': part([finding()]), 'pr-checker': new Error('timeout') }).review();
-        assert.equal(r.secondCheck, 'failed'); assert.equal(r.review.findings.length, 0);
-        assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be checked/);
+        assert.equal(r.findingsCheck, 'failed'); assert.equal(r.review.findings.length, 0);
+        assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be confirmed/);
     });
     test('a sign of deliberate harm in one part is never lost', async () => {
         const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] };
@@ -317,7 +317,7 @@ describe('pr-reviewer stages', () => {
 });
 
 describe('pr-reviewer posting', () => {
-    const result = (o = {}) => ({ status: 'done', head: REQUEST.head, secondCheck: 'done', review: { ...reviewOf([finding()]), ...o }, lines: { 'src/a.js': [1, 2, 3] } });
+    const result = (o = {}) => ({ status: 'done', head: REQUEST.head, findingsCheck: 'done', review: { ...reviewOf([finding()]), ...o }, lines: { 'src/a.js': [1, 2, 3] } });
     test('findings on changed lines become comments, others stay in the text', () => {
         const r = buildReview({ result: result({ findings: [finding(), finding({ line: 99, title: 'Elsewhere' })] }), request: REQUEST, config: {} });
         assert.deepEqual(r.comments.map((c) => [c.path, c.line]), [['src/a.js', 2]]); assert.match(r.body, /src\/a\.js:99.*Elsewhere/);
@@ -330,6 +330,12 @@ describe('pr-reviewer posting', () => {
     test('the note about what CI would run is only for a pull request whose CI waits', () => {
         const text = (ciStatus) => buildReview({ result: result({ beforeCi: { whatRuns: 'The build', watchFor: [] } }), request: { ...REQUEST, outsideContributor: true, ciStatus }, config: {} }).body;
         assert.match(text('has not run yet'), /Before CI runs/); assert.doesNotMatch(text('3 checks, 0 not finished, none failed'), /Before CI runs/);
+    });
+    test('the review opens with the commit and says no more about itself; opinions are a list', () => {
+        const { body } = buildReview({ result: result({ biggerPicture: { opinion: ['Right place.', 'One more thing to maintain.'], betterWay: 'Use what is there.', direction: 'fits', basis: ['a'] } }), request: REQUEST, config: {} });
+        assert.match(body, new RegExp(`^\\*\\*Review of commit ${REQUEST.head.slice(0, 9)}\\*\\*\\n\\n`)); assert.doesNotMatch(body, /second review|written by an AI/i);
+        assert.match(body, /1\. Right place\.\n2\. One more thing to maintain\.\n3\. \*\*A better way:\*\* Use what is there\./);
+        assert.ok(isOwnReview(body)); assert.ok(isOwnReview('**Second review of commit abc.** x')); assert.equal(isOwnReview('Review of the code'), false);
     });
     test('every kind of secret is seen, a commit id is not', () => {
         const x = 'aB3'.repeat(14);
@@ -350,7 +356,7 @@ describe('pr-reviewer service', () => {
     const pull = (n, o = {}) => ({ number: n, draft: false, head: { sha: String(n).repeat(40).slice(0, 40) }, title: `PR ${n}`, body: 'b', user: { login: 'u', type: 'User' }, author_association: 'NONE', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', html_url: `https://github.com/o/r/pull/${n}`, state: 'open', ...o });
     beforeEach(() => {
         time = Date.parse('2026-01-02T00:00:00Z'); pulls = [pull(1), pull(2)];
-        config = { repo: 'o/r', alertsRepo: 'o/alerts', branch: 'main', checkName: 'Second review', quietMinutes: 15, limitMinutes: 60, mode: 'post', stateFile: path.join(tmp, 'state.json') };
+        config = { repo: 'o/r', alertsRepo: 'o/alerts', branch: 'main', checkName: 'PR review', quietMinutes: 15, limitMinutes: 60, mode: 'post', stateFile: path.join(tmp, 'state.json') };
         for (const d of ['requests', 'results', 'posted', 'ask']) { config[`${d}Dir`] = path.join(tmp, d); fs.mkdirSync(config[`${d}Dir`]); }
         gh = { sent: [], comments: [], files: { 1: 'x', 2: 'y' },
             async all(repo, url) {
@@ -366,7 +372,7 @@ describe('pr-reviewer service', () => {
             } };
     });
     const watcher = () => new Watcher({ config, github: gh, now: () => time, log: () => {} });
-    const answer = (w, o) => fs.writeFileSync(path.join(config.resultsDir, `${w.state.current.id}.json`), JSON.stringify({ status: 'done', head: w.state.current.head, secondCheck: 'done', review: reviewOf([finding()]), lines: { 'src/a.js': [2] }, ...o }));
+    const answer = (w, o) => fs.writeFileSync(path.join(config.resultsDir, `${w.state.current.id}.json`), JSON.stringify({ status: 'done', head: w.state.current.head, findingsCheck: 'done', review: reviewOf([finding()]), lines: { 'src/a.js': [2] }, ...o }));
     const reviews = () => gh.sent.filter((s) => s.url.endsWith('/reviews'));
 
     test('reviews one pull request at a time, posts it on the reviewed commit, and does not repeat it', async () => {

@@ -44,6 +44,8 @@ code over comments, names and descriptions.
 ## Rules
 
 - No shell loops: every lookup is its own separate tool call. Wait for its result before the next one
+- Write short, exact sentences, one point each: when it happens, what goes wrong, which line causes it.
+  Use a list for two or more steps or cases, and say each thing once
 - Give a verdict on every number
 - NEVER add findings of your own
 - NEVER run, build or test anything, and NEVER claim that it was. CI runs the tests

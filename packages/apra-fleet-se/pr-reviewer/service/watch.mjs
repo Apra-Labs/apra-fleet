@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { GitHub } from './github.mjs';
-import { CI_NOT_RUN, REVIEW_START, buildReview, clean, findSecret } from './publish.mjs';
+import { CI_NOT_RUN, buildReview, clean, findSecret, isOwnReview } from './publish.mjs';
 
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
@@ -73,7 +73,7 @@ export class Watcher {
         const failed = runs.filter((r) => ['failure', 'timed_out', 'cancelled'].includes(r.conclusion)).map((r) => r.name);
         const waiting = runs.filter((r) => r.status !== 'completed').length;
         const reviews = await this.github.all(repo, `/pulls/${pull.number}/reviews`);
-        const me = reviews.find((r) => r.user?.type === 'Bot' && r.body?.startsWith(REVIEW_START))?.user.login; // its own words go in as earlierFindings
+        const me = reviews.find((r) => r.user?.type === 'Bot' && isOwnReview(r.body ?? ''))?.user.login; // its own words go in as earlierFindings
         const discussion = [...reviews, ...await this.github.all(repo, `/pulls/${pull.number}/comments`), ...await this.github.all(repo, `/issues/${pull.number}/comments`)]
             .filter((c) => c.body?.trim() && !/^\/review\b/.test(c.body) && (!me || c.user?.login !== me))
             .map((c) => ({ author: c.user?.login ?? 'unknown', at: c.submitted_at ?? c.created_at, file: c.path, text: c.body.slice(0, 6000) }))

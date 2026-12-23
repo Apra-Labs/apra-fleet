@@ -46,7 +46,7 @@ export async function runJobs({ jobs, members, parallel, log }) {
     return results;
 }
 
-/** @returns {Promise<{ review: object, merge: object|null, parts: object[], dropped: object[], secondCheck: 'done'|'not-needed'|'failed' }>} */
+/** @returns {Promise<{ review: object, merge: object|null, parts: object[], dropped: object[], findingsCheck: 'done'|'not-needed'|'failed' }>} */
 export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {} }) {
     const pr = { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] };
     const places = { code: layout.code, projectDocs: layout.projectDocs };
@@ -154,11 +154,11 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         else own.push(f);
     }
     checked.forEach((f, i) => { if (!used.has(i + 1)) { log(`finding ${i + 1} was lost while joining, put back: ${f.title}`); findings.push(f); } });
-    let secondCheck = checked.length || dropped.length ? 'done' : 'not-needed';
+    let findingsCheck = checked.length || dropped.length ? 'done' : 'not-needed';
     if (own.length) {
         try {
             const r = await check(members[0], 'last check', { diff: layout.diff, findings: own, last: true });
-            findings.push(...r.kept); dropped.push(...r.dropped); secondCheck = 'done';
+            findings.push(...r.kept); dropped.push(...r.dropped); findingsCheck = 'done';
         } catch (err) {
             if (err instanceof SessionError) throw err;
             log(`last check failed: ${err.message.slice(0, 300)}`);
@@ -166,8 +166,8 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         }
     }
     const unchecked = dropped.filter((d) => !d.verdict).length;
-    if (unchecked) limits.push(`${plural(unchecked, 'possible finding is', 'possible findings are')} not shown, because the second check did not get to ${unchecked === 1 ? 'it' : 'them'}.`);
-    if (unchecked && !findings.length) secondCheck = 'failed';
+    if (unchecked) limits.push(`${plural(unchecked, 'possible finding is', 'possible findings are')} not shown, because the check did not get to ${unchecked === 1 ? 'it' : 'them'}.`);
+    if (unchecked && !findings.length) findingsCheck = 'failed';
     limits.push(...layout.notReviewed.map((f) => `Generated or recorded data, not reviewed: ${f}`));
 
     const concerns = [...parts, review].flatMap((p) => p.safety.concerns);
@@ -175,7 +175,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const safety = { level: concerns.length ? 'suspected' : 'none', concerns: concerns.filter((c) => { const k = `${c.file}:${c.line}`; return !seen.has(k) && seen.add(k); }) };
     findings.sort((a, b) => a.severity.localeCompare(b.severity));
     return {
-        review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, secondCheck, leftOut: review.leftOut,
+        review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, findingsCheck, leftOut: review.leftOut,
         parts: parts.map(({ name, files, findings: f, kept, dropped: d }) => ({ name, files, suspected: f.length, held: kept.length, dropped: d.length })),
     };
 }

@@ -39,6 +39,8 @@ code over comments, names and descriptions.
 ## Rules
 
 - No shell loops: every lookup is its own separate tool call. Wait for its result before the next one
+- Write short, exact sentences, one point each: when it happens, what goes wrong, which line causes it.
+  Use a list for two or more steps or cases, and say each thing once
 - Report only what comes from the two sides meeting. A flaw of the PR alone belongs to the first review
 - NEVER report a conflict as a finding: it is listed already
 - Code that the target branch has and the PR's own copy lacks is newer work, not something the PR deleted

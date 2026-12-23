@@ -48,7 +48,7 @@
           "correctedProblem": {
             "type": "string",
             "minLength": 20,
-            "description": "The problem written again without the wrong detail. Omit when the text is right as it is."
+            "description": "The problem written again without the wrong detail, in at most four short sentences. Omit when the text is right as it is."
           },
           "correctedSuggestion": {
             "type": "string",

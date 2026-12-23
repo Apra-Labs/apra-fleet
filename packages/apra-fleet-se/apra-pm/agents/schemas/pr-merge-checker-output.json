@@ -88,17 +88,17 @@
           "title": {
             "type": "string",
             "minLength": 1,
-            "description": "Short summary of the problem."
+            "description": "The problem in one line of at most 80 characters: what breaks, and when."
           },
           "problem": {
             "type": "string",
             "minLength": 1,
-            "description": "What each side does, and how that goes wrong together."
+            "description": "What each side does and how that goes wrong together, in at most four short sentences."
           },
           "suggestion": {
             "type": "string",
             "minLength": 1,
-            "description": "How to fix it, concrete enough to act on."
+            "description": "The fix in one or two short sentences, concrete enough to act on. Use a numbered list when it takes several steps."
           },
           "confidence": {
             "type": "string",

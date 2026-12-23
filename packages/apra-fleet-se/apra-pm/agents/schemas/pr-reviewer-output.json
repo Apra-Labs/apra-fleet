@@ -25,7 +25,7 @@
     },
     "biggerPicture": {
       "type": "object",
-      "description": "Your opinion of this change as a whole, for the maintainer and the contributor. Public. Give a view; do not repeat the findings.",
+      "description": "Your opinion of this change as a whole, for the maintainer and the contributor. Public. Give a view. Do not mention the findings: they are shown already.",
       "required": [
         "opinion",
         "direction",
@@ -33,9 +33,14 @@
       ],
       "properties": {
         "opinion": {
-          "type": "string",
-          "minLength": 40,
-          "description": "Two to five plain sentences: whether this solves the right problem in the right place, how it fits where the project is going, and what it commits the project to maintain."
+          "type": "array",
+          "minItems": 1,
+          "description": "Your view as one to four separate points, the most important first: whether this solves the right problem in the right place, how it fits where the project is going, and what it commits the project to maintain.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One point, in one or two short sentences."
+          }
         },
         "direction": {
           "type": "string",
@@ -68,14 +73,14 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "description": "One specific thing the PR does well."
+        "description": "One specific thing the PR does well, in one sentence."
       },
-      "description": "What the PR does well, one specific point each. Shown first in the review. Send [] if there is honestly nothing."
+      "description": "What the PR does well, one specific point each, at most three. Shown first in the review. Send [] if there is honestly nothing."
     },
     "thanks": {
       "type": "string",
       "minLength": 1,
-      "description": "Thanks to the contributor. Omit when the author is a bot."
+      "description": "Thanks to the contributor, in one short sentence. Omit when the author is a bot."
     },
     "risk": {
       "type": "object",
@@ -97,7 +102,7 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "description": "Why this level, in one line, based on the change itself and not on what the PR description claims."
+          "description": "Why this level, in one short sentence, based on the change itself and not on what the PR description claims."
         }
       }
     },
@@ -121,7 +126,7 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "description": "Why this level, in one line, based on the change itself and not on what the PR description claims."
+          "description": "Why this level, in one short sentence, based on the change itself and not on what the PR description claims."
         }
       }
     },
@@ -163,17 +168,17 @@
           "title": {
             "type": "string",
             "minLength": 1,
-            "description": "Short summary of the problem."
+            "description": "The problem in one line of at most 80 characters: what breaks, and when."
           },
           "problem": {
             "type": "string",
             "minLength": 1,
-            "description": "How it goes wrong in practice."
+            "description": "How it goes wrong in practice, in at most four short sentences: when it happens, what the user sees, and the line that causes it. Use a numbered list when it takes several steps to happen."
           },
           "suggestion": {
             "type": "string",
             "minLength": 1,
-            "description": "How to fix it, concrete enough to act on."
+            "description": "The fix in one or two short sentences, concrete enough to act on. Use a numbered list when it takes several steps."
           },
           "confidence": {
             "type": "string",
@@ -244,7 +249,7 @@
         "summary": {
           "type": "string",
           "minLength": 20,
-          "description": "One to three plain sentences on what is covered and what is not."
+          "description": "One plain sentence: what is covered and what is not. Do not list the gaps here."
         },
         "gaps": {
           "type": "array",
@@ -259,12 +264,12 @@
               "behaviour": {
                 "type": "string",
                 "minLength": 1,
-                "description": "What is not covered, with the file it lives in."
+                "description": "What is not covered, in one short sentence, with the file it lives in. Leave out a gap that is already a finding."
               },
               "suggestedTest": {
                 "type": "string",
                 "minLength": 1,
-                "description": "The case a test should set up, and what it should check."
+                "description": "The case a test should set up and what it should check, in one or two short sentences."
               }
             }
           }
@@ -458,7 +463,7 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "description": "One limit, in plain words."
+        "description": "One specific thing you did not check and why, in one short sentence. That no code was run is always so: leave it out."
       }
     },
     "leftOut": {

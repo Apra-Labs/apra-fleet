@@ -1,7 +1,7 @@
 # PR reviewer
 
 A built-in workflow that reads one pull request and writes a review, and a small service that runs it
-for every pull request. It is a second pair of eyes: it never approves, blocks, merges or runs code.
+for every pull request. It never approves, blocks, merges or runs code.
 
 ## The workflow
 

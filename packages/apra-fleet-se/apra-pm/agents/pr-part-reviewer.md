@@ -74,6 +74,8 @@ Report these as private safety concerns only. An honest mistake is an ordinary i
 ## Rules
 
 - No shell loops: every lookup is its own separate tool call. Wait for its result before the next one
+- Write short, exact sentences, one point each: when it happens, what goes wrong, which line causes it.
+  Use a list for two or more steps or cases, and say each thing once
 - Every item needs a file, a line, and how it goes wrong in practice
 - Leave out personal taste and anything a formatter would catch
 - NEVER name a function, option or command in a suggestion unless you saw it in the code or the docs

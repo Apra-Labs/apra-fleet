@@ -76,7 +76,7 @@
     },
     "checkedFindings": {
       "type": "array",
-      "description": "The findings of all parts that held in the second check, numbered."
+      "description": "The findings of all parts that were checked and held, numbered."
     }
   }
 }
