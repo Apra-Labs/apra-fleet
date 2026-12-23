@@ -9,7 +9,8 @@ no self-hosted runner: it is driven by the `workflow_run` event.
 
 Watched nightlies (the `workflow_run.workflows` list in main-guard.yml):
 `Regression - install/upgrade proof`, `Regression - nightly real-bd suite`
-and `macOS Apple silicon - full lane nightly`.
+and `macOS Apple silicon - full lane nightly` (two independent jobs, the full
+test lane and the installer build; each is judged by its own job name).
 
 ## Flow
 

@@ -4649,11 +4649,21 @@ CI runs the full lane on all 3 OS after each merge to main, so a break there
 shows up one merge later. To run one of those files directly, set
 `APRA_TEST_LANE=full`, or the lane excludes it.
 
-CI's macOS test job (pull requests, the merge queue, main) runs on Intel
-(`macos-15-intel`). The full lane runs on Apple silicon (`macos-15`) nightly
-and on demand in `macos-arm-nightly.yml`; a test failure there fails the run.
-`macos-capacity-retry.yml` re-runs that run, or a push-to-main CI run, when a
-macOS job in it was cancelled before any step started (no runner).
+CI's macOS test jobs (pull requests, the merge queue, main) run on Intel
+(`macos-15-intel`), in 2 shards like Windows and Linux. On Apple silicon
+(`macos-15`), `macos-arm-nightly.yml` runs the full lane and builds and
+smoke-tests the installer, nightly and on demand; a failure of either fails the
+run. CI itself builds the Apple silicon installer only on pushes to main and
+`stabilize_*` and on `v*` tags, where it is published, so a packaging break that
+only Apple silicon shows appears after the merge, not on the pull request: for a
+packaging change, dispatch the nightly on your branch
+(`gh workflow run macos-arm-nightly.yml --ref <branch>`).
+`macos-capacity-retry.yml` re-runs the failed jobs of that run, or of a
+push-to-main CI run, when a macOS job in it was cancelled before any step
+started (no runner) and nothing else really failed.
+
+A vitest test or hook may take 30 s (`vitest.config.ts`). That limit only ends a
+hang; a test of a deadline asserts the elapsed time itself.
 
 For watch mode during development:
 

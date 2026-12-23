@@ -3,6 +3,8 @@ import { defaultExclude } from 'vitest/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+import vitestConfig from '../vitest.config.js';
 // @ts-expect-error -- plain .mjs helper shared with the test runners
 import * as lanes from '../scripts/test-lanes.mjs';
 
@@ -253,6 +255,18 @@ describe('test lanes: lane and shard selection', () => {
   });
 });
 
+describe('test lanes: vitest time limits', () => {
+  it('every project allows 30 s per test and per hook (inline projects do not inherit root options)', () => {
+    const { projects } = (vitestConfig as any).test;
+    expect(projects.map((p: any) => p.test.name)).toEqual(['parallel', 'serial']);
+    for (const { test } of projects) expect(test).toMatchObject({ testTimeout: 30_000, hookTimeout: 30_000 });
+  });
+
+  it('the running worker got them', () => {
+    expect((globalThis as any).__vitest_worker__.config).toMatchObject({ testTimeout: 30_000, hookTimeout: 30_000 });
+  });
+});
+
 describe('test lanes: CI wiring', () => {
   // The full lane is the only per-commit run of the files the core lane
   // leaves out. If a push to main stopped resolving to it, they would run
@@ -287,8 +301,9 @@ describe('test lanes: CI wiring', () => {
     }
   });
 
-  // Apple silicon hosted runners are scarce: per PR, in the merge queue and on
-  // main macOS runs on Intel; the full lane runs on Apple silicon nightly.
+  // Apple silicon hosted runners are scarce: macOS tests run on Intel for every
+  // ci.yml event, and ci.yml builds the Apple silicon installer only where it is
+  // published. The nightly runs both on Apple silicon.
   const jobBody = (src: string, job: string) => {
     const start = src.indexOf(`\n  ${job}:\n`);
     expect(start, `${job} job missing`).toBeGreaterThan(0);
@@ -297,20 +312,43 @@ describe('test lanes: CI wiring', () => {
     return next === -1 ? rest : rest.slice(0, next);
   };
 
-  it('the macOS test job runs on Intel for every event (core and full lane), under the unchanged required check name', () => {
+  it('the macOS test job runs on Intel in 2 shards for every event, behind the required check build-and-test (macos-latest)', () => {
     const body = jobBody(ci, 'test-macos');
     // A literal label, not an expression: the same Intel runner for pull
     // requests, the merge queue, pushes to main and workflow_dispatch.
     expect(body).toMatch(/^    runs-on: macos-15-intel$/m);
-    expect(body).toContain('runner-label: macos-15-intel');
+    expect(body).toMatch(/^    name: test \(macos-15-intel, shard \$\{\{ matrix\.shard \}\}\/2\)$/m);
+    expect(body).toContain('      fail-fast: false\n      matrix:\n        shard: [1, 2]\n');
+    expect(body).toContain("          APRA_TEST_MAX_WORKERS: '2'\n");
+    expect(body).toContain('          runner-label: macos-15-intel\n          shard: ${{ matrix.shard }}/2\n');
     expect(ci).toContain('    name: build-and-test (macos-latest)\n    needs: test-macos\n    if: always()\n');
     expect(jobBody(ci, 'build-and-test-macos')).toContain('[ "$RESULT" = success ] ||');
   });
 
-  it('build-binary builds darwin-arm64 on macos-15 and darwin-x64 on macos-15-intel; regression.yml macOS legs pin macos-15', () => {
+  it('ci.yml builds darwin-arm64 on macos-15 only for pushes and v* tags, and the jobs that publish it wait for it', () => {
+    const wf = parse(ci);
+    const arm = wf.jobs['build-binary-macos-arm'];
+    expect(arm['runs-on']).toBe('macos-15');
+    expect(arm.if).toBe("github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')");
+    const build = arm.steps.find((s: { uses?: string }) => s.uses === './.github/actions/build-installer');
+    // Never the node_modules cache: every build of this job can ship.
+    expect(build.with).toEqual({ 'runner-label': 'macos-15', binary: 'apra-fleet-installer-darwin-arm64', cache: 'false' });
+    const upload = arm.steps.find((s: { uses?: string }) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload.with).toMatchObject({ name: 'apra-fleet-installer-darwin-arm64', path: 'dist/apra-fleet-installer-darwin-arm64' });
+    for (const job of ['prerelease', 'release']) {
+      expect(wf.jobs[job].needs, job).toEqual(expect.arrayContaining(['build-binary', 'build-binary-macos-arm']));
+    }
+    // No other ci.yml job asks for an Apple silicon runner.
+    const onArm = Object.entries(wf.jobs as Record<string, any>).filter(([, j]) =>
+      [j['runs-on'], ...(j.strategy?.matrix?.include ?? []).map((i: { os?: string }) => i.os)]
+        .some((l) => /^macos-/.test(String(l)) && !/intel/.test(String(l)))).map(([n]) => n);
+    expect(onArm).toEqual(['build-binary-macos-arm']);
+  });
+
+  it('build-binary builds darwin-x64 on macos-15-intel; regression.yml macOS legs pin macos-15', () => {
     const bb = jobBody(ci, 'build-binary');
-    expect(bb).toContain('          - os: macos-15\n            binary: apra-fleet-installer-darwin-arm64\n');
     expect(bb).toContain('          - os: macos-15-intel\n            binary: apra-fleet-installer-darwin-x64\n');
+    expect(bb).toContain('uses: ./.github/actions/build-installer');
     const reg = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'regression.yml'), 'utf8');
     const macLabels = [...reg.matchAll(/\bmacos-[a-z0-9-]+/g)].map((m) => m[0]);
     expect(macLabels.length).toBeGreaterThan(0);
@@ -341,5 +379,29 @@ describe('test lanes: CI wiring', () => {
     expect(body).toContain('[ "$(uname -m)" = arm64 ]');
     // Not advisory: a test failure fails the run.
     expect(nightly).not.toContain('continue-on-error');
+  });
+
+  it('the nightly also builds and smoke-tests the Apple silicon installer as its own job, and publishes nothing', () => {
+    const read = (...p: string[]) => fs.readFileSync(path.join(repoRoot, '.github', ...p), 'utf8');
+    const nightly = parse(read('workflows', 'macos-arm-nightly.yml'));
+    expect(Object.keys(nightly.jobs)).toEqual(['test-macos-arm', 'build-installer-macos-arm']);
+    const job = nightly.jobs['build-installer-macos-arm'];
+    expect(job['runs-on']).toBe('macos-15');
+    // Independent of the test job: one failing never hides the other.
+    expect(job.needs).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    expect(job.steps.at(-1)).toMatchObject({
+      uses: './.github/actions/build-installer',
+      with: { 'runner-label': 'macos-15', binary: 'apra-fleet-installer-darwin-arm64', cache: 'false' },
+    });
+    expect(nightly.permissions).toEqual({ contents: 'read' });
+    const action = read('actions', 'build-installer', 'action.yml');
+    const publishes = /upload-artifact|gh release|npm publish|action-gh-release|continue-on-error|secrets\./;
+    expect(read('workflows', 'macos-arm-nightly.yml')).not.toMatch(publishes);
+    expect(action).not.toMatch(publishes);
+    const steps = (parse(action).runs.steps as Array<{ name: string }>).map((s) => s.name);
+    for (const smoke of ['version', 'help', 'workflow hello-world (no system Node)', 'workflow arg/error surface', 'workflow fleet-sprint --help (no system Node)']) {
+      expect(steps).toContain(`Smoke test - ${smoke}`);
+    }
   });
 });

@@ -18,7 +18,7 @@ const aggregatorFailed = (os: string) => ({ name: `build-and-test (${os})`, conc
 
 const linuxTest = failed('test (ubuntu-latest, shard 1/2)', ['ubuntu-latest']);
 const windowsTest = failed('test (windows-latest)', ['windows-latest']);
-const macTest = failed('test (macos-15-intel)', ['macos-15-intel']);
+const macTest = failed('test (macos-15-intel, shard 1/2)', ['macos-15-intel']);
 
 describe('main-guard route', () => {
   it('does nothing when no job failed', () => {
@@ -26,7 +26,7 @@ describe('main-guard route', () => {
   });
 
   it('leaves a run lost only to macOS capacity alone, at every attempt', () => {
-    const jobs = [ok('test (ubuntu-latest, shard 1/2)'), lost('test (macos-15-intel)'), aggregatorFailed('macos-latest')];
+    const jobs = [ok('test (ubuntu-latest, shard 1/2)'), lost('test (macos-15-intel, shard 1/2)'), aggregatorFailed('macos-latest')];
     for (const attempt of [1, 2, 3]) {
       const d = decide({ jobs, attempt });
       expect(d.action).toBe('none');
@@ -36,11 +36,11 @@ describe('main-guard route', () => {
 
   it('never re-runs a run that macos-capacity-retry.yml re-runs', () => {
     // Whenever capacity-retry decides to re-run, main-guard must not also re-run.
-    const capacityOnly = [lost('test (macos-15-intel)'), aggregatorFailed('macos-latest'), ok('x')];
+    const capacityOnly = [lost('test (macos-15-intel, shard 1/2)'), aggregatorFailed('macos-latest'), ok('x')];
     expect(capacityDecide(capacityOnly, 1).rerun).toBe(true);
     expect(decide({ jobs: capacityOnly, attempt: 1 }).action).toBe('none');
     // A real failure next to a capacity loss: capacity-retry refuses, main-guard owns it.
-    const mixed = [linuxTest, lost('test (macos-15-intel)'), aggregatorFailed('macos-latest')];
+    const mixed = [linuxTest, lost('test (macos-15-intel, shard 1/2)'), aggregatorFailed('macos-latest')];
     expect(capacityDecide(mixed, 1).rerun).toBe(false);
     expect(decide({ jobs: mixed, attempt: 1 }).action).toBe('rerun');
   });
@@ -58,12 +58,12 @@ describe('main-guard route', () => {
 
   it('re-runs once more when the earlier attempt was only a capacity loss', () => {
     // attempt 1: macOS lost (capacity-retry re-ran it); attempt 2: the macOS test now really fails.
-    const d = decide({ jobs: [macTest], prevJobs: [lost('test (macos-15-intel)')], attempt: 2 });
+    const d = decide({ jobs: [macTest], prevJobs: [lost('test (macos-15-intel, shard 1/2)')], attempt: 2 });
     expect(d.action).toBe('rerun');
   });
 
   it('dispatches instead of re-running past the re-run limit', () => {
-    const d = decide({ jobs: [macTest], prevJobs: [lost('test (macos-15-intel)')], attempt: MAX_RERUN_ATTEMPT + 1 });
+    const d = decide({ jobs: [macTest], prevJobs: [lost('test (macos-15-intel, shard 1/2)')], attempt: MAX_RERUN_ATTEMPT + 1 });
     expect(d).toMatchObject({ action: 'dispatch', runner: 'macos-15-intel' });
   });
 
@@ -126,12 +126,28 @@ describe('main-guard route for scheduled (nightly) runs', () => {
   });
 
   it('does not count a capacity loss in the previous scheduled run as a repeat', () => {
-    const d = decide({ event: 'schedule', workflow: 'macOS Apple silicon - full lane nightly', jobs: [macTest], prevScheduledJobs: [lost('test (macos-15-intel)')], attempt: 1 });
+    const d = decide({ event: 'schedule', workflow: 'macOS Apple silicon - full lane nightly', jobs: [macTest], prevScheduledJobs: [lost('test (macos-15-intel, shard 1/2)')], attempt: 1 });
     expect(d.action).toBe('rerun');
   });
 
   it('dispatches a nightly that failed again after its re-run', () => {
     expect(decide({ ...nightly, jobs: [undici], prevJobs: [undici], attempt: 2 })).toMatchObject({ action: 'dispatch', runner: 'windows-2022' });
+  });
+
+  it('judges the two jobs of the Apple silicon nightly separately, by job name', () => {
+    const arm = { event: 'schedule', workflow: 'macOS Apple silicon - full lane nightly', attempt: 1 };
+    const test = failed('test (macos-15 arm64, full lane)', ['macos-15']);
+    const build = failed('build-installer (macos-15 arm64)', ['macos-15']);
+    // A build failure alone is a real failure, re-run once and then dispatched.
+    expect(decide({ ...arm, jobs: [ok(test.name), build] })).toMatchObject({ action: 'rerun', failedJobs: [build.name] });
+    expect(decide({ ...arm, jobs: [ok(test.name), build], prevJobs: [build], attempt: 2 })).toMatchObject({ action: 'dispatch', runner: 'macos-15' });
+    // Last night's test failure is no repeat of tonight's build failure.
+    expect(decide({ ...arm, jobs: [ok(test.name), build], prevScheduledJobs: [test] }).action).toBe('rerun');
+    expect(decide({ ...arm, jobs: [ok(test.name), build], prevScheduledJobs: [build] }).action).toBe('dispatch');
+    // A build failure next to a lost test job is handled here (capacity-retry leaves it).
+    expect(decide({ ...arm, jobs: [lost(test.name, 'macos-15'), build] })).toMatchObject({ action: 'rerun', failedJobs: [build.name] });
+    // Capacity loss of either job alone belongs to macos-capacity-retry.yml.
+    expect(decide({ ...arm, jobs: [ok(test.name), lost(build.name, 'macos-15')] }).action).toBe('none');
   });
 
   it('leaves a macOS-only first attempt of the regression workflow to regression-macos-retry.yml', () => {

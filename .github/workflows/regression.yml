@@ -75,7 +75,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Explicit cap: a starved macOS runner must not hold the nightly open.
     timeout-minutes: 45
-    # Build steps mirror ci.yml build-binary (same actions and versions).
+    # Build steps mirror .github/actions/build-installer, which ci.yml ships with
+    # (same actions and versions).
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
