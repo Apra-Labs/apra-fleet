@@ -1,10 +1,15 @@
 # Main CI autofix
 
-When `CI - Build & Test` goes red on main, `.github/workflows/main-guard.yml`
-re-runs a real failure once, then hands a persistent failure to a headless
-Claude Code agent on a GitHub-hosted runner of the OS that failed. The agent
-proposes a fix; a separate, audited job turns it into a PR. No human tagging,
-no polling, no self-hosted runner: it is driven by the `workflow_run` event.
+When `CI - Build & Test` goes red on a push to main, or a watched nightly goes
+red on its scheduled run on main, `.github/workflows/main-guard.yml` re-runs a
+real failure once, then hands a persistent failure to a headless Claude Code
+agent on a GitHub-hosted runner of the OS that failed. The agent proposes a
+fix; a separate, audited job turns it into a PR. No human tagging, no polling,
+no self-hosted runner: it is driven by the `workflow_run` event.
+
+Watched nightlies (the `workflow_run.workflows` list in main-guard.yml):
+`Regression - install/upgrade proof`, `Regression - nightly real-bd suite`
+and `macOS Apple silicon - full lane nightly`.
 
 ## Flow
 
@@ -14,21 +19,36 @@ no polling, no self-hosted runner: it is driven by the `workflow_run` event.
      ran, plus the `build-and-test (<os>)` aggregators it failed): do nothing.
      `macos-capacity-retry.yml` owns those re-runs, with the same definitions
      (`scripts/ci/capacity-retry.mjs`), so the two never both re-run a run;
+   - a first attempt of `Regression - install/upgrade proof` whose failed jobs
+     all ran on macOS: do nothing; `regression-macos-retry.yml` re-runs it;
+   - a nightly whose real failure also failed for real (same job name) in that
+     workflow's previous scheduled run on main: dispatch at once;
    - a first real failure: re-run the failed jobs once (flakes);
    - the same jobs failed for real again: dispatch, on the GitHub-hosted runner
      label of a failed job, Linux first, then Windows, then macOS. Several
      failed OSes still get ONE agent and ONE PR; the PR's own 3-OS CI checks
      the others.
-2. `claim` opens a `main-red` issue (or comments on the open one) and checks
-   the skip rules below; if none apply, adds `autofix-in-progress` and posts a
-   dispatch comment naming the run, the failed jobs and the runner.
-3. `autofix` runs on that runner: checks out the failing main sha, collects the
-   failed-job logs, and runs `claude -p` with `.github/autofix/prompt.md`
+2. `claim` finds the workflow's open `main-red` issue (or opens one) and
+   comments on it, posts the streak alert if due, and checks the skip rules
+   below; if none apply, adds `autofix-in-progress` and posts a dispatch
+   comment naming the workflow, the run, the failed jobs and the runner.
+   There is one open issue per workflow: `CI - Build & Test` keeps its
+   `main CI red at <sha>` issue; a nightly gets `nightly red: <workflow name>`
+   with the labels `main-red` and `nightly`. Issues are matched on a hidden
+   marker in the body written by the workflow itself
+   (`<!-- main-guard:workflow=<name> -->`), never on the title; a bot-opened
+   `main-red` issue without any marker (from before the marker existed)
+   counts as CI's.
+3. `autofix` runs on that runner: checks out the base sha (the failing sha for
+   a push failure; main's current head for a nightly, where the agent first
+   confirms the failure still reproduces and otherwise gives up with "no
+   longer reproduces"), collects the failed-job logs, and runs `claude -p`
+   with `.github/autofix/prompt.md`
    (caps: 200 turns, `MAIN_AUTOFIX_MAX_USD` default 20, 125 min step, 150 min
    job). The agent commits locally and writes a verdict
    (`fixed` / `infrastructure` / `gave_up`) and a report. It cannot push or
    comment (see Safety model). The result is uploaded as a 3-day artifact.
-4. `publish` applies a `fixed` patch to a fresh checkout of the failing sha
+4. `publish` applies a `fixed` patch to a fresh checkout of the base sha
    and validates what git applied with `scripts/ci/main-guard-validate.mjs`
    from the default branch (see Safety model). Only a passing change is
    re-committed as the App, pushed as `fix/main-ci-<run id>` and opened as a
@@ -37,11 +57,56 @@ no polling, no self-hosted runner: it is driven by the `workflow_run` event.
    change, agent failure) becomes an issue comment that @mentions
    `MAIN_AUTOFIX_NOTIFY`, the `needs-human` label, and a released claim. The
    job summary of every run shows the verdict and the report.
-5. CI on main succeeds (e.g. after the fix PR merges) -> `green` closes open
-   `main-red` issues and removes the claim and `needs-human` labels.
+   - Nightly fix PR: the `verify-nightly` job runs the failing workflow on the
+     fix branch and comments the run link on the PR and the issue. It uses
+     its own job-scoped `GITHUB_TOKEN` (`actions: write`, `issues: write`),
+     not the App: `workflow_dispatch` is one of the two events a
+     `GITHUB_TOKEN` can trigger that still create a run (GitHub Actions docs,
+     "Triggering a workflow from a workflow"). The dispatch gate
+     (`scripts/ci/main-guard-dispatch-gate.mjs`, tested in
+     `tests/main-guard-dispatch-gate.test.ts`) fails closed. It dispatches
+     only a workflow file on its allowlist (the three watched nightlies)
+     whose DEFAULT-BRANCH copy parses with a YAML parser into a shape it
+     fully recognises:
+     - a `workflow_dispatch` trigger;
+     - a top-level `permissions` mapping of only `read`/`none` scopes, and
+       no job permissions beyond that;
+     - every `runs-on` a label from the gate's exact list of GitHub-hosted
+       labels (`HOSTED_LABELS`; a prefix such as `ubuntu-` is not enough,
+       since a self-hosted runner can carry any custom label), a list of
+       them, or `${{ matrix.<key> }}` whose every value is one;
+     - no reusable workflow, no `environment`, no `id-token`;
+     - no `secrets` (except `secrets.GITHUB_TOKEN`) or `vars` context
+       anywhere in the file outside plain comments, checked on the raw text
+       and on every decoded key and value (so YAML escapes such as
+       `\u0073ecrets` or an escaped line break cannot hide one).
+     Anything else, including a file that does not parse, is refused, and
+     the comment gives the reason and the exact
+     `gh workflow run <file> --repo <repo> --ref fix/main-ci-<run id>`
+     command to run after reviewing the PR.
+   - Workflow change: a fix whose ONLY changes are under
+     `.github/workflows/`, and whose only refusal reason is that, is refused
+     like any other forbidden path (the App can never push it). The
+     needs-human comment then carries the applied diff (`main-guard-validate.mjs
+     proposal`, secret-scanned, capped, in a code block) for a human to
+     review and apply. A workflow change mixed with anything else gets the
+     plain needs-human refusal, with no diff to apply. Tested in
+     `tests/main-guard-validate.test.ts`.
+5. The workflow succeeds on main (e.g. after the fix PR merges) -> `green`
+   closes that workflow's open `main-red` issues (by marker) and removes the
+   claim and `needs-human` labels. Other workflows' issues stay open.
 
-Only main push runs of this repo are handled; PR, merge-queue and fork runs are
-ignored, and only main's own head sha is ever checked out.
+Streak alert: when a nightly has failed 2 or more consecutive scheduled runs
+on main and no fix PR for it is open, `claim` @mentions `MAIN_AUTOFIX_NOTIFY`
+on its issue, once per issue (so once per streak; the issue closes on green).
+The alert is posted before the skip rules, so it fires even when the dispatch
+is skipped.
+
+Only push runs (CI) and scheduled runs (nightlies) on main of this repo are
+handled; PR, merge-queue, manual-dispatch and fork runs are ignored. The
+agent and publish jobs check out only main's own commits; the one exception
+is the nightly verification run, which runs the fix branch (see Residual
+risks).
 
 ## What needs you
 
@@ -50,7 +115,10 @@ ignored, and only main's own head sha is ever checked out.
 | Fixed | PR with root cause, review requested from you | Review and merge (the agent never merges) |
 | Infrastructure | Issue comment @mentioning you, `needs-human` | Fix the infrastructure, re-run CI |
 | Gave up / refused patch / agent failed | Issue comment @mentioning you, `needs-human` | Assign yourself and fix it |
-| Skipped (cap, open fix PR, assigned, main moved) | Issue comment with the reason | Depends on the reason |
+| Fixed, nightly | PR plus a comment with the nightly's run on the fix branch (or the command to start it) | Check that run, then review and merge |
+| Fix needs a workflow change | Issue comment with the proposed diff, @mentioning you, `needs-human` | Review the diff and apply it yourself |
+| Nightly red 2+ nights, no fix PR | Issue comment @mentioning you, once per streak | Look at the issue |
+| Skipped (cap, open fix PR, assigned, main moved, newer green nightly) | Issue comment with the reason | Depends on the reason |
 | Only macOS capacity loss | Nothing from main-guard | None (`macos-capacity-retry.yml` re-runs) |
 
 ## Safety model
@@ -106,7 +174,7 @@ wrong or, through text in logs, code or commit messages, manipulated.
    or spaced paths, CRLF sections and mode lines
    (`tests/main-guard-validate.test.ts`).
 4. Only after that does it mint the App token, with only `contents: write`
-   and `pull-requests: write`. It squashes the change into one commit authored
+   and `pull-requests: write`, and squashes the change into one commit authored
    by the App with a fixed message (the agent's author, dates and messages are
    dropped) and pushes only `refs/heads/fix/main-ci-<run id>`: never main,
    never a force push, never over an existing branch. The token goes in an
@@ -119,17 +187,18 @@ wrong or, through text in logs, code or commit messages, manipulated.
    defused, so it can neither ping anyone nor close issues.
    The secret scan is pattern-based and best-effort; it is a second line
    behind keeping secrets away from the agent in the first place.
-6. Claim and daily-cap markers only count when posted by
-   `github-actions[bot]`, so a comment from anyone else cannot block or
-   exhaust autofix.
+6. Claim, daily-cap and streak-alert markers, and the issues themselves, only
+   count when posted by `github-actions[bot]`, so a comment or issue from
+   anyone else cannot block or exhaust autofix.
 7. Secrets live in GitHub Environments restricted to the `main` branch:
    `main-autofix` (`CLAUDE_CODE_OAUTH_TOKEN`) and `main-autofix-publish`
    (`AUTOFIX_APP_ID`, `AUTOFIX_APP_PRIVATE_KEY`). A workflow on any other
    branch, or from a fork, cannot read them.
 8. Third-party actions are pinned by commit SHA; the Claude Code CLI version is
    pinned (`CLAUDE_CODE_VERSION`). Caps: one autofix at a time,
-   `MAIN_AUTOFIX_MAX_PER_DAY` (default 3) dispatches per 24h, the per-run
-   budget and turn limits above.
+   `MAIN_AUTOFIX_MAX_PER_DAY` (default 3) CI dispatches and
+   `MAIN_AUTOFIX_NIGHTLY_MAX_PER_DAY` (default 2) nightly dispatches per 24h,
+   the per-run budget and turn limits above.
 
 Residual risks, stated plainly:
 
@@ -147,13 +216,29 @@ Residual risks, stated plainly:
   the artifact upload and write Actions cache entries on main. The publish
   gate still decides what is pushed, but a poisoned cache could affect later
   CI runs. Accepted for now; most failures route to Linux.
+- The nightly verification run (`verify-nightly`) executes the fix branch's
+  agent-written, gate-passed but unreviewed code with that nightly's own
+  token and runners. The dispatch gate fails closed (allowlisted files only,
+  parsed and checked against a recognised read-only, GitHub-hosted, secret-
+  and vars-free shape), so what is left is a read-only `GITHUB_TOKEN` on a
+  GitHub-hosted runner, its open network egress, and the fix branch's own
+  copies of local composite actions and scripts, which the run executes
+  like any other fix-branch code. Adding a secret, a write scope, an
+  environment or a custom runner label to a nightly, or a new nightly that
+  is not on the allowlist, turns its automatic verification off, not on;
+  the PR and issue then get the reason and the command to run by hand.
+- The gate reads the default-branch copy of the workflow. The run itself
+  uses the fix branch's copy, which can differ only through a change the
+  publish gate already refuses (`.github/` is forbidden there).
 - Branch protection on main (pull requests and checks required, no force
   push, updates restricted to maintainers) is the backstop for everything
   else.
 
 ## Claim protocol (humans and other agents)
 
-Before starting work on a red main, look for an open issue labelled `main-red`:
+Before starting work on a red main or a red nightly, look for the open issue
+labelled `main-red` for that workflow (nightlies: title `nightly red: <name>`,
+label `nightly`). Each workflow's issue is claimed on its own:
 
 1. Label `autofix-in-progress` present -> the autofix agent owns it. Do not
    start a parallel fix. Watch the issue for its PR.
@@ -169,10 +254,19 @@ may re-dispatch.
 ## Skip rules (no dispatch, reason commented on the issue)
 
 1. Repo variable `MAIN_AUTOFIX` is `off` (any case; `false`, `no`, `0` and `disabled` also work).
-2. main has moved past the failing sha (the newer run decides).
-3. The issue is assigned, or a fresh (< 3h) `autofix-in-progress` claim exists.
-4. An open PR from a `fix/main-ci-*` branch exists.
-5. Daily cap reached: `MAIN_AUTOFIX_MAX_PER_DAY` (default 3) dispatches per 24h.
+2. Push failure: main has moved past the failing sha (the newer run decides).
+   Nightly: a newer run of the same workflow on main has already succeeded
+   (main moving on alone does not skip a nightly; the agent works from current
+   main instead).
+3. The workflow's issue is assigned, or a fresh (< 3h) `autofix-in-progress`
+   claim exists on it.
+4. An open PR from a `fix/main-ci-<run id>` branch exists for the same
+   workflow (the run id in the branch name says which workflow it fixes; a
+   branch whose run cannot be read blocks every workflow).
+5. Daily cap reached: `MAIN_AUTOFIX_MAX_PER_DAY` (default 3) CI dispatches, or
+   `MAIN_AUTOFIX_NIGHTLY_MAX_PER_DAY` (default 2) nightly dispatches, per 24h.
+   The dispatch marker's `kind=push|nightly` field tells them apart; markers
+   without it count as CI.
 
 ## One-time owner setup
 
@@ -188,7 +282,7 @@ may re-dispatch.
 2. GitHub App for the agent's PRs: create a dedicated App (or reuse the
    fleet's, docs/github-app-setup.md) with repository permissions Contents:
    write, Pull requests: write, Metadata: read, installed on this repository
-   only. Never give it the Workflows permission.
+   only. Never give it the Workflows or Actions permission.
 3. Claude login token: run `claude setup-token` on your machine and copy the
    token it prints.
 4. Environments (Settings -> Environments), each with "Deployment branches and
@@ -197,10 +291,10 @@ may re-dispatch.
    - `main-autofix-publish`: secrets `AUTOFIX_APP_ID`, `AUTOFIX_APP_PRIVATE_KEY`.
 5. Repository variables: `MAIN_AUTOFIX_NOTIFY` (your GitHub login, for review
    requests and @mentions); optional `MAIN_AUTOFIX_MAX_PER_DAY`,
-   `MAIN_AUTOFIX_MAX_USD`, `MAIN_AUTOFIX` (`off`, in any case, to disable; unset or any other value is on).
+   `MAIN_AUTOFIX_NIGHTLY_MAX_PER_DAY`, `MAIN_AUTOFIX_MAX_USD`, `MAIN_AUTOFIX` (`off`, in any case, to disable; unset or any other value is on).
 6. Keep secret scanning and push protection on (Settings -> Code security).
 
-The labels `main-red`, `autofix-in-progress` and `needs-human` are created by
+The labels `main-red`, `nightly`, `autofix-in-progress` and `needs-human` are created by
 the workflow. Agent runs draw on the Claude plan behind the token; GitHub-hosted
 runner minutes are free for public repositories.
 

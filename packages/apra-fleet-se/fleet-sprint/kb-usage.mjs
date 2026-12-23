@@ -15,7 +15,8 @@
 //
 // kb_wrong is TELEMETRY here. This module never calls kb_demote or
 // kb_feedback: a reported entry reaches a verdict only through the final
-// review's demotion offer (kb.mjs), which the engine runs separately.
+// review's demotion offer or the harvest review's (kb.mjs), which the engine
+// runs separately.
 //
 // HONESTY RULE for `queries`: the number of kb_* calls the engine can attribute
 // to the dispatch (dispatch-accounting.mjs session_stats delta). It is 0 when
@@ -239,14 +240,19 @@ export function recordKbUsage({ sprintState, policy, value, member, opts } = {})
  *
  * @param {ReturnType<typeof createKbUsageTracker>|null|undefined} tracker
  * @param {Array<{ offered: string[], demoted: string[], held: string[], noVerdict: string[] }>} [verdicts]
- * @param {{ kbOff?: boolean, dispatchToolCalls?: object[] }} [opts]
+ * `harvest` (kbWork harvestVerdicts()) adds what the harvest review did with a
+ * wrong entry it was offered: 'demote' or 'kept'.
+ *
+ * @param {{ kbOff?: boolean, dispatchToolCalls?: object[], harvest?: { offered: string[], demoted: string[] } }} [opts]
  */
-export function buildKbUsageReport(tracker, verdicts = [], { kbOff = false, dispatchToolCalls = [] } = {}) {
+export function buildKbUsageReport(tracker, verdicts = [], { kbOff = false, dispatchToolCalls = [], harvest } = {}) {
     try {
         if (!tracker) return null;
         const list = Array.isArray(verdicts) ? verdicts : [];
         const has = (key, id) => list.some((v) => v && Array.isArray(v[key]) && v[key].includes(id));
-        const wrong = tracker.wrongEntries().map((w) => {
+        const inHarvest = (key, id) => !!harvest && Array.isArray(harvest[key]) && harvest[key].includes(id);
+        const wrong = tracker.wrongEntries().map((w) => (inHarvest('offered', w.id)
+            ? { ...w, harvest: inHarvest('demoted', w.id) ? 'demote' : 'kept' } : w)).map((w) => {
             if (list.length === 0) return { ...w, offered: null, verdict: null };
             const offered = has('offered', w.id);
             const verdict = !offered ? null : (has('demoted', w.id) ? 'demote' : (has('held', w.id) ? 'holds' : 'none'));
