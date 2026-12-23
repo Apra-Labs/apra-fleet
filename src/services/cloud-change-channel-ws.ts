@@ -23,7 +23,7 @@ import type { ChangeChannel, ChannelGate, ChannelHealth } from './cloud-change-c
 
 export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_MAX_MS = 60 * 1000;
-/** After a refused credential (401/403), the local credential file is re-checked this often. */
+/** After a refused credential (a 401 on connect, or a refusal the sync got elsewhere), the local credential file is re-checked this often. */
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
 /** A socket must stay open this long before the reconnect backoff starts over. */
 export const STABLE_OPEN_MS = 30 * 1000;
@@ -255,7 +255,9 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         openedAt = null;
         if (stopped) return;
         connectedLogged = false;
-        if (end.kind === 'http' && (end.status === 401 || end.status === 403)) {
+        // Only a 401 is about the credential. A 403 comes from the gateway in
+        // front of the cloud (e.g. an unmapped host): temporary, like any other failure.
+        if (end.kind === 'http' && end.status === 401) {
           waitingForCredential = true;
           gate.refuse(c, end.status);
           schedule(REFUSED_RECHECK_MS);

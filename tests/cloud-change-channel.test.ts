@@ -217,6 +217,34 @@ describe('channel health', () => {
     hints = [];
   });
 
+  it('ws: a 403 upgrade is temporary: never refused, retried with a growing backoff and the same credential', () => {
+    let refusals = 0;
+    const opened: string[] = [];
+    let h: SocketHandlers | null = null;
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const ws = createWsChannel({
+      gate: gate({ refuse: () => { refusals++; } }),
+      log: (m: string) => logs.push(m),
+      setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      random: () => 1,
+      openSocket: (_u, hd, handlers) => { opened.push(hd.Authorization); h = handlers; return { send: () => {}, close: () => {} }; },
+    });
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
+    ws.start();
+    for (let i = 0; i < 3; i++) {
+      h!.onEnd({ kind: 'http', status: 403 });
+      expect(ws.health().state).toBe('connecting');
+      timers.at(-1)!.fn();
+    }
+    expect(refusals).toBe(0);
+    expect(timers.map((t) => t.ms)).toEqual([1000, 2000, 4000]);
+    expect(opened).toEqual(Array(4).fill(`Bearer ${FAKE_CREDENTIAL}`));
+    ws.stop();
+  });
+
   it('ws: drops a socket whose credential was refused, and reconnects only with a new credential', async () => {
     let refusedCred: string | null = null;
     const opened: string[] = [];

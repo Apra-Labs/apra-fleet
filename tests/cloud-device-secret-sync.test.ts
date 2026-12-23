@@ -233,6 +233,21 @@ describe('socket', () => {
     expect(cloud.hits.manifest).toBe(manifests);
   });
 
+  it('a 403 on the upgrade keeps the held values and is retried until the socket opens', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    cloud.rejectUpgrade(403);
+    handle = startCloudSecretSync(deps());
+    await until(() => valueOf('DB_PASS') !== undefined);
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
+    await until(() => cloud.hits.upgrades >= 3);
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    expect(logs.some((l) => l.includes('credential was refused'))).toBe(false);
+    cloud.rejectUpgrade(0);
+    await until(() => cloud.openSockets() === 1);
+    expect(cloud.upgradeAuth).toEqual([`Bearer ${FAKE_CREDENTIAL}`]);
+    expect(cloud.hits.manifest).toBe(1);
+  });
+
   it('stop() closes the socket and forgets every value', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startSync(deps());
