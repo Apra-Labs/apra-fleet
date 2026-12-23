@@ -103,10 +103,39 @@ function serveRange(req: http.IncomingMessage, res: http.ServerResponse, body: s
   res.end(body.slice(start));
 }
 
-/** Send the first `cut` bytes of body (announcing the full length), then drop the connection. */
-function dropMidway(res: http.ServerResponse, body: string, cut: number): void {
+/** dropMidway waits at most this long for the client to write the sent bytes to its partial file. */
+const DROP_WAIT_CAP_MS = 10_000;
+/** Set when dropMidway hit DROP_WAIT_CAP_MS; checked by expectDropAfterPartial(). */
+let dropTimeout: string | undefined;
+
+/**
+ * Send the first `cut` bytes of body (announcing the full length), then drop
+ * the connection -- but only once the client's partial file (`partialFile`)
+ * holds some of them. Dropping on a timer raced the client on a slow runner:
+ * a still-empty partial means no Range on the next attempt.
+ */
+function dropMidway(res: http.ServerResponse, body: string, cut: number, partialFile: string): void {
   res.writeHead(200, { 'content-length': String(body.length) });
-  res.write(body.slice(0, cut), () => setTimeout(() => res.destroy(), 20));
+  res.write(body.slice(0, cut), () => {
+    const started = Date.now();
+    const poll = () => {
+      let size = 0;
+      try { size = fs.statSync(partialFile).size; } catch { /* not created yet */ }
+      if (size > 0) { res.destroy(); return; }
+      if (Date.now() - started >= DROP_WAIT_CAP_MS) {
+        dropTimeout = `dropMidway: ${partialFile} still empty ${DROP_WAIT_CAP_MS} ms after ${cut} bytes were sent`;
+        res.destroy();
+        return;
+      }
+      setTimeout(poll, 5);
+    };
+    poll();
+  });
+}
+
+/** The first attempt was cut only after the client had written part of the file. */
+function expectDropAfterPartial(): void {
+  expect(dropTimeout).toBeUndefined();
 }
 
 /** A real forward proxy: CONNECT tunnels and absolute-URI http forwarding, both logged. */
@@ -145,6 +174,7 @@ let fleetModelsBefore: boolean;
 const FLEET_MODELS = path.join(FLEET_DIR, 'models');
 
 beforeEach(() => {
+  dropTimeout = undefined;
   fleetModelsBefore = fs.existsSync(FLEET_MODELS);
   // Ambient proxy settings of the machine running the tests must not leak in.
   savedEnv = Object.fromEntries(PROXY_VARS.map((k) => [k, process.env[k]]));
@@ -295,12 +325,13 @@ describe('resume', () => {
   it('a dropped connection is continued with a Range request from the partial size; the file passes sha256', async () => {
     const server = await modelServer((file, body, req, res, n) => {
       if (file !== ONNX) return false;
-      if (n === 1) { dropMidway(res, body, 700); return true; }
+      if (n === 1) { dropMidway(res, body, 700, resumeFile(ONNX)); return true; }
       serveRange(req, res, body);
       return true;
     });
     const profile = profileFor(bodies);
     const first = await store(server.port).ensure({ kind: 'enabled', profile });
+    expectDropAfterPartial();
     expect(first.state).toBe('failed');
     expect(fs.existsSync(modelDir())).toBe(false);
     const partial = fs.statSync(resumeFile(ONNX)).size;
@@ -320,11 +351,12 @@ describe('resume', () => {
   it('a server that ignores Range (always 200) gets the file re-downloaded whole and correct', async () => {
     const server = await modelServer((file, body, _req, res, n) => {
       if (file !== ONNX || n !== 1) return false;
-      dropMidway(res, body, 700);
+      dropMidway(res, body, 700, resumeFile(ONNX));
       return true;
     });
     const profile = profileFor(bodies);
     expect((await store(server.port).ensure({ kind: 'enabled', profile })).state).toBe('failed');
+    expectDropAfterPartial();
     const partial = fs.statSync(resumeFile(ONNX)).size;
     expect(partial).toBeGreaterThan(0);
 
@@ -340,12 +372,13 @@ describe('resume', () => {
     const tampered = 'X'.repeat(bodies[ONNX].length);
     const server = await modelServer((file, body, req, res, n) => {
       if (file !== ONNX) return false;
-      if (n === 1) { dropMidway(res, body, 700); return true; }
+      if (n === 1) { dropMidway(res, body, 700, resumeFile(ONNX)); return true; }
       if (n === 2) { serveRange(req, res, tampered); return true; } // wrong tail bytes
       return false; // the retry from byte 0: the true file, whole
     });
     const profile = profileFor(bodies);
     expect((await store(server.port).ensure({ kind: 'enabled', profile })).state).toBe('failed');
+    expectDropAfterPartial();
     const partial = fs.statSync(resumeFile(ONNX)).size;
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
@@ -358,13 +391,14 @@ describe('resume', () => {
     const tampered = 'X'.repeat(bodies[ONNX].length);
     const server = await modelServer((file, body, req, res, n) => {
       if (file !== ONNX) return false;
-      if (n === 1) { dropMidway(res, body, 700); return true; }
+      if (n === 1) { dropMidway(res, body, 700, resumeFile(ONNX)); return true; }
       if (n === 2) { serveRange(req, res, tampered); return true; } // wrong tail bytes
       if (n === 3) { res.writeHead(200, { 'content-length': String(tampered.length) }); res.end(tampered); return true; } // wrong whole file
       return false; // a later attempt: the true file, whole
     });
     const profile = profileFor(bodies);
     expect((await store(server.port).ensure({ kind: 'enabled', profile })).state).toBe('failed');
+    expectDropAfterPartial();
     const partial = fs.statSync(resumeFile(ONNX)).size;
 
     const second = await store(server.port).ensure({ kind: 'enabled', profile });
