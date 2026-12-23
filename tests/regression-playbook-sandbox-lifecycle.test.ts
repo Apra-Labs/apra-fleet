@@ -32,9 +32,9 @@ import { reapSandboxDolt, ProbeToolMissingError as ReapToolMissingError } from '
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SANDBOX_LOCK_CLI = path.join(REPO_ROOT, 'scripts', 'sandbox-lock.mjs');
 // The kill-port CLI gets a 5000ms retry deadline and always sleeps 1s between probes
-// (plus node startup and two lsof scans), so the default 5s test timeout had no
-// headroom: one slow lsof on a loaded runner failed it.
-const CLI_TEST_TIMEOUT_MS = 20_000;
+// (plus node startup and two lsof scans), and one slow lsof on a loaded runner
+// adds to that.
+const CLI_TEST_TIMEOUT_MS = 30_000;
 const KILL_PORT_CLI = path.join(REPO_ROOT, 'scripts', 'kill-port.mjs');
 const REAP_SANDBOX_DOLT_CLI = path.join(REPO_ROOT, 'scripts', 'reap-sandbox-dolt.mjs');
 const PLAYBOOK_PATH = path.join(REPO_ROOT, 'regression-test-playbook.md');

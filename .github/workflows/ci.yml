@@ -36,7 +36,7 @@ concurrency:
 # Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
 # queue; full (every test file, every OS; macOS on Intel) for pushes to main,
 # stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
-# on Apple silicon runs nightly in macos-arm-nightly.yml.
+# and the installer build on Apple silicon run nightly in macos-arm-nightly.yml.
 env:
   APRA_TEST_LANE: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'core' || (inputs.lane || 'full') }}
 
@@ -177,11 +177,15 @@ jobs:
   # pushes to main): Apple silicon hosted runners are scarce, and a job
   # cancelled for want of one ejects a PR from the merge queue. The full lane
   # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
-  # keeps its name, build-and-test (macos-latest), below.
+  # is named build-and-test (macos-latest), below.
   test-macos:
-    name: test (macos-15-intel)
+    name: test (macos-15-intel, shard ${{ matrix.shard }}/2)
     runs-on: macos-15-intel
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -196,6 +200,7 @@ jobs:
           APRA_TEST_MAX_WORKERS: '2'
         with:
           runner-label: macos-15-intel
+          shard: ${{ matrix.shard }}/2
 
   test-windows:
     name: test (windows-latest, shard ${{ matrix.shard }}/2)
@@ -216,8 +221,7 @@ jobs:
       - name: Build and test
         uses: ./.github/actions/build-and-test
         # 2 vitest workers, not 3: process spawns are slow here, and with 3 on
-        # this 4-core runner spawn-heavy tests timed out; macOS stays the
-        # longer job either way.
+        # this 4-core runner spawn-heavy tests timed out.
         env:
           APRA_TEST_MAX_WORKERS: '2'
         with:
@@ -248,12 +252,12 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: The macOS test job passed
+      - name: Every macOS shard passed
         env:
           RESULT: ${{ needs.test-macos.result }}
         run: |
           echo "test-macos: $RESULT"
-          [ "$RESULT" = success ] || { echo "::error::test-macos did not succeed ($RESULT)"; exit 1; }
+          [ "$RESULT" = success ] || { echo "::error::a test-macos shard did not succeed ($RESULT)"; exit 1; }
 
   build-and-test-windows:
     name: build-and-test (windows-latest)
@@ -352,6 +356,7 @@ jobs:
       - name: Pack + install into a clean temp prefix (stripped tarball smoke test)
         run: node scripts/ci/pack-install-smoke.mjs --tarball "$(ls "$RUNNER_TEMP"/stripped-pack/*.tgz)"
 
+  # Every installer but Apple silicon's, which is build-binary-macos-arm below.
   build-binary:
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     # Already ran on the PR; skipping it in the merge queue saves macOS runners.
@@ -366,9 +371,6 @@ jobs:
           # an arm64 node, so package-sea.mjs names the output linux-arm64.
           - os: ubuntu-24.04-arm
             binary: apra-fleet-installer-linux-arm64
-          # Apple silicon, pinned to macos-15 rather than the moving macos-latest.
-          - os: macos-15
-            binary: apra-fleet-installer-darwin-arm64
           # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
           # is retired). The runner's own setup-node installs an x64 node, which
           # carries the SEA fuse package-sea.mjs injects into. Without this asset
@@ -386,18 +388,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js 22.x
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22.x
-          cache: npm
-
-      - name: Configure Windows build tools
-        if: runner.os == 'Windows'
-        run: Add-Content $env:GITHUB_ENV "npm_config_msvs_version=2022"
-        shell: pwsh
-
-      # Cached install + workspace link check; key design lives in the action.
+      # Build and smoke steps live in the action, shared with
+      # build-binary-macos-arm and the nightly (macos-arm-nightly.yml).
       # Shipped binaries come from a clean npm ci (no cache restore or save):
       # every push build (v* tag releases, main / stabilize_*
       # prereleases) and ANY build of a tag ref, including a workflow_dispatch
@@ -405,263 +397,49 @@ jobs:
       # would ship. Only pull_request and branch workflow_dispatch builds, which
       # never publish, use the cache. (The test jobs keep their cache on push:
       # its output does not ship.)
-      - name: Install dependencies (node_modules cache on PR/branch dispatch; clean npm ci otherwise)
-        uses: ./.github/actions/node-modules-cache
+      - name: Build and smoke-test the installer
+        uses: ./.github/actions/build-installer
         with:
           runner-label: ${{ matrix.os }}
+          binary: ${{ matrix.binary }}
           cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
-
-      - name: Inject version from tag
-        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '_')
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF#refs/tags/v}"
-          node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('version.json','utf-8'));v.version='${TAG}';fs.writeFileSync('version.json',JSON.stringify(v,null,2))"
-          echo "Injected version: ${TAG}"
-
-      - name: Install rcedit (Windows only)
-        if: runner.os == 'Windows'
-        run: npm install -g rcedit
-
-      - name: Build SEA bundle
-        run: node scripts/build-sea.mjs
-
-      - name: Generate SEA config
-        run: node scripts/gen-sea-config.mjs
-
-      - name: Strip node.exe signature before SEA injection (Windows only)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $nodePath = (Get-Command node).Source
-          Write-Host "Node path: $nodePath"
-          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Where-Object { $_.FullName -match "x64" } |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1 -ExpandProperty FullName
-          Write-Host "signtool: $st"
-          & $st remove /s $nodePath
-
-      - name: Package SEA binary
-        run: node scripts/package-sea.mjs
-
-      - name: Smoke test - version
-        run: ./dist/${{ matrix.binary }} --version
-        shell: bash
-
-      - name: Smoke test - help
-        run: ./dist/${{ matrix.binary }} --help
-        shell: bash
-
-      # Proves "no system Node required": Node stripped from PATH, isolated
-      # HOME, so only the binary's embedded runtime can work (apra-fleet-7pm.13).
-      - name: Smoke test - workflow hello-world (no system Node)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN="$(pwd)/dist/${{ matrix.binary }}"
-          FAKEHOME="$(mktemp -d)"
-          export HOME="$FAKEHOME"
-          export APRA_FLEET_DATA_DIR="$FAKEHOME/data"
-          export PATH="/usr/bin:/bin"
-          ! command -v node
-          OUT="$("$BIN" workflow hello-world one two)"
-          echo "$OUT"
-          echo "$OUT" | grep -qF '[OK] hello-world: args=one,two engine=resolved'
-          test -f "$FAKEHOME/.apra-fleet/workflows/fleet-sprint/fleet-sprint/runner.js"
-          test -f "$FAKEHOME/.apra-fleet/schemas/reviewer-output.json"
-          # Hand off via GITHUB_ENV so the next step reuses this self-healed HOME.
-          echo "FAKEHOME=$FAKEHOME" >> "$GITHUB_ENV"
-
-      - name: Smoke test - workflow hello-world (no system Node) (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $FAKEHOME = Join-Path $env:RUNNER_TEMP "fakehome-$([guid]::NewGuid())"
-          New-Item -ItemType Directory -Path $FAKEHOME -Force | Out-Null
-          $env:HOME = $FAKEHOME
-          $env:USERPROFILE = $FAKEHOME
-          $env:APRA_FLEET_DATA_DIR = Join-Path $FAKEHOME "data"
-
-          $filtered = ($env:PATH -split ';') | Where-Object { $_ -notmatch 'hostedtoolcache.*node' -and $_ -notmatch '[\\/]nodejs' }
-          $env:PATH = ($filtered -join ';')
-          if (Get-Command node -ErrorAction SilentlyContinue) {
-            Write-Error "node is still resolvable on PATH after stripping"
-            exit 1
-          }
-
-          $bin = Join-Path $PWD "dist\${{ matrix.binary }}"
-          $out = & $bin workflow hello-world one two
-          $out | Write-Host
-          if (-not ($out -join [char]10).Contains('[OK] hello-world: args=one,two engine=resolved')) {
-            Write-Error "unexpected stdout from workflow hello-world"
-            exit 1
-          }
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "workflow hello-world exited $LASTEXITCODE"
-            exit 1
-          }
-
-          $runnerPath = Join-Path $FAKEHOME ".apra-fleet\workflows\fleet-sprint\fleet-sprint\runner.js"
-          $schemaPath = Join-Path $FAKEHOME ".apra-fleet\schemas\reviewer-output.json"
-          if (-not (Test-Path $runnerPath)) {
-            Write-Error "missing $runnerPath"
-            exit 1
-          }
-          if (-not (Test-Path $schemaPath)) {
-            Write-Error "missing $schemaPath"
-            exit 1
-          }
-
-          # Hand off via GITHUB_ENV so the next step reuses this self-healed HOME.
-          Add-Content -Path $env:GITHUB_ENV -Value "FAKEHOME=$FAKEHOME"
-
-      # `workflow --list` never self-heals, so this must reuse the FAKEHOME
-      # the hello-world step above already self-healed.
-      - name: Smoke test - workflow arg/error surface
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set +e
-          export HOME="$FAKEHOME"
-          export APRA_FLEET_DATA_DIR="$FAKEHOME/data"
-          OUT=$(./dist/${{ matrix.binary }} workflow does-not-exist 2>&1)
-          CODE=$?
-          set -e
-          echo "$OUT"
-          [ "$CODE" -eq 1 ]
-          echo "$OUT" | grep -qi 'workflow "does-not-exist" not found in'
-          echo "$OUT" | grep -q 'workflows'
-
-          LIST_OUT=$(./dist/${{ matrix.binary }} workflow --list)
-          echo "$LIST_OUT"
-          echo "$LIST_OUT" | grep -q 'fleet-sprint'
-          echo "$LIST_OUT" | grep -q 'hello-world'
-
-      - name: Smoke test - workflow arg/error surface (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:HOME = $env:FAKEHOME
-          $env:USERPROFILE = $env:FAKEHOME
-          $env:APRA_FLEET_DATA_DIR = Join-Path $env:FAKEHOME "data"
-
-          $bin = Join-Path $PWD "dist\${{ matrix.binary }}"
-          $out = & $bin workflow does-not-exist 2>&1
-          $code = $LASTEXITCODE
-          $out | Write-Host
-          if ($code -ne 1) {
-            Write-Error "expected exit code 1 from workflow does-not-exist, got $code"
-            exit 1
-          }
-          $outText = ($out -join [char]10)
-          if ($outText -notmatch '(?i)workflow "does-not-exist" not found in') {
-            Write-Error "missing not-found message in output"
-            exit 1
-          }
-          if ($outText -notmatch 'workflows') {
-            Write-Error "missing 'workflows' text in output"
-            exit 1
-          }
-
-          $listOut = & $bin workflow --list
-          $listOut | Write-Host
-          $listText = ($listOut -join [char]10)
-          if ($listText -notmatch 'fleet-sprint') {
-            Write-Error "workflow --list output missing fleet-sprint"
-            exit 1
-          }
-          if ($listText -notmatch 'hello-world') {
-            Write-Error "workflow --list output missing hello-world"
-            exit 1
-          }
-
-      # Unlike hello-world above, --help here statically imports the full
-      # runtime (workflow engine, apra-fleet-client, ajv, vendored role
-      # schemas), so a clean exit + usage text with no dev-fallback warning
-      # proves module resolution and schema loading both work from the
-      # packaged binary (apra-fleet-7pm.15).
-      - name: Smoke test - workflow fleet-sprint --help (no system Node)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN="$(pwd)/dist/${{ matrix.binary }}"
-          FAKEHOME="$(mktemp -d)"
-          export HOME="$FAKEHOME"
-          export APRA_FLEET_DATA_DIR="$FAKEHOME/data"
-          export PATH="/usr/bin:/bin"
-          ! command -v node
-          OUT="$("$BIN" workflow fleet-sprint --help 2>stderr.log)"
-          ERR="$(cat stderr.log)"
-          echo "$OUT"
-          echo "--- stderr ---"
-          echo "$ERR"
-          echo "$OUT" | grep -qF 'Usage: fleet-se sprint [options]'
-          echo "$OUT" | grep -qF -- '--role-map <json|@file>'
-          ! echo "$ERR" | grep -qF '[contracts] Using the local apra-pm copy'
-          ! echo "$ERR" | grep -qi 'cannot find module'
-          ! echo "$ERR" | grep -qi 'ERR_MODULE_NOT_FOUND'
-          test -f "$FAKEHOME/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs"
-
-      - name: Smoke test - workflow fleet-sprint --help (no system Node) (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $FAKEHOME = Join-Path $env:RUNNER_TEMP "fakehome-as-$([guid]::NewGuid())"
-          New-Item -ItemType Directory -Path $FAKEHOME -Force | Out-Null
-          $env:HOME = $FAKEHOME
-          $env:USERPROFILE = $FAKEHOME
-          $env:APRA_FLEET_DATA_DIR = Join-Path $FAKEHOME "data"
-
-          $filtered = ($env:PATH -split ';') | Where-Object { $_ -notmatch 'hostedtoolcache.*node' -and $_ -notmatch '[\\/]nodejs' }
-          $env:PATH = ($filtered -join ';')
-          if (Get-Command node -ErrorAction SilentlyContinue) {
-            Write-Error "node is still resolvable on PATH after stripping"
-            exit 1
-          }
-
-          $bin = Join-Path $PWD "dist\${{ matrix.binary }}"
-          $out = & $bin workflow fleet-sprint --help 2>"$env:RUNNER_TEMP\as-stderr.log"
-          $code = $LASTEXITCODE
-          $errText = Get-Content "$env:RUNNER_TEMP\as-stderr.log" -Raw -ErrorAction SilentlyContinue
-          $out | Write-Host
-          Write-Host "--- stderr ---"
-          Write-Host $errText
-          if ($code -ne 0) {
-            Write-Error "workflow fleet-sprint --help exited $code"
-            exit 1
-          }
-          $outText = ($out -join [char]10)
-          if (-not $outText.Contains('Usage: fleet-se sprint [options]')) {
-            Write-Error "unexpected stdout from workflow fleet-sprint --help"
-            exit 1
-          }
-          if (-not $outText.Contains('--role-map <json|@file>')) {
-            Write-Error "unexpected stdout from workflow fleet-sprint --help (missing --role-map)"
-            exit 1
-          }
-          if ($errText -and $errText.Contains('[contracts] Using the local apra-pm copy')) {
-            Write-Error "schema dev-fallback warning present -- APRA_FLEET_SE_SCHEMAS_DIR did not resolve the installed schemas tree"
-            exit 1
-          }
-          if ($errText -and ($errText -match '(?i)cannot find module|ERR_MODULE_NOT_FOUND')) {
-            Write-Error "module-resolution error detected in stderr"
-            exit 1
-          }
-
-          $cliPath = Join-Path $FAKEHOME ".apra-fleet\workflows\fleet-sprint\bin\cli.mjs"
-          if (-not (Test-Path $cliPath)) {
-            Write-Error "missing $cliPath"
-            exit 1
-          }
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.binary }}
           path: dist/${{ matrix.binary }}
+          retention-days: 30
+
+  # The Apple silicon installer, only where a job below publishes it: pushes
+  # (main, stabilize_* and v* tags) and a dispatch on a v* tag. Apple silicon
+  # hosted runners are scarce, so pull requests and dispatches on a branch skip
+  # it; macos-arm-nightly.yml builds and smoke-tests it every night. Pinned to
+  # macos-15 rather than the moving macos-latest.
+  build-binary-macos-arm:
+    name: build-binary (macos-15, apra-fleet-installer-darwin-arm64)
+    needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
+    if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Always a clean npm ci: every build here can ship.
+      - name: Build and smoke-test the installer
+        uses: ./.github/actions/build-installer
+        with:
+          runner-label: macos-15
+          binary: apra-fleet-installer-darwin-arm64
+          cache: 'false'
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: apra-fleet-installer-darwin-arm64
+          path: dist/apra-fleet-installer-darwin-arm64
           retention-days: 30
 
   sign-windows:
@@ -707,7 +485,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: [package, build-binary, sign-windows]
+    needs: [package, build-binary, build-binary-macos-arm, sign-windows]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '_')
     runs-on: ubuntu-latest
     permissions:
@@ -837,7 +615,7 @@ jobs:
   # published prerelease is never re-uploaded (no non-atomic --clobber on a
   # release members may be downloading from).
   prerelease:
-    needs: [package, build-binary]
+    needs: [package, build-binary, build-binary-macos-arm]
     # push only: push builds use a clean npm ci (no node_modules cache, see
     # build-binary), dispatch/PR builds may use the cache and never publish.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stabilize_'))
