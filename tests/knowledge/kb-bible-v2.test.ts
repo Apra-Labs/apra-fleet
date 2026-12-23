@@ -63,8 +63,8 @@ function readBible(): any {
 
 // The suite shells out to git twice per case (init + commit) and re-seeds a
 // fresh in-memory SqliteProvider. Each op is sub-100ms in isolation, but under
-// full-suite host contention on Windows this reliably blows past the 5000ms
-// vitest default and the 10000ms default hook timeout -- see
+// full-suite host contention on Windows this reliably takes over 10 s, hooks
+// included -- see
 // tests/register-member.test.ts / tests/task-wrapper.test.ts for the same
 // per-test-timeout pattern applied to other git/subprocess-heavy suites.
 beforeEach(async () => {

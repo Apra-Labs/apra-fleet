@@ -24,24 +24,40 @@ describe('capacity retry decision', () => {
   it('re-runs a main CI run whose macOS test job was lost, despite the failed aggregator it caused', () => {
     const jobs = [
       ok('test (ubuntu-latest, shard 1/2)'), ok('test (ubuntu-latest, shard 2/2)'),
-      lost('test (macos-15-intel)', 'macos-15-intel'),
+      lost('test (macos-15-intel, shard 1/2)', 'macos-15-intel'), ok('test (macos-15-intel, shard 2/2)', ['macos-15-intel']),
       ok('build-and-test (ubuntu-latest)'), aggregatorFailed('macos-latest'), ok('build-and-test (windows-latest)'),
       skipped('package'), skipped('build-binary'),
     ];
     expect(decide(jobs, 1)).toMatchObject({ rerun: true });
   });
 
-  it('re-runs a main CI run whose macOS build-binary leg was lost', () => {
+  it('re-runs a main CI run whose Apple silicon installer build was lost', () => {
     const jobs = [ok('build-binary (macos-15-intel, apra-fleet-installer-darwin-x64)', ['macos-15-intel']),
       lost('build-binary (macos-15, apra-fleet-installer-darwin-arm64)'), skipped('release')];
     expect(decide(jobs, 1).rerun).toBe(true);
+  });
+
+  it('never re-runs a run where one macOS test shard failed and the other was lost', () => {
+    const failed = { ...ok('test (macos-15-intel, shard 2/2)', ['macos-15-intel']), conclusion: 'failure' };
+    expect(decide([lost('test (macos-15-intel, shard 1/2)', 'macos-15-intel'), failed, aggregatorFailed('macos-latest')], 1).rerun).toBe(false);
+  });
+
+  it('nightly with two jobs: re-runs when either or both were lost, never when the other one failed', () => {
+    const [test, build] = ['test (macos-15 arm64, full lane)', 'build-installer (macos-15 arm64)'];
+    const mac = ['macos-15'];
+    expect(decide([ok(test, mac), lost(build)], 1).rerun).toBe(true);
+    expect(decide([lost(test), ok(build, mac)], 1).rerun).toBe(true);
+    expect(decide([lost(test), lost(build)], 1).rerun).toBe(true);
+    expect(decide([lost(test), { ...ok(build, mac), conclusion: 'failure' }], 1).rerun).toBe(false);
+    expect(decide([{ ...ok(test, mac), conclusion: 'failure' }, lost(build)], 1).rerun).toBe(false);
+    expect(decide([ok(test, mac), { ...ok(build, mac), conclusion: 'failure' }], 1).rerun).toBe(false);
   });
 
   it('never re-runs a test failure, even next to a capacity loss', () => {
     const failed = { name: 'test (macos-15 arm64, full lane)', conclusion: 'failure', labels: ['macos-15'], steps: [...ran, ...steps(['completed', 'failure'])] };
     expect(decide([failed], 1).rerun).toBe(false);
     const ubuntuFailed = { ...ok('test (ubuntu-latest, shard 1/2)'), conclusion: 'failure' };
-    expect(decide([ubuntuFailed, lost('test (macos-15-intel)', 'macos-15-intel'), aggregatorFailed('macos-latest')], 1).rerun).toBe(false);
+    expect(decide([ubuntuFailed, lost('test (macos-15-intel, shard 1/2)', 'macos-15-intel'), aggregatorFailed('macos-latest')], 1).rerun).toBe(false);
   });
 
   it('never re-runs a job cancelled after a step started, a timeout, or a non-macOS cancel', () => {

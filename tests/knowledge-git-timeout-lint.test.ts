@@ -2,8 +2,8 @@
  * Static lint: a tests/knowledge/*.test.ts file that spawns git must give
  * every top-level describe an explicit timeout >= 30_000 ms, and every
  * beforeAll/beforeEach/afterAll/afterEach hook an explicit timeout argument
- * (a describe-level timeout does NOT cover hooks; vitest's hook default is
- * 10s). vitest's 5s test default is too tight for git on Windows CI.
+ * (a describe-level timeout does NOT cover hooks). git is slow on Windows CI,
+ * so these suites state their floor whatever vitest.config.ts sets.
  *
  * Detection rule (documented here, shared with the fix that added the
  * timeouts): a file "spawns git" when its text contains

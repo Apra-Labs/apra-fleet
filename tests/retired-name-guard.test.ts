@@ -19,8 +19,8 @@ const EXEMPT = ['CHANGELOG.md', '.beads/', 'tests/fixtures/kb-recall-eval/bible-
 const isExempt = (p: string) => EXEMPT.some(e => (e.endsWith('/') ? p.startsWith(e) : p === e));
 // The same paths as pathspec excludes, so git grep never reads them.
 const EXCLUDES = EXEMPT.map(e => ':(exclude)' + (e.endsWith('/') ? e.slice(0, -1) : e));
-// The content scan reads every tracked file (tens of MB); vitest's 5s default
-// is not a budget for that on a loaded runner (seen at 5.7s on macOS CI).
+// The content scan reads every tracked file (tens of MB): slow on a loaded
+// runner (seen at 5.7s on macOS CI).
 const SCAN_TIMEOUT_MS = 30_000;
 
 const repoRoot = path.resolve(__dirname, '..');
