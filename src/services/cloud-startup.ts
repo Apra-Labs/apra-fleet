@@ -8,10 +8,13 @@
  * in one line, and only on a device that uses the cloud (joined, or with
  * cloud.deviceSync configured); a device that never joined stays silent.
  *
+ * When the secret sync applies to this device but does not start, secrets are
+ * refused rather than resolved without the cloud's policies.
+ *
  * This module imports no cloud module at load time on purpose.
  */
-import { deviceHasJoined } from './cloud-joined.js';
-import { cloudDeviceSyncSwitchOn } from './user-config.js';
+import { deviceUsesCloud } from './cloud-joined.js';
+import { blockSecretsWithoutCloudStore } from './cloud-secret-gate.js';
 
 export interface CloudServicesHandle {
   stop(): void;
@@ -27,10 +30,7 @@ export interface CloudStartupDeps {
 export const realCloudStartupDeps: CloudStartupDeps = {
   importDevice: () => import('./cloud-device.js'),
   importSync: () => import('./cloud-secret-sync.js'),
-  usesCloud: () => {
-    if (deviceHasJoined()) return true;
-    try { return cloudDeviceSyncSwitchOn(); } catch { return false; }
-  },
+  usesCloud: deviceUsesCloud,
 };
 
 function reason(err: unknown): string {
@@ -55,6 +55,12 @@ export async function startCloudServices(
     sync = startCloudSecretSyncIfEnabled(log);
   } catch (err) {
     syncFailure = `secret sync (${reason(err)})`;
+  }
+
+  // Fail closed: where the sync applies but did not start, the cloud's secret
+  // policies are unknown, so no secret resolves (see cloud-secret-gate.ts).
+  if (!sync && blockSecretsWithoutCloudStore()) {
+    try { log('cloud secret sync is on but did not start: every secret is refused until the server restarts with it working, or with cloud.deviceSync off'); } catch { /* never stops the server */ }
   }
 
   // Keeps a joined device marked Connected in the cloud (apra-fleet join).

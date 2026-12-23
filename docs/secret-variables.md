@@ -167,6 +167,13 @@ Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the se
 connection to the cloud and resolves secrets from the local store only. The switch is read at
 server start; restart the server after changing it.
 
+If both conditions hold but the sync cannot load or start, the server runs without it and refuses
+every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
+policy the cloud sets for a name is then unknown, so it is never guessed. (A live secret used as
+the KB token still works: the cloud never overrides that one.) The refusal and one fleet log line say so. Fix the cause and restart, or turn
+`cloud.deviceSync` off and restart to use the local secrets. A device that has not joined, or has
+the switch off, is not affected by any failure in the cloud code.
+
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
   the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`

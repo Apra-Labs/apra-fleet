@@ -5,8 +5,6 @@
  * The running apra-fleet server heartbeats with it (services/cloud-device.ts).
  */
 import fs from 'node:fs';
-import { linkJoinedDefaultMember } from '../services/cloud-device-upload.js';
-import { captureCommandKeys } from '../services/cloud-command-state.js';
 import { getAllAgents, updateAgent } from '../services/registry.js';
 import {
   DEFAULT_CLOUD_SERVER,
@@ -22,14 +20,7 @@ import {
 } from '../services/cloud-device.js';
 
 export { HUB_CREDENTIALS_PATH };
-
-/** Credential shape of an older, retired join flow; read only by legacy readers. */
-export interface HubCredentials {
-  hubUrl: string;
-  machineId: string;
-  workspaceId: string;
-  jwt: string;
-}
+export type { HubCredentials } from '../services/cloud-joined.js';
 
 export interface JoinDeps {
   fetch: typeof fetch;
@@ -159,6 +150,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   // The command-signing keys of the join reply are the trust anchor for
   // signed cloud commands (pinned only with cloud.deviceSync on). Never fails the join.
   try {
+    const { captureCommandKeys } = await import('../services/cloud-command-state.js');
     captureCommandKeys('join', result.commandKeys, { workspaceId: result.workspaceId, deviceId: result.device.id }, { log: (msg) => console.error(msg) });
   } catch (err: any) {
     console.error(`The cloud command keys could not be stored (${err?.code ?? 'error'}); signed cloud commands are refused until the next bootstrap stores them.`);
@@ -168,6 +160,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   const dm = result.defaultMember?.id;
   if (typeof dm === 'string' && dm) {
     try {
+      const { linkJoinedDefaultMember } = await import('../services/cloud-device-upload.js');
       linkJoinedDefaultMember(dm, result.device.id, memberFolder, {
         listAgents: getAllAgents,
         linkMember: (id, link) => { updateAgent(id, { cloudMember: link }); },

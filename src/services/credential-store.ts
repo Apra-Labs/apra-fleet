@@ -22,7 +22,9 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDeviceSyncEnabled, manifestPolicy, type CloudSecretEntry, type CloudSecretStore } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudSecretsBlocked, manifestPolicy } from './cloud-secret-gate.js';
+import { cloudDeviceSyncEnabled } from './cloud-joined.js';
+import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -975,7 +977,7 @@ export function credentialList(): CredentialMeta[] {
 export function credentialDelete(name: string): boolean {
   const found = withCredentialFileLock(() => credentialDeleteLocked(name));
   // A local delete of a cloud secret detaches it on this device; the cloud copy stays.
-  // A no-op unless cloud device sync applies (see cloud-secret-store.ts).
+  // A no-op unless cloud device sync applies (see cloud-secret-gate.ts).
   const detached = cloudDetachOnLocalDelete(name, found);
   return found || detached;
 }
@@ -1257,7 +1259,10 @@ function cloudSecretNotForFiles(name: string): string {
 // ---------------------------------------------------------------------------
 // Cloud device sync overlay. Every function here returns undefined at once
 // when no cloud store is active (device not joined, cloud.deviceSync off, or
-// the sync not started), so callers then run their local path unchanged.
+// the sync not started), so callers then run their local path unchanged. The
+// exception: the sync applies here but could not load or start. Then every
+// secret is refused (cloudSecretsBlocked), because a stricter cloud policy
+// for the name cannot be ruled out.
 // ---------------------------------------------------------------------------
 
 /** The local record of `name` (persistent static or live, else session) a cloud value is compared with. */
@@ -1372,6 +1377,10 @@ function cloudWinner(name: string): CloudWinner | undefined {
   return { kind: 'value', plaintext: value, meta };
 }
 
+function secretsBlockedText(name: string): string {
+  return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets.`;
+}
+
 /**
  * credentialResolve's answer for a winning cloud secret, or undefined (the
  * local path decides). Same member check and refusal text as a local record.
@@ -1380,6 +1389,7 @@ export function cloudSecretResolution(
   name: string,
   callingMember?: string,
 ): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | undefined {
+  if (cloudSecretsBlocked()) return { denied: secretsBlockedText(name) };
   const win = cloudWinner(name);
   if (!win) return undefined;
   if (win.kind === 'ambiguous') {
@@ -1608,6 +1618,8 @@ export function lookupServerSecretMeta(name: string): ServerSecretStatus {
     expiresAt: rec.expiresAt,
     network_policy: rec.network_policy,
     allowedMembers: rec.allowedMembers ?? '*',
+    // The caller applies the policy from here, so a blocked secret reads as deny.
+    ...(cloudSecretsBlocked() ? { network_policy: 'deny' as const, allowedMembers: [] } : {}),
   };
   if (isExpired(rec.expiresAt)) return { status: 'expired', expiresAt: rec.expiresAt, meta };
   return { status: 'ok', meta };

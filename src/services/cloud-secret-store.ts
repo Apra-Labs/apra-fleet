@@ -15,13 +15,33 @@
  * migrated secret keeps its network policy and member limit.
  */
 import fs from 'node:fs';
-import path from 'node:path';
-import { FLEET_DIR } from '../paths.js';
-import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { cloudDeviceSyncSwitchOn } from './user-config.js';
-import { readDeviceCredentials } from './cloud-device.js';
+import { cloudDeviceSyncEnabled, readDeviceCredentials } from './cloud-joined.js';
+import {
+  CLOUD_DETACHED_FILE,
+  activeCloudSecretStore,
+  cloudDetachOnLocalDelete,
+  cloudDetachedPath,
+  manifestPolicy,
+  readDetachFile,
+  setActiveCloudSecretStore,
+  writeDetachFile,
+  type DetachRecord,
+  type ManifestPolicy,
+} from './cloud-secret-gate.js';
 import { cloudUploadStatePath, readUploadState, UploadStateUnreadableError, type UploadedSecret } from './cloud-upload-state.js';
 import { getAllAgents } from './registry.js';
+
+// Declared in modules that load no cloud code, for credential-store.ts.
+export {
+  CLOUD_DETACHED_FILE,
+  activeCloudSecretStore,
+  cloudDetachOnLocalDelete,
+  cloudDetachedPath,
+  cloudDeviceSyncEnabled,
+  manifestPolicy,
+  setActiveCloudSecretStore,
+  type ManifestPolicy,
+};
 
 /** One entry of GET /v1/ws/{id}/device/secrets. Metadata only. */
 export interface CloudSecretEntry {
@@ -44,14 +64,6 @@ export interface CloudSecretEntry {
   members?: unknown;
 }
 
-export type ManifestPolicy = 'allow' | 'confirm' | 'deny';
-
-/** The policy a manifest entry gives: allow, confirm or deny; absent or unknown -> deny (fail closed). */
-export function manifestPolicy(entry: Pick<CloudSecretEntry, 'networkPolicy'>): ManifestPolicy {
-  const p = entry.networkPolicy;
-  return p === 'allow' || p === 'confirm' || p === 'deny' ? p : 'deny';
-}
-
 /** True when the entry carries no networkPolicy, or one this device does not know (logged by the sync). */
 export function manifestPolicyUnknown(entry: Pick<CloudSecretEntry, 'networkPolicy'>): boolean {
   const p = entry.networkPolicy;
@@ -70,20 +82,6 @@ interface Held {
   valueVersion?: number;
 }
 
-/** A detach record: by id once known; a CLI delete records the name only (bound to ids at the next read). */
-interface DetachRecord {
-  id?: string;
-  name: string;
-  at: number;
-}
-
-export const CLOUD_DETACHED_FILE = 'cloud-detached-secrets.json';
-
-/** Same folder as credentials.json. */
-export function cloudDetachedPath(): string {
-  return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_DETACHED_FILE);
-}
-
 /** The {{secret.NAME}} grammar: a cloud name outside it can never be referenced. */
 const TOKEN_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -98,32 +96,6 @@ export type CloudLookup =
   | { status: 'none' }
   | { status: 'ambiguous'; updatedAt: number }
   | { status: 'found'; entry: CloudSecretEntry; value?: string };
-
-function readDetachFile(file: string): DetachRecord[] {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { detached?: unknown };
-    if (!Array.isArray(parsed?.detached)) return [];
-    return parsed.detached.filter((r): r is DetachRecord =>
-      !!r && typeof r === 'object'
-      && typeof (r as DetachRecord).name === 'string'
-      && typeof (r as DetachRecord).at === 'number'
-      && ((r as DetachRecord).id === undefined || typeof (r as DetachRecord).id === 'string'));
-  } catch {
-    return [];
-  }
-}
-
-function writeDetachFile(file: string, records: DetachRecord[]): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, detached: records }, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-    enforceOwnerOnly(file);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-}
 
 export class CloudSecretStore {
   private byId = new Map<string, Held>();
@@ -428,53 +400,4 @@ export class CloudSecretStore {
     for (const h of this.byId.values()) if (h.value !== undefined) n++;
     return n;
   }
-}
-
-let active: CloudSecretStore | null = null;
-
-/** The store of the running sync, or null (not joined, switch off, or not started). */
-export function activeCloudSecretStore(): CloudSecretStore | null {
-  return active;
-}
-
-export function setActiveCloudSecretStore(store: CloudSecretStore | null): void {
-  active = store;
-}
-
-/**
- * True when cloud device sync applies to this device: cloud.deviceSync is on
- * AND the device is joined. The switch is read first, so a device with it off
- * never reads the device credential file.
- */
-export function cloudDeviceSyncEnabled(
-  switchOn: () => boolean = cloudDeviceSyncSwitchOn,
-  joined: () => boolean = () => readDeviceCredentials() !== null,
-): boolean {
-  return switchOn() && joined();
-}
-
-/**
- * A local delete of `name`. In the server (sync running) it detaches the
- * cloud secret of that name and answers whether one was attached. In another
- * process (the CLI), which cannot see the cloud manifest, it records a
- * name-only detach (bound by the server at its next read) only when a local
- * secret of that name was deleted and sync applies to this device, and
- * answers false. A name that exists nowhere locally records nothing, so a
- * mistyped name is reported as not found. Otherwise it does nothing.
- */
-export function cloudDetachOnLocalDelete(
-  name: string,
-  deletedLocally: boolean,
-  enabled: () => boolean = () => cloudDeviceSyncEnabled(),
-): boolean {
-  const store = activeCloudSecretStore();
-  if (store) return store.detachName(name);
-  if (!deletedLocally || !enabled()) return false;
-  const file = cloudDetachedPath();
-  const records = readDetachFile(file);
-  if (!records.some((r) => r.id === undefined && r.name === name)) {
-    records.push({ name, at: Date.now() });
-    writeDetachFile(file, records);
-  }
-  return false;
 }

@@ -27,11 +27,10 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
-import { INSTALL_ID_PATH, deviceHasJoined } from './cloud-joined.js';
+import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials } from './cloud-joined.js';
 import { logSafe, readRefusal } from './cloud-http.js';
 
-export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
-export { INSTALL_ID_PATH };
+export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials };
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
@@ -40,14 +39,6 @@ export const LEGACY_RETRY_MS = 60 * 60 * 1000;
 /** Upper bound for the disk probe; a slower volume omits diskFreeBytes for that beat. */
 const DISK_PROBE_TIMEOUT_MS = 2000;
 const INSTALL_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-
-export interface DeviceCredentials {
-  server: string;
-  workspaceId: string;
-  deviceId: string;
-  installId: string;
-  credential: string;
-}
 
 export type DeviceOs = 'windows' | 'macos' | 'linux';
 
@@ -133,38 +124,6 @@ export function writeDeviceCredentials(creds: DeviceCredentials, deps: OwnerOnly
   } finally {
     fs.rmSync(tmp, { force: true });
   }
-}
-
-let warnedUnreadableCredentials = false;
-
-/** The stored device credentials, or null when this device has not joined. */
-export function readDeviceCredentials(): DeviceCredentials | null {
-  let parsed: Partial<DeviceCredentials> & { jwt?: string };
-  try {
-    parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8'));
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') warnUnreadableOnce();
-    return null;
-  }
-  const fields = ['server', 'workspaceId', 'deviceId', 'installId', 'credential'] as const;
-  if (!parsed || fields.some((f) => typeof parsed[f] !== 'string' || !parsed[f])) {
-    // A credential file of the retired join flow is a known shape, not damage.
-    if (!(parsed && typeof parsed.jwt === 'string')) warnUnreadableOnce();
-    return null;
-  }
-  return parsed as DeviceCredentials;
-}
-
-/**
- * One stderr line for a credential file that exists but cannot be used. Only
- * on a device that has joined (see cloud-joined.ts): a stray or leftover file
- * on a device that never joined is not this device's credential, so it stays
- * silent there.
- */
-function warnUnreadableOnce(): void {
-  if (warnedUnreadableCredentials || !deviceHasJoined()) return;
-  warnedUnreadableCredentials = true;
-  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
 }
 
 /** Recovery when the cloud already knows this install or device. */
