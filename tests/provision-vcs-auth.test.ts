@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR } from './test-helpers.js';
 import { addAgent, getAgent } from '../src/services/registry.js';
-import { credentialSet, credentialDelete, readGitSecretNames } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, readGitSecretNames, credentialDataDir } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { githubProvider } from '../src/services/vcs/github.js';
@@ -561,6 +561,37 @@ describe('provisionVcsAuth', () => {
     });
     expect(getAgent(member.id)!.vcsCredentials!.az.secretNames).toBeUndefined();
     credentialDelete('AZ_PAT_REC');
+  });
+
+  it('a device that never joined: an unreadable git-backing name list never fails provisioning and logs nothing about it', async () => {
+    const member = makeTestAgent({ friendlyName: 'az-unreadable-names' });
+    addAgent(member);
+    credentialSet('AZ_PAT_UNREADABLE', 'az_pat_value', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    const namesFile = path.join(credentialDataDir(), 'git-secret-names.json');
+    expect(fs.existsSync(path.join(credentialDataDir(), 'install-id'))).toBe(false);
+    const err = vi.spyOn(console, 'error');
+    try {
+      for (const make of [() => fs.writeFileSync(namesFile, '{not json'), () => fs.mkdirSync(namesFile)]) {
+        make();
+        err.mockClear();
+        const { text: result } = await provisionVcsAuth({
+          member_id: member.id, provider: 'azure-devops',
+          org_url: 'https://dev.azure.com/myorg', pat: '{{secret.AZ_PAT_UNREADABLE}}', label: 'az',
+        });
+        expect(result).toContain('[OK]');
+        expect(result).not.toMatch(/cloud|git-backing/i);
+        expect(getAgent(member.id)!.vcsCredentials!.az.secretNames).toEqual(['AZ_PAT_UNREADABLE']);
+        const lines = err.mock.calls.map((c) => String(c[0]));
+        expect(lines.filter((l) => /git-backing|cloud|\[fleet:warn\]/i.test(l))).toEqual([]);
+        fs.rmSync(namesFile, { recursive: true, force: true });
+      }
+    } finally {
+      err.mockRestore();
+      fs.rmSync(namesFile, { recursive: true, force: true });
+      credentialDelete('AZ_PAT_UNREADABLE');
+    }
   });
 
   it('resolves a legacy {{secure.NAME}} token in github pat field and appends a deprecation warning', async () => {

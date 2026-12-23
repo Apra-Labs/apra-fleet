@@ -549,6 +549,28 @@ describe('kb-server', () => {
     expect(res.body.code).toBe('PATH_TRAVERSAL');
   });
 
+  it('POST /api/kb/invalidate {ids} discards by id with per-id lists, and takes exactly one of files or ids', async () => {
+    const captured = await request('POST', '/api/kb/capture', {
+      body: {
+        type: 'learning', title: 'Discard by id over REST', summary: 'discardroute summary', content: 'discardroute content',
+        source_files: ['src/commands/kb-server.ts'], symbols: [], tags: [],
+        content_hash: '', content_hash_type: 'sha256', flagged_for_review: false,
+        author: 'test-agent', source: 'doer', confidence: 'INFERRED',
+      },
+    });
+    const id = captured.body.id as string;
+    const first = await request('POST', '/api/kb/invalidate', { body: { ids: [id, 'no-such-entry'] } });
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ discarded: [id], not_found: ['no-such-entry'], already_discarded: [] });
+    const again = await request('POST', '/api/kb/invalidate', { body: { ids: [id] } });
+    expect(again.body).toEqual({ discarded: [], not_found: [], already_discarded: [id] });
+    for (const body of [{}, { files: ['src/a.ts'], ids: [id] }, { ids: [] }, { ids: 'x' }]) {
+      const res = await request('POST', '/api/kb/invalidate', { body });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('BAD_REQUEST');
+    }
+  });
+
   // kb_query trust filters over REST: the route must parse confidence (a
   // comma-separated tier list) and exclude_disputed and apply them, or a
   // remote HttpKbProvider forwarding them would be silently ignored.

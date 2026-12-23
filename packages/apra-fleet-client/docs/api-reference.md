@@ -345,7 +345,7 @@ file is written without the key and the dispatch logs a WARN naming the cause.
 | `member_name` | `string?` | Friendly name of the member. |
 | `model` | `string?` | Model tier (`"cheap"`, `"standard"`, `"premium"`) or a specific model ID. |
 | `resume` | `(boolean \| string)?` | Resume the previous session if one exists, or pass a session ID string directly. At this client/transport layer, an omitted field defaults to `true` server-side. `apra-fleet-workflow`'s `FleetWorkflow.agent()` always sends this field explicitly (defaulting it to `false` for workflow-authored prompts), so workflow callers effectively opt out of this client-level default unless they ask for it. |
-| `session_id` | `string?` | Optional explicit session ID to resume (shorthand alias for `resume: "<sessionId>"`). |
+| `session_id` | `string?` | Optional explicit session ID to resume (shorthand alias for `resume: "<sessionId>"`). Use the `sessionId` of an earlier result: every launched dispatch returns it when known, also when it failed or was stopped. |
 | `fork` | `(boolean \| string)?` | Branch a NEW session seeded from an existing one instead of continuing it in place. `true` = fork from the member's stored last session. A session-id STRING = fork from exactly that session. Mutually exclusive with `resume` (any non-default value) and with `session_id`. |
 | `substitutions` | `Record<string,string>?` | Token-name -> replacement-value map. |
 | `timeout_s` | `number?` | Inactivity timeout in seconds -- always drives the stall detector's per-dispatch baseline threshold (default: 300). Per-provider, it ALSO arms the exec-level rolling timer against this dispatch's stdout/stderr channel for Codex and Copilot (no pollable transcript); Claude and AGY take that exec-channel ceiling from `max_total_s` instead; OpenCode keeps BOTH signals armed at once (exec-channel timer plus coarse log-directory-mtime polling, OR semantics), since its transcript signal is directory-level only. |
@@ -954,13 +954,15 @@ so a following `kbBibleCommit` admits it; otherwise nothing changes
 (`rebased: false`). A member session is served `kb_promote` only with the
 kb_maintainer grant. Over a remote (http) KB a server whose reply carries no
 `basis_stamped` leaves the basis as it was, stated in `basis_stamp_unsupported`.
+Such a server may also accept the promote but defer the tier change: `deferred`
+is then true, with an optional `deferred_reason`, and the confidence is unchanged.
 Like `kbExport` / `kbBibleCommit`, the removed scope keys (`repo_path`, `repo`,
 `repo_remote_url`) are refused client-side with `E-SCOPE-KEY-REMOVED` before
 anything is sent.
 
 Result JSON (`KbPromoteResult`): `{id, previous_confidence, new_confidence,
 basis_stamped?, rebased?, previous_basis_files_changed?, unstamped_files?,
-basis_stamp_unsupported?}`.
+basis_stamp_unsupported?, deferred?, deferred_reason?}`.
 
 #### `kbDemote(options: KbDemoteOptions)`
 

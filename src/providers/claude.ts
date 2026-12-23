@@ -614,6 +614,13 @@ export class ClaudeProvider implements ProviderAdapter {
     return { type: 'caller-minted' };
   }
 
+  /** The CLI prints this on stderr and exits 1 before any model call. Only
+   *  stderr is read: stdout carries text the model or its tools produced. */
+  isSessionNotFound(result: SSHExecResult, sessionId: string): boolean {
+    if (result.code === 0) return false;
+    return result.stderr.split(/\s+/).join(' ').concat(' ').includes(`No conversation found with session ID: ${sessionId} `);
+  }
+
   // apra-fleet-25yl.2.1: a headless `claude -p` dispatch is batch-only -- it
   // emits nothing on the exec channel until the whole turn is done, so a
   // `timeout_s`-sized rolling deadline on that channel is a false kill, not a

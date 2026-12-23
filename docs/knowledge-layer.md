@@ -365,7 +365,7 @@ The KB write policy for member sessions:
 | `kb_export` | never (it auto-commits into the work tree) |
 | `kb_promote`, `kb_resolve_contradiction`, `kb_reconcile_prefilter` | only the kb_maintainer session (they mint CONFIRMED) |
 | `kb_import` | yes; but an explicit `path` (other than the session's own `.fleet/kb-canonical.json`) needs the kb_maintainer grant, else it is refused with `E-KB-MAINTAINER-REQUIRED`; without the grant the own bible is read as committed at `HEAD` (never the work-tree file), with no committed copy nothing is imported (`E-KB-MAINTAINER-REQUIRED`), and a committed bible whose git blob id the maintainer side never recorded (via `kb_bible_commit` or a FULL / kb_maintainer `kb_import`) is refused the same way with nothing imported (see kb-trust-model.md) |
-| `kb_invalidate` | yes; but without the kb_maintainer grant it never retires a CONFIRMED entry (by `ids` or `files`) -- those ids are left untouched and listed in `refused`; under an http KB both forms are refused with `E-KB-HTTP-UNSUPPORTED` |
+| `kb_invalidate` | yes; but without the kb_maintainer grant it never retires a CONFIRMED entry (by `ids` or `files`) -- those ids are left untouched and listed in `refused`; under an http KB `ids` is sent as `POST /api/kb/invalidate {ids}` (a MEMBER session's own-scope and `keepConfirmed` limits are applied before sending, so an id it may not discard is never sent), and `files` in a MEMBER session is refused with `E-KB-HTTP-UNSUPPORTED` |
 | `kb_capture` | yes; but without the kb_maintainer grant `supersedes` never retires a CONFIRMED entry -- the capture links to it (`refines`, both live) and lists it in `refused` |
 | every other `kb_*` (incl. `kb_bible_commit`) | yes |
 
@@ -986,11 +986,11 @@ Another server can stand in for `kb-server` by serving the same routes:
 | Route | Used for |
 |---|---|
 | `POST /api/kb/capture` | kb_capture |
-| `GET /api/kb/query` (`query`, `type`, `tag`, `limit`, `l1_only`, `confidence`, `exclude_disputed`, `include_stale`, `include_superseded`, `flagged_only`, `fts_terms`, `ids`, `files`, `symbols`) | kb_query, and the member own-scope lookup (`tag=member:<uuid>`); entries must carry their `tags`. `flagged_only=true` lists only contradiction-flagged entries. `fts_terms` is a JSON array of strings (URL-encoded, e.g. `fts_terms=["Gearwheel","ratio"]`) OR-joined as one FTS match (kb_session_prime's neighbour query). `ids` is a JSON array of entry ids for an exact-id lookup (kb_query's L2 fetch; kb_query keeps only the requested ids). `files` / `symbols` are JSON arrays, the cited filter (only entries citing one of the files, or a file under one of them, or naming one of the symbols), honoured only by a server listing them in `query_filters`. A `fts_terms`, `ids`, `files` or `symbols` value that is not a JSON array of strings answers 400 `BAD_REQUEST` |
+| `GET /api/kb/query` (`query`, `type`, `tag`, `limit`, `l1_only`, `confidence`, `exclude_disputed`, `include_stale`, `include_superseded`, `flagged_only`, `fts_terms`, `ids`, `files`, `symbols`) | kb_query, and the member own-scope lookup (`tag=member:<uuid>`); entries must carry their `tags`. `flagged_only=true` lists only contradiction-flagged entries. `fts_terms` is a JSON array of strings (URL-encoded, e.g. `fts_terms=["Gearwheel","ratio"]`) OR-joined as one FTS match (kb_session_prime's neighbour query). `ids` is a JSON array of entry ids for an exact-id lookup (kb_query's L2 fetch, and the ownership and tier check before a member's `kb_invalidate` with `ids`; it returns stale and superseded entries too). `files` / `symbols` are JSON arrays, the cited filter (only entries citing one of the files, or a file under one of them, or naming one of the symbols), honoured only by a server listing them in `query_filters`. A `fts_terms`, `ids`, `files` or `symbols` value that is not a JSON array of strings answers 400 `BAD_REQUEST` |
 | `GET /api/kb/list` (`tag`, `confidence`, `type`, `module`, `symbol`, `exclude_disputed`, `include_stale`, `limit`; no-bump read, entries carry their `tags`) | kb_list, and the member own-scope filter of `kb_context` and `kb_session_prime` reads (never `kb_promote`). A 404 from it surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `GET /api/kb/context` (`files` comma-separated, required; `confidence` comma-separated; `exclude_disputed`; `tag`) | kb_context. `tag=member:<uuid>` is the member own-scope: each file's newest entry is chosen among the entries carrying that tag, not the newest overall |
 | `POST /api/kb/prime` | kb_session_prime |
-| `POST /api/kb/invalidate` (`{files}`) | kb_invalidate with files |
+| `POST /api/kb/invalidate` (`{files}` or `{ids}`, exactly one; `{ids}` -> `{discarded, not_found, already_discarded}`) | kb_invalidate with files, and the id-level discard. A server that answers `{ids}` with 400 or 422 surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `POST /api/kb/promote` (`{id, reason}` -> `{id, previous_confidence, new_confidence}`; 404 unknown id, 422 refused) | kb_promote |
 | `POST /api/kb/demote` (`{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`; optional, served by the bundled `kb-server`: 404 `ENTRY_NOT_FOUND` for an unknown id, 422 with the `E-DEMOTE-*` code for a demote refusal, an absolute or `..` evidence path refused with 422 `E-DEMOTE-EVIDENCE-UNRESOLVED`) | kb_demote, and the gate for a MEMBER `kb_query` `own_scope` read |
 
@@ -1372,10 +1372,10 @@ The provider holds no local store at all.
 | query | remote | Retrieves entries from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). |
 | context | remote | Retrieves file context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). |
 | invalidate | remote | Invalidates files on server. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
-| discard | unsupported | Throws E-KB-HTTP-UNSUPPORTED (id-level discard not supported). Use kb_invalidate with files instead. |
+| discard | remote | POST /api/kb/invalidate with `{ids}`, through the same write path as invalidate (auth, timeout, error mapping; never queued). `ownerTag` (MEMBER own-scope: ids outside the caller's own entries are reported in `not_found`) and `keepConfirmed` (live CONFIRMED ids are reported in `refused`) are applied before sending, so such ids are never sent. The reply is mapped as given when it carries `discarded`/`not_found`/`already_discarded`/`refused` lists; a bare `{invalidated: N}` confirms every sent id only when N covers them all, otherwise none is claimed discarded and the sent ids are listed in `unconfirmed` (with `server_invalidated: N`). |
 | getLinked | local | No remote route: returns no linked entries. |
 | prime | remote | Retrieves primed context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). `kb_session_prime` does not cold-seed from the checkout bible under http. |
-| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
+| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. A server may accept a promote and defer the tier change: an optional `deferred: true` (with optional `deferred_reason`) and `previous_confidence === new_confidence` in the reply is passed through to the tool result as `deferred`/`deferred_reason`. A reply without `deferred` is unchanged. fleet-sprint logs such a reply as `deferred`, counts it under `deferred` (not `promoted`), and does not queue it as a bible confirmation or retry it. |
 | feedback | remote | POST /api/kb/feedback with `{id, reason, role}`; returns the server response unchanged. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
 | demote | remote (optional route) | POST /api/kb/demote with `{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`, sent by id only when `GET /api/kb/capabilities` lists `demote`; otherwise (or on a 404/501 from the route) `E-KB-HTTP-UNSUPPORTED` naming the route, and nothing is changed. The server enforces which ids the caller may demote; a 404 whose body code says the entry is unknown rejects as `Entry not found: <id>`. A MEMBER `kb_query` `own_scope` read (which exists to find what may be demoted) is refused the same way when the server does not list `demote`. |
 | sync | unsupported | Returns {synced: false} (no remote sync over http). |
@@ -1533,7 +1533,7 @@ may promote is the server's decision, and its refusal is surfaced.
 **Capabilities over HTTP**: see the [MemoryProvider operations](#memoryprovider-operations)
 table above. In summary:
 - **Supported**: `kb_capture`, `kb_query`, `kb_context`, `kb_invalidate` with
-  `files` outside a MEMBER session, `kb_feedback` (refused in a MEMBER
+  `ids`, and with `files` outside a MEMBER session, `kb_feedback` (refused in a MEMBER
   session), `kb_promote` (server-side only; every call fails on a connection
   error with no fallback and nothing queued), and the member-session read
   tools (`kb_query`, `kb_session_prime`, `kb_context`, `kb_list`), answered by
@@ -1544,11 +1544,9 @@ table above. In summary:
   (`kb_demote`, and a MEMBER `kb_query` `own_scope` read). The bundled
   `kb-server` serves all of them.
 - **Not supported**: `kb_stats` reports `supported: false`; `kb_import` and
-  `kb_bible_commit` answer `bible_skipped: true`; id-level `kb_invalidate` by
-  `ids`, a MEMBER `kb_invalidate` with `files` (no own-scope invalidate on the
-  server) and a MEMBER `kb_query` `flagged_only` read throw
-  `E-KB-HTTP-UNSUPPORTED` (use `kb_invalidate` with `files` instead of `ids`,
-  from a non-MEMBER session).
+  `kb_bible_commit` answer `bible_skipped: true`; a MEMBER
+  `kb_invalidate` with `files` (no own-scope invalidate on the server) and a
+  MEMBER `kb_query` `flagged_only` read throw `E-KB-HTTP-UNSUPPORTED`.
 
 **Repository headers**: kb_* tools take no repository argument, but fleet
 passes the repository it resolved for the calling session to the provider,
