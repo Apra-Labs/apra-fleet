@@ -122,15 +122,15 @@ describe('register_member: auto-runs compose_permissions (apra-fleet-5oo.1 / apr
     expect(fs.existsSync(settingsPath)).toBe(false);
   // my-beads-db-27m.13: composePermissions is mocked here, but registerMember's own
   // pre-compose real subprocess work (connection/version checks, agent provisioning,
-  // workspace-trust seeding) still measured ~8s on a stock Windows dev host --
-  // already over vitest's 5000ms default. 20000ms leaves >2x margin.
-  }, 20000);
+  // workspace-trust seeding) still measured ~8s on a stock Windows dev host; the
+  // 30 s testTimeout of vitest.config.ts covers that.
+  });
 
   it('AC3: re-running compose_permissions for the same member is idempotent -- no duplicate allow entries, unrelated settings keys preserved', async () => {
     // Runs a full registerMember() (which itself invokes the real compose_permissions
     // and workspace-trust seeding) plus a second real compose_permissions call --
-    // measured ~33s on a stock Windows dev host, comfortably exceeding vitest's
-    // 5000ms default. 60000ms leaves ~2x margin (my-beads-db-27m.13).
+    // measured ~33s on a stock Windows dev host, over the 30 s testTimeout of
+    // vitest.config.ts. 60000ms leaves ~2x margin (my-beads-db-27m.13).
     mockComposePermissions.mockImplementation((input: any) => actualCompose(input));
 
     const { registerMember } = await import('../src/tools/register-member.js');

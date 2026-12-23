@@ -90,8 +90,8 @@ describe('member-host opt-in refusal', () => {
 
   const pwsh = (() => { const r = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']); return !r.error && r.status === 0; })();
 
-  // Explicit timeout: two cold pwsh starts, 1.7-1.8 s in parallel on the 4-core macOS Intel CI runner, over 5 s once there under parallel load. Nothing here is timed: the 5 s default only bounded pwsh start-up.
-  it.skipIf(!pwsh)('pwsh: the setup script parses and, without the opt-in, exits 2 before any change', { timeout: 20_000 }, () => {
+  // Two cold pwsh starts: 1.7-1.8 s in parallel on the 4-core macOS Intel CI runner, over 5 s once there under parallel load. Nothing here is timed.
+  it.skipIf(!pwsh)('pwsh: the setup script parses and, without the opt-in, exits 2 before any change', () => {
     const script = path.join(HARNESS, 'setup-openssh-gitbash.ps1');
     const parse = spawnSync('pwsh', ['-NoProfile', '-Command',
       `$e = $null; [System.Management.Automation.Language.Parser]::ParseFile('${script.replace(/'/g, "''")}', [ref]$null, [ref]$e) | Out-Null; exit $e.Count`]);
