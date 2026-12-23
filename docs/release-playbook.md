@@ -21,8 +21,9 @@ Both files must be bumped together, in the same commit. This is not
 optional: CI does NOT commit a version bump back to git for you. It only
 injects the tag value into these files transiently, inside the release
 runner, for the artifact it's building at that moment (see
-`.github/workflows/ci.yml`, the "Inject version from tag" steps in the
-`build-binary` and `npm-publish` jobs) -- that injected value is never
+the "Inject version from tag" steps in
+`.github/actions/build-installer/action.yml` and in the `npm-publish` job of
+`.github/workflows/ci.yml`) -- that injected value is never
 pushed back to the repo. If you skip this step, the committed
 `version.json`/`package.json` stay stale for anyone building from source at
 that commit.
@@ -57,8 +58,9 @@ empty. Only the release cut edits this file: feature PRs and sprints never do
 
 ## 3. Tag and push
 
-Before tagging, the release commit needs a green Apple silicon full-lane run
-(`macos-arm-nightly.yml`): dispatch it on main (`gh workflow run
+Before tagging, the release commit needs a green Apple silicon run
+(`macos-arm-nightly.yml`: the full test lane, and the installer build with its
+smoke tests): dispatch it on main (`gh workflow run
 macos-arm-nightly.yml --ref main`) and check that the run's headSha is the
 release commit (`gh run list --workflow=macos-arm-nightly.yml --limit 1 --json headSha,conclusion`).
 
