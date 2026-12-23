@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { exporterSerialization, checkBibleFile } from '../scripts/check-kb-canonical.mjs';
 
 // Each test builds a real git repo fixture and spawns the drift script several
-// times; that exceeds the 5 s vitest default on loaded Windows runners.
+// times, which is slow on loaded Windows runners.
 const GIT_TEST_TIMEOUT_MS = 60_000;
 
 // The local check for a merge of the base branch INTO a KB branch: it must
