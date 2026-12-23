@@ -66,7 +66,7 @@ export default {
     "src/tools/remove-member.ts": 6,
     "src/tools/setup-git-app.ts": 7,
     "src/tools/setup-ssh-key.ts": 7,
-    "src/tools/stop-prompt.ts": 3,
+    "src/tools/stop-prompt.ts": 2,
     "src/tools/update-agent-cli.ts": 5,
     "src/tools/update-member.ts": 14,
     "src/utils/agent-helpers.ts": 14,
