@@ -28,7 +28,10 @@
  *    difference (after a random wait), every 25 to 35 minutes, with a 429
  *    backoff.
  *  - POST {server}/v1/ws/{id}/device/secrets/{sid}/value -> {kind, value,
- *    valueVersion, ...} for a static secret. 403/404 drops the value.
+ *    valueVersion, ...} for a static secret. 404 and 403 not_linked/expired
+ *    drop the value.
+ *  - A 401, or a 403 "forbidden", refuses the credential (readRefusal): what is
+ *    held is dropped. Any other 403 is temporary, like a network failure.
  *
  * Values stay in memory (cloud-secret-store.ts). Responses are never logged:
  * log lines carry a status code, a changeSeq, a secret's name and id (with
@@ -47,7 +50,7 @@
  */
 import type { DeviceCredentials } from './cloud-device.js';
 import type { Agent } from '../types.js';
-import { readDeviceCredentials, readCloudError } from './cloud-device.js';
+import { readDeviceCredentials } from './cloud-device.js';
 import {
   CloudSecretStore,
   cloudDeviceSyncEnabled,
@@ -56,7 +59,7 @@ import {
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
-import { logSafe, readJsonCapped } from './cloud-http.js';
+import { logSafe, readJsonCapped, readRefusal } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { captureCommandKeys } from './cloud-command-state.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
@@ -269,11 +272,15 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       return 'retry';
     }
     if (res.status === 401 || res.status === 403 || res.status === 404) {
-      const why = await readCloudError(res);
-      // 403 not_linked/expired and 404 are about this secret; any other 401/403 is the credential.
-      if (res.status !== 404 && why.code !== 'not_linked' && why.code !== 'expired') { refused(c, res.status); return 'refused'; }
+      const why = await readRefusal(res);
+      if (why.credentialRefused) { refused(c, res.status); return 'refused'; }
+      // 403 not_linked/expired and 404 are about this secret; any other 403 is temporary.
+      if (res.status === 403 && why.code !== 'not_linked' && why.code !== 'expired') {
+        failOnce(`secret ${name}: value fetch failed (HTTP 403)`);
+        return 'retry';
+      }
       store.dropValue(entry.id);
-      deps.log(`cloud secret ${name}: value refused (${typeof why.code === 'string' && why.code ? logSafe(why.code) : `HTTP ${res.status}`})`);
+      deps.log(`cloud secret ${name}: value refused (${why.code ? logSafe(why.code) : `HTTP ${res.status}`})`);
       return 'ok';
     }
     if (res.status === 429) {
@@ -348,8 +355,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       if (report) deps.log('cloud secret sync: manifest unchanged (304)');
       toFetch = store.missingValues();
     } else if (res.status === 401 || res.status === 403) {
-      await res.body?.cancel().catch(() => {});
-      refused(c, res.status);
+      if ((await readRefusal(res)).credentialRefused) refused(c, res.status);
+      else failOnce(`manifest pull failed (HTTP ${res.status})`);
       return { kind: 'failed' };
     } else if (res.status === 429) {
       await res.body?.cancel().catch(() => {});

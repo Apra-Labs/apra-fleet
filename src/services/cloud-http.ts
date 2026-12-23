@@ -40,6 +40,33 @@ export async function readJsonCapped(res: Response, max: number): Promise<unknow
   return r.ok ? r.value : null;
 }
 
+/** Largest error reply read for its code. */
+const MAX_ERROR_BYTES = 16 * 1024;
+
+/**
+ * Whether a cloud reply refuses the device credential itself: a 401, or a
+ * 403 with the cloud's own error.code "forbidden". Any other 403 is not about
+ * the credential (for example one from the gateway in front of the cloud).
+ * Not for the activity and usage routes: they also answer "forbidden" for a
+ * member of another device.
+ */
+export function isCredentialRefusal(status: number, code: string | null): boolean {
+  return status === 401 || (status === 403 && code === 'forbidden');
+}
+
+/**
+ * Reads an error reply: its error.code (null when the body is absent, not
+ * JSON, too large or has none) and whether it refuses the credential. The
+ * read is size-capped and ends with the request's own timeout signal; the
+ * body is never logged.
+ */
+export async function readRefusal(res: Response): Promise<{ code: string | null; credentialRefused: boolean }> {
+  const body = await readJsonCapped(res, MAX_ERROR_BYTES) as { error?: { code?: unknown } | null } | null;
+  const raw = body?.error?.code;
+  const code = typeof raw === 'string' ? raw : null;
+  return { code, credentialRefused: isCredentialRefusal(res.status, code) };
+}
+
 /** Longest cloud-supplied text put in one log line. */
 const MAX_LOG_TEXT = 128;
 

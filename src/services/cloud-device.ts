@@ -27,7 +27,7 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
-import { logSafe } from './cloud-http.js';
+import { logSafe, readRefusal } from './cloud-http.js';
 
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
@@ -405,8 +405,9 @@ async function readReply(response: Response): Promise<{ ignored: string[]; chang
  * (facts without llmProviders, no health), so the device
  * stays Connected; the full body is tried again after LEGACY_RETRY_MS.
  * Every other non-2xx is logged once per failure streak and retried on the
- * next interval. A 401/403 means the credential was revoked or replaced:
- * beats stop until a new join stores a different credential.
+ * next interval. A refusal of the credential (readRefusal: 401, or a 403
+ * "forbidden") means it was revoked or replaced: beats stop until a new join
+ * stores a different credential.
  */
 function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { value: boolean } } {
   let lastSentFacts: string | null = null;
@@ -505,8 +506,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         foreignLogged = true;
         deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
       }
-      if (trusted && (response.status === 401 || response.status === 403)) {
-        await discardBody(response);
+      if (trusted && (response.status === 401 || response.status === 403) && (await readRefusal(response)).credentialRefused) {
         refusedCredential = creds.credential;
         deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
         return;

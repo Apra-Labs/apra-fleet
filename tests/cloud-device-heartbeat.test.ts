@@ -94,10 +94,10 @@ describe('startDeviceHeartbeat', () => {
     hb.stop();
   });
 
-  it('resumes after a 403 only when a new join stores a different credential', async () => {
+  it('resumes after a "forbidden" 403 only when a new join stores a different credential', async () => {
     let creds = CREDS;
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'forbidden', message: 'x' } }), { status: 403 }))
       .mockResolvedValue({ ok: true, status: 200 });
     const { deps } = makeDeps(fetchMock, () => creds);
     const hb = startDeviceHeartbeat(deps);
@@ -108,6 +108,28 @@ describe('startDeviceHeartbeat', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer cred-2');
     expect(bodyOf(fetchMock, 1)).toEqual({ facts: FACTS });
+    hb.stop();
+  });
+
+  it.each([
+    ['bare', () => new Response(null, { status: 403 })],
+    ['non-JSON', () => new Response('<html>RAW-BODY</html>', { status: 403 })],
+    ['gateway JSON', () => new Response('{"message":"Forbidden"}', { status: 403 })],
+    ['other code', () => new Response('{"error":{"code":"RAW-BODY"}}', { status: 403 })],
+  ])('a %s 403 is temporary: keeps beating with the same credential, logged once', async (_name, reply) => {
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(async () => reply())
+      .mockImplementationOnce(async () => reply())
+      .mockResolvedValue({ ok: true, status: 200 });
+    const { deps, log } = makeDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer cred-1');
+    expect(log.mock.calls.map((c) => c[0])).toEqual([
+      'cloud heartbeat failing: HTTP 403 (retrying every 120s)',
+      'cloud heartbeat recovered',
+    ]);
     hb.stop();
   });
 

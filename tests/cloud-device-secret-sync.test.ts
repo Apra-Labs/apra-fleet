@@ -170,6 +170,79 @@ describe('manifest and values', () => {
   });
 });
 
+describe('a 403 on the manifest or a value', () => {
+  /** Answers the matching route with `reply` while it returns one. */
+  const failing = (route: 'manifest' | 'value', reply: () => Response | null) => (async (url: string, init?: RequestInit) => {
+    const hit = String(url).endsWith(route === 'manifest' ? '/device/secrets' : '/s2/value');
+    return (hit ? reply() : null) ?? globalThis.fetch(url, init);
+  }) as typeof fetch;
+  const temporary: Array<[string, () => Response]> = [
+    ['bare', () => new Response(null, { status: 403 })],
+    ['non-JSON', () => new Response('<html>RAW-BODY</html>', { status: 403 })],
+    ['other code', () => new Response('{"error":{"code":"RAW-BODY"}}', { status: 403 })],
+  ];
+  const refusals: Array<[string, () => Response]> = [
+    ['"forbidden" 403', () => new Response('{"error":{"code":"forbidden","message":"x"}}', { status: 403 })],
+    ['401', () => new Response(null, { status: 401 })],
+  ];
+
+  it.each(temporary)('manifest, %s: temporary; held values stay, logged once, the next pull works', async (_n, reply) => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    let down = false;
+    handle = startCloudSecretSync(deps({ fetch: failing('manifest', () => (down ? reply() : null)) }));
+    await handle.firstPull;
+    down = true;
+    await handle.pull();
+    await handle.pull();
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); retrying with backoff']);
+    expect(logs.join('\n')).not.toContain('RAW-BODY');
+    down = false;
+    addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2 });
+    await handle.pull();
+    expect(valueOf('DB_PASS')).toBe(`v2-${MARK}`);
+  });
+
+  it.each(temporary)('value, %s: temporary; the secret stays listed, the pull does not count as complete, the next pull fetches it', async (_n, reply) => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    addSecret('s2', 'API_KEY', `k-${MARK}`);
+    let down = true;
+    const complete: boolean[] = [];
+    handle = startCloudSecretSync(deps({ fetch: failing('value', () => (down ? reply() : null)), onSecretsComplete: (v) => complete.push(v) }));
+    await handle.firstPull;
+    await handle.pull();
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    expect(store.missingValues().map((e) => e.id)).toEqual(['s2']);
+    expect(complete).not.toContain(true);
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: secret API_KEY: value fetch failed (HTTP 403); retrying with backoff']);
+    expect(logs.join('\n')).not.toContain('RAW-BODY');
+    down = false;
+    await handle.pull();
+    expect(valueOf('API_KEY')).toBe(`k-${MARK}`);
+    expect(complete.at(-1)).toBe(true);
+  });
+
+  it.each(refusals)('manifest, %s: the credential is refused and everything held is dropped', async (_n, reply) => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    let down = false;
+    handle = startCloudSecretSync(deps({ fetch: failing('manifest', () => (down ? reply() : null)) }));
+    await handle.firstPull;
+    down = true;
+    await handle.pull();
+    expect(store.heldValueCount()).toBe(0);
+    expect(logs.some((l) => l.includes('the device credential was refused'))).toBe(true);
+  });
+
+  it.each(refusals)('value, %s: the credential is refused and everything held is dropped', async (_n, reply) => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    addSecret('s2', 'API_KEY', `k-${MARK}`);
+    handle = startCloudSecretSync(deps({ fetch: failing('value', reply) }));
+    await handle.firstPull;
+    expect(store.heldValueCount()).toBe(0);
+    expect(logs.some((l) => l.includes('the device credential was refused'))).toBe(true);
+  });
+});
+
 describe('socket', () => {
   it('reconnects after the socket drops and pings at once; no pull while changeSeq is unchanged; /health is never read', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);

@@ -333,6 +333,28 @@ describe('failure paths keep the local copy', () => {
     expect(cloud.members.size).toBe(1);
   });
 
+  it.each([
+    ['bare', () => new Response(null, { status: 403 })],
+    ['gateway JSON', () => new Response('{"message":"Forbidden"}', { status: 403 })],
+    ['"forbidden"', () => new Response('{"error":{"code":"forbidden"}}', { status: 403 })],
+  ])('a %s 403 on a write is never recorded against the item: members and secrets go up at a later pull', async (_n, reply) => {
+    agents = [localAgent('alice')];
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    let down: string | null = '/device/members';
+    const up = uploader({ fetch: (async (u: string, i?: RequestInit) => (down && i?.method === 'POST' && String(u).endsWith(down) ? reply() : globalThis.fetch(u, i))) as typeof fetch });
+    await start(up);
+    expect(readUploadState(stateFile).members).toEqual({});
+    down = '/device/secrets';
+    await handle!.pull();
+    expect(cloud.members.size).toBe(1);
+    expect(readUploadState(stateFile).secrets.failed).toEqual({});
+    expect(localNames()).toContain('A_KEY');
+    down = null;
+    await handle!.pull();
+    expect(cloudNamed('A_KEY')).toHaveLength(1);
+    expect(localNames()).not.toContain('A_KEY');
+  });
+
   it('400: the local copy stays, the same record is not sent again, a new value is', async () => {
     credentialSet('BAD', VALUE, true, 'allow');
     cloud.faults.push({ route: 'secrets', mode: 'status', status: 400, code: 'invalid_request', field: 'usageNote' });

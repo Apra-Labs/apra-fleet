@@ -69,7 +69,7 @@
 import type { Agent } from '../types.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
-import { logSafe, readJsonCappedResult, type CappedReadFailure } from './cloud-http.js';
+import { isCredentialRefusal, logSafe, readJsonCappedResult, type CappedReadFailure } from './cloud-http.js';
 import {
   cloudUploadStatePath,
   readUploadState,
@@ -397,9 +397,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       once('locked', 'cloud upload: the workspace is locked; local secrets, members and repositories stay local until the owner unlocks it');
       return 'locked';
     }
-    if (r.status === 401) { deps.log(`cloud upload: ${what} refused (401); stopped`); return 'stopped'; }
+    if (isCredentialRefusal(r.status, errorOf(r).code)) { deps.log(`cloud upload: ${what} refused (${r.status}); stopped`); return 'stopped'; }
     if (r.status === 429) { deps.log(`cloud upload: ${what} failed (HTTP 429); retried after the backoff`); return 'throttled'; }
-    if (r.status >= 500) { deps.log(`cloud upload: ${what} failed (HTTP ${r.status}); retried at the next pull`); return 'stopped'; }
+    // A 403 without a cloud error code is not about this item (for example the gateway's): temporary, like a 5xx.
+    if (r.status >= 500 || (r.status === 403 && errorOf(r).code === 'HTTP 403')) { deps.log(`cloud upload: ${what} failed (HTTP ${r.status}); retried at the next pull`); return 'stopped'; }
     return null;
   }
 
