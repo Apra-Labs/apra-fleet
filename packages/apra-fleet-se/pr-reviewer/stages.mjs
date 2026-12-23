@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SessionError } from './sessions.mjs';
-import { WRAP_UP_S, schemaOf, show } from './review.mjs';
+import { WRAP_UP_S, promptOf, schemaOf } from './review.mjs';
 
 export const MAX_PARALLEL = 2; // the machine that answers cannot serve more sessions well
 const JOIN_SHARE = 0.25; // of the time limit, kept free for joining the parts
@@ -49,16 +49,16 @@ export async function runJobs({ jobs, members, parallel, log }) {
 /** @returns {Promise<{ review: object, merge: object|null, parts: object[], dropped: object[], secondCheck: 'done'|'not-needed'|'failed' }>} */
 export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {} }) {
     const pr = { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] };
-    const base = { pr, code: layout.code, projectDocs: layout.projectDocs };
+    const places = { code: layout.code, projectDocs: layout.projectDocs };
     const keepFree = steps.limitSeconds * JOIN_SHARE;
     const limits = [];
 
     // Tries to disprove findings in a session that did not write them.
     async function check(member, label, { diff, findings, openQuestions = [], last = false, ...more }) {
-        const { result } = await steps.step('pr-checker', label, `Check these findings before they are posted.\n\n${show({
-            ...base, diff, ...more, findings: findings.map((f, i) => ({ number: i + 1, ...f })),
+        const { result } = await steps.step('pr-checker', label, promptOf('Check these findings before they are posted.', { ...places, diff, ...more }, {
+            pr, findings: findings.map((f, i) => ({ number: i + 1, ...f })),
             ...(openQuestions.length ? { openQuestions: openQuestions.map((question, i) => ({ number: i + 1, question })) } : {}),
-        })}`, { member, schema: schemaOf('pr-checker'), keepFree: last ? 0 : keepFree, wrapUp: WRAP_UP_S.check });
+        }), { member, schema: schemaOf('pr-checker'), keepFree: last ? 0 : keepFree, wrapUp: WRAP_UP_S.check });
         const verdicts = new Map(result.verdicts.map((v) => [v.number, v]));
         const kept = [];
         const dropped = [];
@@ -75,7 +75,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     let groups = [{ name: 'The whole change', files: layout.files }];
     if (layout.files.length > 2 && layout.fileDiffs.reduce((n, d) => n + d.lines, 0) > SMALL_CHANGE) {
         try {
-            const { result } = await steps.step('pr-file-grouper', 'group files', `Sort these files into groups.\n\n${show({ pr: { title: pr.title, description: pr.description }, 'changed files': layout.fileDiffs.map((d) => `${d.file} (${plural(d.lines, 'changed line')})`).join('\n') })}`, { member: members[0], schema: schemaOf('pr-file-grouper'), keepFree });
+            const { result } = await steps.step('pr-file-grouper', 'group files', promptOf('Sort these files into groups.', {}, { pr: { title: pr.title, description: pr.description }, 'changed files': layout.fileDiffs.map((d) => `${d.file} (${plural(d.lines, 'changed line')})`).join('\n') }), { member: members[0], schema: schemaOf('pr-file-grouper'), keepFree });
             groups = completeGroups(result.groups, layout.files);
         } catch (err) {
             if (err instanceof SessionError) throw err;
@@ -92,9 +92,9 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         run: async (member) => {
             const diff = path.join(layout.out, `part-${i + 1}.diff`);
             fs.writeFileSync(diff, layout.fileDiffs.filter((d) => group.files.includes(d.file)).map((d) => d.text).join('\n'));
-            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, `Review this part of a pull request.\n\n${show({
-                ...base, part: { name: group.name, files: group.files }, diff, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none', history: layout.history,
-            })}`, { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
+            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history }, {
+                pr, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
+            }), { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
             if (cutShort) found.limits.push('The time for this part ran out before everything was looked at.');
             const part = { ...group, ...found, kept: [], dropped: [], answers: [], checked: true };
             if (!found.findings.length && !found.openQuestions.length) return part;
@@ -112,7 +112,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         jobs.push({
             name: 'when merged',
             run: async (member) => {
-                const { result, cutShort } = await steps.step('pr-merge-checker', 'when merged', `Check what happens when this pull request is merged.\n\n${show({ ...base, diff: layout.diff, ...folders, conflicts: conflicts.join('\n') || 'none' })}`, { member, schema: schemaOf('pr-merge-checker'), keepFree, wrapUp: WRAP_UP_S.part });
+                const { result, cutShort } = await steps.step('pr-merge-checker', 'when merged', promptOf('Check what happens when this pull request is merged.', { ...places, diff: layout.diff, ...folders }, { pr, conflicts: conflicts.join('\n') || 'none' }), { member, schema: schemaOf('pr-merge-checker'), keepFree, wrapUp: WRAP_UP_S.part });
                 if (cutShort) result.limits.push('The time ran out before everything about merging was looked at.');
                 const findings = result.findings.map((f) => ({ ...f, whenMerged: true }));
                 if (!findings.length) return { ...result, kept: [], dropped: [] };
@@ -132,13 +132,15 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const dropped = [...parts, ...(met ? [met] : [])].flatMap((p) => p.dropped);
 
     // 4. Join the parts into one review.
-    const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', `Write the review of this pull request.\n\n${show({
-        ...base, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
+    const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
+        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
+    }, {
+        pr,
         parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l, safety }) => ({ name, files, summary, goodPoints, tests, answers, limits: l, safety })),
         ...(merge ? { whenMerged: merge } : {}),
         checkedFindings: checked.map((f, i) => ({ number: i + 1, ...f })),
         ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
-    })}`, { member: members[0], schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
+    }), { member: members[0], schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
     if (cutShort) limits.push('The time for joining the parts ran out before everything was looked at.');
 
     // What was checked keeps its facts, and nothing that held disappears without a reason.

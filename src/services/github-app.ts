@@ -108,6 +108,7 @@ export function mapAccessLevel(level: string): Record<string, string> {
     'push+pr': { contents: 'write', pull_requests: 'write', metadata: 'read', workflows: 'write', actions: 'write' },
     admin: { contents: 'write', administration: 'write', actions: 'write', metadata: 'read', workflows: 'write' },
     issues: { issues: 'write', pull_requests: 'write', discussions: 'write', metadata: 'read' },
+    review: { contents: 'read', pull_requests: 'write', issues: 'write', checks: 'write', metadata: 'read' },
     security: { vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' },
     full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write', vulnerability_alerts: 'write', security_events: 'write' },
   };

@@ -174,6 +174,10 @@ const KB_PLACEHOLDER_RE = new RegExp('(?<!\\$)\\{\\{\\s*[A-Za-z_][A-Za-z0-9_]*\\
 // random-looking (digit or mixed case) Bearer/Basic value. Mirrors
 // BIBLE_SECRET_SHAPES in the server's bible export.
 const KB_SECRET_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})|\b[Bb]earer\s+(?=[A-Za-z0-9._~+\/=-]*(?:[0-9]|[A-Z][A-Za-z0-9._~+\/=-]*[a-z]|[a-z][A-Za-z0-9._~+\/=-]*[A-Z]))[A-Za-z0-9._~+\/=-]{20,}|\bBasic\s+(?=[A-Za-z0-9+\/]*(?:[0-9]|[A-Z][A-Za-z0-9+\/]*[a-z]|[a-z][A-Za-z0-9+\/]*[A-Z]))[A-Za-z0-9+\/]{20,}={0,2}(?![A-Za-z0-9._~+\/=-])|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+/** Whether `text` holds a raw credential (KB_SECRET_RE). */
+export function hasSecretShape(text) {
+    return KB_SECRET_RE.test(text);
+}
 // First-person narrative words as whole words, lowercase or Title case only: an
 // all-caps US, ME or WE is a name. A path, flag or dotted name (us-east-1, my.cnf,
 // C:\Users\me) is not a word here, nor is a unit after a number (50 us) or a
@@ -339,7 +343,7 @@ function lintKbCapture(p, symbols) {
     if (kbTextLen(p.summary) < KB_MIN_CAPTURE_SUMMARY) return fail('length', `summary under ${KB_MIN_CAPTURE_SUMMARY} chars`);
     if (p.content.length > 0 && kbTextLen(p.content) < KB_MIN_CAPTURE_CONTENT) return fail('length', `content under ${KB_MIN_CAPTURE_CONTENT} chars`);
     if (all.some((s) => KB_PLACEHOLDER_RE.test(kbWithoutCode(s)))) return fail('placeholder', 'double-brace placeholder token');
-    if (all.some((s) => KB_SECRET_RE.test(s))) return fail('secret', 'token-shaped credential');
+    if (all.some(hasSecretShape)) return fail('secret', 'token-shaped credential');
     if (all.map(kbWithoutQuoted).some((s) => KB_FIRST_PERSON_RE.test(s) || KB_FIRST_PERSON_I_RE.test(s))) return fail('first-person', 'narrative first-person word');
     const named = Array.isArray(symbols) && symbols.some((s) => typeof s === 'string' && s.trim().length > 0);
     if (!named && all.some((s) => KB_LINE_REF_RE.test(s))) return fail('line-number-only', 'line reference with no symbol named');

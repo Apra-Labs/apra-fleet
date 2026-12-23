@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { GitHub } from './github.mjs';
 import { CI_NOT_RUN, REVIEW_START, buildReview, clean, findSecret } from './publish.mjs';
 
@@ -18,10 +19,7 @@ export class Watcher {
         this.state = fs.existsSync(config.stateFile) ? JSON.parse(fs.readFileSync(config.stateFile, 'utf8')) : { current: null, prs: {}, since: new Date(now()).toISOString() };
     }
 
-    save() {
-        fs.writeFileSync(`${this.config.stateFile}.tmp`, JSON.stringify(this.state, null, 2));
-        fs.renameSync(`${this.config.stateFile}.tmp`, this.config.stateFile);
-    }
+    save() { writeJsonFileAtomic(this.config.stateFile, this.state); }
 
     pr(number) { return (this.state.prs[number] ??= { seen: {}, done: {} }); }
 
@@ -87,9 +85,7 @@ export class Watcher {
             earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
         };
         await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: 'Started. A large pull request can take hours.' } });
-        const file = path.join(this.config.requestsDir, `${request.id}.json`);
-        fs.writeFileSync(`${file}.tmp`, JSON.stringify(request, null, 2), { mode: 0o640 });
-        fs.renameSync(`${file}.tmp`, file);
+        writeJsonFileAtomic(path.join(this.config.requestsDir, `${request.id}.json`), request);
         mine.lastAsked = new Date(this.now()).toISOString();
         fs.rmSync(path.join(this.config.askDir, String(pull.number)), { force: true });
         this.state.current = { ...request, fingerprint, startedAt: this.now() };

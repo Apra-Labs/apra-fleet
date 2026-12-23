@@ -1,8 +1,7 @@
 // The steps of a review. Each step is one agent() call and one new session on the member.
 // The member decides which model answers; nothing here depends on it.
-import fs from 'node:fs';
 import path from 'node:path';
-import { resolveSchemasDir } from './schemas-dir.mjs';
+import { loadSchemaFileFrom, resolveSchemasDir, wrapUntrustedBlock } from '../fleet-sprint/contracts.mjs';
 import { SessionError, assertNewSession, forbiddenCalls, readSession, toolProblems, toolSummary } from './sessions.mjs';
 
 const MAX_TURNS = 300;
@@ -16,10 +15,17 @@ const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 const schemas = new Map();
 /** The same object every time: the engine refuses a second schema with an id that it knows. */
 export function schemaOf(role) {
-    if (!schemas.has(role)) schemas.set(role, JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8')));
+    if (!schemas.has(role)) {
+        const schema = loadSchemaFileFrom(resolveSchemasDir() ?? '', `${role}-output`);
+        if (!schema) throw new Error(`the schema of ${role} is missing; run apra-fleet install`);
+        schemas.set(role, schema);
+    }
     return schemas.get(role);
 }
-export const show = (data) => Object.entries(data).map(([k, v]) => `${k}:\n${typeof v === 'string' ? v : JSON.stringify(v, null, 1)}`).join('\n\n');
+const show = (data) => Object.entries(data).map(([k, v]) => `${k}:\n${typeof v === 'string' ? v : JSON.stringify(v, null, 1)}`).join('\n\n');
+
+/** A prompt from our own words and folders, and what the pull request and other sessions wrote, marked as data. */
+export const promptOf = (task, places, material) => `${task}\n\n${show(places)}\n\n${wrapUntrustedBlock('the pull request and earlier steps of its review', show(material))}`;
 
 export function createSteps({ agent, ledger, projectsDir, limitMinutes, log = () => {}, now = Date.now, tier = 'premium' }) {
     const start = now();

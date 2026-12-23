@@ -1,15 +1,12 @@
 // Turns a result into what is posted. Everything the model wrote is untrusted text.
-const SECRETS = [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_[A-Za-z0-9_]{40,}/, /\bsk-[A-Za-z0-9_-]{20,}/,
-    /\bAKIA[0-9A-Z]{16}\b/, /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}/,
-    /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[A-Za-z0-9+/_-]{24,}/i,
-];
+import { hasSecretShape } from '../../fleet-sprint/kb.mjs';
+
+// What the shared check leaves out because it judges only knowledge entries: a public review is stricter.
+const MORE_SECRETS = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[A-Za-z0-9+/_-]{24,}/i];
+export const findSecret = (text) => hasSecretShape(text) || MORE_SECRETS.some((s) => s.test(text));
+
 // Details of the machine the reviewer runs on have no place in a public review.
 const PRIVATE_PLACES = /\/home\/[\w.-]+|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/;
-
-export function findSecret(text) {
-    return SECRETS.some((s) => s.test(text));
-}
 
 /** Makes model text safe to post: no mentions, pictures, HTML or outside links, and no local paths. */
 export function clean(text, reviewFolder = null) {

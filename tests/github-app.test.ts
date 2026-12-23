@@ -95,6 +95,10 @@ describe('mapAccessLevel', () => {
     });
   });
 
+  it('review can comment and set checks but never push', () => {
+    expect(mapAccessLevel('review')).toEqual({ contents: 'read', pull_requests: 'write', issues: 'write', checks: 'write', metadata: 'read' });
+  });
+
   it("security grants exactly vulnerability_alerts and security_events write plus metadata read", () => {
     expect(mapAccessLevel('security')).toEqual({ vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' });
   });
@@ -105,7 +109,7 @@ describe('mapAccessLevel', () => {
     expect(perms.security_events).toBe('write');
   });
 
-  it.each(['read', 'push', 'push+pr', 'admin', 'issues', 'security', 'full'])("never requests secret_scanning_alerts for level '%s'", (level) => {
+  it.each(['read', 'push', 'push+pr', 'admin', 'issues', 'review', 'security', 'full'])("never requests secret_scanning_alerts for level '%s'", (level) => {
     expect(mapAccessLevel(level)).not.toHaveProperty('secret_scanning_alerts');
   });
 
@@ -126,7 +130,7 @@ describe('mapAccessLevel', () => {
     },
   );
 
-  it.each(['read', 'issues', 'security'])("does not grant workflows for level '%s'", (level) => {
+  it.each(['read', 'issues', 'review', 'security'])("does not grant workflows for level '%s'", (level) => {
     expect(mapAccessLevel(level)).not.toHaveProperty('workflows');
   });
 });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
+import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
 import { SessionLedger } from './sessions.mjs';
@@ -93,7 +94,6 @@ try {
     log(`NO REVIEW: ${reason}`);
     result = { status: 'failed', reason, head: request.head };
 }
-fs.writeFileSync(`${values.result}.tmp`, JSON.stringify({ id: request.id, number: request.number, finishedAt: new Date().toISOString(), ...result }, null, 2));
-fs.renameSync(`${values.result}.tmp`, values.result);
+writeJsonFileAtomic(values.result, { id: request.id, number: request.number, finishedAt: new Date().toISOString(), ...result });
 try { await transport?.stop?.(); } catch { /* the result is already saved */ }
 process.exit(result.status === 'done' ? 0 : 1);

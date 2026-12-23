@@ -5,6 +5,9 @@ for every pull request. It is a second pair of eyes: it never approves, blocks, 
 
 ## The workflow
 
+The code is in `packages/apra-fleet-se/pr-reviewer/` and uses the package's own schema loader, prompt
+fencing and secret check. `workflows/pr-reviewer/` is only the entry that `apra-fleet workflow` starts.
+
 `apra-fleet workflow pr-reviewer --config <file> --request <file> --result <file>`
 
 1. Moves each member's folder to the newest commit of the target branch and rebuilds the code index
@@ -65,7 +68,7 @@ Two processes under two separate accounts, which exchange files through two fold
 
 | Process | Account | Has | Does |
 |---|---|---|---|
-| `service/watch.mjs <config>` | the bot | the GitHub App key | Finds the next pull request, shows a check on it, posts the result |
+| `service/watch.mjs <config>` | the bot | the GitHub App | Finds the next pull request, shows a check on it, posts the result |
 | `service/run.mjs <config>` | the reviewer | the fleet member | Runs the workflow, one request at a time |
 
 The account that runs the model never sees the key. The account with the key never runs the model and
@@ -83,9 +86,12 @@ never opens the pull request's code.
 
 Bot config: `repo`, `alertsRepo`, `branch`, `checkName`, `mode` (`post`, or anything else for a dry
 run that only writes to `postedDir`), `quietMinutes`, `limitMinutes`, `pollSeconds`,
-`github.appId`, `github.keyFile`, `reviewsDir`, `requestsDir`, `resultsDir`, `stateFile`, `postedDir`,
-`askDir`. The GitHub App needs read access to contents and write access to checks, issues and pull
-requests.
+`github.fleetCommand` and `github.label` (default `apra-fleet` and `github`), `reviewsDir`,
+`requestsDir`, `resultsDir`, `stateFile`, `postedDir`, `askDir`.
+
+The bot account needs `gh` and a fleet install of its own, because fleet does the signing in: set up the
+GitHub App there with `setup_git_app`, then run `apra-fleet operator-auth github --access review` once
+(see [GitHub App setup](github-app-setup.md)). Fleet mints and renews the tokens.
 
 To ask for a review from the machine itself, create an empty file named after the pull request number
 in `askDir`. The log of a review is `<resultsDir>/<id>.log`.

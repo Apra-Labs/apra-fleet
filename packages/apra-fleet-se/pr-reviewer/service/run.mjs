@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 
 const configFile = process.argv[2];
 const config = configFile && path.basename(process.argv[1] ?? '') === 'run.mjs' ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};
@@ -13,8 +14,7 @@ const resultOf = (id) => path.join(config.resultsDir, `${id}.json`);
 const startedOf = (id) => path.join(config.resultsDir, `${id}.started`);
 
 function fail(id, reason) {
-    fs.writeFileSync(`${resultOf(id)}.tmp`, JSON.stringify({ id, status: 'failed', reason, finishedAt: new Date().toISOString() }));
-    fs.renameSync(`${resultOf(id)}.tmp`, resultOf(id));
+    writeJsonFileAtomic(resultOf(id), { id, status: 'failed', reason, finishedAt: new Date().toISOString() });
 }
 
 /** The oldest request that has no result yet. */

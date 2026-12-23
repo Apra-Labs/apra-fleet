@@ -66,9 +66,9 @@ function collectFilesFiltered(dir, base, rootBase, excludeDirs = PACKAGE_TREE_EX
 // under `manifestPrefix` so multiple trees can be merged into one manifest
 // section (e.g. workflowRuntime) without key collisions between packages that
 // each have their own package.json / src / etc.
-function collectPackageTree(sourceDir, manifestPrefix, excludeDirs = PACKAGE_TREE_EXCLUDE_DIRS) {
+function collectPackageTree(sourceDir, manifestPrefix) {
   const rootRelBase = relative(root, sourceDir).replace(/\\/g, '/');
-  const raw = collectFilesFiltered(sourceDir, rootRelBase, rootRelBase, excludeDirs);
+  const raw = collectFilesFiltered(sourceDir, rootRelBase, rootRelBase);
   const results = {};
   for (const [shortKey, diskPath] of Object.entries(raw)) {
     results[`${manifestPrefix}/${shortKey}`] = diskPath;
@@ -306,7 +306,7 @@ const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
 // test/docs/scripts) plus the hello-world example and the
-// pr-reviewer workflow, both authored in-repo.
+// pr-reviewer entry, whose code is in the fleet-sprint tree.
 // docs/ is excluded from the package tree, except the one doc the runtime
 // points operators at (the beads size warning names its installed path).
 // Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
@@ -318,11 +318,10 @@ for (const rel of FLEET_SPRINT_SHIPPED_DOCS) {
   }
 }
 const builtinWorkflows = {
-  // pr-reviewer lives in the same package but is a workflow of its own.
-  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint', new Set([...PACKAGE_TREE_EXCLUDE_DIRS, 'pr-reviewer'])),
+  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
   ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
-  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se', 'pr-reviewer'), 'pr-reviewer'),
+  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se', 'workflows', 'pr-reviewer'), 'pr-reviewer'),
 };
 
 const versionFile = JSON.parse(readFileSync(join(root, 'version.json'), 'utf-8'));

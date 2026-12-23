@@ -560,9 +560,6 @@ function collectPackageTree(
   return results;
 }
 
-// pr-reviewer lives in the same package but is a workflow of its own.
-const FLEET_SPRINT_EXCLUDE_DIRS = new Set([...PACKAGE_TREE_EXCLUDE_DIRS, 'pr-reviewer']);
-
 // docs/ is excluded from the package tree (PACKAGE_TREE_EXCLUDE_DIRS), except
 // the docs the runtime itself points operators at: the beads size warning
 // names the installed playbook path. Keep in step with
@@ -679,11 +676,11 @@ export function buildDevManifest(root: string): AssetManifest {
 
   const fleetSprintDir = path.join(root, 'packages', 'apra-fleet-se');
   const helloWorldDir = path.join(root, 'examples', 'workflows', 'hello-world');
-  const prReviewerDir = path.join(fleetSprintDir, 'pr-reviewer');
+  const prReviewerDir = path.join(fleetSprintDir, 'workflows', 'pr-reviewer');
   let builtinWorkflows: Record<string, string> | undefined;
   if (fs.existsSync(fleetSprintDir) || fs.existsSync(helloWorldDir)) {
     builtinWorkflows = {
-      ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint', FLEET_SPRINT_EXCLUDE_DIRS) : {}),
+      ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint') : {}),
       ...collectShippedDocs(root, fleetSprintDir),
       ...(fs.existsSync(helloWorldDir) ? collectPackageTree(root, helloWorldDir, 'hello-world') : {}),
       ...(fs.existsSync(prReviewerDir) ? collectPackageTree(root, prReviewerDir, 'pr-reviewer') : {}),
