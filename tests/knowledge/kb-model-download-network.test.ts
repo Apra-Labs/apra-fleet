@@ -33,6 +33,7 @@ import {
 } from '../../src/services/knowledge/embedding/profiles.js';
 import { ModelStore } from '../../src/services/knowledge/embedding/model-store.js';
 import { FLEET_DIR } from '../../src/paths.js';
+import { partialDropper, type PartialDropper } from '../helpers/drop-after-partial.js';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const REV = 'net0123';
@@ -103,39 +104,22 @@ function serveRange(req: http.IncomingMessage, res: http.ServerResponse, body: s
   res.end(body.slice(start));
 }
 
-/** dropMidway waits at most this long for the client to write the sent bytes to its partial file. */
-const DROP_WAIT_CAP_MS = 10_000;
-/** Set when dropMidway hit DROP_WAIT_CAP_MS; checked by expectDropAfterPartial(). */
-let dropTimeout: string | undefined;
+/** One per test; see tests/helpers/drop-after-partial.ts. */
+let dropper: PartialDropper;
 
 /**
  * Send the first `cut` bytes of body (announcing the full length), then drop
- * the connection -- but only once the client's partial file (`partialFile`)
- * holds some of them. Dropping on a timer raced the client on a slow runner:
- * a still-empty partial means no Range on the next attempt.
+ * the connection once the client's partial file (`partialFile`) holds some
+ * of them.
  */
 function dropMidway(res: http.ServerResponse, body: string, cut: number, partialFile: string): void {
   res.writeHead(200, { 'content-length': String(body.length) });
-  res.write(body.slice(0, cut), () => {
-    const started = Date.now();
-    const poll = () => {
-      let size = 0;
-      try { size = fs.statSync(partialFile).size; } catch { /* not created yet */ }
-      if (size > 0) { res.destroy(); return; }
-      if (Date.now() - started >= DROP_WAIT_CAP_MS) {
-        dropTimeout = `dropMidway: ${partialFile} still empty ${DROP_WAIT_CAP_MS} ms after ${cut} bytes were sent`;
-        res.destroy();
-        return;
-      }
-      setTimeout(poll, 5);
-    };
-    poll();
-  });
+  res.write(body.slice(0, cut), () => dropper.dropOncePartial(partialFile, () => res.destroy()));
 }
 
 /** The first attempt was cut only after the client had written part of the file. */
 function expectDropAfterPartial(): void {
-  expect(dropTimeout).toBeUndefined();
+  dropper.expectNoTimeout();
 }
 
 /** A real forward proxy: CONNECT tunnels and absolute-URI http forwarding, both logged. */
@@ -174,7 +158,7 @@ let fleetModelsBefore: boolean;
 const FLEET_MODELS = path.join(FLEET_DIR, 'models');
 
 beforeEach(() => {
-  dropTimeout = undefined;
+  dropper = partialDropper();
   fleetModelsBefore = fs.existsSync(FLEET_MODELS);
   // Ambient proxy settings of the machine running the tests must not leak in.
   savedEnv = Object.fromEntries(PROXY_VARS.map((k) => [k, process.env[k]]));
@@ -184,6 +168,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  dropper.dispose();
   for (const s of toClose.splice(0)) await s.close();
   for (const k of PROXY_VARS) {
     if (savedEnv[k] === undefined) delete process.env[k];
