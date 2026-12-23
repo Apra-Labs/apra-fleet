@@ -101,7 +101,7 @@ export default {
     "tests/install-multi-provider.test.ts": 87,
     "tests/install.test.ts": 3,
     "tests/integration/pid-lifecycle.test.ts": 4,
-    "tests/integration/session-lifecycle.test.ts": 190,
+    "tests/integration/session-lifecycle.test.ts": 189,
     "tests/member-home-warm.test.ts": 1,
     "tests/onboarding-smoke.mjs": 3,
     "tests/onboarding-text.test.ts": 108,
