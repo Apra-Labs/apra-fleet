@@ -164,6 +164,16 @@ describe('main-guard route for scheduled (nightly) runs', () => {
     expect(decide({ ...nightly, jobs: [macRegression, undici], attempt: 1 }).action).toBe('rerun');
   });
 
+  it('regression run whose macOS build did not finish: its skipped legs never trigger a re-run or the agent here', () => {
+    const build = 'build-installer (macos-15, apra-fleet-installer-darwin-arm64)';
+    const skippedLegs = { name: 'fresh-install (macos-15, pass ${{ matrix.pass }})', conclusion: 'skipped', labels: [], steps: [] };
+    const others = [ok('fresh-install (windows-2022, pass U)'), ok('fresh-install (ubuntu-latest, pass U)')];
+    expect(decide({ ...nightly, jobs: [lost(build, 'macos-15'), skippedLegs, ...others], attempt: 1 }).action).toBe('none');
+    const d = decide({ ...nightly, jobs: [failed(build, ['macos-15']), skippedLegs, ...others], attempt: 1 });
+    expect(d.action).toBe('none');
+    expect(d.reason).toMatch(/regression-macos-retry/);
+  });
+
   it('ignores the previous scheduled run for push runs', () => {
     expect(decide({ jobs: [linuxTest], prevScheduledJobs: [linuxTest], attempt: 1 }).action).toBe('rerun');
   });
