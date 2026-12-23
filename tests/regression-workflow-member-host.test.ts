@@ -92,6 +92,59 @@ describe('regression.yml: member-host upgrade job', () => {
   });
 });
 
+describe('regression.yml: a missing macOS runner only affects macOS jobs', () => {
+  type FullJob = Job & { needs?: string | string[]; if?: string; 'continue-on-error'?: unknown };
+  const jobs = wf.jobs as Record<string, FullJob>;
+  const needsOf = (id: string): string[] => ([] as string[]).concat(jobs[id].needs ?? []);
+  const allNeeds = (id: string): string[] => needsOf(id).flatMap(n => [n, ...allNeeds(n)]);
+  const isMac = (l: string) => /^macos/i.test(l);
+  const fresh = Object.entries(jobs).filter(([, j]) => /fresh-install\/run\.mjs/.test(stepText(j)));
+
+  it('no job that can run on Linux or Windows needs a job that can run on macOS', () => {
+    for (const [id, j] of Object.entries(jobs)) {
+      if (runnerLabels(j).every(isMac)) continue;
+      for (const n of allNeeds(id)) expect(runnerLabels(jobs[n]).some(isMac), `${id} needs ${n}`).toBe(false);
+    }
+  });
+
+  it('still covers every OS x pass, each leg with the installer its needed build uploads', () => {
+    const legs: string[] = [];
+    for (const [id, j] of fresh) {
+      const m = j.strategy!.matrix as { os: string[]; pass: string[]; include: Array<Record<string, string>> };
+      const built = needsOf(id).flatMap(n => jobs[n].strategy!.matrix!.include as Array<Record<string, string>>);
+      for (const os of m.os) {
+        const binary = m.include.find(i => i.os === os)?.binary;
+        expect(binary, os).toBeTruthy();
+        expect(built).toContainEqual({ os, binary });
+        for (const pass of m.pass) legs.push(`${os} ${pass}`);
+      }
+    }
+    const want = ['ubuntu-latest', 'windows-2022', 'macos-15'].flatMap(os => ['A', 'B', 'U', 'U2'].map(p => `${os} ${p}`));
+    expect(legs.sort()).toEqual(want.sort());
+  });
+
+  it('Linux and Windows legs run whatever another build leg did, and fail loudly without their own installer', () => {
+    const [, j] = fresh.find(([, x]) => !runnerLabels(x).some(isMac))!;
+    expect(j.if).toMatch(/\balways\(\)/);
+    expect(j.if).toMatch(/!\s*cancelled\(\)/);
+    const steps = j.steps ?? [];
+    const downloads = steps.filter(s => /download-artifact/.test(s.uses ?? ''));
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].with?.name).toBe('regression-${{ matrix.binary }}');
+    const check = steps.find(s => /::error::[^\n]*missing/.test(s.run ?? '') && /exit 1/.test(s.run ?? ''));
+    expect(check, 'no step fails when the artifact is missing').toBeTruthy();
+    expect(steps.indexOf(check!)).toBe(steps.indexOf(downloads[0]) + 1);
+  });
+
+  it('macOS legs are skipped with their build, and a lost or failed macOS job is never swallowed', () => {
+    const [id, j] = fresh.find(([, x]) => runnerLabels(x).every(isMac))!;
+    expect(needsOf(id)).toHaveLength(1);
+    expect(runnerLabels(jobs[needsOf(id)[0]])).toEqual(['macos-15']);
+    expect(j.if).toBeUndefined();
+    for (const [name, x] of Object.entries(jobs)) expect(x['continue-on-error'], name).toBeUndefined();
+  });
+});
+
 describe('regression.yml: macOS runner cap and safety', () => {
   it('every job whose runs-on can resolve to a macOS runner has an explicit timeout-minutes', () => {
     const macJobs = Object.entries(wf.jobs).filter(([, j]) => runnerLabels(j).some(l => /macos/i.test(l)));
