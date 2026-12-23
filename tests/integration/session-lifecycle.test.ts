@@ -52,15 +52,16 @@ describe('Inactivity timer — integration (T13)', () => {
     const member = makeTestLocalAgent({ workFolder: WORK_DIR });
     const strategy = getStrategy(member);  // local → real LocalStrategy
 
-    // Prints 3 times every 100 ms — inactivity gap never reaches 3000 ms
+    // Prints 3 times every 100 ms - inactivity gap stays far below the limit,
+    // which also has to cover the shell's own start
     const cmd = process.platform === 'win32'
       ? 'for ($i=0; $i -lt 3; $i++) { Start-Sleep -Milliseconds 100; Write-Output "tick" }'
       : 'for i in 1 2 3; do sleep 0.1; echo tick; done';
 
-    const result = await strategy.execCommand(cmd, 3000);
+    const result = await strategy.execCommand(cmd, 20_000);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('tick');
-  }, 15000);
+  });
 
   it('silent command is killed after inactivity timeout', async () => {
     const member = makeTestLocalAgent({ workFolder: WORK_DIR });
@@ -68,7 +69,7 @@ describe('Inactivity timer — integration (T13)', () => {
 
     const cmd = process.platform === 'win32' ? 'Start-Sleep -Seconds 10' : 'sleep 10';
     await expect(strategy.execCommand(cmd, 300)).rejects.toThrow(/inactivity/);
-  }, 5000);
+  });
 
   it('max_total_s hard ceiling kills command regardless of activity', async () => {
     const member = makeTestLocalAgent({ workFolder: WORK_DIR });
@@ -80,7 +81,7 @@ describe('Inactivity timer — integration (T13)', () => {
       : 'while true; do sleep 0.05; echo ping; done';
 
     await expect(strategy.execCommand(cmd, 5000, 400)).rejects.toThrow(/max total time/);
-  }, 5000);
+  });
 });
 
 // ── Cancellation ─────────────────────────────────────────────────────────────

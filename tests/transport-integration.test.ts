@@ -19,6 +19,7 @@ import { memberSecretRequestInit } from './test-helpers.js';
 import { createHttpTransport, HttpTransportHandle } from '../src/services/http-transport.js';
 import { fleetEvents } from '../src/services/event-bus.js';
 import { serverVersion } from '../src/version.js';
+import { trackSseStreams, waitUntil } from './helpers/wait-until.js';
 
 // ---------------------------------------------------------------------------
 // Test infrastructure
@@ -101,6 +102,8 @@ describe('(b) event bus -> notification/message broadcast', () => {
     });
     handles.push(handle);
 
+    const streams = trackSseStreams(handle.httpServer);
+
     const client = makeHttpClient(handle.port);
     clients.push(client);
 
@@ -111,18 +114,18 @@ describe('(b) event bus -> notification/message broadcast', () => {
 
     await client.connect(makeHttpTransport(handle.port));
 
-    // Wait for SSE stream to be established (GET /mcp)
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await streams.waitForOpen(1);
 
+    // The second event marks the end: the stream is ordered, so once it is in,
+    // every copy of the first one has arrived too.
     fleetEvents.emit('credential:stored', { name: 'test-cred' });
+    fleetEvents.emit('credential:stored', { name: 'last' });
+    await waitUntil(() => received.some((d) => (d as { name: string }).name === 'last'), 'the last event reaching the client');
 
-    // Allow notification to propagate
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    expect(received).toHaveLength(1);
-    const payload = received[0] as { event: string; name: string };
-    expect(payload.event).toBe('credential:stored');
-    expect(payload.name).toBe('test-cred');
+    expect(received).toEqual([
+      { event: 'credential:stored', name: 'test-cred' },
+      { event: 'credential:stored', name: 'last' },
+    ]);
   });
 });
 
@@ -137,11 +140,7 @@ describe('(c) broadcast to multiple concurrent clients', () => {
     });
     handles.push(handle);
 
-    // Track SSE GET requests so we know when both streams are open
-    let sseGetCount = 0;
-    handle.httpServer.on('request', (req) => {
-      if (req.method === 'GET' && req.url === '/mcp') sseGetCount++;
-    });
+    const streams = trackSseStreams(handle.httpServer);
 
     const c1 = makeHttpClient(handle.port);
     const c2 = makeHttpClient(handle.port);
@@ -157,21 +156,18 @@ describe('(c) broadcast to multiple concurrent clients', () => {
       c2.connect(makeHttpTransport(handle.port)),
     ]);
 
-    // Wait for both SSE streams to open
-    const deadline = Date.now() + 3000;
-    while (sseGetCount < 2 && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    expect(sseGetCount).toBeGreaterThanOrEqual(2);
+    await streams.waitForOpen(2);
 
     fleetEvents.emit('credential:stored', { name: 'shared-cred' });
+    fleetEvents.emit('credential:stored', { name: 'last' });
 
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    expect(received1).toHaveLength(1);
-    expect(received2).toHaveLength(1);
-    expect((received1[0] as { event: string }).event).toBe('credential:stored');
-    expect((received2[0] as { event: string }).event).toBe('credential:stored');
+    for (const received of [received1, received2]) {
+      await waitUntil(() => received.some((d) => (d as { name: string }).name === 'last'), 'the last event reaching each client');
+      expect(received).toEqual([
+        { event: 'credential:stored', name: 'shared-cred' },
+        { event: 'credential:stored', name: 'last' },
+      ]);
+    }
   });
 });
 
