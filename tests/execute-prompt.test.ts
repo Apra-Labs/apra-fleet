@@ -1542,14 +1542,16 @@ describe('dispatch-exception retry (apra-fleet-02s.1)', () => {
 
   it('does not retry when the client already cancelled the request (signal aborted)', async () => {
     const controller = new AbortController();
-    controller.abort();
     const member = makeTestAgent({ friendlyName: 'dispatch-retry-skip-on-abort' });
     memberId = member.id;
     addAgent(member);
 
     mockExecCommand
       .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
-      .mockRejectedValueOnce(new Error('Command aborted by client')) // main execCommand throws
+      .mockImplementationOnce(async () => { // main execCommand: cancelled while it runs
+        controller.abort();
+        throw new Error('Command aborted by client');
+      })
       .mockResolvedValue({ stdout: '', stderr: '', code: 0 });  // deletePromptFile (finally block)
 
     const result = await executePrompt(

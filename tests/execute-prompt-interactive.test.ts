@@ -3,6 +3,7 @@ import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } fr
 import { addAgent } from '../src/services/registry.js';
 import { executePrompt, inFlightAgents } from '../src/tools/execute-prompt.js';
 import { respondToMessage } from '../src/tools/respond-to-message.js';
+import { stopPrompt } from '../src/tools/stop-prompt.js';
 import { sessionRegistry } from '../src/services/session-registry.js';
 import { getTokenIssuer } from '../src/services/token-issuer.js';
 import { writeStatusline } from '../src/services/statusline.js';
@@ -53,6 +54,29 @@ describe('executePrompt -- interactive routing (apra-fleet-2xs.8)', () => {
       inFlightAgents.delete(memberId);
       sessionRegistry.unregister(getTokenIssuer().workspaceId(), memberId);
     }
+  });
+
+  it('a stop during setup prevents the delivery to the interactive session', async () => {
+    const member = makeTestAgent({ friendlyName: 'interactive-stopped' });
+    memberId = member.id;
+    addAgent(member);
+    const notification = vi.fn().mockResolvedValue(undefined);
+    sessionRegistry.register({
+      member_id: memberId,
+      workspace_id: getTokenIssuer().workspaceId(),
+      role: 'doer',
+      work_folder: member.workFolder,
+      server: { server: { notification } } as any,
+      status: 'online',
+      channelCapable: true,
+    });
+    mockShadowCheck.mockImplementationOnce(async () => { await stopPrompt({ member_id: memberId }); return undefined; });
+
+    const r = await executePrompt({ member_id: memberId, prompt: 'do the thing', resume: false, timeout_s: 1 }) as any;
+
+    expect(notification).not.toHaveBeenCalled();
+    expect(r.structuredContent).toMatchObject({ isError: true, reason: 'dispatch_failed', dispatched: false });
+    expect(inFlightAgents.has(memberId)).toBe(false);
   });
 
   it('routes via send_message + wait-for-response when the member has a live interactive session, never spawning a subprocess', async () => {

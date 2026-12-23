@@ -526,10 +526,16 @@ export function currentSprintId(): string | undefined {
 
 export { inFlightAgents };
 
-/** The execute_prompt that is past setup on each member. stop_prompt sets
- *  `stopped`, so the run it kills is not taken for a stale session or a passing
- *  fault and launched again by an internal retry. */
+/** The execute_prompt that holds each member, from the moment it claims it.
+ *  stop_prompt sets `stopped`: a run still in setup then never launches, and
+ *  the run it kills is not taken for a stale session or a passing fault and
+ *  launched again by an internal retry. */
 export const runningDispatches = new Map<string, { stopped: boolean }>();
+
+/** dispatchAttempt launched nothing: the dispatch was stopped, cancelled or
+ *  declared stalled while no process was running. */
+class LaunchRefusedError extends Error {}
+const STOPPED_BEFORE_LAUNCH = 'stopped by stop_prompt';
 
 // Member ids whose remote agent files (planner.md, doer.md, _shared/, schemas/, ...)
 // have already been probed/refreshed this server process uptime -- the #336
@@ -1180,6 +1186,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // the lock and stall entry here and rethrow. Body deliberately not
   // reindented to keep this release fix minimal.
   let claimGuardActive = true;
+  const running = { stopped: false };
+  runningDispatches.set(agent.id, running);
   try {
 
   // Peek at session state early so the preflight check can skip interactive
@@ -1342,6 +1350,12 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     writeStatusline(new Map([[agent.id, 'busy']]));
     claimGuardActive = false;
     try {
+      if (running.stopped) {
+        return {
+          text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${STOPPED_BEFORE_LAUNCH}`,
+          structuredContent: { isError: true, reason: 'dispatch_failed', dispatched: false },
+        };
+      }
       return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
     } finally {
       inFlightAgents.delete(agent.id);
@@ -1923,8 +1937,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
 
   try {
-    // Kill any leftover session from a previous (possibly zombie) execute_prompt call
-    await tryKillPid(agent, strategy, cmds);
+    // Kill any leftover session from a previous (possibly zombie) execute_prompt call.
+    // Not once stopped: stop_prompt released the member, so the stored pid may
+    // already belong to a newer run.
+    if (!running.stopped) await tryKillPid(agent, strategy, cmds);
 
     // Write the rendered prompt (with substitutions applied) to the prompt file before execution
     await writePromptFile(agent, strategy, promptFilePath, renderedPrompt);
@@ -1964,6 +1980,12 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const onPidCaptured = (pid: number) => {
     capturedPid = pid;
     scope.info(`pid=${pid}`);
+    // A stop that arrived after the launch but before this pid was known found
+    // nothing to kill.
+    if (running.stopped) {
+      void tryKillPid(agent, strategy, cmds).catch(() => {});
+      return;
+    }
     if (mintedId) {
       let logPath: string | null = null;
       try {
@@ -2014,7 +2036,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // due together and the inactivity one, armed first, wins the tie. That
   // kill IS the max_total_s ceiling, so it is classified as max_total_time.
   let lastAttempt: { timeoutMs: number; maxTotalMs: number | undefined } | undefined;
-  const running = { stopped: false };
   // An internal retry in a fresh session: never for an explicit resume or fork,
   // never after stop_prompt.
   const mayRetryFresh = (): boolean => allowFreshSessionFallback && !running.stopped;
@@ -2031,22 +2052,31 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // Compared against the UNPREFIXED cmd: the auth-env prefix is added here,
   // per attempt, so it never affects the resume-cost-delta decision.
   let lastAttemptContinues: string | undefined;
+  // A stop, cancel or stall can arrive while no process runs, when there is
+  // nothing to kill. The launch itself must then be refused.
+  const refuseLaunchIfEnded = (): void => {
+    if (running.stopped) throw new LaunchRefusedError(STOPPED_BEFORE_LAUNCH);
+    if (cancelSignal?.aborted) throw new LaunchRefusedError('cancelled by the caller');
+    if (stallAbortController.signal.aborted) throw new LaunchRefusedError('stalled');
+  };
   // sessionId: the id this attempt's command line names. Every retry mints a
   // new one, so it must be passed with the command, never read from mintedId.
   const dispatchAttempt = async (cmd: string, sessionId: string | undefined, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
-    // stop_prompt can arrive between two attempts, when no process runs.
-    if (running.stopped) throw new Error('stopped by stop_prompt');
-    track.agent = agent;
-    lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
-    lastAttemptContinues = cmd === claudeCmd
-      ? (forkDescriptor ? forkDescriptor.sourceSessionId : (resuming ? resumeTargetId : undefined))
-      : undefined;
+    refuseLaunchIfEnded();
     let staged = preStaged;
     preStaged = undefined;
     if (!staged) {
       staged = await stageAuthEnv(agent);
       if (staged.path) stagedEnvPaths.push(staged.path);
     }
+    // Again after the await. Nothing may be awaited from here to the launch,
+    // and only a real launch may be recorded as the latest attempt.
+    refuseLaunchIfEnded();
+    track.agent = agent;
+    lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
+    lastAttemptContinues = cmd === claudeCmd
+      ? (forkDescriptor ? forkDescriptor.sourceSessionId : (resuming ? resumeTargetId : undefined))
+      : undefined;
     tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
@@ -2242,7 +2272,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     };
   };
   claimGuardActive = false;
-  runningDispatches.set(agent.id, running);
   try {
     let result;
     // GitHub #563: the FIRST attempt is capped by the same shared budget as
@@ -2360,14 +2389,22 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
         fallbackModel: fallback,
         message: `Model "${rejectedModel}" is not accepted by the ${provider.name} CLI on "${agent.friendlyName}"; this dispatch ran on "${fallback}" (the first model the CLI lists) instead. Update ${fixHint}.`,
       };
-      result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), commandSessionId, budget.timeoutMs, budget.maxTotalMs);
+      const undoFallbackStamp = () => {
+        resolution.resolved_model = refusedResolvedModel;
+        tap.model = refusedTapModel;
+        delete resolution.model_fallback;
+      };
+      try {
+        result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), commandSessionId, budget.timeoutMs, budget.maxTotalMs);
+      } catch (err) {
+        if (err instanceof LaunchRefusedError) undoFallbackStamp();
+        throw err;
+      }
       parsed = parseDispatch(result);
       if (parsed.usage) _epUsage = parsed.usage;
       const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
       if (retryRejection) {
-        resolution.resolved_model = refusedResolvedModel;
-        tap.model = refusedTapModel;
-        delete resolution.model_fallback;
+        undoFallbackStamp();
         forgetProviderModels(agent, provider);
         return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
       }
@@ -2821,10 +2858,13 @@ session: ${repliedSid}`;
     _epError = err.message;
     return {
       text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
-      structuredContent: { isError: true, reason: 'dispatch_failed' },
+      structuredContent: {
+        isError: true,
+        reason: 'dispatch_failed',
+        ...(err instanceof LaunchRefusedError && !tap.attempt ? { dispatched: false as const } : {}),
+      },
     };
   } finally {
-    if (runningDispatches.get(agent.id) === running) runningDispatches.delete(agent.id);
     caller.detach();
     if (caller.detached()) {
       const inv = scope.getInv();
@@ -2867,5 +2907,8 @@ session: ${repliedSid}`;
       writeStatusline(new Map([[agent.id, 'idle']]));
     }
     throw err;
+  } finally {
+    // Every exit since the claim. A newer run's marker is left alone.
+    if (runningDispatches.get(agent.id) === running) runningDispatches.delete(agent.id);
   }
 }
