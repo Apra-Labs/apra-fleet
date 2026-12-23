@@ -151,8 +151,10 @@ Design record for sprint-engine hardening around work that gets stranded mid-run
   as closed, minus beads whose publish was blocked or whose post-dispatch sync
   failed. A failed streak that still closed beads is therefore reviewed.
 - **Session id on every failure outcome.** `execute_prompt` returns and records the
-  session id for max-turns, auth, server, overloaded, non-zero-exit, empty-response
-  and dispatch-failed outcomes, not just success. Same-session resume uses that
+  session id of the latest attempt for every dispatch it launched, including one
+  killed at `max_total_s`, stalled, stopped or cancelled. It returns none when nothing
+  was launched, the agent never started, or a provider that creates its own id had
+  not reported it. Same-session resume uses that
   explicit id, never an implicit "resume latest" flag; with no id, or when the
   session is gone (`session_not_found`), the engine falls back to a fresh session
   with the full prompt.

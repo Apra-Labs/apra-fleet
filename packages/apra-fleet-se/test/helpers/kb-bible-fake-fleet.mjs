@@ -55,6 +55,11 @@ export function createFakeFleet() {
                 const hits = kb.filter((e) => e.tags.includes(args.tag) && tiers.includes(e.confidence) && !e.superseded_at);
                 return { l1_results: hits.slice(0, args.limit ?? 20).map((e) => ({ ...e })) };
             }
+            case 'kb_list': {
+                const tiers = Array.isArray(args.confidence) ? args.confidence : ['CONFIRMED'];
+                const results = kb.filter((e) => tiers.includes(e.confidence) && !e.superseded_at).slice(0, args.limit).map((e) => ({ ...e }));
+                return { results, total: results.length };
+            }
             case 'kb_promote': {
                 const e = kb.find((x) => x.id === args.id && own(x));
                 if (!e) fail(`Entry not found: ${args.id}`);

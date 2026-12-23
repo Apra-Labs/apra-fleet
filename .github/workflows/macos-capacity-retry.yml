@@ -1,4 +1,4 @@
-name: macOS capacity loss - re-run
+name: Retry macOS jobs that never got a machine
 
 # Companion of macos-arm-nightly.yml and of ci.yml's pushes to main. When such
 # a run ends failed or cancelled and a macOS job in it was cancelled before any

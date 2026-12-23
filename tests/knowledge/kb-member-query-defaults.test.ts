@@ -121,6 +121,21 @@ describe('MEMBER kb_query defaults', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
     expect(out.l2_expanded[0].content.length).toBeGreaterThan(0);
   });
 
+  // The read a sprint review prompt suggests for a promotion candidate: title,
+  // INFERRED tier, explicit limit.
+  it('title + INFERRED + limit returns the content of an own capture, and nothing to another member', async () => {
+    const read = () => kbQuery({ query: 'Gizmo flush window own note', confidence: ['INFERRED'], limit: 5 });
+    const own = JSON.parse(await asMember(read));
+    expect(own.l2_expanded.map((e: { id: string }) => e.id)).toEqual(['own-inferred']);
+    expect(own.l2_expanded[0].content).toBe('Own note on the gizmo flush window.');
+
+    const other = makeTestLocalAgent({ friendlyName: `kb-member-other-${RUN}`, workFolder: repo });
+    addAgent(other);
+    const foreign = JSON.parse(await runWithSessionMember(other.id, read));
+    expect(foreign.l1_results).toEqual([]);
+    expect(foreign.l2_expanded).toEqual([]);
+  });
+
   it('an explicit limit above the cap returns more rows than the default', async () => {
     const out = JSON.parse(await asMember(() => kbQuery({ query: 'gizmo pipeline', limit: 20 })));
     expect(out.l1_results).toHaveLength(12);

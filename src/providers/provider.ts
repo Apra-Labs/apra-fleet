@@ -743,6 +743,10 @@ export interface ProviderAdapter {
    *  model of the catalog, or by failing with reason 'invalid_model'. Omitted
    *  by providers whose rejection already fails the dispatch. */
   detectInvalidModel?(result: SSHExecResult, parsed: ParsedResponse): InvalidModelRejection | null;
+  /** True when the CLI refused to start because it has no conversation with this
+   *  session id. execute_prompt reports it as session_not_found for an explicit
+   *  resume or fork. Omitted by providers with no known message for it. */
+  isSessionNotFound?(result: SSHExecResult, sessionId: string): boolean;
 
   // Agent directory resolution
   /** Returns the project-relative and home-relative paths for an agent file.

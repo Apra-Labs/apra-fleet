@@ -19,6 +19,10 @@
 //   node main-guard-validate.mjs applied <base sha>   (in the repo) exit 0 when publishable
 //   node main-guard-validate.mjs text <file>          exit 0 when no secret found
 //   node main-guard-validate.mjs sanitize <file>      print defused, capped text
+//   node main-guard-validate.mjs proposal <base sha>  (in the repo) print the applied
+//     change as a fenced diff for a human when it changes ONLY files under
+//     .github/workflows/ (which the App can never push) and nothing else is
+//     wrong with it; exit 3 otherwise (a plain needs-human refusal)
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -42,6 +46,9 @@ const FORBIDDEN_PATH = [
 
 /** Paths whose change is allowed but called out in the PR (dependencies, build, test and release scripts). */
 const NOTEWORTHY_PATH = [/(^|\/)package(-lock)?\.json$/i, /^scripts\//i, /(^|\/)(tsconfig[^/]*|vitest\.config\.[^/]+)$/i];
+
+/** Workflow files: refused like the rest of .github/, but handed to a human as a proposal. */
+export const WORKFLOW_PATH = /^\.github\/workflows\//i;
 
 /** Credential shapes that must never reach a pushed commit or a posted comment. */
 export const SECRET_PATTERNS = [
@@ -130,7 +137,7 @@ export function addedLines(diffText) {
  * Validates commits as git applied them on top of the base sha.
  * @param {{raw: string, numstat: string, diffText: string, messages: string, commits: number, merges: number}} g
  * @param {{maxFiles?: number, maxChangedLines?: number}} [limits]
- * @returns {{ok: boolean, reasons: string[], warnings: string[], files: string[], changedLines: number}}
+ * @returns {{ok: boolean, reasons: string[], warnings: string[], files: string[], changedLines: number, workflowFiles: string[]}}
  */
 export function validateApplied(g, limits = {}) {
   const maxFiles = limits.maxFiles ?? MAX_FILES;
@@ -167,7 +174,50 @@ export function validateApplied(g, limits = {}) {
   for (const name of scanText(added.join('\n'))) reasons.push(`possible secret in the change: ${name}`);
   for (const name of scanText(g.messages)) reasons.push(`possible secret in a commit message: ${name}`);
   const warnings = files.filter((f) => NOTEWORTHY_PATH.some((re) => re.test(f))).map((f) => `changes ${f} (dependencies, build, test or release configuration): review it closely`);
-  return { ok: reasons.length === 0, reasons: [...new Set(reasons)], warnings, files, changedLines };
+  const workflowFiles = files.filter((f) => WORKFLOW_PATH.test(f));
+  return { ok: reasons.length === 0, reasons: [...new Set(reasons)], warnings, files, changedLines, workflowFiles };
+}
+
+/**
+ * True when the gate refused a change ONLY because it edits workflow files:
+ * every changed file is under .github/workflows/ and every refusal reason is
+ * the forbidden-path reason for one of them. A change that mixes in anything
+ * else (code, other .github/ files, the gate, oversize or binary content) is
+ * never offered to a human as "apply it yourself".
+ * @param {{files: string[], reasons: string[]}} r a validateApplied() result
+ */
+export function workflowOnly(r) {
+  const files = r?.files ?? [];
+  if (files.length === 0 || !files.every((f) => WORKFLOW_PATH.test(f))) return false;
+  return (r.reasons ?? []).every((x) => x.startsWith('forbidden path: ') && WORKFLOW_PATH.test(x.slice('forbidden path: '.length)));
+}
+
+/**
+ * The applied change as a markdown diff block for a human to apply by hand,
+ * or null unless workflowOnly(). Capped; withheld entirely when it looks like
+ * it holds a credential. The fence is longer than any backtick run in the
+ * diff, so the diff cannot close it, and code blocks neither render HTML nor
+ * ping @mentions, so the diff text is posted verbatim.
+ * @param {string} diffText
+ * @param {{files: string[], reasons: string[], workflowFiles: string[]}} r a validateApplied() result
+ * @returns {string|null}
+ */
+export function workflowProposal(diffText, r) {
+  if (!workflowOnly(r)) return null;
+  const workflowFiles = r.workflowFiles;
+  let d = String(diffText ?? '').replace(/\r/g, '');
+  const list = workflowFiles.map((f) => `\`${f.replace(/`/g, '')}\``).join(', ');
+  const head = `Workflow file(s) changed: ${list}`;
+  if (scanText(d).length > 0) return `${head}\n\n(the diff is withheld: it looks like it contains a credential)\n`;
+  let note = '';
+  const lines = d.split('\n');
+  if (d.length > MAX_TEXT_CHARS || lines.length > MAX_TEXT_LINES) {
+    d = lines.slice(0, MAX_TEXT_LINES).join('\n').slice(0, MAX_TEXT_CHARS);
+    note = '\n(diff truncated; the full patch is in the run artifact)\n';
+  }
+  const longest = Math.max(0, ...(d.match(/`+/g) ?? []).map((r) => r.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return `${head}\n\n${fence}diff\n${d.replace(/\n$/, '')}\n${fence}\n${note}`;
 }
 
 /** Reads the applied change from git (cwd = the repository). */
@@ -196,10 +246,16 @@ function main() {
     const found = scanText(readFileSync(arg, 'utf8'));
     console.log(found.length ? `[REFUSED] possible secret: ${found.join(', ')}` : '[OK] no secret found');
     process.exit(found.length ? 1 : 0);
+  } else if (mode === 'proposal') {
+    if (!/^[0-9a-f]{40}$/.test(String(arg))) { console.error('proposal: need a full base sha'); process.exit(2); }
+    const g = readApplied(arg);
+    const out = workflowProposal(g.diffText, validateApplied(g));
+    if (out === null) process.exit(3);
+    process.stdout.write(out);
   } else if (mode === 'sanitize') {
     process.stdout.write(sanitizeText(readFileSync(arg, 'utf8')));
   } else {
-    console.error('usage: main-guard-validate.mjs applied <base sha> | text <file> | sanitize <file>');
+    console.error('usage: main-guard-validate.mjs applied <base sha> | text <file> | sanitize <file> | proposal <base sha>');
     process.exit(2);
   }
 }

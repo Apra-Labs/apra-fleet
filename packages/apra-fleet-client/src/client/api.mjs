@@ -20,7 +20,8 @@
  * @property {string} prompt - The prompt to send to the LLM on the remote member
  * @property {string} [agent] - Optional agent name to activate
  * @property {number} [max_total_s] - Hard ceiling in seconds, measured from when the server
- *   receives the call (setup counts); exceeding it returns reason 'max_total_time'
+ *   receives the call (setup counts); exceeding it returns reason 'max_total_time', with the
+ *   sessionId to resume by when the session is known
  * @property {number} [max_turns] - Max turns for claude -p (default: 50)
  * @property {boolean} [fail_on_permission_denial] - Strict permission handling (default false).
  *   true: a refused tool call fails with reason 'permission_denied' (except a healable:false
@@ -202,11 +203,13 @@
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.detachedDispatch`.
  * @property {string} [response] - The LLM's actual reply text on success.
  * @property {string} [sessionId] - The session id this dispatch landed on, when known --
- *   present on success AND on a 'usage_limit' or typed-failure result ('max_turns_exhausted',
- *   'empty_response', 'dispatch_failed', 'nonzero_exit', 'auth', 'server', 'overloaded') whenever
- *   the provider parsed one, so the SAME session can be resumed by explicit id later instead of
- *   losing context to a fresh one. The server also records it as a known session. Absent when
- *   the provider supplied none.
+ *   present on success AND on every failure of a dispatch that was launched ('max_total_time',
+ *   'stalled', 'max_turns_exhausted', 'dispatch_failed', 'nonzero_exit', 'empty_response', ...),
+ *   so the SAME session can be continued with resume: "<sessionId>" instead of losing its context
+ *   (prefer that over resume: true, which continues whatever the member stored last). After an
+ *   internal retry it is the last attempt's id. Absent when nothing was launched, on
+ *   'agent_never_started', and when a provider that creates its own id (AGY, OpenCode, Codex,
+ *   Copilot) had not reported it yet. On 'session_not_found' it is the id that was asked for.
  * @property {string} [model] - The model id the dispatch ran on: the id the provider reported when it
  *   named one (Claude: the model keys of the result's per-model usage), else the id handed to the
  *   provider CLI after tier mapping (see `modelSource`). Present on success and on typed failures ('usage_limit',
@@ -1191,6 +1194,9 @@
  *   uncommitted_edit (the work tree differs from HEAD).
  * @property {string} [basis_stamp_unsupported] - Remote (http) KB only: an
  *   E-KB-HTTP-UNSUPPORTED message when the KB server's reply carries no basis_stamped.
+ * @property {boolean} [deferred] - Remote (http) KB only: true when the KB server accepted
+ *   the promote but deferred the tier change (previous_confidence equals new_confidence).
+ * @property {string} [deferred_reason] - Remote (http) KB only: why the server deferred it.
  */
 
 /**
