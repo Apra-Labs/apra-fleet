@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
-import { commentableLines, fetchBranch, fetchPullRequest, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
+import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
 import { SessionLedger } from './sessions.mjs';
 import { checkTools, createSteps, reviewPullRequest } from './review.mjs';
 
@@ -47,11 +47,12 @@ try {
     fetchPullRequest({ repo, number: request.number, head: request.head });
     if (moveTarget({ folder, commit: target, buildIndex })) log(`code index rebuilt for ${target}`);
     const layout = layOutPullRequest({ repo, target, head: request.head, out });
+    layout.merge = layOutMerge({ repo, target, head: request.head, from: layout.from, files: layout.files, out });
     if (request.discussion?.length) {
         layout.discussion = path.join(out, 'discussion.txt');
         fs.writeFileSync(layout.discussion, request.discussion.map((d) => `=== ${d.author}, ${d.at}${d.file ? `, on ${d.file}` : ''}\n${d.text}`).join('\n\n'));
     }
-    log(`pull request ${request.number} at ${request.head}: ${layout.files.length} files, target ${target}`);
+    log(`pull request ${request.number} at ${request.head}: ${layout.files.length} files, target ${target}, ${layout.merge ? `${layout.merge.behind} commits behind, ${layout.merge.conflicts.length} conflicts` : 'up to date'}`);
 
     let fleetApi;
     ({ transport, fleetApi } = await connectFleet({ env: process.env }));

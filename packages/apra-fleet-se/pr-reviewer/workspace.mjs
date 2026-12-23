@@ -155,6 +155,34 @@ export function layOutPullRequest({ repo, target, head, out }) {
     return { code, projectDocs, diff, history, from, files, notReviewed: all.filter((f) => !files.includes(f)) };
 }
 
+/**
+ * What merging would do today: a trial merge in git's object store. No branch and no work folder changes.
+ * @returns {null | { behind: number, conflicts: string[], merged: string, targetChanges: string, targetCommits: string }}
+ *   null when the pull request already contains the whole target branch
+ */
+export function layOutMerge({ repo, target, head, from, files, out }) {
+    requireSha(target, 'the target commit');
+    requireSha(head, 'the head commit');
+    if (from === target) return null;
+    let text;
+    try {
+        text = execFileSync('git', ['-C', repo, ...SAFE, 'merge-tree', '--write-tree', '--name-only', '-z', target, head], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+        if (err.status !== 1) throw new WorkspaceError(`git merge-tree failed: ${String(err.stderr || err.message).trim().slice(0, 500)}`);
+        text = err.stdout; // 1 means that there are conflicts
+    }
+    const [tree, ...rest] = text.split('\0');
+    requireSha(tree, 'the trial merge');
+    const conflicts = [...new Set(rest.slice(0, rest.indexOf('')))];
+    const merged = path.join(out, 'merged');
+    writeTree(repo, tree, merged);
+    const targetChanges = path.join(out, 'target-changes.diff');
+    fs.writeFileSync(targetChanges, files.length ? git(repo, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U10', from, target, '--', ...files]) : '');
+    const targetCommits = path.join(out, 'target-commits.txt');
+    fs.writeFileSync(targetCommits, git(repo, ['log', '--name-status', '--date=short', '--format=%n%h %ad %s', `${from}..${target}`]));
+    return { behind: Number(git(repo, ['rev-list', '--count', `${head}..${target}`])), conflicts, merged, targetChanges, targetCommits };
+}
+
 /** Lines of each file that a review comment can be attached to: added or context lines of the plain diff. */
 export function commentableLines({ repo, from, head }) {
     const lines = {};

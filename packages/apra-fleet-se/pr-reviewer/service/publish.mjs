@@ -14,7 +14,7 @@ export function findSecret(text) {
 /** Makes model text safe to post: no mentions, pictures, HTML or outside links, and no local paths. */
 export function clean(text, reviewFolder = null) {
     let t = String(text ?? '');
-    if (reviewFolder) t = t.replaceAll(new RegExp(`${reviewFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[\\w.-]+/(?:code|docs-of-target-branch)/`, 'g'), '');
+    if (reviewFolder) t = t.replaceAll(new RegExp(`${reviewFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[\\w.-]+/(?:code|merged|docs-of-target-branch)/`, 'g'), '');
     return t.replace(/!\[/g, '[').replace(/\]\(\s*https?:[^)]*\)/g, ']').replace(/https?:\/\/(?!github\.com\/)\S+/g, '(link removed)')
         .replace(/<(?=[a-zA-Z!/])/g, '&lt;').replace(/(^|[^\w`/])@(?=[A-Za-z0-9])/g, '$1@\u200b')
         .replace(new RegExp(PRIVATE_PLACES, 'g'), '(local path)');
@@ -25,6 +25,16 @@ export const REVIEW_START = '**Second review of commit';
 
 const numbered = (items) => items.map((x, i) => `${i + 1}. ${x}`).join('\n');
 const SEVERITY = { P1: 'Fix before merging', P2: 'Should be fixed', P3: 'Minor' };
+
+const count = (n, thing) => `${n} ${thing}${n === 1 ? '' : 's'}`;
+
+function mergeText(m, c) {
+    const facts = `The branch is ${count(m.behind, 'commit')} behind. ${m.conflicts.length ? `Git finds conflicts in ${count(m.conflicts.length, 'file')}.` : 'Git finds no conflicts.'}`;
+    const how = new Map((m.resolutions ?? []).map((r) => [r.file, r.resolution]));
+    const list = m.conflicts.slice(0, 15).map((f) => `\`${c(f)}\`${how.has(f) ? `: ${c(how.get(f))}` : ''}`);
+    if (m.conflicts.length > 15) list.push(`and ${m.conflicts.length - 15} more`);
+    return `**When merged:** ${facts}${m.summary ? ` ${c(m.summary)}` : ''}${list.length ? `\n\n${numbered(list)}` : ''}`;
+}
 
 /**
  * @returns {{ body: string, comments: { path: string, line: number, side: 'RIGHT', body: string }[] }}
@@ -45,6 +55,7 @@ export function buildReview({ result, request, config }) {
     else if (!findings.length) parts.push('**Findings:** no problems found.');
     else parts.push(`**Findings:** ${findings.length}${inline.length ? `, ${others.length ? `${inline.length} of them` : 'all'} as comments on the code` : ''}.${others.length ? `\n\n${others.map((f) => `**\`${c(f.file)}:${f.line}\`** ${textOf(f)}`).join('\n\n')}` : ''}`);
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
+    if (result.merge) parts.push(mergeText(result.merge, c));
     parts.push(`**The bigger picture:** ${c(r.biggerPicture.opinion)}${r.biggerPicture.betterWay ? ` ${c(r.biggerPicture.betterWay)}` : ''}`);
     parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
     if (request.outsideContributor && request.ciStatus === CI_NOT_RUN && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);

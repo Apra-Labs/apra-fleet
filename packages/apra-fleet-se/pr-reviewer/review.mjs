@@ -8,9 +8,10 @@ import { SessionError, assertNewSession, readSession, toolProblems, toolSummary 
 const MAX_TURNS = 300;
 const SILENCE_S = 2700; // a session that does nothing for this long is stuck; the fleet server stops it
 const CHECK_SHARE = 0.22; // of the time limit, kept free for checking the findings
+const MERGE_SHARE = 0.18; // and for the step about merging
 // Of each step, kept free for handing in the answer when the time is up. Writing a whole review can take
 // a slow model many minutes; a list of verdicts is short.
-const WRAP_UP_S = { review: 600, check: 240 };
+const WRAP_UP_S = { review: 600, merge: 300, check: 240 };
 const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 
 const schemaOf = (role) => JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8'));
@@ -82,7 +83,26 @@ Then answer with the one word: done`);
     return toolProblems(session, commit);
 }
 
-/** @returns {Promise<{ review: object, dropped: object[], secondCheck: 'done'|'not-needed'|'failed' }>} */
+/** What happens when it is merged. Losing this step costs the step, not the review. */
+async function checkMerge({ steps, base, layout, review, log }) {
+    if (!layout.merge) return { merge: null, found: [] };
+    const { behind, conflicts, ...folders } = layout.merge;
+    try {
+        const { result, cutShort } = await steps.step('pr-merge-checker', 'when merged', `Check what happens when this pull request is merged.\n\n${show({
+            ...base, ...folders, conflicts: conflicts.join('\n') || 'none', alreadyFound: review.findings.map(({ file, line, title }) => ({ file, line, title })),
+        })}`, { schema: schemaOf('pr-merge-checker'), keepFree: steps.limitSeconds * CHECK_SHARE, wrapUp: WRAP_UP_S.merge });
+        if (cutShort) review.limits.push('The time ran out before everything about merging was looked at.');
+        review.limits.push(...result.limits);
+        return { merge: { behind, conflicts, outcome: result.outcome, summary: result.summary, resolutions: result.conflicts }, found: result.findings.map((f) => ({ ...f, whenMerged: true })) };
+    } catch (err) {
+        if (err instanceof SessionError) throw err;
+        log(`when merged failed: ${err.message}`);
+        review.limits.push('Whether it still works with the newest target branch was not looked at.');
+        return { merge: { behind, conflicts }, found: [] };
+    }
+}
+
+/** @returns {Promise<{ review: object, merge: object|null, dropped: object[], secondCheck: 'done'|'not-needed'|'failed' }>} */
 export async function reviewPullRequest({ steps, request, layout, log = () => {} }) {
     const base = {
         pr: { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] },
@@ -91,19 +111,21 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', `Review this pull request.\n\n${show({
         ...base, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
         'changed files': layout.files.join('\n'), ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
-    })}`, { schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * CHECK_SHARE, wrapUp: WRAP_UP_S.review });
+    })}`, { schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * (CHECK_SHARE + (layout.merge ? MERGE_SHARE : 0)), wrapUp: WRAP_UP_S.review });
     if (cutShort) review.limits.push('The time for this review ran out before everything was looked at.');
     review.limits.push(...layout.notReviewed.map((f) => `Generated or recorded data, not reviewed: ${f}`));
-    if (!review.findings.length) return { review, dropped: [], secondCheck: 'not-needed' };
+    const { merge, found } = await checkMerge({ steps, base, layout, review, log });
+    const all = [...review.findings, ...found].sort((a, b) => a.severity.localeCompare(b.severity));
+    if (!all.length) return { review, merge, dropped: [], secondCheck: 'not-needed' };
 
-    const numbered = review.findings.map((f, i) => ({ number: i + 1, ...f }));
+    const numbered = all.map((f, i) => ({ number: i + 1, ...f }));
     let verdicts;
     try {
-        ({ result: { verdicts } } = await steps.step('pr-checker', 'second check', `Check these findings before they are posted.\n\n${show({ ...base, findings: numbered })}`, { schema: schemaOf('pr-checker'), wrapUp: WRAP_UP_S.check }));
+        ({ result: { verdicts } } = await steps.step('pr-checker', 'second check', `Check these findings before they are posted.\n\n${show({ ...base, ...(layout.merge ? { merged: layout.merge.merged, targetChanges: layout.merge.targetChanges } : {}), findings: numbered })}`, { schema: schemaOf('pr-checker'), wrapUp: WRAP_UP_S.check }));
     } catch (err) {
         if (err instanceof SessionError) throw err;
         log(`second check failed: ${err.message}`);
-        return { review: { ...review, findings: [] }, dropped: numbered, secondCheck: 'failed' };
+        return { review: { ...review, findings: [] }, merge, dropped: numbered, secondCheck: 'failed' };
     }
     const byNumber = new Map(verdicts.map((v) => [v.number, v]));
     const kept = [];
@@ -115,5 +137,5 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     }
     const unchecked = dropped.filter((d) => !d.verdict).length;
     if (unchecked) review.limits.push(`${unchecked} possible finding${unchecked === 1 ? ' is' : 's are'} not shown, because the time ran out before ${unchecked === 1 ? 'it was' : 'they were'} checked a second time.`);
-    return { review: { ...review, findings: kept }, dropped, secondCheck: 'done' };
+    return { review: { ...review, findings: kept }, merge, dropped, secondCheck: 'done' };
 }

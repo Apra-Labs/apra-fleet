@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-merge-checker-output@1",
+  "version": 1,
+  "title": "pr-merge-checker output",
+  "description": "What happens when the pull request is merged into the target branch as it is today. Posted on the PR.",
+  "type": "object",
+  "required": [
+    "outcome",
+    "summary",
+    "conflicts",
+    "findings",
+    "limits"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "works",
+        "needs-changes",
+        "unclear"
+      ],
+      "description": "works: nothing in the PR has to change apart from conflicts that are simple to resolve. needs-changes: something breaks or has to be adapted. unclear: the code does not show enough to tell."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 20,
+      "description": "One to three plain sentences: how the PR and the newer work on the target branch fit together. Do not repeat the findings."
+    },
+    "conflicts": {
+      "type": "array",
+      "description": "One entry for each file in the conflicts input that you looked at. [] when there are none.",
+      "items": {
+        "type": "object",
+        "description": "One file with a conflict.",
+        "required": [
+          "file",
+          "resolution"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative path."
+          },
+          "resolution": {
+            "type": "string",
+            "minLength": 10,
+            "description": "What each side wanted, and what a correct result has to keep, in one or two sentences."
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Problems that appear only when the PR meets the target branch as it is now, most serious first. Send [] when there are none; do not invent any.",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "file",
+          "line",
+          "title",
+          "problem",
+          "suggestion",
+          "confidence"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P1",
+              "P2",
+              "P3"
+            ],
+            "description": "P1: fix before merging (broken feature, security hole, lost or exposed data, a supported platform stops working). P2: should fix (a real problem in less common cases, or an important change with no test). P3: minor (small improvement, or a document made out of date)."
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative path."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The line in the code folder. When the problem is in a file or line that only the target branch has: the line in the merged folder."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Short summary of the problem."
+          },
+          "problem": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What each side does, and how that goes wrong together."
+          },
+          "suggestion": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How to fix it, concrete enough to act on."
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "How sure you are that this is a real problem, after reading the surrounding code."
+          },
+          "alsoAt": {
+            "type": "array",
+            "description": "Optional. Other places with the same problem.",
+            "items": {
+              "type": "object",
+              "required": [
+                "file",
+                "line"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Repo-relative path."
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Line number in the file with the PR applied."
+                }
+              },
+              "description": "One other place with the same problem."
+            }
+          }
+        },
+        "description": "One problem. Report the same problem once, with its other places in alsoAt."
+      }
+    },
+    "limits": {
+      "type": "array",
+      "description": "Anything you did not check. Send [] only if there is nothing to say.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One limit, in plain words."
+      }
+    }
+  }
+}

@@ -12,17 +12,21 @@ for every pull request. It is a second pair of eyes: it never approves, blocks, 
 2. **Tool check.** A short session calls every `kb_*` and `code_*` tool the review needs. The workflow
    reads the answers from the session's own record. A tool that is missing, refused, timed out, empty,
    degraded or answers from another commit means: no review.
-3. **Review.** A new session with the `pr-reviewer` role.
-4. **Second check.** Another new session, with the `pr-checker` role, tries to disprove each finding.
+3. **Review.** A new session with the `pr-reviewer` role judges the change itself: the diff since the
+   branch left the target branch.
+4. **When merged.** Only when the target branch has moved on. Git makes a trial merge without touching
+   any branch, and a new session with the `pr-merge-checker` role looks for conflicts and for what
+   merges cleanly but no longer works. When this step fails, the review says so and goes on.
+5. **Second check.** Another new session, with the `pr-checker` role, tries to disprove each finding.
    Refuted findings are dropped. When this step fails, no finding is shown.
-5. Checks that neither folder changed while it was running, then writes the result. It posts nothing.
+6. Checks that neither folder changed while it was running, then writes the result. It posts nothing.
 
 Every step is an `agent()` call with `resume: false`. When a step runs out of time, the same session is
 asked once, by its exact id, to hand in what it has; the review then says that time ran out. Every session id is kept in
 `<reviewsDir>/sessions.log`, and a review that lands in a session seen before is thrown away. A review
 that does not finish within `limitMinutes` counts as not done.
 
-The answers follow `pr-reviewer-output.json` and `pr-checker-output.json`, enforced by the workflow
+The answers follow the `*-output.json` schema of each role, enforced by the workflow
 engine. The role files say how to work, never what to return.
 
 ### Config

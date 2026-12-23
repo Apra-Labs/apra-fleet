@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { commentableLines, fetchBranch, fetchPullRequest, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
+import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
 import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, reviewPullRequest } from '../pr-reviewer/review.mjs';
 import { buildReview, clean } from '../pr-reviewer/service/publish.mjs';
@@ -99,6 +99,20 @@ describe('pr-reviewer workspace', () => {
         assert.throws(() => moveTarget({ folder, commit: at, buildIndex: (d) => write(d, '.gitnexus/meta.json', '{"lastCommit":"old"}') }), /code index is for old/);
     });
 
+    test('a trial merge shows conflicts and the newest target branch, and changes no branch', () => {
+        const merge = (n, name) => { const l = layOut(n, name); return layOutMerge({ repo: clone, target: git(clone, 'rev-parse', 'origin/main'), head: heads[n], from: l.from, files: l.files, out: path.join(tmp, name) }); };
+        assert.equal(merge(1, 'm0'), null, 'nothing to say when the branch is up to date');
+        write(origin, 'src/new.js', 'new\n'); commit('newer work');
+        const clean1 = merge(1, 'm1');
+        assert.deepEqual([clean1.behind, clean1.conflicts], [1, []]);
+        assert.equal(fs.readFileSync(path.join(clean1.merged, 'src/new.js'), 'utf8'), 'new\n'); assert.ok(fs.existsSync(path.join(clean1.merged, 'src/only-in-1.js')));
+        write(origin, 'src/a.js', 'one\nchanged on main\nthree\n'); commit('same line');
+        const before = git(clone, 'for-each-ref');
+        const m = merge(1, 'm2');
+        assert.deepEqual([m.behind, m.conflicts], [2, ['src/a.js']]);
+        assert.match(fs.readFileSync(path.join(m.merged, 'src/a.js'), 'utf8'), /<<<<<<</); assert.match(fs.readFileSync(m.targetChanges, 'utf8'), /changed on main/); assert.match(fs.readFileSync(m.targetCommits, 'utf8'), /newer work[\s\S]*src\/new\.js/);
+        assert.equal(git(clone, 'for-each-ref').replace(/^\S+ commit\trefs\/remotes.*$/gm, ''), before.replace(/^\S+ commit\trefs\/remotes.*$/gm, '')); assert.equal(git(clone, 'status', '--porcelain'), '');
+    });
     test('comments can only go to lines of the diff', () => {
         const l = layOut(1);
         const lines = commentableLines({ repo: clone, from: l.from, head: heads[1] });
@@ -184,6 +198,22 @@ describe('pr-reviewer sessions and tools', () => {
     test('a member that reports no session is refused', async () => {
         const m = fakeMember({ answers: [reviewOf([])], ids: [undefined] });
         await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /no session id/);
+    });
+    const MERGE = { ...LAYOUT, merge: { behind: 3, conflicts: ['src/a.js'], merged: '/m', targetChanges: '/t', targetCommits: '/tc' } };
+    const mergeAnswer = (findings) => ({ outcome: 'needs-changes', summary: 'Both sides change it', conflicts: [{ file: 'src/a.js', resolution: 'Keep both' }], findings, limits: ['One limit'] });
+    test('merging is a step of its own, and its findings are checked with the others', async () => {
+        const m = fakeMember({ answers: [reviewOf([finding({ title: 'Own' })]), mergeAnswer([finding({ title: 'Together', severity: 'P1' })]), { verdicts: [1, 2].map((number) => ({ number, verdict: 'confirmed', evidence: 'e', causedByPr: true })) }] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: MERGE });
+        assert.deepEqual(m.calls.map((c) => [c.opts.agentType, c.opts.resume]), [['pr-reviewer', false], ['pr-merge-checker', false], ['pr-checker', false]]);
+        assert.doesNotMatch(m.calls[0].prompt, /targetChanges/); assert.match(m.calls[1].prompt, /alreadyFound[\s\S]*Own/); assert.match(m.calls[2].prompt, /merged:\n\/m/);
+        assert.deepEqual(r.review.findings.map((f) => f.title), ['Together', 'Own']);
+        const { body } = buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} });
+        assert.match(body, /\*\*When merged:\*\* The branch is 3 commits behind\. Git finds conflicts in 1 file\. Both sides change it\n\n1\. `src\/a\.js`: Keep both/);
+    });
+    test('without the step about merging the review still stands, and says so', async () => {
+        const m = fakeMember({ answers: [reviewOf([]), new Error('timeout')] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: MERGE });
+        assert.match(r.review.limits.at(-1), /was not looked at/); assert.equal(r.merge.behind, 3); assert.equal(r.secondCheck, 'not-needed');
     });
     const outOfTime = () => Object.assign(new Error('killed'), { reason: 'max_total_time' });
     test('when the time is up, the same session hands in what it has, by its exact id', async () => {
