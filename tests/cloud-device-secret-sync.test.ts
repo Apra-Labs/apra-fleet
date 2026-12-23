@@ -22,6 +22,7 @@ import {
   type CloudSecretSyncDeps,
   type CloudSecretSyncHandle,
   type SocketHandlers,
+  value403Text,
 } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDetachedPath, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { realHeartbeatDeps, type DeviceCredentials } from '../src/services/cloud-device.js';
@@ -214,7 +215,7 @@ describe('a 403 on the manifest or a value', () => {
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
     expect(store.missingValues().map((e) => e.id)).toEqual(['s2']);
     expect(complete).not.toContain(true);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403); tried again at the next change hint or periodic pull']);
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403): API_KEY; tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     await handle.pull();
@@ -222,11 +223,21 @@ describe('a 403 on the manifest or a value', () => {
     expect(complete.at(-1)).toBe(true);
   });
 
-  it('several values failing with a 403 are one line with their count', async () => {
-    for (const id of ['s1', 's2', 's3']) addSecret(id, `KEY_${id}`, `v-${MARK}`);
-    handle = startCloudSecretSync(deps({ fetch: (async (u: string, i?: RequestInit) => (/\/s[12]\/value$/.test(String(u)) ? new Response(null, { status: 403 }) : globalThis.fetch(u, i))) as typeof fetch }));
+  it.each([
+    ['several', 2, '2 secret values could not be fetched (HTTP 403): KEY_s1, KEY_s2'],
+    ['more than the cap', 7, '7 secret values could not be fetched (HTTP 403): KEY_s1, KEY_s2, KEY_s3, KEY_s4, KEY_s5 and 2 more'],
+  ])('%s values failing with a 403: one line per outage with the count and the names, never a value', async (_n, failed, text) => {
+    for (let n = 1; n <= 8; n++) addSecret(`s${n}`, `KEY_s${n}`, `v-${MARK}`);
+    const down = (u: string) => Number(/\/s(\d)\/value$/.exec(u)?.[1] ?? 9) <= failed;
+    handle = startCloudSecretSync(deps({ fetch: (async (u: string, i?: RequestInit) => (down(String(u)) ? new Response(null, { status: 403 }) : globalThis.fetch(u, i))) as typeof fetch }));
     await handle.firstPull;
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 2 secret values could not be fetched (HTTP 403); tried again at the next change hint or periodic pull']);
+    await handle.pull();
+    expect(logs.filter((l) => l.includes('403'))).toEqual([`cloud secret sync: ${text}; tried again at the next change hint or periodic pull`]);
+    expect(logs.join('\n')).not.toContain(MARK);
+  });
+
+  it('an unsafe secret name cannot forge a log line', () => {
+    expect(value403Text(['A\r\ncloud secret FORGED', 'B'])).toBe('2 secret values could not be fetched (HTTP 403): A??cloud secret FORGED, B');
   });
 
   it('value, 403 expired: the held value is dropped and the pull still completes', async () => {

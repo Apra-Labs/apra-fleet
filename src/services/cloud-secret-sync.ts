@@ -88,6 +88,14 @@ export {
 } from './cloud-change-channel-ws.js';
 /** Most per-secret change lines logged for one manifest; the rest are counted. */
 export const MAX_CHANGE_LINES = 20;
+/** Most secret names in the line for values that failed with a 403; the rest are counted. */
+const MAX_403_NAMES = 5;
+
+/** The log text for values that failed with a temporary 403: the count and the secrets' names. */
+export function value403Text(names: string[]): string {
+  const more = names.length - MAX_403_NAMES;
+  return `${names.length} secret value${names.length === 1 ? '' : 's'} could not be fetched (HTTP 403): ${names.slice(0, MAX_403_NAMES).map(logSafe).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
 
 interface CloudView { name: string; policy: 'allow' | 'confirm' | 'deny'; members: string }
 
@@ -395,17 +403,17 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       }
     }
     let complete = true;
-    let forbidden = 0;
+    const forbidden: string[] = [];
     for (const entry of toFetch) {
       if (stopped || creds()?.credential === refusedCredential) return { kind: 'failed' };
       const r = await fetchValue(c, entry);
       if (r === 'refused') return { kind: 'failed' };
       // A 429 ends the pass: the next pull waits for the backoff (rule 7).
       if (r === 'throttled') return { kind: 'throttled' };
-      if (r === 'http-403') forbidden++;
+      if (r === 'http-403') forbidden.push(entry.name);
       if (r === 'retry' || r === 'http-403') complete = false;
     }
-    if (forbidden > 0) failOnce(`${forbidden} secret value${forbidden === 1 ? '' : 's'} could not be fetched (HTTP 403)`);
+    if (forbidden.length > 0) failOnce(value403Text(forbidden));
     // A value still missing leaves the old changeSeq, so the next announcement pulls again.
     if (!complete) return { kind: 'failed' };
     // A pull that worked ends the failing run, so the next failure is logged again.
