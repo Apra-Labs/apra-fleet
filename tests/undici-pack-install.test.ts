@@ -30,8 +30,8 @@ describe('npm-packed install resolves undici 7.x (apra-fleet-0v0.6 regression)',
   let result: PackInstallResult | undefined;
 
   // Explicit timeout: cleanup recursively deletes a full npm-installed
-  // node_modules tree via fs.rmSync, which can exceed vitest's default 10s
-  // hookTimeout on Windows CI runners (slower filesystem I/O, antivirus
+  // node_modules tree via fs.rmSync, which can take over 10 s
+  // on Windows CI runners (slower filesystem I/O, antivirus
   // scanning) even though the test itself already passed -- observed live
   // on windows-latest for commit de48e98c (the assertion passed in 83.5s;
   // only this hook timed out). 30s matches the margin the test body itself

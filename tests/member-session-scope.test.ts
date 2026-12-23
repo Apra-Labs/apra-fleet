@@ -328,7 +328,7 @@ describe('member KB write policy: kb_setup / kb_export never, kb_promote / kb_re
 /**
  * The kb_maintainer-grant suites spawn many git processes per test (init,
  * commits, clones, rev-parse through the tool handlers); on CI macOS/Windows
- * runners one test routinely takes 6-8s, past the 5s vitest default. Every
+ * runners one test routinely takes 6-8s. Every
  * describe that uses useKbMemberRepo passes KB_GIT_SUITE.
  */
 const KB_GIT_SUITE = { timeout: 30_000 };
