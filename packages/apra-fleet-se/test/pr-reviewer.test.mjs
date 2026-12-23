@@ -123,7 +123,7 @@ function fakeMember({ answers, tools = GOOD, ids = null }) {
         calls.push({ prompt, opts, id });
         const at = new Date().toISOString();
         const lines = Object.entries(tools).flatMap(([t, a], i) => [
-            { timestamp: at, type: 'assistant', message: { content: [{ type: 'tool_use', id: `call${i}`, name: /^(kb|code)_/.test(t) ? `mcp__apra-fleet__${t}` : t, input: {} }] } },
+            { timestamp: at, type: 'assistant', message: { model: 'some-model-1', content: [{ type: 'tool_use', id: `call${i}`, name: /^(kb|code)_/.test(t) ? `mcp__apra-fleet__${t}` : t, input: {} }] } },
             { timestamp: at, type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `call${i}`, content: typeof a === 'string' ? a : a.error, ...(typeof a === 'string' ? {} : { is_error: true }) }] } },
             // Claude also writes copies of a call after its answer.
             { timestamp: at, type: 'api-request-blob', message: { content: [{ type: 'tool_use', id: `call${i}`, name: t, input: {} }] } }]);
@@ -223,6 +223,10 @@ describe('pr-reviewer posting', () => {
         const t = clean('@owner ![x](https://evil.example/a) <img src=x> see https://evil.example/b and /home/someone/x, `a@b`', '/r');
         assert.doesNotMatch(t, /@owner|evil\.example|<img|\/home\/someone/);
         assert.equal(clean('/r/1-a-1/code/src/a.js:3', '/r'), 'src/a.js:3');
+    });
+    test('the review and each comment name the model that wrote them', () => {
+        const r = buildReview({ result: { ...result(), sessions: [{ label: 'tool check', model: 'x' }, { label: 'review', model: 'some-model-1' }] }, request: REQUEST, config: {} });
+        assert.match(r.body, /^\*\*Second review of commit \w+ by some-model-1\.\*\*/); assert.match(r.comments[0].body, /^\*Second review by some-model-1\*/);
     });
     test('the note about what CI would run is only for a pull request whose CI waits', () => {
         const text = (ciStatus) => buildReview({ result: result({ beforeCi: { whatRuns: 'The build', watchFor: [] } }), request: { ...REQUEST, outsideContributor: true, ciStatus }, config: {} }).body;

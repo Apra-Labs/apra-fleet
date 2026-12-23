@@ -33,11 +33,14 @@ const SEVERITY = { P1: 'Fix before merging', P2: 'Should be fixed', P3: 'Minor' 
 export function buildReview({ result, request, config }) {
     const c = (t) => clean(t, config.reviewsDir);
     const r = result.review;
+    // The model that really answered, from the session's own record.
+    const model = result.sessions?.find((s) => s.label === 'review')?.model;
+    const by = model ? ` by ${c(model)}` : '';
     const textOf = (f) => `**${SEVERITY[f.severity]}: ${c(f.title)}**\n\n${c(f.problem)}\n\n**Suggestion:** ${c(f.suggestion)}${f.confidence === 'low' ? '\n\n*Not certain: please check.*' : ''}${f.causedByPr === false ? '\n\n*This was there before this pull request.*' : ''}${f.alsoAt?.length ? `\n\nAlso at: ${f.alsoAt.map((a) => `\`${c(a.file)}:${a.line}\``).join(', ')}` : ''}`;
     const findings = r.findings.slice(0, 10);
     const inline = findings.filter((f) => result.lines?.[f.file]?.includes(f.line));
     const others = findings.filter((f) => !inline.includes(f));
-    const parts = [`${REVIEW_START} ${request.head.slice(0, 9)}.** It was written by an AI that read the code and ran nothing. A maintainer decides.`];
+    const parts = [`${REVIEW_START} ${request.head.slice(0, 9)}${by}.** It was written by an AI that read the code and ran nothing. A maintainer decides.`];
     if (r.thanks && !request.authorIsBot) parts.push(c(r.thanks));
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
@@ -53,7 +56,7 @@ export function buildReview({ result, request, config }) {
     if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})`))}`);
     if (details.length) parts.push(`<details><summary>Limits and suggestions</summary>\n\n${details.join('\n\n')}\n\n</details>`);
     const body = parts.join('\n\n').slice(0, 60_000);
-    const comments = inline.map((f) => ({ path: f.file, line: f.line, side: 'RIGHT', body: textOf(f) }));
+    const comments = inline.map((f) => ({ path: f.file, line: f.line, side: 'RIGHT', body: `*Second review${by}*\n\n${textOf(f)}` }));
     if ([body, ...comments.map((x) => x.body)].some(findSecret)) throw new Error('the review contains something that looks like a secret; it was not posted');
     return { body, comments };
 }

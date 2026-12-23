@@ -58,7 +58,7 @@ try {
     const { agent } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
         agent, member: config.member, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
-        projectsDir, limitMinutes: config.limitMinutes ?? 60, log,
+        projectsDir, limitMinutes: config.limitMinutes ?? 360, log,
     });
     const problems = await checkTools({ steps, commit: target, folder, probe: config.probe });
     if (problems.length) throw new Error(`tools do not work: ${problems.join('; ')}`);

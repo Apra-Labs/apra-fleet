@@ -86,7 +86,7 @@ export class Watcher {
             commits, ciStatus: !runs.length ? CI_NOT_RUN : `${runs.length} checks, ${waiting} not finished${failed.length ? `, failed: ${failed.join(', ')}` : ', none failed'}`,
             earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
         };
-        await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: `Started. It takes up to ${this.config.limitMinutes} minutes.` } });
+        await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: 'Started. A large pull request can take hours.' } });
         const file = path.join(this.config.requestsDir, `${request.id}.json`);
         fs.writeFileSync(`${file}.tmp`, JSON.stringify(request, null, 2), { mode: 0o640 });
         fs.renameSync(`${file}.tmp`, file);

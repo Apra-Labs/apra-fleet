@@ -28,10 +28,11 @@ function findTranscript(projectsDir, id) {
     throw new SessionError(`no record found of session ${id}`);
 }
 
-/** @returns {{ startedAt: number, calls: { tool: string, input: object, ok: boolean, text: string }[] }} */
+/** @returns {{ startedAt: number, model: string|null, calls: { tool: string, input: object, ok: boolean, text: string }[] }} */
 export function readSession(projectsDir, id) {
     const calls = new Map();
     let startedAt = Infinity;
+    let model = null;
     for (const line of fs.readFileSync(findTranscript(projectsDir, id), 'utf8').split('\n')) {
         if (!line.trim()) continue;
         let o;
@@ -39,6 +40,7 @@ export function readSession(projectsDir, id) {
         if (o.timestamp) startedAt = Math.min(startedAt, Date.parse(o.timestamp));
         // Other records may repeat a call after its answer; only the conversation itself counts.
         if (o.type !== 'assistant' && o.type !== 'user') continue;
+        if (o.type === 'assistant' && /^[\w.:/-]{1,60}$/.test(o.message?.model ?? '')) model = o.message.model;
         const content = Array.isArray(o.message?.content) ? o.message.content : [];
         for (const b of content) {
             if (b.type === 'tool_use' && !calls.has(b.id)) calls.set(b.id, { tool: b.name.replace(/^mcp__apra-fleet__/, ''), input: b.input, ok: false, text: '(no answer)' });
@@ -48,7 +50,7 @@ export function readSession(projectsDir, id) {
             }
         }
     }
-    return { startedAt, calls: [...calls.values()] };
+    return { startedAt, model, calls: [...calls.values()] };
 }
 
 /** Throws when the session holds anything from before this step began. */
