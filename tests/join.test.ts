@@ -172,6 +172,7 @@ describe('apra-fleet join --key', () => {
   });
 
   describe('the default member', () => {
+    const switchOn = () => fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: true } }));
     async function seed(names: string[], folder: string): Promise<typeof import('../src/services/registry.js')> {
       const reg = await import('../src/services/registry.js');
       for (const n of names) reg.addAgent({ id: `id-${n}`, friendlyName: n, agentType: 'local', workFolder: folder, createdAt: new Date().toISOString() } as any);
@@ -179,6 +180,7 @@ describe('apra-fleet join --key', () => {
     }
 
     it('links the local member in the default member folder to the cloud default member at join', async () => {
+      switchOn();
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const reg = await seed(['main'], deviceMod.defaultMemberFolder());
       await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
@@ -189,6 +191,7 @@ describe('apra-fleet join --key', () => {
     });
 
     it('two local members in the default member folder: neither is linked, said loudly; the join still succeeds', async () => {
+      switchOn();
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const err = vi.spyOn(console, 'error').mockImplementation(() => {});
       const reg = await seed(['a', 'b'], deviceMod.defaultMemberFolder());
@@ -199,7 +202,23 @@ describe('apra-fleet join --key', () => {
       expect(process.exitCode ?? 0).toBe(0);
     });
 
+    it('with cloud.deviceSync off the member registry is neither created nor changed, and nothing is said about linking', async () => {
+      const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const file = path.join(tmpDataDir, 'registry.json');
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(fs.existsSync(file)).toBe(false);
+      await seed(['main'], deviceMod.defaultMemberFolder());
+      const before = fs.readFileSync(file, 'utf8');
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(before).not.toContain('cloudMember');
+      expect([...out.mock.calls, ...err.mock.calls].flat().join('\n')).not.toMatch(/linked/i);
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
     it('no local member in that folder: nothing is written (the sync links it by folder later)', async () => {
+      switchOn();
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const reg = await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
       await joinMod.runJoin([KEY], { fetch: okFetch() });

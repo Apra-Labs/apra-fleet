@@ -27,6 +27,11 @@
  *     at RETRY_429_CAP_MS (a random wait between half and the whole step).
  *     While backing off, announcements only update the announced value.
  *
+ *  8. A new device credential (pull reason 'credential') always gets its own
+ *     pull: at once, or right after the running one however that ended. What
+ *     the old credential was waiting for (a 429 backoff, a stale retry) does
+ *     not hold it back.
+ *
  * Log lines carry changeSeq numbers, delays and reasons; never a value.
  */
 
@@ -85,7 +90,7 @@ export function readChangeSeq(v: unknown): number | null {
 }
 
 /** Why a pull runs (log lines and the sync's members refresh). */
-export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual';
+export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual' | 'credential';
 
 /**
  * How a pull ended:
@@ -131,6 +136,8 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
   let followUp = false;
   /** A manual pull (tests) asked for during a pull always gets its own pass after it. */
   let manualAgain = false;
+  /** Rule 8: a credential change during a pull. */
+  let credentialAgain = false;
   let stopped = false;
   let changeTimer: unknown = null;
   let staleTimer: unknown = null;
@@ -189,9 +196,22 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     backoffTimer = deps.setTimeout(() => { backoffTimer = null; void pullNow('retry-429'); }, ms);
   }
 
+  /** Ends every wait the old credential's pulls left behind. */
+  function dropWaits(): void {
+    clear(changeTimer); changeTimer = null;
+    clear(staleTimer); staleTimer = null;
+    clear(backoffTimer); backoffTimer = null;
+    attempt429 = 0;
+  }
+
   function pullNow(reason: PullReason): Promise<void> {
     if (stopped) return Promise.resolve();
-    if (running) { followUp = true; if (reason === 'manual') manualAgain = true; return running; }
+    if (running) {
+      if (reason === 'credential') credentialAgain = true;
+      else { followUp = true; if (reason === 'manual') manualAgain = true; }
+      return running;
+    }
+    if (reason === 'credential') dropWaits();
     running = (async () => {
       let why = reason;
       try {
@@ -202,6 +222,13 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
           let res: PullResult;
           try { res = await deps.pull(why); } catch { res = { kind: 'failed' }; }
           if (stopped) return;
+          if (credentialAgain) {
+            // Rule 8: the ended pull was the old credential's; its outcome decides nothing.
+            credentialAgain = false;
+            dropWaits();
+            why = 'credential';
+            continue;
+          }
           handle(res, target);
           // Rule 2: one follow-up for whatever was announced during the pull;
           // not when a backoff or stale retry owns the next pull, nor when the

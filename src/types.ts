@@ -34,9 +34,10 @@ export interface Agent {
    *  direction) both key on. */
   relayMemberId?: string;
   /** This member's id in the cloud workspace and the joined device it was
-   *  linked on. Written only by the cloud device sync (cloud.deviceSync on),
-   *  from the cloud's own answer (POST device/members, or this device's
-   *  members in bootstrap matched by work folder). Cloud scope is keyed on
+   *  linked on. Written only with cloud.deviceSync on, by the device sync and
+   *  by `apra-fleet join`, from the cloud's own answer (POST device/members,
+   *  this device's members in bootstrap matched by work folder, or the join
+   *  reply's default member). Cloud scope is keyed on
    *  it, never on the name, so a local rename keeps the member's cloud
    *  secrets. Absent on records from before it existed: those link at the
    *  next sync pass. Ignored when deviceId is not the joined device's. */

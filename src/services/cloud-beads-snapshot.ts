@@ -1,7 +1,8 @@
 /**
  * The cloud beads snapshot (docs: the cloud contract "Beads snapshots"), pure
  * parts: parse a `bd export` (JSONL), keep one project's backlog (its
- * prefix, never a longer sibling prefix), strip secrets, build the gzipped
+ * prefix, never a longer sibling prefix), replace known secrets (best effort:
+ * secrets do not belong in beads), build the gzipped
  * fleet-beads-snapshot/1 body with its hashes, and the upload throttle.
  *
  * Nothing here runs a command, touches a file or sends a request
@@ -114,7 +115,7 @@ export interface FilteredBacklog {
 /**
  * One project's backlog from the export rows: the ids the prefix owns
  * (idMatcher), each dependency edge to an issue outside them reduced to the
- * ids and its type, and every string stripped of secrets. Sorted by id in
+ * ids and its type, and known secrets replaced in every string. Sorted by id in
  * code point order (deterministic on every machine; the cloud treats the
  * hash as opaque).
  */

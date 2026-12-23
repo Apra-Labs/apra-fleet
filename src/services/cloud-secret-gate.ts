@@ -77,9 +77,11 @@ let blocked = false;
  * Called when the cloud secret sync could not load or start, so no sync runs. If the sync
  * applies to this device (joined, cloud.deviceSync on), the cloud may hold a
  * stricter policy, or a detach, for any secret name, and it cannot be read:
- * until the next server start no secret resolves here (fail closed). A live
- * secret as the KB token is the exception: a running sync does not override
- * that one either. On any other device this does nothing. Returns whether secrets are now blocked.
+ * until the next server start no secret resolves here (fail closed). Two uses
+ * of a live secret are the exceptions, and a running sync does not override
+ * them either: as the KB token, and to give a member its KB token
+ * (provision_kb_auth, provision-auth-kinds.ts). On any other device this does nothing. Returns
+ * whether secrets are now blocked.
  */
 export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => cloudDeviceSyncEnabled()): boolean {
   // Whether the sync applies is unknown: a joined device is blocked, any other is not.

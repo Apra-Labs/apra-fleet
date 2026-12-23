@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import { getAllAgents, updateAgent } from '../services/registry.js';
+import { cloudDeviceSyncSwitchOn } from '../services/user-config.js';
 import {
   DEFAULT_CLOUD_SERVER,
   HUB_CREDENTIALS_PATH,
@@ -157,8 +158,10 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
   // The cloud's default member is the local member in the default member
   // folder: its cloud id goes on that member's record now. Never fails the join.
+  // With cloud.deviceSync off the member registry is not touched: the sync
+  // links the member by its work folder once the switch is on.
   const dm = result.defaultMember?.id;
-  if (typeof dm === 'string' && dm) {
+  if (typeof dm === 'string' && dm && cloudDeviceSyncSwitchOn()) {
     try {
       const { linkJoinedDefaultMember } = await import('../services/cloud-device-upload.js');
       linkJoinedDefaultMember(dm, result.device.id, memberFolder, {

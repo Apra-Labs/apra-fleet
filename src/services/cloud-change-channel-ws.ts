@@ -237,8 +237,7 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         if (socket !== mine || stopped) return;
         let frame: unknown;
         try { frame = JSON.parse(text); } catch { return; }
-        // Only a pong is read; every other frame (including the old changed
-        // frame, which the cloud no longer sends) is ignored.
+        // Only a pong is read; every other frame is ignored.
         if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'pong') {
           lastHintAt = now();
           const f = frame as { changeSeq?: unknown; beadsSeq?: unknown };

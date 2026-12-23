@@ -423,3 +423,34 @@ describe('reset and stop', () => {
     expect(h.pulls).toEqual([]);
   });
 });
+
+describe('rule 8: a new credential always gets its own pull', () => {
+  it.each<[string, PullResult]>([
+    ['failed', { kind: 'failed' }],
+    ['was throttled', { kind: 'throttled' }],
+    ['applied, nothing newer announced', { kind: 'applied', seq: 0 }],
+  ])('changed during a pull that %s: pulled again right after it', async (_what, result) => {
+    await started(0);
+    h.hold = true;
+    h.results.splice(0, h.results.length, result, { kind: 'applied', seq: 0 });
+    void h.tracker.pullNow('periodic');
+    void h.tracker.pullNow('credential');
+    expect(h.pulls).toEqual(['periodic']);
+    h.hold = false;
+    h.release();
+    await tick(0);
+    expect(h.pulls).toEqual(['periodic', 'credential']);
+    // The old credential's 429 wait is gone too.
+    await tick(RETRY_429_CAP_MS);
+    expect(h.pulls).toEqual(['periodic', 'credential']);
+  });
+
+  it('changed during a 429 wait: pulled at once, and the wait ends', async () => {
+    await started(0);
+    h.results.splice(0, h.results.length, { kind: 'throttled' }, { kind: 'applied', seq: 0 });
+    await h.tracker.pullNow('periodic');
+    await h.tracker.pullNow('credential');
+    await tick(RETRY_429_CAP_MS);
+    expect(h.pulls).toEqual(['periodic', 'credential']);
+  });
+});

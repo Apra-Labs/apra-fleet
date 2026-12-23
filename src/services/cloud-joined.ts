@@ -26,6 +26,11 @@ export interface DeviceCredentials {
   credential: string;
 }
 
+/** True when both are the same join: server, workspace, device and credential. */
+export function sameJoin(a: DeviceCredentials | null | undefined, b: DeviceCredentials | null | undefined): boolean {
+  return !!a && !!b && a.server === b.server && a.workspaceId === b.workspaceId && a.deviceId === b.deviceId && a.credential === b.credential;
+}
+
 /** Credential shape of an older, retired join flow; read only by legacy readers. */
 export interface HubCredentials {
   hubUrl: string;

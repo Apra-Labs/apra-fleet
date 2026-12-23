@@ -49,7 +49,6 @@
  *  - pooled and live kinds are listed but not resolved (RESOLVABLE_KINDS).
  */
 import type { DeviceCredentials } from './cloud-device.js';
-import type { Agent } from '../types.js';
 import { readDeviceCredentials } from './cloud-device.js';
 import {
   CloudSecretStore,
@@ -68,9 +67,9 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
-import { createCloudBeadsSync, removeSpillFiles, type CloudBeadsSync } from './cloud-beads-sync.js';
+import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import { getStrategy } from './strategy.js';
-import { commandInWorkFolder, resolveCommandShell } from '../tools/execute-command.js';
+import { sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
 
 export { readJsonCapped };
@@ -260,7 +259,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     // An announcement read with a new credential (the heartbeat re-reads the
     // file): its marker belongs to another device, so pull now whatever it says.
     const c = creds();
-    if (c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) { void tracker.pullNow('start'); return; }
+    if (c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) { void tracker.pullNow('credential'); return; }
     tracker.announce(seq, source);
   }
 
@@ -405,7 +404,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     let complete = true;
     const forbidden: string[] = [];
     for (const entry of toFetch) {
-      if (stopped || creds()?.credential === refusedCredential) return { kind: 'failed' };
+      if (stopped || c.credential === refusedCredential || !sameJoin(creds(), c)) return { kind: 'failed' };
       const r = await fetchValue(c, entry);
       if (r === 'refused') return { kind: 'failed' };
       // A 429 ends the pass: the next pull waits for the backoff (rule 7).
@@ -431,7 +430,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     if (!c || c.credential === refusedCredential) return { kind: 'failed' };
     forgetIfCredentialChanged(c);
     // Anything a changeSeq or the periodic pull reports may include a member change.
-    if (reason === 'change' || reason === 'follow-up' || reason === 'periodic') membersStale = true;
+    if (reason === 'change' || reason === 'follow-up' || reason === 'periodic' || reason === 'credential') membersStale = true;
     // An unreadable upload state file blocks cloud values (fail closed); it is
     // read again here, so fixing it needs no restart.
     const stateError = store.retryUploadState();
@@ -455,17 +454,19 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
     // the pass and the next pull tries again.
-    if (result.kind !== 'applied' || !deps.upload || stopped || creds()?.credential !== c.credential) return result;
+    if (result.kind !== 'applied' || !deps.upload || stopped || !sameJoin(creds(), c)) return result;
     const stale = membersStale;
     membersStale = false;
     let outcome: UploadOutcome = 'done';
     let refreshThrottled = false;
+    const isCurrent = () => !stopped && sameJoin(creds(), c);
     try {
       outcome = await deps.upload({
         creds: c,
+        isCurrent,
         store,
         refreshManifest: async () => {
-          if (stopped) return;
+          if (!isCurrent()) return;
           if ((await pullManifest(c)).kind === 'throttled') refreshThrottled = true;
         },
         membersStale: stale,
@@ -476,7 +477,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   }
 
   const tracker = createChangeTracker({
-    pull: (reason) => pullOnce(reason),
+    pull: async (reason) => {
+      const result = await pullOnce(reason);
+      // Joined again during the pull: pull with the new credential right after, whether or not a hint says so.
+      const c = creds();
+      if (!stopped && c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) void tracker.pullNow('credential');
+      return result;
+    },
     log: deps.log,
     setTimeout: deps.setTimeout,
     clearTimeout: deps.clearTimeout,
@@ -488,7 +495,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     creds,
     isRefused: (credential) => credential === refusedCredential,
     refuse: (c, status) => refused(c, status),
-    credentialChanged: () => { void tracker.pullNow('start'); },
+    credentialChanged: () => { void tracker.pullNow('credential'); },
   };
   let heartbeatFeed: ((changeSeq: unknown, beadsSeq?: unknown) => void) | undefined;
   let channels: ChangeChannel[];
@@ -592,26 +599,37 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
   }
 }
 
-type MemberExec = (command: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
-
 /**
- * The beads sync's member runner: a fixed command in the member's work folder
- * through the member's own shell. A spilled output (over the exec cap) is
- * always deleted afterwards: it is unredacted backlog text.
+ * The beads sync, loaded lazily: it is optional, so a module of it that fails
+ * to load must not stop the secret sync (which would refuse every secret). A
+ * failure costs the backlog snapshots only and is logged once. Hints and
+ * detections that arrive while it loads are handed over after.
  */
-export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }> {
-  return async (agent, command, timeoutMs) => {
-    let r: { code: number | null; stdout: string; stderr: string } | undefined;
+export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: string) => void): CloudBeadsSync {
+  let real: CloudBeadsSync | null = null;
+  let stopped = false;
+  let detectWaiting = false;
+  const hintsWaiting: unknown[] = [];
+  const loaded = (async () => {
     try {
-      r = await execFor(agent)(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
-      return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
-    } finally {
-      if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
+      const sync = await load();
+      if (stopped) { sync.stop(); return; }
+      real = sync;
+      for (const seq of hintsWaiting.slice(-1)) real.hint(seq);
+      if (detectWaiting) real.detect();
+    } catch (err: any) {
+      log(`cloud beads: the backlog snapshots could not load (${err?.message ?? String(err)}); none is uploaded until the server restarts with them working. Secrets are not affected.`);
     }
+  })();
+  return {
+    hint(seq) { if (real) real.hint(seq); else hintsWaiting.push(seq); },
+    detect() { if (real) real.detect(); else detectWaiting = true; },
+    stop() { stopped = true; real?.stop(); },
+    async idle() { await loaded; await real?.idle(); },
   };
 }
 
-/** What a beads snapshot is stripped of: every local static secret, every cloud value held, and the device credential. */
+/** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
 export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
   let values: string[] = [];
   try { values = local(); } catch { /* the token shapes still apply */ }
@@ -621,20 +639,23 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
 
 export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore(), secrets = { complete: false }): CloudSecretSyncDeps => ({
   onSecretsComplete: (v) => { secrets.complete = v; },
-  beads: createCloudBeadsSync({
-    fetch: (...a) => globalThis.fetch(...a),
-    readCredentials: readDeviceCredentials,
-    log,
-    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
-    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-    listAgents: getAllAgents,
-    // bd runs in the member's work folder through the member's own shell
-    // (POSIX or PowerShell, local or remote), with fixed arguments only.
-    runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
-    secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
-    secretsReady: () => secrets.complete,
-    minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
-  }),
+  beads: lazyBeadsSync(async () => {
+    const { beadsMemberRunner, createCloudBeadsSync } = await import('./cloud-beads-sync.js');
+    return createCloudBeadsSync({
+      fetch: (...a) => globalThis.fetch(...a),
+      readCredentials: readDeviceCredentials,
+      log,
+      setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+      clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      listAgents: getAllAgents,
+      // bd runs in the member's work folder through the member's own shell
+      // (POSIX or PowerShell, local or remote), with fixed arguments only.
+      runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
+      secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
+      secretsReady: () => secrets.complete,
+      minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
+    });
+  }, log),
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),
     log,

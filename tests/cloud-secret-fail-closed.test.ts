@@ -96,6 +96,49 @@ describe('a joined device with cloud.deviceSync on', () => {
   });
 });
 
+describe('the backlog snapshots fail to load on a joined device with cloud.deviceSync on', () => {
+  it('only the snapshots stop: the sync runs, secrets resolve, one log line', async () => {
+    device({ joined: true, sync: true });
+    vi.resetModules();
+    vi.doMock('../src/services/cloud-beads-sync.js', () => { throw new Error('simulated load failure'); });
+    // Never a real network: the manifest pull fails at once.
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in tests'));
+    const logs: string[] = [];
+    let handle: { stop(): void } | undefined;
+    try {
+      const startup = await import('../src/services/cloud-startup.js');
+      const gate = await import('../src/services/cloud-secret-gate.js');
+      const creds = await import('../src/services/credential-store.js');
+      handle = await startup.startCloudServices((m) => logs.push(m), { ...deps(() => import('../src/services/cloud-secret-sync.js')) });
+      await vi.waitFor(() => expect(logs.filter((l) => l.includes('the backlog snapshots could not load'))).toHaveLength(1));
+      expect(gate.cloudSecretsBlocked()).toBe(false);
+      expect(gate.activeCloudSecretStore()).not.toBeNull();
+      expect(creds.credentialResolve(NAME, 'm')).toMatchObject({ plaintext: 'fake-local-value' });
+      expect(logs.some((l) => l.includes('every secret is refused'))).toBe(false);
+    } finally {
+      handle?.stop();
+      fetchMock.mockRestore();
+      vi.doUnmock('../src/services/cloud-beads-sync.js');
+      vi.resetModules();
+    }
+  });
+
+  it('hints and detections that arrive while it loads are handed over; a stop before that starts nothing', async () => {
+    const { lazyBeadsSync } = await import('../src/services/cloud-secret-sync.js');
+    const got: unknown[] = [];
+    const real = { hint: (s: unknown) => got.push(s), detect: () => got.push('detect'), stop: () => got.push('stop'), idle: async () => {} };
+    const early = lazyBeadsSync(async () => real, () => {});
+    early.hint(1); early.hint(2); early.detect();
+    await early.idle();
+    expect(got).toEqual([2, 'detect']);
+    got.length = 0;
+    const stopped = lazyBeadsSync(async () => real, () => {});
+    stopped.detect(); stopped.stop();
+    await stopped.idle();
+    expect(got).toEqual(['stop']);
+  });
+});
+
 describe('any other device', () => {
   it.each([
     ['never joined', { joined: false, sync: false }],

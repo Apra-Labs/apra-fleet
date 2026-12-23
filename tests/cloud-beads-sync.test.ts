@@ -22,10 +22,11 @@ import {
   MAX_SNAPSHOT_ISSUES,
   SNAPSHOT_REDACTION,
 } from '../src/services/cloud-beads-snapshot.js';
-import { BEADS_COMMANDS, createCloudBeadsSync, readBeadsState, removeSpillFiles, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
+import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState, removeSpillFiles, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
-import { beadsMemberRunner, beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
+import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
+import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import type { Agent } from '../src/types.js';
 
@@ -567,6 +568,20 @@ describe('the real member runner and secret set', () => {
     await run(agent, BEADS_COMMANDS.export, 1000);
     expect(seen).toContain('/work/backlog');
     expect(seen).toContain('bd export');
+  });
+
+  it('the values of real session and persistent secrets are both replaced in the snapshot', () => {
+    credentialSet('BEADS_SESSION', 'fake-session-value-123', false, 'allow');
+    credentialSet('BEADS_PERSISTENT', 'fake-persistent-value-456', true, 'allow');
+    try {
+      const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd4.json') });
+      const values = beadsSecretValues(store, () => null, localSecretValuesForRedaction);
+      const b = projectBacklog([{ id: 'foo-a1', description: 'x fake-session-value-123 y fake-persistent-value-456' }], 'foo', [], values);
+      expect(b.issues[0].description).toBe(`x ${SNAPSHOT_REDACTION} y ${SNAPSHOT_REDACTION}`);
+    } finally {
+      credentialDelete('BEADS_SESSION');
+      credentialDelete('BEADS_PERSISTENT');
+    }
   });
 
   it('the snapshot secret set includes the device credential, local values and held cloud values', () => {

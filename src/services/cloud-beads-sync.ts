@@ -38,8 +38,8 @@
  *  - What is uploaded: `bd export` (issues only: no memories, no
  *    infrastructure beads; never --all) run in that member's work folder,
  *    through the member's own shell (local or remote, POSIX or PowerShell),
- *    filtered to the project's prefix, with secrets replaced
- *    (cloud-beads-snapshot.ts).
+ *    filtered to the project's prefix, with known secret
+ *    values and token shapes replaced, best effort (cloud-beads-snapshot.ts).
  *  - Upload only when the content hash changed AND at least the minimum
  *    interval (cloud.beadsMinUploadIntervalSec, default 60 s) passed since
  *    the last upload. A change inside the interval is held; later changes
@@ -66,6 +66,7 @@ import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { logSafe, readJsonCapped } from './cloud-http.js';
 import { checkPinnedVersion } from '../cli/version-pin.js';
 import { BEADS_VERSION } from '../cli/beads-pin.js';
+import { commandInWorkFolder, resolveCommandShell } from '../tools/execute-command.js';
 import {
   BEADS_PREFIX_RE,
   buildSnapshot,
@@ -210,6 +211,25 @@ export function removeSpillFiles(outputs: string[], tmpDir: string = os.tmpdir()
 /** Delay of the second delete of a spill file (the exec does not await its stream's close). */
 export const SPILL_RECHECK_MS = 2000;
 
+type MemberExec = (command: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+/**
+ * The beads sync's member runner: a fixed command in the member's work folder
+ * through the member's own shell. A spilled output (over the exec cap) is
+ * always deleted afterwards: it is unredacted backlog text.
+ */
+export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }> {
+  return async (agent, command, timeoutMs) => {
+    let r: { code: number | null; stdout: string; stderr: string } | undefined;
+    try {
+      r = await execFor(agent)(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
+      return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
+    }
+  };
+}
+
 export interface CloudBeadsDeps {
   fetch: typeof fetch;
   readCredentials(): DeviceCredentials | null;
@@ -221,13 +241,12 @@ export interface CloudBeadsDeps {
   listAgents(): Agent[];
   /** Runs a fixed command in the member's work folder, in the member's own shell. */
   runOnMember(agent: Agent, command: string, timeoutMs: number): Promise<MemberRun>;
-  /** Secret values to strip from the snapshot (in memory only). */
+  /** Known secret values to replace in the snapshot (in memory only). Best effort. */
   secretValues(): string[];
   /**
    * True only when the secret values are complete in this process (the cloud
    * secret manifest and every value it lists were pulled with the current
-   * credential). Until then no pass runs: a snapshot is never redacted with a
-   * partial set (fail closed). Absent: always ready.
+   * credential). Until then no pass runs. Absent: always ready.
    */
   secretsReady?(): boolean;
   /** cloud.beadsMinUploadIntervalSec (raw). */
@@ -626,9 +645,9 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
   async function pass(): Promise<void> {
     const c = deps.readCredentials();
     if (!c) return;
-    // Fail closed: no export until every secret value it must be stripped of is known.
+    // No export while the sync has not reported the cloud secret values complete.
     if (deps.secretsReady && !deps.secretsReady()) {
-      once('secrets-not-ready', 'cloud beads: waiting for the cloud secret values before any backlog export (a snapshot is never stripped with a partial set)');
+      once('secrets-not-ready', 'cloud beads: waiting for the cloud secret values before any backlog export');
       return;
     }
     logged.delete('secrets-not-ready');

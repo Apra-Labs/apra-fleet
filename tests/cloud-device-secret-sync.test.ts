@@ -558,6 +558,26 @@ describe('change detection: jitter and re-join', () => {
     await until(() => valueOf('DB_PASS') === `v1-${MARK}`);
   });
 
+  it('a re-join during a pull that then fails is pulled for right after, without any hint', async () => {
+    cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'fake-renewed-credential']);
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    let rejoinNow = false;
+    handle = startSync(deps({
+      openSocket: () => ({ send: () => {}, close: () => {} }),
+      fetch: async (...a) => {
+        if (!rejoinNow) return globalThis.fetch(...a);
+        rejoinNow = false;
+        creds = { ...creds, credential: 'fake-renewed-credential' };
+        throw new Error('network');
+      },
+    }));
+    await handle.firstPull;
+    rejoinNow = true;
+    await handle.pull();
+    expect(cloud.manifestRequests.at(-1)).toEqual({ auth: 'Bearer fake-renewed-credential' });
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+  });
+
   it('a re-join without an open socket also drops the old values at the next pull', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);

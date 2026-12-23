@@ -92,3 +92,8 @@ describe('registerAllTools with a tool module that fails to load', () => {
     expect(lines()).toHaveLength(1);
   });
 });
+
+it('tool descriptions are ASCII only', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/services/tool-registry.ts'), 'utf8');
+  expect(src.split('\n').filter((l) => /[^\x00-\x7f]/.test(l))).toEqual([]);
+});

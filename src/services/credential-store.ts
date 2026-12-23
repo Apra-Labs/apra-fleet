@@ -922,15 +922,15 @@ export function readBoundSecret(name: string): BoundSecretRead {
 /**
  * The plaintext of every static secret this device holds (session and
  * persistent, expired ones included; live records hold no value). In memory
- * only, for redacting text that leaves the device (the cloud beads
- * snapshot); never logged or stored. A record that cannot be decrypted is
+ * only, for the best-effort redaction of text that leaves the device (the
+ * cloud beads snapshot); never logged or stored. A record that cannot be decrypted is
  * skipped.
  */
 export function localSecretValuesForRedaction(): string[] {
   const out: string[] = [];
-  const take = (enc: string) => { try { out.push(decryptPassword(enc)); } catch { /* unreadable: skipped */ } };
-  for (const entry of sessionStore.values()) take(entry.encryptedValue);
-  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue);
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push(decrypt(enc)); } catch { /* unreadable: skipped */ } };
+  for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
+  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue, decryptPassword);
   return out;
 }
 
@@ -1336,7 +1336,7 @@ type CloudWinner =
  * refreshes; a tie keeps the local one). A winning cloud value never loosens
  * a limit: its network policy is the stricter of the local record's and the
  * cloud's, and its members are the intersection of both. The cloud side is
- * the manifest entry's networkPolicy (absent: confirm; unknown: deny) and
+ * the manifest entry's networkPolicy (absent or unknown: deny) and
  * scope (deviceLinked: every member; otherwise the listed members, none when
  * empty), tightened by the policy and members this device uploaded it with.
  * With no local record the cloud side alone applies.

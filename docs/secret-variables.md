@@ -170,7 +170,8 @@ server start; restart the server after changing it.
 If both conditions hold but the sync cannot load or start, the server runs without it and refuses
 every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
 policy the cloud sets for a name is then unknown, so it is never guessed. (A live secret used as
-the KB token still works: the cloud never overrides that one.) The refusal and one fleet log line say so. Fix the cause and restart, or turn
+the KB token, or to give a member its KB access with `provision_kb_auth`, still works: the cloud
+never overrides those.) The refusal and one fleet log line say so. Fix the cause and restart, or turn
 `cloud.deviceSync` off and restart to use the local secrets. A device that has not joined, or has
 the switch off, is not affected by any failure in the cloud code.
 
@@ -194,15 +195,22 @@ the switch off, is not affected by any failure in the cloud code.
   websocket answer also carry a beads marker; when it moves, and with each periodic pull, the
   server asks which projects this device supervises (by cloud project id), runs `bd export` in the
   work folder of the local member linked to that project's supervisor member (through the member's
-  own shell, after `bd dolt pull`), keeps only the project's prefix, replaces stored secret values
-  (local and cloud, and the device credential) and known token shapes with `[redacted]` (best
-  effort: text of no known shape that is not a stored value is not caught), and uploads the
-  gzipped snapshot through a short-lived upload link. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
+  own shell, after `bd dolt pull`), keeps only the project's prefix, replaces known secret values
+  and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
+  through a short-lived upload link. Secrets do not belong in beads: the replacement can miss one
+  (for example a value the server cannot read, a value under 8 characters, or one stored or
+  changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
-  No export runs until the cloud secret values are complete in the server. bd must match the
+  The first export waits for the first complete pull of the cloud secrets. bd must match the
   pinned version. A request for a new backlog (seed) is not run by this version: it is reported
-  as `unsupported`.
+  as `unsupported`. If the snapshot code cannot load, only the snapshots stop (one fleet log
+  line); secrets still resolve.
+- The cloud's policy applies only in a running HTTP server, and only after its first pull. The
+  stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
+  its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
+  The HTTP server does the same from its start until the first pull has been applied, however long
+  the cloud is unreachable.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
   they are fetched again at the first pull.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
@@ -278,11 +286,13 @@ the next pull tries again.
   to members are denied to it (reported once in the fleet log). Members linked before ids were
   stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
   request; a cloud id that several local members claim links none of them (reported).
-- `apra-fleet join` links the workspace's default member to the one local member in the default
-  member folder right away (several there: none, said at join). Devices joined earlier link it by
+- With `cloud.deviceSync` on, `apra-fleet join` links the workspace's default member to the one local member in the default
+  member folder right away (several there: none, said at join). Devices joined earlier, or with the switch off, link it by
   work folder at the sync.
 - `cloud-upload-state.json` records the device and workspace it belongs to; after a re-join to
   another device or workspace the upload starts over from an empty state.
+- A re-join while an upload is running stops it: nothing more is sent to the earlier workspace, no
+  further local secret is removed, and the server pulls with the new credential right after.
 - A secret is held by its cloud id; its name is only the alias a `{{secret.NAME}}` placeholder
   resolves. A rename in the dashboard changes only the alias here: the value and the limits
   recorded at upload stay. Two cloud secrets of one name for this device resolve neither and are

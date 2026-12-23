@@ -69,6 +69,7 @@
 import type { Agent } from '../types.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
+import { sameJoin } from './cloud-joined.js';
 import { isCredentialRefusal, logSafe, readJsonCappedResult, type CappedReadFailure } from './cloud-http.js';
 import {
   cloudUploadStatePath,
@@ -192,6 +193,8 @@ function takenCode(rec: UploadedMember | undefined): string | null {
 /** What the sync hands the upload for one pass. */
 export interface DeviceUploadContext {
   creds: DeviceCredentials;
+  /** True while `creds` is still the join stored on this device. Asked before every request and every local delete. */
+  isCurrent(): boolean;
   store: CloudSecretStore;
   /** Pulls the manifest again (after a 409, or when a new id is not listed yet). */
   refreshManifest(): Promise<void>;
@@ -203,6 +206,9 @@ export interface DeviceUploadContext {
 
 /** throttled: a 429 ended the pass; the sync backs off before the next pull. */
 export type UploadOutcome = 'done' | 'locked' | 'stopped' | 'throttled';
+
+/** The device was joined again during the pass: nothing more is sent with the pass's credential, and nothing is deleted. */
+class JoinChangedError extends Error {}
 
 export interface DeviceUploadDeps {
   fetch: typeof fetch;
@@ -354,6 +360,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** This device's members as the cloud lists them (bootstrap); null until read. */
   let cloudMembers: CloudMemberRow[] | null = null;
   let cloudMembersStale = true;
+  /** The join cloudMembers was read with. */
+  let cloudMembersJoin: DeviceCredentials | null = null;
+  /** This pass's DeviceUploadContext.isCurrent. */
+  let isCurrent: () => boolean = () => true;
+  const requireCurrent = () => { if (!isCurrent()) throw new JoinChangedError(); };
   const once = (key: string, msg: string) => {
     if (logged.has(key)) return;
     logged.add(key);
@@ -370,7 +381,15 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** Set by any 429 in this pass (including read-backs and the bootstrap read); the pass then ends as throttled. */
   let throttledThisPass = false;
 
+  /** One request. Throws JoinChangedError before it, or instead of its reply, once the device was joined again. */
   async function send(c: DeviceCredentials, method: string, route: string, body?: unknown): Promise<Reply> {
+    requireCurrent();
+    const reply = await request(c, method, route, body);
+    requireCurrent();
+    return reply;
+  }
+
+  async function request(c: DeviceCredentials, method: string, route: string, body?: unknown): Promise<Reply> {
     let res: Response;
     try {
       res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/v1/ws/${encodeURIComponent(c.workspaceId)}${route}`, {
@@ -816,6 +835,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     // Checked after the last await, so nothing changes before the delete: the
     // cloud copy must be the one usable copy of this name here. Not listed,
     // detached here, or two of the name: deleting would leave no usable copy.
+    requireCurrent();
     const now = ctx.store.manifestNamed(cand.name);
     const hit = now.find((h) => h.entry.id === id);
     if (!hit) { deps.log(`cloud upload: secret ${cand.name} (cloud id ${logSafe(id)}) is not listed for this device yet; the local copy stays and is checked again at the next pull`); return 'kept'; }
@@ -836,6 +856,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     ctx.store.rememberUploaded(id, rec);
     if (!save(state)) return 'stopped';
     let gone: ReturnType<DeviceUploadDeps['deleteLocal']>;
+    requireCurrent();
     try { gone = deps.deleteLocal(cand); } catch (err: any) {
       deps.log(`cloud upload: secret ${cand.name}: the local copy could not be removed (${err?.code ?? 'error'}); it stays`);
       return 'kept';
@@ -981,6 +1002,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     // Duplicate detection needs the manifest: no manifest, no write.
     if (!ctx.store.manifestKnown()) return 'stopped';
     throttledThisPass = false;
+    isCurrent = () => ctx.isCurrent();
+    // Members read for another join are not this workspace's.
+    if (!sameJoin(cloudMembersJoin, c)) { cloudMembers = null; cloudMembersStale = true; cloudMembersJoin = c; }
     try {
       let state = readUploadState(stateFile);
       const binding = { deviceId: c.deviceId, workspaceId: c.workspaceId };
@@ -1066,6 +1090,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       return 'done';
     } catch (err: any) {
+      if (err instanceof JoinChangedError) { deps.log('cloud upload: this device was joined again during the pass; stopped, nothing more is sent to the earlier workspace and the remaining local secrets stay'); return 'stopped'; }
       if (err instanceof UploadStateUnreadableError) { once(`state:${err.message}`, `cloud upload stopped: ${err.message}`); return 'stopped'; }
       deps.log(`cloud upload: pass failed (${err?.code ?? err?.name ?? 'error'}); nothing more was deleted`);
       return 'stopped';

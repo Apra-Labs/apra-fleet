@@ -1137,6 +1137,16 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
   });
 
+  it('a device joined with the switch off and switched on later: the default member is linked by its folder', async () => {
+    // Join wrote no cloudMember; the cloud made its default member for this folder.
+    agents = [localAgent('main')];
+    expect(agents[0].cloudMember).toBeUndefined();
+    cloud.members.set('m-default', { id: 'm-default', friendlyName: 'default', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
+    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    await start();
+    expect(agents[0].cloudMember).toEqual({ id: 'm-default', deviceId: FAKE_DEVICE });
+  });
+
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
@@ -1632,5 +1642,79 @@ describe('guard off: nothing changes', () => {
     expect(cloud.writes).toHaveLength(0);
     expect(localNames()).toContain('NOUP');
     expect(fs.existsSync(stateFile)).toBe(false);
+  });
+});
+
+describe('a re-join during or between upload passes', () => {
+  const NAMES = ['REJOIN_1', 'REJOIN_2', 'REJOIN_3'];
+  const mine = () => localNames().filter((n) => n.startsWith('REJOIN_')).sort();
+
+  it('another server joined during the first of three secrets: the rest never goes to the old workspace and no local copy is removed', async () => {
+    const other = await startFakeCloud();
+    try {
+      for (const n of NAMES) credentialSet(n, `${VALUE}-${n}`, true, 'allow');
+      const up = uploader({
+        fetch: async (...a) => {
+          const res = await globalThis.fetch(...a);
+          if (String(a[0]).endsWith('/device/secrets')) creds = { ...creds, server: other.server, workspaceId: 'ws-2', deviceId: 'dev-2', credential: 'fake-other-credential' };
+          return res;
+        },
+      });
+      await start(up);
+      expect(secretWrites()).toHaveLength(1);
+      expect(mine()).toEqual(NAMES);
+      expect(logs.join('\n')).toContain('joined again during the pass');
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('joined again while the first of two members is sent: the second never goes out, and the reply links nothing', async () => {
+    agents = [localAgent('alice'), localAgent('bob')];
+    let posts = 0;
+    const up = uploader({
+      fetch: async (...a) => {
+        const res = await globalThis.fetch(...a);
+        if (String(a[0]).endsWith('/device/members')) { posts++; creds = { ...creds, workspaceId: 'ws-2', deviceId: 'dev-2', credential: 'fake-other-credential' }; }
+        return res;
+      },
+    });
+    await start(up);
+    expect(posts).toBe(1);
+    expect(agents.map((a) => a.cloudMember)).toEqual([undefined, undefined]);
+  });
+
+  it('a re-join seen only right before the local delete: the local copy stays', async () => {
+    credentialSet('REJOIN_1', VALUE, true, 'allow');
+    const old = creds;
+    const joinedAgain = { ...creds, workspaceId: 'ws-2', deviceId: 'dev-2', credential: 'fake-other-credential' };
+    const recorded = () => { try { return Object.keys(readUploadState(stateFile).secrets.uploaded).length > 0; } catch { return false; } };
+    handle = startCloudSecretSync(deps(uploader(), { readCredentials: () => (recorded() ? joinedAgain : old) }));
+    await handle.firstPull;
+    expect(recorded()).toBe(true);
+    expect(mine()).toEqual(['REJOIN_1']);
+  });
+
+  it('members read for the earlier workspace never link a member after a re-join', async () => {
+    agents = [localAgent('alice')];
+    cloud.members.set('old-m', { id: 'old-m', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, version: 1 });
+    let rejoined = false;
+    const up = uploader({
+      fetch: async (...a) => {
+        const url = String(a[0]);
+        if (rejoined && url.endsWith('/bootstrap')) return new Response('x', { status: 503 });
+        if (rejoined && url.endsWith('/device/members')) return new Response(JSON.stringify({ error: { code: 'folder_taken' } }), { status: 409 });
+        return globalThis.fetch(...a);
+      },
+    });
+    await start(up);
+    expect(agents[0].cloudMember).toEqual({ id: 'old-m', deviceId: FAKE_DEVICE });
+    rejoined = true;
+    cloud.setAcceptedCredentials(['fake-other-credential']);
+    creds = { ...creds, deviceId: 'dev-2', credential: 'fake-other-credential' };
+    await handle!.pull();
+    expect(readUploadState(stateFile).binding?.deviceId).toBe('dev-2');
+    expect(agents[0].cloudMember).toEqual({ id: 'old-m', deviceId: FAKE_DEVICE });
+    expect(Object.values(readUploadState(stateFile).members).some((m) => m.cloudId === 'old-m')).toBe(false);
   });
 });

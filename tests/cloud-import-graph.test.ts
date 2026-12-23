@@ -81,6 +81,14 @@ describe('static imports of cloud modules', () => {
     expect(graph.get('tools/list-members.ts')!.dynamics.filter((d) => isCloud(d.target)).every((d) => d.guarded)).toBe(true);
   });
 
+  it('the secret sync does not need the backlog snapshots: it loads them lazily only', () => {
+    const optional = (f: string) => f.startsWith('services/cloud-beads-');
+    const seen = new Set<string>(['services/cloud-secret-sync.ts']);
+    for (const f of seen) for (const t of graph.get(f)?.statics ?? []) seen.add(t);
+    expect([...seen].filter(optional)).toEqual([]);
+    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target)).toEqual(['services/cloud-beads-sync.ts']);
+  });
+
   it('join loads what runs after the credential is stored lazily, inside try/catch', () => {
     const late = graph.get('cli/join.ts')!.dynamics.filter((d) => isCloud(d.target));
     expect(late.map((d) => d.target).sort()).toEqual(['services/cloud-command-state.ts', 'services/cloud-device-upload.ts']);
