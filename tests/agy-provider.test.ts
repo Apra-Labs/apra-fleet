@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AgyProvider, detectAgyPermissionDenial } from '../src/providers/agy.js';
 import { LinuxCommands, WindowsCommands } from '../src/os/index.js';
-import { executePrompt } from '../src/tools/execute-prompt.js';
+import { executePrompt, runningDispatches } from '../src/tools/execute-prompt.js';
 import { ensureAgyProject } from '../src/services/agy-project.js';
 import { setBudget, estimatedSpendFor, _resetBudgetState } from '../src/services/budget-awareness.js';
 import { addAgent } from '../src/services/registry.js';
@@ -647,6 +647,24 @@ describe('execute_prompt -- agy model refusal is never a success', () => {
     expect(res.structuredContent.modelFallback).toMatchObject({ requestedModel: 'stale-model', fallbackModel: 'gemini-4-neon-high' });
     expect(res.structuredContent.resolved_model).toBe('gemini-4-neon-high');
     expect(res.text).toContain('[WARN]');
+  });
+
+  it('does not claim the fallback ran when a stop prevents the fallback retry', async () => {
+    const member = agyMember('linux', { modelTiers: { standard: 'stale-model' } });
+    fakeMember({ accepts: ['gemini-4-neon-high'] });
+    const inner = mockExecCommand.getMockImplementation()!;
+    mockExecCommand.mockImplementation(async (cmd: string, ...rest: any[]) => {
+      if (/agy models/.test(cmd)) runningDispatches.get(member.id)!.stopped = true;
+      return (inner as any)(cmd, ...rest);
+    });
+
+    const res = await executePrompt({ member_id: member.id, prompt: 'hello', resume: false, timeout_s: 5, model: 'standard' }) as any;
+
+    expect(mockExecCommand.mock.calls.some(c => /--model "gemini-4-neon-high"/.test(c[0]))).toBe(false);
+    expect(res.text).toContain('stopped by stop_prompt');
+    expect(res.structuredContent.modelFallback).toBeUndefined();
+    expect(res.structuredContent.resolved_model).toBe('stale-model');
+    expect(res.structuredContent.model).toBe('stale-model');
   });
 
   it("reuses a member's model listing across dispatches", async () => {

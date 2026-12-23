@@ -191,10 +191,11 @@
  *   paths. Read `usageLimit.resumeAt`/`resumeAtSource` to schedule a resume rather than
  *   re-parsing the failure text; `packages/apra-fleet-workflow` forwards this unchanged onto
  *   `AgentDispatchError.details.usageLimit`.
- * @property {false} [dispatched] - false when nothing was sent to the member: a
- *   'max_total_time' failure whose budget ran out during setup (cloud start, before the first
- *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
- *   result (including a 'max_total_time' that stopped a running dispatch);
+ * @property {false} [dispatched] - false on a failure where no prompt reached the member: an
+ *   early rejection (see `reason`), a 'max_total_time' whose budget ran out during setup, or a
+ *   stop_prompt, cancel ('dispatch_failed') or stall ('stalled') before the first launch. No
+ *   agent ran, so there is no partial work to publish. Absent on every result of a launched
+ *   dispatch (including a 'max_total_time' that stopped it); not every rejection sets it;
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
  * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
  *   an execute_prompt whose MCP caller disconnected and that is still running:
