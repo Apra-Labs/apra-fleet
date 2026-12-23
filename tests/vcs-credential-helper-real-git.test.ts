@@ -55,8 +55,7 @@ const BASH = findBash();
 // no fake clock can shorten a process start. Measured worst case on a quiet
 // Windows dev box: ~1.0 s per test (slowest: the two-member provision test).
 // The CI Windows runner has been seen at >5 s for the same test (~5x+ slowdown
-// from process-start cost under load), so the vitest 5 s default is too tight
-// there; 30 s is ~30x the quiet worst case and still fails fast on a real hang.
+// from process-start cost under load); 30 s is ~30x the quiet worst case and still fails fast on a real hang.
 const REAL_GIT_TEST_TIMEOUT_MS = 30_000;
 
 let sandbox = '';

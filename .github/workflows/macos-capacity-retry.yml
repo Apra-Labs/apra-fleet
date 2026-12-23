@@ -4,7 +4,8 @@ name: Retry macOS jobs that never got a machine
 # a run ends failed or cancelled and a macOS job in it was cancelled before any
 # step started (no runner picked it up), re-run the failed jobs, up to attempt
 # 3. Any other failure (a failed step, a timeout, a cancel after a step
-# started) blocks the re-run, so a real failure stays red. ci.yml's
+# started) blocks the re-run, so a real failure stays red; that includes a real
+# failure of the nightly's other job. ci.yml's
 # build-and-test (<os>) aggregators fail only because a job they need did not
 # succeed, so they do not block it. The decision is scripts/ci/capacity-retry.mjs
 # (tests/capacity-retry.test.ts).
