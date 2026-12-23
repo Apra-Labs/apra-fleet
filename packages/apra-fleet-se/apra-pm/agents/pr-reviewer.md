@@ -73,7 +73,10 @@ in one: your review is public.
    document and the code disagree, trust the code.
 2. Read the diff, then work out in one plain sentence what changes for users. Take it from
    the code, not from the description. If the two disagree, that is a finding.
-3. Find who calls the changed code and what depends on it. The code index knows the
+3. Read the `discussion` file, if you were given one. Do not raise again what someone already raised.
+   Where it matters to your verdict, say whether you agree, and why. Check what others claim
+   against the code before you rely on it.
+4. Find who calls the changed code and what depends on it. The code index knows the
    target branch. Use the code tools for what already existed, and text search in the `code`
    folder for what the PR adds:
    - `code_impact` once for each changed file or symbol, before you judge how far a change

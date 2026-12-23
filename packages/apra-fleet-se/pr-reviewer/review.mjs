@@ -6,7 +6,7 @@ import { resolveSchemasDir } from './schemas-dir.mjs';
 import { SessionError, assertNewSession, readSession, toolProblems, toolSummary } from './sessions.mjs';
 
 const MAX_TURNS = 300;
-const SILENCE_S = 1200; // a session that does nothing for this long is stuck; the fleet server stops it
+const SILENCE_S = 2700; // a session that does nothing for this long is stuck; the fleet server stops it
 const CHECK_SHARE = 0.22; // of the time limit, kept free for checking the findings
 // Of each step, kept free for handing in the answer when the time is up. Writing a whole review can take
 // a slow model many minutes; a list of verdicts is short.

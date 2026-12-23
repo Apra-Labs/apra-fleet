@@ -33,7 +33,7 @@ engine. The role files say how to work, never what to return.
 | `folder` | The member's work folder: a plain clone (not a linked worktree) of the repository. |
 | `reviewsDir` | Where the folder of each review goes. The member needs read access to it. |
 | `branch` | The target branch, for example `main`. |
-| `limitMinutes` | Emergency stop for a review that goes in circles. Default 360. A review that is stuck ends much sooner: the fleet server stops a session that does nothing for 20 minutes. |
+| `limitMinutes` | Emergency stop for a review that goes in circles. Default 360. A review that is stuck ends much sooner: the fleet server stops a session that does nothing for 45 minutes. |
 | `probe` | What the tool check looks up: `symbol`, its `file`, a `query` and a `knowledge` word that must have answers. |
 | `afterIndex` | Command (as a list) to run after an index rebuild, for example a restart of the fleet server. |
 | `projectsDir` | Where the member's session records are. Default `~/.claude/projects`. |

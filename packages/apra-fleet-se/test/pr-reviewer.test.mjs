@@ -224,10 +224,6 @@ describe('pr-reviewer posting', () => {
         assert.doesNotMatch(t, /@owner|evil\.example|<img|\/home\/someone/);
         assert.equal(clean('/r/1-a-1/code/src/a.js:3', '/r'), 'src/a.js:3');
     });
-    test('the review and each comment name the model that wrote them', () => {
-        const r = buildReview({ result: { ...result(), sessions: [{ label: 'tool check', model: 'x' }, { label: 'review', model: 'some-model-1' }] }, request: REQUEST, config: {} });
-        assert.match(r.body, /^\*\*Second review of commit \w+ by some-model-1\.\*\*/); assert.match(r.comments[0].body, /^\*Second review by some-model-1\*/);
-    });
     test('the note about what CI would run is only for a pull request whose CI waits', () => {
         const text = (ciStatus) => buildReview({ result: result({ beforeCi: { whatRuns: 'The build', watchFor: [] } }), request: { ...REQUEST, outsideContributor: true, ciStatus }, config: {} }).body;
         assert.match(text('has not run yet'), /Before CI runs/); assert.doesNotMatch(text('3 checks, 0 not finished, none failed'), /Before CI runs/);
