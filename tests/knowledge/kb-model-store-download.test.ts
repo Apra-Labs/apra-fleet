@@ -90,18 +90,22 @@ describe('stall timeout (no overall deadline)', () => {
   });
 
   it('a download that takes longer than the stall timeout in total but keeps reporting bytes succeeds', async () => {
+    // A byte every 50 ms against a 1 s stall timeout: a loaded runner that
+    // delays a timer by a few hundred ms is still far from a stall, and each
+    // file alone (30 ticks) runs longer than the timeout.
+    const stallMs = 1000;
     const download = vi.fn<ModelDownloadFn>(async (url, dest, _signal, onData) => {
       const body = bodies[url.split(`/resolve/${REV}/`)[1] as keyof typeof bodies];
-      for (let i = 0; i < 5; i++) {
-        await new Promise((r) => setTimeout(r, 40));
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 50));
         onData?.(1);
       }
       fs.writeFileSync(dest, body);
     });
-    const store = new ModelStore({ modelsDir: tmp, download, stallTimeoutMs: 120 });
+    const store = new ModelStore({ modelsDir: tmp, download, stallTimeoutMs: stallMs });
     const started = Date.now();
     const state = await store.ensure({ kind: 'enabled', profile: pinnedProfile(bodies) });
-    expect(Date.now() - started).toBeGreaterThan(120 * 3);
+    expect(Date.now() - started).toBeGreaterThan(stallMs * 3);
     expect(state, JSON.stringify(state)).toMatchObject({ state: 'ready', dir: modelDir() });
   });
 

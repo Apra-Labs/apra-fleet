@@ -104,7 +104,9 @@ describe('Embedder with a missing model', () => {
     expect(ready).not.toHaveBeenCalled();
 
     writeTinyModel(folder);
-    for (let i = 0; i < 100 && e.state.state !== 'ready'; i++) await new Promise((r) => setTimeout(r, 30));
+    // A real worker and WASM load: a generous cap, polled, so a slow runner only takes longer.
+    const loadDeadline = Date.now() + 20_000;
+    while (e.state.state !== 'ready' && Date.now() < loadDeadline) await new Promise((r) => setTimeout(r, 30));
     expect(e.state).toMatchObject({ state: 'ready', dims: TINY_DIMS });
     expect(ready).toHaveBeenCalledTimes(1);
     expect((await e.embedQuery('hello'))!.length).toBe(TINY_DIMS);
@@ -253,8 +255,13 @@ describe('Embedder document batch deadline', () => {
 
 describe('Embedder document batch watchdog on a real embed worker', () => {
   // The real worker protocol and main-thread runtime (testWorkerSpawn) with a
-  // CPU-bound fake model: each text takes busyMs. The watchdog is far shorter
-  // than the batch, so a total-time deadline would cut every case here.
+  // CPU-bound fake model: each text takes BUSY_MS. The watchdog is shorter
+  // than a whole batch (BATCH texts), so a total-time deadline would cut every
+  // case here, yet 15 times one text, so a slow but healthy runner (worker
+  // scheduling, a loaded main thread) never makes one text look like a stall.
+  const WATCHDOG_MS = 3000;
+  const BUSY_MS = 200;
+  const BATCH = 20; // 4 s of work: longer than the watchdog
   function workerFactory(factoryExpr: string): EmbeddingRuntimeFactory {
     return (profile, dir) => createWorkerRuntime(profile, dir, { spawn: () => testWorkerSpawn(factoryExpr) });
   }
@@ -262,14 +269,14 @@ describe('Embedder document batch watchdog on a real embed worker', () => {
   it('a slow batch that keeps finishing texts runs past the watchdog and completes', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
     const lines: string[] = [];
-    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(40)), log: (m) => lines.push(m), docBatchDeadlineMs: 150, retry: { initialMs: 3_600_000 } });
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(BUSY_MS)), log: (m) => lines.push(m), docBatchDeadlineMs: WATCHDOG_MS, retry: { initialMs: 3_600_000 } });
     try {
-      const texts = Array.from({ length: 12 }, (_, i) => `slow text ${i}`);
+      const texts = Array.from({ length: BATCH }, (_, i) => `slow text ${i}`);
       const started = Date.now();
       const out = await e.embedDocuments(texts);
       expect(out, lines.join('\n')).not.toBeNull();
-      expect(Date.now() - started).toBeGreaterThan(150 * 2);
-      expect(out).toHaveLength(12);
+      expect(Date.now() - started).toBeGreaterThan(WATCHDOG_MS);
+      expect(out).toHaveLength(BATCH);
       expect(e.state.state).toBe('ready');
     } finally {
       await e.close();
@@ -279,14 +286,19 @@ describe('Embedder document batch watchdog on a real embed worker', () => {
   it('a batch queued behind another progressing batch is not cut by the watchdog', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
     const lines: string[] = [];
-    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(40)), log: (m) => lines.push(m), docBatchDeadlineMs: 150, retry: { initialMs: 3_600_000 } });
+    const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(busyRuntimeSource(BUSY_MS)), log: (m) => lines.push(m), docBatchDeadlineMs: WATCHDOG_MS, retry: { initialMs: 3_600_000 } });
     try {
       expect(await e.embedDocuments(['warm'])).not.toBeNull(); // loaded before the two batches race
-      const first = e.embedDocuments(Array.from({ length: 12 }, (_, i) => `first ${i}`));
-      const second = e.embedDocuments(['second a', 'second b']);
+      const first = e.embedDocuments(Array.from({ length: BATCH }, (_, i) => `first ${i}`));
+      const queuedAt = Date.now();
+      let secondWaitedMs = 0;
+      const second = e.embedDocuments(['second a', 'second b']).then((v) => { secondWaitedMs = Date.now() - queuedAt; return v; });
       const [a, b] = await Promise.all([first, second]);
-      expect(a, lines.join('\n')).toHaveLength(12);
+      expect(a, lines.join('\n')).toHaveLength(BATCH);
       expect(b, lines.join('\n')).toHaveLength(2);
+      // The second batch finished none of its own texts for longer than the
+      // watchdog: only the first batch's progress kept it alive.
+      expect(secondWaitedMs).toBeGreaterThan(WATCHDOG_MS);
       expect(e.state.state).toBe('ready');
     } finally {
       await e.close();

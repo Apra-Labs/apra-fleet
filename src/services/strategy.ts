@@ -11,6 +11,7 @@ import { getAgentOS, getAgentShell, setStoredPid, clearStoredPid } from '../util
 import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
+import { gitBashTreeKill } from '../os/windows-gitbash.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { GITBASH_INLINE_COMMAND_MAX_BYTES } from './gitbash-command-delivery.js';
 
@@ -57,8 +58,9 @@ export const KILL_TREE_TIMEOUT_MS = 10_000;
  * `msysTreeKillCommand` (Git Bash members on a Windows host only): taskkill /T
  * alone misses every process below an MSYS exec, because exec breaks the
  * Windows parent chain taskkill walks (root cause: gitBashTreeKill in
- * src/os/windows-gitbash.ts). The command walks the MSYS /proc tree instead
- * and runs FIRST, through the member's own bash, while the tree is intact;
+ * src/os/windows-gitbash.ts), and lets a waiting bash fork its next command
+ * mid-kill. The command freezes and walks the MSYS /proc tree instead and runs
+ * FIRST, through the member's own bash, while the tree is intact;
  * the direct taskkill.exe then runs exactly as for every other shell.
  */
 export function killLocalProcessTree(pid: number, posixKillCommand: string, shell?: string, msysTreeKillCommand?: string): void {
@@ -279,10 +281,11 @@ class LocalStrategy implements AgentStrategy {
         // Git Bash: also walk the MSYS tree from the command's own root (the
         // FLEET_PID winpid, a live bash) and from child.pid -- see
         // killLocalProcessTree. child.pid may be the Git-for-Windows launcher,
-        // which is not an MSYS process, so the FLEET_PID root is what finds
-        // the command's MSYS descendants. Other shells pass nothing extra.
+        // which is not an MSYS process: the FLEET_PID root, or failing that
+        // the kill's Windows query, finds the command's MSYS descendants.
+        // Other shells pass nothing extra.
         const msysTreeKill = agentShell === 'gitbash'
-          ? [capturedPid, child.pid].filter((p): p is number => p !== undefined).map((p) => cmds.killPid(p)).join('; ')
+          ? gitBashTreeKill(...[capturedPid, child.pid].filter((p): p is number => p !== undefined))
           : undefined;
         killLocalProcessTree(child.pid, cmds.killPid(child.pid), shell, msysTreeKill);
       }
