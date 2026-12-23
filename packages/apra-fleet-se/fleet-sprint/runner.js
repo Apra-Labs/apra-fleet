@@ -2015,7 +2015,8 @@ async function runSprintCycle(context) {
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
         // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
-        // final review's demotion block, never demoted by the engine itself.
+        // final review's demotion block and first in the harvest review, never
+        // demoted by the engine itself.
         reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
@@ -2848,10 +2849,9 @@ async function runSprintCycle(context) {
             return normalizeReviewerVerdict(degradedReviewForReviewBase(err), { log });
         }
         // apra-fleet-0ef: fetch the INFERRED entries this reviewer may promote
-        // and hand them to it in the prompt. The reviewer has no MCP kb_* tools
-        // of its own, so without this it can never name an entry id and
-        // `kb_promotions` comes back empty every round -- which is exactly why
-        // kb_promote had never once fired. Read from the reviewer's
+        // and hand them to it in the prompt. The list is the reviewer's only
+        // source of promotable ids: without it `kb_promotions` comes back empty
+        // every round. Read from the reviewer's
         // repository kb_maintainer -- the session every KB write is routed to,
         // so the one holding this sprint's captures -- and best-effort: a
         // cold KB must not fail the review.
@@ -5430,7 +5430,9 @@ async function runSprintCycle(context) {
         },
         reopenLog: sprintState.reopenLog,
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
-            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls,
+              harvest: typeof kbWork.harvestVerdicts === 'function' ? kbWork.harvestVerdicts() : undefined }),
+        kbHarvest: typeof kbWork.harvestWrites === 'function' ? kbWork.harvestWrites() : [],
     });
 
     // Final summary line: a skipped PR must not read as a clean success.

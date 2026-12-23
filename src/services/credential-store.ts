@@ -22,7 +22,7 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete, manifestPolicy, type CloudSecretEntry, type CloudSecretStore } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDeviceSyncEnabled, manifestPolicy, type CloudSecretEntry, type CloudSecretStore } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -1016,6 +1016,27 @@ export function rememberGitSecretNames(names: string[]): void {
     for (const n of names) current.add(n);
     if (current.size !== size) writeGitSecretNames([...current].sort());
   });
+}
+
+/**
+ * rememberGitSecretNames for the tools that set up git auth: never throws.
+ * The names are recorded on every device (names only), so a device that later
+ * joins a cloud workspace already keeps these secrets local. A failure to
+ * record them matters only while cloud device sync runs here (joined and
+ * cloud.deviceSync on): then `warn` gets one line. Anywhere else it is silent.
+ */
+export function tryRememberGitSecretNames(
+  names: string[],
+  warn: (msg: string) => void,
+  syncEnabled: () => boolean = () => cloudDeviceSyncEnabled(),
+): void {
+  try {
+    rememberGitSecretNames(names);
+  } catch (err: any) {
+    let on = false;
+    try { on = syncEnabled(); } catch { /* an unreadable sync state reads as off */ }
+    if (on) warn(`could not record the git-backing secret names (${err?.code ?? err?.name ?? 'error'}); cloud upload keeps all secrets local until it is readable`);
+  }
 }
 
 function forgetGitSecretName(name: string): void {

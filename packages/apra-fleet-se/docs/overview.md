@@ -74,7 +74,8 @@ runs every part that playbook defines once (informational -- it files
 parent-less `[regression][carry-over]` bugs rather than blocking this
 sprint's already decided verdict; the launch option `--skip-regression` /
 `phases: {"regression": "skip"}` skips it, and says so in the PR body); a
-`harvester` agent extracts durable knowledge into `docs/`, writes the
+`harvester` agent extracts durable knowledge into `docs/`, corrects a bounded
+set of knowledge bank entries the same way, writes the
 sprint analysis `docs/sprint-analysis-<branch-slug>-<hash8>.md` locally
 (never committed; git-excluded in that clone), updates `README.md`,
 and defers low-priority open issues (no `CHANGELOG.md` is written); then
