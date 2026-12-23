@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { GitHub } from './github.mjs';
-import { buildReview, clean, findSecret } from './publish.mjs';
+import { CI_NOT_RUN, REVIEW_START, buildReview, clean, findSecret } from './publish.mjs';
 
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
@@ -74,11 +74,17 @@ export class Watcher {
         const runs = (await this.github.all(repo, `/commits/${head}/check-runs`)).filter((r) => r.name !== this.config.checkName);
         const failed = runs.filter((r) => ['failure', 'timed_out', 'cancelled'].includes(r.conclusion)).map((r) => r.name);
         const waiting = runs.filter((r) => r.status !== 'completed').length;
+        const reviews = await this.github.all(repo, `/pulls/${pull.number}/reviews`);
+        const me = reviews.find((r) => r.user?.type === 'Bot' && r.body?.startsWith(REVIEW_START))?.user.login; // its own words go in as earlierFindings
+        const discussion = [...reviews, ...await this.github.all(repo, `/pulls/${pull.number}/comments`), ...await this.github.all(repo, `/issues/${pull.number}/comments`)]
+            .filter((c) => c.body?.trim() && !/^\/review\b/.test(c.body) && (!me || c.user?.login !== me))
+            .map((c) => ({ author: c.user?.login ?? 'unknown', at: c.submitted_at ?? c.created_at, file: c.path, text: c.body.slice(0, 6000) }))
+            .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-40);
         const request = {
             id: `${pull.number}-${head.slice(0, 12)}-${Math.floor(this.now() / 1000)}`, number: pull.number, head, title: pull.title, body: pull.body ?? '',
             author: pull.user.login, authorIsBot: pull.user.type === 'Bot', outsideContributor: !TRUSTED.has(pull.author_association) && pull.user.type !== 'Bot',
-            commits, ciStatus: !runs.length ? 'has not run yet' : `${runs.length} checks, ${waiting} not finished${failed.length ? `, failed: ${failed.join(', ')}` : ', none failed'}`,
-            earlierFindings: mine.findings ?? [], url: pull.html_url,
+            commits, ciStatus: !runs.length ? CI_NOT_RUN : `${runs.length} checks, ${waiting} not finished${failed.length ? `, failed: ${failed.join(', ')}` : ', none failed'}`,
+            earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
         };
         await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: `Started. It takes up to ${this.config.limitMinutes} minutes.` } });
         const file = path.join(this.config.requestsDir, `${request.id}.json`);

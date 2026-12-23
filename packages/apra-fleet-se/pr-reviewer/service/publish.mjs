@@ -20,6 +20,9 @@ export function clean(text, reviewFolder = null) {
         .replace(new RegExp(PRIVATE_PLACES, 'g'), '(local path)');
 }
 
+export const CI_NOT_RUN = 'has not run yet';
+export const REVIEW_START = '**Second review of commit';
+
 const numbered = (items) => items.map((x, i) => `${i + 1}. ${x}`).join('\n');
 const SEVERITY = { P1: 'Fix before merging', P2: 'Should be fixed', P3: 'Minor' };
 
@@ -34,7 +37,7 @@ export function buildReview({ result, request, config }) {
     const findings = r.findings.slice(0, 10);
     const inline = findings.filter((f) => result.lines?.[f.file]?.includes(f.line));
     const others = findings.filter((f) => !inline.includes(f));
-    const parts = [`**Second review of commit ${request.head.slice(0, 9)}.** It was written by an AI that read the code and ran nothing. A maintainer decides.`];
+    const parts = [`${REVIEW_START} ${request.head.slice(0, 9)}.** It was written by an AI that read the code and ran nothing. A maintainer decides.`];
     if (r.thanks && !request.authorIsBot) parts.push(c(r.thanks));
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
@@ -44,7 +47,7 @@ export function buildReview({ result, request, config }) {
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
     parts.push(`**The bigger picture:** ${c(r.biggerPicture.opinion)}${r.biggerPicture.betterWay ? ` ${c(r.biggerPicture.betterWay)}` : ''}`);
     parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
-    if (request.outsideContributor && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);
+    if (request.outsideContributor && request.ciStatus === CI_NOT_RUN && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);
     const details = [];
     if (r.limits.length) details.push(`**Not checked**\n\n${numbered(r.limits.map(c))}`);
     if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})`))}`);

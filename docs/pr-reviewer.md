@@ -17,7 +17,8 @@ for every pull request. It is a second pair of eyes: it never approves, blocks, 
    Refuted findings are dropped. When this step fails, no finding is shown.
 5. Checks that neither folder changed while it was running, then writes the result. It posts nothing.
 
-Every step is an `agent()` call with `resume: false`. Every session id is kept in
+Every step is an `agent()` call with `resume: false`. When a step runs out of time, the same session is
+asked once, by its exact id, to hand in what it has; the review then says that time ran out. Every session id is kept in
 `<reviewsDir>/sessions.log`, and a review that lands in a session seen before is thrown away. A review
 that does not finish within `limitMinutes` counts as not done.
 

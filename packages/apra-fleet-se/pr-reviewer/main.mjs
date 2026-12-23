@@ -15,7 +15,7 @@ import { checkTools, createSteps, reviewPullRequest } from './review.mjs';
 const USAGE = `Usage: apra-fleet workflow pr-reviewer --config <file.json> --request <file.json> --result <file.json>
 
   --config   member, folder, reviewsDir, branch, limitMinutes, probe, afterIndex (see docs/pr-reviewer.md in the apra-fleet repository)
-  --request  number, head, title, body, author, outsideContributor, ciStatus, earlierFindings
+  --request  number, head, title, body, author, outsideContributor, ciStatus, earlierFindings, discussion
   --result   where to write the result; nothing is posted`;
 
 const { values } = parseArgs({ options: { config: { type: 'string' }, request: { type: 'string' }, result: { type: 'string' }, help: { type: 'boolean' } } });
@@ -47,6 +47,10 @@ try {
     fetchPullRequest({ repo, number: request.number, head: request.head });
     if (moveTarget({ folder, commit: target, buildIndex })) log(`code index rebuilt for ${target}`);
     const layout = layOutPullRequest({ repo, target, head: request.head, out });
+    if (request.discussion?.length) {
+        layout.discussion = path.join(out, 'discussion.txt');
+        fs.writeFileSync(layout.discussion, request.discussion.map((d) => `=== ${d.author}, ${d.at}${d.file ? `, on ${d.file}` : ''}\n${d.text}`).join('\n\n'));
+    }
     log(`pull request ${request.number} at ${request.head}: ${layout.files.length} files, target ${target}`);
 
     let fleetApi;

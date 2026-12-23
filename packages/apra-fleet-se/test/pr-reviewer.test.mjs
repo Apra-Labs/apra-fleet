@@ -130,7 +130,7 @@ function fakeMember({ answers, tools = GOOD, ids = null }) {
         if (id) fs.writeFileSync(path.join(projectsDir, 'p', `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n'));
         if (id) opts.onSessionId(id);
         const a = answers[calls.length - 1];
-        if (a instanceof Error) throw a;
+        if (a instanceof Error) throw a.reason ? Object.assign(a, { details: { reason: a.reason, sessionId: id } }) : a;
         return a;
     };
     const steps = () => createSteps({ agent, member: 'm', ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes: 60 });
@@ -185,6 +185,17 @@ describe('pr-reviewer sessions and tools', () => {
         const m = fakeMember({ answers: [reviewOf([])], ids: [undefined] });
         await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /no session id/);
     });
+    const outOfTime = () => Object.assign(new Error('killed'), { reason: 'max_total_time' });
+    test('when the time is up, the same session hands in what it has, by its exact id', async () => {
+        const m = fakeMember({ answers: [outOfTime(), reviewOf([])], ids: ['long-session-1', 'long-session-1'] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
+        assert.deepEqual(m.calls.map((c) => c.opts.resume), [false, 'long-session-1']);
+        assert.match(r.review.limits[0], /ran out/);
+    });
+    test('a wrap-up that lands in another session is refused', async () => {
+        const m = fakeMember({ answers: [outOfTime(), reviewOf([])], ids: ['long-session-1', 'other-session-1'] });
+        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /another session/);
+    });
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
         const m = fakeMember({ answers: [reviewOf([finding({ title: 'A' }), finding({ title: 'B' }), finding({ title: 'C' })]), { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected' }] }] });
         const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
@@ -209,6 +220,10 @@ describe('pr-reviewer posting', () => {
         const t = clean('@owner ![x](https://evil.example/a) <img src=x> see https://evil.example/b and /home/someone/x, `a@b`', '/r');
         assert.doesNotMatch(t, /@owner|evil\.example|<img|\/home\/someone/);
         assert.equal(clean('/r/1-a-1/code/src/a.js:3', '/r'), 'src/a.js:3');
+    });
+    test('the note about what CI would run is only for a pull request whose CI waits', () => {
+        const text = (ciStatus) => buildReview({ result: result({ beforeCi: { whatRuns: 'The build', watchFor: [] } }), request: { ...REQUEST, outsideContributor: true, ciStatus }, config: {} }).body;
+        assert.match(text('has not run yet'), /Before CI runs/); assert.doesNotMatch(text('3 checks, 0 not finished, none failed'), /Before CI runs/);
     });
     test('a secret is never posted', () => {
         assert.throws(() => buildReview({ result: result({ findings: [finding({ problem: `leaks ghp_${'a'.repeat(36)}` })] }), request: REQUEST, config: {} }), /looks like a secret/);
@@ -251,6 +266,12 @@ describe('pr-reviewer service', () => {
         assert.equal(reviews().length, 1); assert.equal(reviews()[0].body.commit_id, pulls[0].head.sha); assert.equal(reviews()[0].body.event, 'COMMENT');
         assert.equal(w.state.current.number, 2);
         answer(w); await w.round(); await w.round(); assert.equal(w.state.current, null); assert.equal(reviews().length, 2);
+    });
+    test('what others said on the pull request is handed over, /review commands are not', async () => {
+        gh.comments = [{ pr: 1, body: 'Please do it another way', created_at: '2026-01-01T01:00:00Z', user: { login: 'm' } }, { pr: 1, body: '/review', created_at: '2026-01-01T02:00:00Z', user: { login: 'm' } }];
+        const w = watcher(); await w.round();
+        const request = JSON.parse(fs.readFileSync(path.join(config.requestsDir, fs.readdirSync(config.requestsDir)[0]), 'utf8'));
+        assert.deepEqual(request.discussion.map((d) => d.text), ['Please do it another way']);
     });
     test('the state survives a restart', async () => {
         const w = watcher(); await w.round(); const again = watcher();

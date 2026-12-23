@@ -3,11 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSchemasDir } from './schemas-dir.mjs';
-import { assertNewSession, readSession, toolProblems, toolSummary } from './sessions.mjs';
+import { SessionError, assertNewSession, readSession, toolProblems, toolSummary } from './sessions.mjs';
 
 const MAX_TURNS = 300;
 const SILENCE_S = 1200;
 const CHECK_SHARE = 0.3; // of the time limit, kept free for checking the findings
+const WRAP_UP_S = 360; // of each step, kept free for handing in the answer when the time is up
+const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 
 const schemaOf = (role) => JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8'));
 const show = (data) => Object.entries(data).map(([k, v]) => `${k}:\n${typeof v === 'string' ? v : JSON.stringify(v, null, 1)}`).join('\n\n');
@@ -23,20 +25,36 @@ export function createSteps({ agent, member, ledger, projectsDir, limitMinutes, 
         const begunAt = now();
         const ids = [];
         log(`${label}: started`);
-        const result = await agent(prompt, {
-            member_name: member, agentType: role, label, model: tier, schema,
-            resume: false, // always a new session; only the engine's own repair of an answer continues it
-            max_turns: MAX_TURNS, timeout_s: Math.min(SILENCE_S, left), max_total_s: left,
+        const canWrapUp = schema && left > 2 * WRAP_UP_S;
+        const ask = (text, seconds, extra) => agent(text, {
+            member_name: member, agentType: role, label, model: tier, schema, max_turns: MAX_TURNS,
+            timeout_s: Math.min(SILENCE_S, seconds), max_total_s: seconds, ...extra,
             onSessionId: (id) => { if (!ids.includes(id)) ids.push(id); },
         });
+        let result;
+        let cutShort = false;
+        try {
+            // Always a new session. Only two things continue it, both by its exact id: the engine's repair
+            // of an answer, and the wrap-up below.
+            result = await ask(prompt, canWrapUp ? left - WRAP_UP_S : left, { resume: false });
+        } catch (err) {
+            const id = err.details?.sessionId;
+            if (!canWrapUp || !id || !OUT_OF_ROOM.has(err.details.reason)) throw err;
+            log(`${label}: time is nearly up, asking session ${id} for what it has`);
+            if (!ids.includes(id)) ids.push(id);
+            cutShort = true;
+            result = await ask('Your time is up. Hand in your answer now, from what you have already read in this session. Do not look up anything else. Leave out what you are not sure of, and say what you did not get to.',
+                WRAP_UP_S, { label: `${label} (wrap-up)`, resume: id });
+            if (ids.some((x) => x !== id)) throw new SessionError(`${label}: the wrap-up went to another session`);
+        }
         if (!ids.length) ledger.add(undefined, label);
         for (const id of ids) ledger.add(id, label);
         const session = readSession(projectsDir, ids[0]);
         assertNewSession(session, begunAt, label);
         const minutes = Number(((now() - begunAt) / 60000).toFixed(1));
-        sessions.push({ label, id: ids[0], minutes, tools: toolSummary(session) });
-        log(`${label}: done in ${minutes} min, tools ${JSON.stringify(toolSummary(session))}`);
-        return { result, session };
+        sessions.push({ label, id: ids[0], minutes, cutShort, tools: toolSummary(session) });
+        log(`${label}: done in ${minutes} min${cutShort ? ' (cut short)' : ''}, tools ${JSON.stringify(toolSummary(session))}`);
+        return { result, session, cutShort };
     }
     return { step, sessions, limitSeconds: limitMinutes * 60 };
 }
@@ -68,10 +86,11 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
         pr: { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] },
         diff: layout.diff, code: layout.code, projectDocs: layout.projectDocs,
     };
-    const { result: review } = await steps.step('pr-reviewer', 'review', `Review this pull request.\n\n${show({
-        ...base, history: layout.history, outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
+    const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', `Review this pull request.\n\n${show({
+        ...base, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
         'changed files': layout.files.join('\n'), ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
     })}`, { schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * CHECK_SHARE });
+    if (cutShort) review.limits.push('The time for this review ran out before everything was looked at.');
     review.limits.push(...layout.notReviewed.map((f) => `Generated or recorded data, not reviewed: ${f}`));
     if (!review.findings.length) return { review, dropped: [], secondCheck: 'not-needed' };
 
@@ -80,7 +99,7 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     try {
         ({ result: { verdicts } } = await steps.step('pr-checker', 'second check', `Check these findings before they are posted.\n\n${show({ ...base, findings: numbered })}`, { schema: schemaOf('pr-checker') }));
     } catch (err) {
-        if (err.name === 'SessionError' || err.constructor?.name === 'SessionError') throw err;
+        if (err instanceof SessionError) throw err;
         log(`second check failed: ${err.message}`);
         return { review: { ...review, findings: [] }, dropped: numbered, secondCheck: 'failed' };
     }

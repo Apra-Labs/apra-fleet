@@ -62,6 +62,11 @@
       "type": "string",
       "minLength": 1,
       "description": "File with the recent commits of the changed files."
+    },
+    "discussion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File with the reviews and comments already on the pull request."
     }
   }
 }
