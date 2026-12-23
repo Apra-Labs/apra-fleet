@@ -16,7 +16,7 @@ vi.mock('../../src/services/agent-shadow.js', () => ({
 }));
 
 // Integration mock: wraps mockExecCommand and replicates the FLEET_PID extraction logic
-// inline (parsing stdout, calling onPidCaptured) — mirrors what the real
+// inline (parsing stdout, calling onPidCaptured) -- mirrors what the real
 // LocalStrategy/SSH streaming handlers do via the onPidCaptured callback.
 vi.mock('../../src/services/strategy.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/services/strategy.js')>();
@@ -77,7 +77,7 @@ describe('PID lifecycle — integration (T12)', () => {
 
     const first = await executePrompt({ member_id: memberId, prompt: 'first', resume: false, timeout_s: 5 });
     expect(resultText(first)).toContain('failed');
-    // PID stored by execute_prompt — not cleared because the call failed
+    // PID stored by execute_prompt -- not cleared because the call failed
     expect(getStoredPid(memberId)).toBe(1111);
 
     // Second call: PID 1111 must be killed BEFORE writePromptFile and the new spawn

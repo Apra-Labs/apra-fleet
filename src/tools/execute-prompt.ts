@@ -28,7 +28,7 @@ import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
-import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
+import { recoverOrphanedDispatch, probeRemoteProcess } from '../services/orphan-recovery.js';
 import { hasSecretToken } from '../services/secret-token.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
 import { durableOutputPath } from '../os/linux.js';
@@ -610,7 +610,11 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * interactive session pid nor a subprocess pid) is treated as still busy, not
  * as evidence of staleness -- a dispatch that has not reached its pid-capture
  * step yet must never be raced by a concurrent "self-heal" attempt. Only a
- * DEFINITIVE dead-pid reading releases the lock.
+ * DEFINITIVE dead-pid reading releases the lock: the caller then kills the
+ * stored pid, so a wrong reading ends a live run. A remote probe that fails
+ * keeps the member busy until a later one answers. If the member stays
+ * unreachable, the run that holds the lock ends by itself (connection loss,
+ * timeout_s, max_total_s or a stall) and releases it, as does stop_prompt.
  */
 async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<number | undefined> {
   // Interactive sessions are always local (register_member's interactive
@@ -635,10 +639,11 @@ async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<numbe
   // (possibly wedged) channel that produced the stale lock.
   const subprocessPid = getStoredPid(agent.id);
   if (subprocessPid !== undefined) {
-    const alive = agent.agentType === 'local'
-      ? isPidAlive(subprocessPid)
-      : await isRemoteProcessAlive(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
-    if (!alive) return subprocessPid;
+    const state = agent.agentType === 'local'
+      ? (isPidAlive(subprocessPid) ? 'alive' : 'dead')
+      : await probeRemoteProcess(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
+    if (state === 'dead') return subprocessPid;
+    if (state === 'unknown') logWarn('busy_lock', `could not check whether pid=${subprocessPid} still runs on "${agent.friendlyName}" -- keeping the member busy`, agent);
   }
 
   return undefined;
@@ -1217,6 +1222,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     if (running.stopped) throw new LaunchRefusedError('stopped by stop_prompt');
     if (callerCancel?.aborted) throw new LaunchRefusedError('cancelled by the caller');
     if (clearedByStall) throw new LaunchRefusedError('stalled before anything was launched', 'stalled');
+    if (heldByNewerRun()) throw new LaunchRefusedError('a newer run holds the member');
   };
   try {
 

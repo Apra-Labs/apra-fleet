@@ -21,6 +21,8 @@ const member = vi.hoisted(() => ({
   start: null as null | ((command: string, channel: any) => void),
   staged: null as null | string,
   onRemoveStaged: async (): Promise<void> => {},
+  /** What the member answers when asked whether a pid still runs. */
+  probe: 'ALIVE' as 'ALIVE' | 'DEAD' | 'empty output' | 'channel error' | 'timeout',
 }));
 
 vi.mock('ssh2', async () => {
@@ -119,6 +121,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     member.unkillable.clear();
     member.staged = null;
     member.onRemoveStaged = async () => {};
+    member.probe = 'ALIVE';
     member.start = (command, ch) => {
       const out: EventEmitter = kind === 'ssh' ? ch : ch.stdout;
       const proc: Proc = {
@@ -141,7 +144,10 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       if (/kill -9/.test(command)) member.kills.push(command);
       setTimeout(() => {
         if (target && !member.unkillable.has(target.pid)) target.end(137);
-        proc.end(0, command.includes('kill -0') ? 'ALIVE\n' : undefined);
+        if (!command.includes('kill -0')) return proc.end(0);
+        if (member.probe === 'timeout') return;
+        if (member.probe === 'channel error') return proc.error();
+        proc.end(0, member.probe === 'empty output' ? undefined : `${member.probe}\n`);
       }, 0);
     };
     agent = kind === 'ssh'
@@ -158,6 +164,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     inFlightAgents.delete(agent.id);
     runningDispatches.delete(agent.id);
     getStallDetector().remove(agent.id);
+    vi.useRealTimers();
     closeAllConnections();
     if (kind === 'local') fs.rmSync(agent.workFolder, { recursive: true, force: true });
     restoreRegistry();
@@ -351,6 +358,81 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     old.proc.report(PROMPT);
     expect(getStoredPid(agent.id)).toBe(PROMPT_2);
     expect(getStallDetector().getEntry(agent.id)!.sessionId).toBe(entry.sessionId);
+  });
+
+  // Local members are checked with a signal on this host, which cannot fail this way.
+  if (kind === 'ssh') describe('a second dispatch while the first run holds the member', () => {
+    const second = () => executePrompt({ member_id: agent.id, prompt: 'second', resume: false, timeout_s: 60 });
+    const launches = () => member.procs.filter((p) => p.command.includes('--session-id')).length;
+    const reasonOf = (r: any) => r.structuredContent.reason;
+    const failures = ['empty output', 'channel error', 'timeout'] as const;
+
+    it.each(failures)('is refused as busy when the probe fails (%s), and the first run goes on', async (failure) => {
+      const first = await startPrompt();
+      first.proc.report(PROMPT);
+      member.probe = failure;
+      if (failure === 'timeout') vi.useFakeTimers();
+      const refused = second();
+      if (failure === 'timeout') {
+        await vi.advanceTimersByTimeAsync(15_100);
+        vi.useRealTimers();
+      }
+      expect(reasonOf(await refused)).toBe('busy');
+      expect(member.kills).toEqual([]);
+      expect(launches()).toBe(1);
+      expect(getStoredPid(agent.id)).toBe(PROMPT);
+      first.proc.end(0, reply('first done'));
+      expect(resultText(await first.result as any)).toContain('first done');
+      expect(inFlightAgents.has(agent.id)).toBe(false);
+    });
+
+    it('takes over from a process that is DEAD, once a probe says so; the old run launches nothing more', async () => {
+      const first = await startPrompt(); // its process ends, but its channel never closes
+      member.unkillable.add(PROMPT);
+      first.proc.report(PROMPT);
+      for (const failure of ['empty output', 'channel error'] as const) {
+        member.probe = failure;
+        expect(reasonOf(await second())).toBe('busy');
+      }
+      member.probe = 'DEAD';
+      const next = await startPrompt(1);
+      next.proc.report(PROMPT_2);
+      // The failure of the old run would otherwise be retried next to the new one.
+      first.proc.error();
+      const old: any = await first.result;
+      expect(old.structuredContent.isError).toBe(true);
+      expect(resultText(old)).toContain('a newer run holds the member');
+      expect(launches()).toBe(2);
+      expect(killed(PROMPT_2)).toBe(false);
+      expect(getStoredPid(agent.id)).toBe(PROMPT_2);
+      next.proc.end(0, reply('second done'));
+      expect(resultText(await next.result as any)).toContain('second done');
+      expect(inFlightAgents.has(agent.id)).toBe(false);
+    });
+
+    it('is accepted again once an unreachable member has ended the first run, though no probe ever answered', async () => {
+      const first = await startPrompt();
+      first.proc.report(PROMPT);
+      member.probe = 'channel error';
+      expect(reasonOf(await second())).toBe('busy');
+      first.proc.end(undefined as any); // the connection is lost: every channel closes, no exit status
+      expect((await first.result as any).structuredContent.isError).toBe(true);
+      const next = await startPrompt(1);
+      next.proc.end(0, reply('accepted'));
+      expect(resultText(await next.result as any)).toContain('accepted');
+    });
+
+    it('is accepted at once after stop_prompt, though no probe ever answered', async () => {
+      const first = await startPrompt();
+      first.proc.report(PROMPT);
+      member.probe = 'empty output';
+      expect(reasonOf(await second())).toBe('busy');
+      await stopPrompt({ member_id: agent.id });
+      const next = await startPrompt(1);
+      next.proc.end(0, reply('accepted'));
+      expect(resultText(await next.result as any)).toContain('accepted');
+      await first.result;
+    });
   });
 
   it('a failed run leaves no pid behind', async () => {
