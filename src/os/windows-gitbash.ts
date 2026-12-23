@@ -125,7 +125,7 @@ export function pidWrapGitBash(cmd: string): string {
 }
 
 /** Bound for the Windows process-table query in gitBashTreeKill. */
-const WINDOWS_TREE_QUERY_TIMEOUT_S = 4;
+const WINDOWS_TREE_QUERY_TIMEOUT_S = 3;
 
 /**
  * PowerShell -EncodedCommand payload: prints, parents first and separated by
@@ -182,17 +182,34 @@ const WINDOWS_TREE_QUERY = Buffer.from([
  * native parent cannot start its next child either; (5) runs
  * `taskkill //F //T` on every frozen process and `kill -9`s them; (6) runs
  * `taskkill //F //T` on the roots. The freeze and the Windows query are bounded,
- * and every later step runs whatever an earlier one found, so nothing is left
- * frozen. The two progress lines keep a caller with an inactivity timeout from
- * ending the script half way. Nothing outside the roots' descendants is touched. Written for any
- * bash 3.2+ (no associative arrays). The doubled slashes stop MSYS
- * path-mangling the switches; every kill swallows "already gone", and the
- * script ends `true`.
+ * and every later step runs whatever an earlier one found.
+ *
+ * NOT LEAVING THE TREE FROZEN. Ending this script between the first SIGSTOP
+ * and the last kill would leave the tree stopped, holding its files and locks:
+ * - Nobody reads its output any more (server gone, channel closed): PIPE is
+ *   ignored. HUP, INT, QUIT and TERM are caught, and the script carries on.
+ * - It exits early (a failed fork): the EXIT trap `kill -9`s what it stopped,
+ *   using builtins only. An inherited `set -e` or `set -u` is switched off.
+ * - powershell or taskkill is missing or fails: `kill -9` still ends every
+ *   stopped process, though a native program below them may keep running.
+ * - The process the caller started is force-killed (the caller's time bound,
+ *   or Windows ending the server's direct children with it): the work runs in
+ *   a subshell, a separate process that such a kill does not reach.
+ * - The caller's inactivity limit: a progress line after each step keeps it
+ *   from firing.
+ * Not covered: a force-kill (TerminateProcess) of the subshell itself, for
+ * example by a tree kill aimed at this script or by a host shutdown.
+ *
+ * Nothing outside the roots' descendants is touched. Written for any bash 3.2+
+ * (no associative arrays). The doubled slashes stop MSYS path-mangling the
+ * switches; every kill swallows "already gone", and the script ends `true`.
  */
 export function gitBashTreeKill(...pids: number[]): string {
   const roots = pids.map(String);
-  return [
+  const steps = [
+    "set +eu; trap '' PIPE; trap : HUP INT QUIT TERM",
     `_fk_w=" ${roots.join(' ')} "; _fk_s=" "; _fk_z=" "; _fk_u=" "`,
+    `trap 'for _fk_p in $_fk_s; do kill -9 "$_fk_p" 2>/dev/null; done' EXIT`,
     // Freeze: _fk_w holds Windows pids that root the walk, _fk_s the MSYS pids
     // found so far, _fk_z those confirmed stopped, _fk_v the Windows pids,
     // _fk_u the processes with no MSYS parent. MSYS ignores SIGSTOP for those
@@ -217,13 +234,15 @@ export function gitBashTreeKill(...pids: number[]): string {
       + `FLEET_KILL_ROOTS="$_fk_w $_fk_v" $_fk_to powershell -NoProfile -NonInteractive -EncodedCommand ${WINDOWS_TREE_QUERY} 2>/dev/null </dev/null)`,
     'echo queried',
     'case "$_fk_o" in *[!0-9\\ ]*) _fk_o=;; esac',
-    'if [ -n "$_fk_o" ]; then _fk_w="$_fk_w$_fk_o "; _fk_freeze; fi',
+    'if [ -n "$_fk_o" ]; then _fk_w="$_fk_w$_fk_o "; _fk_freeze; fi; echo refrozen',
     'for _fk_p in $_fk_u; do kill -9 "$_fk_p" 2>/dev/null; done',
-    'if [ -n "$_fk_o" ]; then set --; for _fk_x in $_fk_o; do set -- "$@" //PID "$_fk_x"; done; taskkill //F "$@" >/dev/null 2>&1; fi',
-    'set --; for _fk_x in $_fk_v; do set -- "$@" //PID "$_fk_x"; done; if [ $# -gt 0 ]; then taskkill //F //T "$@" >/dev/null 2>&1; fi',
-    'for _fk_p in $_fk_s; do kill -9 "$_fk_p" 2>/dev/null; done',
-    `taskkill //F //T ${roots.map((p) => `//PID ${p}`).join(' ')} >/dev/null 2>&1; true`,
-  ].join('; ');
+    'if [ -n "$_fk_o" ]; then set --; for _fk_x in $_fk_o; do set -- "$@" //PID "$_fk_x"; done; taskkill //F "$@" >/dev/null 2>&1; fi; echo parents',
+    'set --; for _fk_x in $_fk_v; do set -- "$@" //PID "$_fk_x"; done; if [ $# -gt 0 ]; then taskkill //F //T "$@" >/dev/null 2>&1; fi; echo tree',
+    // All ended: clear the list, so the EXIT trap has nothing left to do.
+    'for _fk_p in $_fk_s; do kill -9 "$_fk_p" 2>/dev/null; done; _fk_s=',
+    `taskkill //F //T ${roots.map((p) => `//PID ${p}`).join(' ')} >/dev/null 2>&1`,
+  ];
+  return `( ${steps.join('; ')} ) & wait "$!"; true`;
 }
 
 /**

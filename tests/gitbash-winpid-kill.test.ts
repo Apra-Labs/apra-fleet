@@ -14,6 +14,8 @@ import { pidWrapGitBash, gitBashTreeKill, resolveGitBashPath } from '../src/os/w
 import { getProvider } from '../src/providers/index.js';
 import { isPidAlive } from '../src/utils/pid-helpers.js';
 import { isRemoteProcessAlive } from '../src/services/orphan-recovery.js';
+// @ts-expect-error -- plain .mjs helper shared with the test runners
+import { listProcesses } from '../scripts/msys-leak-guard.mjs';
 
 const claude = getProvider('claude');
 const promptOpts = {
@@ -50,7 +52,7 @@ describe('Git Bash FLEET_PID emit (unit)', () => {
 
   it('killPid walks the MSYS tree, then still ends with the original taskkill /T of the pid', () => {
     expect(gitbash.killPid(4242)).toBe(gitBashTreeKill(4242));
-    expect(gitbash.killPid(4242).endsWith('; taskkill //F //T //PID 4242 >/dev/null 2>&1; true')).toBe(true);
+    expect(gitbash.killPid(4242).endsWith('; taskkill //F //T //PID 4242 >/dev/null 2>&1 ) & wait "$!"; true')).toBe(true);
   });
 });
 
@@ -189,4 +191,87 @@ describe('Git Bash timeout kill by Windows pid (live)', () => {
     },
     90_000,
   );
+});
+
+// The kill stops the tree before it ends it. Whatever ends the kill in between
+// must not leave the tree stopped, holding its files and locks.
+describe('a Git Bash tree kill that is interrupted still ends the tree (live)', () => {
+  let tmp: string | undefined;
+
+  /** Live bash and node processes whose command line names this test's temp dir. */
+  const survivors = () => (listProcesses() as { pid: number; name: string; cmd: string }[])
+    .filter((p) => /^(bash|node)\.exe$/.test(p.name) && p.cmd.includes(path.basename(tmp!)));
+
+  afterEach(() => {
+    if (!tmp) return;
+    for (let i = 0; i < 5; i++) {
+      const left = survivors();
+      if (!left.length) break;
+      for (const p of left) { try { process.kill(p.pid); } catch { /* gone */ } }
+    }
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    tmp = undefined;
+  });
+
+  /** Resolves once `child` has printed a match of `re`. */
+  function printed(child: ChildProcess, re: RegExp): Promise<RegExpExecArray> {
+    return new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`no ${re} in: ${out}`)), 20_000);
+      child.stdout!.on('data', (d: Buffer) => {
+        out += d.toString();
+        const m = re.exec(out);
+        if (m) { clearTimeout(timer); resolve(m); }
+      });
+    });
+  }
+
+  const interruptions: [string, (bash: string, kill: string) => Promise<void>][] = [
+    ['nobody reads its output any more', async (bash, kill) => {
+      const killer = spawn(bash, ['-c', kill], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      killer.stdout!.destroy();
+      killer.stderr!.destroy();
+    }],
+    ['it gets SIGTERM', async (bash, kill) => {
+      const killer = spawn(bash, ['-c', `echo "GROUP:$$"; ${kill}`], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      const group = (await printed(killer, /GROUP:(\d+)\s[^]*frozen/))[1];
+      execFileSync(bash, ['-c', `kill -TERM -- -${group}`], { stdio: 'ignore', windowsHide: true });
+    }],
+    ['the bash that was started for it is force-killed', async (bash, kill) => {
+      // usr\bin\bash.exe is the shell itself; bin\bash.exe is only a launcher.
+      const usrBash = path.join(path.dirname(bash), '..', 'usr', 'bin', 'bash.exe');
+      const killer = spawn(fs.existsSync(usrBash) ? usrBash : bash, ['-c', kill], {
+        windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...process.env, PATH: `${path.dirname(usrBash)};${process.env.PATH}` },
+      });
+      await printed(killer, /frozen/);
+      killer.kill('SIGKILL');
+    }],
+  ];
+
+  for (const [how, interrupt] of interruptions) {
+    it.skipIf(skipReason !== undefined)(`${how}${skipReason ? ` (skipped: ${skipReason})` : ''}`, async () => {
+      const bash = resolveGitBashPath();
+      const gitbash = getOsCommands('windows', 'gitbash');
+      tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-gitbash-interrupted-'));
+      const ready = path.join(tmp, 'ready');
+      // cmd.exe runs node: only the kill's taskkill steps reach that node, so
+      // a kill that ends early and only clears up its own list does not pass.
+      const script = path.join(tmp, 'native.cjs');
+      const batch = path.join(tmp, 'native.cmd');
+      fs.writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'x'); setInterval(() => {}, 1000);`);
+      fs.writeFileSync(batch, `@"${process.execPath}" "${script}"\r\n`);
+      const command = spawn(bash, ['-c', gitbash.wrapPidCapture(`cmd //d //c '${batch}' & while true; do sleep 0.2; done`)], {
+        windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const fleetPid = Number((await printed(command, /^FLEET_PID:(\d+)\r?$/m))[1]);
+      expect(await waitFor(() => fs.existsSync(ready), 20_000)).toBe(true);
+
+      await interrupt(bash, gitbash.killPid(fleetPid));
+
+      // The rest of the kill runs on its own; each look takes about a second.
+      for (let i = 0; i < 15 && survivors().length; i++) await new Promise((r) => setTimeout(r, 500));
+      expect(survivors().map((p) => `${p.pid} ${p.cmd}`)).toEqual([]);
+    }, 90_000);
+  }
 });
