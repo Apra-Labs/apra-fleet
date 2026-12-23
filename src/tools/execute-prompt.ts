@@ -1164,6 +1164,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     if (staleLockPid !== undefined && sameHolder) {
       logWarn('busy_lock', `orphaned busy-lock for "${agent.friendlyName}" -- locked pid=${staleLockPid} is confirmed dead; releasing the stale lock and proceeding with this dispatch instead of rejecting it as busy`, agent);
       inFlightAgents.delete(agent.id);
+      clearStoredPidIf(agent.id, staleLockPid);
       getStallDetector().remove(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
     } else {

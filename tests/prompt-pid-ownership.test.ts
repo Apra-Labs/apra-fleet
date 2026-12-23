@@ -21,6 +21,7 @@ const member = vi.hoisted(() => ({
   start: null as null | ((command: string, channel: any) => void),
   staged: null as null | string,
   onRemoveStaged: async (): Promise<void> => {},
+  onPreflight: async (): Promise<void> => {},
   /** What the member answers when asked whether a pid still runs. */
   probe: 'ALIVE' as 'ALIVE' | 'DEAD' | 'empty output' | 'channel error' | 'timeout',
   /** Commands whose answers wait in `held` until the test releases them. */
@@ -73,7 +74,7 @@ vi.mock('../src/utils/crypto.js', async (importOriginal) => ({
 }));
 vi.mock('../src/services/preflight-check.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/services/preflight-check.js')>()),
-  preflightCheck: async () => ({ ok: true }),
+  preflightCheck: async () => { await member.onPreflight(); return { ok: true }; },
 }));
 vi.mock('../src/services/statusline.js', () => ({ writeStatusline: vi.fn(), readMemberStatus: vi.fn(() => 'idle') }));
 vi.mock('../src/services/agent-provisioner.js', () => ({
@@ -127,6 +128,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     member.unkillable.clear();
     member.staged = null;
     member.onRemoveStaged = async () => {};
+    member.onPreflight = async () => {};
     member.probe = 'ALIVE';
     member.hold = null;
     member.held = [];
@@ -465,6 +467,29 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       next.proc.end(0, reply('second done'));
       expect(resultText(await next.result as any)).toContain('second done');
       expect(inFlightAgents.has(agent.id)).toBe(false);
+    });
+
+    it('takes over from a dead process and keeps the member while it is still in preflight', async () => {
+      const first = await startPrompt(); // its process is dead, but its channel stays open
+      first.proc.report(PROMPT);
+      member.probe = 'DEAD';
+      let pass = () => {};
+      const entered = new Promise<void>((inPreflight) => {
+        member.onPreflight = () => { inPreflight(); return new Promise<void>((r) => { pass = r; }); };
+      });
+      const taker = second();
+      await entered;
+      member.onPreflight = async () => {};
+      const third = second();
+      const early = await Promise.race([third, tick().then(tick).then(() => 'launched instead')]);
+      pass();
+      expect(early).toMatchObject({ structuredContent: { reason: 'busy' } });
+      const next = await waitProc('--session-id', 1);
+      next.report(PROMPT_2);
+      next.end(0, reply('took over'));
+      expect(resultText(await taker as any)).toContain('took over');
+      expect(member.kills).toEqual([]);
+      expect(launches()).toBe(2);
     });
 
     it('takes over for good: the old run launches nothing after the new one has ended', async () => {
