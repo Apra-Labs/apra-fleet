@@ -26,16 +26,25 @@ name: Regression - install/upgrade proof
 # stays false everywhere, so a capped or starved macOS job never cancels the
 # Linux and Windows jobs.
 #
-# Member-host decoupling: member-host-upgrade only needs the WINDOWS installer,
-# so it runs under `if: always() && !cancelled()` and downloads just that one
-# artifact -- a failed or starved macOS (or Linux) build leg no longer skips it.
-# If the Windows build leg produced no artifact it fails with a clear message.
+# macOS decoupling: the macOS installer build and the macOS fresh-install legs
+# are their own jobs (build-installer-macos -> fresh-install-macos). No Linux or
+# Windows job needs a macOS job, so a starved Mac neither skips nor delays them.
+# The macOS legs are skipped when their build did not succeed; the run is still
+# not green, because the failed or cancelled macOS build itself counts. The
+# macOS jobs reuse the steps of the Linux/Windows ones through YAML anchors.
+#
+# fresh-install and member-host-upgrade run under `if: always() && !cancelled()`
+# and each leg downloads just its own artifact, so a failed Windows build does
+# not skip the Linux legs or the other way round. A leg whose build produced no
+# artifact fails with a clear message.
 #
 # macOS retry: a job that never got a runner is not covered by timeout-minutes
 # (the cap only starts counting once a runner picks the job up), and a cap that
 # fires just fails the job. So a separate workflow, regression-macos-retry.yml,
 # listens for this workflow completing and, ONCE (run_attempt 1), reruns the
-# failed jobs when every failed or cancelled job ran on macOS. Limitation, stated
+# failed jobs when every failed or cancelled job ran on macOS. Rerunning a
+# failed macOS build also runs the macOS legs that were skipped with it.
+# Limitation, stated
 # honestly: a starved job still sits in the queue for as long as GitHub leaves
 # it there (up to the 24 hour queue limit) before the run completes and the
 # retry can fire; the retry shortens the recovery, not the wait.
@@ -66,18 +75,15 @@ jobs:
         include:
           - os: ubuntu-latest
             binary: apra-fleet-installer-linux-x64
-          - os: macos-15
-            binary: apra-fleet-installer-darwin-arm64
           # windows-2022 (VS 17), not windows-latest (VS 18): node-gyp can't
           # detect VS 18. Same pin as ci.yml build-binary.
           - os: windows-2022
             binary: apra-fleet-installer-win-x64.exe
     runs-on: ${{ matrix.os }}
-    # Explicit cap: a starved macOS runner must not hold the nightly open.
     timeout-minutes: 45
     # Build steps mirror .github/actions/build-installer, which ci.yml ships with
     # (same actions and versions).
-    steps:
+    steps: &build-installer-steps
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
@@ -135,24 +141,38 @@ jobs:
           path: dist/${{ matrix.binary }}
           retention-days: 7
 
-  fresh-install:
-    name: fresh-install (${{ matrix.os }}, pass ${{ matrix.pass }})
-    needs: build-installer
+  build-installer-macos:
+    name: build-installer (${{ matrix.os }}, ${{ matrix.binary }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022, macos-15]
+        include:
+          - os: macos-15
+            binary: apra-fleet-installer-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    # Explicit cap: a stuck macOS job must not hold the nightly open.
+    timeout-minutes: 45
+    steps: *build-installer-steps
+
+  fresh-install:
+    name: fresh-install (${{ matrix.os }}, pass ${{ matrix.pass }})
+    needs: build-installer
+    # Each leg runs whenever its own installer exists (checked after the
+    # download step below), whatever happened to the other OS's build.
+    if: always() && !cancelled()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
         pass: [A, B, U, U2]
         include:
           - os: ubuntu-latest
             binary: apra-fleet-installer-linux-x64
-          - os: macos-15
-            binary: apra-fleet-installer-darwin-arm64
           - os: windows-2022
             binary: apra-fleet-installer-win-x64.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    steps:
+    steps: &fresh-install-steps
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
@@ -166,10 +186,19 @@ jobs:
           node-version: 22.x
 
       - name: Download installer
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: regression-${{ matrix.binary }}
           path: candidate
+
+      - name: Require the installer artifact
+        shell: bash
+        run: |
+          if [ ! -f "candidate/${{ matrix.binary }}" ]; then
+            echo "::error::fresh-install needs the artifact regression-${{ matrix.binary }} from the build-installer ${{ matrix.os }} leg, and it is missing (that leg failed or was skipped, or the download failed); nothing was tested."
+            exit 1
+          fi
 
       - name: Make installer executable
         if: runner.os != 'Windows'
@@ -235,6 +264,24 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # No `if:` on purpose: without a macOS installer these legs are skipped and
+  # the macOS build job alone makes the run red, which keeps every failed job a
+  # macOS one for regression-macos-retry.yml.
+  fresh-install-macos:
+    name: fresh-install (macos-15, pass ${{ matrix.pass }})
+    needs: build-installer-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+        pass: [A, B, U, U2]
+        include:
+          - os: macos-15
+            binary: apra-fleet-installer-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps: *fresh-install-steps
+
   # Member-host upgrade coverage: replace-full and rollback from the latest
   # release on a member reached over SSH (Windows OpenSSH + Git Bash), with and
   # without a fleet-sprint supervisor running. Disposable windows-2022 VM only:
@@ -242,7 +289,7 @@ jobs:
   member-host-upgrade:
     name: member-host-upgrade (windows-2022)
     needs: build-installer
-    # Independent of the macOS/Linux build legs: runs whenever the Windows leg
+    # Independent of the Linux build leg: runs whenever the Windows leg
     # produced its artifact (checked in the download step below).
     if: always() && !cancelled()
     runs-on: windows-2022
