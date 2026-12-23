@@ -71,7 +71,7 @@ function firstLine(stream) {
 // apra-fleet-ou7.1: bounded poll (never a single long sleep) for a log
 // file's content to include `marker` -- the child writes it asynchronously
 // after spawn, so a single immediate read can race it.
-async function waitForFileContent(filePath, marker, { timeoutMs = 3000, intervalMs = 25 } = {}) {
+async function waitForFileContent(filePath, marker, { timeoutMs = 20_000, intervalMs = 25 } = {}) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
         let content = '';
@@ -96,6 +96,16 @@ function isAlive(pid) {
         return true;
     } catch {
         return false;
+    }
+}
+
+/** Bounded wait for a killed pid to be gone: the OS reaps it some time after the signal. */
+async function waitForGone(pid, what, limitMs = 20_000) {
+    const deadline = Date.now() + limitMs;
+    while (isAlive(pid)) {
+        if (Date.now() >= deadline) assert.fail(`${what} (pid ${pid}) still alive ${limitMs}ms after SIGKILL`);
+        // eslint-disable-next-line no-await-in-loop -- intentional bounded poll
+        await sleep(20);
     }
 }
 
@@ -691,8 +701,7 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
             assert.equal(isAlive(pid), true, 'sprint child must survive its supervisor being SIGKILLed');
 
             process.kill(pid, 'SIGKILL');
-            await sleep(100);
-            assert.equal(isAlive(pid), false, 'sanity check: our own cleanup kill worked');
+            await waitForGone(pid, 'the sprint child we killed for cleanup');
 
             // apra-fleet-ou7.1 acceptance criterion: the log file survives the
             // crash/kill (it was never owned by the now-dead child's lifetime --
@@ -740,9 +749,9 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
 
             process.kill(pids[0], 'SIGKILL');
             killedOwn.add(pids[0]);
-            await sleep(300);
+            await waitForGone(pids[0], 'the killed sibling');
+            await sleep(300); // time for a wrongly linked sibling to go down too
 
-            assert.equal(isAlive(pids[0]), false);
             assert.equal(isAlive(pids[1]), true, 'killing one sibling must not affect the other');
         } finally {
             for (const pid of pids) {

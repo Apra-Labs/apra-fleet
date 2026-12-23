@@ -48,9 +48,11 @@ function startSseServer() {
     });
 }
 
-test('persistent GET stream reconnects after dying instead of emitting close', async () => {
+test('persistent GET stream reconnects after dying instead of emitting close', async (t) => {
     const { url, getCountRef, destroy } = await startSseServer();
     const transport = new StreamableHttpTransport(url);
+    // Also on a failed assertion: an open server would keep this file running.
+    t.after(() => { transport.stop(); destroy(); });
 
     let closed = false;
     let errored = null;
@@ -61,9 +63,14 @@ test('persistent GET stream reconnects after dying instead of emitting close', a
     await transport.start();
     await ready;
 
-    // Give the first stream time to die (50ms) plus the ~1s reconnect
-    // backoff, then confirm a SECOND GET arrived and no close/error fired.
-    await new Promise((r) => setTimeout(r, 1800));
+    // The first stream dies after 50ms and the reconnect backs off for ~1s:
+    // wait for the SECOND GET, then confirm no close/error fired.
+    const deadline = Date.now() + 20_000;
+    while (getCountRef() < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+    }
+    // A close or error emitted alongside the reconnect still has to show up.
+    await new Promise((r) => setTimeout(r, 200));
 
     assert.ok(getCountRef() >= 2, `expected the transport to reopen the GET stream after it died, got ${getCountRef()} GET(s)`);
     assert.strictEqual(closed, false, 'transport must NOT emit close when the persistent stream dies and reconnects');
@@ -73,5 +80,4 @@ test('persistent GET stream reconnects after dying instead of emitting close', a
     const closeEvt = new Promise((resolve) => transport.on('close', resolve));
     transport.stop();
     await closeEvt;
-    destroy();
 });

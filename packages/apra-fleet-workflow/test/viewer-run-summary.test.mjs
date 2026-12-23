@@ -46,6 +46,22 @@ function httpGetJson(port, urlPath) {
     });
 }
 
+// One-shot events reach only the SSE clients the viewer has registered. It
+// registers a client in the same call that receives the GET /events request, so
+// wait for that request (setImmediate: until its handlers have all run).
+function sseClientRegistered(server) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the viewer received no GET /events request within 20000ms')), 20_000);
+        const onRequest = (req) => {
+            if (req.url !== '/events') return;
+            clearTimeout(timer);
+            server.off('request', onRequest);
+            setImmediate(resolve);
+        };
+        server.on('request', onRequest);
+    });
+}
+
 async function withViewer(extensions, fn) {
     const wf = new EventEmitter();
     const server = createDashboardViewer(wf, {
@@ -58,7 +74,7 @@ async function withViewer(extensions, fn) {
     });
     await new Promise((r) => server.listening ? r() : server.once('listening', r));
     try {
-        return await fn(wf, server.address().port);
+        return await fn(wf, server.address().port, server);
     } finally {
         await new Promise((r) => server.close(() => r()));
         // Let any pending debounced state write land before afterEach
@@ -203,8 +219,9 @@ describe('viewer run summary (GET /state?summary=1)', () => {
         const warnings = [];
         console.warn = (...a) => { warnings.push(a.join(' ')); };
         try {
-            await withViewer([ext], async (wf, port) => {
+            await withViewer([ext], async (wf, port, server) => {
                 wf.emit('state', { namespace: 'x', data: { items: [1, 2] } });
+                const registered = sseClientRegistered(server);
                 // The SSE response headers are only flushed on the first
                 // broadcast, so subscribe without awaiting the response.
                 let req;
@@ -218,8 +235,7 @@ describe('viewer run summary (GET /state?summary=1)', () => {
                     });
                     req.on('error', reject);
                 });
-                // Give the server a moment to register the SSE client.
-                await new Promise((r) => setTimeout(r, 100));
+                await registered;
                 shouldThrow = true;
                 assert.doesNotThrow(() => wf.emit('state', { namespace: 'x', data: { items: [1, 2, 3, 4] } }));
                 const buf = await got;
@@ -404,9 +420,10 @@ describe('viewer run summary (GET /state?summary=1)', () => {
 
         test('server frame payload.summary equals the /state?summary=1 entry; null without an extension', async () => {
             const { ext } = fakeExtension();
-            await withViewer([ext], async (wf, port) => {
+            await withViewer([ext], async (wf, port, server) => {
+                const registered = sseClientRegistered(server);
                 const cap = captureStateFrame(port);
-                await new Promise((r) => setTimeout(r, 100));
+                await registered;
                 const data = { items: [1, 2, 3] };
                 wf.emit('state', { namespace: 'x', data });
                 const frame = await cap.got;
@@ -416,8 +433,9 @@ describe('viewer run summary (GET /state?summary=1)', () => {
                 assert.strictEqual(frame.payload.namespace, 'x');
                 assert.deepStrictEqual(frame.payload.data, data);
 
+                const registered2 = sseClientRegistered(server);
                 const cap2 = captureStateFrame(port);
-                await new Promise((r2) => setTimeout(r2, 100));
+                await registered2;
                 wf.emit('state', { namespace: 'nope', data: { k: 1 } });
                 const frame2 = await cap2.got;
                 cap2.close();
