@@ -52,7 +52,7 @@ describe('Inactivity timer — integration (T13)', () => {
     const member = makeTestLocalAgent({ workFolder: WORK_DIR });
     const strategy = getStrategy(member);  // local → real LocalStrategy
 
-    // Prints 3 times every 100 ms — inactivity gap stays far below the limit,
+    // Prints 3 times every 100 ms - inactivity gap stays far below the limit,
     // which also has to cover the shell's own start
     const cmd = process.platform === 'win32'
       ? 'for ($i=0; $i -lt 3; $i++) { Start-Sleep -Milliseconds 100; Write-Output "tick" }'

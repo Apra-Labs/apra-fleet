@@ -64,8 +64,9 @@ test('persistent GET stream reconnects after dying instead of emitting close', a
     await ready;
 
     // The first stream dies after 50ms and the reconnect backs off for ~1s:
-    // wait for the SECOND GET, then confirm no close/error fired.
-    const deadline = Date.now() + 20_000;
+    // wait for the SECOND GET, then confirm no close/error fired. The limit stays
+    // below the 15 s maximum backoff, so a wrong first backoff still fails here.
+    const deadline = Date.now() + 10_000;
     while (getCountRef() < 2 && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 20));
     }
