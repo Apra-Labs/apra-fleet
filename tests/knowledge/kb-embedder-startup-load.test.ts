@@ -15,7 +15,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SqliteProvider } from '../../src/services/knowledge/sqlite-provider.js';
+import { SqliteProvider, QUERY_EMBED_DEADLINE_MS } from '../../src/services/knowledge/sqlite-provider.js';
 import {
   Embedder,
   embedderRetryDelayMs,
@@ -129,7 +129,9 @@ describe('restart on a KB that already has vectors', () => {
       // No capture: a KB read kicks the queue's run, which starts the load on its own.
       const started = Date.now();
       await p.query({ query: PARAPHRASE, confidence: ['CONFIRMED', 'INFERRED', 'UNVERIFIED'], limit: 10 });
-      expect(Date.now() - started).toBeLessThan(1000);
+      // Under the query-embedding deadline: a read that waited for the held
+      // load would take at least that long; anything shorter is runner noise.
+      expect(Date.now() - started).toBeLessThan(QUERY_EMBED_DEADLINE_MS - 1000);
       await settle(() => factory.mock.calls.length === 1);
       expect(e.state.state).toBe('loading');
 

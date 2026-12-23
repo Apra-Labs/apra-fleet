@@ -132,7 +132,9 @@ describe('KB vectors (integration)', () => {
     let timer: NodeJS.Timeout | undefined;
     const raced = await Promise.race([
       pending.then(() => 'captured'),
-      new Promise<string>(r => { timer = setTimeout(() => r('still waiting'), 1500); }),
+      // The embedder is held until release(): a capture that waited for it
+      // would never resolve, so a generous cap only absorbs a slow runner.
+      new Promise<string>(r => { timer = setTimeout(() => r('still waiting'), 10_000); }),
     ]);
     clearTimeout(timer);
     expect(raced).toBe('captured');

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
@@ -24,7 +24,9 @@ import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 // POSIX only: the fake git is an sh script.
 const TOKEN = 'NOT_A_REAL_KEY';
 const REPO = 'github.com/example/slow-git';
-const SLOW_MS = 1000;
+// Under git's own 3 s timeout with room for the real git behind the sleep,
+// and long enough that two local requests finish well inside it.
+const SLOW_MS = 1500;
 
 interface Seen { commit?: string }
 const seen: Seen[] = [];
@@ -82,7 +84,8 @@ beforeEach(() => {
   fs.writeFileSync(path.join(binDir, 'git'), [
     '#!/bin/sh',
     'mode=$(cat "$FAKE_GIT_MODE_FILE" 2>/dev/null)',
-    `case "$mode" in slow) sleep ${SLOW_MS / 1000};; fail) exit 1;; hang) sleep 4;; esac`,
+    // hang outlasts git's 3 s timeout by far, so a request that waited for it is plain.
+    `case "$mode" in slow) sleep ${SLOW_MS / 1000};; fail) exit 1;; hang) sleep 10;; esac`,
     `exec "${real}" "$@"`,
     '',
   ].join('\n'), { mode: 0o755 });
@@ -103,9 +106,12 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 }, GIT_HEAVY_TIMEOUT_MS);
 
-async function withProvider(ttlMs: number, body: (p: HttpKbProvider) => Promise<void>): Promise<void> {
+async function withProvider(
+  commitOf: () => string | undefined | Promise<string | undefined>,
+  body: (p: HttpKbProvider) => Promise<void>,
+): Promise<void> {
   const provider = new HttpKbProvider(baseUrl, TOKEN, {
-    repository: { remote: REPO, commitOf: headCommitReader(repo, ttlMs) },
+    repository: { remote: REPO, commitOf },
   });
   await provider.init();
   try {
@@ -118,43 +124,52 @@ async function withProvider(ttlMs: number, body: (p: HttpKbProvider) => Promise<
 describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not block KB HTTP requests', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('keeps the event loop responsive, serves the stale commit during the refresh, then the new one', async () => {
     const first = realGit(repo, 'rev-parse', 'HEAD');
-    await withProvider(0, async provider => {
-      await provider.query({ query: 'x' });
-      expect(seen.map(s => s.commit)).toEqual([first]);
-      // The first request also read the server capabilities (a second header
-      // computation); let any refresh that started behind it settle.
-      await new Promise(resolve => setTimeout(resolve, 300));
+    // A long TTL, passed by moving only the Date clock: the first request (and
+    // its capabilities read) can start no background refresh that might land
+    // after the commit below, and the refresh under test starts exactly when
+    // the clock moves. Timers stay real; elapsed times use performance.now().
+    const ttlMs = 60_000;
+    const commitOf = headCommitReader(repo, ttlMs);
+    try {
+      await withProvider(commitOf, async provider => {
+        await provider.query({ query: 'x' });
+        expect(seen.map(s => s.commit)).toEqual([first]);
 
-      realGit(repo, 'commit', '-q', '--allow-empty', '-m', 'two');
-      const second = realGit(repo, 'rev-parse', 'HEAD');
-      setMode('slow');
+        realGit(repo, 'commit', '-q', '--allow-empty', '-m', 'two');
+        const second = realGit(repo, 'rev-parse', 'HEAD');
+        setMode('slow');
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ttlMs * 2 });
 
-      // TTL 0: this request starts a background refresh through the slow git.
-      const t0 = Date.now();
-      const timer = new Promise<number>(resolve => setTimeout(() => resolve(Date.now() - t0), 0));
-      const during = provider.query({ query: 'x' });
-      const during2 = provider.query({ query: 'x' });
-      const timerDelay = await timer;
-      // A git read on the event loop would hold this 0 ms timer for the whole
-      // SLOW_MS sleep; anything shorter is scheduling noise (CPU contention
-      // from parallel test files alone has delayed timers by 200 ms+).
-      expect(timerDelay).toBeLessThan(SLOW_MS);
-      await Promise.all([during, during2]);
-      // Both requests, made while the refresh was in flight, carry the old commit,
-      // and neither waited for the slow git.
-      expect(Date.now() - t0).toBeLessThan(SLOW_MS);
-      expect(seen.map(s => s.commit)).toEqual([first, first, first]);
+        // Past the TTL: this request starts a background refresh through the slow git.
+        const t0 = performance.now();
+        const timer = new Promise<number>(resolve => setTimeout(() => resolve(performance.now() - t0), 0));
+        const during = provider.query({ query: 'x' });
+        const during2 = provider.query({ query: 'x' });
+        const timerDelay = await timer;
+        // A git read on the event loop would hold this 0 ms timer for the whole
+        // SLOW_MS sleep; anything shorter is scheduling noise (CPU contention
+        // from parallel test files alone has delayed timers by 200 ms+).
+        expect(timerDelay).toBeLessThan(SLOW_MS);
+        await Promise.all([during, during2]);
+        // Both requests, made while the refresh was in flight, carry the old commit,
+        // and neither waited for the slow git.
+        expect(performance.now() - t0).toBeLessThan(SLOW_MS);
+        expect(seen.map(s => s.commit)).toEqual([first, first, first]);
 
-      await new Promise(resolve => setTimeout(resolve, SLOW_MS + 700));
-      setMode('fast');
-      await provider.query({ query: 'x' });
-      expect(seen[3].commit).toBe(second);
-    });
-  }, 15_000);
+        // Wait for the slow refresh itself to land, not a fixed time.
+        await vi.waitFor(() => expect(commitOf()).toBe(second), { timeout: 10_000, interval: 50 });
+        setMode('fast');
+        await provider.query({ query: 'x' });
+        expect(seen[3].commit).toBe(second);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
 
   it('omits the header, and the request still succeeds, when git fails', async () => {
     setMode('fail');
-    await withProvider(0, async provider => {
+    await withProvider(headCommitReader(repo, 0), async provider => {
       const result = await provider.query({ query: 'x' });
       expect(result).toBeDefined();
     });
@@ -165,11 +180,12 @@ describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not blo
   it('omits the header, and the request still succeeds, when the first read times out', async () => {
     setMode('hang');
     const t0 = Date.now();
-    await withProvider(0, async provider => {
+    await withProvider(headCommitReader(repo, 0), async provider => {
       const result = await provider.query({ query: 'x' });
       expect(result).toBeDefined();
     });
-    expect(Date.now() - t0).toBeLessThan(3900);
+    // git's 3 s timeout ends the read; the hung git itself would take 10 s.
+    expect(Date.now() - t0).toBeLessThan(9000);
     expect(seen).toHaveLength(1);
     expect(seen[0].commit).toBeUndefined();
   }, 15_000);

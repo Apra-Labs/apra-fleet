@@ -361,7 +361,20 @@ describe('kb-setup (real CLI)', () => {
       await setSecret();
       expect(lastJson(await cli(['kb-setup', '--remote', kb.url, '--token-ref', NAME]))).toEqual({ kbSetup: 'written', previous: 'missing', verification: 'verified' });
       fs.writeFileSync(tokenFile, `${TOKEN}-rotated`);
-      await new Promise((r) => setTimeout(r, 600));
+      // Wait until the server has re-read the file (it polls it) and refuses
+      // the old token, instead of guessing how long that takes.
+      const oldTokenStatus = () => new Promise<number>((resolve) => {
+        const req = http.get(`${kb.url}/api/kb/query?query=zz`, { headers: { Authorization: `Bearer ${TOKEN}` } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        });
+        req.on('error', () => resolve(0));
+      });
+      // Polled every 250 ms for at most 15 s: well under the server's 100
+      // requests a minute rate limit.
+      const rotatedBy = Date.now() + 15_000;
+      while ((await oldTokenStatus()) !== 401 && Date.now() < rotatedBy) await new Promise((r) => setTimeout(r, 250));
+      expect(await oldTokenStatus()).toBe(401);
       expect(lastJson(await cli(['kb-setup', '--remote', kb.url, '--token-ref', NAME]))).toEqual({ kbSetup: 'unchanged', verification: 'rejected' });
     } finally {
       await kb.stop();
