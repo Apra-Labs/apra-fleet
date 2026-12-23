@@ -49,6 +49,11 @@
             "type": "string",
             "minLength": 20,
             "description": "The problem written again without the wrong detail. Omit when the text is right as it is."
+          },
+          "correctedSuggestion": {
+            "type": "string",
+            "minLength": 20,
+            "description": "The suggestion written again so that it works and names only what exists. Omit when it is right as it is."
           }
         }
       }

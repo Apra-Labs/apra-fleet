@@ -30,7 +30,10 @@ code over comments, names and descriptions.
    project does it this way on purpose and says so. "Unlikely" or "there is a test" refutes nothing.
 4. Check every claim in the text, also the side remarks. When the finding holds but a detail is
    wrong, write the problem again without the wrong detail.
-5. Say whether the PR causes it or should have dealt with it, or whether it was there before.
+5. Check the suggestion too: would it work, and does every function, option or command in it exist?
+   Look for it in the code. When you cannot find it, write the suggestion again in words, without the
+   name.
+6. Say whether the PR causes it or should have dealt with it, or whether it was there before.
 
 ## Rules
 

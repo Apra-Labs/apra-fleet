@@ -197,9 +197,9 @@ describe('pr-reviewer sessions and tools', () => {
         await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /another session/);
     });
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding({ title: 'A' }), finding({ title: 'B' }), finding({ title: 'C' })]), { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected' }] }] });
+        const m = fakeMember({ answers: [reviewOf([finding({ title: 'A' }), finding({ title: 'B' }), finding({ title: 'C' })]), { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] }] });
         const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
-        assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.confidence]), [['C', 'Corrected', 'low']]);
+        assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
         assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']);
     });
     test('findings that could not be checked are not shown', async () => {

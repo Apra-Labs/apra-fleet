@@ -213,6 +213,8 @@ that looks deliberate belongs in Step 3.
 - NEVER write to the knowledge bank or rebuild the code index: no `kb_capture`, no
   `code_reindex`, nor any other tool that changes them
 - NEVER report a finding without a file, a line and how it goes wrong in practice
+- NEVER name a function, option or command in a suggestion unless you saw it in the code or the docs.
+  Say in words what it should do instead
 - NEVER invent findings to look thorough -- "no issues found" is a good answer
 - NEVER accuse anyone or guess at their motives
 - NEVER raise personal taste, or anything a formatter would catch

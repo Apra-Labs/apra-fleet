@@ -109,7 +109,7 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     for (const { number, ...finding } of numbered) {
         const v = byNumber.get(number);
         if (!v || v.verdict === 'refuted') { dropped.push({ ...finding, verdict: v ?? null }); continue; }
-        kept.push({ ...finding, problem: v.correctedProblem ?? finding.problem, confidence: v.verdict === 'confirmed' ? finding.confidence : 'low', causedByPr: v.causedByPr });
+        kept.push({ ...finding, problem: v.correctedProblem ?? finding.problem, suggestion: v.correctedSuggestion ?? finding.suggestion, confidence: v.verdict === 'confirmed' ? finding.confidence : 'low', causedByPr: v.causedByPr });
     }
     return { review: { ...review, findings: kept }, dropped, secondCheck: 'done' };
 }
