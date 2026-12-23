@@ -21,6 +21,7 @@ import {
   type CloudSecretSyncDeps,
   type CloudSecretSyncHandle,
 } from '../src/services/cloud-secret-sync.js';
+import { defaultMemberFolder } from '../src/services/cloud-device.js';
 import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, type DeviceUploader } from '../src/services/cloud-device-upload.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { readUploadState, writeUploadState, emptyUploadState } from '../src/services/cloud-upload-state.js';
@@ -1137,20 +1138,77 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
   });
 
-  it('a device joined with the switch off and switched on later: the default member is linked by its folder', async () => {
-    // Join wrote no cloudMember; the cloud made its default member for this folder.
-    agents = [localAgent('main')];
-    expect(agents[0].cloudMember).toBeUndefined();
-    cloud.members.set('m-default', { id: 'm-default', friendlyName: 'default', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
-    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
-    await start();
-    expect(agents[0].cloudMember).toEqual({ id: 'm-default', deviceId: FAKE_DEVICE });
+  describe('a device joined with the switch off and switched on later', () => {
+    const defaultRow = (over: object = {}) => ({ id: 'm-default', friendlyName: 'box-default', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, llmProvider: 'none', isDefault: true, ...over });
+    const posts = () => cloud.writes.filter((w) => w.route === 'members' && w.method === 'POST');
+
+    it.each(['claude', undefined, 'none'])('the local member in the default folder (llmProvider %s) is linked to the default member, none is added', async (llmProvider) => {
+      agents = [localAgent('main', { llmProvider } as Partial<Agent>)];
+      cloud.members.set('m-default', defaultRow());
+      await start();
+      expect(agents[0].cloudMember).toEqual({ id: 'm-default', deviceId: FAKE_DEVICE });
+      expect([...cloud.members.keys()]).toEqual(['m-default']);
+      expect(posts()).toHaveLength(0);
+      await restart();
+      expect(posts()).toHaveLength(0);
+    });
+
+    it('a default member of another device in the same folder is never linked', async () => {
+      agents = [localAgent('main')];
+      cloud.members.set('m-default', defaultRow({ deviceId: 'dev-other' }));
+      await start();
+      expect(posts()).toHaveLength(1);
+      expect(agents[0].cloudMember!.id).not.toBe('m-default');
+    });
+
+    it('a second cloud member of this device in the folder: no guess, not linked', async () => {
+      agents = [localAgent('main')];
+      cloud.members.set('m-default', defaultRow());
+      cloud.members.set('m-llm', defaultRow({ id: 'm-llm', friendlyName: 'console-made', llmProvider: 'claude', isDefault: false }));
+      await start();
+      expect(agents[0].cloudMember).toBeUndefined();
+    });
+
+    it('two local members in the folder: neither is linked to the default member', async () => {
+      const workFolder = path.join(tmp, 'shared-default');
+      agents = [localAgent('a', { workFolder } as Partial<Agent>), localAgent('b', { workFolder } as Partial<Agent>)];
+      cloud.members.set('m-default', defaultRow());
+      await start();
+      expect(agents.map((x) => x.cloudMember?.id)).not.toContain('m-default');
+    });
+
+    it('a default member another local member already holds is not taken over', async () => {
+      agents = [localAgent('main'), localAgent('moved', { cloudMember: { id: 'm-default', deviceId: FAKE_DEVICE } } as Partial<Agent>)];
+      cloud.members.set('m-default', defaultRow());
+      await start();
+      expect(agents[1].cloudMember!.id).toBe('m-default');
+      expect(agents[0].cloudMember!.id).not.toBe('m-default');
+    });
+
+    it('a member in the folder that is not the default one is not linked before the cloud refuses it', async () => {
+      agents = [localAgent('main')];
+      cloud.members.set('m-x', defaultRow({ id: 'm-x', isDefault: false }));
+      await start();
+      expect(posts()).toHaveLength(1);
+      expect(agents[0].cloudMember!.id).not.toBe('m-x');
+    });
+
+    it('the member list cannot be read: the member in the default folder waits, others are sent; linked once it can', async () => {
+      agents = [localAgent('main', { workFolder: defaultMemberFolder() } as Partial<Agent>), localAgent('other')];
+      cloud.members.set('m-default', defaultRow());
+      cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 503, code: 'internal' });
+      await start();
+      expect(posts().map((w) => w.body.friendlyName)).toEqual(['other']);
+      expect(agents[0].cloudMember).toBeUndefined();
+      await handle!.pull();
+      expect(agents[0].cloudMember).toEqual({ id: 'm-default', deviceId: FAKE_DEVICE });
+      expect(posts()).toHaveLength(1);
+    });
   });
 
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
-    cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder });
-    cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'folder_taken' });
+    cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, llmProvider: 'claude' });
     await start();
     expect(rec().cloudId).toBe('m-f');
   });

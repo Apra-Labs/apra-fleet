@@ -286,9 +286,12 @@ the next pull tries again.
   to members are denied to it (reported once in the fleet log). Members linked before ids were
   stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
   request; a cloud id that several local members claim links none of them (reported).
-- With `cloud.deviceSync` on, `apra-fleet join` links the workspace's default member to the one local member in the default
-  member folder right away (several there: none, said at join). Devices joined earlier, or with the switch off, link it by
-  work folder at the sync.
+- With `cloud.deviceSync` on, `apra-fleet join` links the workspace's default member to the one
+  local member in the default member folder right away (several there: none, said at join). Devices
+  joined earlier, or with the switch off, link it at the sync: before a local member is sent, it is
+  linked to this device's default member when that is the only cloud member of this device in its
+  work folder and no other local member uses the folder. If the member list cannot be read, a
+  member in the default member folder waits for the next pull instead of being sent.
 - `cloud-upload-state.json` records the device and workspace it belongs to; after a re-join to
   another device or workspace the upload starts over from an empty state.
 - A re-join while an upload is running stops it: nothing more is sent to the earlier workspace, no

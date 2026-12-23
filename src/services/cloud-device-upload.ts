@@ -19,6 +19,9 @@
  *    read from GET /v1/ws/{id}/bootstrap (members of THIS device matched by
  *    work folder, never by name; exactly one match that no other local
  *    member holds, or nothing, logged).
+ *    The default member made at join has no LLM, and a folder holds one
+ *    member with and one without, so a member with an LLM is not refused
+ *    there: it is matched before it is sent (defaultRowFor).
  *  - Member identity: the cloud id goes on the local member record
  *    (Agent.cloudMember, with the device id) and in the upload state, keyed
  *    by the local member id. Everything after that keys on it: a rename is
@@ -70,6 +73,7 @@ import type { Agent } from '../types.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
 import { sameJoin } from './cloud-joined.js';
+import { defaultMemberFolder } from './cloud-device.js';
 import { isCredentialRefusal, logSafe, readJsonCappedResult, type CappedReadFailure } from './cloud-http.js';
 import {
   cloudUploadStatePath,
@@ -143,7 +147,7 @@ const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
 
 /** A member of THIS device as the cloud's bootstrap lists it. */
-interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null }
+interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null; isDefault: boolean }
 
 const TAKEN_CODES = new Set(['name_taken', 'folder_taken', 'name_taken_on_device']);
 
@@ -455,7 +459,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (o.deviceId !== c.deviceId || typeof o.id !== 'string') continue;
       const name = typeof o.friendlyName === 'string' ? o.friendlyName : typeof o.name === 'string' ? o.name : null;
       const folder = typeof o.workFolder === 'string' ? o.workFolder : typeof o.folder === 'string' ? o.folder : null;
-      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null });
+      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null, isDefault: o.isDefault === true });
     }
     cloudMembers = mine;
     cloudMembersStale = false;
@@ -544,6 +548,23 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     return true;
   }
 
+  /**
+   * The cloud's default member (made at join, always without an LLM) for a
+   * local member not sent yet: the one cloud member of this device in its work
+   * folder, when that is the default one, no other local member uses the
+   * folder and none holds the row. The cloud does not refuse a member with an
+   * LLM in that folder (a folder holds one of each kind), so sending it would
+   * make a second member. Null: not that case, the member is sent.
+   */
+  function defaultRowFor(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], a: Agent): CloudMemberRow | null {
+    if (a.agentType !== 'local' || !a.workFolder) return null;
+    const want = folderKey(a.workFolder);
+    if (agents.some((o) => o.id !== a.id && o.agentType === 'local' && o.workFolder && folderKey(o.workFolder) === want)) return null;
+    const hits = (cloudMembers ?? []).filter((m) => m.folder !== null && folderKey(m.folder) === want);
+    if (hits.length !== 1 || !hits[0].isDefault || agents.some((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id)) return null;
+    return hits[0];
+  }
+
   async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, localId: string) => void): Promise<UploadOutcome> {
     const pass = { read: false };
     findConflicts(c, state, agents);
@@ -580,6 +601,25 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const rec = state.members[a.id];
       // A linked member is never sent or matched again: a rename keeps its link.
       if (linkOf(c, state, a) || (rec && rec.sig === sig)) continue;
+      if (a.agentType === 'local') {
+        if ((cloudMembersStale || cloudMembers === null) && !pass.read) {
+          pass.read = true;
+          await readCloudMembers(c);
+          if (throttledThisPass) return 'throttled';
+        }
+        const row = defaultRowFor(c, state, agents, a);
+        if (row) {
+          link(c, state, a, sig, row.id, memberAdded, row.name !== null && row.version !== null ? { name: row.name, version: row.version } : undefined);
+          deps.log(`cloud upload: member ${a.friendlyName} is the workspace's default member of this device; linked by its work folder`);
+          if (!save(state)) return 'stopped';
+          continue;
+        }
+        // Sending it unchecked could make a second member for good: it waits for a readable list.
+        if (cloudMembers === null && a.workFolder && folderKey(a.workFolder) === folderKey(defaultMemberFolder())) {
+          once(`default-unread:${a.id}`, `cloud upload: member ${a.friendlyName} is in the default member folder and the workspace members could not be read; it is sent or linked at a later pull`);
+          continue;
+        }
+      }
       const mb = memberBody(a);
       if ('skip' in mb) { once(`member:${a.id}:${mb.skip}`, `cloud upload: member ${a.friendlyName} stays local: ${mb.skip}`); continue; }
       const r = await send(c, 'POST', '/device/members', mb.body);

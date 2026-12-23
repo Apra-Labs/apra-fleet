@@ -578,6 +578,27 @@ describe('change detection: jitter and re-join', () => {
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
   });
 
+  it.each(['value', 'refresh'])('a re-join seen at the %s step: no further request goes out with the old credential', async (step) => {
+    cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'fake-rejoined-credential']);
+    addSecret('s1', 'K1', `v1-${MARK}`);
+    addSecret('s2', 'K2', `v2-${MARK}`);
+    let rejoined = false;
+    const late: string[] = [];
+    const rejoin = () => { if (!rejoined) { rejoined = true; creds = { ...creds, credential: 'fake-rejoined-credential', deviceId: 'dev-2' }; } };
+    handle = startSync(deps({
+      openSocket: () => ({ send: () => {}, close: () => {} }),
+      fetch: async (url, init) => {
+        if (rejoined && (init?.headers as Record<string, string>).Authorization === `Bearer ${FAKE_CREDENTIAL}`) late.push(String(url));
+        const r = await globalThis.fetch(url, init);
+        if (step === 'value' && String(url).endsWith('/value')) rejoin();
+        return r;
+      },
+      upload: async (ctx) => { if (step === 'refresh' && !rejoined) { rejoin(); await ctx.refreshManifest(); } return 'done'; },
+    }));
+    await handle.firstPull;
+    expect({ rejoined, late }).toEqual({ rejoined: true, late: [] });
+  });
+
   it('a re-join without an open socket also drops the old values at the next pull', async () => {
     cloud.setAcceptedCredentials([FAKE_CREDENTIAL, 'rejoined-credential']);
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);

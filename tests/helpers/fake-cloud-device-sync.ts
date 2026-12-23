@@ -6,6 +6,7 @@
  * write routes (secrets POST/PATCH, members, repositories) with the
  * workspace lock. Listens on 127.0.0.1 only; tests never reach a real cloud.
  */
+import { folderKey } from '../../src/services/cloud-device-upload.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -115,7 +116,7 @@ export const FAKE_WS = 'ws-fake';
 /** The device id the fake gives a member a device creates (the tests' device). */
 export const FAKE_DEVICE = 'dev-1';
 
-export interface FakeMember { id: string; friendlyName: string; deviceId: string; workFolder?: string; version?: number }
+export interface FakeMember { id: string; friendlyName: string; deviceId: string; workFolder?: string; version?: number; llmProvider?: string; isDefault?: boolean }
 
 function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false, legacy = false) {
   const entries = [...secrets.values()].filter((x) => !hidden(x.id))
@@ -172,7 +173,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
         json(res, (fault as { status: number }).status, { error: { code: 'internal' } });
         return;
       }
-      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1 })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
+      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1, isDefault: m.isDefault === true, llmProvider: m.llmProvider ?? 'none' })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
       return;
     }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
@@ -274,8 +275,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       const fn = String(body.friendlyName);
       if ('projectId' in body || 'repositoryId' in body || 'deviceId' in body) { err(res, 400, 'invalid_request', 'projectId'); return; }
       if ([...members.values()].some((m) => m.friendlyName === fn)) { err(res, 409, 'name_taken'); return; }
+      // One member with an LLM and one without may share a folder on a device, no more.
+      const llm = String(body.llmProvider ?? 'none');
+      const slot = (folder: string, provider: string) => `${folderKey(folder)}#${provider === 'none' ? 'none' : 'llm'}`;
+      if ([...members.values()].some((m) => m.deviceId === FAKE_DEVICE && m.workFolder && slot(m.workFolder, m.llmProvider ?? 'none') === slot(String(body.workFolder), llm))) { err(res, 409, 'folder_taken', 'workFolder'); return; }
       const mid = `mem-${++seq}`;
-      members.set(mid, { id: mid, friendlyName: fn, deviceId: FAKE_DEVICE, workFolder: String(body.workFolder), version: 1 });
+      members.set(mid, { id: mid, friendlyName: fn, deviceId: FAKE_DEVICE, workFolder: String(body.workFolder), version: 1, llmProvider: llm });
       reply = [201, { id: mid, friendlyName: fn, version: 1 }];
     } else {
       const u = String(body.url);
