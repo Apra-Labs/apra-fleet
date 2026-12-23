@@ -62,6 +62,13 @@ function sseClientRegistered(server) {
     });
 }
 
+/** `promise`, or an error naming `what` when it does not settle in time. */
+function within(promise, what, limitMs = 20_000) {
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`not within ${limitMs}ms: ${what}`)), limitMs); });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 async function withViewer(extensions, fn) {
     const wf = new EventEmitter();
     const server = createDashboardViewer(wf, {
@@ -76,6 +83,8 @@ async function withViewer(extensions, fn) {
     try {
         return await fn(wf, server.address().port, server);
     } finally {
+        // A failed test leaves its SSE request open, and close() waits for it.
+        server.closeAllConnections();
         await new Promise((r) => server.close(() => r()));
         // Let any pending debounced state write land before afterEach
         // removes the temp dir, so nothing is recreated after cleanup.
@@ -238,7 +247,7 @@ describe('viewer run summary (GET /state?summary=1)', () => {
                 await registered;
                 shouldThrow = true;
                 assert.doesNotThrow(() => wf.emit('state', { namespace: 'x', data: { items: [1, 2, 3, 4] } }));
-                const buf = await got;
+                const buf = await within(got, 'the state event on the SSE stream');
                 assert.match(buf, /"namespace":"x"/);
                 req.destroy();
 
@@ -426,7 +435,7 @@ describe('viewer run summary (GET /state?summary=1)', () => {
                 await registered;
                 const data = { items: [1, 2, 3] };
                 wf.emit('state', { namespace: 'x', data });
-                const frame = await cap.got;
+                const frame = await within(cap.got, 'the state frame of namespace x');
                 cap.close();
                 const r = await httpGetJson(port, '/state?summary=1');
                 assert.deepStrictEqual(frame.payload.summary, r.body.extensions.x);
@@ -437,7 +446,7 @@ describe('viewer run summary (GET /state?summary=1)', () => {
                 const cap2 = captureStateFrame(port);
                 await registered2;
                 wf.emit('state', { namespace: 'nope', data: { k: 1 } });
-                const frame2 = await cap2.got;
+                const frame2 = await within(cap2.got, 'the state frame of namespace nope');
                 cap2.close();
                 assert.strictEqual(frame2.payload.summary, null);
                 assert.strictEqual(frame2.payload.namespace, 'nope');

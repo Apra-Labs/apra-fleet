@@ -553,10 +553,9 @@ describe('auth-socket', () => {
 
       const resultPromise = collectOobApiKey('grace-member', 'test_tool', { launchFn });
 
-      // The exit fires right after the launch; the password follows it over the
-      // socket, leaving nearly all of the grace period as margin.
+      // The exit fires right after the launch; the password arrives 100ms later
       await waitForLaunch(launchFn);
-      await new Promise<void>((r) => setImmediate(r));
+      await new Promise(r => setTimeout(r, 100));
       await sendPassword(getSocketPath(), 'grace-member', 'grace-secret');
 
       const result = await resultPromise;
