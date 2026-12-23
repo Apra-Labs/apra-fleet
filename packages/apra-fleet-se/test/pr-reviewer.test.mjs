@@ -191,6 +191,8 @@ describe('pr-reviewer sessions and tools', () => {
         const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
         assert.deepEqual(m.calls.map((c) => c.opts.resume), [false, 'long-session-1']);
         assert.match(r.review.limits[0], /ran out/);
+        const [first, second] = m.calls.map((c) => c.opts.max_total_s);
+        assert.ok(second >= 600, 'enough time to write a whole review'); assert.ok(first + second <= 48 * 60, 'the second check keeps its share');
     });
     test('a wrap-up that lands in another session is refused', async () => {
         const m = fakeMember({ answers: [outOfTime(), reviewOf([])], ids: ['long-session-1', 'other-session-1'] });
@@ -201,6 +203,7 @@ describe('pr-reviewer sessions and tools', () => {
         const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
         assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
         assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']);
+        assert.match(r.review.limits.at(-1), /^1 possible finding is not shown/);
     });
     test('findings that could not be checked are not shown', async () => {
         const m = fakeMember({ answers: [reviewOf([finding()]), new Error('timeout')] });

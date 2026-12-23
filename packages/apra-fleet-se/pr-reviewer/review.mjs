@@ -7,8 +7,10 @@ import { SessionError, assertNewSession, readSession, toolProblems, toolSummary 
 
 const MAX_TURNS = 300;
 const SILENCE_S = 1200;
-const CHECK_SHARE = 0.3; // of the time limit, kept free for checking the findings
-const WRAP_UP_S = 360; // of each step, kept free for handing in the answer when the time is up
+const CHECK_SHARE = 0.22; // of the time limit, kept free for checking the findings
+// Of each step, kept free for handing in the answer when the time is up. Writing a whole review can take
+// a slow model many minutes; a list of verdicts is short.
+const WRAP_UP_S = { review: 600, check: 240 };
 const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 
 const schemaOf = (role) => JSON.parse(fs.readFileSync(path.join(resolveSchemasDir(), `${role}-output.json`), 'utf8'));
@@ -19,13 +21,13 @@ export function createSteps({ agent, member, ledger, projectsDir, limitMinutes, 
     const sessions = [];
     const secondsLeft = () => Math.floor(limitMinutes * 60 - (now() - start) / 1000);
 
-    async function step(role, label, prompt, { schema, keepFree = 0 } = {}) {
+    async function step(role, label, prompt, { schema, keepFree = 0, wrapUp = 0 } = {}) {
         const left = secondsLeft() - keepFree;
         if (left < 60) throw new Error(`the review did not finish within ${limitMinutes} minutes`);
         const begunAt = now();
         const ids = [];
         log(`${label}: started`);
-        const canWrapUp = schema && left > 2 * WRAP_UP_S;
+        const canWrapUp = wrapUp > 0 && left > 2 * wrapUp;
         const ask = (text, seconds, extra) => agent(text, {
             member_name: member, agentType: role, label, model: tier, schema, max_turns: MAX_TURNS,
             timeout_s: Math.min(SILENCE_S, seconds), max_total_s: seconds, ...extra,
@@ -36,15 +38,15 @@ export function createSteps({ agent, member, ledger, projectsDir, limitMinutes, 
         try {
             // Always a new session. Only two things continue it, both by its exact id: the engine's repair
             // of an answer, and the wrap-up below.
-            result = await ask(prompt, canWrapUp ? left - WRAP_UP_S : left, { resume: false });
+            result = await ask(prompt, canWrapUp ? left - wrapUp : left, { resume: false });
         } catch (err) {
             const id = err.details?.sessionId;
             if (!canWrapUp || !id || !OUT_OF_ROOM.has(err.details.reason)) throw err;
             log(`${label}: time is nearly up, asking session ${id} for what it has`);
             if (!ids.includes(id)) ids.push(id);
             cutShort = true;
-            result = await ask('Your time is up. Hand in your answer now, from what you have already read in this session. Do not look up anything else. Leave out what you are not sure of, and say what you did not get to.',
-                WRAP_UP_S, { label: `${label} (wrap-up)`, resume: id });
+            result = await ask('Your time is up. Hand in your answer now, from what you have already worked out in this session. Do not look up anything else and do not go over it again. Leave out what you are not sure of, and say what you did not get to.',
+                wrapUp, { label: `${label} (wrap-up)`, resume: id });
             if (ids.some((x) => x !== id)) throw new SessionError(`${label}: the wrap-up went to another session`);
         }
         if (!ids.length) ledger.add(undefined, label);
@@ -89,7 +91,7 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', `Review this pull request.\n\n${show({
         ...base, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
         'changed files': layout.files.join('\n'), ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
-    })}`, { schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * CHECK_SHARE });
+    })}`, { schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * CHECK_SHARE, wrapUp: WRAP_UP_S.review });
     if (cutShort) review.limits.push('The time for this review ran out before everything was looked at.');
     review.limits.push(...layout.notReviewed.map((f) => `Generated or recorded data, not reviewed: ${f}`));
     if (!review.findings.length) return { review, dropped: [], secondCheck: 'not-needed' };
@@ -97,7 +99,7 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
     const numbered = review.findings.map((f, i) => ({ number: i + 1, ...f }));
     let verdicts;
     try {
-        ({ result: { verdicts } } = await steps.step('pr-checker', 'second check', `Check these findings before they are posted.\n\n${show({ ...base, findings: numbered })}`, { schema: schemaOf('pr-checker') }));
+        ({ result: { verdicts } } = await steps.step('pr-checker', 'second check', `Check these findings before they are posted.\n\n${show({ ...base, findings: numbered })}`, { schema: schemaOf('pr-checker'), wrapUp: WRAP_UP_S.check }));
     } catch (err) {
         if (err instanceof SessionError) throw err;
         log(`second check failed: ${err.message}`);
@@ -111,5 +113,7 @@ export async function reviewPullRequest({ steps, request, layout, log = () => {}
         if (!v || v.verdict === 'refuted') { dropped.push({ ...finding, verdict: v ?? null }); continue; }
         kept.push({ ...finding, problem: v.correctedProblem ?? finding.problem, suggestion: v.correctedSuggestion ?? finding.suggestion, confidence: v.verdict === 'confirmed' ? finding.confidence : 'low', causedByPr: v.causedByPr });
     }
+    const unchecked = dropped.filter((d) => !d.verdict).length;
+    if (unchecked) review.limits.push(`${unchecked} possible finding${unchecked === 1 ? ' is' : 's are'} not shown, because the time ran out before ${unchecked === 1 ? 'it was' : 'they were'} checked a second time.`);
     return { review: { ...review, findings: kept }, dropped, secondCheck: 'done' };
 }
