@@ -124,9 +124,27 @@ export function pidWrapGitBash(cmd: string): string {
     + `if [ -n "$_fleet_wpid" ]; then printf 'FLEET_PID:%s\\n' "$_fleet_wpid"; fi; wait "$_fleet_pid"; exit $?`;
 }
 
+/** Bound for the Windows process-table query in gitBashTreeKill. */
+const WINDOWS_TREE_QUERY_TIMEOUT_S = 4;
+
 /**
- * The Git Bash process-tree kill for a command whose root has Windows pid
- * `pid` (the FLEET_PID winpid, or a local member's child.pid).
+ * PowerShell -EncodedCommand payload: prints, parents first and separated by
+ * spaces, the live processes among $env:FLEET_KILL_ROOTS and every descendant
+ * of them. A process older than its recorded parent is not that parent's
+ * child: the parent pid was reused.
+ */
+const WINDOWS_TREE_QUERY = Buffer.from([
+  '$c=@{};$k=@{}',
+  "Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process'|%{$p=[int]$_.ProcessId;$c[$p]=$_.CreationDate;$k[[int]$_.ParentProcessId]+=,$p}",
+  '$q=New-Object Collections.Queue;$s=@{};$o=@()',
+  "$env:FLEET_KILL_ROOTS -split ' '|?{$_}|%{$q.Enqueue([int]$_)}",
+  'while($q.Count){$p=$q.Dequeue();if($s[$p] -or -not $c.ContainsKey($p)){continue};$s[$p]=1;$o+=$p;foreach($h in $k[$p]){if($h -ne $p -and $c[$h] -ge $c[$p]){$q.Enqueue($h)}}}',
+  "[Console]::Out.Write($o -join ' ')",
+].join(';'), 'utf16le').toString('base64');
+
+/**
+ * The Git Bash process-tree kill for a command rooted at the Windows pids
+ * `pids` (the FLEET_PID winpid, and a local member's child.pid).
  *
  * ROOT CAUSE this fixes (orphaned sh.exe + PING.EXE after a timeout kill on
  * Git Bash members, remote and local, while PowerShell members were clean):
@@ -143,31 +161,68 @@ export function pidWrapGitBash(cmd: string): string {
  * PING.EXE) left orphans. The forked subshell exec-ing its last command also
  * made the FLEET_PID winpid itself name a dead process (see pidWrapGitBash).
  *
- * The fix walks the MSYS tree, which exec does not break: /proc/<pid>/ppid is
- * the MSYS parent and /proc/<pid>/winpid the current Windows pid. The script
- * (1) snapshots every /proc entry, (2) takes the MSYS pid(s) whose winpid is
- * `pid` as the root, (3) adds descendants by ppid until nothing new is found,
- * (4) runs `taskkill //F //T` on each member's winpid while the native
- * Windows sub-trees below them are still intact (native -> native links are
- * never broken), (5) `kill -9`s the MSYS pids, and (6) runs the original
- * `taskkill //F //T //PID <pid>`. Builtins only besides taskkill, and nothing
- * outside the root's descendants is touched. Written for any bash 3.2+ (no
- * associative arrays). The doubled slashes stop MSYS path-mangling the
- * switches; every kill swallows "already gone", and the script ends `true`.
+ * The walk therefore follows the MSYS tree, which exec does not break:
+ * /proc/<pid>/ppid is the MSYS parent and /proc/<pid>/winpid the current
+ * Windows pid.
+ *
+ * FREEZE BEFORE KILL. taskkill /T ends the innermost process first. That is
+ * what a waiting shell is waiting for: it moves on to its next command and
+ * forks again, milliseconds before taskkill ends the shell itself. The new
+ * process is in no snapshot, so it survives, either running the script's next
+ * step or stuck half-forked (and then absent from /proc, holding the command's
+ * output pipes open for ever). So every MSYS process of the tree is stopped
+ * (SIGSTOP) first, and the walk repeats until it finds no new process and all
+ * of them read as stopped: a stopped shell cannot fork.
+ *
+ * The script: (1) freezes from `pids` down; (2) asks Windows for every
+ * descendant of the roots and of the frozen processes, which finds what /proc
+ * cannot link: the bash below the native Git launcher (a local member's
+ * child.pid), and a bash started by a native program such as node.exe; (3)
+ * freezes those too; (4) ends the Windows descendants parents first, so a
+ * native parent cannot start its next child either; (5) runs
+ * `taskkill //F //T` on every frozen process and `kill -9`s them; (6) runs
+ * `taskkill //F //T` on the roots. The freeze and the Windows query are bounded,
+ * and every later step runs whatever an earlier one found, so nothing is left
+ * frozen. The two progress lines keep a caller with an inactivity timeout from
+ * ending the script half way. Nothing outside the roots' descendants is touched. Written for any
+ * bash 3.2+ (no associative arrays). The doubled slashes stop MSYS
+ * path-mangling the switches; every kill swallows "already gone", and the
+ * script ends `true`.
  */
-export function gitBashTreeKill(pid: number): string {
-  const root = String(pid);
+export function gitBashTreeKill(...pids: number[]): string {
+  const roots = pids.map(String);
   return [
-    '_fk_r=' + root + '; _fk_t=; _fk_s=" "',
-    'for _fk_d in /proc/[0-9]*; do [ -d "$_fk_d" ] || continue; _fk_p=${_fk_d##*/}; _fk_a=; _fk_w=; '
-      + '{ read -r _fk_a < "$_fk_d/ppid"; } 2>/dev/null; { read -r _fk_w < "$_fk_d/winpid"; } 2>/dev/null; '
-      + '_fk_t="$_fk_t $_fk_p:$_fk_a:$_fk_w"; if [ "$_fk_w" = "$_fk_r" ]; then _fk_s="$_fk_s$_fk_p "; fi; done',
-    '_fk_n=1; while [ "$_fk_n" = 1 ]; do _fk_n=0; for _fk_e in $_fk_t; do _fk_p=${_fk_e%%:*}; _fk_a=${_fk_e#*:}; _fk_a=${_fk_a%%:*}; '
-      + 'case "$_fk_s" in *" $_fk_p "*) ;; *) if [ -n "$_fk_a" ]; then case "$_fk_s" in *" $_fk_a "*) _fk_s="$_fk_s$_fk_p "; _fk_n=1;; esac; fi;; esac; done; done',
-    'for _fk_e in $_fk_t; do _fk_p=${_fk_e%%:*}; _fk_w=${_fk_e##*:}; '
-      + 'case "$_fk_s" in *" $_fk_p "*) if [ -n "$_fk_w" ]; then taskkill //F //T //PID "$_fk_w" >/dev/null 2>&1; fi;; esac; done',
+    `_fk_w=" ${roots.join(' ')} "; _fk_s=" "; _fk_z=" "; _fk_u=" "`,
+    // Freeze: _fk_w holds Windows pids that root the walk, _fk_s the MSYS pids
+    // found so far, _fk_z those confirmed stopped, _fk_v the Windows pids,
+    // _fk_u the processes with no MSYS parent. MSYS ignores SIGSTOP for those
+    // (started by a native program), so they get a longer quiet period: with
+    // their children frozen they block on them. /proc/<pid>/stat is slow to
+    // read (about 8 ms), so only unconfirmed members' state is read, and for 15
+    // rounds at most: the stub of a native program never reads as stopped, but
+    // it only waits for that program and starts nothing.
+    '_fk_freeze() { _fk_i=0; _fk_j=0; _fk_q=2; _fk_n=$_fk_q; while [ "$_fk_n" -gt 0 ] && [ "$_fk_i" -lt 200 ]; do _fk_i=$((_fk_i+1)); _fk_j=$((_fk_j+1)); _fk_n=$((_fk_n-1)); _fk_t=; '
+      + 'for _fk_d in /proc/[0-9]*; do [ -d "$_fk_d" ] || continue; _fk_b=${_fk_d%/*}; _fk_a=; _fk_x=; '
+      + '{ read -r _fk_a < "$_fk_d/ppid"; } 2>/dev/null; { read -r _fk_x < "$_fk_d/winpid"; } 2>/dev/null; '
+      + '_fk_t="$_fk_t ${_fk_d##*/}:$_fk_a:$_fk_x"; done; '
+      + '_fk_m=1; while [ "$_fk_m" = 1 ]; do _fk_m=0; for _fk_e in $_fk_t; do _fk_p=${_fk_e%%:*}; case "$_fk_s" in *" $_fk_p "*) continue;; esac; '
+      + '_fk_x=${_fk_e##*:}; _fk_a=${_fk_e#*:}; _fk_a=${_fk_a%%:*}; '
+      + 'case "$_fk_w" in *" ${_fk_x:-none} "*) ;; *) case "$_fk_s" in *" ${_fk_a:-none} "*) ;; *) continue;; esac;; esac; '
+      + 'kill -STOP "$_fk_p" 2>/dev/null; _fk_s="$_fk_s$_fk_p "; _fk_m=1; if [ "$_fk_a" = 1 ]; then _fk_u="$_fk_u$_fk_p "; _fk_q=20; fi; _fk_n=$_fk_q; _fk_j=0; done; done; '
+      + '_fk_v=; for _fk_e in $_fk_t; do _fk_p=${_fk_e%%:*}; case "$_fk_s" in *" $_fk_p "*) ;; *) continue;; esac; _fk_v="$_fk_v ${_fk_e##*:}"; '
+      + 'case "$_fk_u$_fk_z" in *" $_fk_p "*) continue;; esac; _fk_c=; { read -r _ _ _fk_c _ < "$_fk_b/$_fk_p/stat"; } 2>/dev/null; '
+      + 'case "$_fk_c" in T*|Z*|"") _fk_z="$_fk_z$_fk_p ";; *) if [ "$_fk_j" -lt 15 ]; then _fk_n=$_fk_q; fi;; esac; done; done; }',
+    '_fk_freeze; echo frozen',
+    `_fk_o=$(command -v timeout >/dev/null 2>&1 && _fk_to="timeout ${WINDOWS_TREE_QUERY_TIMEOUT_S}"; `
+      + `FLEET_KILL_ROOTS="$_fk_w $_fk_v" $_fk_to powershell -NoProfile -NonInteractive -EncodedCommand ${WINDOWS_TREE_QUERY} 2>/dev/null </dev/null)`,
+    'echo queried',
+    'case "$_fk_o" in *[!0-9\\ ]*) _fk_o=;; esac',
+    'if [ -n "$_fk_o" ]; then _fk_w="$_fk_w$_fk_o "; _fk_freeze; fi',
+    'for _fk_p in $_fk_u; do kill -9 "$_fk_p" 2>/dev/null; done',
+    'if [ -n "$_fk_o" ]; then set --; for _fk_x in $_fk_o; do set -- "$@" //PID "$_fk_x"; done; taskkill //F "$@" >/dev/null 2>&1; fi',
+    'set --; for _fk_x in $_fk_v; do set -- "$@" //PID "$_fk_x"; done; if [ $# -gt 0 ]; then taskkill //F //T "$@" >/dev/null 2>&1; fi',
     'for _fk_p in $_fk_s; do kill -9 "$_fk_p" 2>/dev/null; done',
-    'taskkill //F //T //PID ' + root + ' >/dev/null 2>&1; true',
+    `taskkill //F //T ${roots.map((p) => `//PID ${p}`).join(' ')} >/dev/null 2>&1; true`,
   ].join('; ');
 }
 

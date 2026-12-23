@@ -23,6 +23,9 @@ import { GIT_BASH_MACHINE_CANDIDATES, GIT_BASH_USER_SUFFIX, gitBashUserCandidate
 import { buildGitBashDiscoveryCommand } from '../src/services/shell-probe.js';
 import { decodePowerShellEncodedCommand } from './test-helpers.js';
 import { wrapPowerShellEncoded } from '../src/os/windows.js';
+import { getOsCommands } from '../src/os/index.js';
+// @ts-expect-error -- plain .mjs helper shared with the test runners
+import { listProcesses } from '../scripts/msys-leak-guard.mjs';
 
 describe.skipIf(process.platform !== 'win32')('LocalStrategy + gitbash shell (apra-fleet-7dir.4)', () => {
   let tmpDir: string;
@@ -46,6 +49,24 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy + gitbash shell (ap
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }, 10000);
 
+  /**
+   * Live bash processes whose command line names this test's temp dir, ended
+   * here so that a failing test leaves none behind. A leaked bash can be stuck
+   * half-forked and write nothing, so a heartbeat file cannot show it.
+   */
+  function takeSurvivors(): string[] {
+    const dir = path.basename(tmpDir);
+    const found = () => (listProcesses() as { pid: number; name: string; cmd: string }[])
+      .filter((p) => p.name === 'bash.exe' && p.cmd.includes(dir));
+    const survivors = found();
+    let left = survivors;
+    for (let i = 0; i < 5 && left.length; i++) {
+      for (const p of left) { try { process.kill(p.pid); } catch { /* gone */ } }
+      left = found();
+    }
+    return survivors.map((p) => `${p.pid} ${p.cmd}`);
+  }
+
   it('actually kills the bash.exe wrapper (via the gitbash killPid string) after an inactivity timeout', async () => {
     const member = makeTestLocalAgent({ workFolder: tmpDir, shell: 'gitbash' });
     const strategy = getStrategy(member);
@@ -63,15 +84,37 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy + gitbash shell (ap
 
     const start = Date.now();
     await expect(strategy.execCommand(cmd, 800)).rejects.toThrow(/timed out/);
-    expect(Date.now() - start).toBeLessThan(5000);
+    // The timeout ended it, not a hang: the kill itself is bounded at 10 s.
+    expect(Date.now() - start).toBeLessThan(15_000);
 
     await new Promise(r => setTimeout(r, 1000));
     const sizeAfterKill = fs.existsSync(heartbeatPath) ? fs.statSync(heartbeatPath).size : 0;
     await new Promise(r => setTimeout(r, 800));
     const sizeLater = fs.existsSync(heartbeatPath) ? fs.statSync(heartbeatPath).size : 0;
 
+    expect(takeSurvivors()).toEqual([]);
     expect(sizeLater).toBe(sizeAfterKill);
-  }, 15000);
+  }, 60_000);
+
+  // Killing a shell's current child first lets the shell start its next
+  // command before it is killed itself; that process then outlives the kill.
+  // The command forks all the time, so nearly every kill lands on a fork.
+  it('leaves no process of a command that keeps starting subshells (timeout and abort)', async () => {
+    const member = makeTestLocalAgent({ workFolder: tmpDir, shell: 'gitbash' });
+    const hbPath = heartbeatPath.replace(/\\/g, '/');
+    const cmd = getOsCommands('windows', 'gitbash').wrapPidCapture(
+      `while true; do ( : ; while true; do echo x >> '${hbPath}'; sleep 0.2; done ) & sleep 0.05; done`,
+    );
+    for (const how of ['timeout', 'abort', 'timeout']) {
+      const ac = new AbortController();
+      const run = getStrategy(member).execCommand(cmd, how === 'timeout' ? 800 : 30_000, undefined, undefined, ac.signal);
+      if (how === 'abort') setTimeout(() => ac.abort(), 800);
+      await expect(run).rejects.toThrow(how === 'timeout' ? /timed out/ : /aborted/);
+    }
+    // The command really ran, so there was something to kill.
+    expect(fs.existsSync(heartbeatPath)).toBe(true);
+    expect(takeSurvivors()).toEqual([]);
+  }, 90_000);
 
   it('strips the fleet server env (e.g. CLAUDE_SOURCE_METADATA) from a gitbash local dispatch instead of inheriting it wholesale', async () => {
     process.env.CLAUDE_SOURCE_METADATA = 'test-leak-marker';
