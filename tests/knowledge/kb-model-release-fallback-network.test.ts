@@ -195,7 +195,7 @@ describe('release source with real servers', () => {
         // Wrong bytes, then the connection drops before the file is complete --
         // once the client's partial file holds all 500, so the hub gets Range bytes=500-.
         res.writeHead(200, { 'content-length': String(full.length) });
-        res.write('X'.repeat(500), () => dropper.dropOncePartial(partialFile, () => res.socket?.destroy(), 500));
+        res.write('X'.repeat(500), () => dropper.dropOncePartial(res, partialFile, 500));
         return;
       }
       res.writeHead(404); res.end('Not Found');
@@ -214,7 +214,7 @@ describe('release source with real servers', () => {
       res.end(full);
     });
     const state = await store(release.url, hub.url).ensure(choice);
-    dropper.expectNoTimeout();
+    dropper.expectDropped();
     expect(state.state === 'failed' ? state.reason : state.state).toBe('ready');
     // First a resume of the bad prefix, then the retry from byte 0.
     expect(hub.log).toEqual([`${hubPath(onnx)} range=bytes=500-`, `${hubPath(onnx)} range=`]);

@@ -114,12 +114,12 @@ let dropper: PartialDropper;
  */
 function dropMidway(res: http.ServerResponse, body: string, cut: number, partialFile: string): void {
   res.writeHead(200, { 'content-length': String(body.length) });
-  res.write(body.slice(0, cut), () => dropper.dropOncePartial(partialFile, () => res.destroy()));
+  res.write(body.slice(0, cut), () => dropper.dropOncePartial(res, partialFile));
 }
 
 /** The first attempt was cut only after the client had written part of the file. */
 function expectDropAfterPartial(): void {
-  dropper.expectNoTimeout();
+  dropper.expectDropped();
 }
 
 /** A real forward proxy: CONNECT tunnels and absolute-URI http forwarding, both logged. */

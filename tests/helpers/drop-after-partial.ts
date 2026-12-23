@@ -8,6 +8,7 @@
  * a poll can never outlive its test and report into a later one.
  */
 import fs from 'node:fs';
+import type http from 'node:http';
 import { expect } from 'vitest';
 
 /** How long a drop waits for the partial file to hold bytes before giving up. */
@@ -15,40 +16,49 @@ export const DROP_WAIT_CAP_MS = 10_000;
 
 export interface PartialDropper {
   /**
-   * Call drop() once partialFile holds at least minBytes (default 1); at the
-   * cap, drop anyway and record a failure.
+   * Destroy res once partialFile holds at least minBytes (default 1). At the
+   * cap it destroys anyway and records a failure; a client that closes the
+   * connection first (e.g. on its own stall timeout) is recorded too.
    */
-  dropOncePartial(partialFile: string, drop: () => void, minBytes?: number): void;
-  /** Fail the calling test if a drop hit the cap (the partial file stayed too small). */
-  expectNoTimeout(): void;
+  dropOncePartial(res: http.ServerResponse, partialFile: string, minBytes?: number): void;
+  /** Fail the calling test unless every drop happened once its partial file was big enough. */
+  expectDropped(): void;
   /** Stop pending polls. */
   dispose(): void;
 }
 
 export function partialDropper(capMs = DROP_WAIT_CAP_MS): PartialDropper {
-  let failure: string | undefined;
+  const failures: string[] = [];
+  /** Drops still waiting, by partial file, with the size last seen. */
+  const waiting = new Map<string, string>();
   let disposed = false;
   const timers = new Set<NodeJS.Timeout>();
   return {
-    dropOncePartial(partialFile, drop, minBytes = 1) {
+    dropOncePartial(res, partialFile, minBytes = 1) {
       const started = Date.now();
+      let size = 0;
+      let done = false;
+      const state = () => `drop after partial: ${partialFile} holds ${size} bytes, under ${minBytes}, ${Date.now() - started} ms after the bytes were sent`;
+      const finish = (failure?: string) => {
+        done = true;
+        waiting.delete(partialFile);
+        if (failure) failures.push(failure);
+        res.destroy();
+      };
+      res.once('close', () => { if (!done) finish(`${state()}; the client closed the connection first`); });
       const poll = () => {
-        if (disposed) return;
-        let size = 0;
-        try { size = fs.statSync(partialFile).size; } catch { /* not created yet */ }
-        if (size >= minBytes) { drop(); return; }
-        if (Date.now() - started >= capMs) {
-          failure ??= `drop after partial: ${partialFile} holds ${size} bytes, under ${minBytes}, ${capMs} ms after the bytes were sent`;
-          drop();
-          return;
-        }
+        if (disposed || done) return;
+        try { size = fs.statSync(partialFile).size; } catch { size = 0; }
+        if (size >= minBytes) { finish(); return; }
+        if (Date.now() - started >= capMs) { finish(state()); return; }
+        waiting.set(partialFile, state());
         const t = setTimeout(() => { timers.delete(t); poll(); }, 5);
         timers.add(t);
       };
       poll();
     },
-    expectNoTimeout() {
-      expect(failure).toBeUndefined();
+    expectDropped() {
+      expect([...failures, ...waiting.values()]).toEqual([]);
     },
     dispose() {
       disposed = true;
