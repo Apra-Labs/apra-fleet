@@ -38,6 +38,7 @@ import {
 import { ModelStore } from '../../src/services/knowledge/embedding/model-store.js';
 import { runKbModel } from '../../src/cli/kb-model-import.js';
 import { makeTar } from '../helpers/tar-writer.js';
+import { partialDropper, type PartialDropper } from '../helpers/drop-after-partial.js';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const REPO = 'Test/fallback-model';
@@ -129,11 +130,14 @@ function hubServing(files: Record<string, string>): (p: string) => [number, stri
 
 let tmp: string;
 let tmpBefore: string[];
+let dropper: PartialDropper;
 beforeEach(() => {
+  dropper = partialDropper();
   tmpBefore = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('kb-model-fb-'));
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-model-fb-'));
 });
 afterEach(async () => {
+  dropper.dispose();
   await Promise.all(servers.splice(0).map((s) => s.close()));
   fs.rmSync(tmp, { recursive: true, force: true });
   expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('kb-model-fb-'))).toEqual(tmpBefore);
@@ -183,14 +187,15 @@ describe('release source with real servers', () => {
   it('3b. release writes a bad prefix and drops, Hugging Face honours Range: retried from byte 0, ready', async () => {
     const onnx = 'onnx/model_quantized.onnx';
     const full = bodies[onnx];
+    const partialFile = path.join(`${store('', '').modelDir(profile)}.partial`, ...onnx.split('/'));
     const release = await serveRaw((p, _req, res) => {
       for (const [f, b] of Object.entries(bodies)) {
         if (p !== assetPath(f)) continue;
         if (f !== onnx) { res.writeHead(200, { 'content-length': String(b.length) }); res.end(b); return; }
-        // Wrong bytes, then the connection drops before the file is complete.
+        // Wrong bytes, then the connection drops before the file is complete --
+        // once the client's partial file holds all 500, so the hub gets Range bytes=500-.
         res.writeHead(200, { 'content-length': String(full.length) });
-        res.write('X'.repeat(500));
-        setTimeout(() => res.socket?.destroy(), 100);
+        res.write('X'.repeat(500), () => dropper.dropOncePartial(partialFile, () => res.socket?.destroy(), 500));
         return;
       }
       res.writeHead(404); res.end('Not Found');
@@ -209,6 +214,7 @@ describe('release source with real servers', () => {
       res.end(full);
     });
     const state = await store(release.url, hub.url).ensure(choice);
+    dropper.expectNoTimeout();
     expect(state.state === 'failed' ? state.reason : state.state).toBe('ready');
     // First a resume of the bad prefix, then the retry from byte 0.
     expect(hub.log).toEqual([`${hubPath(onnx)} range=bytes=500-`, `${hubPath(onnx)} range=`]);
