@@ -459,14 +459,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     membersStale = false;
     let outcome: UploadOutcome = 'done';
     let refreshThrottled = false;
-    const isCurrent = () => !stopped && sameJoin(creds(), c);
+    const isCurrent = () => sameJoin(creds(), c);
     try {
       outcome = await deps.upload({
         creds: c,
         isCurrent,
         store,
         refreshManifest: async () => {
-          if (!isCurrent()) return;
+          if (stopped || !isCurrent()) return;
           if ((await pullManifest(c)).kind === 'throttled') refreshThrottled = true;
         },
         membersStale: stale,

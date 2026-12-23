@@ -1695,6 +1695,20 @@ describe('a re-join during or between upload passes', () => {
     expect(mine()).toEqual(['REJOIN_1']);
   });
 
+  it('a server stop during a request is not a re-join: the reply is still recorded and nothing says joined again', async () => {
+    agents = [localAgent('alice')];
+    const up = uploader({
+      fetch: async (...a) => {
+        const res = await globalThis.fetch(...a);
+        if (String(a[0]).endsWith('/device/members')) handle!.stop();
+        return res;
+      },
+    });
+    await start(up);
+    expect(agents[0].cloudMember?.deviceId).toBe(FAKE_DEVICE);
+    expect(logs.join('\n')).not.toContain('joined again');
+  });
+
   it('members read for the earlier workspace never link a member after a re-join', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('old-m', { id: 'old-m', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, version: 1 });
