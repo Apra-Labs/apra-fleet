@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-checker-output@1",
+  "version": 1,
+  "title": "pr-checker output",
+  "description": "The verdict on each finding of a pull request review.",
+  "type": "object",
+  "required": [
+    "verdicts"
+  ],
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "description": "One entry for each finding, by its number.",
+      "items": {
+        "type": "object",
+        "description": "The verdict on one finding.",
+        "required": [
+          "number",
+          "verdict",
+          "evidence",
+          "causedByPr"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of the finding."
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "likely",
+              "refuted"
+            ],
+            "description": "confirmed: you followed it through the code and it happens. likely: one step is assumed. refuted: a line of code makes it impossible, or it is done this way on purpose."
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 20,
+            "description": "The lines (file:line) that settle it, and what they do."
+          },
+          "causedByPr": {
+            "type": "boolean",
+            "description": "true when the PR causes it or should have dealt with it. false when it was there before and is a separate matter."
+          },
+          "correctedProblem": {
+            "type": "string",
+            "minLength": 20,
+            "description": "The problem written again without the wrong detail. Omit when the text is right as it is."
+          }
+        }
+      }
+    }
+  }
+}

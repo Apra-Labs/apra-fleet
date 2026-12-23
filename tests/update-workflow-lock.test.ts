@@ -42,6 +42,8 @@ const NEW_MANIFEST = {
     'fleet-sprint/main.mjs': 'fleet-sprint/main.mjs',
     'hello-world/workflow.json': 'hello-world/workflow.json',
     'hello-world/main.mjs': 'hello-world/main.mjs',
+    'pr-reviewer/workflow.json': 'pr-reviewer/workflow.json',
+    'pr-reviewer/main.mjs': 'pr-reviewer/main.mjs',
   },
 };
 

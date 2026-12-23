@@ -31,7 +31,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(__dirname, '..', 'apra-pm', 'agents');
 const SCHEMAS_DIR = path.join(AGENTS_DIR, 'schemas');
 const PRE_REWRITE_FIXTURE = path.join(__dirname, 'fixtures', 'role-prompt-step0', 'doer.pre-rewrite.md');
-const EXCLUDED = new Set(['kb-reconciler.md']);
+// pr-reviewer and pr-checker belong to the pr-reviewer workflow: they get no injected block, and that
+// workflow refuses to start them unless every KB and code tool has just been proven to work.
+const EXCLUDED = new Set(['kb-reconciler.md', 'pr-reviewer.md', 'pr-checker.md']);
 const MIN_ROLE_FILES = 10;
 
 const { MEMBER_ALLOWED_TOOLS } = await import('../../../dist/services/member-tool-allowlist.js');

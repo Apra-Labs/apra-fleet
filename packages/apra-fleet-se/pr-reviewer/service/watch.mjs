@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+// Runs as the bot account: the only part that holds the GitHub key. It never runs a model and never
+// touches a pull request's code. It decides which pull request is next, shows the state on it as a
+// check, hands the request to run.mjs through a folder, and posts the result.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { GitHub } from './github.mjs';
+import { buildReview, clean, findSecret } from './publish.mjs';
+
+const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const MINUTE = 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class Watcher {
+    constructor({ config, github, now = Date.now, log = console.log }) {
+        Object.assign(this, { config, github, now, log });
+        this.state = fs.existsSync(config.stateFile) ? JSON.parse(fs.readFileSync(config.stateFile, 'utf8')) : { current: null, prs: {}, since: new Date(now()).toISOString() };
+    }
+
+    save() {
+        fs.writeFileSync(`${this.config.stateFile}.tmp`, JSON.stringify(this.state, null, 2));
+        fs.renameSync(`${this.config.stateFile}.tmp`, this.config.stateFile);
+    }
+
+    pr(number) { return (this.state.prs[number] ??= { seen: {}, done: {} }); }
+
+    async check(request, fields) {
+        const { repo, checkName } = this.config;
+        try {
+            if (request.checkId) return void await this.github.call('PATCH', repo, `/check-runs/${request.checkId}`, { ...fields });
+            request.checkId = (await this.github.call('POST', repo, '/check-runs', { name: checkName, head_sha: request.head, ...fields })).id;
+        } catch (err) { this.log(`could not show the state on #${request.number}: ${err.message}`); }
+    }
+
+    /** Someone with write access can ask for a review with a comment that starts with /review. */
+    async askedByComment(number, after) {
+        const comments = await this.github.all(this.config.repo, `/issues/${number}/comments?since=${encodeURIComponent(after)}`);
+        return comments.some((c) => /^\/review\b/.test(c.body ?? '') && TRUSTED.has(c.author_association) && c.user?.type !== 'Bot' && Date.parse(c.created_at) > Date.parse(after));
+    }
+
+    askedByFile(number) { return fs.existsSync(path.join(this.config.askDir, String(number))); }
+
+    /** @returns {Promise<{ pull: object, why: string } | null>} */
+    async pickNext() {
+        const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
+        const ready = [];
+        for (const pull of pulls) {
+            const mine = this.pr(pull.number);
+            const head = pull.head.sha;
+            mine.seen[head] ??= this.now();
+            const after = mine.lastAsked ?? this.state.since;
+            if (this.askedByFile(pull.number) || await this.askedByComment(pull.number, after)) { ready.unshift({ pull, why: 'asked' }); continue; }
+            if (pull.draft || mine.done[head]) continue;
+            const quietSince = Math.min(mine.seen[head], Math.max(Date.parse(pull.updated_at), Date.parse(pull.created_at)));
+            if (this.now() - quietSince < this.config.quietMinutes * MINUTE) continue;
+            ready.push({ pull, why: 'new' });
+        }
+        return ready[0] ?? null;
+    }
+
+    async start({ pull, why }) {
+        const { repo } = this.config;
+        const mine = this.pr(pull.number);
+        const head = pull.head.sha;
+        const files = await this.github.all(repo, `/pulls/${pull.number}/files`);
+        const fingerprint = createHash('sha256').update(files.map((f) => `${f.filename}\0${f.status}\0${f.patch ?? f.sha}`).join('\n')).digest('hex');
+        if (why === 'new' && mine.fingerprint === fingerprint) {
+            mine.done[head] = 'same change as the last review';
+            this.log(`#${pull.number}: only moved to a new base, not reviewed again`);
+            return;
+        }
+        const commits = (await this.github.all(repo, `/pulls/${pull.number}/commits`)).map((c) => c.commit.message.split('\n')[0]);
+        const runs = (await this.github.all(repo, `/commits/${head}/check-runs`)).filter((r) => r.name !== this.config.checkName);
+        const failed = runs.filter((r) => ['failure', 'timed_out', 'cancelled'].includes(r.conclusion)).map((r) => r.name);
+        const waiting = runs.filter((r) => r.status !== 'completed').length;
+        const request = {
+            id: `${pull.number}-${head.slice(0, 12)}-${Math.floor(this.now() / 1000)}`, number: pull.number, head, title: pull.title, body: pull.body ?? '',
+            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', outsideContributor: !TRUSTED.has(pull.author_association) && pull.user.type !== 'Bot',
+            commits, ciStatus: !runs.length ? 'has not run yet' : `${runs.length} checks, ${waiting} not finished${failed.length ? `, failed: ${failed.join(', ')}` : ', none failed'}`,
+            earlierFindings: mine.findings ?? [], url: pull.html_url,
+        };
+        await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: `Started. It takes up to ${this.config.limitMinutes} minutes.` } });
+        const file = path.join(this.config.requestsDir, `${request.id}.json`);
+        fs.writeFileSync(`${file}.tmp`, JSON.stringify(request, null, 2), { mode: 0o640 });
+        fs.renameSync(`${file}.tmp`, file);
+        mine.lastAsked = new Date(this.now()).toISOString();
+        fs.rmSync(path.join(this.config.askDir, String(pull.number)), { force: true });
+        this.state.current = { ...request, fingerprint, startedAt: this.now() };
+        this.log(`#${pull.number}: review of ${head.slice(0, 9)} started (${why})`);
+    }
+
+    async finish() {
+        const request = this.state.current;
+        const file = path.join(this.config.resultsDir, `${request.id}.json`);
+        const late = this.now() - request.startedAt > (this.config.limitMinutes + 25) * MINUTE;
+        if (!fs.existsSync(file) && !late) return false;
+        const result = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { status: 'failed', reason: 'no result came back in time' };
+        const mine = this.pr(request.number);
+        try {
+            if (result.status !== 'done') throw new Error(result.reason);
+            if (result.head !== request.head) throw new Error(`the result is for ${result.head}, not for ${request.head}`);
+            const url = await this.post(request, result);
+            mine.done[request.head] = 'reviewed';
+            mine.fingerprint = request.fingerprint;
+            mine.findings = result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, file: f.file, line: f.line, title: f.title, problem: f.problem }));
+            const n = result.review.findings.length;
+            await this.check(request, { status: 'completed', conclusion: 'success', output: { title: n ? `Reviewed: ${n} finding${n === 1 ? '' : 's'}` : 'Reviewed: no problems found', summary: url ?? 'Not posted (dry run).' } });
+            await this.recovered();
+            this.log(`#${request.number}: posted, ${n} findings`);
+        } catch (err) {
+            // Not finished means never done. One more try, then it waits for a new push or for /review.
+            const tries = (mine.failures?.[request.head] ?? 0) + 1;
+            mine.failures = { [request.head]: tries };
+            if (tries >= 2) mine.done[request.head] = 'not reviewed';
+            await this.check(request, { status: 'completed', conclusion: 'neutral', output: { title: 'Not reviewed', summary: tries >= 2 ? 'The review did not finish. Comment /review to ask for a new one.' : 'The review did not finish. It will be tried once more.' } });
+            this.log(`#${request.number}: NOT REVIEWED: ${err.message}`);
+            await this.alert('The PR reviewer could not finish a review', `Pull request: ${request.url}\n\nReason: ${err.message}\n\nLog: ${request.id}.log on the reviewer's machine`, 'health');
+        }
+        this.state.current = null;
+        return true;
+    }
+
+    async post(request, result) {
+        const { repo } = this.config;
+        // Private first: a safety concern must reach the maintainers even if posting fails.
+        const safety = result.review.safety;
+        if (safety?.level === 'suspected') {
+            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
+        }
+        const { body, comments } = buildReview({ result, request, config: this.config });
+        fs.writeFileSync(path.join(this.config.postedDir, `${request.id}.md`), `${body}\n\n${comments.map((c) => `--- ${c.path}:${c.line}\n${c.body}`).join('\n\n')}\n`);
+        if (this.config.mode !== 'post') return null;
+        const now = await this.github.call('GET', repo, `/pulls/${request.number}`);
+        if (now.state !== 'open') throw new Error('the pull request was closed while it was being reviewed');
+        const send = (b, c) => this.github.call('POST', repo, `/pulls/${request.number}/reviews`, { commit_id: request.head, event: 'COMMENT', body: b, comments: c });
+        try {
+            return (await send(body, comments)).html_url;
+        } catch (err) {
+            if (err.status !== 422 || !comments.length) throw err;
+            this.log(`#${request.number}: GitHub refused the comments on lines, posting them in the text`);
+            return (await send(`${body}\n\n${comments.map((c) => `**\`${c.path}:${c.line}\`** ${c.body}`).join('\n\n')}`, [])).html_url;
+        }
+    }
+
+    async alert(title, text, kind = null) {
+        try {
+            if (kind && this.state[kind]) { this.state[kind].count += 1; return; } // one open notice is enough
+            const body = findSecret(text) ? 'The details contain something that looks like a secret. See the log on the machine.' : clean(text);
+            const issue = await this.github.call('POST', this.config.alertsRepo, '/issues', { title, body });
+            if (kind) this.state[kind] = { issue: issue.number, count: 1 };
+        } catch (err) { this.log(`could not send a notice: ${err.message}`); }
+    }
+
+    async recovered() {
+        if (!this.state.health) return;
+        const { issue, count } = this.state.health;
+        delete this.state.health;
+        try {
+            await this.github.call('POST', this.config.alertsRepo, `/issues/${issue}/comments`, { body: `Reviews work again. ${count} did not finish.` });
+            await this.github.call('PATCH', this.config.alertsRepo, `/issues/${issue}`, { state: 'closed' });
+        } catch (err) { this.log(`could not close the notice: ${err.message}`); }
+    }
+
+    async round() {
+        if (this.state.current && !await this.finish()) return;
+        this.save();
+        const next = await this.pickNext();
+        if (next) await this.start(next);
+        this.save();
+    }
+}
+
+if (process.argv[2] && path.basename(process.argv[1] ?? '') === 'watch.mjs') {
+    const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+    const watcher = new Watcher({ config, github: new GitHub(config.github) });
+    console.log(`watching ${config.repo} (${config.mode})`);
+    for (;;) {
+        try { await watcher.round(); } catch (err) { console.log(`round failed: ${err.message}`); }
+        await sleep((config.pollSeconds ?? 120) * 1000);
+    }
+}

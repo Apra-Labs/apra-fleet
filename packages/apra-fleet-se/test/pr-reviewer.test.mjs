@@ -1,0 +1,294 @@
+import { test, describe, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { commentableLines, fetchBranch, fetchPullRequest, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
+import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
+import { createSteps, checkTools, reviewPullRequest } from '../pr-reviewer/review.mjs';
+import { buildReview, clean } from '../pr-reviewer/service/publish.mjs';
+import { nextRequest } from '../pr-reviewer/service/run.mjs';
+import { Watcher } from '../pr-reviewer/service/watch.mjs';
+
+let tmp;
+beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-reviewer-')); });
+afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); });
+
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const write = (dir, file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+
+describe('pr-reviewer workspace', () => {
+    let origin; let clone; let folder; let heads;
+    const commit = (msg) => { git(origin, 'add', '-A'); git(origin, 'commit', '-qm', msg); return git(origin, 'rev-parse', 'HEAD'); };
+    beforeEach(() => {
+        origin = path.join(tmp, 'origin'); clone = path.join(tmp, 'clone'); folder = path.join(tmp, 'member');
+        fs.mkdirSync(origin); git(origin, 'init', '-q', '-b', 'main');
+        write(origin, '.gitignore', '.gitnexus/\nkeep.local\n'); write(origin, 'src/a.js', 'one\ntwo\nthree\n'); write(origin, 'docs/a.md', 'doc\n'); write(origin, 'README.md', 'read\n');
+        commit('base');
+        heads = {};
+        for (const n of [1, 2]) {
+            git(origin, 'checkout', '-q', '-b', `pr${n}`, 'main');
+            write(origin, 'src/a.js', `one\nchanged by ${n}\nthree\n`); write(origin, `src/only-in-${n}.js`, `${n}\n`); write(origin, '.claude/settings.json', '{"hooks":{}}'); write(origin, '.mcp.json', '{}'); write(origin, 'package-lock.json', '{}');
+            heads[n] = commit(`change ${n}`);
+            git(origin, 'update-ref', `refs/pull/${n}/head`, heads[n]);
+        }
+        git(origin, 'checkout', '-q', 'main');
+        git(tmp, 'clone', '-q', '-c', 'core.autocrlf=false', origin, clone);
+        git(clone, 'worktree', 'add', '-q', '--detach', folder, 'origin/main');
+    });
+    const index = (dir) => write(dir, '.gitnexus/meta.json', JSON.stringify({ lastCommit: git(dir, 'rev-parse', 'HEAD') }));
+    const layOut = (n, name = `pr${n}`) => {
+        const target = fetchBranch({ repo: clone, branch: 'main' });
+        fetchPullRequest({ repo: clone, number: n, head: heads[n] });
+        return layOutPullRequest({ repo: clone, target, head: heads[n], out: path.join(tmp, name) });
+    };
+
+    test('one review after another never sees files of the other', () => {
+        const a = layOut(1); const b = layOut(2); const c = layOut(1, 'again');
+        for (const [l, n, other] of [[a, 1, 2], [b, 2, 1], [c, 1, 2]]) {
+            assert.equal(fs.readFileSync(path.join(l.code, 'src/a.js'), 'utf8'), `one\nchanged by ${n}\nthree\n`);
+            assert.ok(fs.existsSync(path.join(l.code, `src/only-in-${n}.js`)));
+            assert.ok(!fs.existsSync(path.join(l.code, `src/only-in-${other}.js`)));
+            const diff = fs.readFileSync(l.diff, 'utf8');
+            assert.match(diff, new RegExp(`changed by ${n}`)); assert.doesNotMatch(diff, new RegExp(`changed by ${other}`));
+        }
+        assert.equal(git(folder, 'rev-parse', 'HEAD'), git(origin, 'rev-parse', 'main'), 'the member folder stays on the target branch');
+    });
+
+    test('settings of the pull request are left out, and lock files are named as not reviewed', () => {
+        const l = layOut(1);
+        assert.ok(!fs.existsSync(path.join(l.code, '.claude'))); assert.ok(!fs.existsSync(path.join(l.code, '.mcp.json')));
+        assert.deepEqual(l.notReviewed, ['package-lock.json']);
+        assert.equal(fs.readFileSync(path.join(l.projectDocs, 'docs/a.md'), 'utf8'), 'doc\n');
+        assert.ok(!fs.existsSync(path.join(l.projectDocs, 'src')));
+    });
+
+    test('an existing review folder is refused', () => { layOut(1); assert.throws(() => layOut(1), /already exists/); });
+
+    test('a pull request that moved is refused', () => {
+        git(origin, 'update-ref', 'refs/pull/1/head', heads[2]);
+        assert.throws(() => layOut(1), /has moved/);
+    });
+
+    test('a changed, added or removed file in the review folder is noticed', () => {
+        const l = layOut(1);
+        const check = () => verifyTree({ repo: clone, commit: heads[1], dir: l.code });
+        check();
+        write(l.code, 'src/a.js', 'one\nCHANGED\nthree\n'); assert.throws(check, /differ/);
+        write(l.code, 'src/a.js', 'one\nchanged by 1\nthree\n'); check();
+        write(l.code, 'extra.txt', 'x'); assert.throws(check, /extra extra.txt/); fs.rmSync(path.join(l.code, 'extra.txt'));
+        fs.rmSync(path.join(l.code, 'README.md')); assert.throws(check, /missing README.md/);
+    });
+
+    test('the member folder moves with the target branch, loses stray files, keeps ignored ones, and is indexed again', () => {
+        const first = git(origin, 'rev-parse', 'main');
+        assert.equal(moveTarget({ folder, commit: first, buildIndex: index }), true);
+        assert.equal(moveTarget({ folder, commit: first, buildIndex: () => assert.fail('not needed') }), false);
+        write(origin, 'src/new.js', 'n\n'); const second = commit('main moves on');
+        write(folder, 'src/a.js', 'dirty'); write(folder, 'stray.txt', 's'); write(folder, 'keep.local', 'k');
+        assert.throws(() => verifyTarget({ folder, commit: first }), /changed files/);
+        assert.equal(fetchBranch({ repo: clone, branch: 'main' }), second);
+        assert.equal(moveTarget({ folder, commit: second, buildIndex: index }), true);
+        assert.ok(fs.existsSync(path.join(folder, 'src/new.js'))); assert.ok(!fs.existsSync(path.join(folder, 'stray.txt')));
+        assert.ok(fs.existsSync(path.join(folder, 'keep.local'))); assert.equal(fs.readFileSync(path.join(folder, 'src/a.js'), 'utf8'), 'one\ntwo\nthree\n');
+    });
+
+    test('an index of another commit is refused', () => {
+        const at = git(origin, 'rev-parse', 'main');
+        assert.throws(() => moveTarget({ folder, commit: at, buildIndex: (d) => write(d, '.gitnexus/meta.json', '{"lastCommit":"old"}') }), /code index is for old/);
+    });
+
+    test('comments can only go to lines of the diff', () => {
+        const l = layOut(1);
+        const lines = commentableLines({ repo: clone, from: l.from, head: heads[1] });
+        assert.deepEqual(lines['src/a.js'], [1, 2, 3]); assert.deepEqual(lines['src/only-in-1.js'], [1]); assert.equal(lines['README.md'], undefined);
+    });
+});
+
+const COMMIT = 'a'.repeat(40);
+const codeAnswer = (o, commit = COMMIT) => JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(o) }], indexedCommit: commit });
+const GOOD = {
+    Read: '1\tx', Grep: 'src/a.js:1', Glob: '/x/a.js', kb_session_prime: '{"top_entries":[{"id":"1"}]}', kb_query: '{"l1_results":[{"id":"1"}]}',
+    code_query: codeAnswer({ definitions: [{ a: 1 }] }), code_context: codeAnswer({ status: 'found' }), code_impact: codeAnswer({ target: {}, impactedCount: 1 }),
+    code_graph: codeAnswer({ callers: [{ n: 1 }] }), code_tests: codeAnswer({ tests: [{ n: 1 }] }), code_map: codeAnswer({ communities: [{ n: 1 }] }),
+};
+
+/** A member that writes the same records as the real one. */
+function fakeMember({ answers, tools = GOOD, ids = null }) {
+    const projectsDir = path.join(tmp, 'projects'); fs.mkdirSync(path.join(projectsDir, 'p'), { recursive: true });
+    const calls = [];
+    const agent = async (prompt, opts) => {
+        const id = ids ? ids[calls.length] : `session-${calls.length}-${path.basename(tmp)}`;
+        calls.push({ prompt, opts, id });
+        const at = new Date().toISOString();
+        const lines = Object.entries(tools).flatMap(([t, a], i) => [
+            { timestamp: at, type: 'assistant', message: { content: [{ type: 'tool_use', id: `call${i}`, name: /^(kb|code)_/.test(t) ? `mcp__apra-fleet__${t}` : t, input: {} }] } },
+            { timestamp: at, type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `call${i}`, content: typeof a === 'string' ? a : a.error, ...(typeof a === 'string' ? {} : { is_error: true }) }] } },
+            // Claude also writes copies of a call after its answer.
+            { timestamp: at, type: 'api-request-blob', message: { content: [{ type: 'tool_use', id: `call${i}`, name: t, input: {} }] } }]);
+        if (id) fs.writeFileSync(path.join(projectsDir, 'p', `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n'));
+        if (id) opts.onSessionId(id);
+        const a = answers[calls.length - 1];
+        if (a instanceof Error) throw a;
+        return a;
+    };
+    const steps = () => createSteps({ agent, member: 'm', ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes: 60 });
+    return { calls, steps };
+}
+const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
+const finding = (o = {}) => ({ severity: 'P2', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
+const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: 'fine', direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
+const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'] };
+const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', body: '', author: 'someone', url: 'https://github.com/o/r/pull/1' };
+
+describe('pr-reviewer sessions and tools', () => {
+    test('all tools answering well is the only thing that passes', async () => {
+        const m = fakeMember({ answers: ['done'] });
+        assert.deepEqual(await checkTools({ steps: m.steps(), commit: COMMIT, folder: '/f', probe: PROBE }), []);
+    });
+    const broken = {
+        'refused by permissions': ['kb_query', { error: 'permission denied' }], 'timed out': ['code_impact', { error: 'timed out' }], 'answers with nothing': ['code_query', codeAnswer({ definitions: [] })],
+        'searches without its add-on': ['code_query', codeAnswer({ definitions: [{ a: 1 }], warning: 'FTS extension failed to load' })], 'answers from an old index': ['code_context', codeAnswer({ status: 'found' }, 'c'.repeat(40))],
+        'has an empty knowledge bank': ['kb_query', '{"l1_results":[]}'],
+    };
+    for (const [name, [tool, answer]] of Object.entries(broken)) {
+        test(`a tool that ${name} is a failure`, async () => {
+            const m = fakeMember({ answers: ['done, all fine'], tools: { ...GOOD, [tool]: answer } });
+            const problems = await checkTools({ steps: m.steps(), commit: COMMIT, folder: '/f', probe: PROBE });
+            assert.equal(problems.length, 1); assert.match(problems[0], new RegExp(`^${tool}:`));
+        });
+    }
+    test('a tool that is missing is a failure', () => {
+        assert.equal(toolProblems({ calls: [] }, COMMIT).length, REQUIRED_TOOLS.length);
+    });
+
+    test('every step asks for a new session and names no model', async () => {
+        const m = fakeMember({ answers: [reviewOf([finding()]), { verdicts: [{ number: 1, verdict: 'confirmed', evidence: 'e', causedByPr: true }] }] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
+        assert.equal(r.review.findings.length, 1);
+        assert.deepEqual(m.calls.map((c) => c.opts.resume), [false, false]);
+        assert.deepEqual(m.calls.map((c) => c.opts.model), ['premium', 'premium']);
+        assert.equal(new Set(m.calls.map((c) => c.id)).size, 2);
+    });
+    test('a session that was used before stops the review, also after a restart', async () => {
+        const first = fakeMember({ answers: [reviewOf([])], ids: ['same-session-1'] });
+        await reviewPullRequest({ steps: first.steps(), request: REQUEST, layout: LAYOUT });
+        const second = fakeMember({ answers: [reviewOf([])], ids: ['same-session-1'] });
+        await assert.rejects(reviewPullRequest({ steps: second.steps(), request: REQUEST, layout: LAYOUT }), /used before/);
+    });
+    test('the second check may not reuse the session of the review', async () => {
+        const m = fakeMember({ answers: [reviewOf([finding()]), { verdicts: [] }], ids: ['same-session-2', 'same-session-2'] });
+        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /used before/);
+    });
+    test('a member that reports no session is refused', async () => {
+        const m = fakeMember({ answers: [reviewOf([])], ids: [undefined] });
+        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /no session id/);
+    });
+    test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
+        const m = fakeMember({ answers: [reviewOf([finding({ title: 'A' }), finding({ title: 'B' }), finding({ title: 'C' })]), { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected' }] }] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
+        assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.confidence]), [['C', 'Corrected', 'low']]);
+        assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']);
+    });
+    test('findings that could not be checked are not shown', async () => {
+        const m = fakeMember({ answers: [reviewOf([finding()]), new Error('timeout')] });
+        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
+        assert.equal(r.secondCheck, 'failed'); assert.equal(r.review.findings.length, 0);
+        assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be checked/);
+    });
+});
+
+describe('pr-reviewer posting', () => {
+    const result = (o = {}) => ({ status: 'done', head: REQUEST.head, secondCheck: 'done', review: { ...reviewOf([finding()]), ...o }, lines: { 'src/a.js': [1, 2, 3] } });
+    test('findings on changed lines become comments, others stay in the text', () => {
+        const r = buildReview({ result: result({ findings: [finding(), finding({ line: 99, title: 'Elsewhere' })] }), request: REQUEST, config: {} });
+        assert.deepEqual(r.comments.map((c) => [c.path, c.line]), [['src/a.js', 2]]); assert.match(r.body, /src\/a\.js:99.*Elsewhere/);
+    });
+    test('mentions, pictures, HTML, outside links and local paths are taken out', () => {
+        const t = clean('@owner ![x](https://evil.example/a) <img src=x> see https://evil.example/b and /home/someone/x, `a@b`', '/r');
+        assert.doesNotMatch(t, /@owner|evil\.example|<img|\/home\/someone/);
+        assert.equal(clean('/r/1-a-1/code/src/a.js:3', '/r'), 'src/a.js:3');
+    });
+    test('a secret is never posted', () => {
+        assert.throws(() => buildReview({ result: result({ findings: [finding({ problem: `leaks ghp_${'a'.repeat(36)}` })] }), request: REQUEST, config: {} }), /looks like a secret/);
+    });
+    test('a safety concern is not in the public text', () => {
+        const r = buildReview({ result: result({ safety: { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'BACKDOOR', confidence: 'high' }] } }), request: REQUEST, config: {} });
+        assert.doesNotMatch(JSON.stringify(r), /BACKDOOR|suspected|safety/i);
+    });
+});
+
+describe('pr-reviewer service', () => {
+    let config; let gh; let time; let pulls;
+    const pull = (n, o = {}) => ({ number: n, draft: false, head: { sha: String(n).repeat(40).slice(0, 40) }, title: `PR ${n}`, body: 'b', user: { login: 'u', type: 'User' }, author_association: 'NONE', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', html_url: `https://github.com/o/r/pull/${n}`, state: 'open', ...o });
+    beforeEach(() => {
+        time = Date.parse('2026-01-02T00:00:00Z'); pulls = [pull(1), pull(2)];
+        config = { repo: 'o/r', alertsRepo: 'o/alerts', branch: 'main', checkName: 'Second review', quietMinutes: 15, limitMinutes: 60, mode: 'post', stateFile: path.join(tmp, 'state.json') };
+        for (const d of ['requests', 'results', 'posted', 'ask']) { config[`${d}Dir`] = path.join(tmp, d); fs.mkdirSync(config[`${d}Dir`]); }
+        gh = { sent: [], comments: [], files: { 1: 'x', 2: 'y' },
+            async all(repo, url) {
+                if (url.startsWith('/pulls?')) return pulls;
+                if (/^\/issues\/\d+\/comments/.test(url)) return gh.comments.filter((c) => c.pr === Number(url.split('/')[2]));
+                if (/\/files$/.test(url)) return [{ filename: 'a', status: 'modified', patch: gh.files[url.split('/')[2]] }];
+                if (/\/commits$/.test(url)) return [{ commit: { message: 'm\nx' } }];
+                return [];
+            },
+            async call(method, repo, url, body) {
+                if (method === 'GET') return pulls.find((p) => p.number === Number(url.split('/')[2]));
+                gh.sent.push({ method, repo, url, body }); return { id: 7, number: 9, html_url: 'https://github.com/o/r/pull/1#r' };
+            } };
+    });
+    const watcher = () => new Watcher({ config, github: gh, now: () => time, log: () => {} });
+    const answer = (w, o) => fs.writeFileSync(path.join(config.resultsDir, `${w.state.current.id}.json`), JSON.stringify({ status: 'done', head: w.state.current.head, secondCheck: 'done', review: reviewOf([finding()]), lines: { 'src/a.js': [2] }, ...o }));
+    const reviews = () => gh.sent.filter((s) => s.url.endsWith('/reviews'));
+
+    test('reviews one pull request at a time, posts it on the reviewed commit, and does not repeat it', async () => {
+        const w = watcher();
+        await w.round(); assert.equal(w.state.current.number, 1);
+        await w.round(); assert.equal(fs.readdirSync(config.requestsDir).length, 1, 'the second one waits');
+        answer(w); await w.round();
+        assert.equal(reviews().length, 1); assert.equal(reviews()[0].body.commit_id, pulls[0].head.sha); assert.equal(reviews()[0].body.event, 'COMMENT');
+        assert.equal(w.state.current.number, 2);
+        answer(w); await w.round(); await w.round(); assert.equal(w.state.current, null); assert.equal(reviews().length, 2);
+    });
+    test('the state survives a restart', async () => {
+        const w = watcher(); await w.round(); const again = watcher();
+        assert.equal(again.state.current.id, w.state.current.id); answer(again); await again.round(); assert.equal(reviews().length, 1);
+    });
+    test('drafts wait until they are asked for, and new pushes wait for quiet', async () => {
+        pulls = [pull(1, { draft: true }), pull(2, { updated_at: new Date(time).toISOString() })];
+        const w = watcher(); await w.round(); assert.equal(w.state.current, null);
+        time += 16 * 60_000; await w.round(); assert.equal(w.state.current.number, 2); answer(w);
+        fs.writeFileSync(path.join(config.askDir, '1'), ''); await w.round(); assert.equal(w.state.current.number, 1);
+        assert.ok(!fs.existsSync(path.join(config.askDir, '1')));
+    });
+    test('only people with write access can ask with /review', async () => {
+        pulls = [pull(1, { draft: true })]; const w = watcher(); time += 60_000;
+        const c = { pr: 1, body: '/review please', created_at: new Date(time).toISOString(), user: { type: 'User' } };
+        gh.comments = [{ ...c, author_association: 'NONE' }]; await w.round(); assert.equal(w.state.current, null);
+        gh.comments = [{ ...c, author_association: 'MEMBER' }]; await w.round(); assert.equal(w.state.current.number, 1);
+    });
+    test('a push that only moves the base is not reviewed again', async () => {
+        pulls = [pull(1)]; const w = watcher(); await w.round(); answer(w); await w.round();
+        pulls = [pull(1, { head: { sha: 'e'.repeat(40) } })]; time += 20 * 60_000; await w.round(); time += 20 * 60_000; await w.round();
+        assert.equal(w.state.current, null); assert.equal(reviews().length, 1);
+    });
+    test('a review that did not finish posts nothing, is tried once more, and sends one notice', async () => {
+        pulls = [pull(1)]; const w = watcher();
+        await w.round(); answer(w, { status: 'failed', reason: 'tools do not work: kb_query' }); await w.round();
+        assert.ok(w.state.current, 'second try'); time += 90 * 60_000; await w.round(); assert.equal(w.state.current, null); await w.round(); assert.equal(w.state.current, null);
+        assert.equal(reviews().length, 0); assert.equal(gh.sent.filter((s) => s.repo === 'o/alerts').length, 1);
+    });
+    test('a result for another commit is never posted', async () => {
+        const w = watcher(); await w.round(); answer(w, { head: 'f'.repeat(40) }); await w.round(); assert.equal(reviews().length, 0);
+    });
+    test('a safety concern goes to the private repository only', async () => {
+        const w = watcher(); await w.round(); answer(w, { review: { ...reviewOf([]), safety: { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'BACKDOOR', confidence: 'high' }] } } }); await w.round();
+        const hits = gh.sent.filter((s) => JSON.stringify(s.body).includes('BACKDOOR')); assert.deepEqual(hits.map((h) => h.repo), ['o/alerts']);
+    });
+    test('the runner takes the oldest request without a result', () => {
+        fs.writeFileSync(path.join(config.requestsDir, 'a.json'), ''); fs.writeFileSync(path.join(config.requestsDir, 'b.json'), ''); fs.utimesSync(path.join(config.requestsDir, 'b.json'), 1, 1);
+        assert.equal(nextRequest(config.requestsDir, config.resultsDir), 'b'); fs.writeFileSync(path.join(config.resultsDir, 'b.json'), ''); assert.equal(nextRequest(config.requestsDir, config.resultsDir), 'a');
+    });
+});
