@@ -199,7 +199,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   const auth = (c: DeviceCredentials) => ({ Authorization: `Bearer ${c.credential}`, Accept: 'application/json' });
 
   function failOnce(msg: string): void {
-    if (!failingLogged) deps.log(`cloud secret sync: ${msg}; retrying with backoff`);
+    if (!failingLogged) deps.log(`cloud secret sync: ${msg}; tried again at the next change hint or periodic pull`);
     failingLogged = true;
   }
 
@@ -256,8 +256,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     tracker.announce(seq, source);
   }
 
-  /** ok: the value is in memory, or definitively refused (dropped). retry: try again at the next pull. */
-  async function fetchValue(c: DeviceCredentials, entry: CloudSecretEntry): Promise<'ok' | 'retry' | 'throttled' | 'refused'> {
+  /** ok: the value is in memory, or definitively refused (dropped). retry: try again at the next pull. http-403: the same, logged by the caller. */
+  async function fetchValue(c: DeviceCredentials, entry: CloudSecretEntry): Promise<'ok' | 'retry' | 'http-403' | 'throttled' | 'refused'> {
     const name = logSafe(entry.name);
     let res: Response;
     try {
@@ -275,10 +275,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       const why = await readRefusal(res);
       if (why.credentialRefused) { refused(c, res.status); return 'refused'; }
       // 403 not_linked/expired and 404 are about this secret; any other 403 is temporary.
-      if (res.status === 403 && why.code !== 'not_linked' && why.code !== 'expired') {
-        failOnce(`secret ${name}: value fetch failed (HTTP 403)`);
-        return 'retry';
-      }
+      if (res.status === 403 && why.code !== 'not_linked' && why.code !== 'expired') return 'http-403';
       store.dropValue(entry.id);
       deps.log(`cloud secret ${name}: value refused (${why.code ? logSafe(why.code) : `HTTP ${res.status}`})`);
       return 'ok';
@@ -398,14 +395,17 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       }
     }
     let complete = true;
+    let forbidden = 0;
     for (const entry of toFetch) {
       if (stopped || creds()?.credential === refusedCredential) return { kind: 'failed' };
       const r = await fetchValue(c, entry);
       if (r === 'refused') return { kind: 'failed' };
       // A 429 ends the pass: the next pull waits for the backoff (rule 7).
       if (r === 'throttled') return { kind: 'throttled' };
-      if (r === 'retry') complete = false;
+      if (r === 'http-403') forbidden++;
+      if (r === 'retry' || r === 'http-403') complete = false;
     }
+    if (forbidden > 0) failOnce(`${forbidden} secret value${forbidden === 1 ? '' : 's'} could not be fetched (HTTP 403)`);
     // A value still missing leaves the old changeSeq, so the next announcement pulls again.
     if (!complete) return { kind: 'failed' };
     // A pull that worked ends the failing run, so the next failure is logged again.

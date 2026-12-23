@@ -195,7 +195,7 @@ describe('a 403 on the manifest or a value', () => {
     await handle.pull();
     await handle.pull();
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); retrying with backoff']);
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2 });
@@ -214,12 +214,33 @@ describe('a 403 on the manifest or a value', () => {
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
     expect(store.missingValues().map((e) => e.id)).toEqual(['s2']);
     expect(complete).not.toContain(true);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: secret API_KEY: value fetch failed (HTTP 403); retrying with backoff']);
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403); tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     await handle.pull();
     expect(valueOf('API_KEY')).toBe(`k-${MARK}`);
     expect(complete.at(-1)).toBe(true);
+  });
+
+  it('several values failing with a 403 are one line with their count', async () => {
+    for (const id of ['s1', 's2', 's3']) addSecret(id, `KEY_${id}`, `v-${MARK}`);
+    handle = startCloudSecretSync(deps({ fetch: (async (u: string, i?: RequestInit) => (/\/s[12]\/value$/.test(String(u)) ? new Response(null, { status: 403 }) : globalThis.fetch(u, i))) as typeof fetch }));
+    await handle.firstPull;
+    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 2 secret values could not be fetched (HTTP 403); tried again at the next change hint or periodic pull']);
+  });
+
+  it('value, 403 expired: the held value is dropped and the pull still completes', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    const complete: boolean[] = [];
+    handle = startCloudSecretSync(deps({ onSecretsComplete: (v) => complete.push(v) }));
+    await handle.firstPull;
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2, refuse: 'expired' });
+    complete.length = 0;
+    await handle.pull();
+    expect(valueOf('DB_PASS')).toBeUndefined();
+    expect(complete).toEqual([true]);
+    expect(logs).toContain('cloud secret DB_PASS: value refused (expired)');
   });
 
   it.each(refusals)('manifest, %s: the credential is refused and everything held is dropped', async (_n, reply) => {

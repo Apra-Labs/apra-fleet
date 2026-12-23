@@ -58,9 +58,14 @@ export function isCredentialRefusal(status: number, code: string | null): boolea
  * Reads an error reply: its error.code (null when the body is absent, not
  * JSON, too large or has none) and whether it refuses the credential. The
  * read is size-capped and ends with the request's own timeout signal; the
- * body is never logged.
+ * body is never logged. A 401 is decided by its status: its body is dropped
+ * unread, so a stalled one delays nothing.
  */
 export async function readRefusal(res: Response): Promise<{ code: string | null; credentialRefused: boolean }> {
+  if (res.status === 401) {
+    void res.body?.cancel().catch(() => {});
+    return { code: null, credentialRefused: true };
+  }
   const body = await readJsonCapped(res, MAX_ERROR_BYTES) as { error?: { code?: unknown } | null } | null;
   const raw = body?.error?.code;
   const code = typeof raw === 'string' ? raw : null;

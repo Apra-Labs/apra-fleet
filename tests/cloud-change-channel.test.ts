@@ -124,7 +124,7 @@ describe('manifest failure log', () => {
     cloud.faults.push({ route: 'manifest', mode: 'status', status: 500, code: 'boom' });
     handle = startCloudSecretSync(deps({ channels: [f.channel] }));
     await handle.firstPull;
-    const line = 'cloud secret sync: manifest pull failed (HTTP 500); retrying with backoff';
+    const line = 'cloud secret sync: manifest pull failed (HTTP 500); tried again at the next change hint or periodic pull';
     expect(logs.filter((l) => l === line)).toHaveLength(1);
     await handle.pull();
     expect(store.heldValueCount()).toBe(1);

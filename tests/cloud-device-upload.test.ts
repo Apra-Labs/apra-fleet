@@ -334,10 +334,11 @@ describe('failure paths keep the local copy', () => {
   });
 
   it.each([
-    ['bare', () => new Response(null, { status: 403 })],
-    ['gateway JSON', () => new Response('{"message":"Forbidden"}', { status: 403 })],
-    ['"forbidden"', () => new Response('{"error":{"code":"forbidden"}}', { status: 403 })],
-  ])('a %s 403 on a write is never recorded against the item: members and secrets go up at a later pull', async (_n, reply) => {
+    ['bare 403', () => new Response(null, { status: 403 })],
+    ['gateway JSON 403', () => new Response('{"message":"Forbidden"}', { status: 403 })],
+    ['"forbidden" 403', () => new Response('{"error":{"code":"forbidden"}}', { status: 403 })],
+    ['401', () => new Response(null, { status: 401 })],
+  ])('%s on a write is never recorded against the item: members and secrets go up at a later pull', async (_n, reply) => {
     agents = [localAgent('alice')];
     credentialSet('A_KEY', VALUE, true, 'allow');
     let down: string | null = '/device/members';
@@ -353,6 +354,36 @@ describe('failure paths keep the local copy', () => {
     await handle!.pull();
     expect(cloudNamed('A_KEY')).toHaveLength(1);
     expect(localNames()).not.toContain('A_KEY');
+  });
+
+  it('a bare HTTP 403 recorded by an older version is ignored on read, so the items go up; coded refusals stay', async () => {
+    const [alice, bob] = agents = [
+      localAgent('alice', { gitRepos: ['https://github.com/org/one', 'https://github.com/org/two'] } as Partial<Agent>),
+      localAgent('bob'),
+    ];
+    credentialSet('STUCK', VALUE, true, 'allow');
+    credentialSet('CODED', VALUE, true, 'allow');
+    const at = (name: string) => credentialList().find((s) => s.name === name)!.created_at;
+    const sig = (a: Agent) => `${a.friendlyName}\n${a.workFolder}`;
+    const state = emptyUploadState();
+    state.binding = { deviceId: FAKE_DEVICE, workspaceId: FAKE_WS };
+    state.members[alice.id] = { name: 'alice', sig: sig(alice), refused: 'HTTP 403' };
+    state.members[bob.id] = { name: 'bob', sig: sig(bob), refused: 'invalid_request' };
+    state.members.linked = { name: 'l', sig: 'l', cloudId: 'mem-l', renameRefused: { name: 'l2', code: 'HTTP 403' } };
+    state.members.linked2 = { name: 'm', sig: 'm', cloudId: 'mem-m', renameRefused: { name: 'm2', code: 'in_use' } };
+    state.repositories['github.com/org/one'] = { refused: 'HTTP 403' };
+    state.repositories['github.com/org/two'] = { refused: 'invalid_request' };
+    state.secrets.failed.STUCK = { createdAt: at('STUCK'), code: 'HTTP 403' };
+    state.secrets.failed.CODED = { createdAt: at('CODED'), code: 'devices_may_not_update' };
+    writeUploadState(state, stateFile);
+    const read = readUploadState(stateFile);
+    expect(read.members.linked).toEqual({ name: 'l', sig: 'l', cloudId: 'mem-l' });
+    expect(read.members.linked2.renameRefused).toEqual({ name: 'm2', code: 'in_use' });
+    await start();
+    expect([...cloud.members.values()].map((m) => m.friendlyName)).toEqual(['alice']);
+    expect([...cloud.repositories.keys()]).toEqual(['github.com/org/one']);
+    expect(secretWrites().map((w) => w.body.name)).toEqual(['STUCK']);
+    expect(localNames()).toContain('CODED');
   });
 
   it('400: the local copy stays, the same record is not sent again, a new value is', async () => {

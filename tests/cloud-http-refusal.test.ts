@@ -21,7 +21,14 @@ describe('readRefusal', () => {
     expect(await readRefusal(res)).toEqual({ code, credentialRefused });
   });
 
-  it('a body that never ends stops at the request timeout and is not a refusal', async () => {
+  it('a 401 is decided at once: a body that never ends is cancelled, not waited for', async () => {
+    let cancelled = false;
+    const body = new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"error":')), cancel: () => { cancelled = true; } });
+    expect(await readRefusal(new Response(body, { status: 401 }))).toEqual({ code: null, credentialRefused: true });
+    expect(cancelled).toBe(true);
+  });
+
+  it('a 403 body that never ends stops at the request timeout and is not a refusal', async () => {
     const server = http.createServer((_req, res) => { res.writeHead(403); res.write('{"error":'); });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     try {

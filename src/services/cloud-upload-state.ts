@@ -21,6 +21,8 @@
  *    versions; a record without memberIds is converted at the next pass.
  *  - secrets.failed: a refusal (400, devices_may_not_update) for one local
  *    record, so the same record is not sent again at every signal.
+ *  - A refusal recorded as a bare HTTP 403 (BARE_403) is ignored on read: it
+ *    was not about the item, so the item is sent again.
  *  - members, repositories: what was created (or refused) in the cloud, so a
  *    member or repository is uploaded once. Neither is ever deleted locally.
  *
@@ -30,6 +32,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
+
+/** The code an older version recorded for a 403 without a cloud error code (a gateway's, not the cloud's). */
+const BARE_403 = 'HTTP 403';
 
 export const CLOUD_UPLOAD_STATE_FILE = 'cloud-upload-state.json';
 
@@ -174,10 +179,11 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
   }
   for (const [name, v] of Object.entries(obj(secrets.failed))) {
     const f = obj(v);
-    if (typeof f.createdAt === 'string' && typeof f.code === 'string') out.secrets.failed[name] = { createdAt: f.createdAt, code: f.code };
+    if (typeof f.createdAt === 'string' && typeof f.code === 'string' && f.code !== BARE_403) out.secrets.failed[name] = { createdAt: f.createdAt, code: f.code };
   }
   for (const [id, v] of Object.entries(obj(raw.members))) {
     const m = obj(v);
+    if (m.refused === BARE_403 && typeof m.cloudId !== 'string') continue;
     if (typeof m.name === 'string' && typeof m.sig === 'string') {
       const rr = obj(m.renameRefused);
       out.members[id] = {
@@ -186,7 +192,7 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
         ...(typeof m.refused === 'string' ? { refused: m.refused } : {}),
         ...(typeof m.cloudName === 'string' ? { cloudName: m.cloudName } : {}),
         ...(typeof m.version === 'number' && Number.isFinite(m.version) ? { version: m.version } : {}),
-        ...(typeof rr.name === 'string' && typeof rr.code === 'string' ? { renameRefused: { name: rr.name, code: rr.code } } : {}),
+        ...(typeof rr.name === 'string' && typeof rr.code === 'string' && rr.code !== BARE_403 ? { renameRefused: { name: rr.name, code: rr.code } } : {}),
       };
     }
   }
@@ -194,6 +200,7 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
   if (typeof b.deviceId === 'string' && typeof b.workspaceId === 'string') out.binding = { deviceId: b.deviceId, workspaceId: b.workspaceId };
   for (const [key, v] of Object.entries(obj(raw.repositories))) {
     const r = obj(v);
+    if (r.refused === BARE_403 && typeof r.cloudId !== 'string') continue;
     out.repositories[key] = { ...(typeof r.cloudId === 'string' ? { cloudId: r.cloudId } : {}), ...(typeof r.refused === 'string' ? { refused: r.refused } : {}) };
   }
   return out;
