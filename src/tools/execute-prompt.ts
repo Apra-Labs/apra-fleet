@@ -24,8 +24,8 @@ import { installedAgentRelPath } from '../cli/agent-transform.js';
 import { ensureNoProjectAgentShadows } from '../services/agent-shadow.js';
 import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
-import { clearStoredPid } from '../utils/agent-helpers.js';
-import { tryKillPid, isPidAlive } from '../utils/pid-helpers.js';
+import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
+import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
@@ -597,7 +597,7 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * apra-fleet-idb: liveness probe for a busy-locked member's backing process.
  * An inFlightAgents entry can outlive the process it was guarding -- a child
  * reaped without its 'close'/'error' handler ever firing (e.g. a hung SSH
- * channel that never signals exit, so clearStoredPid never runs), or an
+ * channel that never signals exit, so the stored pid is never cleared), or an
  * interactive member's underlying claude process dying/disconnecting after
  * its session was registered -- permanently wedging the member: every future
  * dispatch would keep returning busy even though fleet_status's own
@@ -1994,11 +1994,14 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     capturedPid = pid;
     scope.info(`pid=${pid}`);
     // A stop that arrived after the launch but before this pid was known found
-    // nothing to kill.
+    // nothing to kill. Kill this pid: the stored one may be a newer run's.
     if (running.stopped) {
-      void tryKillPid(agent, strategy, cmds).catch(() => {});
+      void killMemberPid(agent, strategy, cmds, pid).catch(() => {});
       return;
     }
+    // The stored pid and the stall entry belong to the run that holds the member.
+    if (heldByNewerRun()) return;
+    setStoredPid(agent.id, pid);
     if (mintedId) {
       let logPath: string | null = null;
       try {
@@ -2159,7 +2162,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // (the permission_denied path attaches its denial).
   const terminalMismatchFailure = async (p: ParsedResponse, expectedSid: string | undefined, extra: Record<string, unknown> = {}): Promise<ExecutePromptResult> => {
     releaseMember();
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.sessionId) {
       recordKnownSession(agent.id, p.sessionId);
     }
@@ -2221,7 +2224,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     if (isMismatch) touchAgent(agent.id, undefined);
     else touchAgent(agent.id, p.sessionId ?? expectedSid);
     recordLandedSession(p.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };
       updateAgent(agent.id, {
@@ -2720,7 +2723,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       touchAgent(agent.id, parsed.sessionId ?? expectedSid);
     }
     recordLandedSession(parsed.sessionId ?? tap.attempt?.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
 
     if (parsed.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };

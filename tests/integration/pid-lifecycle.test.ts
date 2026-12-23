@@ -16,19 +16,18 @@ vi.mock('../../src/services/agent-shadow.js', () => ({
 }));
 
 // Integration mock: wraps mockExecCommand and replicates the FLEET_PID extraction logic
-// inline (parsing stdout, calling setStoredPid + onPidCaptured) — mirrors what the real
+// inline (parsing stdout, calling onPidCaptured) — mirrors what the real
 // LocalStrategy/SSH streaming handlers do via the onPidCaptured callback.
 vi.mock('../../src/services/strategy.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/services/strategy.js')>();
   return {
     ...original,
-    getStrategy: (member: Agent) => ({
+    getStrategy: (_member: Agent) => ({
       execCommand: async (cmd: string, timeout?: number, maxTotalMs?: number, onPidCaptured?: (pid: number) => void) => {
         const result = await mockExecCommand(cmd, timeout, maxTotalMs, onPidCaptured);
         const m = /^FLEET_PID:(\d+)\r?$/m.exec(result.stdout);
         if (m) {
           const pid = parseInt(m[1], 10);
-          setStoredPid(member.id, pid);
           onPidCaptured?.(pid);
           return { ...result, stdout: result.stdout.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '') };
         }
@@ -68,7 +67,7 @@ describe('PID lifecycle — integration (T12)', () => {
     addAgent(member);
 
     // First call: emits FLEET_PID:1111, then fails with a non-retryable error.
-    // PID 1111 is stored by the real extractAndStorePid but NOT cleared (no success path).
+    // PID 1111 is stored by execute_prompt but NOT cleared (no success path).
     mockExecCommand.mockResolvedValueOnce(CLI_VERSION); // member CLI version probe (cached after this)
     mockExecCommand.mockResolvedValueOnce({
       stdout: 'FLEET_PID:1111\n',
@@ -78,7 +77,7 @@ describe('PID lifecycle — integration (T12)', () => {
 
     const first = await executePrompt({ member_id: memberId, prompt: 'first', resume: false, timeout_s: 5 });
     expect(resultText(first)).toContain('failed');
-    // PID stored by real extractAndStorePid — not cleared because the call failed
+    // PID stored by execute_prompt — not cleared because the call failed
     expect(getStoredPid(memberId)).toBe(1111);
 
     // Second call: PID 1111 must be killed BEFORE writePromptFile and the new spawn

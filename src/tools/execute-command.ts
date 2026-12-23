@@ -14,7 +14,7 @@ import { liveDenyByBoundText, lookupLiveSecret, lookupServerSecretMeta, register
 import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
-import { tryKillPid } from '../utils/pid-helpers.js';
+import { killMemberPid } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { preflightCheck } from '../services/preflight-check.js';
@@ -383,7 +383,13 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   const strategy = getStrategy(agent);
     const scope = new LogScope('execute_command', truncateForLog(maskSecrets(input.command), getLogPreviewChars()), agent);
-    const onPidCaptured = (pid: number) => scope.info(`pid=${pid}`);
+    // This command's own process while it runs: a cancel must never act on the
+    // stored pid, which is the member's execute_prompt run.
+    let commandPid: number | undefined;
+    const onPidCaptured = (pid: number) => {
+      commandPid = pid;
+      scope.info(`pid=${pid}`);
+    };
 
   const memberShell = resolveCommandShell(agent);
   const { cmds, os: agentOs, shell: agentShell } = memberShell;
@@ -394,7 +400,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const caller = watchCaller(extra, {
       onCancel: (reason) => {
         scope.warn(`cancelled (${reason}) -- stopping the command`);
-        tryKillPid(agent, strategy, cmds).catch(() => {});
+        if (commandPid !== undefined) killMemberPid(agent, strategy, cmds, commandPid).catch(() => {});
       },
       onDisconnect: () => {
         scope.warn('MCP client disconnected -- the command continues on the member');
@@ -746,6 +752,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
   } finally {
     releaseBusy();
+    commandPid = undefined; // ended: the member may reuse the pid
     // The prefix deletes the file once loaded; a failed/aborted run may not
     // have reached it.
     if (stagedEnvPath && !stagedEnvConsumed) await removeMemberSecretFile(agent, stagedEnvPath);

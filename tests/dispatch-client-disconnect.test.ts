@@ -32,18 +32,16 @@ const ctl = vi.hoisted(() => ({
 const MEMBER_PID = vi.hoisted(() => 4242);
 
 vi.mock('../src/services/strategy.js', async () => {
-  const { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } = await import('../src/utils/agent-helpers.js');
+  const { getAgentOS, getAgentShell } = await import('../src/utils/agent-helpers.js');
   const { getOsCommands } = await import('../src/os/index.js');
   return {
     getStrategy: (agent: Agent) => ({
       execCommand: (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
         ctl.commands.push(cmd);
         if (cmd.includes('LONG_RUNNING_MARKER')) {
-          setStoredPid(agent.id, MEMBER_PID);
           onPid?.(MEMBER_PID);
           return new Promise((resolve) => {
             ctl.settle = (code) => {
-              clearStoredPid(agent.id);
               resolve({ stdout: code === 0 ? 'finished' : '', stderr: '', code });
             };
           });
