@@ -184,8 +184,9 @@ describe.skipIf(process.platform === 'win32')('a slow git HEAD read does not blo
       const result = await provider.query({ query: 'x' });
       expect(result).toBeDefined();
     });
-    // git's 3 s timeout ends the read; the hung git itself would take 10 s.
-    expect(Date.now() - t0).toBeLessThan(9000);
+    // git's 3 s timeout ends the read (3 s of room on top); the hung git
+    // itself would take 10 s.
+    expect(Date.now() - t0).toBeLessThan(6000);
     expect(seen).toHaveLength(1);
     expect(seen[0].commit).toBeUndefined();
   }, 15_000);

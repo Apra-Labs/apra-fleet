@@ -278,6 +278,12 @@ describe('HttpKbProvider X-Repository-Branch', { timeout: GIT_HEAVY_TIMEOUT_MS }
       await withProvider(baseUrl, { repository: { remote: REPO, branchOf } }, async provider => {
         await provider.query({});
         git(dir, ['checkout', '-q', '-b', 'second']);
+        // Inside the TTL the reader must not refresh: a read here would start
+        // one in a reader that ignored its TTL, and it would land in this
+        // pause. (A slow runner can only hide that, never fail a correct reader.)
+        expect(branchOf()).toBe('first');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(branchOf()).toBe('first');
         vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ttlMs * 2 });
         // Stale-while-revalidate: this request still carries the old branch and
         // starts the refresh; the next one carries the new branch.

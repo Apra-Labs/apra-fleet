@@ -407,9 +407,18 @@ describe('kb-setup (real CLI)', () => {
 
   it('an expired secret is refused, also when the config already names it', async () => {
     const url = await startKb();
-    const expiry = Date.now() + 4000;
-    // Stored first, so the refusal below is for an expired secret, not a missing one.
-    expect((await setSecret(TOKEN, '--expires-at', new Date(expiry).toISOString())).code).toBe(0);
+    // Stored first, so the refusal below is for an expired secret, not a missing
+    // one. The CLI refuses a date already past, so the expiry must outlast the
+    // CLI run: start with 4 s and, only when a slow runner let that date pass
+    // during the run, try again with a longer one.
+    let expiry = 0;
+    let stored: { code: number | null } | undefined;
+    for (const aheadMs of [4000, 15_000, 40_000]) {
+      expiry = Date.now() + aheadMs;
+      stored = await setSecret(TOKEN, '--expires-at', new Date(expiry).toISOString());
+      if (stored.code === 0 || Date.now() < expiry) break;
+    }
+    expect(stored!.code).toBe(0);
     expect(record()?.expiresAt).toBe(new Date(expiry).toISOString());
     fs.mkdirSync(path.dirname(kbConfigPath()), { recursive: true });
     fs.writeFileSync(kbConfigPath(), JSON.stringify({ provider: 'http', url, token_ref: `{{secret.${NAME}}}` }));
@@ -418,7 +427,7 @@ describe('kb-setup (real CLI)', () => {
     expect(r.code).toBe(1);
     expect(lastJson(r)).toEqual({ error: 'refused' });
     expect(requests).toHaveLength(0);
-  });
+  }, 120_000);
 
   it('a missing secret is refused', async () => {
     const url = await startKb();
