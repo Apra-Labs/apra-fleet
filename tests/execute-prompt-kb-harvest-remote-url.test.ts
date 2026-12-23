@@ -49,9 +49,13 @@ vi.mock('../src/tools/kb-harvest.js', () => ({
 const successResponse = JSON.stringify({ result: 'session output to harvest', session_id: 'sess-harvest' });
 
 // Fire-and-forget: `void import('./kb-harvest.js').then(...)` is not awaited
-// by execute_prompt, so give the microtask queue a turn after executePrompt
-// resolves before asserting on the spy.
+// by execute_prompt. The dynamic import goes through the module loader, which
+// a loaded runner can hold for well over any fixed sleep, so wait for the
+// harvest call itself (generous cap), let its result settle, then give the
+// result handler a turn before asserting on the spy or the log.
 async function flushMicrotasks(): Promise<void> {
+  await vi.waitFor(() => expect(mockKbHarvest).toHaveBeenCalled(), { timeout: 10_000 });
+  await Promise.allSettled(mockKbHarvest.mock.results.map(r => r.value));
   await new Promise(resolve => setTimeout(resolve, 10));
 }
 
