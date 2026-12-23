@@ -43,7 +43,8 @@ the orchestrator fetched for the files changed in this review round.
 If a KB or code tool call fails, use that block if your prompt has one; otherwise
 continue without KB. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From whichever source you have,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -72,16 +73,17 @@ silently.
    back -- never poll `code_status` in a loop.
 3. Call `kb_query` at least once per review, on the changed files' topics, to check the
    doer's claims and the diff against what the KB already records, and to dedupe your
-   captures (item 4). This is for verification only; promotion candidates still come
-   solely from the block named in Step 5.
+   captures (item 4). This is for verification only, including reading a Step 5 candidate
+   in full before you judge it; the candidates themselves still come solely from the
+   blocks named in Step 5.
 4. **Capture through output, not a tool call.** Add findings (gotchas, missed invariants,
    non-obvious constraints) to the `kb_captures` array of your structured output (type
    `knowledge`, `learning`, or `runbook`; shape in Output schema below); the engine
    records them. Captures are clamped to INFERRED regardless of route -- CONFIRMED is
-   minted only via Step 5. Dedupe against the KB first (`kb_query` when present,
-   otherwise the block). Only durable, non-obvious findings qualify (no task logs, no
-   obvious facts); one concern per entry; cite real symbols and source_files. Do not
-   call `kb_list`, promote entries or write to the KB yourself (your session is not
+   minted only via Step 5. Dedupe against the KB first (`kb_query` with
+   `confidence: ["CONFIRMED", "INFERRED"]` when present, otherwise the block). Only
+   durable, non-obvious findings qualify (no task logs, no obvious facts); one concern
+   per entry; cite real symbols and source_files. Do not call `kb_list`, promote entries or write to the KB yourself (your session is not
    served the promotion tool) -- promotions go through Step 5 and captures through
    this field.
 5. If a KB entry you retrieved proves wrong in practice, name the entry and what was
@@ -226,17 +228,26 @@ completed step.
 This step covers judgements on existing candidates: promote an INFERRED one to
 CONFIRMED, discard an INFERRED one you showed to be wrong, or demote a CONFIRMED one
 back to INFERRED. Fresh findings go in `kb_captures` (Step 0, item 4) -- the fields are
-independent and can all be returned. You are the only role permitted to mint CONFIRMED
-or to demote it (demotion is judged at the final verdict only). **You do not call any `kb_*` tool for any of promotion, discard or
-demotion** -- for all three, you RETURN your judgement in the named field of your
-structured output (`kb_promotions`, `kb_discards`, `kb_demotions`), and the orchestrator
-reads that output and executes your judgement on your behalf; you never touch the KB
-directly.
+independent and can all be returned. Judge entries only here, on
+what you verified (demotion is judged at the final verdict only); the harvester later
+checks some of what nobody judged. **You do not call a `kb_*`
+tool to promote, discard or demote** -- for all three, you RETURN your judgement in the
+named field of your structured output (`kb_promotions`, `kb_discards`, `kb_demotions`),
+and the orchestrator reads that output and executes your judgement on your behalf; you
+never write to the KB directly.
+
+Reading is allowed. The candidate blocks carry summaries, so when `kb_query` is present,
+read an entry in full before you judge it: its title as `query` and an explicit `limit`
+(without one you get summary rows, not content), once with `confidence: ["INFERRED",
+"UNVERIFIED"]` (a capture that contradicts another entry is saved as UNVERIFIED) and once
+with `confidence: ["CONFIRMED"]`. One call for every tier lists CONFIRMED entries first and
+can leave the others out. If the entry is not returned, judge from the row
+and the cited files. A query never adds candidates: judge only the ids a block lists.
 
 1. Read the **KNOWLEDGE BANK -- promotion candidates** block in your dispatch prompt. It
-   lists every INFERRED entry for the repo under review as `{id, title, summary,
-   source_files}`. If that block is absent, there is nothing to promote or discard:
-   return `[]` for both and move on.
+   lists INFERRED entries captured during this sprint for the repo under review (at most a
+   bounded number) as `{id, title, summary, source_files}`. If that block is absent, there
+   is nothing to promote or discard: return `[]` for both and move on.
 2. Promote **only** entries whose claim you independently verified during THIS review --
    by reading the diff, running the tests, or checking the cited files yourself.
 3. Return them in the `kb_promotions` field of your structured output as
@@ -249,7 +260,9 @@ directly.
    `kb_discards` field as `[{id, reason}]` with the same evidence bar (minimum 20
    characters, stating what you checked that contradicts the claim). The orchestrator
    discards it, so it drops out of every later read. An entry you merely could not
-   confirm is not wrong: leave it INFERRED. Never list the same id in both
+   confirm is not wrong: leave it INFERRED. When a candidate and another entry on the
+   same topic disagree, check the code and reject whichever is wrong: discard the
+   candidate, or report the other entry in `kb_wrong`. Never list the same id in both
    `kb_promotions` and `kb_discards` -- the orchestrator refuses both.
    `kb_discards: []` is a valid, common answer.
    **Re-verification candidates.** A **KNOWLEDGE BANK -- re-verification candidates**
