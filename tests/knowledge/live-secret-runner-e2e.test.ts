@@ -145,7 +145,8 @@ describe('live secret runner end to end (CLI-shaped wrapper)', () => {
 
   const FAILURES: Array<{ mode: string; reason: RegExp; extra?: { timeoutMs?: number; maxOutputBytes?: number } }> = [
     { mode: 'exit', reason: /exit code 2/ },
-    { mode: 'hang', reason: /timed out after 1500ms/, extra: { timeoutMs: 1500 } },
+    // 5 s: the wrapper must start and write its record and grandchild pid before the timeout.
+    { mode: 'hang', reason: /timed out after 5000ms/, extra: { timeoutMs: 5000 } },
     { mode: 'huge', reason: /output exceeded \d+ bytes/ },
     { mode: 'multiline', reason: /single line with no whitespace/ },
     { mode: 'past', reason: /expires_at is not in the future/ },

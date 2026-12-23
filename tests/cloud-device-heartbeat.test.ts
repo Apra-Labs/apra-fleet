@@ -94,10 +94,10 @@ describe('startDeviceHeartbeat', () => {
     hb.stop();
   });
 
-  it('resumes after a 403 only when a new join stores a different credential', async () => {
+  it('resumes after a "forbidden" 403 only when a new join stores a different credential', async () => {
     let creds = CREDS;
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'forbidden', message: 'x' } }), { status: 403 }))
       .mockResolvedValue({ ok: true, status: 200 });
     const { deps } = makeDeps(fetchMock, () => creds);
     const hb = startDeviceHeartbeat(deps);
@@ -108,6 +108,28 @@ describe('startDeviceHeartbeat', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer cred-2');
     expect(bodyOf(fetchMock, 1)).toEqual({ facts: FACTS });
+    hb.stop();
+  });
+
+  it.each([
+    ['bare', () => new Response(null, { status: 403 })],
+    ['non-JSON', () => new Response('<html>RAW-BODY</html>', { status: 403 })],
+    ['gateway JSON', () => new Response('{"message":"Forbidden"}', { status: 403 })],
+    ['other code', () => new Response('{"error":{"code":"RAW-BODY"}}', { status: 403 })],
+  ])('a %s 403 is temporary: keeps beating with the same credential, logged once', async (_name, reply) => {
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(async () => reply())
+      .mockImplementationOnce(async () => reply())
+      .mockResolvedValue({ ok: true, status: 200 });
+    const { deps, log } = makeDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer cred-1');
+    expect(log.mock.calls.map((c) => c[0])).toEqual([
+      'cloud heartbeat failing: HTTP 403 (retrying every 120s)',
+      'cloud heartbeat recovered',
+    ]);
     hb.stop();
   });
 
@@ -202,6 +224,33 @@ describe('heartbeat body: providers and health', () => {
 });
 
 describe('heartbeat reply handling', () => {
+  it('logs the ignored paths with control characters replaced', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ serverTime: 1, ignored: ['a\r\ncloud heartbeat stopped: FORGED'] }) });
+    const { deps, log } = makeFullDeps(fetchMock);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log.mock.calls.map((c) => c[0])).toEqual(['cloud heartbeat: the cloud ignored a??cloud heartbeat stopped: FORGED']);
+    hb.stop();
+  });
+
+  it('a 401 from a redirected reply does not stop the heartbeat or refuse the credential', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, redirected: true, url: 'https://elsewhere.example.test/x', json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: false, status: 403, redirected: false, url: 'https://elsewhere.example.test/x', json: async () => ({}) })
+      .mockResolvedValue({ ok: true, status: 200, url: `${CREDS.server}/v1/ws/ws-1/device/heartbeat`, json: async () => ({ serverTime: 1, changeSeq: 5 }) });
+    const { deps, log } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onChangeSeq = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(got).toEqual([5]);
+    const lines = log.mock.calls.map((c) => c[0]);
+    expect(lines.some((l) => l.includes('stopped'))).toBe(false);
+    expect(lines.filter((l) => l.includes('another address'))).toHaveLength(1);
+    hb.stop();
+  });
+
   it('ignores unknown reply fields and logs the ignored paths once', async () => {
     const reply = { serverTime: 1, ignored: ['health.cpuLoad'], minAgentVersion: '0.4.7', somethingNew: { a: [1] } };
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => reply });
@@ -211,6 +260,69 @@ describe('heartbeat reply handling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toBe('cloud heartbeat: the cloud ignored health.cpuLoad');
+    hb.stop();
+  });
+
+  it('hands the reply changeSeq to onChangeSeq (with the ignored list read from the same body); a throw there never fails the beat', async () => {
+    let seq = 4;
+    const fetchMock = vi.fn().mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: seq++, ignored: ['x.y'] }) }));
+    const { deps, log } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onChangeSeq = (n) => { got.push(n); if (got.length === 2) throw new Error('boom'); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(got).toEqual([4, 5, 6]);
+    expect(log.mock.calls.map((c) => c[0])).toEqual(['cloud heartbeat: the cloud ignored x.y']);
+    hb.stop();
+  });
+
+  it('hands the reply channel fields to onAdvert raw, absent included; not on a failed beat', async () => {
+    const channels = { v: 1, rev: 1, pingIntervalSec: 120, hint: [{ kind: 'heartbeat' }], msg: [] };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 120, wsUrl: 'wss://ws.example.test/', channels }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, pingIntervalSec: 'x' }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ pingIntervalSec: 90 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onAdvert = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(got).toEqual([
+      { channels, wsUrl: 'wss://ws.example.test/', pingIntervalSec: 120 },
+      { channels: undefined, wsUrl: undefined, pingIntervalSec: 'x' },
+      { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined },
+    ]);
+    hb.stop();
+  });
+
+  it('hands beadsSeq beside changeSeq; a redirected reply hands neither', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 4, beadsSeq: 7 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, redirected: true, url: 'https://elsewhere.example.test/x', json: async () => ({ serverTime: 1, changeSeq: 5, beadsSeq: 8 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 6 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[][] = [];
+    deps.onChangeSeq = (...a: unknown[]) => { got.push(a); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(got).toEqual([[4, 7], [6]]);
+    hb.stop();
+  });
+
+  it('a reply without changeSeq, or a failed beat, calls no onChangeSeq', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ changeSeq: 9 }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const onChangeSeq = vi.fn();
+    deps.onChangeSeq = onChangeSeq;
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onChangeSeq).not.toHaveBeenCalled();
     hb.stop();
   });
 

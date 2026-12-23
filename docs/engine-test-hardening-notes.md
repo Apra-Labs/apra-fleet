@@ -9,10 +9,17 @@ On a Git Bash member on Windows, the Windows parent-pid link between a
 timed-out command and its descendants is broken by MSYS process emulation, so
 `taskkill /T` on the root alone leaves descendants alive. The kill therefore:
 
-1. walks the MSYS process tree under `/proc` (by MSYS parent pid) from the root,
-2. `taskkill`s each process's Windows pid,
-3. `kill -9`s the MSYS pids,
+1. walks the MSYS process tree under `/proc` (by MSYS parent pid) from the root
+   and stops (SIGSTOP) every process it finds, until it finds no new one,
+2. asks Windows for the descendants `/proc` cannot link (a bash started by the
+   native Git launcher or by a native program) and stops those too,
+3. ends the Windows descendants parents first, then `taskkill`s each MSYS
+   process's Windows pid and `kill -9`s the MSYS pids,
 4. then runs the original `taskkill /T` as a final sweep.
+
+The stop comes first because `taskkill /T` ends the innermost process first: a
+shell waiting on it starts its next command before it is ended itself, and that
+new process is in no snapshot, so it outlives the kill.
 
 Invariants:
 - Only descendants of the root are touched; errors for processes already gone

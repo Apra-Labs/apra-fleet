@@ -5,6 +5,8 @@
  * The running apra-fleet server heartbeats with it (services/cloud-device.ts).
  */
 import fs from 'node:fs';
+import { getAllAgents, updateAgent } from '../services/registry.js';
+import { cloudDeviceSyncSwitchOn } from '../services/user-config.js';
 import {
   DEFAULT_CLOUD_SERVER,
   HUB_CREDENTIALS_PATH,
@@ -19,14 +21,7 @@ import {
 } from '../services/cloud-device.js';
 
 export { HUB_CREDENTIALS_PATH };
-
-/** Credential shape of an older, retired join flow; read only by legacy readers. */
-export interface HubCredentials {
-  hubUrl: string;
-  machineId: string;
-  workspaceId: string;
-  jwt: string;
-}
+export type { HubCredentials } from '../services/cloud-joined.js';
 
 export interface JoinDeps {
   fetch: typeof fetch;
@@ -132,7 +127,7 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   const result = await response.json().catch(() => null) as
-    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string } | null;
+    { workspaceId?: string; device?: { id?: string; name?: string }; credential?: string; defaultMember?: { id?: unknown }; commandKeys?: unknown } | null;
   if (!result?.workspaceId || !result.device?.id || !result.credential) {
     return fail('Join failed: the server response is missing workspaceId, device or credential.');
   }
@@ -153,6 +148,33 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
   }
 
   console.log(`Joined workspace ${result.workspaceId} as device ${result.device.name ?? result.device.id}`);
+  // The command-signing keys of the join reply are the trust anchor for
+  // signed cloud commands (pinned only with cloud.deviceSync on). Never fails the join.
+  try {
+    const { captureCommandKeys } = await import('../services/cloud-command-state.js');
+    captureCommandKeys('join', result.commandKeys, { workspaceId: result.workspaceId, deviceId: result.device.id }, { log: (msg) => console.error(msg) });
+  } catch (err: any) {
+    console.error(`The cloud command keys could not be stored (${err?.code ?? 'error'}); signed cloud commands are refused until the next bootstrap stores them.`);
+  }
+  // The cloud's default member is the local member in the default member
+  // folder: its cloud id goes on that member's record now. Never fails the join.
+  // With cloud.deviceSync off the member registry is not touched: the sync
+  // links the member to the cloud's default member by its work folder once
+  // the switch is on.
+  const dm = result.defaultMember?.id;
+  if (typeof dm === 'string' && dm && cloudDeviceSyncSwitchOn()) {
+    try {
+      const { linkJoinedDefaultMember } = await import('../services/cloud-device-upload.js');
+      linkJoinedDefaultMember(dm, result.device.id, memberFolder, {
+        listAgents: getAllAgents,
+        linkMember: (id, link) => { updateAgent(id, { cloudMember: link }); },
+        log: (msg) => console.log(msg),
+        warn: (msg) => console.error(msg),
+      });
+    } catch (err: any) {
+      console.error(`The workspace's default member was not linked (${err?.code ?? 'error'}); the server links it by folder at its next sync.`);
+    }
+  }
   // First heartbeat now, so providers and health show at once
   // instead of after the running server's next tick. Never fails the join.
   await sendHeartbeatOnce({

@@ -361,7 +361,20 @@ describe('kb-setup (real CLI)', () => {
       await setSecret();
       expect(lastJson(await cli(['kb-setup', '--remote', kb.url, '--token-ref', NAME]))).toEqual({ kbSetup: 'written', previous: 'missing', verification: 'verified' });
       fs.writeFileSync(tokenFile, `${TOKEN}-rotated`);
-      await new Promise((r) => setTimeout(r, 600));
+      // Wait until the server has re-read the file (it polls it) and refuses
+      // the old token, instead of guessing how long that takes.
+      const oldTokenStatus = () => new Promise<number>((resolve) => {
+        const req = http.get(`${kb.url}/api/kb/query?query=zz`, { headers: { Authorization: `Bearer ${TOKEN}` } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        });
+        req.on('error', () => resolve(0));
+      });
+      // Polled every 250 ms for at most 15 s: well under the server's 100
+      // requests a minute rate limit.
+      const rotatedBy = Date.now() + 15_000;
+      while ((await oldTokenStatus()) !== 401 && Date.now() < rotatedBy) await new Promise((r) => setTimeout(r, 250));
+      expect(await oldTokenStatus()).toBe(401);
       expect(lastJson(await cli(['kb-setup', '--remote', kb.url, '--token-ref', NAME]))).toEqual({ kbSetup: 'unchanged', verification: 'rejected' });
     } finally {
       await kb.stop();
@@ -394,9 +407,18 @@ describe('kb-setup (real CLI)', () => {
 
   it('an expired secret is refused, also when the config already names it', async () => {
     const url = await startKb();
-    const expiry = Date.now() + 4000;
-    // Stored first, so the refusal below is for an expired secret, not a missing one.
-    expect((await setSecret(TOKEN, '--expires-at', new Date(expiry).toISOString())).code).toBe(0);
+    // Stored first, so the refusal below is for an expired secret, not a missing
+    // one. The CLI refuses a date already past, so the expiry must outlast the
+    // CLI run: start with 4 s and, only when a slow runner let that date pass
+    // during the run, try again with a longer one.
+    let expiry = 0;
+    let stored: { code: number | null } | undefined;
+    for (const aheadMs of [4000, 15_000, 40_000]) {
+      expiry = Date.now() + aheadMs;
+      stored = await setSecret(TOKEN, '--expires-at', new Date(expiry).toISOString());
+      if (stored.code === 0 || Date.now() < expiry) break;
+    }
+    expect(stored!.code).toBe(0);
     expect(record()?.expiresAt).toBe(new Date(expiry).toISOString());
     fs.mkdirSync(path.dirname(kbConfigPath()), { recursive: true });
     fs.writeFileSync(kbConfigPath(), JSON.stringify({ provider: 'http', url, token_ref: `{{secret.${NAME}}}` }));
@@ -405,7 +427,7 @@ describe('kb-setup (real CLI)', () => {
     expect(r.code).toBe(1);
     expect(lastJson(r)).toEqual({ error: 'refused' });
     expect(requests).toHaveLength(0);
-  });
+  }, 120_000);
 
   it('a missing secret is refused', async () => {
     const url = await startKb();

@@ -171,6 +171,61 @@ describe('apra-fleet join --key', () => {
     expect(JSON.parse(second.mock.calls[0][1].body).installId).toBe(installId);
   });
 
+  describe('the default member', () => {
+    const switchOn = () => fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: true } }));
+    async function seed(names: string[], folder: string): Promise<typeof import('../src/services/registry.js')> {
+      const reg = await import('../src/services/registry.js');
+      for (const n of names) reg.addAgent({ id: `id-${n}`, friendlyName: n, agentType: 'local', workFolder: folder, createdAt: new Date().toISOString() } as any);
+      return reg;
+    }
+
+    it('links the local member in the default member folder to the cloud default member at join', async () => {
+      switchOn();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reg = await seed(['main'], deviceMod.defaultMemberFolder());
+      await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-main')!.cloudMember).toEqual({ id: 'm-1', deviceId: 'dev-1' });
+      expect(reg.getAgent('id-other')!.cloudMember).toBeUndefined();
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('two local members in the default member folder: neither is linked, said loudly; the join still succeeds', async () => {
+      switchOn();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const reg = await seed(['a', 'b'], deviceMod.defaultMemberFolder());
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-a')!.cloudMember).toBeUndefined();
+      expect(reg.getAgent('id-b')!.cloudMember).toBeUndefined();
+      expect(err.mock.calls.flat().join('\n')).toContain("The workspace's default member was NOT linked: local members a, b share its folder");
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('with cloud.deviceSync off the member registry is neither created nor changed, and nothing is said about linking', async () => {
+      const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const file = path.join(tmpDataDir, 'registry.json');
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(fs.existsSync(file)).toBe(false);
+      await seed(['main'], deviceMod.defaultMemberFolder());
+      const before = fs.readFileSync(file, 'utf8');
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(before).not.toContain('cloudMember');
+      expect([...out.mock.calls, ...err.mock.calls].flat().join('\n')).not.toMatch(/linked/i);
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('no local member in that folder: nothing is written (the sync links it by folder later)', async () => {
+      switchOn();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reg = await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
+      await joinMod.runJoin([KEY], { fetch: okFetch() });
+      expect(reg.getAgent('id-other')!.cloudMember).toBeUndefined();
+    });
+  });
+
   it('explains a 401 (key wrong, used or expired), exits non-zero and stores nothing', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => '{"error":"invalid_join_token"}' });
@@ -360,5 +415,29 @@ describe('device credential storage', () => {
     fs.writeFileSync(deviceMod.HUB_CREDENTIALS_PATH, JSON.stringify({ hubUrl: 'h', machineId: 'm', workspaceId: 'w', jwt: 'j' }));
     expect(deviceMod.readDeviceCredentials()).toBeNull();
     expect(err).not.toHaveBeenCalled();
+  });
+});
+
+describe('apra-fleet join: command-signing keys', () => {
+  const golden = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'command-signing-v1.json'), 'utf-8'));
+  const keysFile = () => path.join(tmpDataDir, 'cloud-command-keys.json');
+  const withKeys = { ...OK_BODY, commandKeys: [golden.key] };
+
+  it('pins the join reply keys, bound to the device, when cloud.deviceSync is on', async () => {
+    fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: true } }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: okFetch(withKeys) });
+    expect(process.exitCode).toBe(0);
+    const stored = JSON.parse(fs.readFileSync(keysFile(), 'utf-8'));
+    expect(stored).toMatchObject({ workspaceId: 'ws-1', deviceId: 'dev-1', source: 'join', keys: [golden.key] });
+    expect(fs.readFileSync(deviceMod.HUB_CREDENTIALS_PATH, 'utf-8')).not.toContain('commandKeys');
+  });
+
+  it('captures and stores nothing with cloud.deviceSync off', async () => {
+    fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: false } }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await joinMod.runJoin([KEY], { fetch: okFetch(withKeys) });
+    expect(process.exitCode).toBe(0);
+    expect(fs.existsSync(keysFile())).toBe(false);
   });
 });

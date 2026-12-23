@@ -113,7 +113,9 @@ describe('runLiveSecret failures name the credential and leak nothing', () => {
       `fs.writeFileSync(${JSON.stringify(pidFile)},String(g.pid));` +
       `process.stdout.write(${JSON.stringify(TOKEN_CANARY)});${helperEnd}`,
     );
-    const timeoutMs = 1500;
+    // Long enough for the helper to start, spawn the grandchild and write its
+    // pid on a slow runner; the test reads that pid file after the timeout.
+    const timeoutMs = 5000;
     const started = Date.now();
     const err = await failureOf(js, { timeoutMs });
     const elapsed = Date.now() - started;
