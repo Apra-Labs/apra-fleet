@@ -33,7 +33,11 @@ const out = path.join(config.reviewsDir, String(request.id));
 function buildIndex(folder) {
     log('building the code index');
     // The same command the fleet server uses, so that both work with one version of the index.
-    execFileSync('npx', ['-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], { cwd: folder, stdio: 'ignore', timeout: 15 * 60 * 1000 });
+    execFileSync('npx', ['-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], {
+        cwd: folder, stdio: 'ignore', timeout: 15 * 60 * 1000,
+        // Two copies of one repository would otherwise share an index outside their folders, where fleet does not look.
+        env: { ...process.env, GITNEXUS_SHARED_STORE: 'off' },
+    });
 }
 
 let transport;
