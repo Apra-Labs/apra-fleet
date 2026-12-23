@@ -1,0 +1,293 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-part-reviewer-output@1",
+  "version": 1,
+  "title": "pr-part-reviewer output",
+  "description": "What one part of a pull request does, and what might be wrong with it.",
+  "type": "object",
+  "required": [
+    "summary",
+    "goodPoints",
+    "findings",
+    "openQuestions",
+    "tests",
+    "safety",
+    "limits"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 20,
+      "description": "What this part changes and what other code now relies on, in two to five plain sentences."
+    },
+    "goodPoints": {
+      "type": "array",
+      "description": "What this part does well, specific. [] if there is honestly nothing.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One point."
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Everything that might be wrong in this part, most serious first. Each is checked by someone else before it is shown. [] when there is nothing.",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "file",
+          "line",
+          "title",
+          "problem",
+          "suggestion",
+          "confidence"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "P1",
+              "P2",
+              "P3"
+            ],
+            "description": "P1: fix before merging (broken feature, security hole, lost or exposed data, a supported platform stops working). P2: should fix (a real problem in less common cases, or an important change with no test). P3: minor (small improvement, or a document made out of date)."
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative path."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The line the comment is posted on: a changed line, numbered as in the file with the PR applied."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Short summary of the problem."
+          },
+          "problem": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How it goes wrong in practice."
+          },
+          "suggestion": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How to fix it, concrete enough to act on."
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "How sure you are that this is a real problem, after reading the surrounding code."
+          },
+          "alsoAt": {
+            "type": "array",
+            "description": "Optional. Other places with the same problem.",
+            "items": {
+              "type": "object",
+              "required": [
+                "file",
+                "line"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Repo-relative path."
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Line number in the file with the PR applied."
+                }
+              },
+              "description": "One other place with the same problem."
+            }
+          }
+        },
+        "description": "One suspicion. Name the same problem once, with its other places in alsoAt."
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "description": "What could not be settled inside this part, each with the file it is about. [] when there is none.",
+      "items": {
+        "type": "string",
+        "minLength": 10,
+        "description": "One question that reading other code can answer."
+      }
+    },
+    "tests": {
+      "type": "object",
+      "description": "How complete the tests are for this part, judged by reading them.",
+      "required": [
+        "level",
+        "summary",
+        "gaps"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "mostly",
+            "weak",
+            "none",
+            "not-needed"
+          ],
+          "description": "complete: every changed behaviour, failure paths included, has a test that would fail if it broke. mostly: only small gaps. weak: an important behaviour or failure path has no test. none: no tests for a change that needs them. not-needed: nothing testable changed."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 20,
+          "description": "One to three plain sentences on what is covered and what is not."
+        },
+        "gaps": {
+          "type": "array",
+          "description": "Behaviours without a test that would catch them breaking, most important first. [] when there are none.",
+          "items": {
+            "type": "object",
+            "required": [
+              "behaviour",
+              "suggestedTest"
+            ],
+            "properties": {
+              "behaviour": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What is not covered, with the file it lives in."
+              },
+              "suggestedTest": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The case a test should set up, and what it should check."
+              }
+            }
+          }
+        }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm only; honest mistakes go in findings.",
+      "required": [
+        "level",
+        "concerns"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "none",
+            "suspected"
+          ],
+          "description": "none: no signs of deliberate harm. suspected: at least one sign, listed in concerns."
+        },
+        "concerns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line",
+              "whatItDoes",
+              "confidence"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Repo-relative path."
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Line number in the file with the PR applied."
+              },
+              "whatItDoes": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What the change does. Never who the author is or what they intended."
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "description": "How sure you are that the change does this."
+              },
+              "honestExplanation": {
+                "type": "string",
+                "minLength": 1,
+                "description": "How this could be innocent. Omit if you see no such explanation."
+              }
+            },
+            "description": "One sign of deliberate harm."
+          },
+          "description": "The evidence, one entry per sign. Required when level is suspected; must be [] when level is none."
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "description": "Anything you did not check, or that was missing or cut short. Send [] only if there is nothing to say.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One limit, in plain words."
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "level": {
+                "const": "suspected"
+              }
+            },
+            "required": [
+              "level"
+            ]
+          }
+        },
+        "required": [
+          "safety"
+        ]
+      },
+      "then": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "concerns": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "concerns": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -84,6 +84,12 @@ const USEFUL = {
 };
 export const REQUIRED_TOOLS = Object.keys(USEFUL);
 
+const FORBIDDEN = /^(Bash|PowerShell|Edit|Write|NotebookEdit|Agent|Task|WebFetch|WebSearch|execute_command|execute_prompt|send_\w+|receive_files|kb_(capture|promote|demote|invalidate|import|harvest|setup)|code_reindex)$/;
+/** Tools that ran although a reviewer must not have them. Permissions refuse them; this notices when they do not. */
+export function forbiddenCalls(session) {
+    return [...new Set(session.calls.filter((c) => c.ok && FORBIDDEN.test(c.tool)).map((c) => c.tool))];
+}
+
 /** @returns {string[]} one line for each tool that did not prove that it works */
 export function toolProblems(session, commit) {
     return REQUIRED_TOOLS.flatMap((tool) => {

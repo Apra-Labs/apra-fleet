@@ -7,19 +7,27 @@ for every pull request. It is a second pair of eyes: it never approves, blocks, 
 
 `apra-fleet workflow pr-reviewer --config <file> --request <file> --result <file>`
 
-1. Moves the member's folder to the newest commit of the target branch and rebuilds the code index
+1. Moves each member's folder to the newest commit of the target branch and rebuilds the code index
    when that commit changed. Writes the pull request's files into a new folder, from one exact commit.
-2. **Tool check.** A short session calls every `kb_*` and `code_*` tool the review needs. The workflow
+2. **Tool check.** On each member, a short session calls every `kb_*` and `code_*` tool the review needs. The workflow
    reads the answers from the session's own record. A tool that is missing, refused, timed out, empty,
    degraded or answers from another commit means: no review.
-3. **Review.** A new session with the `pr-reviewer` role judges the change itself: the diff since the
-   branch left the target branch.
-4. **When merged.** Only when the target branch has moved on. Git makes a trial merge without touching
-   any branch, and a new session with the `pr-merge-checker` role looks for conflicts and for what
-   merges cleanly but no longer works. When this step fails, the review says so and goes on.
-5. **Second check.** Another new session, with the `pr-checker` role, tries to disprove each finding.
-   Refuted findings are dropped. When this step fails, no finding is shown.
-6. Checks that neither folder changed while it was running, then writes the result. It posts nothing.
+3. **Group.** For a larger change, a session with the `pr-file-grouper` role sorts the changed files into
+   groups by name and size: code with its tests, documents on their own. The workflow makes sure that
+   every file is in exactly one group.
+4. **Review each group.** A new session with the `pr-part-reviewer` role lists everything that might be
+   wrong in one group. Then another new session, with the `pr-checker` role, tries to disprove each item
+   and answers the open questions.
+5. **When merged.** Only when the target branch has moved on. Git makes a trial merge without touching
+   any branch, and the `pr-merge-checker` role looks for conflicts and for what merges cleanly but no
+   longer works. Its findings are checked like the others.
+6. **Join.** The `pr-reviewer` role checks where the parts meet, merges and ranks what held, and gives its
+   view of the bigger picture. A checked finding cannot disappear without a reason, and what this step
+   finds by itself is checked as well.
+7. Checks that no folder changed while it was running, then writes the result. It posts nothing.
+
+Steps 4 and 5 are jobs in one queue. Two run at a time, never more, one on each member. A job that fails is
+tried once more; when it fails again, the review says what was not looked at.
 
 Every step is an `agent()` call with `resume: false`. When a step runs out of time, the same session is
 asked once, by its exact id, to hand in what it has; the review then says that time ran out. Every session id is kept in
@@ -33,9 +41,8 @@ engine. The role files say how to work, never what to return.
 
 | Field | Meaning |
 |---|---|
-| `member` | The fleet member that reviews. It is the only thing that decides which model answers. |
-| `folder` | The member's work folder: a plain clone (not a linked worktree) of the repository. |
-| `reviewsDir` | Where the folder of each review goes. The member needs read access to it. |
+| `members` | One or two fleet members that review, each with `member` (its name) and `folder` (its work folder: a plain clone, not a linked worktree, of the repository). They are the only thing that decides which model answers. |
+| `reviewsDir` | Where the folder of each review goes. The members need read access to it. |
 | `branch` | The target branch, for example `main`. |
 | `limitMinutes` | Emergency stop for a review that goes in circles. Default 360. A review that is stuck ends much sooner: the fleet server stops a session that does nothing for 45 minutes. |
 | `probe` | What the tool check looks up: `symbol`, its `file`, a `query` and a `knowledge` word that must have answers. |
@@ -43,14 +50,14 @@ engine. The role files say how to work, never what to return.
 | `projectsDir` | Where the member's session records are. Default `~/.claude/projects`. |
 | `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. |
 
-The member must be local to the machine that runs the workflow, because the session records are read
+The members must be local to the machine that runs the workflow, because the session records are read
 from disk. Give it a read-only permission list: `Read`, `Grep`, `Glob` and the reading `kb_*`/`code_*`
 tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index.
 
 ### Another model
 
 The workflow asks for the tier `premium` and names no model. The member's `claude` command and its
-settings decide what answers, so switching to another model means changing the member, not the workflow.
+settings decide what answers, so switching to another model means changing the members, not the workflow.
 
 ## The service
 

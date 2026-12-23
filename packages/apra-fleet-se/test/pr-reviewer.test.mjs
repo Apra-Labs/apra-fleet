@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
 import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
-import { createSteps, checkTools, reviewPullRequest } from '../pr-reviewer/review.mjs';
+import { createSteps, checkTools } from '../pr-reviewer/review.mjs';
+import { completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
 import { buildReview, clean } from '../pr-reviewer/service/publish.mjs';
 import { nextRequest } from '../pr-reviewer/service/run.mjs';
 import { Watcher } from '../pr-reviewer/service/watch.mjs';
@@ -128,12 +129,13 @@ const GOOD = {
     code_graph: codeAnswer({ callers: [{ n: 1 }] }), code_tests: codeAnswer({ tests: [{ n: 1 }] }), code_map: codeAnswer({ communities: [{ n: 1 }] }),
 };
 
+let sessionNumber = 0;
 /** A member that writes the same records as the real one. */
 function fakeMember({ answers, tools = GOOD, ids = null }) {
     const projectsDir = path.join(tmp, 'projects'); fs.mkdirSync(path.join(projectsDir, 'p'), { recursive: true });
     const calls = [];
     const agent = async (prompt, opts) => {
-        const id = ids ? ids[calls.length] : `session-${calls.length}-${path.basename(tmp)}`;
+        const id = ids ? ids[calls.length] : `session-number-${++sessionNumber}`;
         calls.push({ prompt, opts, id });
         const at = new Date().toISOString();
         const lines = Object.entries(tools).flatMap(([t, a], i) => [
@@ -143,23 +145,25 @@ function fakeMember({ answers, tools = GOOD, ids = null }) {
             { timestamp: at, type: 'api-request-blob', message: { content: [{ type: 'tool_use', id: `call${i}`, name: t, input: {} }] } }]);
         if (id) fs.writeFileSync(path.join(projectsDir, 'p', `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n'));
         if (id) opts.onSessionId(id);
-        const a = answers[calls.length - 1];
+        await new Promise((r) => setTimeout(r, 2));
+        const a = typeof answers === 'function' ? await answers(opts, prompt) : answers[calls.length - 1];
         if (a instanceof Error) throw a.reason ? Object.assign(a, { details: { reason: a.reason, sessionId: id } }) : a;
         return a;
     };
-    const steps = () => createSteps({ agent, member: 'm', ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes: 60 });
+    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes: 60 });
     return { calls, steps };
 }
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
 const finding = (o = {}) => ({ severity: 'P2', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
-const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: 'fine', direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
-const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'] };
+const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: 'fine', direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
+const NO_HARM = { level: 'none', concerns: [] };
+const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'], fileDiffs: [{ file: 'src/a.js', text: 'diff a', lines: 3 }] };
 const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', body: '', author: 'someone', url: 'https://github.com/o/r/pull/1' };
 
 describe('pr-reviewer sessions and tools', () => {
     test('all tools answering well is the only thing that passes', async () => {
         const m = fakeMember({ answers: ['done'] });
-        assert.deepEqual(await checkTools({ steps: m.steps(), commit: COMMIT, folder: '/f', probe: PROBE }), []);
+        assert.deepEqual(await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), []);
     });
     const broken = {
         'refused by permissions': ['kb_query', { error: 'permission denied' }], 'timed out': ['code_impact', { error: 'timed out' }], 'answers with nothing': ['code_query', codeAnswer({ definitions: [] })],
@@ -169,7 +173,7 @@ describe('pr-reviewer sessions and tools', () => {
     for (const [name, [tool, answer]] of Object.entries(broken)) {
         test(`a tool that ${name} is a failure`, async () => {
             const m = fakeMember({ answers: ['done, all fine'], tools: { ...GOOD, [tool]: answer } });
-            const problems = await checkTools({ steps: m.steps(), commit: COMMIT, folder: '/f', probe: PROBE });
+            const problems = await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE });
             assert.equal(problems.length, 1); assert.match(problems[0], new RegExp(`^${tool}:`));
         });
     }
@@ -177,69 +181,133 @@ describe('pr-reviewer sessions and tools', () => {
         assert.equal(toolProblems({ calls: [] }, COMMIT).length, REQUIRED_TOOLS.length);
     });
 
-    test('every step asks for a new session and names no model', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding()]), { verdicts: [{ number: 1, verdict: 'confirmed', evidence: 'e', causedByPr: true }] }] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
-        assert.equal(r.review.findings.length, 1);
-        assert.deepEqual(m.calls.map((c) => c.opts.resume), [false, false]);
-        assert.deepEqual(m.calls.map((c) => c.opts.model), ['premium', 'premium']);
-        assert.equal(new Set(m.calls.map((c) => c.id)).size, 2);
+    test('a shell that runs stops the review', async () => {
+        const m = fakeMember({ answers: ['done'], tools: { ...GOOD, Bash: '' } });
+        await assert.rejects(checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), /must not have: Bash/);
+        const refused = fakeMember({ answers: ['done'], tools: { ...GOOD, Bash: { error: 'No such tool available' } } });
+        assert.deepEqual(await checkTools({ steps: refused.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), []);
     });
-    test('a session that was used before stops the review, also after a restart', async () => {
-        const first = fakeMember({ answers: [reviewOf([])], ids: ['same-session-1'] });
-        await reviewPullRequest({ steps: first.steps(), request: REQUEST, layout: LAYOUT });
-        const second = fakeMember({ answers: [reviewOf([])], ids: ['same-session-1'] });
-        await assert.rejects(reviewPullRequest({ steps: second.steps(), request: REQUEST, layout: LAYOUT }), /used before/);
+});
+
+describe('pr-reviewer stages', () => {
+    const part = (findings = [], o = {}) => ({ summary: 'What it does', goodPoints: [], findings, openQuestions: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: NO_HARM, limits: [], ...o });
+    const agree = (prompt) => ({ verdicts: [...prompt.split('findings:\n')[1].matchAll(/"number": (\d+)/g)].map((m) => ({ number: Number(m[1]), verdict: 'confirmed', evidence: 'e', causedByPr: true })) });
+    const parallel = (items, fn) => Promise.all(items.map(fn));
+    const outOfTime = () => Object.assign(new Error('killed'), { reason: 'max_total_time' });
+    /** Answers by role; `by` replaces some of them. A role may answer with a list, one per call. */
+    function team(by = {}, more = {}) {
+        const n = {};
+        const m = fakeMember({ ...more, answers: (opts, prompt) => {
+            const role = opts.agentType; n[role] = (n[role] ?? 0) + 1;
+            const a = by[role] ?? { 'pr-part-reviewer': part(), 'pr-checker': agree, 'pr-reviewer': reviewOf([]), 'pr-file-grouper': { groups: [] } }[role];
+            const one = Array.isArray(a) ? a[n[role] - 1] : a;
+            return typeof one === 'function' ? one(prompt, opts) : one instanceof Error ? one : structuredClone(one);
+        } });
+        const logs = [];
+        return { ...m, logs, review: (layout = LAYOUT, members = ['m1', 'm2']) => reviewInStages({ steps: m.steps(), request: REQUEST, layout: { ...layout, out: tmp }, members, parallel, log: (l) => logs.push(l) }) };
+    }
+    const roles = (t) => t.calls.map((c) => c.opts.agentType);
+    const FILES = ['src/a.js', 'test/a.test.js', 'src/b.js', 'docs/b.md', 'src/c.js'];
+    const BIG = { ...LAYOUT, files: FILES, fileDiffs: FILES.map((file, i) => ({ file, text: `diff of ${file}`, lines: 100 + i })) };
+    const GROUPS = { groups: [{ name: 'A', files: ['src/a.js', 'test/a.test.js'] }, { name: 'B', files: ['src/b.js'] }, { name: 'C', files: ['src/c.js'] }] };
+
+    test('a small change is one part: review, check, join, each in a new session that names no model', async () => {
+        const t = team({ 'pr-part-reviewer': part([finding()]), 'pr-reviewer': reviewOf([finding({ title: 'Joined', from: [1] })]) });
+        const r = await t.review();
+        assert.deepEqual(roles(t), ['pr-part-reviewer', 'pr-checker', 'pr-reviewer']);
+        assert.ok(t.calls.every((c) => c.opts.resume === false && c.opts.model === 'premium')); assert.equal(new Set(t.calls.map((c) => c.id)).size, 3);
+        assert.deepEqual(r.review.findings.map((f) => f.title), ['Joined']); assert.equal(r.secondCheck, 'done'); assert.equal(r.merge, null);
     });
-    test('the second check may not reuse the session of the review', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding()]), { verdicts: [] }], ids: ['same-session-2', 'same-session-2'] });
-        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /used before/);
+    test('every file ends up in exactly one group, whatever the model answers', () => {
+        assert.deepEqual(completeGroups([{ name: 'A', files: ['a', 'b', 'made-up'] }, { name: 'B', files: ['b'] }], ['a', 'b', 'c']), [{ name: 'A', files: ['a', 'b'] }, { name: 'Other files', files: ['c'] }]);
+        assert.deepEqual(completeGroups([], ['a']), [{ name: 'Other files', files: ['a'] }]);
     });
-    test('a member that reports no session is refused', async () => {
-        const m = fakeMember({ answers: [reviewOf([])], ids: [undefined] });
-        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /no session id/);
+    test('a larger change is reviewed in groups, never more than two at a time and one on each member', async () => {
+        let running = 0; let most = 0; const busy = new Set();
+        const slow = (value) => async (prompt, opts) => {
+            assert.ok(!busy.has(opts.member_name), 'one session on each member'); busy.add(opts.member_name); most = Math.max(most, ++running);
+            await new Promise((r) => setTimeout(r, 15)); running--; busy.delete(opts.member_name); return value;
+        };
+        const t = team({ 'pr-file-grouper': GROUPS, 'pr-part-reviewer': slow(part()) });
+        const r = await t.review(BIG);
+        assert.equal(MAX_PARALLEL, 2); assert.equal(most, 2);
+        assert.deepEqual(roles(t), ['pr-file-grouper', ...Array(4).fill('pr-part-reviewer'), 'pr-reviewer']);
+        assert.deepEqual(r.parts.map((p) => p.files).flat().sort(), [...FILES].sort());
+        const a = t.calls.find((c) => /"name": "A"/.test(c.prompt.split('otherParts')[0]));
+        const diff = fs.readFileSync(a.prompt.match(/diff:\n(\S.*)/)[1], 'utf8');
+        assert.match(diff, /diff of src\/a\.js\ndiff of test\/a\.test\.js/); assert.doesNotMatch(diff, /src\/b\.js/);
+    });
+    test('when the files cannot be sorted, the change is reviewed as one part', async () => {
+        const t = team({ 'pr-file-grouper': new Error('no answer') });
+        assert.equal((await t.review(BIG)).parts.length, 1);
+    });
+    test('a part that fails is tried once more, and the review says when it was not reviewed', async () => {
+        const again = team({ 'pr-part-reviewer': [new Error('garbled'), part()] });
+        assert.equal((await again.review()).parts.length, 1);
+        const t = team({ 'pr-file-grouper': { groups: [GROUPS.groups[0], { name: 'Rest', files: FILES.slice(2) }] }, 'pr-part-reviewer': (prompt) => (/"name": "A"/.test(prompt) ? new Error('garbled') : part()) });
+        assert.match((await t.review(BIG)).review.limits.join('\n'), /could not be reviewed: src\/a\.js, test\/a\.test\.js/);
+        await assert.rejects(team({ 'pr-part-reviewer': new Error('garbled') }).review(), /no part/);
+    });
+    test('a checked finding cannot disappear without a reason', async () => {
+        const found = part([finding({ title: 'Kept' }), finding({ title: 'Said already' }), finding({ title: 'Forgotten' })]);
+        const t = team({ 'pr-part-reviewer': found, 'pr-reviewer': { ...reviewOf([finding({ title: 'Kept', from: [1] })]), leftOut: [{ number: 2, reason: 'raised before' }] } });
+        assert.deepEqual((await t.review()).review.findings.map((f) => f.title), ['Kept', 'Forgotten']); assert.match(t.logs.join('\n'), /put back: Forgotten/);
+    });
+    test('what the last step finds by itself is checked too', async () => {
+        const t = team({ 'pr-reviewer': reviewOf([finding({ title: 'Between the parts', from: [] })]), 'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }] } });
+        const r = await t.review();
+        assert.deepEqual(roles(t), ['pr-part-reviewer', 'pr-reviewer', 'pr-checker']); assert.equal(r.review.findings.length, 0); assert.equal(r.dropped.length, 1);
+    });
+    test('open questions are answered by the check and handed on', async () => {
+        const t = team({ 'pr-part-reviewer': part([], { openQuestions: ['Who calls f?'] }), 'pr-checker': { verdicts: [], answers: [{ number: 1, answer: 'Only g does' }] } });
+        await t.review();
+        assert.match(t.calls.at(-1).prompt, /Who calls f\?[\s\S]*Only g does/);
+    });
+    test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
+        const t = team({
+            'pr-part-reviewer': part(['A', 'B', 'C'].map((title) => finding({ title }))),
+            'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] },
+        });
+        const r = await t.review();
+        assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
+        assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']); assert.match(r.review.limits.join('\n'), /1 possible finding is not shown/);
+    });
+    test('findings that could not be checked are not shown', async () => {
+        const r = await team({ 'pr-part-reviewer': part([finding()]), 'pr-checker': new Error('timeout') }).review();
+        assert.equal(r.secondCheck, 'failed'); assert.equal(r.review.findings.length, 0);
+        assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be checked/);
+    });
+    test('a sign of deliberate harm in one part is never lost', async () => {
+        const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] };
+        assert.equal((await team({ 'pr-part-reviewer': part([], { safety: harm }) }).review()).review.safety.level, 'suspected');
     });
     const MERGE = { ...LAYOUT, merge: { behind: 3, conflicts: ['src/a.js'], merged: '/m', targetChanges: '/t', targetCommits: '/tc' } };
-    const mergeAnswer = (findings) => ({ outcome: 'needs-changes', summary: 'Both sides change it', conflicts: [{ file: 'src/a.js', resolution: 'Keep both' }], findings, limits: ['One limit'] });
-    test('merging is a step of its own, and its findings are checked with the others', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding({ title: 'Own' })]), mergeAnswer([finding({ title: 'Together', severity: 'P1' })]), { verdicts: [1, 2].map((number) => ({ number, verdict: 'confirmed', evidence: 'e', causedByPr: true })) }] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: MERGE });
-        assert.deepEqual(m.calls.map((c) => [c.opts.agentType, c.opts.resume]), [['pr-reviewer', false], ['pr-merge-checker', false], ['pr-checker', false]]);
-        assert.doesNotMatch(m.calls[0].prompt, /targetChanges/); assert.match(m.calls[1].prompt, /alreadyFound[\s\S]*Own/); assert.match(m.calls[2].prompt, /merged:\n\/m/);
-        assert.deepEqual(r.review.findings.map((f) => f.title), ['Together', 'Own']);
+    const met = (findings) => ({ outcome: 'needs-changes', summary: 'Both sides change it', conflicts: [{ file: 'src/a.js', resolution: 'Keep both' }], findings, limits: ['One limit'] });
+    test('merging is a step of its own, with its own check', async () => {
+        const t = team({ 'pr-merge-checker': met([finding({ title: 'Together', severity: 'P1' })]) });
+        const r = await t.review(MERGE);
+        assert.deepEqual(roles(t).sort(), ['pr-checker', 'pr-merge-checker', 'pr-part-reviewer', 'pr-reviewer']);
+        assert.match(t.calls.find((c) => c.opts.agentType === 'pr-checker').prompt, /merged:\n\/m/);
+        assert.deepEqual(r.review.findings.map((f) => f.title), ['Together']);
         const { body } = buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} });
         assert.match(body, /\*\*When merged:\*\* The branch is 3 commits behind\. Git finds conflicts in 1 file\. Both sides change it\n\n1\. `src\/a\.js`: Keep both/);
     });
     test('without the step about merging the review still stands, and says so', async () => {
-        const m = fakeMember({ answers: [reviewOf([]), new Error('timeout')] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: MERGE });
-        assert.match(r.review.limits.at(-1), /was not looked at/); assert.equal(r.merge.behind, 3); assert.equal(r.secondCheck, 'not-needed');
+        const r = await team({ 'pr-merge-checker': new Error('timeout') }).review(MERGE);
+        assert.match(r.review.limits.join('\n'), /was not looked at/); assert.equal(r.merge.behind, 3);
     });
-    const outOfTime = () => Object.assign(new Error('killed'), { reason: 'max_total_time' });
+    test('a session that was used before stops the review, also after a restart', async () => {
+        await team({}, { ids: ['same-session-1', 'same-session-2'] }).review();
+        await assert.rejects(team({}, { ids: ['same-session-1', 'same-session-3'] }).review(), /used before/);
+        await assert.rejects(team({}, { ids: ['same-session-4', 'same-session-4'] }).review(), /used before/);
+        await assert.rejects(team({}, { ids: [undefined] }).review(), /no session id/);
+    });
     test('when the time is up, the same session hands in what it has, by its exact id', async () => {
-        const m = fakeMember({ answers: [outOfTime(), reviewOf([])], ids: ['long-session-1', 'long-session-1'] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
-        assert.deepEqual(m.calls.map((c) => c.opts.resume), [false, 'long-session-1']);
-        assert.match(r.review.limits[0], /ran out/);
-        const [first, second] = m.calls.map((c) => c.opts.max_total_s);
-        assert.ok(second >= 600, 'enough time to write a whole review'); assert.ok(first + second <= 48 * 60, 'the second check keeps its share');
-    });
-    test('a wrap-up that lands in another session is refused', async () => {
-        const m = fakeMember({ answers: [outOfTime(), reviewOf([])], ids: ['long-session-1', 'other-session-1'] });
-        await assert.rejects(reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT }), /another session/);
-    });
-    test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding({ title: 'A' }), finding({ title: 'B' }), finding({ title: 'C' })]), { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] }] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
-        assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
-        assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']);
-        assert.match(r.review.limits.at(-1), /^1 possible finding is not shown/);
-    });
-    test('findings that could not be checked are not shown', async () => {
-        const m = fakeMember({ answers: [reviewOf([finding()]), new Error('timeout')] });
-        const r = await reviewPullRequest({ steps: m.steps(), request: REQUEST, layout: LAYOUT });
-        assert.equal(r.secondCheck, 'failed'); assert.equal(r.review.findings.length, 0);
-        assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be checked/);
+        const t = team({ 'pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-1', 'long-session-1', 'join-session-1'] });
+        const r = await t.review();
+        assert.deepEqual(t.calls.map((c) => c.opts.resume), [false, 'long-session-1', false]); assert.equal(r.parts.length, 1); assert.match(t.calls[2].prompt, /The time for this part ran out/);
+        assert.ok(t.calls[1].opts.max_total_s >= 400);
+        await assert.rejects(team({ 'pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-2', 'other-session-2'] }).review(), /another session/);
     });
 });
 

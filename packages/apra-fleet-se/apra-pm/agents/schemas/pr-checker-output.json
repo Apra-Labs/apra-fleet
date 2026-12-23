@@ -57,6 +57,30 @@
           }
         }
       }
+    },
+    "answers": {
+      "type": "array",
+      "description": "One entry for each open question, by its number. Omit when there were none.",
+      "items": {
+        "type": "object",
+        "description": "The answer to one question.",
+        "required": [
+          "number",
+          "answer"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of the question."
+          },
+          "answer": {
+            "type": "string",
+            "minLength": 10,
+            "description": "The answer, with the lines (file:line) that show it. When the code does not answer it, say so."
+          }
+        }
+      }
     }
   }
 }

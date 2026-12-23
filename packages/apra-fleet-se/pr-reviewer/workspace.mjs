@@ -146,13 +146,15 @@ export function layOutPullRequest({ repo, target, head, out }) {
     writeTree(repo, target, projectDocs, PROJECT_DOCS);
     const diff = path.join(out, 'changes.diff');
     const noTools = ['--no-ext-diff', '--no-textconv', '--no-color'];
-    fs.writeFileSync(diff, files.map((f) => {
+    const fileDiffs = files.map((f) => {
         const whole = git(repo, ['diff', ...noTools, '-W', from, head, '--', f]);
-        return whole.length <= FULL_FUNCTION_LIMIT ? whole : git(repo, ['diff', ...noTools, '-U30', from, head, '--', f]);
-    }).join('\n'));
+        const text = whole.length <= FULL_FUNCTION_LIMIT ? whole : git(repo, ['diff', ...noTools, '-U30', from, head, '--', f]);
+        return { file: f, text, lines: text.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)).length };
+    });
+    fs.writeFileSync(diff, fileDiffs.map((d) => d.text).join('\n'));
     const history = path.join(out, 'history.txt');
     fs.writeFileSync(history, files.slice(0, 40).map((f) => `${f}\n${git(repo, ['log', '-6', '--date=short', '--format=  %h %ad %s', from, '--', f]) || '  (new file)\n'}`).join('\n'));
-    return { code, projectDocs, diff, history, from, files, notReviewed: all.filter((f) => !files.includes(f)) };
+    return { out, fileDiffs, code, projectDocs, diff, history, from, files, notReviewed: all.filter((f) => !files.includes(f)) };
 }
 
 /**

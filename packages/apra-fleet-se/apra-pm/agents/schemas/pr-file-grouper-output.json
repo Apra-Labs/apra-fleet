@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-file-grouper-output@1",
+  "version": 1,
+  "title": "pr-file-grouper output",
+  "description": "The changed files of a pull request, sorted into groups.",
+  "type": "object",
+  "required": [
+    "groups"
+  ],
+  "properties": {
+    "groups": {
+      "type": "array",
+      "description": "The groups. Together they hold every changed file exactly once.",
+      "items": {
+        "type": "object",
+        "description": "One group.",
+        "required": [
+          "name",
+          "files"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the files have in common, in two to six words."
+          },
+          "files": {
+            "type": "array",
+            "description": "The files, copied exactly.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Repo-relative path."
+            },
+            "minItems": 1
+          }
+        }
+      },
+      "minItems": 1
+    }
+  }
+}

@@ -10,11 +10,12 @@ import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
 import { SessionLedger } from './sessions.mjs';
-import { checkTools, createSteps, reviewPullRequest } from './review.mjs';
+import { checkTools, createSteps } from './review.mjs';
+import { MAX_PARALLEL, reviewPullRequest } from './stages.mjs';
 
 const USAGE = `Usage: apra-fleet workflow pr-reviewer --config <file.json> --request <file.json> --result <file.json>
 
-  --config   member, folder, reviewsDir, branch, limitMinutes, probe, afterIndex (see docs/pr-reviewer.md in the apra-fleet repository)
+  --config   members, reviewsDir, branch, limitMinutes, probe, afterIndex (see docs/pr-reviewer.md in the apra-fleet repository)
   --request  number, head, title, body, author, outsideContributor, ciStatus, earlierFindings, discussion
   --result   where to write the result; nothing is posted`;
 
@@ -33,19 +34,27 @@ function buildIndex(folder) {
     log('building the code index');
     // The same command the fleet server uses, so that both work with one version of the index.
     execFileSync('npx', ['-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], { cwd: folder, stdio: 'ignore', timeout: 15 * 60 * 1000 });
-    // A server that opened the old index may go on answering from it.
-    const [command, ...args] = config.afterIndex ?? [];
-    if (command) execFileSync(command, args, { stdio: 'ignore', timeout: 60_000 });
 }
 
 let transport;
 let result;
 try {
-    const { folder, branch } = config;
-    const repo = folder;
+    const { branch, members } = config;
+    if (!members?.length || members.length > MAX_PARALLEL) throw new Error(`the config must name 1 to ${MAX_PARALLEL} members`);
+    const repo = members[0].folder;
     const target = fetchBranch({ repo, branch });
     fetchPullRequest({ repo, number: request.number, head: request.head });
-    if (moveTarget({ folder, commit: target, buildIndex })) log(`code index rebuilt for ${target}`);
+    let rebuilt = false;
+    for (const { folder } of members) {
+        if (folder !== repo) fetchBranch({ repo: folder, branch });
+        rebuilt = moveTarget({ folder, commit: target, buildIndex }) || rebuilt;
+    }
+    if (rebuilt) {
+        log(`code index rebuilt for ${target}`);
+        // A server that opened the old index may go on answering from it.
+        const [command, ...args] = config.afterIndex ?? [];
+        if (command) execFileSync(command, args, { stdio: 'ignore', timeout: 60_000 });
+    }
     const layout = layOutPullRequest({ repo, target, head: request.head, out });
     layout.merge = layOutMerge({ repo, target, head: request.head, from: layout.from, files: layout.files, out });
     if (request.discussion?.length) {
@@ -56,17 +65,19 @@ try {
 
     let fleetApi;
     ({ transport, fleetApi } = await connectFleet({ env: process.env }));
-    const { agent } = new FleetWorkflow(fleetApi).createContext({});
+    const { agent, parallel } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
-        agent, member: config.member, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
+        agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
         projectsDir, limitMinutes: config.limitMinutes ?? 360, log,
     });
-    const problems = await checkTools({ steps, commit: target, folder, probe: config.probe });
-    if (problems.length) throw new Error(`tools do not work: ${problems.join('; ')}`);
+    for (const { member, folder } of members) {
+        const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe });
+        if (problems.length) throw new Error(`tools of ${member} do not work: ${problems.join('; ')}`);
+    }
 
-    const reviewed = await reviewPullRequest({ steps, request, layout, log });
+    const reviewed = await reviewPullRequest({ steps, request, layout, members: members.map((m) => m.member), parallel, log });
     // Nothing may have moved while the review was running.
-    verifyTarget({ folder, commit: target });
+    for (const { folder } of members) verifyTarget({ folder, commit: target });
     verifyTree({ repo, commit: request.head, dir: layout.code });
     result = {
         status: 'done', ...reviewed, head: request.head, target, sessions: steps.sessions,

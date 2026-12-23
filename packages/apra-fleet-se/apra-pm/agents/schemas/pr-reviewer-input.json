@@ -11,7 +11,9 @@
     "code",
     "projectDocs",
     "outsideContributor",
-    "ciStatus"
+    "ciStatus",
+    "parts",
+    "checkedFindings"
   ],
   "properties": {
     "pr": {
@@ -67,6 +69,14 @@
       "type": "string",
       "minLength": 1,
       "description": "File with the reviews and comments already on the pull request."
+    },
+    "parts": {
+      "type": "array",
+      "description": "What the review of each part found out: summary, good points, tests, answered questions and limits."
+    },
+    "checkedFindings": {
+      "type": "array",
+      "description": "The findings of all parts that held in the second check, numbered."
     }
   }
 }

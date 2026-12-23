@@ -14,7 +14,8 @@
     "findings",
     "tests",
     "safety",
-    "limits"
+    "limits",
+    "leftOut"
   ],
   "properties": {
     "changesForUsers": {
@@ -136,7 +137,8 @@
           "title",
           "problem",
           "suggestion",
-          "confidence"
+          "confidence",
+          "from"
         ],
         "properties": {
           "severity": {
@@ -204,6 +206,15 @@
                 }
               },
               "description": "One other place with the same problem."
+            }
+          },
+          "from": {
+            "type": "array",
+            "description": "The numbers of the checked findings this one is made of. [] for a problem you found yourself.",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "A number from checkedFindings."
             }
           }
         },
@@ -448,6 +459,30 @@
         "type": "string",
         "minLength": 1,
         "description": "One limit, in plain words."
+      }
+    },
+    "leftOut": {
+      "type": "array",
+      "description": "Checked findings that you do not report, with the reason. Not posted. Every checked finding is either in the from list of a finding or here.",
+      "items": {
+        "type": "object",
+        "description": "One finding left out.",
+        "required": [
+          "number",
+          "reason"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its number."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "description": "Why, for example: already raised in the discussion."
+          }
+        }
       }
     }
   },

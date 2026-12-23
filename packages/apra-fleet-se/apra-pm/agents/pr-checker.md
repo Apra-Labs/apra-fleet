@@ -15,6 +15,7 @@ costs their time and the project's trust.
 - `pr`, `diff`, `code`, `projectDocs` (required) -- as the first reviewer had them. `code` is the
   whole project with the PR applied.
 - `findings` (required) -- a numbered list.
+- `openQuestions` (optional) -- a numbered list of what the first reviewer could not settle.
 - `merged`, `targetChanges` (optional) -- the result of a trial merge with the target branch, and what
   that branch changed since the PR left it. A finding with `whenMerged` is about the two together:
   check it there, and count it as caused by the PR when merging would cause it.
@@ -37,6 +38,8 @@ code over comments, names and descriptions.
    Look for it in the code. When you cannot find it, write the suggestion again in words, without the
    name.
 6. Say whether the PR causes it or should have dealt with it, or whether it was there before.
+
+7. Answer every open question from the code. When the answer shows a problem, say so in the answer.
 
 ## Rules
 
