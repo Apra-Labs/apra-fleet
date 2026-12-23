@@ -10,6 +10,7 @@ import {
   getLiveTokenDetail,
   liveSecretAllowsMember,
 } from './live-secret-cache.js';
+import { cloudSecretsBlocked } from './cloud-secret-gate.js';
 import { LiveSecretError } from './live-secret-runner.js';
 import { getAgent } from './registry.js';
 import { resolveMember } from '../utils/resolve-member.js';
@@ -244,7 +245,11 @@ function readSecret(name: string, member: Agent): SecretSource {
   }
   if (!resolved) throw new ProvisionAuthError('secret-not-found', `secret "${name}" does not exist on the orchestrator`);
   // Policy before expiry: members, then deny.
-  if ('denied' in resolved) throw notShared();
+  if ('denied' in resolved) {
+    // The cloud secret sync could not start: the real reason, not a members list.
+    if (cloudSecretsBlocked()) throw new ProvisionAuthError('secret-unreadable', resolved.denied);
+    throw notShared();
+  }
   if (found.status !== 'missing') refuseIfDenied(name, found.meta.network_policy);
   if ('expired' in resolved) throw new ProvisionAuthError('secret-expired', resolved.expired);
   return { value: resolved.plaintext, expiresAt: resolved.meta.expiresAt ?? null };

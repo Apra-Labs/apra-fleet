@@ -39,6 +39,18 @@ export interface UserConfig {
    */
   cloud?: {
     deviceSync?: boolean;
+    /**
+     * How the device learns of cloud changes: "ws", "heartbeat" or "both"
+     * (default). Kept as given; the sync validates it and logs a bad value
+     * (cloud-change-channel.ts resolveChangeChannels).
+     */
+    changeChannel?: unknown;
+    /**
+     * Minimum seconds between two uploads of a project's beads snapshot
+     * (default 60, clamped to 15-3600). Kept as given; the beads sync
+     * validates it (cloud-beads-snapshot.ts resolveMinUploadIntervalMs).
+     */
+    beadsMinUploadIntervalSec?: unknown;
   };
 }
 
@@ -221,6 +233,8 @@ export function loadUserConfig(): UserConfig {
         console.error('[fleet] user config: cloud.deviceSync must be true or false, using false');
       }
     }
+    if (cl.changeChannel !== undefined) result.cloud = { ...result.cloud, changeChannel: cl.changeChannel };
+    if (cl.beadsMinUploadIntervalSec !== undefined) result.cloud = { ...result.cloud, beadsMinUploadIntervalSec: cl.beadsMinUploadIntervalSec };
   } else if (obj.cloud !== undefined) {
     console.error('[fleet] user config: cloud must be an object, using the defaults');
   }

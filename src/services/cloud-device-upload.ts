@@ -4,20 +4,30 @@
  *
  * Runs only inside the device sync (src/services/cloud-secret-sync.ts), so
  * only on a joined device with cloud.deviceSync=true, and only right after a
- * manifest pull (on connect and on each changed signal); never on a timer.
+ * manifest pull (at start, on a changeSeq difference, and at the periodic
+ * pull; see cloud-change-tracker.ts).
  *
  * Cloud contract (device write routes, Bearer device credential):
  *  - Every write answers 403 workspace_locked while the workspace is locked.
  *    The device cannot read the lock: the first 403 ends the pass, everything
- *    stays local, and the next pull (changed signal or reconnect) tries again.
+ *    stays local, and the next pull tries again. A 429 ends the pass too and
+ *    the sync backs off before the next pull.
  *  - POST /v1/ws/{id}/device/members MemberInput (no deviceId, projectId or
  *    repositoryId) -> 201 Member. 409 name_taken/folder_taken/
  *    name_taken_on_device: recorded, not sent again until the member's name
  *    or folder changes. The 409 carries no id, so the member's cloud id is
  *    read from GET /v1/ws/{id}/bootstrap (members of THIS device matched by
- *    name, or by folder for folder_taken; exactly one match or nothing).
- *    That list is cached and read again only after a reconnect or a members
- *    changed signal, or at a new 409 (once per pass); never on a timer.
+ *    work folder, never by name; exactly one match that no other local
+ *    member holds, or nothing, logged).
+ *    The default member made at join has no LLM, and a folder holds one
+ *    member with and one without, so a member with an LLM is not refused
+ *    there: it is matched before it is sent (defaultRowFor).
+ *  - Member identity: the cloud id goes on the local member record
+ *    (Agent.cloudMember, with the device id) and in the upload state, keyed
+ *    by the local member id. Everything after that keys on it: a rename is
+ *    never re-matched, and secret limits are recorded as local member ids.
+ *    That list is cached and read again only after a pull the cloud's
+ *    changeSeq or the periodic pull started, or at a new 409 (once per pass).
  *  - POST /v1/ws/{id}/device/repositories {url, vcsProvider, username?} ->
  *    201 (new) or 200 (the URL already exists).
  *  - POST /v1/ws/{id}/device/secrets {name, kind: static, value,
@@ -62,17 +72,21 @@
 import type { Agent } from '../types.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
-import { readJsonCapped } from './cloud-http.js';
+import { sameJoin } from './cloud-joined.js';
+import { defaultMemberFolder } from './cloud-device.js';
+import { isCredentialRefusal, logSafe, readJsonCappedResult, type CappedReadFailure } from './cloud-http.js';
 import {
   cloudUploadStatePath,
   readUploadState,
   writeUploadState,
+  emptyUploadState,
   UploadStateUnreadableError,
   type CloudNetworkPolicy,
   type CloudUploadState,
   type UploadedMember,
 } from './cloud-upload-state.js';
-import { intersectMembers, readGitSecretNames, rememberGitSecretNames, type LocalUploadCandidate } from './credential-store.js';
+import { credentialList, intersectMembers, readGitSecretNames, rememberGitSecretNames, type LocalUploadCandidate } from './credential-store.js';
+import { updateAgent } from './registry.js';
 import crypto from 'node:crypto';
 
 /** The cloud's static value limit. */
@@ -133,9 +147,45 @@ const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
 
 /** A member of THIS device as the cloud's bootstrap lists it. */
-interface CloudMemberRow { id: string; name: string | null; folder: string | null }
+interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null; isDefault: boolean }
 
 const TAKEN_CODES = new Set(['name_taken', 'folder_taken', 'name_taken_on_device']);
+
+/**
+ * A work folder as the folder match compares it: forward slashes, no
+ * trailing slash, and case-folded for a Windows path (drive letter or UNC),
+ * whose file system ignores case.
+ */
+export function folderKey(p: string): string {
+  let s = p.replace(/\\/g, '/');
+  if (s.length > 1) s = s.replace(/\/+$/, '');
+  return /^[A-Za-z]:\//.test(s) || s.startsWith('//') ? s.toLowerCase() : s;
+}
+
+/**
+ * At join: the cloud's default member (join's `defaultMember`) is the local
+ * member in the default member folder. Its cloud id goes on that member's
+ * record right away. Exactly one local member in that folder is linked;
+ * several link none (logged loudly); none leaves it to the sync, which links
+ * by work folder when the member appears.
+ */
+export function linkJoinedDefaultMember(
+  defaultMemberId: string,
+  deviceId: string,
+  folder: string,
+  deps: { listAgents(): Agent[]; linkMember(localId: string, link: { id: string; deviceId: string }): void; log(msg: string): void; warn(msg: string): void },
+): 'linked' | 'none' | 'ambiguous' {
+  const want = folderKey(folder);
+  const here = deps.listAgents().filter((a) => a.agentType === 'local' && a.workFolder && folderKey(a.workFolder) === want);
+  if (here.length === 0) return 'none';
+  if (here.length > 1) {
+    deps.warn(`The workspace's default member was NOT linked: local members ${here.map((a) => a.friendlyName).join(', ')} share its folder ${folder}, so picking one would be a guess. Member-scoped cloud secrets stay denied to them until only one member uses that folder.`);
+    return 'ambiguous';
+  }
+  deps.linkMember(here[0].id, { id: defaultMemberId, deviceId });
+  deps.log(`Linked member ${here[0].friendlyName} to the workspace's default member.`);
+  return 'linked';
+}
 
 /** The 409 code of a member record refused as already taken and not mapped yet, else null. */
 function takenCode(rec: UploadedMember | undefined): string | null {
@@ -147,14 +197,22 @@ function takenCode(rec: UploadedMember | undefined): string | null {
 /** What the sync hands the upload for one pass. */
 export interface DeviceUploadContext {
   creds: DeviceCredentials;
+  /** True while `creds` is still the join stored on this device. Asked before every request and every local delete. */
+  isCurrent(): boolean;
   store: CloudSecretStore;
   /** Pulls the manifest again (after a 409, or when a new id is not listed yet). */
   refreshManifest(): Promise<void>;
-  /** True after a reconnect or a members changed signal: the cached workspace member list is out of date. */
+  /** True when the pull was started by a changeSeq difference or the periodic pull: the cached workspace member list may be out of date. */
   membersStale?: boolean;
+  /** True once a manifest refresh in this pass got a 429. */
+  throttled?(): boolean;
 }
 
-export type UploadOutcome = 'done' | 'locked' | 'stopped';
+/** throttled: a 429 ended the pass; the sync backs off before the next pull. */
+export type UploadOutcome = 'done' | 'locked' | 'stopped' | 'throttled';
+
+/** The device was joined again during the pass: nothing more is sent with the pass's credential, and nothing is deleted. */
+class JoinChangedError extends Error {}
 
 export interface DeviceUploadDeps {
   fetch: typeof fetch;
@@ -162,13 +220,25 @@ export interface DeviceUploadDeps {
   listLocalSecrets(): { candidates: LocalUploadCandidate[]; skipped: { name: string; reason: string }[] };
   deleteLocal(uploaded: LocalUploadCandidate): 'deleted' | 'changed' | 'gone' | 'bound';
   listAgents(): Agent[];
+  /** The member limits of every local secret (default: the credential store). */
+  localSecretMembers?(): (string[] | '*')[];
+  /** Renames a local member to a name set in the workspace (default: the member registry). */
+  renameLocal?(localId: string, name: string): void;
+  /** Writes a member's cloud link onto its local record (default: the member registry). */
+  linkMember?(localId: string, link: { id: string; deviceId: string }): void;
   /** Default cloud-upload-state.json in the data dir. */
   stateFile?: string;
+  /**
+   * Every good (200) bootstrap reply this upload reads, with the credential
+   * it was read with (an authenticated response: HTTPS, device credential,
+   * no redirects). The sync stores its command-signing keys. Never fails the pass.
+   */
+  onBootstrap?(body: Record<string, unknown>, creds: DeviceCredentials): void;
 }
 
 type Reply =
   | { kind: 'network' }
-  | { kind: 'http'; status: number; body: Record<string, unknown> | null };
+  | { kind: 'http'; status: number; body: Record<string, unknown> | null; bodyError?: CappedReadFailure };
 
 function errorOf(r: Reply): { code: string; field?: string } {
   if (r.kind === 'network') return { code: 'network' };
@@ -289,17 +359,41 @@ export interface DeviceUploader {
 /** The uploader; holds which reasons were logged, so a reason is logged once per process. */
 export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   const stateFile = deps.stateFile ?? cloudUploadStatePath();
+  const linkMember = deps.linkMember ?? ((localId: string, link: { id: string; deviceId: string }) => { updateAgent(localId, { cloudMember: link }); });
   const logged = new Set<string>();
   /** This device's members as the cloud lists them (bootstrap); null until read. */
   let cloudMembers: CloudMemberRow[] | null = null;
   let cloudMembersStale = true;
+  /** The join cloudMembers was read with. */
+  let cloudMembersJoin: DeviceCredentials | null = null;
+  /** This pass's DeviceUploadContext.isCurrent. */
+  let isCurrent: () => boolean = () => true;
+  const requireCurrent = () => { if (!isCurrent()) throw new JoinChangedError(); };
   const once = (key: string, msg: string) => {
     if (logged.has(key)) return;
     logged.add(key);
     deps.log(msg);
   };
 
+  /** This pass's local members: a secret limit is recorded as their ids, read back as their current names. */
+  let passAgents: Agent[] = [];
+  const idsOfNames = (names: string[] | '*'): string[] | '*' => names === '*' ? '*'
+    : names.map((n) => passAgents.find((a) => a.friendlyName === n)?.id).filter((x): x is string => x !== undefined);
+  const namesOfIds = (ids: string[] | '*'): string[] | '*' => ids === '*' ? '*'
+    : ids.map((id) => passAgents.find((a) => a.id === id)?.friendlyName).filter((x): x is string => x !== undefined);
+
+  /** Set by any 429 in this pass (including read-backs and the bootstrap read); the pass then ends as throttled. */
+  let throttledThisPass = false;
+
+  /** One request. Throws JoinChangedError before it, or instead of its reply, once the device was joined again. */
   async function send(c: DeviceCredentials, method: string, route: string, body?: unknown): Promise<Reply> {
+    requireCurrent();
+    const reply = await request(c, method, route, body);
+    requireCurrent();
+    return reply;
+  }
+
+  async function request(c: DeviceCredentials, method: string, route: string, body?: unknown): Promise<Reply> {
     let res: Response;
     try {
       res = await deps.fetch(`${c.server.replace(/\/+$/, '')}/v1/ws/${encodeURIComponent(c.workspaceId)}${route}`, {
@@ -312,19 +406,24 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     } catch {
       return { kind: 'network' };
     }
-    const parsed = await readJsonCapped(res, MAX_UPLOAD_REPLY_BYTES);
+    if (res.status === 429) throttledThisPass = true;
+    const read = await readJsonCappedResult(res, MAX_UPLOAD_REPLY_BYTES);
+    if (!read.ok) return { kind: 'http', status: res.status, body: null, bodyError: read.why };
+    const parsed = read.value;
     return { kind: 'http', status: res.status, body: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null };
   }
 
   /** A reply that ends the whole pass: locked, network, a refused credential, a server error. */
   function passEnd(r: Reply, what: string): UploadOutcome | null {
-    if (r.kind === 'network') { deps.log(`cloud upload: ${what} failed (network); everything else stays local until the next signal or reconnect`); return 'stopped'; }
+    if (r.kind === 'network') { deps.log(`cloud upload: ${what} failed (network); everything else stays local until the next pull`); return 'stopped'; }
     if (r.status === 403 && errorOf(r).code === 'workspace_locked') {
       once('locked', 'cloud upload: the workspace is locked; local secrets, members and repositories stay local until the owner unlocks it');
       return 'locked';
     }
-    if (r.status === 401) { deps.log(`cloud upload: ${what} refused (401); stopped`); return 'stopped'; }
-    if (r.status >= 500 || r.status === 429) { deps.log(`cloud upload: ${what} failed (HTTP ${r.status}); retried at the next signal or reconnect`); return 'stopped'; }
+    if (isCredentialRefusal(r.status, errorOf(r).code)) { deps.log(`cloud upload: ${what} refused (${r.status}); stopped`); return 'stopped'; }
+    if (r.status === 429) { deps.log(`cloud upload: ${what} failed (HTTP 429); retried after the backoff`); return 'throttled'; }
+    // A 403 without a cloud error code is not about this item (for example the gateway's): temporary, like a 5xx.
+    if (r.status >= 500 || (r.status === 403 && errorOf(r).code === 'HTTP 403')) { deps.log(`cloud upload: ${what} failed (HTTP ${r.status}); retried at the next pull`); return 'stopped'; }
     return null;
   }
 
@@ -338,10 +437,19 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** Reads this device's members from the bootstrap route. null (logged) when it cannot be read. */
   async function readCloudMembers(c: DeviceCredentials): Promise<CloudMemberRow[] | null> {
     const r = await send(c, 'GET', '/bootstrap');
+    if (r.kind === 'http' && r.status === 200 && r.body && deps.onBootstrap) {
+      try { deps.onBootstrap(r.body, c); } catch (err: any) {
+        once(`bootstrap-hook:${err?.code ?? 'error'}`, `cloud upload: the bootstrap reply's command keys could not be stored (${err?.code ?? 'error'}); the previous keys stay`);
+      }
+    }
     const rows = r.kind === 'http' && r.status === 200 && Array.isArray(r.body?.members) ? r.body!.members as unknown[] : null;
     if (!rows) {
-      const why = r.kind === 'http' ? `HTTP ${r.status}` : 'network';
-      once(`bootstrap:${why}`, `cloud upload: could not read the workspace members (${why}); a member the cloud already had stays unmapped, so member-scoped cloud secrets stay denied to it until the next signal or reconnect`);
+      const why = r.kind === 'network' ? 'network'
+        : r.status !== 200 ? `HTTP ${r.status}`
+        : r.bodyError === 'too_large' ? `the reply was larger than ${MAX_UPLOAD_REPLY_BYTES} bytes`
+        : r.bodyError === 'unreadable' ? 'the reply was not JSON'
+        : 'the reply had no member list';
+      once(`bootstrap:${why}`, `cloud upload: could not read the workspace members (${why}); a member the cloud already had stays unmapped, so member-scoped cloud secrets stay denied to it until a later pull reads them`);
       return null;
     }
     const mine: CloudMemberRow[] = [];
@@ -351,51 +459,167 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (o.deviceId !== c.deviceId || typeof o.id !== 'string') continue;
       const name = typeof o.friendlyName === 'string' ? o.friendlyName : typeof o.name === 'string' ? o.name : null;
       const folder = typeof o.workFolder === 'string' ? o.workFolder : typeof o.folder === 'string' ? o.folder : null;
-      mine.push({ id: o.id, name, folder });
+      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null, isDefault: o.isDefault === true });
     }
     cloudMembers = mine;
     cloudMembersStale = false;
     return mine;
   }
 
+  /** Cloud ids more than one local member claims (this pass): none of those members is linked. */
+  let conflicted = new Set<string>();
+
+  /** The cloud id a local member claims on this device, if any (the local record first, then the upload state). */
+  function claimOf(c: DeviceCredentials, state: CloudUploadState, a: Agent): string | undefined {
+    if (a.cloudMember && a.cloudMember.deviceId === c.deviceId && typeof a.cloudMember.id === 'string') return a.cloudMember.id;
+    return state.members[a.id]?.cloudId;
+  }
+
+  /** The cloud id a local member is linked to: its claim, unless another local member claims the same id. */
+  function linkOf(c: DeviceCredentials, state: CloudUploadState, a: Agent): string | undefined {
+    const id = claimOf(c, state, a);
+    return id !== undefined && !conflicted.has(id) ? id : undefined;
+  }
+
   /**
-   * A member the cloud refused as taken: find its cloud id among this
-   * device's cloud members, by name (by folder for folder_taken). Exactly one
-   * match is recorded; none or several keep it unmapped (member-scoped
-   * secrets stay denied to it), logged once. Never guesses.
+   * Finds cloud ids claimed by more than one local member (an older version
+   * could map two members of one folder to one cloud member). None of them is
+   * linked: picking one would hand one member's scope to another. Logged loudly.
    */
-  async function resolveTaken(c: DeviceCredentials, state: CloudUploadState, a: Agent, sig: string, code: string, pass: { read: boolean }, fresh: boolean, memberAdded: (cloudId: string, name: string) => void): Promise<boolean> {
+  function findConflicts(c: DeviceCredentials, state: CloudUploadState, agents: Agent[]): void {
+    const claims = new Map<string, Agent[]>();
+    for (const a of agents) {
+      const id = claimOf(c, state, a);
+      if (id !== undefined) claims.set(id, [...(claims.get(id) ?? []), a]);
+    }
+    conflicted = new Set();
+    for (const [id, who] of claims) {
+      if (who.length < 2) continue;
+      conflicted.add(id);
+      once(`conflict:${id}:${who.map((a) => a.id).sort().join(',')}`, `cloud upload: local members ${who.map((a) => a.friendlyName).join(', ')} all claim workspace member ${logSafe(id)}; NONE of them is linked, so member-scoped cloud secrets are denied to all of them until only one claims it`);
+    }
+  }
+
+  /** Records a member's cloud id on its local record and in the upload state (keyed by the local id). */
+  function link(c: DeviceCredentials, state: CloudUploadState, a: Agent, sig: string, cloudId: string, memberAdded: (cloudId: string, localId: string) => void, seen?: { name: string; version: number }): void {
+    const prev = state.members[a.id];
+    // What is known of the cloud row's name stays with the same cloud id.
+    const known = prev?.cloudId === cloudId ? { ...(prev.cloudName !== undefined ? { cloudName: prev.cloudName } : {}), ...(prev.version !== undefined ? { version: prev.version } : {}), ...(prev.renameRefused ? { renameRefused: prev.renameRefused } : {}) } : {};
+    state.members[a.id] = { name: a.friendlyName, sig, cloudId, ...known, ...(seen ? { cloudName: seen.name, version: seen.version } : {}) };
+    try { linkMember(a.id, { id: cloudId, deviceId: c.deviceId }); } catch (err: any) {
+      once(`link:${a.id}`, `cloud upload: member ${a.friendlyName}: its cloud id could not be written to the member registry (${err?.code ?? 'error'}); the upload state keeps it`);
+    }
+    a.cloudMember = { id: cloudId, deviceId: c.deviceId };
+    memberAdded(cloudId, a.id);
+  }
+
+  /**
+   * A member the cloud refused as taken, or a member with no cloud id yet:
+   * find its cloud id among THIS device's cloud members by work folder (the
+   * bootstrap rows are already filtered by deviceId). Never by name: a name
+   * is not an identity. Exactly one match that no other local member holds
+   * is recorded; none or several keep it unlinked (member-scoped secrets stay
+   * denied to it), logged once. Never guesses.
+   */
+  async function resolveTaken(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], a: Agent, sig: string, code: string, pass: { read: boolean }, fresh: boolean, memberAdded: (cloudId: string, localId: string) => void): Promise<boolean> {
     if ((fresh || cloudMembersStale || cloudMembers === null) && !pass.read) {
       pass.read = true;
       await readCloudMembers(c);
     }
     if (cloudMembers === null) return false;
-    const byFolder = code === 'folder_taken';
-    const hits = cloudMembers.filter((m) => (byFolder ? m.folder === a.workFolder : m.name === a.friendlyName));
-    if (hits.length !== 1) {
-      once(`unmapped:${a.id}:${code}:${hits.length === 0 ? 'none' : 'many'}`, `cloud upload: member ${a.friendlyName}: the cloud has it already (${code}) but ${hits.length === 0 ? 'no' : 'more than one'} member of this device in the workspace matches its ${byFolder ? 'folder' : 'name'}; it stays unmapped, so member-scoped cloud secrets stay denied to it`);
+    const want = folderKey(a.workFolder);
+    // A folder that several local members share names none of them.
+    const sharing = agents.filter((o) => o.agentType === 'local' && o.workFolder && folderKey(o.workFolder) === want);
+    if (sharing.length > 1) {
+      once(`unmapped:${a.id}:${code}:shared`, `cloud upload: member ${a.friendlyName} is NOT linked to the workspace (${code}): its work folder is shared by local members ${sharing.map((o) => o.friendlyName).join(', ')}, so a folder match would be a guess. It stays unlinked, so member-scoped cloud secrets stay denied to it`);
       return false;
     }
-    state.members[a.id] = { name: a.friendlyName, sig, cloudId: hits[0].id };
-    memberAdded(hits[0].id, a.friendlyName);
-    deps.log(`cloud upload: member ${a.friendlyName} is already in the workspace on this device (${code}); its cloud id is recorded`);
+    const hits = cloudMembers.filter((m) => m.folder !== null && folderKey(m.folder) === want);
+    const holder = hits.length === 1 ? agents.find((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id) : undefined;
+    if (hits.length !== 1 || holder) {
+      const why = hits.length === 0 ? 'no member of this device in the workspace has its work folder'
+        : hits.length > 1 ? 'more than one member of this device in the workspace has its work folder'
+        : `the workspace member with its work folder is already linked to local member ${holder!.friendlyName}`;
+      once(`unmapped:${a.id}:${code}:${hits.length === 0 ? 'none' : hits.length > 1 ? 'many' : 'held'}`, `cloud upload: member ${a.friendlyName} is NOT linked to the workspace (${code}): ${why}. It stays unlinked, so member-scoped cloud secrets stay denied to it; the name is never used to match`);
+      return false;
+    }
+    link(c, state, a, sig, hits[0].id, memberAdded, hits[0].name !== null && hits[0].version !== null ? { name: hits[0].name, version: hits[0].version } : undefined);
+    deps.log(`cloud upload: member ${a.friendlyName} is already in the workspace on this device (${code}); linked by its work folder`);
     return true;
   }
 
-  async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, name: string) => void): Promise<UploadOutcome> {
+  /**
+   * The cloud's default member (made at join, always without an LLM) for a
+   * local member not sent yet: the one cloud member of this device in its work
+   * folder, when that is the default one, no other local member uses the
+   * folder and none holds the row. The cloud does not refuse a member with an
+   * LLM in that folder (a folder holds one of each kind), so sending it would
+   * make a second member. Null: not that case, the member is sent.
+   */
+  function defaultRowFor(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], a: Agent): CloudMemberRow | null {
+    if (a.agentType !== 'local' || !a.workFolder) return null;
+    const want = folderKey(a.workFolder);
+    if (agents.some((o) => o.id !== a.id && o.agentType === 'local' && o.workFolder && folderKey(o.workFolder) === want)) return null;
+    const hits = (cloudMembers ?? []).filter((m) => m.folder !== null && folderKey(m.folder) === want);
+    if (hits.length !== 1 || !hits[0].isDefault || agents.some((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id)) return null;
+    return hits[0];
+  }
+
+  async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, localId: string) => void): Promise<UploadOutcome> {
     const pass = { read: false };
+    findConflicts(c, state, agents);
+    // One-time link for members an older version mapped: the upload state
+    // already holds the cloud id (keyed by the local id), so it goes onto the
+    // local record as it is, with no match at all, unless another local
+    // member claims the same id (then neither is linked).
+    let migrated = false;
+    for (const a of agents) {
+      const fromState = state.members[a.id]?.cloudId;
+      if (!fromState || conflicted.has(fromState) || (a.cloudMember && a.cloudMember.deviceId === c.deviceId)) continue;
+      link(c, state, a, state.members[a.id].sig, fromState, memberAdded);
+      migrated = true;
+    }
+    // The local record wins over the upload state (written by an older run or lost).
+    for (const a of agents) {
+      const id = linkOf(c, state, a);
+      if (id && state.members[a.id]?.cloudId !== id) {
+        state.members[a.id] = { name: a.friendlyName, sig: `${a.friendlyName}\n${a.workFolder}`, cloudId: id };
+        migrated = true;
+      }
+    }
+    if (migrated && !save(state)) return 'stopped';
     // Members refused as taken earlier: map them first (a read, so it works while locked too).
     for (const a of agents) {
       const sig = `${a.friendlyName}\n${a.workFolder}`;
       const rec = state.members[a.id];
       const code = takenCode(rec);
       if (!code || rec!.sig !== sig) continue;
-      if (await resolveTaken(c, state, a, sig, code, pass, false, memberAdded) && !save(state)) return 'stopped';
+      if (await resolveTaken(c, state, agents, a, sig, code, pass, false, memberAdded) && !save(state)) return 'stopped';
     }
     for (const a of agents) {
       const sig = `${a.friendlyName}\n${a.workFolder}`;
       const rec = state.members[a.id];
-      if (rec && (rec.cloudId || rec.sig === sig)) continue;
+      // A linked member is never sent or matched again: a rename keeps its link.
+      if (linkOf(c, state, a) || (rec && rec.sig === sig)) continue;
+      if (a.agentType === 'local') {
+        if ((cloudMembersStale || cloudMembers === null) && !pass.read) {
+          pass.read = true;
+          await readCloudMembers(c);
+          if (throttledThisPass) return 'throttled';
+        }
+        const row = defaultRowFor(c, state, agents, a);
+        if (row) {
+          link(c, state, a, sig, row.id, memberAdded, row.name !== null && row.version !== null ? { name: row.name, version: row.version } : undefined);
+          deps.log(`cloud upload: member ${a.friendlyName} is the workspace's default member of this device; linked by its work folder`);
+          if (!save(state)) return 'stopped';
+          continue;
+        }
+        // Sending it unchecked could make a second member for good: it waits for a readable list.
+        if (cloudMembers === null && a.workFolder && folderKey(a.workFolder) === folderKey(defaultMemberFolder())) {
+          once(`default-unread:${a.id}`, `cloud upload: member ${a.friendlyName} is in the default member folder and the workspace members could not be read; it is sent or linked at a later pull`);
+          continue;
+        }
+      }
       const mb = memberBody(a);
       if ('skip' in mb) { once(`member:${a.id}:${mb.skip}`, `cloud upload: member ${a.friendlyName} stays local: ${mb.skip}`); continue; }
       const r = await send(c, 'POST', '/device/members', mb.body);
@@ -404,19 +628,178 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (r.kind !== 'http') return 'stopped';
       const id = r.body?.id;
       if ((r.status === 201 || r.status === 200) && typeof id === 'string') {
-        state.members[a.id] = { name: a.friendlyName, sig, cloudId: id };
-        memberAdded(id, a.friendlyName);
+        const v = r.body?.version;
+        const n = r.body?.friendlyName;
+        link(c, state, a, sig, id, memberAdded, typeof v === 'number' ? { name: typeof n === 'string' ? n : a.friendlyName, version: v } : undefined);
         deps.log(`cloud upload: member ${a.friendlyName} added to the workspace (it stays on this device)`);
       } else {
         const e = errorOf(r);
         state.members[a.id] = { name: a.friendlyName, sig, refused: e.field ? `${e.code}:${e.field}` : e.code };
         deps.log(`cloud upload: member ${a.friendlyName} was not added (${e.code}${e.field ? `, field ${e.field}` : ''}); it stays local`);
         const code = r.status === 409 ? takenCode(state.members[a.id]) : null;
-        if (code) await resolveTaken(c, state, a, sig, code, pass, true, memberAdded);
+        if (code) await resolveTaken(c, state, agents, a, sig, code, pass, true, memberAdded);
       }
       if (!save(state)) return 'stopped';
     }
+    return syncNames(c, state, agents, pass);
+  }
+
+  /** Renames a local member (a dashboard rename arriving here). */
+  const renameLocal = deps.renameLocal ?? ((localId: string, name: string) => { updateAgent(localId, { friendlyName: name }); });
+  /** The member limits of every local secret (session and persistent). */
+  const listLocalSecretMembers = deps.localSecretMembers ?? (() => credentialList().map((s) => s.allowedMembers ?? '*'));
+
+  /**
+   * Member names, both ways, keyed by the cloud member id (never matched by
+   * name). Per linked member the upload state holds the cloud name and the
+   * row version it belongs to:
+   *  - a cloud row with a higher version and another name is a dashboard
+   *    rename: applied to the local member (last write wins on version), and
+   *    recorded, so it is never sent back;
+   *  - a local name that differs from the recorded cloud name is a local
+   *    rename: PATCH device/members/{id} {version, friendlyName}. 409 stale
+   *    re-reads `current` and retries (bounded); a concurrent dashboard rename
+   *    in `current` wins. 409 name_taken or in_use keeps the local name and is
+   *    reported, not sent again until the local name changes; never suffixed.
+   *    403 workspace_locked ends the pass; it is sent again at a later pass.
+   * Unlinked members are never sent.
+   */
+  async function syncNames(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], pass: { read: boolean }): Promise<UploadOutcome> {
+    const linked = agents.filter((a) => a.agentType === 'local' && linkOf(c, state, a) !== undefined && state.members[a.id]?.cloudId === linkOf(c, state, a));
+    if (linked.length === 0) return 'done';
+    // The cloud's rows: after a change marker (a dashboard rename moves it), or once for a member with no known version.
+    const unknown = linked.some((a) => state.members[a.id].version === undefined);
+    if ((cloudMembersStale || cloudMembers === null || unknown) && !pass.read) {
+      pass.read = true;
+      await readCloudMembers(c);
+    }
+    let changed = false;
+    for (const a of linked) {
+      const rec = state.members[a.id];
+      const row = cloudMembers?.find((m) => m.id === rec.cloudId);
+      if (row && row.name !== null && row.version !== null && (rec.version === undefined || row.version > rec.version)) {
+        // First sight (no recorded cloud name, as after an upgrade): the local name wins and goes up.
+        if (rec.cloudName !== undefined && row.name !== rec.cloudName && row.name !== a.friendlyName) {
+          // A failed registry write records nothing, so the old local name is not sent back over it.
+          if (applyCloudName(state, agents, a, row.name) === 'failed') continue;
+        }
+        rec.cloudName = row.name;
+        rec.version = row.version;
+        changed = true;
+      }
+    }
+    if (changed && !save(state)) return 'stopped';
+    for (const a of linked) {
+      const rec = state.members[a.id];
+      if (rec.cloudName === undefined || rec.version === undefined || rec.cloudName === a.friendlyName) continue;
+      if (rec.renameRefused && rec.renameRefused.name === a.friendlyName) continue;
+      if (!MEMBER_NAME_RE.test(a.friendlyName)) { once(`rename:${a.id}:${a.friendlyName}:invalid`, `cloud upload: member ${a.friendlyName}: the new name has characters the workspace does not accept; the workspace keeps ${rec.cloudName}`); continue; }
+      const out = await patchName(c, state, agents, a);
+      if (out !== 'done') return out;
+    }
     return 'done';
+  }
+
+  /** Member names local secrets limit themselves to (lower case): a rename into or out of one would move a local secret. */
+  function localSecretMemberNames(): Set<string> {
+    const out = new Set<string>();
+    try {
+      for (const s of listLocalSecretMembers()) if (s !== '*') for (const m of s) out.add(m.toLowerCase());
+    } catch { /* unreadable: refuse every rename below */ out.add('*'); }
+    return out;
+  }
+
+  /**
+   * Applies a workspace rename to the local member. Refused (the local name
+   * stays, recorded so it is not sent back, and reported) when another member
+   * here has that name, the name is not valid here, or the old or new name is
+   * in a local secret's member limit: local limits name members, so a rename
+   * by a workspace actor must not move a local secret to another member.
+   */
+  function applyCloudName(state: CloudUploadState, agents: Agent[], a: Agent, name: string): 'applied' | 'refused' | 'failed' {
+    const rec = state.members[a.id];
+    const clash = agents.find((o) => o.id !== a.id && o.friendlyName.toLowerCase() === name.toLowerCase());
+    const limited = localSecretMemberNames();
+    const scoped = limited.has('*') || limited.has(a.friendlyName.toLowerCase()) || limited.has(name.toLowerCase());
+    if (clash || !MEMBER_NAME_RE.test(name) || scoped) {
+      rec.renameRefused = { name: a.friendlyName, code: clash ? 'local_name_taken' : !MEMBER_NAME_RE.test(name) ? 'invalid_name' : 'local_secret_scope' };
+      const why = clash ? `${clash.agentType === 'local' ? 'local' : 'registered'} member ${clash.friendlyName} already has that name`
+        : !MEMBER_NAME_RE.test(name) ? 'that name is not valid here'
+        : `a local secret's member limit names ${limited.has(a.friendlyName.toLowerCase()) ? a.friendlyName : logSafe(name)}, and renaming would move that secret to another member. Rename it here with update_member (and adjust the secret's members) to apply it`;
+      deps.log(`cloud upload: member ${a.friendlyName} was renamed to ${logSafe(name)} in the workspace, but ${why}; the local name stays and is not sent back`);
+      return 'refused';
+    }
+    const was = a.friendlyName;
+    try { renameLocal(a.id, name); } catch (err: any) {
+      deps.log(`cloud upload: member ${was}: the workspace rename to ${logSafe(name)} could not be written to the member registry (${err?.code ?? 'error'}); tried again at the next change`);
+      return 'failed';
+    }
+    deps.log(`cloud upload: member ${was} was renamed to ${name} in the workspace; renamed here too`);
+    a.friendlyName = name;
+    rec.name = name;
+    rec.sig = `${name}\n${a.workFolder}`;
+    delete rec.renameRefused;
+    return 'applied';
+  }
+
+  const RENAME_STALE_RETRIES = 3;
+
+  /** Sends a local rename by cloud id, re-reading on 409 stale (bounded). */
+  async function patchName(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], a: Agent): Promise<UploadOutcome> {
+    const rec = state.members[a.id];
+    for (let attempt = 0; attempt <= RENAME_STALE_RETRIES; attempt++) {
+      const r = await send(c, 'PATCH', `/device/members/${encodeURIComponent(rec.cloudId as string)}`, { version: rec.version, friendlyName: a.friendlyName });
+      const end = passEnd(r, `member ${a.friendlyName} rename`);
+      if (end) return end;
+      if (r.kind !== 'http') return 'stopped';
+      if (r.status === 200) {
+        const v = r.body?.version;
+        const sent = a.friendlyName;
+        const stored = typeof r.body?.friendlyName === 'string' ? r.body.friendlyName as string : sent;
+        rec.cloudName = stored;
+        rec.version = typeof v === 'number' ? v : (rec.version as number) + 1;
+        delete rec.renameRefused;
+        deps.log(`cloud upload: member ${sent} renamed in the workspace too${stored !== sent ? ` (stored there as ${logSafe(stored)})` : ''}`);
+        // The workspace stored another spelling: that is its word. Applied here
+        // (or, when refused, recorded), so the next pass finds no difference and
+        // sends nothing; otherwise every pass would PATCH again.
+        if (stored !== sent && applyCloudName(state, agents, a, stored) === 'failed') rec.renameRefused = { name: sent, code: 'normalised' };
+        return save(state) ? 'done' : 'stopped';
+      }
+      const e = errorOf(r);
+      if (r.status === 409 && e.code === 'stale') {
+        const cur = (r.body?.error as { current?: { friendlyName?: unknown; version?: unknown } } | undefined)?.current;
+        if (!cur || typeof cur.version !== 'number' || typeof cur.friendlyName !== 'string') break;
+        // A dashboard rename in between wins (it is the later write).
+        if (cur.friendlyName !== rec.cloudName && cur.friendlyName !== a.friendlyName) {
+          if (applyCloudName(state, agents, a, cur.friendlyName) !== 'failed') {
+            rec.version = cur.version;
+            rec.cloudName = cur.friendlyName;
+          } else {
+            // The registry could not take the workspace's newer name: the local
+            // name is not sent again over it (no PATCH per pass); the row is
+            // applied again at the next change marker, which clears this.
+            rec.renameRefused = { name: a.friendlyName, code: 'registry_write_failed' };
+          }
+          return save(state) ? 'done' : 'stopped';
+        }
+        rec.version = cur.version;
+        if (cur.friendlyName === a.friendlyName) { rec.cloudName = cur.friendlyName; return save(state) ? 'done' : 'stopped'; }
+        continue;
+      }
+      if (r.status === 409 && (e.code === 'name_taken' || e.code === 'in_use')) {
+        rec.renameRefused = { name: a.friendlyName, code: e.code };
+        save(state);
+        deps.log(`cloud upload: member ${a.friendlyName} was NOT renamed in the workspace (${e.code}${e.code === 'in_use' ? ': it is a project supervisor, holds a reservation or an open workflow names it' : ': another member of the workspace has that name'}); the workspace keeps ${rec.cloudName}. The local name stays; rename it again to retry`);
+        return 'done';
+      }
+      once(`rename:${a.id}:${a.friendlyName}:${e.code}`, `cloud upload: member ${a.friendlyName} rename refused (${r.status} ${e.code}); the workspace keeps ${rec.cloudName}`);
+      rec.renameRefused = { name: a.friendlyName, code: e.code };
+      save(state);
+      return 'done';
+    }
+    once(`rename:${a.id}:${a.friendlyName}:stale`, `cloud upload: member ${a.friendlyName}: the workspace member kept changing during the rename; tried again at the next pass`);
+    return save(state) ? 'done' : 'stopped';
   }
 
   async function uploadRepositories(c: DeviceCredentials, state: CloudUploadState, agents: Agent[]): Promise<UploadOutcome> {
@@ -484,7 +867,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     await entriesNamed(ctx, cand.name, id);
     const rb = await readBack(c, ctx, id, cand.plaintext);
     if (rb !== 'match') {
-      deps.log(`cloud upload: secret ${cand.name} (cloud id ${id}) read-back ${rb === 'mismatch' ? 'did not match; this value is not checked again' : rb === 'gone' ? 'found no secret' : 'failed; checked again at the next signal'}; the local copy stays`);
+      deps.log(`cloud upload: secret ${cand.name} (cloud id ${logSafe(id)}) read-back ${rb === 'mismatch' ? 'did not match; this value is not checked again' : rb === 'gone' ? 'found no secret' : 'failed; checked again at the next pull'}; the local copy stays`);
       if (rb === 'gone') { delete state.secrets.pending[cand.name]; delete state.secrets.uploaded[id]; save(state); }
       if (rb === 'mismatch') { state.secrets.failed[cand.name] = { createdAt: cand.created_at, code: 'read_back_mismatch' }; save(state); }
       return 'kept';
@@ -492,24 +875,28 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     // Checked after the last await, so nothing changes before the delete: the
     // cloud copy must be the one usable copy of this name here. Not listed,
     // detached here, or two of the name: deleting would leave no usable copy.
+    requireCurrent();
     const now = ctx.store.manifestNamed(cand.name);
     const hit = now.find((h) => h.entry.id === id);
-    if (!hit) { deps.log(`cloud upload: secret ${cand.name} (cloud id ${id}) is not listed for this device yet; the local copy stays and is checked again at the next signal`); return 'kept'; }
-    if (hit?.detached) { once(`det:${cand.name}:${id}`, `cloud upload: secret ${cand.name} (cloud id ${id}) is detached on this device; the local copy stays`); return 'kept'; }
+    if (!hit) { deps.log(`cloud upload: secret ${cand.name} (cloud id ${logSafe(id)}) is not listed for this device yet; the local copy stays and is checked again at the next pull`); return 'kept'; }
+    if (hit?.detached) { once(`det:${cand.name}:${id}`, `cloud upload: secret ${cand.name} (cloud id ${logSafe(id)}) is detached on this device; the local copy stays`); return 'kept'; }
     if (now.length > 1) { once(`amb:${cand.name}`, `cloud upload: secret ${cand.name}: the manifest lists two cloud secrets of that name for this device; refusing both, the local copy stays`); return 'kept'; }
     // The limit the secret resolves with once the local copy is gone: never
     // looser than the local record or what was recorded before (a rotation
     // carries no policy to the cloud, so this record is where it lives).
     const prev = state.secrets.uploaded[id];
     let networkPolicy = stricter(cloudPolicyOf(cand), p?.networkPolicy ?? 'allow');
-    let members = intersectMembers(cand.allowedMembers, p?.members ?? '*');
-    if (prev) { networkPolicy = stricter(networkPolicy, prev.networkPolicy); members = intersectMembers(members, prev.members); }
+    // Recorded limits are local member ids (current names here), so a member
+    // renamed since keeps its place; a removed member drops out (fewer, never more).
+    let members = intersectMembers(cand.allowedMembers, p ? (p.memberIds !== undefined ? namesOfIds(p.memberIds) : p.members) : '*');
+    if (prev) { networkPolicy = stricter(networkPolicy, prev.networkPolicy); members = intersectMembers(members, prev.memberIds !== undefined ? namesOfIds(prev.memberIds) : prev.members); }
     const own = p?.cloudId === id ? p.own === true : prev?.own === true;
-    const rec = { name: cand.name, networkPolicy, members, ...(own ? { own: true } : {}) };
+    const rec = { name: cand.name, networkPolicy, members, memberIds: idsOfNames(members), ...(own ? { own: true } : {}) };
     state.secrets.uploaded[id] = rec;
     ctx.store.rememberUploaded(id, rec);
     if (!save(state)) return 'stopped';
     let gone: ReturnType<DeviceUploadDeps['deleteLocal']>;
+    requireCurrent();
     try { gone = deps.deleteLocal(cand); } catch (err: any) {
       deps.log(`cloud upload: secret ${cand.name}: the local copy could not be removed (${err?.code ?? 'error'}); it stays`);
       return 'kept';
@@ -518,10 +905,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       delete state.secrets.pending[cand.name];
       delete state.secrets.failed[cand.name];
       if (!save(state)) return 'stopped';
-      if (gone === 'deleted') deps.log(`cloud upload: secret ${cand.name} is in the workspace (cloud id ${id}, read back and matched); the local copy was removed`);
+      if (gone === 'deleted') deps.log(`cloud upload: secret ${cand.name} is in the workspace (cloud id ${logSafe(id)}, read back and matched); the local copy was removed`);
       return 'done';
     }
-    deps.log(`cloud upload: secret ${cand.name} changed locally during the upload; the local copy stays and goes up at the next signal`);
+    deps.log(`cloud upload: secret ${cand.name} changed locally during the upload; the local copy stays and goes up at the next pull`);
     return 'kept';
   }
 
@@ -563,7 +950,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           // A rotation not yet read back (lost reply, network error) is sent again.
           if ((!sameRecord && localMs > entry.updatedAt) || (sameRecord && pending?.op === 'patch')) {
             // Rotation of a secret this device uploaded: the later write wins.
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, op: 'patch', own: true };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, memberIds: idsOfNames(cand.allowedMembers), op: 'patch', own: true };
             if (!save(state)) return 'stopped';
             const r = await send(c, 'PATCH', `/device/secrets/${encodeURIComponent(entry.id)}`, { value: cand.plaintext });
             const end = passEnd(r, `secret ${name} update`);
@@ -573,7 +960,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
               delete state.secrets.uploaded[entry.id];
               delete state.secrets.pending[name];
               save(state);
-              deps.log(`cloud upload: secret ${name} (cloud id ${entry.id}) is gone from the workspace; the local copy stays`);
+              deps.log(`cloud upload: secret ${name} (cloud id ${logSafe(entry.id)}) is gone from the workspace; the local copy stays`);
               return 'kept';
             }
             if (r.status !== 200) {
@@ -586,7 +973,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
               return 'kept';
             }
           } else if (!sameRecord) {
-            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, own: true };
+            state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, memberIds: idsOfNames(cand.allowedMembers), own: true };
             if (!save(state)) return 'stopped';
           }
           return confirmAndDelete(c, ctx, state, cand, entry.id);
@@ -603,20 +990,20 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
             if (!save(state)) return 'stopped';
             return confirmAndDelete(c, ctx, state, cand, entry.id);
           }
-          if (rb === 'failed') { deps.log(`cloud upload: secret ${name}: read-back of cloud id ${entry.id} failed; the local copy stays`); return 'kept'; }
+          if (rb === 'failed') { deps.log(`cloud upload: secret ${name}: read-back of cloud id ${logSafe(entry.id)} failed; the local copy stays`); return 'kept'; }
         }
         // A cloud secret of this name that this device did not upload wins. The
         // local copy stays; this record is not checked again (a new local value is).
         delete state.secrets.pending[name];
         state.secrets.failed[name] = { createdAt: cand.created_at, code: 'name_held_in_cloud' };
         save(state);
-        deps.log(`cloud upload: secret ${name} stays local: this device already holds a cloud secret of that name (cloud id ${entry.id}), which wins`);
+        deps.log(`cloud upload: secret ${name} stays local: this device already holds a cloud secret of that name (cloud id ${logSafe(entry.id)}), which wins`);
         return 'kept';
       }
       if (round === 1) break;
 
       // No cloud secret of this name is listed: upload a new one.
-      pending = { createdAt: cand.created_at, networkPolicy: policy, members: cand.allowedMembers, op: 'post' };
+      pending = { createdAt: cand.created_at, networkPolicy: policy, members: cand.allowedMembers, memberIds: idsOfNames(cand.allowedMembers), op: 'post' };
       state.secrets.pending[name] = pending;
       if (!save(state)) return 'stopped';
       const body: Record<string, unknown> = { name, kind: 'static', value: cand.plaintext, networkPolicy: policy };
@@ -654,19 +1041,55 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     const c = ctx.creds;
     // Duplicate detection needs the manifest: no manifest, no write.
     if (!ctx.store.manifestKnown()) return 'stopped';
+    throttledThisPass = false;
+    isCurrent = () => ctx.isCurrent();
+    // Members read for another join are not this workspace's.
+    if (!sameJoin(cloudMembersJoin, c)) { cloudMembers = null; cloudMembersStale = true; cloudMembersJoin = c; }
     try {
-      const state = readUploadState(stateFile);
+      let state = readUploadState(stateFile);
+      const binding = { deviceId: c.deviceId, workspaceId: c.workspaceId };
+      if (state.binding && (state.binding.deviceId !== binding.deviceId || state.binding.workspaceId !== binding.workspaceId)) {
+        // A re-join: nothing recorded for the old device or workspace applies here.
+        deps.log('cloud upload: the upload state belongs to another device or workspace (a re-join); it starts over for this one');
+        state = emptyUploadState();
+        ctx.store.forgetUploaded();
+      }
+      if (!state.binding) {
+        state.binding = binding;
+        if (!save(state)) return 'stopped';
+      }
       let agents: Agent[] = [];
       let agentsRead = true;
       try { agents = deps.listAgents(); } catch { agents = []; agentsRead = false; }
       if (ctx.membersStale) cloudMembersStale = true;
-      let out = await uploadMembers(c, state, agents, (id, n) => ctx.store.rememberMember(id, n));
+      passAgents = agents;
+      let out = await uploadMembers(c, state, agents, (id, localId) => ctx.store.rememberMember(id, localId));
+      // Only members that still exist here keep their cloud id (a removed
+      // member's id names nobody). Keyed by the local id: a rename keeps it.
+      const live = new Map<string, string>();
+      for (const a of agents) {
+        const id = linkOf(c, state, a);
+        if (id) live.set(id, a.id);
+      }
+      ctx.store.replaceMembers(live);
+      // Limits recorded by an older version as names become local ids once.
+      let converted = false;
+      for (const [id, u] of Object.entries(state.secrets.uploaded)) {
+        if (u.memberIds !== undefined) continue;
+        state.secrets.uploaded[id] = { ...u, memberIds: idsOfNames(u.members) };
+        ctx.store.rememberUploaded(id, state.secrets.uploaded[id]);
+        converted = true;
+      }
+      if (converted && !save(state)) return 'stopped';
       if (out !== 'done') return out;
+      if (throttledThisPass) return 'throttled';
       out = await uploadRepositories(c, state, agents);
       if (out !== 'done') return out;
+      if (throttledThisPass) return 'throttled';
 
+      // A limit names local members (by their current name); each goes up as its linked cloud id.
       const memberIds = new Map<string, string>();
-      for (const m of Object.values(state.members)) if (m.cloudId) memberIds.set(m.name, m.cloudId);
+      for (const a of agents) { const id = linkOf(c, state, a); if (id) memberIds.set(a.friendlyName, id); }
       // Without the member list the git-backing secrets are unknown: upload no secret.
       if (!agentsRead) { once('secrets:no-members', 'cloud upload: secrets stay local this pass: the member list could not be read'); return 'done'; }
       let gitNames: Set<string>;
@@ -692,7 +1115,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         if (names.has(name)) continue;
         // Keep the policy of an id that reached the cloud, so it never resolves looser.
         if (p.cloudId && !state.secrets.uploaded[p.cloudId]) {
-          state.secrets.uploaded[p.cloudId] = { name, networkPolicy: p.networkPolicy, members: p.members, ...(p.own === true ? { own: true } : {}) };
+          state.secrets.uploaded[p.cloudId] = { name, networkPolicy: p.networkPolicy, members: p.members, memberIds: p.memberIds ?? idsOfNames(p.members), ...(p.own === true ? { own: true } : {}) };
           ctx.store.rememberUploaded(p.cloudId, state.secrets.uploaded[p.cloudId]);
         }
         delete state.secrets.pending[name];
@@ -701,10 +1124,13 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (pruned && !save(state)) return 'stopped';
       for (const cand of candidates) {
         const r = await uploadSecret(c, ctx, state, cand, memberIds);
-        if (r === 'locked' || r === 'stopped') return r;
+        if (r === 'locked' || r === 'stopped' || r === 'throttled') return r;
+        // A 429 anywhere in this pass (a read-back, a refresh) ends it: the sync backs off.
+        if (throttledThisPass || ctx.throttled?.()) { deps.log('cloud upload: the cloud answered 429; the rest waits for the backoff'); return 'throttled'; }
       }
       return 'done';
     } catch (err: any) {
+      if (err instanceof JoinChangedError) { deps.log('cloud upload: this device was joined again during the pass; stopped, nothing more is sent to the earlier workspace and the remaining local secrets stay'); return 'stopped'; }
       if (err instanceof UploadStateUnreadableError) { once(`state:${err.message}`, `cloud upload stopped: ${err.message}`); return 'stopped'; }
       deps.log(`cloud upload: pass failed (${err?.code ?? err?.name ?? 'error'}); nothing more was deleted`);
       return 'stopped';

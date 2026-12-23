@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { HUB_CREDENTIALS_PATH, type HubCredentials } from './join.js';
+import { HUB_CREDENTIALS_PATH, type HubCredentials } from '../services/cloud-joined.js';
 import { createHubClient, type HubClientDeps, type HubClientHandle, type MemberSnapshotEntry, type InboundRelayEnvelope } from '../services/hub-client.js';
 import { createRelayExecutor, type RelayExecutorDeps } from '../services/relay-executor.js';
 import { PendingRelayRequests, composeEnvelopeHandler, type RelayRequestDeps } from '../services/relay-request.js';
