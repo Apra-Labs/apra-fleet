@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadSchemaFileFrom, resolveSchemasDir, wrapUntrustedBlock } from '../fleet-sprint/contracts.mjs';
 import { SessionError, assertNewSession, forbiddenCalls, readSession, toolProblems, toolSummary } from './sessions.mjs';
 
-const MAX_TURNS = 1000; // stops only a session that goes in circles
+const MAX_TURNS = 500; // the most that execute_prompt accepts
 const SILENCE_S = 2700; // a session that does nothing for this long is stuck; the fleet server stops it
 // Of each step, kept free for handing in the answer when the time is up. Writing a whole review can take
 // a slow model many minutes; a list of verdicts is short.

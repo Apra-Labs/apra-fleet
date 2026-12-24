@@ -271,7 +271,7 @@ describe('pr-reviewer stages', () => {
     test('a part has no time limit of its own: only silence stops it, or the end of the whole review', async () => {
         const t = team({}, { limitMinutes: 720 }); await t.review();
         const { max_total_s: total, timeout_s: silence } = t.calls[0].opts;
-        assert.ok(total > 8 * 3600, String(total)); assert.equal(silence, 2700);
+        assert.ok(total > 8 * 3600, String(total)); assert.equal(silence, 2700); assert.ok(t.calls.every((c) => c.opts.max_turns <= 500), "the most that execute_prompt accepts");
     });
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
         const t = team({
