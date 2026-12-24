@@ -1,0 +1,259 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { selectRepoFolder, RepoFolderError } from '../../src/services/knowledge/repo-folder-selection.js';
+import { resolveSelfAnchor, resolveSelfSession, KbSelfError } from '../../src/services/knowledge/kb-self.js';
+import { resolveCodeSelf } from '../../src/tools/code-intelligence.js';
+import { runWithSessionMember, getRequestedRepoFolder } from '../../src/services/tool-scope.js';
+import { toSessionRoots } from '../../src/services/session-roots.js';
+import { addAgent } from '../../src/services/registry.js';
+import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
+
+// selectRepoFolder (src/services/knowledge/repo-folder-selection.ts) and the
+// FULL-session (self) resolution that uses it when a call asks for a
+// repository folder (src/services/knowledge/kb-self.ts).
+//
+// Fixture: real git repositories in one temp scratch folder:
+//   scratch/parent/widgets       repo, origin https://example.test/widgets.git
+//   scratch/parent/gadgets       repo, origin https://example.test/gadgets.git
+//   scratch/parent/widgets-wt    a real `git worktree` of widgets
+//   scratch/parent/no-origin     repo without an origin
+//   scratch/parent/plain         plain folder
+//   scratch/parent/..foo         repo with an origin (name starting with dots)
+//   scratch/parent/link-to-outside  junction (Windows) / symlink to outside
+//   scratch/outside              repo next to parent, never inside a root
+// No mocks: real git, real filesystem. The registry is the isolated test
+// registry (backupAndResetRegistry / restoreRegistry); the scratch folder is
+// removed in afterAll.
+
+const WIN = process.platform === 'win32';
+const GIT_ID = ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false'];
+
+let scratch: string;
+let parent: string;
+let outside: string;
+let memberId = '';
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', [...GIT_ID, ...args], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function mkdir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function gitRepo(dir: string, origin?: string, commit = false): string {
+  mkdir(dir);
+  git(dir, 'init', '-q');
+  if (origin) git(dir, 'remote', 'add', 'origin', origin);
+  if (commit) {
+    fs.writeFileSync(path.join(dir, 'README.md'), 'fixture\n');
+    git(dir, 'add', 'README.md');
+    git(dir, 'commit', '-q', '-m', 'init');
+  }
+  return dir;
+}
+
+const real = (p: string) => fs.realpathSync.native(p);
+const rootsOf = (...folders: string[]) => toSessionRoots(folders.map(f => ({ uri: pathToFileURL(f).href })));
+
+/** Run fn as a FULL session tool call that sees `roots` and asked for `repoFolder`. */
+function asFull<T>(roots: ReturnType<typeof rootsOf> | undefined, fn: () => T, repoFolder?: string): T {
+  return runWithSessionMember(undefined, fn, { roots, repoFolder, repoFolderSupported: true });
+}
+
+function errorOf(fn: () => unknown): Error & { code?: string } {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof RepoFolderError || e instanceof KbSelfError) return e;
+    throw e;
+  }
+  throw new Error('expected a RepoFolderError or KbSelfError');
+}
+
+const codeOf = (fn: () => unknown) => errorOf(fn).code;
+
+/** A drive letter other than the one `folder` is on. */
+function otherDrive(folder: string): string {
+  return folder.slice(0, 1).toUpperCase() === 'D' ? 'E' : 'D';
+}
+
+beforeAll(() => {
+  backupAndResetRegistry();
+  scratch = real(fs.mkdtempSync(path.join(os.tmpdir(), 'repo-folder-selection-')));
+  parent = mkdir(path.join(scratch, 'parent'));
+  const widgets = gitRepo(path.join(parent, 'widgets'), 'https://example.test/widgets.git', true);
+  mkdir(path.join(widgets, 'src', 'deep'));
+  gitRepo(path.join(parent, 'gadgets'), 'https://example.test/gadgets.git');
+  git(widgets, 'worktree', 'add', '-q', path.join(parent, 'widgets-wt'));
+  gitRepo(path.join(parent, 'no-origin'));
+  mkdir(path.join(parent, 'plain'));
+  gitRepo(path.join(parent, '..foo'), 'https://example.test/dotfoo.git');
+  outside = gitRepo(path.join(scratch, 'outside'), 'https://example.test/outside.git');
+  fs.symlinkSync(outside, path.join(parent, 'link-to-outside'), WIN ? 'junction' : 'dir');
+
+  const memberWork = gitRepo(path.join(scratch, 'member-work'), 'https://example.test/member-work.git');
+  const agent = makeTestLocalAgent({ friendlyName: `repo-folder-member-${path.basename(scratch)}`, workFolder: memberWork });
+  addAgent(agent);
+  memberId = agent.id;
+}, GIT_HEAVY_TIMEOUT_MS);
+
+afterAll(() => {
+  restoreRegistry();
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+describe('selectRepoFolder: accepted folders', () => {
+  it.each([
+    ['relative', () => 'widgets', 'widgets'],
+    ['absolute', () => path.join(parent, 'widgets'), 'widgets'],
+    ['subfolder', () => 'widgets/src/deep', 'widgets'],
+    ['trailing slash', () => 'widgets/', 'widgets'],
+    ['worktree keeps its own folder', () => 'widgets-wt', 'widgets-wt'],
+    ['name starting with dots', () => '..foo', '..foo'],
+    ['no origin (kb refuses it later)', () => 'no-origin', 'no-origin'],
+  ])('%s', (_n, input, expected) => {
+    expect(selectRepoFolder([parent], input())).toBe(real(path.join(parent, expected)));
+  });
+});
+
+describe('selectRepoFolder: refused folders', () => {
+  it.each([
+    ['escape', () => '../outside', 'E-REPO-FOLDER-INVALID'],
+    ['absolute outside', () => outside, 'E-REPO-FOLDER-INVALID'],
+    ['link to outside', () => 'link-to-outside', 'E-REPO-FOLDER-INVALID'],
+    ['missing', () => 'nope', 'E-REPO-FOLDER-INVALID'],
+    ['plain folder', () => 'plain', 'E-SELF-NOT-A-REPO'],
+  ])('refuses %s', (_n, input, code) => {
+    expect(codeOf(() => selectRepoFolder([parent], input()))).toBe(code);
+  });
+
+  it('an outside folder names the resolved path and asks for a relative path', () => {
+    const err = errorOf(() => selectRepoFolder([parent], '../outside'));
+    expect(err.message).toContain(path.resolve(parent, '../outside'));
+    expect(err.message).toMatch(/outside every folder the client opened/);
+    expect(err.message).toMatch(/relative to the folder the client opened/);
+  });
+
+  it('a missing folder names the resolved path and says it does not exist', () => {
+    const err = errorOf(() => selectRepoFolder([parent], 'nope'));
+    expect(err.message).toContain(path.join(parent, 'nope'));
+    expect(err.message).toMatch(/does not exist/);
+  });
+
+  it('a relative folder found under two roots is refused and asks for an absolute path', () => {
+    const second = mkdir(path.join(scratch, 'second-root'));
+    gitRepo(path.join(second, 'widgets'), 'https://example.test/widgets-copy.git');
+    const err = errorOf(() => selectRepoFolder([parent, second], 'widgets'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toMatch(/more than one folder/);
+    expect(err.message).toMatch(/absolute path/);
+    expect(selectRepoFolder([parent, second], path.join(second, 'widgets'))).toBe(real(path.join(second, 'widgets')));
+  });
+
+  it('a network path (//192.0.2.1/share/repo) is refused as outside, not as missing', () => {
+    const err = errorOf(() => selectRepoFolder([parent], '//192.0.2.1/share/repo'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toMatch(/outside every folder the client opened/);
+    expect(err.message).not.toMatch(/does not exist/);
+  });
+
+  it.skipIf(!WIN)('on Windows, different case returns the same string', () => {
+    const expected = real(path.join(parent, 'widgets'));
+    expect(selectRepoFolder([parent], 'WIDGETS')).toBe(expected);
+    expect(selectRepoFolder([parent.toUpperCase()], 'widgets')).toBe(expected);
+    expect(selectRepoFolder([parent], path.join(parent, 'widgets').toUpperCase())).toBe(expected);
+  });
+
+  it.skipIf(!WIN)('on Windows, a relative widgets\\ with different case resolves to the same repository', () => {
+    expect(selectRepoFolder([parent], 'Widgets\\')).toBe(real(path.join(parent, 'widgets')));
+  });
+
+  it.skipIf(!WIN)('on Windows, a folder on another drive is refused as outside', () => {
+    const err = errorOf(() => selectRepoFolder([parent], `${otherDrive(parent)}:\\work\\widgets`));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toMatch(/outside every folder the client opened/);
+    expect(err.message).toMatch(/Git Bash/);
+  });
+});
+
+describe('selectRepoFolder: repositories inside repositories', () => {
+  it('a parent that is an origin-less repository still reaches a child repository', () => {
+    const nest = gitRepo(path.join(scratch, 'nest'));
+    const inner = gitRepo(path.join(nest, 'inner'), 'https://example.test/inner.git');
+    expect(selectRepoFolder([nest], 'inner')).toBe(real(inner));
+  });
+
+  it('in a parent repository with an origin, a plain subfolder, an empty submodule and a child with an empty .git are refused and name both folders', () => {
+    const host = gitRepo(path.join(scratch, 'host'), 'https://example.test/host.git', true);
+    mkdir(path.join(host, 'plain-sub'));
+    // An uninitialised submodule: a gitlink in the index, an empty folder on disk.
+    const widgetsHead = git(path.join(parent, 'widgets'), 'rev-parse', 'HEAD');
+    mkdir(path.join(host, 'empty-sub'));
+    fs.writeFileSync(path.join(host, '.gitmodules'), '[submodule "empty-sub"]\n\tpath = empty-sub\n\turl = https://example.test/widgets.git\n');
+    git(host, 'update-index', '--add', '--cacheinfo', `160000,${widgetsHead},empty-sub`);
+    mkdir(path.join(host, 'broken-child', '.git'));
+    for (const child of ['plain-sub', 'empty-sub', 'broken-child']) {
+      const err = errorOf(() => selectRepoFolder([host], child));
+      expect(err.code, child).toBe('E-REPO-FOLDER-INVALID');
+      expect(err.message, child).toContain(real(path.join(host, child)));
+      expect(err.message, child).toContain(real(host));
+    }
+  });
+
+  it('the opened folder itself is accepted when it is a subfolder of a repository', () => {
+    const root = path.join(parent, 'widgets', 'src');
+    expect(selectRepoFolder([root], root)).toBe(real(path.join(parent, 'widgets')));
+    expect(selectRepoFolder([root], '.')).toBe(real(path.join(parent, 'widgets')));
+  });
+});
+
+describe('kb (self) and code (self) resolution with a requested folder', () => {
+  it('through resolveSelfAnchor: the requested folder wins over the first root, and omitting it returns the first root as before', () => {
+    const gadgets = path.join(parent, 'gadgets');
+    const roots = rootsOf(gadgets, parent);
+    expect(asFull(roots, () => resolveSelfAnchor(), 'widgets').folder).toBe(real(path.join(parent, 'widgets')));
+    expect(asFull(roots, () => resolveSelfAnchor()).folder).toBe(gadgets);
+  });
+
+  it('a requested repository without an origin: resolveCodeSelf returns it, resolveSelfAnchor throws E-SELF-NO-REMOTE naming the folder', () => {
+    const roots = rootsOf(parent);
+    const noOrigin = real(path.join(parent, 'no-origin'));
+    expect(asFull(roots, () => resolveCodeSelf(), 'no-origin').repo).toBe(noOrigin);
+    const err = asFull(roots, () => errorOf(() => resolveSelfAnchor()), 'no-origin');
+    expect(err).toBeInstanceOf(KbSelfError);
+    expect(err.code).toBe('E-SELF-NO-REMOTE');
+    expect(err.message).toContain(noOrigin);
+    expect(err.message).not.toMatch(/offered no MCP roots/);
+  });
+
+  it('with a requested folder, resolveCodeSelf and resolveSelfAnchor return the same folder', () => {
+    const { kb, code } = asFull(rootsOf(parent), () => ({ kb: resolveSelfAnchor(), code: resolveCodeSelf() }), 'gadgets');
+    expect(kb.folder).toBe(real(path.join(parent, 'gadgets')));
+    expect(code.repo).toBe(kb.folder);
+  });
+
+  it('a requested folder with no usable roots is refused as unsupported, never answered from the server folder', () => {
+    const err = asFull(undefined, () => errorOf(() => resolveSelfSession()), 'widgets');
+    expect(err.code).toBe('E-REPO-FOLDER-UNSUPPORTED');
+    expect(err.message).toMatch(/Open the client inside the repository/);
+  });
+
+  it('a member session never reads the requested folder', () => {
+    const seen = runWithSessionMember(memberId, () => ({
+      requested: getRequestedRepoFolder(),
+      self: resolveSelfSession(),
+      kb: resolveSelfAnchor(),
+    }), { roots: rootsOf(parent), repoFolder: 'gadgets', repoFolderSupported: true });
+    expect(seen.requested).toBeUndefined();
+    expect(seen.self.memberId).toBe(memberId);
+    expect(seen.self.requested).toBeUndefined();
+    expect(seen.kb.folder).toBe(path.join(scratch, 'member-work'));
+  });
+});
