@@ -329,6 +329,8 @@ describe('test lanes: CI wiring', () => {
   // is skipped on purpose; anywhere else it would let an untested commit publish.
   it('build-and-test (macos-latest) accepts skipped shards only on pull requests and in the merge queue', () => {
     const jobs = parse(ci).jobs;
+    expect(jobs['build-and-test-macos'].needs).toBe('test-macos');
+    expect(jobs['build-and-test-macos'].steps[0].env).toEqual({ RESULT: '${{ needs.test-macos.result }}', EVENT: '${{ github.event_name }}' });
     const exitCode = (os: string, event: string, result: string) =>
       spawnSync('bash', ['-e', '-c', jobs[`build-and-test-${os}`].steps[0].run], { env: { ...process.env, EVENT: event, RESULT: result } }).status;
     for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
@@ -338,6 +340,23 @@ describe('test lanes: CI wiring', () => {
       for (const bad of ['failure', 'cancelled']) expect(exitCode('macos', event, bad), `${event} ${bad}`).toBe(1);
       for (const os of ['ubuntu', 'windows']) expect(exitCode(os, event, 'skipped'), `${os} ${event} skipped`).toBe(1);
     }
+  });
+
+  // GitHub adds success() to an `if` without a status function, and success() is
+  // false when any job up the needs chain was skipped, as test-macos is on pull
+  // requests. Without !cancelled() these jobs would silently stop running there.
+  it('package and build-binary run on pull requests although test-macos is skipped, and only after the 3 checks passed', () => {
+    const jobs = parse(ci).jobs;
+    const checks = ['build-and-test-ubuntu', 'build-and-test-macos', 'build-and-test-windows'];
+    for (const job of ['package', 'build-binary']) {
+      expect(jobs[job].needs, job).toEqual(checks);
+      expect(jobs[job].if, job).toBe(`\${{ !cancelled() && github.event_name != 'merge_group' ${checks.map((c) => `&& needs.${c}.result == 'success'`).join(' ')} }}`);
+    }
+    // The macOS installers and every publishing job keep the implied success().
+    for (const job of ['build-binary-macos', 'sign-windows', 'release', 'prerelease', 'npm-publish']) {
+      expect(jobs[job].if, job).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/);
+    }
+    expect(jobs['build-binary-macos'].needs).toEqual(checks);
   });
 
   it('ci.yml builds the macOS installers only for pushes and v* tags, and the jobs that publish them wait for them', () => {

@@ -43,7 +43,9 @@ hosted Macs are scarce, and a job that gets none fails the run. CI's macOS test
 jobs run after each merge to main, on Intel (`macos-15-intel`), in 2 shards, so a
 macOS-only break appears on main. For a change that behaves differently on
 macOS, run them on your branch before merging
-(`gh workflow run ci.yml --ref <branch>`). On Apple silicon
+(`gh workflow run ci.yml --ref <branch>`). That run reports the same check names
+on the commit, so if it gets no Mac the macOS check can turn red: re-run its
+failed jobs. On Apple silicon
 (`macos-15`), `macos-arm-nightly.yml` runs the full lane and builds and
 smoke-tests the installer, nightly and on demand; a failure of either fails the
 run. CI itself builds both macOS installers only on pushes to main and

@@ -3,9 +3,9 @@ name: macOS Apple silicon - full lane nightly
 # Two independent jobs on an Apple silicon runner, pinned to macos-15: the full
 # test lane (scripts/test-lanes.mjs), and the installer build with the same
 # build and smoke steps ci.yml ships it with (.github/actions/build-installer).
-# ci.yml tests macOS on Intel for every event and builds the Apple silicon
-# installer only on pushes and v* tags, because Apple silicon hosted runners are
-# scarce; this run is where an Apple-silicon-only test failure shows up.
+# ci.yml tests macOS on Intel, not on pull requests or in the merge queue, and
+# builds the macOS installers only on pushes and v* tags, because hosted macOS
+# runners are scarce; this run is where an Apple-silicon-only test failure shows up.
 # Nothing here is uploaded or published.
 #
 # Not advisory: a test or build failure fails the run (red). The release cut requires

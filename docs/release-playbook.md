@@ -58,8 +58,10 @@ empty. Only the release cut edits this file: feature PRs and sprints never do
 
 ## 3. Tag and push
 
-Before tagging, the CI run of the release commit on main must be green. It is the
-only run of the Intel macOS tests and installer: pull requests skip them.
+Before tagging, the push run of CI for the release commit itself must be green on
+main. It is the only run of the Intel macOS tests and installer before the tag:
+pull requests skip them. A merge queue group gives one run, for its last commit,
+so tag a commit that has its own run.
 
 The release commit also needs a green Apple silicon run
 (`macos-arm-nightly.yml`: the full test lane, and the installer build with its

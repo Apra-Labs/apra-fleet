@@ -34,7 +34,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
-# queue (Linux and Windows); full (every test file, every OS; macOS on Intel) for pushes to main,
+# queue (Linux and Windows); full (every test file, every OS; macOS on Intel)
+# for pushes to main,
 # stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
 # and the installer build on Apple silicon run nightly in macos-arm-nightly.yml.
 env:
@@ -173,11 +174,9 @@ jobs:
             exit 1
           fi
 
-  # macOS runs on Intel for every event (pull requests, the merge queue,
-  # pushes to main): Apple silicon hosted runners are scarce, and a job
-  # cancelled for want of one ejects a PR from the merge queue. The full lane
-  # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
-  # is named build-and-test (macos-latest), below.
+  # macOS runs on Intel here; the full lane runs on Apple silicon nightly
+  # (macos-arm-nightly.yml). The required check is named
+  # build-and-test (macos-latest), below.
   test-macos:
     name: test (macos-15-intel, shard ${{ matrix.shard }}/2)
     # Not on pull requests or in the merge queue: hosted Intel Macs are scarce,
@@ -286,7 +285,13 @@ jobs:
   package:
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     # Already ran on the PR; the merge queue gates only on the build-and-test checks.
-    if: github.event_name != 'merge_group'
+    # !cancelled() replaces the implied success(), which is false when any job up
+    # the chain was skipped, as test-macos is on pull requests.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'merge_group'
+      && needs.build-and-test-ubuntu.result == 'success'
+      && needs.build-and-test-macos.result == 'success'
+      && needs.build-and-test-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -371,7 +376,13 @@ jobs:
   build-binary:
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     # Already ran on the PR.
-    if: github.event_name != 'merge_group'
+    # !cancelled() replaces the implied success(), which is false when any job up
+    # the chain was skipped, as test-macos is on pull requests.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'merge_group'
+      && needs.build-and-test-ubuntu.result == 'success'
+      && needs.build-and-test-macos.result == 'success'
+      && needs.build-and-test-windows.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
