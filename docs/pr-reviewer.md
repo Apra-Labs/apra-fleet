@@ -94,6 +94,10 @@ review and to pass the discussion on.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.
 - Safety concerns and failures of the service go to a private repository (`alertsRepo`), never to the
   pull request.
+- Findings are rated `critical`, `high`, `medium`, `low` or `nit`. Every critical and high one becomes a comment
+  on the code. When there are fewer than 10, the next ones fill up to 10. All others are listed in the text of
+  the review. GitHub takes comments only on lines of the diff: a critical or high finding elsewhere in a changed
+  file goes to the nearest such line, and one in an unchanged file is written out in the text.
 - Before posting, mentions, pictures, HTML, outside links and local paths are taken out, and a review
   that contains something that looks like a secret is not posted.
 

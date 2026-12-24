@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
 import { SessionLedger, sessionReader, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, promptOf } from '../pr-reviewer/review.mjs';
-import { completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
+import { SEVERITIES, completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
 import { buildReview, clean, findSecret, hideSecrets, isOwnReview } from '../pr-reviewer/service/publish.mjs';
 import { readConfig } from '../pr-reviewer/config.mjs';
 import { GitHub } from '../pr-reviewer/service/github.mjs';
@@ -162,7 +162,7 @@ function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
     return { calls, steps };
 }
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
-const finding = (o = {}) => ({ severity: 'P2', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
+const finding = (o = {}) => ({ severity: 'medium', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
 const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: ['fine'], direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
 const NO_HARM = { level: 'none', concerns: [] };
 const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'], fileDiffs: [{ file: 'src/a.js', text: 'diff a', lines: 3 }] };
@@ -256,6 +256,11 @@ describe('pr-reviewer stages', () => {
         assert.match((await t.review(BIG)).review.limits.join('\n'), /could not be reviewed: src\/a\.js, test\/a\.test\.js/);
         await assert.rejects(team({ 'pr-part-reviewer': new Error('garbled') }).review(), /no part/);
     });
+    test('the most serious finding comes first', async () => {
+        const levels = ['nit', 'high', 'low', 'critical', 'medium'];
+        const t = team({ 'pr-part-reviewer': part(levels.map((severity) => finding({ severity, title: severity }))) });
+        assert.deepEqual((await t.review()).review.findings.map((f) => f.severity), SEVERITIES);
+    });
     test('a checked finding cannot disappear without a reason', async () => {
         const found = part([finding({ title: 'Kept' }), finding({ title: 'Said already' }), finding({ title: 'Forgotten' })]);
         const t = team({ 'pr-part-reviewer': found, 'pr-reviewer': { ...reviewOf([finding({ title: 'Kept', from: [1] })]), leftOut: [{ number: 2, reason: 'raised before' }] } });
@@ -322,7 +327,7 @@ describe('pr-reviewer stages', () => {
     const MERGE = { ...LAYOUT, merge: { behind: 3, conflicts: ['src/a.js'], merged: '/m', targetChanges: '/t', targetCommits: '/tc' } };
     const met = (findings) => ({ outcome: 'needs-changes', summary: 'Both sides change it', conflicts: [{ file: 'src/a.js', resolution: 'Keep both' }], findings, limits: ['One limit'] });
     test('merging is a step of its own, with its own check', async () => {
-        const t = team({ 'pr-merge-checker': met([finding({ title: 'Together', severity: 'P1' })]) });
+        const t = team({ 'pr-merge-checker': met([finding({ title: 'Together', severity: 'high' })]) });
         const r = await t.review(MERGE);
         assert.deepEqual(roles(t).sort(), ['pr-checker', 'pr-merge-checker', 'pr-part-reviewer', 'pr-reviewer']);
         assert.match(t.calls.find((c) => c.opts.agentType === 'pr-checker').prompt, /merged:\n\/m/);
@@ -353,7 +358,31 @@ describe('pr-reviewer posting', () => {
     const result = (o = {}) => ({ status: 'done', head: REQUEST.head, findingsCheck: 'done', review: { ...reviewOf([finding()]), ...o }, lines: { 'src/a.js': [1, 2, 3] } });
     test('findings on changed lines become comments, others stay in the text', () => {
         const r = buildReview({ result: result({ findings: [finding(), finding({ line: 99, title: 'Elsewhere' })] }), request: REQUEST, config: {} });
-        assert.deepEqual(r.comments.map((c) => [c.path, c.line]), [['src/a.js', 2]]); assert.match(r.body, /src\/a\.js:99.*Elsewhere/);
+        assert.deepEqual(r.comments.map((c) => [c.path, c.line]), [['src/a.js', 2]]); assert.match(r.body, /Elsewhere \(`src\/a\.js:99`\)/);
+    });
+    const many = (o) => Object.entries(o).flatMap(([severity, n]) => Array.from({ length: n }, (_, i) => finding({ severity, title: `${severity} ${i + 1}` })));
+    const posted = (findings, o = {}) => { const r = buildReview({ result: { ...result({ findings }), ...o }, request: REQUEST, config: {} }); return { ...r, titles: r.comments.map((x) => /: (.*)\*\*/.exec(x.body)[1]) }; };
+    test('all critical and high findings are comments, also more than 10, and every other finding is listed', () => {
+        const r = posted(many({ critical: 3, high: 9, medium: 2, nit: 1 }));
+        assert.equal(r.comments.length, 12); assert.ok(r.titles.every((t) => /critical|high/.test(t)));
+        assert.match(r.body, /15 \(3 critical, 9 high, 2 medium, 1 nit\)\. 12 comments on the code/);
+        assert.match(r.body, /- \*\*Medium:\*\* medium 1 \(`src\/a\.js:2`\)\n- \*\*Medium:\*\* medium 2 .*\n- \*\*Nit:\*\* nit 1/);
+    });
+    test('with fewer than 10 important findings the next ones fill up to 10, and none is lost', () => {
+        const all = many({ critical: 1, high: 1, medium: 5, low: 20, nit: 4 }); const r = posted(all);
+        assert.equal(r.comments.length, 10); assert.equal(r.titles[9], 'low 3');
+        for (const f of all) assert.ok(r.titles.includes(f.title) !== r.body.includes(`${f.title} (`), f.title);
+    });
+    test('an important finding outside the diff goes to the nearest line of its file, or in full into the text', () => {
+        const r = posted([finding({ severity: 'high', line: 40, title: 'Near' }), finding({ severity: 'critical', file: 'other.js', title: 'Unchanged file' })]);
+        assert.deepEqual(r.comments.map((x) => x.line), [3]); assert.match(r.comments[0].body, /This is about line 40/);
+        assert.match(r.body, /- \*\*Critical:\*\* Unchanged file \(`other\.js:2`\)\n\n  The problem\n\n  \*\*Suggestion:\*\* Do this/);
+    });
+    test('the levels are the same in the code and in every schema', () => {
+        for (const role of ['pr-part-reviewer', 'pr-reviewer', 'pr-merge-checker']) {
+            const schema = JSON.parse(fs.readFileSync(new URL(`../apra-pm/agents/schemas/${role}-output.json`, import.meta.url), 'utf8'));
+            assert.deepEqual(schema.properties.findings.items.properties.severity.enum, SEVERITIES);
+        }
     });
     test('mentions, pictures, HTML, outside links and local paths are taken out', () => {
         const t = clean('@owner ![x](https://evil.example/a) <img src=x> see https://evil.example/b and /home/someone/x, `a@b`', '/r');

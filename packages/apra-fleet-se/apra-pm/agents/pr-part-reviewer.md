@@ -113,7 +113,7 @@ A good excuse is not a reason to stay silent. When the copy seems to be there on
 the code is in another package or must not depend on something, check whether that really prevents reuse and
 write the reason into the finding. The maintainer decides whether it is good enough.
 
-It is usually minor. It is more serious when the copies must stay the same to be correct or safe, such as
+It is usually `low`. It is more serious when the copies must stay the same to be correct or safe, such as
 sign-in, permissions, secret detection, parsing or stored formats.
 
 Leave out a few obvious lines that are simpler to repeat, and code that only looks alike but changes for

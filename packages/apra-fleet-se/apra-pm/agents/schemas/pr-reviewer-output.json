@@ -149,11 +149,13 @@
           "severity": {
             "type": "string",
             "enum": [
-              "P1",
-              "P2",
-              "P3"
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "nit"
             ],
-            "description": "P1: fix before merging (broken feature, security hole, lost or exposed data, a supported platform stops working). P2: should fix (a real problem in less common cases, or an important change with no test). P3: minor (small improvement, or a document made out of date)."
+            "description": "critical: must not be merged (a security hole, lost or exposed data, or a main feature broken for most users). high: fix before merging (a feature broken in realistic use, or a supported platform stops working). medium: should be fixed (a real problem in less common cases, or an important change with no test). low: small improvement, or a document made out of date. nit: tiny and optional. When unsure between two levels, take the lower one."
           },
           "file": {
             "type": "string",

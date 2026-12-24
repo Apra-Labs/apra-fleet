@@ -192,8 +192,10 @@ the bigger picture; say so when you see it differently, and why.
 The checked findings have been tested already. Try to disprove the ones you found yourself: open the
 code again and follow the example through it. Drop it when a line of code makes it impossible.
 
-Rank by how much each problem would hurt users, not by how easy it was to spot. Report one
-problem once, even if it appears in several places.
+Rate each finding as `critical`, `high`, `medium`, `low` or `nit`, by how much it would hurt users and not by how
+easy it was to spot. Every `critical` and `high` finding becomes a comment on the code, so use them only for what
+must be fixed before merging. Compare the ratings of the parts and make them agree. Report every finding, also the
+small ones: nothing is cut off. Report one problem once, even if it appears in several places.
 
 **No moving the goalposts.** When you reviewed this PR before:
 

@@ -1,5 +1,6 @@
 // Turns a result into what is posted. Everything the model wrote is untrusted text.
 import { hasSecretShape } from '../../fleet-sprint/kb.mjs';
+import { SEVERITIES } from '../stages.mjs';
 
 // What the shared check leaves out because it judges only knowledge entries: a public review is stricter.
 const MORE_SECRETS = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[A-Za-z0-9+/_-]{24,}/i];
@@ -34,7 +35,27 @@ const TITLE = '**Review of commit';
 export const isOwnReview = (text) => text.startsWith(TITLE) || text.startsWith('**Second review of commit');
 
 const numbered = (items) => items.map((x, i) => `${i + 1}. ${x}`).join('\n');
-const SEVERITY = { P1: 'Fix before merging', P2: 'Should be fixed', P3: 'Minor' };
+const LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', nit: 'Nit' };
+const MUST_BE_COMMENT = new Set(['critical', 'high']);
+const FILL_UP_TO = 10; // comments; more only when that many are critical or high
+
+/**
+ * Every critical and high finding becomes a comment on the code, then the others in order until there are 10.
+ * GitHub takes comments only on lines of the diff. An important finding elsewhere in a changed file goes to
+ * the nearest such line. @returns {{ comments: { finding: object, line: number }[], rest: object[] }}
+ */
+function placeFindings(findings, lines = {}) {
+    const comments = [];
+    const rest = [];
+    for (const f of findings) { // sorted, most serious first
+        const must = MUST_BE_COMMENT.has(f.severity);
+        const open = lines[f.file] ?? [];
+        const line = open.includes(f.line) ? f.line : must && open.length ? open.reduce((a, b) => (Math.abs(b - f.line) < Math.abs(a - f.line) ? b : a)) : null;
+        if (line && (must || comments.length < FILL_UP_TO)) comments.push({ finding: f, line });
+        else rest.push(f);
+    }
+    return { comments, rest };
+}
 
 const count = (n, thing) => `${n} ${thing}${n === 1 ? '' : 's'}`;
 
@@ -53,17 +74,19 @@ function mergeText(m, c) {
 export function buildReview({ result, request, config }) {
     const c = (t) => clean(t, config.reviewsDir);
     const r = result.review;
-    const textOf = (f) => `**${SEVERITY[f.severity]}: ${c(f.title)}**\n\n${c(f.problem)}\n\n**Suggestion:** ${c(f.suggestion)}${f.confidence === 'low' ? '\n\n*Not certain: please check.*' : ''}${f.causedByPr === false ? '\n\n*This was there before this pull request.*' : ''}${f.alsoAt?.length ? `\n\nAlso at: ${f.alsoAt.map((a) => `\`${c(a.file)}:${a.line}\``).join(', ')}` : ''}`;
-    const findings = r.findings.slice(0, 10);
-    const inline = findings.filter((f) => result.lines?.[f.file]?.includes(f.line));
-    const others = findings.filter((f) => !inline.includes(f));
+    const textOf = (f) => `**${LABEL[f.severity]}: ${c(f.title)}**\n\n${c(f.problem)}\n\n**Suggestion:** ${c(f.suggestion)}${f.confidence === 'low' ? '\n\n*Not certain: please check.*' : ''}${f.causedByPr === false ? '\n\n*This was there before this pull request.*' : ''}${f.alsoAt?.length ? `\n\nAlso at: ${f.alsoAt.map((a) => `\`${c(a.file)}:${a.line}\``).join(', ')}` : ''}`;
+    const { findings } = r;
+    const { comments: placed, rest } = placeFindings(findings, result.lines);
+    // An important finding in a file that the pull request does not change cannot be a comment, so its text goes here.
+    const listed = rest.map((f) => `- **${LABEL[f.severity]}:** ${c(f.title)} (\`${c(f.file)}:${f.line}\`)${MUST_BE_COMMENT.has(f.severity) ? `\n\n  ${c(f.problem)}\n\n  **Suggestion:** ${c(f.suggestion)}`.replace(/\n(?=[^\n ])/g, '\n  ') : ''}`);
+    const levels = SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
     const parts = [`${TITLE} ${request.head.slice(0, 9)}**`];
     if (r.thanks && !request.authorIsBot) parts.push(c(r.thanks));
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
     if (result.findingsCheck === 'failed') parts.push('**Findings:** there were possible problems, but they could not be confirmed, so none are shown.');
     else if (!findings.length) parts.push('**Findings:** no problems found.');
-    else parts.push(`**Findings:** ${findings.length}${inline.length ? `, ${others.length ? `${inline.length} of them` : 'all'} as comments on the code` : ''}.${others.length ? `\n\n${others.map((f) => `**\`${c(f.file)}:${f.line}\`** ${textOf(f)}`).join('\n\n')}` : ''}`);
+    else parts.push(`**Findings:** ${findings.length} (${levels}).${placed.length ? ` ${count(placed.length, 'comment')} on the code.` : ''}${rest.length ? `\n\n${placed.length ? 'Not commented on the code:\n\n' : ''}${listed.join('\n')}` : ''}`);
     const before = new Map((r.earlierFindings ?? []).map((e) => [e.id, e.status]));
     const earlier = (request.earlierFindings ?? []).filter((f) => before.has(f.id));
     if (earlier.length) {
@@ -73,7 +96,7 @@ export function buildReview({ result, request, config }) {
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
     if (result.merge) parts.push(mergeText(result.merge, c));
     parts.push(`**The bigger picture**\n\n${numbered([].concat(r.biggerPicture.opinion, r.biggerPicture.betterWay ? `**A better way:** ${r.biggerPicture.betterWay}` : []).map(c))}`);
-    parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
+    parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
     if (request.prSource === 'internal' && request.ciStatus === CI.notStarted) {
         parts.push(`**CI has not started**${result.merge?.conflicts.length ? ', because git finds conflicts with the target branch. It starts when they are solved' : ''}. No test has run on this commit.`);
     }
@@ -87,7 +110,7 @@ export function buildReview({ result, request, config }) {
     if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})${m.corrects ? ` Corrects entry \`${c(m.corrects)}\`.` : ''}`))}`);
     if (details.length) parts.push(`<details><summary>Limits and suggestions</summary>\n\n${details.join('\n\n')}\n\n</details>`);
     const body = parts.join('\n\n');
-    const comments = inline.map((f) => ({ path: f.file, line: f.line, side: 'RIGHT', body: textOf(f) }));
+    const comments = placed.map(({ finding: f, line }) => ({ path: f.file, line, side: 'RIGHT', body: `${textOf(f)}${line === f.line ? '' : `\n\nThis is about line ${f.line}, which is not part of the diff.`}` }));
     if ([body, ...comments.map((x) => x.body)].some(findSecret)) throw new Error('the review contains something that looks like a secret; it was not posted');
     return { body, comments };
 }

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { SessionError } from './sessions.mjs';
 import { WRAP_UP_S, promptOf, schemaOf } from './review.mjs';
 
+/** Most serious first. */
+export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit'];
 export const MAX_PARALLEL = 2; // the machine that answers cannot serve more sessions well
 const JOIN_SHARE = 0.25; // of the time limit, kept free for joining the parts
 const SMALL_CHANGE = 200; // changed lines that need no sorting into groups
@@ -182,7 +184,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const safety = { level: concerns.length ? 'suspected' : 'none', concerns: concerns.filter((c) => { const k = `${c.file}:${c.line}`; return !seen.has(k) && seen.add(k); }) };
     // Nobody is told that CI can run on what was not read, or on what looks deliberate. The text does not say which.
     if (outside && review.beforeCi && (concerns.length || parts.length < groups.length || layout.notReviewed.length)) review.beforeCi.advice = 'look_first';
-    findings.sort((a, b) => a.severity.localeCompare(b.severity));
+    findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
     return {
         review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, findingsCheck, leftOut: review.leftOut,
         parts: parts.map(({ name, files, findings: f, kept, dropped: d }) => ({ name, files, suspected: f.length, held: kept.length, dropped: d.length })),
