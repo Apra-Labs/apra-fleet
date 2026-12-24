@@ -94,6 +94,73 @@ The comparison is recorded here rather than in source: the rejected Joern
 provider was never registered in `PROVIDERS`, so keeping a second, unused
 implementation in the tree only invited the question of why it was there.
 
+## Code-scoped repository selection with `repo_folder`
+
+A FULL session opened in a folder holding several git repositories cannot use
+the `code_*` tools without specifying which repository to index. All nine code
+tools accept an optional `repo_folder` input (the same input kb tools accept)
+to choose the repository per call.
+
+**When to use:** when the client is opened in a folder that is not itself a git
+repository, or when multiple repositories exist under opened folders. The input
+names a folder (absolute or relative to an opened folder); fleet resolves it and
+scopes the call to that repository's top level.
+
+**Supported tools** (9 total): `code_graph`, `code_impact`, `code_query`,
+`code_context`, `code_map`, `code_flow`, `code_tests`, `code_reindex`,
+`code_status`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Relative paths are resolved against each opened root
+in turn; a path that exists under exactly one root is accepted; ambiguity
+(found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+Links that lead outside the root are refused.
+
+**Error codes:**
+- `E-REPO-FOLDER-INVALID` -- folder missing, outside every opened root (including
+  via `..`, symlink escape, or network path), or ambiguous between roots.
+- `E-REPO-FOLDER-UNSUPPORTED` -- the session is a member session (member code
+  is the work folder only).
+- `E-SELF-NOT-A-REPO` -- the resolved folder is not in a git repository.
+
+Code tools allow repositories without an origin remote; `code_reindex` and
+`code_status` will work. Only `kb_*` tools require an origin.
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`) are resolved relative to the chosen repository's top level, not
+the opened folder.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
+(if present) and the resolved folder.
+
+**What is not forwarded:** fleet removes `repo_folder` before the handler runs, so
+it never reaches the code index provider. The provider only sees the repository
+resolved from it and the other call fields.
+
+**PR 586 background:** The old `repo_path` and `repo_remote_url` keys were removed
+on 2026-10-01 for two reasons. (1) Scope should come from who is calling, not from
+untrusted input, so a sprint member cannot read another repository's code index.
+(2) An MCP server built from a schema drops undeclared keys silently, so an old
+caller using removed keys would switch repositories without knowing. The new
+`repo_folder` key works differently: it is scoped (only inside folders the
+session opened, never for member sessions), validated out loud, and optional
+(the base rule applies when omitted). The old keys stay refused with
+`E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` indexes the added
+repository, because fleet takes the first root with a code index. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. The plugin's rule to always pass `repo_folder` from a parent folder is
+what guards against it.
+
+**Multiple repositories from one parent folder:** when several repositories exist
+under opened folders, code calls in each repository can start index builds in
+parallel. Each worktree has its own index, so a repository with multiple
+worktrees (created by `git worktree`) maintains a separate index per worktree.
+
 ## Current status
 
 `GitNexusProvider` is the default. `apra-fleet install` writes

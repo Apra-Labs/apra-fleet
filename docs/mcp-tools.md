@@ -67,6 +67,41 @@ holds the target (`connected`) and can receive channel messages
 The knowledge-bank family is described in
 [knowledge-layer.md](knowledge-layer.md).
 
+### Optional `repo_folder` input (scope from a parent folder)
+
+Six kb tools and all nine code tools accept an optional `repo_folder` input to
+choose the repository per call. This is needed when the client is opened in a
+folder holding several repositories.
+
+**Supported tools:** `kb_query`, `kb_context`, `kb_session_prime`, `kb_capture`,
+`kb_feedback`, `kb_capabilities`, `code_graph`, `code_impact`, `code_query`,
+`code_context`, `code_map`, `code_flow`, `code_tests`, `code_reindex`,
+`code_status`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Fleet validates that it lies inside an opened root
+(accounting for symlinks) and is a git repository.
+
+**Error codes:**
+- `E-REPO-FOLDER-INVALID` -- folder missing, outside opened roots, ambiguous
+  between roots, or only belongs to a repository around the root.
+- `E-REPO-FOLDER-UNSUPPORTED` -- the named tool does not accept this input, or
+  the session is a member session.
+- `E-SELF-NOT-A-REPO` -- the resolved folder is not in a git repository.
+- `E-SELF-NO-REMOTE` (kb only) -- the repository has no origin remote.
+
+**How paths are resolved:** all file paths in the same call are resolved relative
+to the chosen repository's top level.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`.
+
+**What is not forwarded:** fleet removes `repo_folder` before handlers run, so it
+never reaches remote services.
+
+For complete details, see [knowledge-layer.md](knowledge-layer.md#optional-repo_folder-input-scope-from-a-parent-folder) and
+[code-intelligence-providers.md](code-intelligence-providers.md#code-scoped-repository-selection-with-repo_folder).
+
 ---
 
 ## 1. Lifecycle Tools

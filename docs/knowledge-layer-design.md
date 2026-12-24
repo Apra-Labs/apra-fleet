@@ -647,6 +647,57 @@ continues or throws.
 
 ---
 
+## Repository selection from a parent folder
+
+When the client is opened in a folder that is not itself a git repository (or
+holds multiple repositories), the optional `repo_folder` input lets a session
+choose the repository per call. Six kb tools and all nine code tools accept it.
+
+**Scope:** a FULL session only. Member sessions always use their registered work
+folder and refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
+
+**Validation:** the input must name a folder (absolute or relative to an opened
+folder) that exists, lies inside an opened root (resolved with `path.resolve` and
+`path.relative`, respecting case on Windows), and is a git repository. Links that
+lead outside the root are caught by comparing real paths (`fs.realpathSync.native`).
+Ambiguity (the path under two roots) or any check failure returns `E-REPO-FOLDER-INVALID`.
+
+**How it changes scope:** instead of using the first root with an origin (or the
+server folder when no roots qualify), the call is scoped to the requested
+repository's top level. All file paths in the same call are resolved relative to
+that repository. A successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`.
+
+**What is not forwarded:** fleet removes `repo_folder` before handlers run, so it
+never reaches the remote knowledge server or code index provider.
+
+**Base case unchanged:** a session opened inside a single repository behaves
+exactly as before when the input is left out. When roots are offered and none
+qualifies, the same refusals apply (`E-SELF-NO-REPO`, `E-SELF-NO-REMOTE` for kb).
+
+**KB and code from different repositories:** kb and code are still scoped to the
+same repository per call. A call cannot mix their scope: the second plane (code
+or kb) honors the same repo resolved from the input.
+
+**PR 586 background:** The old keys `repo_path` and `repo_remote_url` (and `repo`
+on `kb_stats`/`kb_import`) were removed 2026-10-01 for two reasons. (1) Scope
+should come from who is calling, not untrusted input, so a sprint member cannot
+read another repository's KB. (2) An MCP schema that drops undeclared keys
+silently would let an old caller switch repositories without knowing. The new
+input works differently -- it is scoped (session identity gates it), validated
+out loud, and optional (the base rule applies when omitted). The old keys stay
+refused with `E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` reads from or writes
+to the added repository, because fleet takes the first root with an origin. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. The plugin's rule to always pass `repo_folder` from a parent folder is what
+guards against it.
+
+---
+
 ## Known Limitations (v1)
 
 - **FTS5 dedup gap:** two entries that cover the same topic with zero keyword
