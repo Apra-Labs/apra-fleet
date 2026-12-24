@@ -133,10 +133,11 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
 
     // 4. Join the parts into one review.
     const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
-        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: String(!!request.outsideContributor), ciStatus: request.ciStatus || 'unknown',
+        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: !!request.outsideContributor, ciStatus: request.ciStatus || 'unknown',
     }, {
         pr,
-        parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l, safety }) => ({ name, files, summary, goodPoints, tests, answers, limits: l, safety })),
+        // Their safety concerns stay out: they are private, and this step writes the public text.
+        parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l }) => ({ name, files, summary, goodPoints, tests, answers, limits: l })),
         ...(merge ? { whenMerged: merge } : {}),
         checkedFindings: checked.map((f, i) => ({ number: i + 1, ...f })),
         ...(dropped.some((d) => d.verdict) ? { disproved: dropped.filter((d) => d.verdict).map(({ file, line, title, verdict }) => ({ file, line, title, why: verdict.evidence })) } : {}),

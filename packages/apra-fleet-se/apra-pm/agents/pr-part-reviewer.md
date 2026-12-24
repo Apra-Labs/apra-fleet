@@ -17,7 +17,8 @@ out of it.
 
 - `pr` (required) -- the title, description, author and commits.
 - `part` (required) -- the name of your part and its files.
-- `diff` (required) -- the diff of your part, with each changed function in full.
+- `diff` (required) -- the file with the diff of your part. It shows each changed function in full; for a very
+  large file it shows 30 lines around each change.
 - `otherParts` (required) -- the files that others review.
 - `code` (required) -- the folder with the full project, with the PR applied.
 - `projectDocs` (required) -- the folder with the project's documents, from the target branch.
@@ -35,9 +36,12 @@ The knowledge bank (KB) holds what this project has already learned. You read it
    If it finds nothing, search once more without `files` and with `include_stale: true`.
 3. If an entry and the code disagree, trust the code.
 
+If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with your tool-loading tool first, before
+concluding they are unavailable. If one fails, go on without it and say so in your limits.
+
 ## Step 1 -- Read
 
-1. Read the diff of your part. It shows each changed function in full, so open other files for what it
+1. Read the diff of your part. Open other files for what it
    cannot show: callers, wrappers, and the other side of a promise.
 2. Find who uses what changed. The code index knows the target branch: call `code_impact` for each
    changed function that others can call, with its `file_path`, and `code_tests` to see which tests cover

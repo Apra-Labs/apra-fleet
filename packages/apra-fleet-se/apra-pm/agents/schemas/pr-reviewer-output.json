@@ -3,7 +3,7 @@
   "$id": "apra-pm/pr-reviewer-output@1",
   "version": 1,
   "title": "pr-reviewer output",
-  "description": "Output contract for the pr-reviewer role. Every field except safety is posted on the PR; safety goes privately to the maintainers.",
+  "description": "Output contract for the pr-reviewer role. Everything is posted on the PR except leftOut, which goes to the log, and safety, which goes privately to the maintainers.",
   "type": "object",
   "required": [
     "changesForUsers",

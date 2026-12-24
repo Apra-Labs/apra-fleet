@@ -5,6 +5,15 @@ import { hasSecretShape } from '../../fleet-sprint/kb.mjs';
 const MORE_SECRETS = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[A-Za-z0-9+/_-]{24,}/i];
 export const findSecret = (text) => hasSecretShape(text) || MORE_SECRETS.some((s) => s.test(text));
 
+/** For a private notice: takes out what looks like a secret and keeps the rest, which says what is wrong and where. */
+export function hideSecrets(text) {
+    const GONE = '(looks like a secret, removed)';
+    let t = text.replace(/\S+/g, (word) => (findSecret(word) ? GONE : word));
+    for (const s of MORE_SECRETS) t = t.replace(new RegExp(s, `${s.flags}g`), GONE);
+    // Some secrets have spaces in them, such as a private key. Then the line goes, but not the place it names.
+    return t.split('\n').map((l) => (findSecret(l) ? `${/^\d+\. `[^`]+`/.exec(l)?.[0] ?? ''} ${GONE}`.trim() : l)).join('\n');
+}
+
 // Details of the machine the reviewer runs on have no place in a public review.
 const PRIVATE_PLACES = /\/home\/[\w.-]+|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/;
 
@@ -53,6 +62,12 @@ export function buildReview({ result, request, config }) {
     if (result.findingsCheck === 'failed') parts.push('**Findings:** there were possible problems, but they could not be confirmed, so none are shown.');
     else if (!findings.length) parts.push('**Findings:** no problems found.');
     else parts.push(`**Findings:** ${findings.length}${inline.length ? `, ${others.length ? `${inline.length} of them` : 'all'} as comments on the code` : ''}.${others.length ? `\n\n${others.map((f) => `**\`${c(f.file)}:${f.line}\`** ${textOf(f)}`).join('\n\n')}` : ''}`);
+    const before = new Map((r.earlierFindings ?? []).map((e) => [e.id, e.status]));
+    const earlier = (request.earlierFindings ?? []).filter((f) => before.has(f.id));
+    if (earlier.length) {
+        const fixed = earlier.filter((f) => before.get(f.id) === 'fixed').length;
+        parts.push(`**From the last review:** ${fixed} fixed, ${earlier.length - fixed} still open\n\n${numbered(earlier.map((f) => `${before.get(f.id) === 'fixed' ? 'Fixed' : '**Still open**'}: ${c(f.title)} (\`${c(f.file)}\`)`))}`);
+    }
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
     if (result.merge) parts.push(mergeText(result.merge, c));
     parts.push(`**The bigger picture**\n\n${numbered([].concat(r.biggerPicture.opinion, r.biggerPicture.betterWay ? `**A better way:** ${r.biggerPicture.betterWay}` : []).map(c))}`);
@@ -60,9 +75,9 @@ export function buildReview({ result, request, config }) {
     if (request.outsideContributor && request.ciStatus === CI_NOT_RUN && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);
     const details = [];
     if (r.limits.length) details.push(`**Not checked**\n\n${numbered(r.limits.map(c))}`);
-    if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})`))}`);
+    if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})${m.corrects ? ` Corrects entry \`${c(m.corrects)}\`.` : ''}`))}`);
     if (details.length) parts.push(`<details><summary>Limits and suggestions</summary>\n\n${details.join('\n\n')}\n\n</details>`);
-    const body = parts.join('\n\n').slice(0, 60_000);
+    const body = parts.join('\n\n');
     const comments = inline.map((f) => ({ path: f.file, line: f.line, side: 'RIGHT', body: textOf(f) }));
     if ([body, ...comments.map((x) => x.body)].some(findSecret)) throw new Error('the review contains something that looks like a secret; it was not posted');
     return { body, comments };

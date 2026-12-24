@@ -6,16 +6,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
+import { DEFAULTS, readConfig } from '../config.mjs';
 import { GitHub } from './github.mjs';
-import { CI_NOT_RUN, buildReview, clean, findSecret, isOwnReview } from './publish.mjs';
+import { CI_NOT_RUN, buildReview, clean, hideSecrets, isOwnReview } from './publish.mjs';
 
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
+const MOST_TEXT = 60_000; // GitHub refuses a text of more than 65536 characters
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Watcher {
     constructor({ config, github, now = Date.now, log = console.log }) {
-        Object.assign(this, { config, github, now, log });
+        Object.assign(this, { config: { ...DEFAULTS, ...config }, github, now, log });
         this.state = fs.existsSync(config.stateFile) ? JSON.parse(fs.readFileSync(config.stateFile, 'utf8')) : { current: null, prs: {}, since: new Date(now()).toISOString() };
     }
 
@@ -31,24 +33,37 @@ export class Watcher {
         } catch (err) { this.log(`could not show the state on #${request.number}: ${err.message}`); }
     }
 
-    /** Someone with write access can ask for a review with a comment that starts with /review. */
-    async askedByComment(number, after) {
-        const comments = await this.github.all(this.config.repo, `/issues/${number}/comments?since=${encodeURIComponent(after)}`);
-        return comments.some((c) => /^\/review\b/.test(c.body ?? '') && TRUSTED.has(c.author_association) && c.user?.type !== 'Bot' && Date.parse(c.created_at) > Date.parse(after));
+    /**
+     * An owner, member or collaborator can ask for a review with a comment that starts with /review.
+     * One call for the whole repository: one for each pull request would use up what GitHub allows.
+     */
+    async readCommands(pulls) {
+        const begun = this.now();
+        const comments = await this.github.all(this.config.repo, `/issues/comments?since=${encodeURIComponent(this.state.commandsReadAt ?? this.state.since)}`);
+        const open = new Set(pulls.map((p) => p.number));
+        for (const c of comments) {
+            const number = Number(c.issue_url.split('/').at(-1));
+            if (!open.has(number) || !/^\/review\b/.test(c.body ?? '') || !TRUSTED.has(c.author_association) || c.user?.type === 'Bot') continue;
+            const mine = this.pr(number);
+            if (Date.parse(c.created_at) > Date.parse(mine.askedAt ?? this.state.since)) mine.askedAt = c.created_at;
+        }
+        this.state.commandsReadAt = new Date(begun - 5 * MINUTE).toISOString(); // the clocks may differ
     }
+
+    askedByComment(mine) { return Date.parse(mine.askedAt) > Date.parse(mine.lastAsked ?? this.state.since); }
 
     askedByFile(number) { return fs.existsSync(path.join(this.config.askDir, String(number))); }
 
     /** @returns {Promise<{ pull: object, why: string } | null>} */
     async pickNext() {
         const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
+        await this.readCommands(pulls);
         const ready = [];
         for (const pull of pulls) {
             const mine = this.pr(pull.number);
             const head = pull.head.sha;
             mine.seen[head] ??= this.now();
-            const after = mine.lastAsked ?? this.state.since;
-            if (this.askedByFile(pull.number) || await this.askedByComment(pull.number, after)) { ready.unshift({ pull, why: 'asked' }); continue; }
+            if (this.askedByFile(pull.number) || this.askedByComment(mine)) { ready.unshift({ pull, why: 'asked' }); continue; }
             if (pull.draft || mine.done[head]) continue;
             const quietSince = Math.min(mine.seen[head], Math.max(Date.parse(pull.updated_at), Date.parse(pull.created_at)));
             if (this.now() - quietSince < this.config.quietMinutes * MINUTE) continue;
@@ -105,7 +120,9 @@ export class Watcher {
             const url = await this.post(request, result);
             mine.done[request.head] = 'reviewed';
             mine.fingerprint = request.fingerprint;
-            mine.findings = result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, file: f.file, line: f.line, title: f.title, problem: f.problem }));
+            // What is still open stays on the list, so that the next review looks at it again.
+            const open = new Set((result.review.earlierFindings ?? []).filter((e) => e.status === 'still_open').map((e) => e.id));
+            mine.findings = request.earlierFindings.filter((f) => open.has(f.id)).concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, file: f.file, line: f.line, title: f.title, problem: f.problem })));
             const n = result.review.findings.length;
             await this.check(request, { status: 'completed', conclusion: 'success', output: { title: n ? `Reviewed: ${n} finding${n === 1 ? '' : 's'}` : 'Reviewed: no problems found', summary: url ?? 'Not posted (dry run).' } });
             await this.recovered();
@@ -135,7 +152,7 @@ export class Watcher {
         if (this.config.mode !== 'post') return null;
         const now = await this.github.call('GET', repo, `/pulls/${request.number}`);
         if (now.state !== 'open') throw new Error('the pull request was closed while it was being reviewed');
-        const send = (b, c) => this.github.call('POST', repo, `/pulls/${request.number}/reviews`, { commit_id: request.head, event: 'COMMENT', body: b, comments: c });
+        const send = (b, c) => this.github.call('POST', repo, `/pulls/${request.number}/reviews`, { commit_id: request.head, event: 'COMMENT', body: b.slice(0, MOST_TEXT), comments: c });
         try {
             return (await send(body, comments)).html_url;
         } catch (err) {
@@ -148,7 +165,7 @@ export class Watcher {
     async alert(title, text, kind = null) {
         try {
             if (kind && this.state[kind]) { this.state[kind].count += 1; return; } // one open notice is enough
-            const body = findSecret(text) ? 'The details contain something that looks like a secret. See the log on the machine.' : clean(text);
+            const body = clean(hideSecrets(text));
             const issue = await this.github.call('POST', this.config.alertsRepo, '/issues', { title, body });
             if (kind) this.state[kind] = { issue: issue.number, count: 1 };
         } catch (err) { this.log(`could not send a notice: ${err.message}`); }
@@ -174,11 +191,11 @@ export class Watcher {
 }
 
 if (process.argv[2] && path.basename(process.argv[1] ?? '') === 'watch.mjs') {
-    const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+    const config = readConfig(process.argv[2], ['requestsDir', 'postedDir', 'askDir']);
     const watcher = new Watcher({ config, github: new GitHub(config.github) });
     console.log(`watching ${config.repo} (${config.mode})`);
     for (;;) {
         try { await watcher.round(); } catch (err) { console.log(`round failed: ${err.message}`); }
-        await sleep((config.pollSeconds ?? 120) * 1000);
+        await sleep(config.pollSeconds * 1000);
     }
 }

@@ -12,6 +12,7 @@ import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
 import { SessionLedger } from './sessions.mjs';
 import { checkTools, createSteps } from './review.mjs';
+import { readConfig } from './config.mjs';
 import { MAX_PARALLEL, reviewPullRequest } from './stages.mjs';
 
 const USAGE = `Usage: apra-fleet workflow pr-reviewer --config <file.json> --request <file.json> --result <file.json>
@@ -26,7 +27,7 @@ if (values.help || !values.config || !values.request || !values.result) {
     process.exit(values.help ? 0 : 2);
 }
 const log = (msg) => console.log(`[${new Date().toISOString()}] ${msg}`);
-const config = JSON.parse(fs.readFileSync(values.config, 'utf8'));
+const config = readConfig(values.config);
 const request = JSON.parse(fs.readFileSync(values.request, 'utf8'));
 const projectsDir = config.projectsDir ?? path.join(os.homedir(), '.claude', 'projects');
 const out = path.join(config.reviewsDir, String(request.id));
@@ -73,7 +74,7 @@ try {
     const { agent, parallel } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
-        projectsDir, limitMinutes: config.limitMinutes ?? 720, log,
+        projectsDir, limitMinutes: config.limitMinutes, log,
     });
     for (const { member, folder } of members) {
         const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe });

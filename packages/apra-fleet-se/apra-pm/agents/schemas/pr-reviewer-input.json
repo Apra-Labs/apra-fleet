@@ -18,7 +18,7 @@
   "properties": {
     "pr": {
       "type": "object",
-      "description": "Title, description, author, commits and linked issues."
+      "description": "Title, description, author and commits."
     },
     "diff": {
       "type": "string",
@@ -36,7 +36,8 @@
       "description": "Folder holding the project documents, taken from the target branch."
     },
     "outsideContributor": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Whether the author is an outside contributor."
     },
     "ciStatus": {
       "type": "string",
@@ -73,6 +74,10 @@
     "parts": {
       "type": "array",
       "description": "What the review of each part found out: summary, good points, tests, answered questions and limits."
+    },
+    "whenMerged": {
+      "type": "object",
+      "description": "Only when the target branch has moved on: how far behind, the files with conflicts, and what a trial merge showed."
     },
     "disproved": {
       "type": "array",

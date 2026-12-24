@@ -32,7 +32,7 @@ fencing and secret check. `workflows/pr-reviewer/` is only the entry that `apra-
 Steps 4 and 5 are jobs in one queue. Two run at a time, never more, one on each member. A job that fails is
 tried once more; when it fails again, the review says what was not looked at.
 
-Every step is an `agent()` call with `resume: false`. When a step runs out of time, the same session is
+Every step is an `agent()` call with `resume: false`. When a step of the review itself runs out of time, the same session is
 asked once, by its exact id, to hand in what it has; the review then says that time ran out. Every session id is kept in
 `<reviewsDir>/sessions.log`, and a review that lands in a session seen before is thrown away. A review
 that does not finish within `limitMinutes` counts as not done.
@@ -72,11 +72,13 @@ Two processes under two separate accounts, which exchange files through two fold
 | `service/run.mjs <config>` | the reviewer | the fleet member | Runs the workflow, one request at a time |
 
 The account that runs the model never sees the key. The account with the key never runs the model and
-never opens the pull request's code.
+only fetches the list of changed files and the discussion, to decide whether to
+review and to pass the discussion on.
 
 - A pull request is reviewed once it is not a draft and had no change for `quietMinutes`. A push that
-  only moves it to a newer base is not reviewed again.
-- `/review` in a comment, by someone with write access, asks for a review at any time, also of a draft.
+  only moves it to a newer base is not reviewed again. A later review also says which of the earlier
+  findings are fixed.
+- `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review at any time, also of a draft.
 - One review runs at a time. The check says "Reviewing", "Reviewed" or "Not reviewed" and never blocks.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.
 - Safety concerns and failures of the service go to a private repository (`alertsRepo`), never to the
@@ -85,7 +87,7 @@ never opens the pull request's code.
   that contains something that looks like a secret is not posted.
 
 Bot config: `repo`, `alertsRepo`, `branch`, `checkName`, `mode` (`post`, or anything else for a dry
-run that only writes to `postedDir`), `quietMinutes`, `limitMinutes`, `pollSeconds`,
+run that only writes to `postedDir`), `quietMinutes` (default 15), `limitMinutes` (720), `pollSeconds` (120),
 `github.fleetCommand` and `github.label` (default `apra-fleet` and `github`), `reviewsDir`,
 `requestsDir`, `resultsDir`, `stateFile`, `postedDir`, `askDir`.
 

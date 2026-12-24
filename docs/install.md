@@ -161,7 +161,7 @@ the engine's server- and schema-resolution order.
 `install` also populates `~/.apra-fleet/node_modules/`, `~/.apra-fleet/schemas/`,
 and `~/.apra-fleet/workflows/` (see the directory table above) so that
 `apra-fleet workflow <name> [args...]` -- the SEA-binary workflow runner --
-can run built-in workflows (`fleet-sprint`, `hello-world`) or any
+can run built-in workflows (`fleet-sprint`, `hello-world`, `pr-reviewer`) or any
 user-authored workflow with zero system Node required. See
 `docs/authoring-workflows.md` for the full authoring contract.
 

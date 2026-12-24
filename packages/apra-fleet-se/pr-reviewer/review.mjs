@@ -61,12 +61,16 @@ export function createSteps({ agent, ledger, projectsDir, limitMinutes, log = ()
         }
         if (!ids.length) ledger.add(undefined, label);
         for (const id of ids) ledger.add(id, label);
-        const session = readSession(projectsDir, ids[0]);
-        assertNewSession(session, begunAt, label);
-        const used = forbiddenCalls(session);
-        if (used.length) throw new SessionError(`${label}: the member can use tools that a reviewer must not have: ${used.join(', ')}`);
+        // Usually one. When a session was lost, the engine's repair answers from another new one: check them all.
+        let session;
+        for (const id of ids) {
+            session = readSession(projectsDir, id);
+            assertNewSession(session, begunAt, label);
+            const used = forbiddenCalls(session);
+            if (used.length) throw new SessionError(`${label}: the member can use tools that a reviewer must not have: ${used.join(', ')}`);
+        }
         const minutes = Number(((now() - begunAt) / 60000).toFixed(1));
-        sessions.push({ label, member, id: ids[0], model: session.model, minutes, cutShort, tools: toolSummary(session) });
+        sessions.push({ label, member, id: ids.at(-1), model: session.model, minutes, cutShort, tools: toolSummary(session) });
         log(`${label}: done in ${minutes} min${cutShort ? ' (cut short)' : ''}, tools ${JSON.stringify(toolSummary(session))}`);
         return { result, session, cutShort };
     }

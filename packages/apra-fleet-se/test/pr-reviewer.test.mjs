@@ -10,9 +10,10 @@ import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPul
 import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, promptOf } from '../pr-reviewer/review.mjs';
 import { completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
-import { buildReview, clean, findSecret, isOwnReview } from '../pr-reviewer/service/publish.mjs';
+import { buildReview, clean, findSecret, hideSecrets, isOwnReview } from '../pr-reviewer/service/publish.mjs';
+import { readConfig } from '../pr-reviewer/config.mjs';
 import { GitHub } from '../pr-reviewer/service/github.mjs';
-import { nextRequest } from '../pr-reviewer/service/run.mjs';
+import { nextRequest, review } from '../pr-reviewer/service/run.mjs';
 import { Watcher } from '../pr-reviewer/service/watch.mjs';
 
 let tmp;
@@ -367,6 +368,8 @@ describe('pr-reviewer service', () => {
         gh = { sent: [], comments: [], files: { 1: 'x', 2: 'y' },
             async all(repo, url) {
                 if (url.startsWith('/pulls?')) return pulls;
+                gh.asked = (gh.asked ?? 0) + url.startsWith('/issues/comments');
+                if (url.startsWith('/issues/comments')) return gh.comments.map((c) => ({ ...c, issue_url: `https://api.github.com/repos/o/r/issues/${c.pr}` }));
                 if (/^\/issues\/\d+\/comments/.test(url)) return gh.comments.filter((c) => c.pr === Number(url.split('/')[2]));
                 if (/\/files$/.test(url)) return [{ filename: 'a', status: 'modified', patch: gh.files[url.split('/')[2]] }];
                 if (/\/commits$/.test(url)) return [{ commit: { message: 'm\nx' } }];
@@ -412,6 +415,46 @@ describe('pr-reviewer service', () => {
         const c = { pr: 1, body: '/review please', created_at: new Date(time).toISOString(), user: { type: 'User' } };
         gh.comments = [{ ...c, author_association: 'NONE' }]; await w.round(); assert.equal(w.state.current, null);
         gh.comments = [{ ...c, author_association: 'MEMBER' }]; await w.round(); assert.equal(w.state.current.number, 1);
+    });
+    test('one call finds the /review commands of all pull requests, and a command waits its turn', async () => {
+        pulls = [pull(1), pull(2, { draft: true }), pull(3, { draft: true })]; const w = watcher();
+        await w.round(); assert.equal(gh.asked, 1); time += 60_000;
+        gh.comments = [{ pr: 2 }, { pr: 3 }].map((c) => ({ ...c, body: '/review', author_association: 'OWNER', created_at: new Date(time).toISOString(), user: { type: 'User' } }));
+        const seen = [];
+        for (let i = 0; i < 3; i++) { time += 60_000; answer(w); await w.round(); gh.comments = []; seen.push(w.state.current?.number); }
+        assert.deepEqual(seen, [3, 2, undefined]);
+    });
+    test('the next review says what became of the earlier findings, and keeps the open ones', async () => {
+        pulls = [pull(1)]; const w = watcher(); await w.round();
+        answer(w, { review: reviewOf([finding({ title: 'First' }), finding({ title: 'Second' })]) }); await w.round();
+        pulls = [pull(1, { head: { sha: 'e'.repeat(40) } })]; gh.files[1] = 'new'; time += 20 * 60_000; await w.round(); time += 20 * 60_000; await w.round();
+        const [a, b] = w.state.current.earlierFindings;
+        answer(w, { review: { ...reviewOf([finding({ title: 'Third' })]), earlierFindings: [{ id: a.id, status: 'fixed' }, { id: b.id, status: 'still_open' }] } }); await w.round();
+        assert.match(reviews()[1].body.body, /1 fixed, 1 still open\n\n1\. Fixed: First .*\n2\. \*\*Still open\*\*: Second/);
+        assert.deepEqual(w.state.prs[1].findings.map((f) => f.title), ['Second', 'Third']);
+    });
+    test('comments that GitHub refuses are posted in the text', async () => {
+        pulls = [pull(1)]; const w = watcher(); await w.round(); answer(w); const { call } = gh;
+        gh.call = async (m, r, url, body) => { if (body?.comments?.length) throw Object.assign(new Error('no'), { status: 422 }); return call(m, r, url, body); };
+        await w.round(); assert.equal(reviews().length, 1); assert.match(reviews()[0].body.body, /src\/a\.js:2/);
+    });
+    test('a missing limit does not make the service wait for ever', async () => {
+        delete config.limitMinutes; pulls = [pull(1)]; const w = watcher(); await w.round(); time += 746 * 60_000;
+        await w.finish(); assert.equal(w.state.current, null);
+    });
+    test('the config has defaults, makes its folders and names a missing one', () => {
+        const file = path.join(tmp, 'c.json'); fs.writeFileSync(file, JSON.stringify({ aDir: path.join(tmp, 'x/y') }));
+        assert.equal(readConfig(file, ['aDir']).limitMinutes, 720); assert.ok(fs.existsSync(path.join(tmp, 'x/y')));
+        assert.throws(() => readConfig(file, ['bDir']), /bDir is missing/);
+    });
+    test('a command that cannot start ends the review with the reason', async () => {
+        const why = await review('a', { config: { ...config, fleetCommand: path.join(tmp, 'none') }, configFile: 'c' });
+        assert.match(why, /could not start/); await new Promise((r) => setTimeout(r, 50));
+    });
+    test('a private notice loses the secret, not the concern', () => {
+        const token = `ghp_${'a1B2'.repeat(6)}`; const key = '-----BEGIN RSA PRIVATE KEY-----';
+        const t = hideSecrets(`url\n\n1. \`a.js:3\` Sends ${token} to a server (confidence: high)\n2. \`b.js:4\` Holds ${key} (confidence: low)`);
+        assert.match(t, /`a\.js:3` Sends \(looks like a secret, removed\) to a server/); assert.match(t, /2\. `b\.js:4`/); assert.ok(!findSecret(t));
     });
     test('a push that only moves the base is not reviewed again', async () => {
         pulls = [pull(1)]; const w = watcher(); await w.round(); answer(w); await w.round();

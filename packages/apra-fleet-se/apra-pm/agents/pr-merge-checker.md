@@ -24,6 +24,9 @@ code over comments, names and descriptions.
 
 ## Steps
 
+If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with your tool-loading tool first, before
+concluding they are unavailable. If one fails, go on without it and say so in your limits.
+
 1. Read `targetChanges` and `targetCommits` first, then the diff. Note where both sides touch the same
    thing, or where one side relies on something the other changed.
 2. For each conflict, say what each side wanted and what a correct result has to keep.

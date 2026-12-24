@@ -25,11 +25,14 @@ code over comments, names and descriptions.
 
 ## Steps
 
+If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with your tool-loading tool first, before
+concluding they are unavailable. If one fails, go on without it and use text search.
+
 1. Read the diff.
 2. Take the findings one at a time. Open the code, take the example, and follow it step by step. Look
    up what you cannot see: the caller, the called function, where a value is set, what a library
-   function really does. The code index knows the target branch; search the `code` folder for what
-   the PR adds.
+   function really does. The code index knows the target branch: use `code_context` and
+   `code_impact` there, and text search in the `code` folder for what the PR adds.
 3. Try to disprove it. A finding is refuted by a line of code that makes it impossible, or when the
    project does it this way on purpose and says so. "Unlikely" or "there is a test" refutes nothing.
 4. Check every claim in the text, also the side remarks. When the finding holds but a detail is

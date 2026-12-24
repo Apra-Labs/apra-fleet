@@ -220,6 +220,7 @@ describe('runInstall workflow-runtime extraction (new manifest)', () => {
     const helloWorldDest = path.join(WORKFLOWS_DIR, 'hello-world');
     expect(renameCalls.some(c => c[1] === fleetSprintDest)).toBe(true);
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
+    expect(renameCalls.some(c => c[1] === path.join(WORKFLOWS_DIR, 'pr-reviewer'))).toBe(true);
 
     // clearDirSync/rmSync must never target the workflows/ root itself.
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());

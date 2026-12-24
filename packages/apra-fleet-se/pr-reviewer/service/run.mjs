@@ -4,10 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { readConfig } from '../config.mjs';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 
 const configFile = process.argv[2];
-const config = configFile && path.basename(process.argv[1] ?? '') === 'run.mjs' ? JSON.parse(fs.readFileSync(configFile, 'utf8')) : {};
+const config = configFile && path.basename(process.argv[1] ?? '') === 'run.mjs' ? readConfig(configFile, ['requestsDir', 'resultsDir', 'reviewsDir']) : {};
 const log = (msg) => console.log(msg);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const resultOf = (id) => path.join(config.resultsDir, `${id}.json`);
@@ -25,14 +26,16 @@ export function nextRequest(requestsDir, resultsDir) {
         .sort((a, b) => a.at - b.at)[0]?.id ?? null;
 }
 
-function review(id) {
+/** Runs the workflow for one request. @returns {Promise<string>} why it ended, for when it left no result */
+export function review(id, { config, configFile }) {
     return new Promise((resolve) => {
         const logFile = fs.openSync(path.join(config.resultsDir, `${id}.log`), 'a', 0o640);
-        const child = spawn(config.fleetCommand, ['workflow', 'pr-reviewer', '--config', configFile, '--request', path.join(config.requestsDir, `${id}.json`), '--result', resultOf(id)],
+        const child = spawn(config.fleetCommand, ['workflow', 'pr-reviewer', '--config', configFile, '--request', path.join(config.requestsDir, `${id}.json`), '--result', path.join(config.resultsDir, `${id}.json`)],
             { stdio: ['ignore', logFile, logFile] });
         // The workflow stops itself at its limit. This is for one that hangs.
-        const timer = setTimeout(() => child.kill('SIGKILL'), ((config.limitMinutes ?? 720) + 20) * 60 * 1000);
-        const end = (why) => { clearTimeout(timer); fs.closeSync(logFile); resolve(why); };
+        const timer = setTimeout(() => child.kill('SIGKILL'), (config.limitMinutes + 20) * 60 * 1000);
+        let open = true; // a command that cannot start sends both error and close
+        const end = (why) => { if (open) { open = false; clearTimeout(timer); fs.closeSync(logFile); resolve(why); } };
         child.on('error', (err) => end(`could not start: ${err.message}`));
         child.on('close', (code, signal) => end(`ended without a result (${signal ?? `code ${code}`})`));
     });
@@ -45,7 +48,6 @@ function removeOldReviews() {
 }
 
 if (process.argv[2] && path.basename(process.argv[1] ?? '') === 'run.mjs') {
-    fs.mkdirSync(config.reviewsDir, { recursive: true });
     for (;;) {
         const id = nextRequest(config.requestsDir, config.resultsDir);
         if (!id) { await sleep(10_000); continue; }
@@ -56,7 +58,7 @@ if (process.argv[2] && path.basename(process.argv[1] ?? '') === 'run.mjs') {
         }
         fs.writeFileSync(startedOf(id), new Date().toISOString());
         log(`${id}: started`);
-        const why = await review(id);
+        const why = await review(id, { config, configFile });
         if (!fs.existsSync(resultOf(id))) fail(id, why);
         log(`${id}: ${JSON.parse(fs.readFileSync(resultOf(id), 'utf8')).status}`);
         removeOldReviews();

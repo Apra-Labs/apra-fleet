@@ -33,7 +33,9 @@ const SCHEMAS_DIR = path.join(AGENTS_DIR, 'schemas');
 const PRE_REWRITE_FIXTURE = path.join(__dirname, 'fixtures', 'role-prompt-step0', 'doer.pre-rewrite.md');
 // The pr-* roles belong to the pr-reviewer workflow: they get no injected block, and that
 // workflow refuses to start them unless every KB and code tool has just been proven to work.
-const EXCLUDED = new Set(['kb-reconciler.md', 'pr-reviewer.md', 'pr-part-reviewer.md', 'pr-file-grouper.md', 'pr-merge-checker.md', 'pr-checker.md']);
+// What no role may say is checked for them below.
+const PR_ROLES = ['pr-reviewer.md', 'pr-part-reviewer.md', 'pr-file-grouper.md', 'pr-merge-checker.md', 'pr-checker.md'];
+const EXCLUDED = new Set(['kb-reconciler.md', ...PR_ROLES]);
 const MIN_ROLE_FILES = 10;
 
 const { MEMBER_ALLOWED_TOOLS } = await import('../../../dist/services/member-tool-allowlist.js');
@@ -207,6 +209,16 @@ for (const file of coveredRoleFiles(AGENTS_DIR)) {
         const content = fs.readFileSync(path.join(AGENTS_DIR, file), 'utf8');
         const violations = step0Violations(content, { ...contractContext(), noBlock: NO_BLOCK_FILES.has(file) });
         assert.deepEqual(violations, [], `${file} violates the Step 0 contract:\n- ${violations.join('\n- ')}`);
+    });
+}
+
+for (const file of PR_ROLES) {
+    test(`${file}: says nothing that the Step 0 contract forbids`, () => {
+        const content = fs.readFileSync(path.join(AGENTS_DIR, file), 'utf8');
+        const required = /KNOWLEDGE BANK|^missing (?!deferred)/; // the sprint engine's block and wording
+        const violations = step0Violations(content, { ...contractContext(), noBlock: true }).filter((v) => !required.test(v))
+            .filter((v) => file !== 'pr-file-grouper.md' || v !== 'missing deferred-tool loading rule'); // it uses no KB or code tool
+        assert.deepEqual(violations, []);
     });
 }
 
