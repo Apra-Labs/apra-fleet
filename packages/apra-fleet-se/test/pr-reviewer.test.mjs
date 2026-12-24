@@ -546,6 +546,17 @@ describe('pr-reviewer service', () => {
         assert.match(reviews()[1].body.body, /1 fixed, 1 still open\n\n1\. Fixed: First .*\n2\. \*\*Still open\*\*: Second/);
         assert.deepEqual(w.state.prs[1].findings.map((f) => f.title), ['Second', 'Third']);
     });
+    test('the check is grey for critical and high findings, green for others, and never red', async () => {
+        const shown = async (findings) => {
+            pulls = [pull(1)]; fs.rmSync(config.stateFile, { force: true }); gh.sent = [];
+            const w = watcher(); await w.round(); answer(w, { review: reviewOf(findings) }); await w.round();
+            const { conclusion, output } = gh.sent.filter((s) => s.method === 'PATCH').at(-1).body; time += 60_000; return [conclusion, output.title];
+        };
+        assert.deepEqual(await shown([finding({ severity: 'high' }), finding(), finding()]), ['neutral', 'Reviewed: 1 high, 2 medium']);
+        assert.deepEqual(await shown([finding({ severity: 'critical' })]), ['neutral', 'Reviewed: 1 critical']);
+        assert.deepEqual(await shown([finding(), finding({ severity: 'nit' })]), ['success', 'Reviewed: 1 medium, 1 nit']);
+        assert.deepEqual(await shown([]), ['success', 'Reviewed: no problems found']);
+    });
     test('comments that GitHub refuses are posted in the text', async () => {
         pulls = [pull(1)]; const w = watcher(); await w.round(); answer(w); const { call } = gh;
         gh.call = async (m, r, url, body) => { if (body?.comments?.length) throw Object.assign(new Error('no'), { status: 422 }); return call(m, r, url, body); };

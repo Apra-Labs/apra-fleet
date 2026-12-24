@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { DEFAULTS, readConfig } from '../config.mjs';
 import { GitHub } from './github.mjs';
-import { CI, buildReview, clean, hideSecrets, isOwnReview } from './publish.mjs';
+import { CI, buildReview, clean, countLevels, hideSecrets, isOwnReview, isSerious } from './publish.mjs';
 
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
@@ -154,8 +154,10 @@ export class Watcher {
             // What is still open stays on the list, so that the next review looks at it again.
             const open = new Set((result.review.earlierFindings ?? []).filter((e) => e.status === 'still_open').map((e) => e.id));
             mine.findings = request.earlierFindings.filter((f) => open.has(f.id)).concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, file: f.file, line: f.line, title: f.title, problem: f.problem })));
-            const n = result.review.findings.length;
-            await this.check(request, { status: 'completed', conclusion: 'success', output: { title: n ? `Reviewed: ${n} finding${n === 1 ? '' : 's'}` : 'Reviewed: no problems found', summary: url ?? 'Not posted (dry run).' } });
+            const { findings } = result.review;
+            const n = findings.length;
+            // Neutral is grey: it catches the eye and never blocks a merge.
+            await this.check(request, { status: 'completed', conclusion: isSerious(findings) ? 'neutral' : 'success', output: { title: `Reviewed: ${countLevels(findings) || 'no problems found'}`, summary: url ?? 'Not posted (dry run).' } });
             await this.recovered();
             this.log(`#${request.number}: posted, ${n} findings`);
         } catch (err) {

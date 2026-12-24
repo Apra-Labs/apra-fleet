@@ -90,7 +90,8 @@ review and to pass the discussion on.
 - Drafts wait until they are ready. A push that only moves a pull request to a newer base is not reviewed
   again. A later review also says which of the earlier findings are fixed.
 - `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review, also of a draft. Tests that are still running are waited for.
-- One review runs at a time. The check says "Reviewing", "Reviewed" or "Not reviewed" and never blocks.
+- One review runs at a time. The check never blocks. It is grey (neutral) when the review has a critical or high
+  finding, and green otherwise; its title counts the findings by level. "Not reviewed" is grey too.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.
 - Safety concerns and failures of the service go to a private repository (`alertsRepo`), never to the
   pull request.

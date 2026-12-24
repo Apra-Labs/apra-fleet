@@ -37,6 +37,10 @@ export const isOwnReview = (text) => text.startsWith(TITLE) || text.startsWith('
 const numbered = (items) => items.map((x, i) => `${i + 1}. ${x}`).join('\n');
 const LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', nit: 'Nit' };
 const MUST_BE_COMMENT = new Set(['critical', 'high']);
+/** Whether something should be fixed before merging. */
+export const isSerious = (findings) => findings.some((f) => MUST_BE_COMMENT.has(f.severity));
+/** For example: 2 critical, 1 low */
+export const countLevels = (findings) => SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
 const FILL_UP_TO = 10; // comments; more only when that many are critical or high
 
 /**
@@ -79,14 +83,13 @@ export function buildReview({ result, request, config }) {
     const { comments: placed, rest } = placeFindings(findings, result.lines);
     // An important finding in a file that the pull request does not change cannot be a comment, so its text goes here.
     const listed = rest.map((f) => `- **${LABEL[f.severity]}:** ${c(f.title)} (\`${c(f.file)}:${f.line}\`)${MUST_BE_COMMENT.has(f.severity) ? `\n\n  ${c(f.problem)}\n\n  **Suggestion:** ${c(f.suggestion)}`.replace(/\n(?=[^\n ])/g, '\n  ') : ''}`);
-    const levels = SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
     const parts = [`${TITLE} ${request.head.slice(0, 9)}**`];
     if (r.thanks && !request.authorIsBot) parts.push(c(r.thanks));
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
     if (result.findingsCheck === 'failed') parts.push('**Findings:** there were possible problems, but they could not be confirmed, so none are shown.');
     else if (!findings.length) parts.push('**Findings:** no problems found.');
-    else parts.push(`**Findings:** ${findings.length} (${levels}).${placed.length ? ` ${count(placed.length, 'comment')} on the code.` : ''}${rest.length ? `\n\n${placed.length ? 'Not commented on the code:\n\n' : ''}${listed.join('\n')}` : ''}`);
+    else parts.push(`**Findings:** ${findings.length} (${countLevels(findings)}).${placed.length ? ` ${count(placed.length, 'comment')} on the code.` : ''}${rest.length ? `\n\n${placed.length ? 'Not commented on the code:\n\n' : ''}${listed.join('\n')}` : ''}`);
     const before = new Map((r.earlierFindings ?? []).map((e) => [e.id, e.status]));
     const earlier = (request.earlierFindings ?? []).filter((f) => before.has(f.id));
     if (earlier.length) {
