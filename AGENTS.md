@@ -28,14 +28,15 @@ directly, not part of the `npm test` chain, so it is intentionally left
 unbounded by this rule.
 
 Test lanes (`scripts/test-lanes.mjs`): pull requests and the merge queue run
-the core lane; each push to main, release tags and `workflow_dispatch` run the
+the core lane, on Linux and Windows; each push to main, release tags and `workflow_dispatch` run the
 full lane on all 3 OS, red on failure. The core lane leaves to the full lane
 the apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and,
 off Linux, an explicit reviewed list of OS-agnostic, non-security KB,
 memory-contract and code-index files. A new test file runs in both lanes on
 all 3 OS unless listed there. CI splits each OS into 2 shards
 (`APRA_TEST_SHARD=i/n`); the required `build-and-test (<os>)` checks pass only
-when every shard of that OS passed.
+when every shard of that OS passed. On pull requests and in the merge queue the
+macOS check passes without running: macOS tests run on main after the merge.
 
 ## Conventions
 

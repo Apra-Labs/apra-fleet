@@ -27,8 +27,9 @@ test lane and the installer build; each is judged by its own job name).
    - a first real failure: re-run the failed jobs once (flakes);
    - the same jobs failed for real again: dispatch, on the GitHub-hosted runner
      label of a failed job, Linux first, then Windows, then macOS. Several
-     failed OSes still get ONE agent and ONE PR; the PR's own 3-OS CI checks
-     the others.
+     failed OSes still get ONE agent and ONE PR; the PR's own CI checks
+     Linux and Windows. macOS runs only after the merge: check a macOS fix on
+     its branch first (`gh workflow run ci.yml --ref <branch>`).
 2. `claim` finds the workflow's open `main-red` issue (or opens one) and
    comments on it, posts the streak alert if due, and checks the skip rules
    below; if none apply, adds `autofix-in-progress` and posts a dispatch
