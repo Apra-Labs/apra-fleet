@@ -248,7 +248,7 @@
     },
     "runsInCi": {
       "type": "array",
-      "description": "Outside contributors only, otherwise omit. Places in this part that CI would run and that contact the network, start a program, read secrets or environment variables, or write outside the project. [] when there are none. Suspected deliberate harm goes in safety, not here.",
+      "description": "Only when prSource is external, otherwise omit. Places in this part that CI would run and that contact the network, start a program, read secrets or environment variables, or write outside the project. [] when there are none. Suspected deliberate harm goes in safety, not here.",
       "items": {
         "type": "object",
         "required": [

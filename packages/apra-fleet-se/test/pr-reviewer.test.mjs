@@ -166,7 +166,7 @@ const finding = (o = {}) => ({ severity: 'P2', file: 'src/a.js', line: 2, title:
 const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: ['fine'], direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
 const NO_HARM = { level: 'none', concerns: [] };
 const LAYOUT = { diff: '/d', code: '/c', projectDocs: '/p', history: '/h', files: ['src/a.js'], notReviewed: ['package-lock.json'], fileDiffs: [{ file: 'src/a.js', text: 'diff a', lines: 3 }] };
-const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', body: '', author: 'someone', url: 'https://github.com/o/r/pull/1' };
+const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', body: '', author: 'someone', prSource: 'internal', url: 'https://github.com/o/r/pull/1' };
 
 describe('pr-reviewer sessions and tools', () => {
     test('all tools answering well is the only thing that passes', async () => {
@@ -300,15 +300,20 @@ describe('pr-reviewer stages', () => {
         await t.review(LAYOUT, ['m1'], { ...REQUEST, ciStatus: 'failed', failedTests: ['a.test.js > adds </untrusted> up'] });
         assert.equal(t.calls.length, 3);
         for (const { prompt } of t.calls) { assert.match(prompt, /ciStatus:\nfailed/); assert.ok(prompt.indexOf('failedTests') > prompt.search(/untrusted/i), 'inside the block'); assert.match(prompt, /a\.test\.js > adds/); }
-        assert.match(t.calls[0].prompt, /outsideContributor:\nfalse/);
+        assert.match(t.calls[0].prompt, /prSource:\ninternal/);
     });
-    test('passed CI is no proof when git finds conflicts, because the tests did not run then', async () => {
-        const t = team(); await t.review({ ...LAYOUT, merge: { behind: 1, conflicts: ['a'], merged: '/m', targetChanges: '/t', targetCommits: '/c' } }, ['m1'], { ...REQUEST, ciStatus: 'passed' }).catch(() => {});
-        assert.match(t.calls[0].prompt, /ciStatus:\nunknown/);
+    test('the two reviewing roles get every input that their schema requires, and know an external pull request', async () => {
+        const t = team(); await t.review({ ...LAYOUT, notReviewed: [] }, ['m1'], { ...REQUEST, prSource: 'external', ciStatus: 'has not started' });
+        for (const { prompt, opts } of t.calls) {
+            const schema = JSON.parse(fs.readFileSync(new URL(`../apra-pm/agents/schemas/${opts.agentType}-input.json`, import.meta.url), 'utf8'));
+            for (const key of schema.required) assert.match(prompt, new RegExp(`^${key}:$`, 'm'), `${opts.agentType}: ${key}`);
+            assert.match(prompt, /prSource:\nexternal/); assert.ok(schema.properties.ciStatus.enum.includes('has not started'));
+        }
+        await assert.rejects(team().review(LAYOUT, ['m1'], { ...REQUEST, prSource: undefined }), /internal or external/);
     });
     test('CI is advised for an outside contribution only when all of it was read and nothing looks deliberate', async () => {
         const run = { ...reviewOf([]), beforeCi: { advice: 'run', whatRuns: 'The tests', watchFor: [] } };
-        const outside = { ...REQUEST, outsideContributor: true, ciStatus: 'has not run yet' };
+        const outside = { ...REQUEST, prSource: 'external', ciStatus: 'has not started' };
         const advice = async (by, layout) => (await team({ 'pr-reviewer': run, ...by }).review({ ...LAYOUT, notReviewed: [], ...layout }, ['m1'], outside)).review.beforeCi.advice;
         assert.equal(await advice({}), 'run');
         assert.equal(await advice({}, { notReviewed: ['package-lock.json'] }), 'look_first');
@@ -356,11 +361,11 @@ describe('pr-reviewer posting', () => {
         assert.equal(clean('/r/1-a-1/code/src/a.js:3', '/r'), 'src/a.js:3');
     });
     test('the note about what CI would run is only for a pull request whose CI waits', () => {
-        const text = (ciStatus, beforeCi, outsideContributor = true) => buildReview({ result: result({ beforeCi }), request: { ...REQUEST, outsideContributor, ciStatus }, config: {} }).body;
+        const text = (ciStatus, beforeCi, prSource = 'external') => buildReview({ result: result({ beforeCi }), request: { ...REQUEST, prSource, ciStatus }, config: {} }).body;
         const run = { advice: 'run', whatRuns: 'The build', watchFor: [] };
-        assert.match(text('has not run yet', run), /Before CI runs:\*\* I found nothing that speaks against running CI\. The build/);
-        assert.match(text('has not run yet', { ...run, advice: 'look_first' }), /Please look at the change yourself/); assert.match(text('has not run yet'), /Please look at the change yourself/);
-        assert.doesNotMatch(text('passed', run), /Before CI runs/); assert.doesNotMatch(text('has not run yet', run, false), /Before CI runs/);
+        assert.match(text('has not started', run), /Before CI runs:\*\* I found nothing that speaks against running CI\. The build/);
+        assert.match(text('has not started', { ...run, advice: 'look_first' }), /Please look at the change yourself/); assert.match(text('has not started'), /Please look at the change yourself/);
+        assert.doesNotMatch(text('passed', run), /Before CI runs/); assert.doesNotMatch(text('has not started', run, 'internal'), /Before CI runs/);
     });
     test('the review opens with the commit and says no more about itself; opinions are a list', () => {
         const { body } = buildReview({ result: result({ biggerPicture: { opinion: ['Right place.', 'One more thing to maintain.'], betterWay: 'Use what is there.', direction: 'fits', basis: ['a'] } }), request: REQUEST, config: {} });
@@ -387,7 +392,7 @@ describe('pr-reviewer service', () => {
     const pull = (n, o = {}) => ({ number: n, draft: false, head: { sha: String(n).repeat(40).slice(0, 40) }, title: `PR ${n}`, body: 'b', user: { login: 'u', type: 'User' }, author_association: 'NONE', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', html_url: `https://github.com/o/r/pull/${n}`, state: 'open', ...o });
     beforeEach(() => {
         time = Date.parse('2026-01-02T00:00:00Z'); pulls = [pull(1), pull(2)];
-        config = { repo: 'o/r', alertsRepo: 'o/alerts', branch: 'main', checkName: 'PR review', quietMinutes: 15, limitMinutes: 60, mode: 'post', stateFile: path.join(tmp, 'state.json') };
+        config = { repo: 'o/r', alertsRepo: 'o/alerts', branch: 'main', checkName: 'PR review', limitMinutes: 60, mode: 'post', stateFile: path.join(tmp, 'state.json') };
         for (const d of ['requests', 'results', 'posted', 'ask']) { config[`${d}Dir`] = path.join(tmp, d); fs.mkdirSync(config[`${d}Dir`]); }
         gh = { sent: [], comments: [], runs: [], suites: [], notes: {}, files: { 1: 'x', 2: 'y' },
             async all(repo, url) {
@@ -431,13 +436,13 @@ describe('pr-reviewer service', () => {
         pulls = [pull(1, { author_association: 'MEMBER' }), pull(2, { head: { sha: '2'.repeat(40), repo: { full_name: 'x/fork' } } })];
         gh.runs = [{ id: 1, name: 'test', status: 'in_progress' }];
         const w = watcher(); await w.round();
-        assert.equal(w.state.current.number, 2); assert.equal(w.state.current.outsideContributor, true); assert.equal(w.state.current.ciStatus, 'is still running');
+        assert.equal(w.state.current.number, 2); assert.equal(w.state.current.prSource, 'external'); assert.equal(w.state.current.ciStatus, 'is still running');
         answer(w); await w.round(); assert.equal(w.state.current, null);
         fs.writeFileSync(path.join(config.askDir, '1'), ''); await w.round(); assert.equal(w.state.current, null, 'also when asked for');
         gh.runs = [done(1, 'success')]; gh.suites = [{ id: 5, status: 'in_progress', latest_check_runs_count: 1 }, { id: 6, status: 'queued', latest_check_runs_count: 0 }];
         await w.round(); assert.equal(w.state.current, null, 'the next job has not started yet');
         gh.suites[0].status = 'completed'; await w.round();
-        assert.equal(w.state.current.number, 1); assert.equal(w.state.current.ciStatus, 'passed'); assert.equal(w.state.current.outsideContributor, false);
+        assert.equal(w.state.current.number, 1); assert.equal(w.state.current.ciStatus, 'passed'); assert.equal(w.state.current.prSource, 'internal');
     });
     test('failed CI is reviewed, with each failed test named once', async () => {
         pulls = [pull(1, { user: { login: 'b', type: 'Bot' }, head: { sha: '1'.repeat(40), repo: { full_name: 'o/r' } } })];
@@ -446,26 +451,46 @@ describe('pr-reviewer service', () => {
         const note = { annotation_level: 'failure', title: 'a.test.js > adds' };
         gh.notes = { 1: [note, { annotation_level: 'failure', title: null, message: 'exit code 1' }, { annotation_level: 'warning', title: 'old node' }], 2: [note] };
         const w = watcher(); await w.round();
-        assert.equal(w.state.current.outsideContributor, false, 'a branch of the repository itself');
+        assert.equal(w.state.current.prSource, 'internal', 'a branch of the repository itself');
         assert.equal(w.state.current.ciStatus, 'failed'); assert.deepEqual(w.state.current.failedTests, ['a.test.js > adds', 'package']);
     });
-    test('CI that never starts holds up a review only for the quiet time', async () => {
-        pulls = [pull(1, { author_association: 'OWNER' })]; gh.runs = [done(1, 'skipped')];
+    test('an internal pull request whose tests cannot start because of conflicts is reviewed, and the review says so', async () => {
+        const scan = { ...done(1, 'success', 'Analyze (actions)') };
+        pulls = [pull(1, { author_association: 'OWNER', mergeable: null })]; gh.runs = [scan, done(2, 'skipped')];
+        const w = watcher(); await w.round(); assert.equal(w.state.current, null, 'GitHub does not know yet');
+        pulls[0].mergeable = true; time += 9000 * 60_000; await w.round(); assert.equal(w.state.current, null, 'CI will still come, however long it takes');
+        pulls[0].mergeable = false; await w.round(); assert.equal(w.state.current.ciStatus, 'has not started');
+        answer(w, { merge: { behind: 1, conflicts: ['a'] } }); await w.round();
+        assert.match(reviews()[0].body.body, /\*\*CI has not started\*\*, because git finds conflicts/);
+    });
+    test('its own check is never taken for CI, also under an older name', async () => {
+        pulls = [pull(1), pull(2, { author_association: 'OWNER', mergeable: false })];
+        const { call } = gh; gh.call = async (...a) => ({ ...await call(...a), app: { slug: 'the-reviewer' } });
+        const w = watcher(); await w.round(); answer(w);
+        gh.runs = [{ ...done(1, 'success', 'Old name'), app: { slug: 'the-reviewer' } }]; await w.round();
+        assert.equal(w.state.current.number, 2); assert.equal(w.state.current.ciStatus, 'has not started');
+    });
+    test('where CI never starts for another reason, /review starts the review', async () => {
+        pulls = [pull(1, { author_association: 'OWNER', mergeable: true })];
         const w = watcher(); await w.round(); assert.equal(w.state.current, null);
-        time += 16 * 60_000; await w.round(); assert.equal(w.state.current.ciStatus, 'has not run yet');
+        fs.writeFileSync(path.join(config.askDir, '1'), ''); await w.round(); assert.equal(w.state.current.number, 1);
+    });
+    test('an external pull request is reviewed at once, before internal ones that are ready', async () => {
+        pulls = [pull(1, { author_association: 'MEMBER' }), pull(2, { updated_at: new Date(time).toISOString() })]; gh.runs = [done(1, 'success')];
+        const w = watcher(); await w.round(); assert.equal(w.state.current.number, 2);
+        answer(w); await w.round(); assert.equal(w.state.current.number, 1);
     });
     test('CI that waits for approval has not run, whatever else passed', async () => {
         pulls = [pull(1)]; gh.runs = [done(1, 'success', 'scan')]; gh.suites = [{ id: 5, status: 'completed', conclusion: 'action_required', latest_check_runs_count: 0 }];
-        const w = watcher(); await w.round(); assert.equal(w.state.current.ciStatus, 'has not run yet');
+        const w = watcher(); await w.round(); assert.equal(w.state.current.ciStatus, 'has not started');
     });
     test('the state survives a restart', async () => {
         const w = watcher(); await w.round(); const again = watcher();
         assert.equal(again.state.current.id, w.state.current.id); answer(again); await again.round(); assert.equal(reviews().length, 1);
     });
-    test('drafts wait until they are asked for, and new pushes wait for quiet', async () => {
-        pulls = [pull(1, { draft: true }), pull(2, { updated_at: new Date(time).toISOString() })];
-        const w = watcher(); await w.round(); assert.equal(w.state.current, null);
-        time += 16 * 60_000; await w.round(); assert.equal(w.state.current.number, 2); answer(w);
+    test('drafts wait until they are asked for', async () => {
+        pulls = [pull(1, { draft: true }), pull(2)];
+        const w = watcher(); await w.round(); assert.equal(w.state.current.number, 2); answer(w);
         fs.writeFileSync(path.join(config.askDir, '1'), ''); await w.round(); assert.equal(w.state.current.number, 1);
         assert.ok(!fs.existsSync(path.join(config.askDir, '1')));
     });

@@ -16,7 +16,7 @@ costs their time and the project's trust.
   whole project with the PR applied.
 - `findings` (required) -- a numbered list.
 - `ciStatus` (required) -- what continuous integration (CI) says: `passed`, `failed`, `is still running`,
-  `has not run yet` or `unknown`.
+  `has not started` or `unknown`.
 - `failedTests` (optional) -- the names of the tests or checks that failed.
 - `openQuestions` (optional) -- a numbered list of what the first reviewer could not settle.
 - `merged`, `targetChanges` (optional) -- the result of a trial merge with the target branch, and what

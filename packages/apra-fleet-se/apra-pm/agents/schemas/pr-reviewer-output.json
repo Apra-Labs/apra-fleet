@@ -305,7 +305,7 @@
     },
     "beforeCi": {
       "type": "object",
-      "description": "Outside contributors only, otherwise omit. Facts a maintainer needs before letting CI run. Suspected deliberate harm goes in safety, not here.",
+      "description": "Only when prSource is external, otherwise omit. Facts a maintainer needs before letting CI run. Suspected deliberate harm goes in safety, not here.",
       "required": [
         "advice",
         "whatRuns",

@@ -50,9 +50,10 @@ export async function runJobs({ jobs, members, parallel, log }) {
 export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {} }) {
     const pr = { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] };
     const places = { code: layout.code, projectDocs: layout.projectDocs };
-    const outside = !!request.outsideContributor;
-    // GitHub does not run the tests of a pull request with conflicts, so what passed there may be only a code scan.
-    const known = { ciStatus: (request.ciStatus === 'passed' && layout.merge?.conflicts.length ? null : request.ciStatus) || 'unknown' };
+    const { prSource } = request;
+    if (!['internal', 'external'].includes(prSource)) throw new Error('the request does not say whether the pull request is internal or external');
+    const outside = prSource === 'external';
+    const known = { ciStatus: request.ciStatus || 'unknown' };
     const failedTests = request.failedTests?.length ? { failedTests: request.failedTests.join('\n') } : {};
     const keepFree = steps.limitSeconds * JOIN_SHARE;
     const limits = [];
@@ -96,7 +97,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         run: async (member) => {
             const diff = path.join(layout.out, `part-${i + 1}.diff`);
             fs.writeFileSync(diff, layout.fileDiffs.filter((d) => group.files.includes(d.file)).map((d) => d.text).join('\n'));
-            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, outsideContributor: outside, ...known }, {
+            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, prSource, ...known }, {
                 pr, ...failedTests, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
             }), { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
             if (cutShort) found.limits.push('The time for this part ran out before everything was looked at.');
@@ -137,7 +138,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
 
     // 4. Join the parts into one review.
     const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
-        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: outside, ...known,
+        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), prSource, ...known,
     }, {
         pr, ...failedTests,
         // Their safety concerns stay out: they are private, and this step writes the public text.

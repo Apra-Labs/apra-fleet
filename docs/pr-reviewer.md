@@ -77,17 +77,19 @@ The account that runs the model never sees the key. The account with the key nev
 only fetches the list of changed files and the discussion, to decide whether to
 review and to pass the discussion on.
 
-- A pull request is reviewed once it is not a draft and had no change for `quietMinutes`. A push that
-  only moves it to a newer base is not reviewed again. A later review also says which of the earlier
-  findings are fixed.
-- **CI goes first for people who can push to the repository.** Their pull request is reviewed once CI has
-  finished, passed or failed, also when somebody asks for the review. CI means the check runs of the commit.
-  The reviewer is told only whether CI passed, or which tests failed, so that it does not repeat what CI shows.
-  When no CI has started after `quietMinutes`, it is reviewed without.
-- **An outside contribution is reviewed before CI.** It is searched for deliberate harm and bad faith first, and
-  the review advises whether CI can run. It never says so when a file was not read or something looks
-  deliberate; the reason goes only to `alertsRepo`. A maintainer still decides and starts CI.
-- `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review at any time, also of a draft.
+- **An internal pull request, from somebody who can push to the repository, is reviewed when CI has finished,**
+  passed or failed. The reviewer is told only that CI passed, or which tests failed, so that it does not repeat
+  what CI shows. With merge conflicts GitHub does not start the tests: then it is reviewed without, and both the
+  reviewer and the review say that CI has not started. When CI never starts for another reason, such as a change
+  only in ignored paths, a comment with `/review` starts the review.
+- **An external pull request is reviewed as soon as it is raised, before CI,** and ahead of internal ones. It is
+  searched for deliberate harm and bad faith first, and the review advises whether CI can run. It never says so
+  when a file was not read or something looks deliberate; the reason goes only to `alertsRepo`. A maintainer
+  still decides and starts CI.
+- CI means the check runs of the commit, without GitHub's own code scan.
+- Drafts wait until they are ready. A push that only moves a pull request to a newer base is not reviewed
+  again. A later review also says which of the earlier findings are fixed.
+- `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review, also of a draft. Tests that are still running are waited for.
 - One review runs at a time. The check says "Reviewing", "Reviewed" or "Not reviewed" and never blocks.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.
 - Safety concerns and failures of the service go to a private repository (`alertsRepo`), never to the
@@ -96,7 +98,7 @@ review and to pass the discussion on.
   that contains something that looks like a secret is not posted.
 
 Bot config: `repo`, `alertsRepo`, `branch`, `checkName`, `mode` (`post`, or anything else for a dry
-run that only writes to `postedDir`), `quietMinutes` (default 15), `limitMinutes` (720), `pollSeconds` (120),
+run that only writes to `postedDir`), `limitMinutes` (720), `pollSeconds` (120),
 `github.fleetCommand` and `github.label` (default `apra-fleet` and `github`), `reviewsDir`,
 `requestsDir`, `resultsDir`, `stateFile`, `postedDir`, `askDir`.
 

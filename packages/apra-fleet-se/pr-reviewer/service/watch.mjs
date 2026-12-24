@@ -23,13 +23,15 @@ export class Watcher {
 
     save() { writeJsonFileAtomic(this.config.stateFile, this.state); }
 
-    pr(number) { return (this.state.prs[number] ??= { seen: {}, done: {} }); }
+    pr(number) { return (this.state.prs[number] ??= { done: {} }); }
 
     async check(request, fields) {
         const { repo, checkName } = this.config;
         try {
             if (request.checkId) return void await this.github.call('PATCH', repo, `/check-runs/${request.checkId}`, { ...fields });
-            request.checkId = (await this.github.call('POST', repo, '/check-runs', { name: checkName, head_sha: request.head, ...fields })).id;
+            const made = await this.github.call('POST', repo, '/check-runs', { name: checkName, head_sha: request.head, ...fields });
+            request.checkId = made.id;
+            this.state.app = made.app?.slug ?? this.state.app;
         } catch (err) { this.log(`could not show the state on #${request.number}: ${err.message}`); }
     }
 
@@ -61,11 +63,15 @@ export class Watcher {
     async readCi(head) {
         const { repo, checkName } = this.config;
         const all = await this.github.all(repo, `/commits/${head}/check-runs`);
-        const mine = new Set(all.filter((r) => r.name === checkName).map((r) => r.check_suite?.id));
-        const runs = all.filter((r) => r.name !== checkName);
-        // Between two jobs every run can be completed while the suite is not. A suite without runs belongs to an app that does nothing.
+        // Its own checks are not CI, also those from before checkName was changed.
+        const isMine = (r) => r.name === checkName || (this.state.app && r.app?.slug === this.state.app);
+        const mine = new Set(all.filter(isMine).map((r) => r.check_suite?.id));
+        const runs = all.filter((r) => !isMine(r));
         const suites = (await this.github.all(repo, `/commits/${head}/check-suites`)).filter((s) => !mine.has(s.id));
-        if (!runs.length || suites.some((s) => s.conclusion === 'action_required')) return { status: CI.notRun, failedTests: [] };
+        // GitHub's own code scan also runs where the tests cannot, such as on a pull request with conflicts.
+        const isScan = (r) => r.app?.slug === 'github-advanced-security' || /^Analyze \(/.test(r.name);
+        if (!runs.some((r) => !isScan(r) && r.conclusion !== 'skipped') || suites.some((s) => s.conclusion === 'action_required')) return { status: CI.notStarted, failedTests: [] };
+        // Between two jobs every run can be completed while the suite is not. A suite without runs belongs to an app that does nothing.
         if (runs.some((r) => r.status !== 'completed') || suites.some((s) => s.latest_check_runs_count && s.status !== 'completed')) return { status: CI.running, failedTests: [] };
         const failed = runs.filter((r) => !['success', 'neutral', 'skipped'].includes(r.conclusion));
         const names = new Set();
@@ -73,7 +79,6 @@ export class Watcher {
             const tests = (await this.github.all(repo, `/check-runs/${run.id}/annotations`)).filter((a) => a.annotation_level === 'failure' && a.title).map((a) => a.title.slice(0, 300));
             for (const name of tests.length ? tests : [run.name]) names.add(name);
         }
-        if (!runs.some((r) => r.conclusion !== 'skipped')) return { status: CI.notRun, failedTests: [] };
         return { status: failed.length ? CI.failed : CI.passed, failedTests: [...names].slice(0, 100) };
     }
 
@@ -81,24 +86,24 @@ export class Watcher {
     async pickNext() {
         const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
         await this.readCommands(pulls);
-        const ready = [];
+        const asked = []; const external = []; const internal = [];
         for (const pull of pulls) {
             const mine = this.pr(pull.number);
-            const head = pull.head.sha;
-            mine.seen[head] ??= this.now();
-            if (this.askedByFile(pull.number) || this.askedByComment(mine)) { ready.unshift({ pull, why: 'asked' }); continue; }
-            if (pull.draft || mine.done[head]) continue;
-            const quietSince = Math.min(mine.seen[head], Math.max(Date.parse(pull.updated_at), Date.parse(pull.created_at)));
-            if (this.now() - quietSince < this.config.quietMinutes * MINUTE) continue;
-            ready.push({ pull, why: 'new' });
+            if (this.askedByFile(pull.number) || this.askedByComment(mine)) asked.unshift({ pull, why: 'asked' });
+            else if (!pull.draft && !mine.done[pull.head.sha]) (this.isInternal(pull) ? internal : external).push({ pull, why: 'new' });
         }
-        for (const next of ready) {
+        // A maintainer waits for the review of an external one before CI may run. The others are in no hurry.
+        for (const next of [...asked, ...external, ...internal]) {
             const ci = await this.readCi(next.pull.head.sha);
-            // CI can need a moment to appear. An outsider's CI is not waited for: this review helps to decide whether it may run.
-            const early = ci.status === CI.notRun && this.now() - this.pr(next.pull.number).seen[next.pull.head.sha] < this.config.quietMinutes * MINUTE;
-            if (!this.isInternal(next.pull) || (ci.status !== CI.running && !early)) return { ...next, ci };
+            if (!this.isInternal(next.pull) || await this.ciIsOver(next, ci)) return { ...next, ci };
         }
         return null;
+    }
+
+    /** CI has finished, or it cannot start: GitHub runs no tests when there are conflicts. Where it never starts for another reason, somebody has to ask. */
+    async ciIsOver({ pull, why }, ci) {
+        if (ci.status !== CI.notStarted) return ci.status !== CI.running;
+        return why === 'asked' || (await this.github.call('GET', this.config.repo, `/pulls/${pull.number}`)).mergeable === false;
     }
 
     async start({ pull, why, ci }) {
@@ -121,7 +126,7 @@ export class Watcher {
             .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-40);
         const request = {
             id: `${pull.number}-${head.slice(0, 12)}-${Math.floor(this.now() / 1000)}`, number: pull.number, head, title: pull.title, body: pull.body ?? '',
-            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', outsideContributor: !this.isInternal(pull),
+            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', prSource: this.isInternal(pull) ? 'internal' : 'external',
             commits, ciStatus: ci.status, failedTests: ci.failedTests,
             earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
         };
@@ -171,7 +176,7 @@ export class Watcher {
         // Private first: a safety concern must reach the maintainers even if posting fails.
         const safety = result.review.safety;
         if (safety?.level === 'suspected') {
-            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.${request.outsideContributor ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
+            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.${request.prSource === 'external' ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
         }
         const { body, comments } = buildReview({ result, request, config: this.config });
         fs.writeFileSync(path.join(this.config.postedDir, `${request.id}.md`), `${body}\n\n${comments.map((c) => `--- ${c.path}:${c.line}\n${c.body}`).join('\n\n')}\n`);

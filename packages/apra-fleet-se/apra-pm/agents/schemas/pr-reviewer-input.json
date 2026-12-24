@@ -10,7 +10,7 @@
     "diff",
     "code",
     "projectDocs",
-    "outsideContributor",
+    "prSource",
     "ciStatus",
     "parts",
     "checkedFindings"
@@ -35,9 +35,13 @@
       "minLength": 1,
       "description": "Folder holding the project documents, taken from the target branch."
     },
-    "outsideContributor": {
-      "type": "boolean",
-      "description": "Whether the author is an outside contributor."
+    "prSource": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external"
+      ],
+      "description": "internal: a PR from somebody who can push to the repository; reviewed after CI. external: a PR from OUTSIDE the project; nobody has vouched for the code, it is reviewed before CI, first for safety and bad faith, and the review advises whether CI may run."
     },
     "ciStatus": {
       "type": "string",
@@ -45,10 +49,10 @@
         "passed",
         "failed",
         "is still running",
-        "has not run yet",
+        "has not started",
         "unknown"
       ],
-      "description": "What CI says about this commit."
+      "description": "What CI says about this commit. has not started: no test has run, for example because of merge conflicts or because CI waits for approval."
     },
     "earlierFindings": {
       "type": "array",
@@ -96,7 +100,7 @@
     "failedTests": {
       "type": "string",
       "minLength": 1,
-      "description": "Names of the tests or checks that failed, one per line."
+      "description": "Names of the tests or checks that failed, one per line. Only when ciStatus is failed."
     }
   }
 }

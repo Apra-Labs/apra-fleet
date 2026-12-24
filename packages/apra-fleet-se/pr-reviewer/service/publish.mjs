@@ -27,7 +27,7 @@ export function clean(text, reviewFolder = null) {
 }
 
 /** What the reviewer is told about CI. */
-export const CI = { notRun: 'has not run yet', running: 'is still running', passed: 'passed', failed: 'failed' };
+export const CI = { notStarted: 'has not started', running: 'is still running', passed: 'passed', failed: 'failed' };
 const CI_ADVICE = { run: 'I found nothing that speaks against running CI.', look_first: 'Please look at the change yourself before you let CI run.' };
 const TITLE = '**Review of commit';
 /** Whether this is a review written by this service, also from before the title was changed. */
@@ -74,7 +74,10 @@ export function buildReview({ result, request, config }) {
     if (result.merge) parts.push(mergeText(result.merge, c));
     parts.push(`**The bigger picture**\n\n${numbered([].concat(r.biggerPicture.opinion, r.biggerPicture.betterWay ? `**A better way:** ${r.biggerPicture.betterWay}` : []).map(c))}`);
     parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
-    if (request.outsideContributor && request.ciStatus === CI.notRun) {
+    if (request.prSource === 'internal' && request.ciStatus === CI.notStarted) {
+        parts.push(`**CI has not started**${result.merge?.conflicts.length ? ', because git finds conflicts with the target branch. It starts when they are solved' : ''}. No test has run on this commit.`);
+    }
+    if (request.prSource === 'external' && request.ciStatus === CI.notStarted) {
         const { advice, whatRuns, watchFor = [] } = r.beforeCi ?? {};
         const places = watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`);
         parts.push(`**Before CI runs:** ${CI_ADVICE[advice] ?? CI_ADVICE.look_first}${whatRuns ? ` ${c(whatRuns)}` : ''}${places.length ? `\n\n${numbered(places)}` : ''}`);
