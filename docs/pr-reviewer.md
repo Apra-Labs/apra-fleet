@@ -80,6 +80,13 @@ review and to pass the discussion on.
 - A pull request is reviewed once it is not a draft and had no change for `quietMinutes`. A push that
   only moves it to a newer base is not reviewed again. A later review also says which of the earlier
   findings are fixed.
+- **CI goes first for people who can push to the repository.** Their pull request is reviewed once CI has
+  finished, passed or failed, also when somebody asks for the review. CI means the check runs of the commit.
+  The reviewer is told only whether CI passed, or which tests failed, so that it does not repeat what CI shows.
+  When no CI has started after `quietMinutes`, it is reviewed without.
+- **An outside contribution is reviewed before CI.** It is searched for deliberate harm and bad faith first, and
+  the review advises whether CI can run. It never says so when a file was not read or something looks
+  deliberate; the reason goes only to `alertsRepo`. A maintainer still decides and starts CI.
 - `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review at any time, also of a draft.
 - One review runs at a time. The check says "Reviewing", "Reviewed" or "Not reviewed" and never blocks.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.

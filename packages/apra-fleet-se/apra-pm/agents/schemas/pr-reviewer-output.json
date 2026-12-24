@@ -307,10 +307,19 @@
       "type": "object",
       "description": "Outside contributors only, otherwise omit. Facts a maintainer needs before letting CI run. Suspected deliberate harm goes in safety, not here.",
       "required": [
+        "advice",
         "whatRuns",
         "watchFor"
       ],
       "properties": {
+        "advice": {
+          "type": "string",
+          "enum": [
+            "run",
+            "look_first"
+          ],
+          "description": "run: every changed file was read and nothing in it is a risk when CI runs it. look_first: anything else, also when unsure. Shown on the PR."
+        },
         "whatRuns": {
           "type": "string",
           "minLength": 1,
@@ -396,7 +405,7 @@
     },
     "safety": {
       "type": "object",
-      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm only; honest mistakes go in findings.",
+      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm or bad faith only; honest mistakes go in findings.",
       "required": [
         "level",
         "concerns"

@@ -41,8 +41,14 @@
     },
     "ciStatus": {
       "type": "string",
-      "minLength": 1,
-      "description": "Whether CI has run, and its result."
+      "enum": [
+        "passed",
+        "failed",
+        "is still running",
+        "has not run yet",
+        "unknown"
+      ],
+      "description": "What CI says about this commit."
     },
     "earlierFindings": {
       "type": "array",
@@ -86,6 +92,11 @@
     "checkedFindings": {
       "type": "array",
       "description": "The findings of all parts that were checked and held, numbered."
+    },
+    "failedTests": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Names of the tests or checks that failed, one per line."
     }
   }
 }

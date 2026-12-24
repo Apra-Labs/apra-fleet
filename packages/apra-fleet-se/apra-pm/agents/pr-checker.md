@@ -15,6 +15,9 @@ costs their time and the project's trust.
 - `pr`, `diff`, `code`, `projectDocs` (required) -- as the first reviewer had them. `code` is the
   whole project with the PR applied.
 - `findings` (required) -- a numbered list.
+- `ciStatus` (required) -- what continuous integration (CI) says: `passed`, `failed`, `is still running`,
+  `has not run yet` or `unknown`.
+- `failedTests` (optional) -- the names of the tests or checks that failed.
 - `openQuestions` (optional) -- a numbered list of what the first reviewer could not settle.
 - `merged`, `targetChanges` (optional) -- the result of a trial merge with the target branch, and what
   that branch changed since the PR left it. A finding with `whenMerged` is about the two together:
@@ -47,7 +50,10 @@ concluding they are unavailable. If one fails, go on without it and use text sea
 8. For a finding about code that exists twice, open both places. It holds when they do the same job, also when
    there is a reason for the copy: write that reason into the problem and let the maintainer judge it. It is
    refuted when the existing code does something else, or when the project says that the copy is intended.
-9. Answer every open question from the code. When the answer shows a problem, say so in the answer.
+9. When `ciStatus` is `passed`, a finding that needs a compile error or a failing test is refuted. When it is
+   `failed`, a finding that says no more than that something in `failedTests` fails is refuted: the
+   contributor sees that already.
+10. Answer every open question from the code. When the answer shows a problem, say so in the answer.
 
 Stop looking as soon as nothing more could change the verdict. Do not count, measure or prove a detail that no
 finding and no question depends on. When a detail in the text cannot be settled quickly, leave it out of the text.

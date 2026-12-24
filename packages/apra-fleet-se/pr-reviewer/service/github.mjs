@@ -29,6 +29,6 @@ export class GitHub {
 
     async all(repo, url) {
         const pages = await this.api('GET', `repos/${repo}${url}${url.includes('?') ? '&' : '?'}per_page=100`, { flags: ['--paginate', '--slurp'] });
-        return pages.flatMap((p) => (Array.isArray(p) ? p : p.check_runs ?? []));
+        return pages.flatMap((p) => (Array.isArray(p) ? p : p.check_runs ?? p.check_suites ?? []));
     }
 }

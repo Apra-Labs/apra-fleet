@@ -26,7 +26,9 @@ export function clean(text, reviewFolder = null) {
         .replace(new RegExp(PRIVATE_PLACES, 'g'), '(local path)');
 }
 
-export const CI_NOT_RUN = 'has not run yet';
+/** What the reviewer is told about CI. */
+export const CI = { notRun: 'has not run yet', running: 'is still running', passed: 'passed', failed: 'failed' };
+const CI_ADVICE = { run: 'I found nothing that speaks against running CI.', look_first: 'Please look at the change yourself before you let CI run.' };
 const TITLE = '**Review of commit';
 /** Whether this is a review written by this service, also from before the title was changed. */
 export const isOwnReview = (text) => text.startsWith(TITLE) || text.startsWith('**Second review of commit');
@@ -72,7 +74,11 @@ export function buildReview({ result, request, config }) {
     if (result.merge) parts.push(mergeText(result.merge, c));
     parts.push(`**The bigger picture**\n\n${numbered([].concat(r.biggerPicture.opinion, r.biggerPicture.betterWay ? `**A better way:** ${r.biggerPicture.betterWay}` : []).map(c))}`);
     parts.push(`**Tests: ${r.tests.level}.** ${c(r.tests.summary)}${r.tests.gaps.length ? `\n\n${numbered(r.tests.gaps.slice(0, 6).map((g) => `${c(g.behaviour)} *Test:* ${c(g.suggestedTest)}`))}` : ''}`);
-    if (request.outsideContributor && request.ciStatus === CI_NOT_RUN && r.beforeCi) parts.push(`**Before CI runs:** ${c(r.beforeCi.whatRuns)}${r.beforeCi.watchFor.length ? `\n\n${numbered(r.beforeCi.watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`))}` : ''}`);
+    if (request.outsideContributor && request.ciStatus === CI.notRun) {
+        const { advice, whatRuns, watchFor = [] } = r.beforeCi ?? {};
+        const places = watchFor.map((w) => `\`${c(w.file)}:${w.line}\` ${c(w.whatItDoes)}`);
+        parts.push(`**Before CI runs:** ${CI_ADVICE[advice] ?? CI_ADVICE.look_first}${whatRuns ? ` ${c(whatRuns)}` : ''}${places.length ? `\n\n${numbered(places)}` : ''}`);
+    }
     const details = [];
     if (r.limits.length) details.push(`**Not checked**\n\n${numbered(r.limits.map(c))}`);
     if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})${m.corrects ? ` Corrects entry \`${c(m.corrects)}\`.` : ''}`))}`);

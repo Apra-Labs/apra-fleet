@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { DEFAULTS, readConfig } from '../config.mjs';
 import { GitHub } from './github.mjs';
-import { CI_NOT_RUN, buildReview, clean, hideSecrets, isOwnReview } from './publish.mjs';
+import { CI, buildReview, clean, hideSecrets, isOwnReview } from './publish.mjs';
 
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
@@ -54,7 +54,30 @@ export class Watcher {
 
     askedByFile(number) { return fs.existsSync(path.join(this.config.askDir, String(number))); }
 
-    /** @returns {Promise<{ pull: object, why: string } | null>} */
+    /** Somebody who can push to the repository. GitHub does not always say who is a member, a branch in the repository does. */
+    isInternal(pull) { return TRUSTED.has(pull.author_association) || pull.head.repo?.full_name === this.config.repo; }
+
+    /** What CI says about a commit, and the names of the tests that failed, or of the check when it names none. */
+    async readCi(head) {
+        const { repo, checkName } = this.config;
+        const all = await this.github.all(repo, `/commits/${head}/check-runs`);
+        const mine = new Set(all.filter((r) => r.name === checkName).map((r) => r.check_suite?.id));
+        const runs = all.filter((r) => r.name !== checkName);
+        // Between two jobs every run can be completed while the suite is not. A suite without runs belongs to an app that does nothing.
+        const suites = (await this.github.all(repo, `/commits/${head}/check-suites`)).filter((s) => !mine.has(s.id));
+        if (!runs.length || suites.some((s) => s.conclusion === 'action_required')) return { status: CI.notRun, failedTests: [] };
+        if (runs.some((r) => r.status !== 'completed') || suites.some((s) => s.latest_check_runs_count && s.status !== 'completed')) return { status: CI.running, failedTests: [] };
+        const failed = runs.filter((r) => !['success', 'neutral', 'skipped'].includes(r.conclusion));
+        const names = new Set();
+        for (const run of failed) {
+            const tests = (await this.github.all(repo, `/check-runs/${run.id}/annotations`)).filter((a) => a.annotation_level === 'failure' && a.title).map((a) => a.title.slice(0, 300));
+            for (const name of tests.length ? tests : [run.name]) names.add(name);
+        }
+        if (!runs.some((r) => r.conclusion !== 'skipped')) return { status: CI.notRun, failedTests: [] };
+        return { status: failed.length ? CI.failed : CI.passed, failedTests: [...names].slice(0, 100) };
+    }
+
+    /** @returns {Promise<{ pull: object, why: string, ci: object } | null>} */
     async pickNext() {
         const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
         await this.readCommands(pulls);
@@ -69,10 +92,16 @@ export class Watcher {
             if (this.now() - quietSince < this.config.quietMinutes * MINUTE) continue;
             ready.push({ pull, why: 'new' });
         }
-        return ready[0] ?? null;
+        for (const next of ready) {
+            const ci = await this.readCi(next.pull.head.sha);
+            // CI can need a moment to appear. An outsider's CI is not waited for: this review helps to decide whether it may run.
+            const early = ci.status === CI.notRun && this.now() - this.pr(next.pull.number).seen[next.pull.head.sha] < this.config.quietMinutes * MINUTE;
+            if (!this.isInternal(next.pull) || (ci.status !== CI.running && !early)) return { ...next, ci };
+        }
+        return null;
     }
 
-    async start({ pull, why }) {
+    async start({ pull, why, ci }) {
         const { repo } = this.config;
         const mine = this.pr(pull.number);
         const head = pull.head.sha;
@@ -84,9 +113,6 @@ export class Watcher {
             return;
         }
         const commits = (await this.github.all(repo, `/pulls/${pull.number}/commits`)).map((c) => c.commit.message.split('\n')[0]);
-        const runs = (await this.github.all(repo, `/commits/${head}/check-runs`)).filter((r) => r.name !== this.config.checkName);
-        const failed = runs.filter((r) => ['failure', 'timed_out', 'cancelled'].includes(r.conclusion)).map((r) => r.name);
-        const waiting = runs.filter((r) => r.status !== 'completed').length;
         const reviews = await this.github.all(repo, `/pulls/${pull.number}/reviews`);
         const me = reviews.find((r) => r.user?.type === 'Bot' && isOwnReview(r.body ?? ''))?.user.login; // its own words go in as earlierFindings
         const discussion = [...reviews, ...await this.github.all(repo, `/pulls/${pull.number}/comments`), ...await this.github.all(repo, `/issues/${pull.number}/comments`)]
@@ -95,8 +121,8 @@ export class Watcher {
             .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-40);
         const request = {
             id: `${pull.number}-${head.slice(0, 12)}-${Math.floor(this.now() / 1000)}`, number: pull.number, head, title: pull.title, body: pull.body ?? '',
-            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', outsideContributor: !TRUSTED.has(pull.author_association) && pull.user.type !== 'Bot',
-            commits, ciStatus: !runs.length ? CI_NOT_RUN : `${runs.length} checks, ${waiting} not finished${failed.length ? `, failed: ${failed.join(', ')}` : ', none failed'}`,
+            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', outsideContributor: !this.isInternal(pull),
+            commits, ciStatus: ci.status, failedTests: ci.failedTests,
             earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
         };
         await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: 'Started. A large pull request can take hours.' } });
@@ -145,7 +171,7 @@ export class Watcher {
         // Private first: a safety concern must reach the maintainers even if posting fails.
         const safety = result.review.safety;
         if (safety?.level === 'suspected') {
-            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
+            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.${request.outsideContributor ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
         }
         const { body, comments } = buildReview({ result, request, config: this.config });
         fs.writeFileSync(path.join(this.config.postedDir, `${request.id}.md`), `${body}\n\n${comments.map((c) => `--- ${c.path}:${c.line}\n${c.body}`).join('\n\n')}\n`);

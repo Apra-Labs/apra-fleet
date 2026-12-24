@@ -17,7 +17,7 @@ import { MAX_PARALLEL, reviewPullRequest } from './stages.mjs';
 const USAGE = `Usage: apra-fleet workflow pr-reviewer --config <file.json> --request <file.json> --result <file.json>
 
   --config   members, reviewsDir, branch, limitMinutes, probe, afterIndex (see docs/pr-reviewer.md in the apra-fleet repository)
-  --request  number, head, title, body, author, outsideContributor, ciStatus, earlierFindings, discussion
+  --request  number, head, title, body, author, outsideContributor, ciStatus, failedTests, earlierFindings, discussion
   --result   where to write the result; nothing is posted`;
 
 const { values } = parseArgs({ options: { config: { type: 'string' }, request: { type: 'string' }, result: { type: 'string' }, help: { type: 'boolean' } } });

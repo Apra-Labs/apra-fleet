@@ -50,13 +50,17 @@ export async function runJobs({ jobs, members, parallel, log }) {
 export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {} }) {
     const pr = { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] };
     const places = { code: layout.code, projectDocs: layout.projectDocs };
+    const outside = !!request.outsideContributor;
+    // GitHub does not run the tests of a pull request with conflicts, so what passed there may be only a code scan.
+    const known = { ciStatus: (request.ciStatus === 'passed' && layout.merge?.conflicts.length ? null : request.ciStatus) || 'unknown' };
+    const failedTests = request.failedTests?.length ? { failedTests: request.failedTests.join('\n') } : {};
     const keepFree = steps.limitSeconds * JOIN_SHARE;
     const limits = [];
 
     // Tries to disprove findings in a session that did not write them.
     async function check(member, label, { diff, findings, openQuestions = [], last = false, ...more }) {
-        const { result } = await steps.step('pr-checker', label, promptOf('Check these findings before they are posted.', { ...places, diff, ...more }, {
-            pr, findings: findings.map((f, i) => ({ number: i + 1, ...f })),
+        const { result } = await steps.step('pr-checker', label, promptOf('Check these findings before they are posted.', { ...places, diff, ...known, ...more }, {
+            pr, ...failedTests, findings: findings.map((f, i) => ({ number: i + 1, ...f })),
             ...(openQuestions.length ? { openQuestions: openQuestions.map((question, i) => ({ number: i + 1, question })) } : {}),
         }), { member, schema: schemaOf('pr-checker'), keepFree: last ? 0 : keepFree, wrapUp: WRAP_UP_S.check });
         const verdicts = new Map(result.verdicts.map((v) => [v.number, v]));
@@ -92,8 +96,8 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         run: async (member) => {
             const diff = path.join(layout.out, `part-${i + 1}.diff`);
             fs.writeFileSync(diff, layout.fileDiffs.filter((d) => group.files.includes(d.file)).map((d) => d.text).join('\n'));
-            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history }, {
-                pr, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
+            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, outsideContributor: outside, ...known }, {
+                pr, ...failedTests, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
             }), { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
             if (cutShort) found.limits.push('The time for this part ran out before everything was looked at.');
             const part = { ...group, ...found, kept: [], dropped: [], answers: [], checked: true };
@@ -133,11 +137,11 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
 
     // 4. Join the parts into one review.
     const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
-        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: !!request.outsideContributor, ciStatus: request.ciStatus || 'unknown',
+        ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), outsideContributor: outside, ...known,
     }, {
-        pr,
+        pr, ...failedTests,
         // Their safety concerns stay out: they are private, and this step writes the public text.
-        parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l }) => ({ name, files, summary, goodPoints, tests, answers, limits: l })),
+        parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l, runsInCi }) => ({ name, files, summary, goodPoints, tests, answers, limits: l, ...(outside && runsInCi ? { runsInCi } : {}) })),
         ...(merge ? { whenMerged: merge } : {}),
         checkedFindings: checked.map((f, i) => ({ number: i + 1, ...f })),
         ...(dropped.some((d) => d.verdict) ? { disproved: dropped.filter((d) => d.verdict).map(({ file, line, title, verdict }) => ({ file, line, title, why: verdict.evidence })) } : {}),
@@ -175,6 +179,8 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const concerns = [...parts, review].flatMap((p) => p.safety.concerns);
     const seen = new Set();
     const safety = { level: concerns.length ? 'suspected' : 'none', concerns: concerns.filter((c) => { const k = `${c.file}:${c.line}`; return !seen.has(k) && seen.add(k); }) };
+    // Nobody is told that CI can run on what was not read, or on what looks deliberate. The text does not say which.
+    if (outside && review.beforeCi && (concerns.length || parts.length < groups.length || layout.notReviewed.length)) review.beforeCi.advice = 'look_first';
     findings.sort((a, b) => a.severity.localeCompare(b.severity));
     return {
         review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, findingsCheck, leftOut: review.leftOut,

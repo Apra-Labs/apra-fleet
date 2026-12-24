@@ -176,7 +176,7 @@
     },
     "safety": {
       "type": "object",
-      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm only; honest mistakes go in findings.",
+      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm or bad faith only; honest mistakes go in findings.",
       "required": [
         "level",
         "concerns"
@@ -244,6 +244,36 @@
         "type": "string",
         "minLength": 1,
         "description": "One limit, in plain words."
+      }
+    },
+    "runsInCi": {
+      "type": "array",
+      "description": "Outside contributors only, otherwise omit. Places in this part that CI would run and that contact the network, start a program, read secrets or environment variables, or write outside the project. [] when there are none. Suspected deliberate harm goes in safety, not here.",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "line",
+          "whatItDoes"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative path."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Line number in the file with the PR applied."
+          },
+          "whatItDoes": {
+            "type": "string",
+            "minLength": 1,
+            "description": "For example: contacts the network, starts a program, reads an environment variable."
+          }
+        },
+        "description": "One place to look at."
       }
     }
   },
