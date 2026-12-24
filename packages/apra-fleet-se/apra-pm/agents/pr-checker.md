@@ -37,9 +37,11 @@ code over comments, names and descriptions.
 5. Check the suggestion too: would it work, and does every function, option or command in it exist?
    Look for it in the code. When you cannot find it, write the suggestion again in words, without the
    name.
-6. Say whether the PR causes it or should have dealt with it, or whether it was there before.
-
-7. Answer every open question from the code. When the answer shows a problem, say so in the answer.
+6. Say whether the PR causes it or should have dealt with it, or whether it was there before. Compare
+   with the old code: when the PR makes the problem rarer or no worse, it was there before.
+7. For a problem of timing or chance, work out what exactly has to happen, and in what time. When that
+   cannot really occur, it is refuted. When it is only rare, write how rare in the problem.
+8. Answer every open question from the code. When the answer shows a problem, say so in the answer.
 
 ## Rules
 

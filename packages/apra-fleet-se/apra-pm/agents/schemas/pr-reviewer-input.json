@@ -74,6 +74,10 @@
       "type": "array",
       "description": "What the review of each part found out: summary, good points, tests, answered questions and limits."
     },
+    "disproved": {
+      "type": "array",
+      "description": "Suspicions that the check disproved, each with the reason. They stay out of the review."
+    },
     "checkedFindings": {
       "type": "array",
       "description": "The findings of all parts that were checked and held, numbered."

@@ -271,10 +271,11 @@ describe('pr-reviewer stages', () => {
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
         const t = team({
             'pr-part-reviewer': part(['A', 'B', 'C'].map((title) => finding({ title }))),
-            'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] },
+            'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'Line 5 rules it out', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] },
         });
         const r = await t.review();
         assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
+        const told = t.calls.at(-1).prompt.split('disproved:\n')[1]; assert.match(told, /"title": "A"[\s\S]*Line 5 rules it out/); assert.doesNotMatch(told, /"title": "B"/);
         assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']); assert.match(r.review.limits.join('\n'), /1 possible finding is not shown/);
     });
     test('findings that could not be checked are not shown', async () => {

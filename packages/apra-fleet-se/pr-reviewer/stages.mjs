@@ -139,6 +139,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         parts: parts.map(({ name, files, summary, goodPoints, tests, answers, limits: l, safety }) => ({ name, files, summary, goodPoints, tests, answers, limits: l, safety })),
         ...(merge ? { whenMerged: merge } : {}),
         checkedFindings: checked.map((f, i) => ({ number: i + 1, ...f })),
+        ...(dropped.some((d) => d.verdict) ? { disproved: dropped.filter((d) => d.verdict).map(({ file, line, title, verdict }) => ({ file, line, title, why: verdict.evidence })) } : {}),
         ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
     }), { member: members[0], schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
     if (cutShort) limits.push('The time for joining the parts ran out before everything was looked at.');

@@ -29,6 +29,7 @@ Your dispatch prompt must supply:
 - `parts` (required) -- the PR was reviewed in parts by others. For each part: its files, what it does,
   what is good, how complete the tests are, and the answers to questions that came up.
 - `checkedFindings` (required) -- what they found, numbered. Each was checked against the code and held.
+- `disproved` (optional) -- suspicions that turned out to be wrong, each with the reason.
 - `earlierFindings` (optional) -- your findings from earlier reviews of this PR.
 
 **Missing-input behavior**: do not guess, and never review from the description alone. Say
@@ -98,7 +99,9 @@ Nobody has looked at the whole yet. That is your job; do not review the parts ag
 3. **Questions still open.** An answer that shows a problem becomes a finding.
 4. **Merge** checked findings that share one cause. Give the numbers they came from. Leave one out only
    for a reason, for example because somebody already raised it, and give that reason.
-5. **Tests.** Make one judgement for the whole change out of those of the parts.
+5. **Disproved suspicions** stay out of the whole review: not as a finding, a test gap, a risk or a
+   limit. The parts were written before the check, so their text may still contain them.
+6. **Tests.** Make one judgement for the whole change out of those of the parts.
 
 ## Step 3 -- Check for deliberate harm
 
