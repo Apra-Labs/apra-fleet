@@ -13,7 +13,7 @@ fencing and secret check. `workflows/pr-reviewer/` is only the entry that `apra-
 1. Moves each member's folder to the newest commit of the target branch and rebuilds the code index
    when that commit changed. Writes the pull request's files into a new folder, from one exact commit.
 2. **Tool check.** On each member, a short session calls every `kb_*` and `code_*` tool the review needs. The workflow
-   reads the answers from the session's own record. A tool that is missing, refused, timed out, empty,
+   reads the answers from fleet's record of the session. A tool that is missing, refused, timed out, empty,
    degraded or answers from another commit means: no review.
 3. **Group.** For a larger change, a session with the `pr-file-grouper` role sorts the changed files into
    groups by name and size: code with its tests, documents on their own. The workflow makes sure that
@@ -50,17 +50,19 @@ engine. The role files say how to work, never what to return.
 | `limitMinutes` | Emergency stop for a review that goes in circles. Default 720. No step has a limit of its own. A review that is stuck ends much sooner: the fleet server stops a session that does nothing for 45 minutes. |
 | `probe` | What the tool check looks up: `symbol`, its `file`, a `query` and a `knowledge` word that must have answers. |
 | `afterIndex` | Command (as a list) to run after an index rebuild, for example a restart of the fleet server. |
-| `projectsDir` | Where the member's session records are. Default `~/.claude/projects`. |
 | `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. |
 
-The members must be local to the machine that runs the workflow, because the session records are read
-from disk. Give it a read-only permission list: `Read`, `Grep`, `Glob` and the reading `kb_*`/`code_*`
+The members must be local to the machine that runs the workflow, because their folders are prepared on its
+disk. Give it a read-only permission list: `Read`, `Grep`, `Glob` and the reading `kb_*`/`code_*`
 tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index.
 
 ### Another model
 
 The workflow asks for the tier `premium` and names no model. The member's `claude` command and its
 settings decide what answers, so switching to another model means changing the members, not the workflow.
+
+What a session did is read with fleet's `session_record`. It works only for `claude` members so far; for
+another provider, `sessionStartedAt` and `sessionToolCalls` have to be written first.
 
 ## The service
 

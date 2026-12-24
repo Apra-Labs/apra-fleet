@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
-import { SessionLedger, readSession, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
+import { SessionLedger, sessionReader, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, promptOf } from '../pr-reviewer/review.mjs';
 import { completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
 import { buildReview, clean, findSecret, hideSecrets, isOwnReview } from '../pr-reviewer/service/publish.mjs';
@@ -128,35 +128,37 @@ describe('pr-reviewer workspace', () => {
 const COMMIT = 'a'.repeat(40);
 const codeAnswer = (o, commit = COMMIT) => JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(o) }], indexedCommit: commit });
 const GOOD = {
-    Read: '1\tx', Grep: 'src/a.js:1', Glob: '/x/a.js', kb_session_prime: '{"top_entries":[{"id":"1"}]}', kb_query: '{"l1_results":[{"id":"1"}]}',
+    read_file: '1\tx', search_text: 'src/a.js:1', find_files: '/x/a.js', kb_session_prime: '{"top_entries":[{"id":"1"}]}', kb_query: '{"l1_results":[{"id":"1"}]}',
     code_query: codeAnswer({ definitions: [{ a: 1 }] }), code_context: codeAnswer({ status: 'found' }), code_impact: codeAnswer({ target: {}, impactedCount: 1 }),
     code_graph: codeAnswer({ callers: [{ n: 1 }] }), code_tests: codeAnswer({ tests: [{ n: 1 }] }), code_map: codeAnswer({ communities: [{ n: 1 }] }),
 };
 
 let sessionNumber = 0;
 const ajv = new Ajv({ strict: false }); // one for all calls, like the workflow engine
-/** A member that writes the same records as the real one. */
+/** A member, and fleet's records of what its sessions did. */
 function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
-    const projectsDir = path.join(tmp, 'projects'); fs.mkdirSync(path.join(projectsDir, 'p'), { recursive: true });
+    const records = new Map();
     const calls = [];
     const agent = async (prompt, opts) => {
         if (opts.schema) ajv.compile(opts.schema);
         const id = ids ? ids[calls.length] : `session-number-${++sessionNumber}`;
         calls.push({ prompt, opts, id });
         const at = new Date().toISOString();
-        const lines = Object.entries(tools).flatMap(([t, a], i) => [
-            { timestamp: at, type: 'assistant', message: { model: 'some-model-1', content: [{ type: 'tool_use', id: `call${i}`, name: /^(kb|code)_/.test(t) ? `mcp__apra-fleet__${t}` : t, input: {} }] } },
-            { timestamp: at, type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `call${i}`, content: typeof a === 'string' ? a : a.error, ...(typeof a === 'string' ? {} : { is_error: true }) }] } },
-            // Claude also writes copies of a call after its answer.
-            { timestamp: at, type: 'api-request-blob', message: { content: [{ type: 'tool_use', id: `call${i}`, name: t, input: {} }] } }]);
-        if (id) fs.writeFileSync(path.join(projectsDir, 'p', `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n'));
+        if (id && !records.has(id)) records.set(id, { session_id: id, started_at: at, tool_calls: Object.entries(tools).map(([tool, a]) => ({ tool, ok: typeof a === 'string', answer: typeof a === 'string' ? a : a.error })) });
         if (id) opts.onSessionId(id);
         await new Promise((r) => setTimeout(r, 2));
         const a = typeof answers === 'function' ? await answers(opts, prompt) : answers[calls.length - 1];
         if (a instanceof Error) throw a.reason ? Object.assign(a, { details: { reason: a.reason, sessionId: id } }) : a;
         return a;
     };
-    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes });
+    // Fleet's session_record: answers only on request, an error result when there is no record.
+    const fleetApi = { async sessionRecord({ member_name: member, session_id: id, include_answers: answers }) {
+        assert.ok(member, 'the member is named');
+        const r = records.get(id);
+        if (!r) return { isError: true, content: [{ text: `no record of session ${id}` }] };
+        return { content: [{ text: JSON.stringify({ ...r, tool_calls: r.tool_calls.map(({ answer, ...c }) => (answers ? { ...c, answer } : c)) }) }] };
+    } };
+    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), readSession: sessionReader(fleetApi), limitMinutes });
     return { calls, steps };
 }
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
@@ -188,9 +190,9 @@ describe('pr-reviewer sessions and tools', () => {
     });
 
     test('a shell that runs stops the review', async () => {
-        const m = fakeMember({ answers: ['done'], tools: { ...GOOD, Bash: '' } });
-        await assert.rejects(checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), /must not have: Bash/);
-        const refused = fakeMember({ answers: ['done'], tools: { ...GOOD, Bash: { error: 'No such tool available' } } });
+        const m = fakeMember({ answers: ['done'], tools: { ...GOOD, run_command: '' } });
+        await assert.rejects(checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), /must not have: run_command/);
+        const refused = fakeMember({ answers: ['done'], tools: { ...GOOD, run_command: { error: 'No such tool available' } } });
         assert.deepEqual(await checkTools({ steps: refused.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), []);
     });
 });

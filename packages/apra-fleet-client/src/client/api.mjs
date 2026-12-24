@@ -321,6 +321,22 @@
  */
 
 /**
+ * @typedef {Object} SessionRecordOptions
+ * @property {string} [member_id] - UUID of the member. Takes precedence over member_name
+ * @property {string} [member_name] - Friendly name of the member
+ * @property {string} session_id - The session, as execute_prompt returned it in structuredContent.sessionId
+ * @property {boolean} [include_answers] - Also return what each tool call answered (default false)
+ */
+
+/**
+ * What a session really did, read from the log its CLI keeps.
+ * @typedef {Object} SessionRecordResult
+ * @property {string} session_id - The session that was asked for
+ * @property {string} started_at - ISO time of its first entry
+ * @property {Array<{ tool: string, ok: boolean, answer?: string }>} tool_calls - Every tool call, in order
+ */
+
+/**
  * One recorded tool-call error. Never carries the call's arguments or message text.
  * @typedef {Object} ErrorEntry
  * @property {string} at - ISO time it was recorded (that server's clock)
@@ -2162,6 +2178,18 @@ export class ApraFleet {
      */
     async queryErrors(options) {
         return this.mcpClient.callTool('query_errors', options);
+    }
+
+    /**
+     * session_record -- when a session on a member began and which tools it used,
+     * read from the log its CLI keeps. Claude members only for now; an error
+     * result when there is no record. Extract the JSON with parseToolJson():
+     * a SessionRecordResult.
+     *
+     * @param {SessionRecordOptions} options
+     */
+    async sessionRecord(options) {
+        return this.mcpClient.callTool('session_record', options);
     }
 
     /**

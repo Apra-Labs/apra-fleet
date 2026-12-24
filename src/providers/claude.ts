@@ -1,6 +1,6 @@
 import { escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { randomBytes } from 'node:crypto';
-import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, WorkspaceTrustTransport, MemberSecretFileChannel, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
+import type { ProviderAdapter, CommonToolName, SessionToolCall, PromptOptions, ParsedResponse, ParseResponseContext, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, WorkspaceTrustTransport, MemberSecretFileChannel, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
 import { buildResumeFlag, buildSessionIdFlag, buildForkFlag, encodeClaudeProjectDir, joinForOS, resolveHomeDir, guessedUsageLimitSignal } from './provider.js';
 import type { LlmProvider, SSHExecResult } from '../types.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
@@ -233,6 +233,24 @@ export function parseClaudeResetTime(text: string, now: Date): Date | null {
   }
 
   return null;
+}
+
+const COMMON_TOOL_NAMES: Record<string, CommonToolName> = {
+  Read: 'read_file', Grep: 'search_text', Glob: 'find_files',
+  Bash: 'run_command', PowerShell: 'run_command',
+  Edit: 'write_file', Write: 'write_file', NotebookEdit: 'write_file',
+  Agent: 'start_agent', Task: 'start_agent',
+  WebFetch: 'use_web', WebSearch: 'use_web',
+};
+
+/** The entries of a session log. A line still being written is skipped. */
+function logEntries(log: string): Record<string, unknown>[] {
+  return log.split('\n').flatMap(line => {
+    try {
+      const entry: unknown = JSON.parse(line);
+      return isRecord(entry) ? [entry] : [];
+    } catch { return []; }
+  });
 }
 
 export class ClaudeProvider implements ProviderAdapter {
@@ -659,6 +677,34 @@ export class ClaudeProvider implements ProviderAdapter {
     if (!home) return null;
     const encoded = encodeClaudeProjectDir(workFolder, targetOs ? targetOs === 'windows' : process.platform === 'win32');
     return joinForOS(targetOs, home, '.claude', 'projects', encoded);
+  }
+
+  sessionStartedAt(log: string): number | null {
+    const times = logEntries(log).map(e => Date.parse(String(e.timestamp))).filter(Number.isFinite);
+    return times.length ? times.reduce((a, b) => Math.min(a, b)) : null;
+  }
+
+  sessionToolCalls(log: string): SessionToolCall[] {
+    const calls = new Map<string, SessionToolCall>();
+    for (const entry of logEntries(log)) {
+      // Other entries can repeat a call after its answer; only the conversation itself counts.
+      if (entry.type !== 'assistant' && entry.type !== 'user') continue;
+      const content = isRecord(entry.message) && Array.isArray(entry.message.content) ? entry.message.content : [];
+      for (const block of content) {
+        if (!isRecord(block)) continue;
+        if (block.type === 'tool_use' && !calls.has(String(block.id))) {
+          const name = String(block.name).replace(/^mcp__apra-fleet(?:-member)?__/, '');
+          calls.set(String(block.id), { tool: COMMON_TOOL_NAMES[name] ?? name, ok: false, answer: '(no answer)' });
+        }
+        const call = block.type === 'tool_result' ? calls.get(String(block.tool_use_id)) : undefined;
+        if (!call) continue;
+        call.ok = block.is_error !== true;
+        call.answer = Array.isArray(block.content)
+          ? block.content.map(part => (isRecord(part) && typeof part.text === 'string' ? part.text : '')).join('')
+          : String(block.content ?? '');
+      }
+    }
+    return [...calls.values()];
   }
 
   // Bare family aliases -- the claude CLI resolves these to the current

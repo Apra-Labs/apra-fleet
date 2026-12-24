@@ -37,7 +37,7 @@ this pair as "member identifier" rather than repeating it.
 `provision_vcs_auth`, `revoke_vcs_auth`, `vcs_credential_exec`, `provision_kb_auth`.
 
 **Status and maintenance:** `fleet_status`, `fleet_snapshot`, `member_detail`, `session_stats`,
-`query_errors`, `update_llm_cli`, `shutdown_server`, `version`, `compose_permissions`, `cloud_control`.
+`query_errors`, `session_record`, `update_llm_cli`, `shutdown_server`, `version`, `compose_permissions`, `cloud_control`.
 
 **Credential store:** `credential_store_set`, `credential_store_list`,
 `credential_store_update`, `credential_store_delete`. For defaults and re-setting, see
@@ -723,6 +723,28 @@ from sessions opened with `origin=engine` (the engine's `memberCall` and the
 `apra-fleet call` verb) are not counted, and non-member sessions are never
 counted. fleet-sprint reads it before and after every dispatch to report calls
 per member per dispatch; see [knowledge-layer.md](knowledge-layer.md).
+
+### `session_record`
+
+What one LLM session on a member really did, read from the log its CLI keeps
+(the file stall detection polls). Use it to prove that a session was new or that
+tools worked, instead of asking the model. Returns JSON
+`{ session_id, started_at, tool_calls }`, with one `{ tool, ok, answer }` per call.
+A continued session starts before the dispatch that used it. A provider supports
+it by implementing `sessionStartedAt` and `sessionToolCalls`; only `claude` does so
+far, and the call fails for the others. Not available to member sessions.
+
+Built-in tools have one name for every provider: `read_file`, `search_text`,
+`find_files`, `run_command`, `write_file`, `start_agent` and `use_web`. Fleet tools
+keep their own name, and any other tool keeps the name the CLI gave it.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `member_id` / `member_name` | string | one of them | The member the session ran on |
+| `session_id` | string | yes | `structuredContent.sessionId` of the `execute_prompt` result |
+| `include_answers` | boolean | no | Also return what each tool call answered. Default false: answers can be large |
 
 ### `query_errors`
 

@@ -2,7 +2,6 @@
 // apra-fleet workflow pr-reviewer: reviews one pull request and writes the result to a file.
 // It posts nothing: see service/ for the part that talks to GitHub.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
@@ -10,7 +9,7 @@ import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
 import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
-import { SessionLedger } from './sessions.mjs';
+import { SessionLedger, sessionReader } from './sessions.mjs';
 import { checkTools, createSteps } from './review.mjs';
 import { readConfig } from './config.mjs';
 import { MAX_PARALLEL, reviewPullRequest } from './stages.mjs';
@@ -29,7 +28,6 @@ if (values.help || !values.config || !values.request || !values.result) {
 const log = (msg) => console.log(`[${new Date().toISOString()}] ${msg}`);
 const config = readConfig(values.config);
 const request = JSON.parse(fs.readFileSync(values.request, 'utf8'));
-const projectsDir = config.projectsDir ?? path.join(os.homedir(), '.claude', 'projects');
 const out = path.join(config.reviewsDir, String(request.id));
 
 function buildIndex(folder) {
@@ -74,7 +72,7 @@ try {
     const { agent, parallel } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
-        projectsDir, limitMinutes: config.limitMinutes, log,
+        readSession: sessionReader(fleetApi), limitMinutes: config.limitMinutes, log,
     });
     for (const { member, folder } of members) {
         const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe });
