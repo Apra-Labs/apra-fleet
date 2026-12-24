@@ -135,7 +135,7 @@ const GOOD = {
 let sessionNumber = 0;
 const ajv = new Ajv({ strict: false }); // one for all calls, like the workflow engine
 /** A member that writes the same records as the real one. */
-function fakeMember({ answers, tools = GOOD, ids = null }) {
+function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
     const projectsDir = path.join(tmp, 'projects'); fs.mkdirSync(path.join(projectsDir, 'p'), { recursive: true });
     const calls = [];
     const agent = async (prompt, opts) => {
@@ -155,7 +155,7 @@ function fakeMember({ answers, tools = GOOD, ids = null }) {
         if (a instanceof Error) throw a.reason ? Object.assign(a, { details: { reason: a.reason, sessionId: id } }) : a;
         return a;
     };
-    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes: 60 });
+    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), projectsDir, limitMinutes });
     return { calls, steps };
 }
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
@@ -267,6 +267,11 @@ describe('pr-reviewer stages', () => {
         const t = team({ 'pr-part-reviewer': part([], { openQuestions: ['Who calls f?'] }), 'pr-checker': { verdicts: [], answers: [{ number: 1, answer: 'Only g does' }] } });
         await t.review();
         assert.match(t.calls.at(-1).prompt, /Who calls f\?[\s\S]*Only g does/);
+    });
+    test('a part has no time limit of its own: only silence stops it, or the end of the whole review', async () => {
+        const t = team({}, { limitMinutes: 720 }); await t.review();
+        const { max_total_s: total, timeout_s: silence } = t.calls[0].opts;
+        assert.ok(total > 8 * 3600, String(total)); assert.equal(silence, 2700);
     });
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
         const t = team({

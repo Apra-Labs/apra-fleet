@@ -73,7 +73,7 @@ try {
     const { agent, parallel } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
-        projectsDir, limitMinutes: config.limitMinutes ?? 360, log,
+        projectsDir, limitMinutes: config.limitMinutes ?? 720, log,
     });
     for (const { member, folder } of members) {
         const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe });

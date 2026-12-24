@@ -4,12 +4,11 @@ import path from 'node:path';
 import { loadSchemaFileFrom, resolveSchemasDir, wrapUntrustedBlock } from '../fleet-sprint/contracts.mjs';
 import { SessionError, assertNewSession, forbiddenCalls, readSession, toolProblems, toolSummary } from './sessions.mjs';
 
-const MAX_TURNS = 300;
+const MAX_TURNS = 1000; // stops only a session that goes in circles
 const SILENCE_S = 2700; // a session that does nothing for this long is stuck; the fleet server stops it
-const STEP_S = 5400; // the most that one step may take
 // Of each step, kept free for handing in the answer when the time is up. Writing a whole review can take
 // a slow model many minutes; a list of verdicts is short.
-export const WRAP_UP_S = { review: 600, part: 400, check: 240 };
+export const WRAP_UP_S = { review: 1200, part: 1200, check: 600 };
 const OUT_OF_ROOM = new Set(['max_total_time', 'max_turns_exhausted']);
 
 const schemas = new Map();
@@ -33,7 +32,7 @@ export function createSteps({ agent, ledger, projectsDir, limitMinutes, log = ()
     const secondsLeft = () => Math.floor(limitMinutes * 60 - (now() - start) / 1000);
 
     async function step(role, label, prompt, { member, schema, keepFree = 0, wrapUp = 0 }) {
-        const left = Math.min(STEP_S, secondsLeft() - keepFree);
+        const left = secondsLeft() - keepFree;
         if (left < 60) throw new Error(`the review did not finish within ${limitMinutes} minutes`);
         const begunAt = now();
         const ids = [];

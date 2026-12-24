@@ -31,7 +31,7 @@ function review(id) {
         const child = spawn(config.fleetCommand, ['workflow', 'pr-reviewer', '--config', configFile, '--request', path.join(config.requestsDir, `${id}.json`), '--result', resultOf(id)],
             { stdio: ['ignore', logFile, logFile] });
         // The workflow stops itself at its limit. This is for one that hangs.
-        const timer = setTimeout(() => child.kill('SIGKILL'), ((config.limitMinutes ?? 360) + 20) * 60 * 1000);
+        const timer = setTimeout(() => child.kill('SIGKILL'), ((config.limitMinutes ?? 720) + 20) * 60 * 1000);
         const end = (why) => { clearTimeout(timer); fs.closeSync(logFile); resolve(why); };
         child.on('error', (err) => end(`could not start: ${err.message}`));
         child.on('close', (code, signal) => end(`ended without a result (${signal ?? `code ${code}`})`));
