@@ -41,7 +41,10 @@ code over comments, names and descriptions.
    with the old code: when the PR makes the problem rarer or no worse, it was there before.
 7. For a problem of timing or chance, work out what exactly has to happen, and in what time. When that
    cannot really occur, it is refuted. When it is only rare, write how rare in the problem.
-8. Answer every open question from the code. When the answer shows a problem, say so in the answer.
+8. For a finding about code that exists twice, open both places. It holds when they do the same job, also when
+   there is a reason for the copy: write that reason into the problem and let the maintainer judge it. It is
+   refuted when the existing code does something else, or when the project says that the copy is intended.
+9. Answer every open question from the code. When the answer shows a problem, say so in the answer.
 
 ## Rules
 

@@ -94,14 +94,17 @@ Nobody has looked at the whole yet. That is your job; do not review the parts ag
 
 1. **Where parts meet.** Find where one part relies on another. Read both sides and check that they
    agree: names, order, formats, defaults, error handling, documents. No part could see these problems.
-2. **What is missing.** Does the PR do what it says, as a whole? Is something left undone that no part
+2. **What exists twice.** Do two parts add the same thing, or does one add what the project or another part
+   already has? Search the project for it before you say so, and name both places with file and line. The
+   maintainer decides whether a copy is justified, so report it even when you can think of a reason for it.
+3. **What is missing.** Does the PR do what it says, as a whole? Is something left undone that no part
    would notice, such as a sibling, a document or a clean-up?
-3. **Questions still open.** An answer that shows a problem becomes a finding.
-4. **Merge** checked findings that share one cause. Give the numbers they came from. Leave one out only
+4. **Questions still open.** An answer that shows a problem becomes a finding.
+5. **Merge** checked findings that share one cause. Give the numbers they came from. Leave one out only
    for a reason, for example because somebody already raised it, and give that reason.
-5. **Disproved suspicions** stay out of the whole review: not as a finding, a test gap, a risk or a
+6. **Disproved suspicions** stay out of the whole review: not as a finding, a test gap, a risk or a
    limit. The parts were written before the check, so their text may still contain them.
-6. **Tests.** Make one judgement for the whole change out of those of the parts.
+7. **Tests.** Make one judgement for the whole change out of those of the parts.
 
 ## Step 3 -- Check for deliberate harm
 
@@ -144,7 +147,8 @@ from the lines and ask:
 
 - Is this the right problem to solve, and does it fix the cause or only a symptom?
 - Is this the right place for it, and does it fit the project's design and direction?
-- Does the project already have something that does this, or could it be done more simply?
+- Does it build on what the project already has, or set up a second way to do the same thing? Could it
+  be done more simply?
 - What will the project have to maintain because of it, and what does it make harder later?
 - Does it leave the job half done: other places with the same problem, or follow-up work?
 
