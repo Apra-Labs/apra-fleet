@@ -1,6 +1,7 @@
 // Test lanes: the one place that decides which test files a run selects.
 //
-//   core (default)  every pull request and merge-queue run.
+//   core (default)  every pull request and merge-queue run (CI: Linux and
+//                   Windows; macOS runs after the merge, in the full lane).
 //   full            every push to main, a release tag, and workflow_dispatch:
 //                   every test file, on every OS (macOS on Intel), plus the
 //                   nightly Apple silicon run (macos-arm-nightly.yml).
