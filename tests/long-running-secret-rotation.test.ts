@@ -70,6 +70,14 @@ function decodeEncoded(cmd: string): string {
   return m ? Buffer.from(m[1], 'base64').toString('utf16le') : '';
 }
 
+/** Moves only Date forward, so a lifetime ends without a real wait and cannot
+ *  end early on a slow machine. Undone by afterEach. */
+function advanceClock(ms: number): void {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(now + ms);
+}
+
 let seq = 0;
 function uniqueName(): string {
   seq += 1;
@@ -156,6 +164,7 @@ describe('long_running task + secret rotation: loud warning through the real too
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     // Scenario 7: the leak check runs after EVERY scenario.
     for (const t of seenTexts) assertNoLeak(t);
     assertNoLeak(consoleText.join('\n'));
@@ -235,10 +244,11 @@ describe('long_running task + secret rotation: loud warning through the real too
 
   it('5. expired secret -> reported expired, and monitor_task does NOT delete the entry', async () => {
     const name = uniqueName();
-    credentialSet(name, OLD, true, 'allow', '*', 0.3);
+    credentialSet(name, OLD, true, 'allow', '*', 600);
     const member = addMember('linux');
     const taskId = await launch(member.id, name);
-    await new Promise(r => setTimeout(r, 400));
+    expect(await monitor(member.id, taskId)).not.toHaveProperty('secretChanges');
+    advanceClock(601_000);
 
     const r = await monitor(member.id, taskId);
     expect(r.secretChanges).toEqual([{ name, change: 'expired' }]);
@@ -313,8 +323,8 @@ describe('long_running task + secret rotation: loud warning through the real too
     const name = uniqueName();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lr-live-'));
     const js = path.join(dir, 'mint.js');
-    // A fresh token on every run, valid for 1.5 s.
-    fs.writeFileSync(js, `process.stdout.write(JSON.stringify({ token: 'dummy-live-' + Math.random().toString(36).slice(2), expires_at: new Date(Date.now() + 1500).toISOString() }));`);
+    // A fresh token on every run, valid for 10 minutes.
+    fs.writeFileSync(js, `process.stdout.write(JSON.stringify({ token: 'dummy-live-' + Math.random().toString(36).slice(2), expires_at: new Date(Date.now() + 600000).toISOString() }));`);
     resetLiveTokenCache();
     saveLiveSecret(prepareLiveSecret(name, { program: process.execPath, args: [js], env: [] }));
     try {
@@ -325,7 +335,7 @@ describe('long_running task + secret rotation: loud warning through the real too
       expect(fresh.secretChanges).toBeUndefined();
       expect(fresh.secretWarning).toBeUndefined();
 
-      await new Promise(r => setTimeout(r, 1700));
+      advanceClock(601_000);
       const later = await monitor(member.id, taskId);
       expect(later.secretChanges).toEqual([{ name, change: 'expired', live: true }]);
       const w = String(later.secretWarning);

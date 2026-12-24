@@ -89,16 +89,15 @@ const defaultSleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 /**
  * Probe remote PID liveness over a FRESH short exec -- deliberately NOT the
  * channel that just resolved, which is exactly the thing whose verdict is in
- * doubt. Conservative on ambiguity, like isPidAlive(): only an explicit DEAD
- * marker counts as dead; a failed/garbled probe is reported as alive so the
- * caller waits rather than declaring a false failure.
+ * doubt. Only an explicit marker is an answer: a probe that times out, fails or
+ * returns nothing readable is 'unknown', and the caller decides what that means.
  */
-export async function isRemoteProcessAlive(
+export async function probeRemoteProcess(
   strategy: AgentStrategy,
   pid: number,
   os: RemoteOS = 'linux',
   shell?: MemberShell,
-): Promise<boolean> {
+): Promise<'alive' | 'dead' | 'unknown'> {
   try {
     // A Windows member's FLEET_PID is a WINDOWS pid whatever its shell (a Git
     // Bash member records /proc/<msys-pid>/winpid), and `kill -0` only
@@ -110,15 +109,26 @@ export async function isRemoteProcessAlive(
       : wrapPowerShellEncoded(`if (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { echo ALIVE } else { echo DEAD }`);
     const res = await strategy.execCommand(cmd, PROBE_TIMEOUT_MS);
     const out = (res.stdout || '').trim();
-    if (/\bDEAD\b/.test(out)) return false;
-    if (/\bALIVE\b/.test(out)) return true;
-    return false;
+    if (/\bDEAD\b/.test(out)) return 'dead';
+    if (/\bALIVE\b/.test(out)) return 'alive';
+    return 'unknown';
   } catch {
-    // Probe itself failed (transport hiccup) -- do not fabricate a verdict in
-    // either direction; treat as dead so the caller falls back to today's
-    // behavior instead of waiting on an unverifiable pid.
-    return false;
+    return 'unknown';
   }
+}
+
+/**
+ * Orphan recovery's reading of probeRemoteProcess: 'unknown' counts as not
+ * alive, so recovery ends instead of waiting on a pid it cannot check. Never
+ * use it to decide that a run is over -- see findDeadLockPid.
+ */
+export async function isRemoteProcessAlive(
+  strategy: AgentStrategy,
+  pid: number,
+  os: RemoteOS = 'linux',
+  shell?: MemberShell,
+): Promise<boolean> {
+  return (await probeRemoteProcess(strategy, pid, os, shell)) === 'alive';
 }
 
 /** Read the durable per-invocation output file back over a fresh exec. */

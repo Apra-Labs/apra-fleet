@@ -6,7 +6,7 @@ import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult } from '../types.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { verifyHostKey, replaceKnownHost, HostKeyMismatchError } from './known-hosts.js';
-import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { clearStoredPidIf, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -453,7 +453,6 @@ export async function execCommand(
           if (m) {
             const pid = parseInt(m[1], 10);
             capturedPid = pid;
-            setStoredPid(agent.id, pid);
             onPidCaptured?.(pid);
             chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
             pidExtracted = true;
@@ -488,7 +487,7 @@ export async function execCommand(
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(agent.id);
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         if (stdoutSpillPath) {
@@ -553,7 +552,7 @@ export async function execCommand(
       }
 
       stream.on('error', (err: Error) => {
-        clearStoredPid(agent.id);
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         try { stream.close(); } catch { /* best-effort */ }

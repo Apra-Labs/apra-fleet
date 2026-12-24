@@ -7,7 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult, TransferResult } from '../types.js';
 import { getOsCommands } from '../os/index.js';
-import { getAgentOS, getAgentShell, setStoredPid, clearStoredPid } from '../utils/agent-helpers.js';
+import { getAgentOS, getAgentShell, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
@@ -348,7 +348,6 @@ class LocalStrategy implements AgentStrategy {
           if (m) {
             const pid = parseInt(m[1], 10);
             capturedPid = pid;
-            setStoredPid(this.agent.id, pid);
             onPidCaptured?.(pid);
             chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
             pidExtracted = true;
@@ -383,7 +382,7 @@ class LocalStrategy implements AgentStrategy {
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(this.agent.id);
+        clearStoredPidIf(this.agent.id, capturedPid);
         const stdoutTail = stdoutDecoder.end();
         const stderrTail = stderrDecoder.end();
         if (stdoutTail) {
@@ -470,7 +469,7 @@ class LocalStrategy implements AgentStrategy {
       }
 
       child.on('error', (err) => {
-        clearStoredPid(this.agent.id);
+        clearStoredPidIf(this.agent.id, capturedPid);
         settle(() => reject(err));
       });
 

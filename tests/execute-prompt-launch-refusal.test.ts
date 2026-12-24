@@ -159,7 +159,7 @@ describe('execute_prompt never launches after a stop, cancel or stall', () => {
     let finish!: (r: SSHExecResult) => void;
     onLaunch((onPid) => new Promise((resolve) => {
       finish = resolve;
-      report = () => { setStoredPid(memberId, 7777); onPid(7777); };
+      report = () => onPid(7777);
     }));
     const p = run();
     await vi.advanceTimersByTimeAsync(0);

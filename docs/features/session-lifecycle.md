@@ -57,7 +57,11 @@ PIDs are stored in a `Map<string, number>` keyed by agent ID, scoped to the flee
 _activePids: Map<agentId -> pid>
 ```
 
-Three operations: `getStoredPid`, `setStoredPid`, `clearStoredPid`.
+The stored PID is always that of the member's `execute_prompt` run. `stop_prompt`, a cancel, the stall kill, the kill before a retry, the busy check and `member_detail` all act on it, so:
+
+- **Only `execute_prompt` sets it** (`setStoredPid`), when its CLI reports its PID, and only while that run holds the member. A run that was stopped, cancelled, stalled or superseded and reports its PID late has that process killed; the PID is not stored.
+- **The end of a process clears it only if it is that process** (`clearStoredPidIf`, called by both `execCommand` implementations). Another command, a probe, an earlier attempt or an older run that ends leaves it alone.
+- **Every other command keeps the PID it captured to itself.** Its timeout kill, and the cancel of an `execute_command`, use that PID.
 
 ### Why in-memory, not persisted
 
@@ -112,7 +116,7 @@ Callers that set only `timeout_s` behave identically to before (activity-based k
 
 ## Cancellation via `stop_prompt`
 
-`stop_prompt` kills the LLM process running **on the member machine** (the process tracked in the PID registry) and clears the PID store. It does not directly terminate the local Claude Code background agent that dispatched the work.
+`stop_prompt` kills the LLM process running **on the member machine** (the process tracked in the PID registry) and clears the PID store. It never kills an `execute_command`. It does not directly terminate the local Claude Code background agent that dispatched the work.
 
 Always call `TaskStop` on the dispatching background agent **after** calling `stop_prompt`.
 

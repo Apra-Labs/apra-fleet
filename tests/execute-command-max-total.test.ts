@@ -15,6 +15,7 @@ import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './t
 import { addAgent } from '../src/services/registry.js';
 import { executeCommand, executeCommandSchema } from '../src/tools/execute-command.js';
 import type { ExecuteCommandResult } from '../src/tools/execute-command.js';
+import { waitUntil } from './helpers/wait-until.js';
 
 const { execSpy } = vi.hoisted(() => ({ execSpy: vi.fn() }));
 
@@ -94,8 +95,8 @@ describe('execute_command max_total_s', () => {
     // The killed command's process is gone.
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     expect(Number.isInteger(pid) && pid > 0).toBe(true);
-    await new Promise(r => setTimeout(r, 500));
-    expect(pidAlive(pid)).toBe(false);
+    // Well before the ~30s at which the loop would end by itself.
+    await waitUntil(() => !pidAlive(pid), `the killed shell ${pid} exiting`, 10_000);
   }, 30_000);
 
   it.skipIf(isWindows)('timeout_s alone is inactivity-only: a command that keeps printing is not killed by it', async () => {

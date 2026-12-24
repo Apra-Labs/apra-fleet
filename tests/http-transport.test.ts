@@ -20,6 +20,7 @@ import path from 'node:path';
 import { MEMBER_SECRET_HEADER, getOrCreateMemberAccessSecret } from '../src/services/member-access-secret.js';
 import { reportStatus, reportStatusSchema } from '../src/tools/report-status.js';
 import { getActiveLogFile, shortSid } from '../src/utils/log-helpers.js';
+import { trackSseStreams, waitUntil } from './helpers/wait-until.js';
 
 function noop(_server: McpServer): void {
   // no tools registered in these tests
@@ -149,11 +150,7 @@ describe('(c) event bus broadcasts to all sessions', () => {
     const handle = await createHttpTransport({ registerTools: noop, preferredPort: 0 });
     handles.push(handle);
 
-    // Track GET /mcp requests (standalone SSE streams from clients)
-    let sseGetCount = 0;
-    handle.httpServer.on('request', (req) => {
-      if (req.method === 'GET' && req.url === '/mcp') sseGetCount++;
-    });
+    const streams = trackSseStreams(handle.httpServer);
 
     const c1 = makeClient(handle.port);
     const c2 = makeClient(handle.port);
@@ -174,22 +171,20 @@ describe('(c) event bus broadcasts to all sessions', () => {
       c2.connect(makeTransport(handle.port)),
     ]);
 
-    // Wait for both standalone GET SSE streams to be established
-    const deadline = Date.now() + 3000;
-    while (sseGetCount < 2 && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    expect(sseGetCount).toBeGreaterThanOrEqual(2);
+    await streams.waitForOpen(2);
 
+    // The second event marks the end: each stream is ordered, so once it is in,
+    // every copy of the first one has arrived too.
     fleetEvents.emit('credential:stored', { name: 'my-cred' });
+    fleetEvents.emit('credential:stored', { name: 'last' });
 
-    // Allow notification to propagate
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    expect(received1).toHaveLength(1);
-    expect(received2).toHaveLength(1);
-    expect((received1[0] as { event: string }).event).toBe('credential:stored');
-    expect((received2[0] as { event: string }).event).toBe('credential:stored');
+    for (const received of [received1, received2]) {
+      await waitUntil(() => received.some((d) => (d as { name: string }).name === 'last'), 'the last event reaching each client');
+      expect(received).toEqual([
+        { event: 'credential:stored', name: 'my-cred' },
+        { event: 'credential:stored', name: 'last' },
+      ]);
+    }
   });
 });
 

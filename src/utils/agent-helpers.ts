@@ -139,6 +139,10 @@ export function checkVcsTokenExpiry(agent: Agent, now: Date = new Date()): strin
 // In-memory PID store — transient, lives only for the server process lifetime.
 // PIDs are OS-level resources; persisting them to disk would leave stale entries
 // across restarts, so an in-memory map is the right storage layer here.
+// The slot holds the pid of the member's execute_prompt run and nothing else:
+// stop_prompt, cancel, the stall kill, the pre-retry kill, the busy check and
+// member_detail all act on it. Only execute_prompt sets it; every other exec
+// keeps the pid it captured to itself.
 const _activePids = new Map<string, number>();
 
 /** Return the stored PID for an agent, or undefined if none is recorded. */
@@ -146,14 +150,23 @@ export function getStoredPid(agentId: string): number | undefined {
   return _activePids.get(agentId);
 }
 
-/** Record the active PID for an agent (called after the process is spawned). */
+/** Record the PID of the member's execute_prompt run. Only execute_prompt may call this. */
 export function setStoredPid(agentId: string, pid: number): void {
   _activePids.set(agentId, pid);
 }
 
-/** Remove the stored PID for an agent (called after kill or successful completion). */
+/** Remove the stored PID for an agent, whichever it is. When a process ends, use clearStoredPidIf. */
 export function clearStoredPid(agentId: string): void {
   _activePids.delete(agentId);
+}
+
+/**
+ * Remove the stored PID only if it is `pid`: the process that ended may not be
+ * the one stored (another command, or an earlier attempt or run). `pid` is
+ * undefined for a process that never reported one, which clears nothing.
+ */
+export function clearStoredPidIf(agentId: string, pid: number | undefined): void {
+  if (pid !== undefined && _activePids.get(agentId) === pid) _activePids.delete(agentId);
 }
 
 /**
