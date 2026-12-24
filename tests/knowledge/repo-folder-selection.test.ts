@@ -107,9 +107,9 @@ beforeAll(() => {
 afterAll(() => {
   restoreRegistry();
   if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
-});
+}, GIT_HEAVY_TIMEOUT_MS);
 
-describe('selectRepoFolder: accepted folders', () => {
+describe('selectRepoFolder: accepted folders', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it.each([
     ['relative', () => 'widgets', 'widgets'],
     ['absolute', () => path.join(parent, 'widgets'), 'widgets'],
@@ -123,7 +123,7 @@ describe('selectRepoFolder: accepted folders', () => {
   });
 });
 
-describe('selectRepoFolder: refused folders', () => {
+describe('selectRepoFolder: refused folders', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it.each([
     ['escape', () => '../outside', 'E-REPO-FOLDER-INVALID'],
     ['absolute outside', () => outside, 'E-REPO-FOLDER-INVALID'],
@@ -183,7 +183,7 @@ describe('selectRepoFolder: refused folders', () => {
   });
 });
 
-describe('selectRepoFolder: repositories inside repositories', () => {
+describe('selectRepoFolder: repositories inside repositories', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a parent that is an origin-less repository still reaches a child repository', () => {
     const nest = gitRepo(path.join(scratch, 'nest'));
     const inner = gitRepo(path.join(nest, 'inner'), 'https://example.test/inner.git');
@@ -214,7 +214,7 @@ describe('selectRepoFolder: repositories inside repositories', () => {
   });
 });
 
-describe('kb (self) and code (self) resolution with a requested folder', () => {
+describe('kb (self) and code (self) resolution with a requested folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('through resolveSelfAnchor: the requested folder wins over the first root, and omitting it returns the first root as before', () => {
     const gadgets = path.join(parent, 'gadgets');
     const roots = rootsOf(gadgets, parent);
