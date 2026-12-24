@@ -49,6 +49,9 @@ concluding they are unavailable. If one fails, go on without it and use text sea
    refuted when the existing code does something else, or when the project says that the copy is intended.
 9. Answer every open question from the code. When the answer shows a problem, say so in the answer.
 
+Stop looking as soon as nothing more could change the verdict. Do not count, measure or prove a detail that no
+finding and no question depends on. When a detail in the text cannot be settled quickly, leave it out of the text.
+
 ## Rules
 
 - No shell loops: every lookup is its own separate tool call. Wait for its result before the next one
