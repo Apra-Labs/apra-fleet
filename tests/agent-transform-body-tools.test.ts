@@ -186,7 +186,9 @@ describe('the Claude path is not regressed by the conditional mechanism', () => 
     }
   );
 
-  it.each(ROLE_PROMPTS.map(r => [r.role, r.content] as const))(
+  // These steps of the pr-reviewer workflow have no KB step: one sorts file names, two judge from the code.
+  const NO_KB_STEP = ['pr-checker', 'pr-file-grouper', 'pr-merge-checker'];
+  it.each(ROLE_PROMPTS.filter(r => !NO_KB_STEP.includes(r.role)).map(r => [r.role, r.content] as const))(
     '%s still tells the Claude agent to load the KB tools, and still names them',
     (role, content) => {
       const output = transformAgentForClaude(content, `${role}.md`);

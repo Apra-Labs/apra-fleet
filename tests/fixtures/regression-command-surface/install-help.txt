@@ -36,7 +36,8 @@ Options:
                           Fails with E-MEMBER-AUTOSTART if the auto-start cannot be registered.
   --workflows <mode>      Which workflow assets to install: all (default) or none. Installs
                           ~/.apra-fleet/node_modules (workflow runtime), /schemas (agent role
-                          schemas), and /workflows/{fleet-sprint,hello-world} (built-in workflows).
+                          schemas), and /workflows/{fleet-sprint,hello-world,pr-reviewer}
+                          (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
