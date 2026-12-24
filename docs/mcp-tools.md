@@ -82,15 +82,22 @@ folder holding several repositories.
 opened (via `roots/list`). Fleet validates that it lies inside an opened root
 (accounting for symlinks) and is a git repository.
 
-**Error codes:**
-- `E-REPO-FOLDER-INVALID` -- folder missing, outside opened roots, ambiguous
-  between roots, or only belongs to a repository around the root.
-- `E-REPO-FOLDER-UNSUPPORTED` -- the named tool does not accept this input, or
-  the session is a member session.
-- `E-SELF-NOT-A-REPO` -- the resolved folder is not in a git repository.
-- `E-SELF-NO-REMOTE` (kb only) -- the repository has no origin remote.
+**Result table:**
 
-**How paths are resolved:** all file paths in the same call are resolved relative
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative
 to the chosen repository's top level.
 
 **Reply line:** a successful call that passed `repo_folder` gains one extra text

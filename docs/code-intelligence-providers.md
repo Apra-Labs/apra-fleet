@@ -116,18 +116,25 @@ in turn; a path that exists under exactly one root is accepted; ambiguity
 (found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
 Links that lead outside the root are refused.
 
-**Error codes:**
-- `E-REPO-FOLDER-INVALID` -- folder missing, outside every opened root (including
-  via `..`, symlink escape, or network path), or ambiguous between roots.
-- `E-REPO-FOLDER-UNSUPPORTED` -- the session is a member session (member code
-  is the work folder only).
-- `E-SELF-NOT-A-REPO` -- the resolved folder is not in a git repository.
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
 
 Code tools allow repositories without an origin remote; `code_reindex` and
-`code_status` will work. Only `kb_*` tools require an origin.
+`code_status` work there. Only `kb_*` tools require an origin.
 
 **How paths are resolved:** all file paths in the same call (`files`, `source_files`,
-`source_file`) are resolved relative to the chosen repository's top level, not
+`source_file`, `session_files`, `file_path`) are resolved relative to the chosen repository's top level, not
 the opened folder.
 
 **Reply line:** a successful call that passed `repo_folder` gains one extra text
@@ -150,7 +157,8 @@ session opened, never for member sessions), validated out loud, and optional
 
 **Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
 a session in a plain parent folder that forgets `repo_folder` indexes the added
-repository, because fleet takes the first root with a code index. The
+repository, because code tools take the first root with an origin remote, else the first
+root in a git repository. The
 `Repository` line does not appear then (the input was left out), so a wrong pick
 is silent. This is today's behaviour and stays, since nothing changes without the
 input. The plugin's rule to always pass `repo_folder` from a parent folder is

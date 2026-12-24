@@ -657,10 +657,22 @@ choose the repository per call. Six kb tools and all nine code tools accept it.
 folder and refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
 
 **Validation:** the input must name a folder (absolute or relative to an opened
-folder) that exists, lies inside an opened root (resolved with `path.resolve` and
-`path.relative`, respecting case on Windows), and is a git repository. Links that
-lead outside the root are caught by comparing real paths (`fs.realpathSync.native`).
-Ambiguity (the path under two roots) or any check failure returns `E-REPO-FOLDER-INVALID`.
+folder) that exists and lies inside an opened root (resolved with `path.resolve`
+and `path.relative`, ignoring case on Windows). A subfolder of a repository is
+accepted and resolves to the repository top level. Links that lead outside the
+root are caught by comparing real paths (`fs.realpathSync.native`). Result table:
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
 
 **How it changes scope:** instead of using the first root with an origin (or the
 server folder when no roots qualify), the call is scoped to the requested
@@ -673,7 +685,7 @@ never reaches the remote knowledge server or code index provider.
 
 **Base case unchanged:** a session opened inside a single repository behaves
 exactly as before when the input is left out. When roots are offered and none
-qualifies, the same refusals apply (`E-SELF-NO-REPO`, `E-SELF-NO-REMOTE` for kb).
+qualifies, the same refusals apply (`E-SELF-NOT-A-REPO`, `E-SELF-NO-REMOTE` for kb).
 
 **KB and code from different repositories:** kb and code are still scoped to the
 same repository per call. A call cannot mix their scope: the second plane (code

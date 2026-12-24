@@ -214,16 +214,25 @@ in turn; a path that exists under exactly one root is accepted; ambiguity
 (found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
 Links that lead outside the root or to outside any root are refused.
 
-**Error codes:**
-- `E-REPO-FOLDER-INVALID` -- folder missing, outside every opened root (including
-  via `..`, symlink escape, or network path), ambiguous between roots, or only
-  belongs to a repository around the root (a plain subfolder, empty submodule, or
-  broken `.git` of a parent repo).
-- `E-REPO-FOLDER-UNSUPPORTED` -- the named tool does not accept this input, or the
-  session is a member session (member KB and code are the work folder only).
-- `E-SELF-NOT-A-REPO` -- the resolved folder is not in a git repository.
-- `E-SELF-NO-REMOTE` (kb tools only) -- the repository has no origin remote.
-  code tools allow repositories without origin.
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+`E-REPO-FOLDER-UNSUPPORTED` carries a different fix for each of its causes: a
+member session uses its registered work folder; a client with no usable roots
+must be opened inside the repository (or a folder containing it); the other 13
+kb tools do not take the input. `server.json` carries `kb_repo_folder: true`;
+there is no off switch.
 
 **How paths are resolved:** all file paths in the same call (`files`, `source_files`,
 `source_file`, `session_files`, `file_path`) are resolved relative to the chosen
