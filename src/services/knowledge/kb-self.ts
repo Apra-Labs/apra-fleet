@@ -26,7 +26,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { getSelfMemoSlot, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
+import { getRequestedRepoFolder, getSelfMemoSlot, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
+import { RepoFolderError, selectRepoFolder } from './repo-folder-selection.js';
 import { getAgent } from '../registry.js';
 import type { Agent } from '../../types.js';
 import { knownRepoRemoteUrl } from '../member-remote-url.js';
@@ -181,9 +182,17 @@ export interface SelfSession {
   rootWithoutOrigin?: boolean;
   /** FULL session only: the client roots this resolution saw. */
   roots?: SessionRoots;
+  /**
+   * FULL session only: true when the call asked for a repository folder
+   * (repo_folder) and `folder` is that repository's top level, as a real path
+   * (selectRepoFolder). Its origin is not checked yet: kb_* tools refuse a
+   * folder without one (resolveSelfAnchor), code_* tools do not need it.
+   */
+  requested?: boolean;
 }
 
-function hasOriginRemote(folder: string): boolean {
+/** True when `folder` has an origin remote. */
+export function hasOriginRemote(folder: string): boolean {
   return !!gitOut(folder, ['remote', 'get-url', 'origin']);
 }
 
@@ -195,7 +204,7 @@ function hasOriginRemote(folder: string): boolean {
  * symlinks, short names expanded and forward slashes), so it names the same
  * index and KB folder as before.
  */
-function rootRepoTopLevel(root: string): string | null {
+export function rootRepoTopLevel(root: string): string | null {
   const top = gitOut(root, ['rev-parse', '--show-toplevel'], { ceiling: false });
   if (!top) return null;
   try {
@@ -249,6 +258,8 @@ function selectFullSessionFolder(): SelfSession {
       'Retry the same call: each call asks the client again. If it keeps failing, restart the client or check that it answers roots/list.',
     );
   }
+  const requested = getRequestedRepoFolder();
+  if (requested !== undefined) return selectRequestedFolder(roots, requested);
   if (!roots || roots.offered.length === 0) {
     const cwd = process.cwd();
     // 'apra-fleet start' runs the server with its data dir as working folder
@@ -288,6 +299,26 @@ function selectFullSessionFolder(): SelfSession {
     `This is a FULL session (no member identity) and the client offered MCP roots, but none of them (${listForError(roots.folders)}) is in a git repository, so the session has no KB or code scope.`,
     `Open the client in a git repository with an origin remote (or add one as a root), or run 'git init' and 'git remote add origin <url>' in '${roots.folders[0]}'.`,
   );
+}
+
+/**
+ * A FULL session's call that asked for a repository folder: resolve it under
+ * the client roots (selectRepoFolder). Never falls back to the server working
+ * folder: without usable roots there is nothing to resolve it against.
+ */
+function selectRequestedFolder(roots: SessionRoots | undefined, requested: string): SelfSession {
+  if (!roots || roots.folders.length === 0) {
+    const why = !roots || roots.offered.length === 0
+      ? 'the client offered no MCP roots'
+      : `none of the client's MCP roots (${listForError(roots.offered)}) is a folder on this host`;
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-UNSUPPORTED',
+      `The call asked for the repository folder '${requested}', but ${why}, so there is no opened folder to resolve it under; the server's working folder was not used in its place.`,
+      'Open the client inside the repository (or in a folder that contains it) on this host, so it offers MCP roots.',
+    );
+  }
+  const folder = selectRepoFolder(roots.folders, requested);
+  return { folder, source: 'root', roots, requested: true };
 }
 
 /**
@@ -331,6 +362,17 @@ export function resolveSelfAnchor(): KbAnchor {
   const self = resolveSelfSession();
   const { agent, folder, memberLabel: label, memberId } = self;
   if (!agent) {
+    if (self.requested) {
+      if (!hasOriginRemote(folder)) {
+        throw new KbSelfError(
+          'E-SELF-NO-REMOTE',
+          folder,
+          `The requested repository folder '${folder}' has no origin remote, so it has no KB identity (code tools can still use it).`,
+          `Run 'git remote add origin <url>' in '${folder}', or pass the folder of a repository that has an origin remote.`,
+        );
+      }
+      return { folder };
+    }
     if (self.rootWithoutOrigin) {
       throw new KbSelfError(
         'E-SELF-NO-REMOTE',

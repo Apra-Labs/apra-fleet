@@ -108,6 +108,13 @@ interface ToolCallContext {
   /** Client roots of a FULL session; undefined when none were offered/fetched. */
   roots?: SessionRoots;
   /**
+   * The repository folder a FULL session's call asked for (repo_folder), as
+   * the caller wrote it; never set for a MEMBER session.
+   */
+  repoFolder?: string;
+  /** True when the running tool supports a requested repository folder. */
+  repoFolderSupported: boolean;
+  /**
    * Per-call memo for the (self) folder a FULL session resolves to, so kb and
    * code resolution inside one call probe the roots once and cannot diverge.
    * Owned by src/services/knowledge/kb-self.ts.
@@ -120,17 +127,40 @@ const toolCallContext = new AsyncLocalStorage<ToolCallContext>();
 /**
  * Run a tool handler with the calling session's member id (and whether that
  * member session carries the kb_maintainer grant) in context. `roots` carries
- * the client roots of a FULL session (ignored for a MEMBER session, whose
- * scope is always its registered work folder).
+ * the client roots of a FULL session and `repoFolder` the repository folder
+ * its call asked for (both ignored for a MEMBER session, whose scope is always
+ * its registered work folder). `repoFolderSupported` marks a tool that
+ * accepts a requested repository folder.
  */
 export function runWithSessionMember<T>(
   sessionMemberId: string | undefined,
   fn: () => T,
-  opts: { kbMaintainer?: boolean; roots?: SessionRoots } = {},
+  opts: { kbMaintainer?: boolean; roots?: SessionRoots; repoFolder?: string; repoFolderSupported?: boolean } = {},
 ): T {
-  const ctx: ToolCallContext = { sessionMemberId, kbMaintainer: opts.kbMaintainer === true };
+  const ctx: ToolCallContext = {
+    sessionMemberId,
+    kbMaintainer: opts.kbMaintainer === true,
+    repoFolderSupported: opts.repoFolderSupported === true,
+  };
   if (sessionMemberId === undefined && opts.roots !== undefined) ctx.roots = opts.roots;
+  if (sessionMemberId === undefined && opts.repoFolder !== undefined) ctx.repoFolder = opts.repoFolder;
   return toolCallContext.run(ctx, fn);
+}
+
+/**
+ * The repository folder the FULL session's running call asked for, exactly as
+ * written; undefined when none was asked for, for a MEMBER session and
+ * outside any tool call.
+ */
+export function getRequestedRepoFolder(): string | undefined {
+  const store = toolCallContext.getStore();
+  if (!store || store.sessionMemberId !== undefined) return undefined;
+  return store.repoFolder;
+}
+
+/** True when the running tool accepts a requested repository folder. */
+export function isRepoFolderSupported(): boolean {
+  return toolCallContext.getStore()?.repoFolderSupported === true;
 }
 
 /**
