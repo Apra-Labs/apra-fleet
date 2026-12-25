@@ -27,6 +27,7 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
+import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials } from './cloud-joined.js';
 import { logSafe, readRefusal } from './cloud-http.js';
 
@@ -51,7 +52,12 @@ export interface DeviceFacts {
   homeDir: string;
   agentVersion: string;
   llmProviders: { provider: string; version?: string }[];
+  /** What this device does in the cloud device sync (only with cloud.deviceSync on). */
+  attributes?: Record<string, string>;
 }
+
+/** This device reads a project's beads prefix (cloud-beads-sync.ts). */
+export const DEVICE_SYNC_ATTRIBUTES = Object.freeze({ beadsPrefix: '1' });
 
 export function mapPlatform(platform: NodeJS.Platform): DeviceOs | null {
   if (platform === 'win32') return 'windows';
@@ -69,7 +75,7 @@ function osUserName(): string {
 }
 
 /** Facts this device reports. Throws on an OS the cloud does not support. */
-export function collectDeviceFacts(): DeviceFacts {
+export function collectDeviceFacts(syncOn: () => boolean = cloudDeviceSyncSwitchOn): DeviceFacts {
   const mapped = mapPlatform(process.platform);
   if (!mapped) throw new Error(`unsupported OS "${process.platform}": the cloud accepts windows, macos or linux devices`);
   return {
@@ -81,6 +87,7 @@ export function collectDeviceFacts(): DeviceFacts {
     homeDir: os.homedir(),
     agentVersion: serverVersion.slice(0, 64),
     llmProviders: [],
+    ...(syncOn() ? { attributes: { ...DEVICE_SYNC_ATTRIBUTES } } : {}),
   };
 }
 
@@ -423,8 +430,9 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       let health: DeviceHealth | undefined;
       try { health = deps.collectHealth ? await deps.collectHealth() : undefined; } catch { health = undefined; }
 
-      // The shape an older, strict cloud accepts: facts with no provider list, nothing else.
-      const legacyFacts = facts ? { ...facts, llmProviders: [] } : undefined;
+      // The shape an older, strict cloud accepts: facts with no provider list and no attributes, nothing else.
+      const { attributes: _attributes, ...basicFacts } = facts ?? {} as DeviceFacts;
+      const legacyFacts = facts ? { ...basicFacts, llmProviders: [] } : undefined;
       const legacyJson = legacyFacts ? JSON.stringify(legacyFacts) : null;
       const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
 

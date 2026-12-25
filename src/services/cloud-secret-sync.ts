@@ -48,6 +48,7 @@
  *    goes there.
  *  - pooled and live kinds are listed but not resolved (RESOLVABLE_KINDS).
  */
+import os from 'node:os';
 import type { DeviceCredentials } from './cloud-device.js';
 import { readDeviceCredentials } from './cloud-device.js';
 import {
@@ -68,6 +69,7 @@ import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
+import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import { getStrategy } from './strategy.js';
 import { sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
@@ -629,6 +631,30 @@ export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: st
   };
 }
 
+/**
+ * The backlog snapshots with the sprint views beside them. The views are
+ * optional: when their module does not load or throws, one line is logged and
+ * the snapshots go on.
+ */
+export async function withSprintViews(
+  views: (refreshProjects: () => void) => Promise<CloudSprintSync>,
+  beads: (onProjects: CloudSprintSync['projects']) => CloudBeadsSync,
+  log: (msg: string) => void,
+): Promise<CloudBeadsSync> {
+  let sprints: CloudSprintSync | null = null;
+  let sync: CloudBeadsSync | null = null;
+  try { sprints = await views(() => sync?.detect()); } catch (err: any) {
+    log(`cloud sprints: the sprint views could not load (${err?.message ?? String(err)}); no sprint is shown in the cloud until the server restarts with them working. Secrets and backlog snapshots are not affected.`);
+  }
+  const real = sync = beads((list, seq) => sprints?.projects(list, seq));
+  return {
+    hint: (seq) => real.hint(seq),
+    detect: () => real.detect(),
+    stop: () => { try { sprints?.stop(); } catch { /* the snapshots stop either way */ } real.stop(); },
+    idle: () => real.idle(),
+  };
+}
+
 /** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
 export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
   let values: string[] = [];
@@ -641,7 +667,23 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
     const { beadsMemberRunner, createCloudBeadsSync } = await import('./cloud-beads-sync.js');
-    return createCloudBeadsSync({
+    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
+    return withSprintViews(async (refreshProjects) => {
+      const [{ createCloudSprintSync }, { readSupervisorLiveness }] = await Promise.all([import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js')]);
+      return createCloudSprintSync({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: readDeviceCredentials,
+        log,
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        supervisorPort: () => { const l = readSupervisorLiveness(); return l.state === 'up' ? l.port ?? null : null; },
+        secretValues,
+        secretsReady: () => secrets.complete,
+        userName: () => { try { return os.userInfo().username; } catch { return null; } },
+        refreshProjects,
+      });
+    }, (onProjects) => createCloudBeadsSync({
+      onProjects,
       fetch: (...a) => globalThis.fetch(...a),
       readCredentials: readDeviceCredentials,
       log,
@@ -651,10 +693,10 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       // bd runs in the member's work folder through the member's own shell
       // (POSIX or PowerShell, local or remote), with fixed arguments only.
       runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
-      secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
+      secretValues,
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
-    });
+    }), log);
   }, log),
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),

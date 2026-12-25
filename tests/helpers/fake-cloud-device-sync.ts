@@ -87,6 +87,10 @@ export interface FakeCloud {
   setHealthWsUrl: (url: string | undefined) => void;
   /** The workspace lock (device writes answer 403 workspace_locked while true). */
   setLocked: (locked: boolean) => void;
+  /** What bootstrap reports as workspace.deviceWrites instead of the lock ('absent': the field is left out). */
+  setReportedLock: (v: unknown) => void;
+  /** Runs after each bootstrap reply was built. */
+  onBootstrapRead: (fn: () => void) => void;
   /** A secret a device creates is left out of the next `pulls` manifest pulls (index lag). */
   setManifestLag: (pulls: number) => void;
   /** The manifest leaves out networkPolicy, deviceLinked and members (an older cloud). */
@@ -143,6 +147,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   let healthWsUrl: string | undefined;
   const sockets = new Set<WebSocket>();
   let locked = false;
+  let reportedLock: unknown;
+  let bootstrapRead: () => void = () => {};
   let lag = 0;
   let legacyManifest = false;
   const visibleAfter = new Map<string, number>();
@@ -173,7 +179,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
         json(res, (fault as { status: number }).status, { error: { code: 'internal' } });
         return;
       }
-      json(res, 200, { workspace: { id: FAKE_WS }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1, isDefault: m.isDefault === true, llmProvider: m.llmProvider ?? 'none' })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
+      json(res, 200, { workspace: { id: FAKE_WS, ...(reportedLock === 'absent' ? {} : { deviceWrites: reportedLock ?? { unlocked: !locked, until: null } }) }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1, isDefault: m.isDefault === true, llmProvider: m.llmProvider ?? 'none' })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
+      bootstrapRead();
       return;
     }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
@@ -345,6 +352,8 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     closeOnAccept: (on) => { closeAtOnce = on; },
     setHealthWsUrl: (u) => { healthWsUrl = u; },
     setLocked: (l) => { locked = l; },
+    setReportedLock: (v) => { reportedLock = v; },
+    onBootstrapRead: (fn) => { bootstrapRead = fn; },
     setManifestLag: (n) => { lag = n; },
     setCommandKeys: (k) => { commandKeys = k; },
     setLegacyManifest: (on) => { legacyManifest = on; },

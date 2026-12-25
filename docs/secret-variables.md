@@ -204,8 +204,40 @@ the switch off, is not affected by any failure in the cloud code.
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
   The first export waits for the first complete pull of the cloud secrets. bd must match the
   pinned version. A request for a new backlog (seed) is not run by this version: it is reported
-  as `unsupported`. If the snapshot code cannot load, only the snapshots stop (one fleet log
+  as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
+  reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
+  else bd prints; join and heartbeat facts say that this device does so
+  (`attributes.beadsPrefix`). If another project already has the prefix, or bd has none that is
+  usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
+  prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
+- Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
+  user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
+  project this device supervises has a known prefix or a sprint already shown has not ended). It
+  sends a sprint that it saw running and whose backlog is that of exactly one such project: the same
+  prefix AND the same git repository. The sprint's beads `sync.remote` (else the git remote of its
+  checkout) is compared with the project's backlog repository, in any of the ssh and https
+  spellings. With no match, or when one of the two is not known, nothing of the sprint is sent and
+  the fleet log says why once. A small state row goes on a change (at most every 15 seconds, and
+  every 5 minutes without one) and the details at most every 60 seconds.
+  - Sent: the state, step, cycle, times, cost, branch names, goal, result and pull request link; ids,
+    titles, types, priorities, states, dependencies and order of the beads, and the ids the sprint
+    was started with; per prompt its member, model tier, role, duration, tokens, cost, outcome and
+    length of the reply; that a prompt or a command failed, when and on which member; open questions
+    with their options, recommendation and recorded answer; member names (also of members on other
+    machines), their LLM provider and what to fix on them; how often knowledge and code tools were
+    used.
+  - Titles, names and questions go through the same best-effort replacement as a snapshot, and e-mail
+    addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
+    text that was cut, the last word is left out, and so is an end that is the beginning of a known
+    secret (from 6 characters on).
+  - Never sent: prompts, replies, notes, commands, logs, error texts, bead descriptions, file contents
+    and work folders. A streak is shown as given out as a whole, never which bead in it is being
+    worked on.
+  - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
+    cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
+    supervisor runs any more. A sprint and the supervisor never wait for this, and a failure of it
+    costs the sprint views only.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
@@ -243,8 +275,12 @@ the switch off, is not affected by any failure in the cloud code.
 
 With the same two conditions, the server also uploads this device's local secrets, members and
 repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull; a locked workspace refuses the first write, everything stays local, and
-the next pull tries again.
+It tries after each pull; while the workspace is locked everything stays local, and the next pull
+tries again. A secret value is never sent to a locked workspace: each pass that has one to send
+first reads from the workspace whether it is unlocked and until when, and reads it again before a
+value when the answer is older than 5 seconds. If the cloud does not say, or it cannot be read, that
+counts as locked and the fleet log says so once. A lock set in those few seconds is noticed by the
+cloud, which refuses the write and stores nothing.
 
 - Persistent static secrets upload with their network policy, allowed members and expiry. The
   local copy is then removed, but only after the cloud copy was read back by its id and matched,
@@ -330,7 +366,8 @@ place (`src/services/cloud-command-verify.ts`).
 - A command signed with a key the device does not hold makes the device re-read bootstrap once
   (with the device credential) and verify again; at most one such re-read per 10 minutes.
 - A command is refused with one code, the first check that fails, in the cloud contract's order:
-  `malformed`, `unknown_kid`, `bad_signature`, `wrong_workspace`, `wrong_device`,
+  `malformed`, `unknown_kid`, `bad_signature`, `wrong_command_id` (the message id is not the one
+  computed from the signed command), `wrong_workspace`, `wrong_device`,
   `unknown_project`, `stale_generation`, `clock_skew` (more than 60 s ahead), `expired` (more
   than 60 s past), `expiry_too_long` (over 5 minutes), `replay_store_unavailable`, `replay`,
   `unknown_command`, `unsupported_version`, `bad_args`. A refused command is never run. The fleet log shows only the

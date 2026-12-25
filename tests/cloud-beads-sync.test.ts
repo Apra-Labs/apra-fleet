@@ -104,7 +104,7 @@ describe('snapshot builder', () => {
 
 // ------------------------------------------------------------------ engine
 
-interface FakeProject { supervisorMemberId?: string; projectId: string; generation: number; prefix: string; siblingPrefixes: string[]; refreshSeq: number; setup: { mode: string; requestedAt: number; state: string } | null }
+interface FakeProject { supervisorMemberId?: string; projectId: string; generation: number; prefix: string | null; siblingPrefixes: string[]; refreshSeq: number; setup: { mode: string; requestedAt: number; state: string } | null }
 
 let tmp: string;
 let stateFile: string;
@@ -124,7 +124,14 @@ let cloud: {
   reports: Record<string, unknown>[];
   stored: { hash: string; generation: number } | null;
   bootstrap: number;
+  /** GET device/beads calls. */
+  beadsReads: number;
+  /** What the cloud does with a prefix a device sends for a project without one. */
+  onPrefix: 'store' | 'taken' | 'stale_request';
+  /** The 409 code the next upload-link answers, once. */
+  linkConflict: string | null;
 };
+let bdPrefix: string;
 
 function fakeFetch(): typeof fetch {
   return (async (input: string | URL, init: RequestInit = {}) => {
@@ -143,15 +150,22 @@ function fakeFetch(): typeof fetch {
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${creds.credential}`);
     const route = url.slice(`${SERVER}/v1/ws/ws1`.length);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    if (route === '/device/beads') return json(200, { beadsSeq: cloud.beadsSeq, projects: cloud.projects });
+    if (route === '/device/beads') { cloud.beadsReads++; return json(200, { beadsSeq: cloud.beadsSeq, projects: cloud.projects }); }
     if (route === '/bootstrap') {
       cloud.bootstrap++;
       return json(200, { projects: cloud.projects.map((p) => ({ id: p.projectId, supervisor: { memberId: 'm-sup', generation: p.generation } })) });
     }
-    if (route === '/device/supervisor') { cloud.reports.push(body); return json(200, { generation: body.generation }); }
+    if (route === '/device/supervisor') { 
+      cloud.reports.push(body);
+      if (body.beads?.prefix === undefined) return json(200, { generation: body.generation });
+      const p = cloud.projects.find((x) => x.projectId === body.projectId)!;
+      if (p.prefix === null && cloud.onPrefix === 'store') { p.prefix = body.beads.prefix; cloud.beadsSeq++; }
+      return json(200, { generation: body.generation, beadsPrefix: p.prefix, ...(p.prefix === null ? { beadsPrefixReason: cloud.onPrefix } : {}) });
+    }
     const m = /^\/device\/projects\/([^/]+)\/beads\/upload-link$/.exec(route);
     if (m) {
       cloud.uploadLinks.push(body);
+      if (cloud.linkConflict) { const code = cloud.linkConflict; cloud.linkConflict = null; return json(409, { error: { code } }); }
       if (cloud.stored && cloud.stored.hash === body.contentHash && cloud.stored.generation === body.generation) return json(200, { unchanged: true });
       return json(200, { url: PUT_URL, headers: { 'Content-Length': String(body.bytes), 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'If-None-Match': '*' }, expiresAt: clock + 120_000 });
     }
@@ -164,6 +178,7 @@ async function defaultRun(_a: Agent, command: string): Promise<{ code: number; s
   if (command === BEADS_COMMANDS.version) return { code: 0, stdout: 'bd version 1.3.0 (abc)', stderr: '' };
   if (command === BEADS_COMMANDS.plan) return { code: 0, stdout: JSON.stringify({ action: 'none', has_existing: true }), stderr: '' };
   if (command === BEADS_COMMANDS.export) return { code: 0, stdout: exportBody, stderr: '' };
+  if (command === BEADS_COMMANDS.prefix) return { code: 0, stdout: JSON.stringify({ key: 'issue_prefix', value: bdPrefix }), stderr: '' };
   if (command === BEADS_COMMANDS.tip) return { code: 0, stdout: 'abcdef0123456789abcdef0123456789abcdef01\n', stderr: '' };
   return { code: 0, stdout: '', stderr: '' };
 }
@@ -212,7 +227,8 @@ beforeEach(() => {
   logs = [];
   commands = [];
   exportBody = [issue('foo-a1'), issue('bar-z1')].join('\n');
-  cloud = { beadsSeq: 1, projects: [project()], uploadLinks: [], puts: [], putStatus: 200, reports: [], stored: null, bootstrap: 0 };
+  cloud = { beadsSeq: 1, projects: [project()], uploadLinks: [], puts: [], putStatus: 200, reports: [], stored: null, bootstrap: 0, beadsReads: 0, onPrefix: 'store', linkConflict: null };
+  bdPrefix = '';
 });
 
 afterEach(() => {
@@ -452,6 +468,161 @@ describe('setup', () => {
     sync.detect();
     await advance(sync, 10);
     expect(cloud.puts).toHaveLength(1);
+  });
+});
+
+describe('the prefix of the backlog', () => {
+  const states = () => cloud.reports.map((r) => (r.beads as Record<string, unknown>).state);
+  const sentPrefixes = () => cloud.reports.map((r) => (r.beads as Record<string, unknown>).prefix).filter((x) => x !== undefined);
+  const pass = async (sync: CloudBeadsSync) => { cloud.beadsSeq++; sync.hint(cloud.beadsSeq); await advance(sync, 10); };
+
+  it('a project without a prefix: read with bd after the pull, sent with pulling, then uploaded in the same pass', async () => {
+    cloud.projects = [project({ prefix: null })];
+    bdPrefix = 'foo';
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands.indexOf(BEADS_COMMANDS.prefix)).toBeGreaterThan(commands.indexOf(BEADS_COMMANDS.pull));
+    expect(states()).toEqual(['checking-tools', 'pulling', 'pulling', 'uploading', 'ready']);
+    expect(sentPrefixes()).toEqual(['foo']);
+    expect(cloud.beadsReads).toBe(2);
+    expect(cloud.uploadLinks[0]).toMatchObject({ prefix: 'foo', issueCount: 1 });
+    expect(commands.filter((x) => x === BEADS_COMMANDS.pull)).toHaveLength(1);
+  });
+
+  it.each([['empty', ''], ['not a prefix', 'my prefix: hidden/text'], ['too long', 'x'.repeat(33)]])('bd has no usable prefix (%s): no_prefix, its text is never sent; read again on the next pass', async (_n, value) => {
+    cloud.projects = [project({ prefix: null })];
+    bdPrefix = value;
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(states()).toEqual(['checking-tools', 'pulling', 'no_prefix']);
+    expect(sentPrefixes()).toEqual([]);
+    if (value) expect(JSON.stringify(cloud.reports) + logs.join()).not.toContain(value);
+    expect(cloud.uploadLinks).toHaveLength(0);
+    bdPrefix = 'foo';
+    await pass(sync);
+    expect(states().at(-1)).toBe('ready');
+  });
+
+  it('taken by another project: nothing more this pass, sent again on a later one; never uploading, ready or prefix_empty', async () => {
+    cloud.projects = [project({ prefix: null })];
+    cloud.onPrefix = 'taken';
+    bdPrefix = 'foo';
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    await pass(sync);
+    expect(sentPrefixes()).toEqual(['foo', 'foo']);
+    expect(states()).toEqual(['checking-tools', 'pulling', 'pulling', 'pulling']);
+    expect(cloud.uploadLinks).toHaveLength(0);
+    expect(logs.filter((l) => l.includes('belongs to another project'))).toHaveLength(1);
+    cloud.onPrefix = 'store';
+    await pass(sync);
+    expect(cloud.puts).toHaveLength(1);
+  });
+
+  it('stale_request: device/beads is read again once per pass, never in a loop', async () => {
+    cloud.projects = [project({ prefix: null })];
+    cloud.onPrefix = 'stale_request';
+    bdPrefix = 'foo';
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.beadsReads).toBe(2);
+    expect(sentPrefixes()).toHaveLength(2);
+  });
+
+  it('an invalid prefix in the listing is still dropped', async () => {
+    cloud.projects = [project({ prefix: 'not a prefix' })];
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toHaveLength(0);
+  });
+
+  it.each(['stale_prefix', 'prefix_unknown'])('409 %s on the upload link: device/beads is read again and the snapshot is built for the new prefix', async (code) => {
+    cloud.linkConflict = code;
+    // The prefix changes in the cloud between the listing and the upload.
+    const run = async (a: Agent, command: string) => { const x = await defaultRun(a, command); if (command === BEADS_COMMANDS.export) cloud.projects = [project({ prefix: 'bar' })]; return x; };
+    const sync = makeSync({ runOnMember: run });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.uploadLinks.map((u) => u.prefix)).toEqual(['foo', 'bar']);
+    expect(cloud.beadsReads).toBe(2);
+    expect(states().at(-1)).toBe('ready');
+    expect(states()).not.toContain('upload_failed');
+    expect(cloud.puts[0].text).not.toContain('foo-a1');
+  });
+
+  it.each([
+    ['the prefix turns null', () => project({ prefix: null, setup: { mode: 'checkout', requestedAt: 1000, state: 'ready' } })],
+    ['a new setup request', () => project({ prefix: null, setup: { mode: 'checkout', requestedAt: 5000, state: 'queued' } })],
+  ])('a held upload is dropped when %s', async (_n, next) => {
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    exportBody = [issue('foo-a1'), issue('foo-a2')].join('\n');
+    await pass(sync);
+    expect(cloud.uploadLinks).toHaveLength(1);
+    cloud.onPrefix = 'taken';
+    bdPrefix = 'foo';
+    cloud.projects = [next()];
+    await pass(sync);
+    await advance(sync, 120_000);
+    expect(cloud.uploadLinks).toHaveLength(1);
+  });
+
+  it('a held upload refused with stale_prefix is dropped, and a new pass reads the project again', async () => {
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    exportBody = [issue('foo-a1'), issue('foo-a2'), issue('bar-z1')].join('\n');
+    await pass(sync);
+    cloud.linkConflict = 'stale_prefix';
+    cloud.projects = [project({ prefix: 'bar', setup: { mode: 'checkout', requestedAt: 1000, state: 'ready' } })];
+    await advance(sync, 180_000);
+    expect(cloud.uploadLinks.map((u) => u.prefix)).toEqual(['foo', 'foo', 'bar']);
+    expect(states()).not.toContain('upload_failed');
+  });
+
+  it('an empty backlog whose bd prefix is exactly the project prefix: the empty snapshot goes up, ready', async () => {
+    exportBody = '';
+    bdPrefix = 'foo';
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.uploadLinks[0]).toMatchObject({ issueCount: 0, prefix: 'foo' });
+    expect(states().at(-1)).toBe('ready');
+  });
+
+  it.each(['Foo', 'foo-x'])('bd prefix %s is not foo: prefix_empty, nothing uploaded; ready on a later pass once it matches', async (own) => {
+    exportBody = issue('bar-z1');
+    bdPrefix = own;
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'prefix_empty', prefixesFound: [{ prefix: 'bar', count: 1 }] });
+    expect(cloud.uploadLinks).toHaveLength(0);
+    bdPrefix = 'foo';
+    await pass(sync);
+    expect(states().at(-1)).toBe('ready');
+    expect(cloud.uploadLinks).toHaveLength(1);
+  });
+
+  it('two prefixes with an empty backlog have one hash: a prefix change still uploads', async () => {
+    exportBody = '';
+    bdPrefix = 'foo';
+    const sync = makeSync();
+    sync.hint(1);
+    await advance(sync, 10);
+    cloud.stored = null; // The cloud deletes the snapshot when the prefix changes.
+    bdPrefix = 'bar';
+    cloud.projects = [project({ prefix: 'bar', setup: { mode: 'checkout', requestedAt: 1000, state: 'ready' } })];
+    await pass(sync);
+    await advance(sync, 120_000);
+    expect(cloud.uploadLinks.map((u) => u.prefix)).toEqual(['foo', 'bar']);
+    expect(cloud.uploadLinks[1].contentHash).toBe(cloud.uploadLinks[0].contentHash);
   });
 });
 

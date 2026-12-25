@@ -1650,9 +1650,11 @@ export function createSprintController(deps = {}) {
             let persisted = null;
             try { persisted = hasTerminalState(id, reservation?.branch ?? null, reservation?.reservedAt); } catch { persisted = null; }
             return {
-                // Known only from history: no run summary; status is the
-                // latest history event's name.
-                ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
+                // The run fields (cost, tokens, phase, times) come from the
+                // persisted terminal state, as while the reservation was
+                // held; null without one. status is the latest history
+                // event's name.
+                ...buildSprintSummary({ sprintId: id, live: false, runSummary: runSummaryFromState(persisted), reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
                 sprintId: id, live: false, history: events, latest,
                 // A killed sprint has its stop result only here.
                 ...(latest.stop ? { stop: latest.stop } : {}),

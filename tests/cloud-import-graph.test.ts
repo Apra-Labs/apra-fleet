@@ -81,12 +81,14 @@ describe('static imports of cloud modules', () => {
     expect(graph.get('tools/list-members.ts')!.dynamics.filter((d) => isCloud(d.target)).every((d) => d.guarded)).toBe(true);
   });
 
-  it('the secret sync does not need the backlog snapshots: it loads them lazily only', () => {
-    const optional = (f: string) => f.startsWith('services/cloud-beads-');
+  it('the secret sync does not need the backlog snapshots or the sprint views: it loads them lazily only', () => {
+    const optional = (f: string) => /^services\/cloud-(beads|sprint)-/.test(f);
     const seen = new Set<string>(['services/cloud-secret-sync.ts']);
     for (const f of seen) for (const t of graph.get(f)?.statics ?? []) seen.add(t);
     expect([...seen].filter(optional)).toEqual([]);
-    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target)).toEqual(['services/cloud-beads-sync.ts']);
+    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-beads-sync.ts', 'services/cloud-sprint-sync.ts']);
+    // The snapshots do not need the views either.
+    expect(graph.get('services/cloud-beads-sync.ts')!.statics.filter((t) => t.startsWith('services/cloud-sprint-'))).toEqual([]);
   });
 
   it('join loads what runs after the credential is stored lazily, inside try/catch', () => {

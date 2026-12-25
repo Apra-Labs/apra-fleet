@@ -6,12 +6,13 @@
  */
 import fs from 'node:fs';
 import http from 'node:http';
+import { WebSocketServer } from 'ws';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { startCloudSecretSync, realOpenSocket, type CloudSecretSyncDeps, type CloudSecretSyncHandle, type SocketHandlers } from '../src/services/cloud-secret-sync.js';
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type ChannelHealth } from '../src/services/cloud-change-channel.js';
-import { createWsChannel } from '../src/services/cloud-change-channel-ws.js';
+import { createWsChannel, MAX_COMMAND_BYTES, MAX_FRAME_BYTES } from '../src/services/cloud-change-channel-ws.js';
 import { PING_INTERVAL_MS, resolvePingIntervalMs } from '../src/services/cloud-change-tracker.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { startDeviceHeartbeat, type DeviceCredentials, type DeviceFacts } from '../src/services/cloud-device.js';
@@ -593,5 +594,37 @@ describe('the cloud channel advertisement', () => {
     hb.channel.configure!({ kind: 'heartbeat' });
     hb.feed(2);
     expect(got).toEqual([2]);
+  });
+});
+
+describe('websocket frame size', () => {
+  async function receive(frame: string): Promise<{ got: string[]; ended: boolean }> {
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise((r) => wss.once('listening', r));
+    wss.on('connection', (s) => { s.on('error', () => {}); s.send(frame, () => s.send('last')); });
+    const got: string[] = [];
+    let ended = false;
+    await new Promise<void>((done) => {
+      const sock = realOpenSocket(`ws://127.0.0.1:${(wss.address() as { port: number }).port}`, {}, {
+        onOpen: () => {},
+        onMessage: (m) => { got.push(m); if (m === 'last') { sock.close(); done(); } },
+        onEnd: () => { ended = true; done(); },
+      } as SocketHandlers);
+    });
+    for (const s of wss.clients) s.terminate();
+    await new Promise((r) => wss.close(r));
+    return { got, ended };
+  }
+
+  it('a command of the largest size in its envelope is received', async () => {
+    const payload = 'x'.repeat(MAX_COMMAND_BYTES);
+    const frame = JSON.stringify({ type: 'message', envelope: { v: 1, msg_id: '7PA49J5DKCVRJ4S9059Y2JMYSX', ct: 'cmd', to: { member: 'm'.repeat(64) }, from: { kind: 'cloud' }, ws: 'ws-1', hub_ts: 1766016000000, exp: 1766016090000, payload } });
+    expect(MAX_COMMAND_BYTES).toBe(131_072);
+    expect((await receive(frame)).got).toEqual([frame, 'last']);
+  });
+
+  it('a frame at the cap is received, one byte more ends the socket', async () => {
+    expect((await receive('x'.repeat(MAX_FRAME_BYTES))).got).toHaveLength(2);
+    expect(await receive('x'.repeat(MAX_FRAME_BYTES + 1))).toEqual({ got: [], ended: true });
   });
 });

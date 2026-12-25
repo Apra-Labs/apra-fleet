@@ -27,8 +27,10 @@ export const RECONNECT_MAX_MS = 60 * 1000;
 export const REFUSED_RECHECK_MS = 5 * 60 * 1000;
 /** A socket must stay open this long before the reconnect backoff starts over. */
 export const STABLE_OPEN_MS = 30 * 1000;
-/** Largest websocket frame accepted (a pong is a few dozen bytes). */
-export const MAX_FRAME_BYTES = 64 * 1024;
+/** A signed command may be this large (cloud contract, "Device rules (commands)"). */
+export const MAX_COMMAND_BYTES = 128 * 1024;
+/** Largest websocket frame accepted: a command of the largest size, plus room for the envelope around it. */
+export const MAX_FRAME_BYTES = MAX_COMMAND_BYTES + 8 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

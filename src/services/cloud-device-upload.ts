@@ -8,10 +8,18 @@
  * pull; see cloud-change-tracker.ts).
  *
  * Cloud contract (device write routes, Bearer device credential):
- *  - Every write answers 403 workspace_locked while the workspace is locked.
- *    The device cannot read the lock: the first 403 ends the pass, everything
- *    stays local, and the next pull tries again. A 429 ends the pass too and
- *    the sync backs off before the next pull.
+ *  - Every write answers 403 workspace_locked while the workspace is locked:
+ *    the first 403 ends the pass, everything stays local, and the next pull
+ *    tries again. A 429 ends the pass too and the sync backs off before the
+ *    next pull.
+ *  - A secret VALUE never travels to a locked workspace, not even to be
+ *    refused. GET /v1/ws/{id}/bootstrap carries workspace.deviceWrites
+ *    {unlocked, until} (until: epoch ms the unlock ends, or null). A pass that
+ *    has a value to send (POST or PATCH device/secrets) reads it first, once
+ *    per pass, and sends the value only while it says unlocked and `until` has
+ *    not passed. A missing or unreadable field counts as locked, so against a
+ *    cloud that does not report the lock every value stays local. Names,
+ *    folders and repository URLs still go up unasked; the cloud refuses them.
  *  - POST /v1/ws/{id}/device/members MemberInput (no deviceId, projectId or
  *    repositoryId) -> 201 Member. 409 name_taken/folder_taken/
  *    name_taken_on_device: recorded, not sent again until the member's name
@@ -194,6 +202,8 @@ function takenCode(rec: UploadedMember | undefined): string | null {
   return TAKEN_CODES.has(code) ? code : null;
 }
 
+const LOCKED_LINE = 'cloud upload: the workspace is locked; local secrets, members and repositories stay local until the owner unlocks it';
+
 /** What the sync hands the upload for one pass. */
 export interface DeviceUploadContext {
   creds: DeviceCredentials;
@@ -234,6 +244,41 @@ export interface DeviceUploadDeps {
    * no redirects). The sync stores its command-signing keys. Never fails the pass.
    */
   onBootstrap?(body: Record<string, unknown>, creds: DeviceCredentials): void;
+}
+
+/**
+ * The workspace lock as one bootstrap reply reported it. `serverTime` and
+ * `readAt` (monotonic ms, taken before the request) give the cloud's clock
+ * later on, so a wrong device clock never extends an unlock.
+ */
+export type DeviceWriteLock =
+  | { unlocked: true; until: number | null; serverTime: number | null; readAt: number }
+  | { unlocked: false; why: 'locked' | 'not_reported' | 'unreadable' };
+
+/** workspace.deviceWrites of a good bootstrap reply. Anything but a well-formed unlock is locked. */
+export function readDeviceWriteLock(body: Record<string, unknown>, readAt: number): DeviceWriteLock {
+  const dw = (body.workspace as { deviceWrites?: unknown } | null | undefined)?.deviceWrites as { unlocked?: unknown; until?: unknown } | null | undefined;
+  if (!dw || typeof dw !== 'object' || typeof dw.unlocked !== 'boolean') return { unlocked: false, why: 'not_reported' };
+  if (!dw.unlocked) return { unlocked: false, why: 'locked' };
+  if (dw.until !== null && !(typeof dw.until === 'number' && Number.isFinite(dw.until))) return { unlocked: false, why: 'not_reported' };
+  const st = body.serverTime;
+  return { unlocked: true, until: dw.until, serverTime: typeof st === 'number' && Number.isFinite(st) ? st : null, readAt };
+}
+
+/** How old an answer about the lock may be when a value is sent. */
+export const LOCK_FRESH_MS = 5 * 1000;
+
+/** False once the lock must be read again. Both clocks are asked: the monotonic one may stand still while the machine sleeps. */
+export function lockIsFresh(readAt: { mono: number; wall: number }, mono: number, wall: number): boolean {
+  const age = wall - readAt.wall;
+  return mono - readAt.mono <= LOCK_FRESH_MS && age >= 0 && age <= LOCK_FRESH_MS;
+}
+
+/** True while a value may be sent: unlocked, and its end (by the cloud's clock, else the device's) has not passed. */
+export function unlockHolds(lock: DeviceWriteLock, monotonicNow: number, wallNow: number): boolean {
+  if (!lock.unlocked) return false;
+  if (lock.until === null) return true;
+  return (lock.serverTime !== null ? lock.serverTime + (monotonicNow - lock.readAt) : wallNow) < lock.until;
 }
 
 type Reply =
@@ -366,6 +411,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   let cloudMembersStale = true;
   /** The join cloudMembers was read with. */
   let cloudMembersJoin: DeviceCredentials | null = null;
+  /** The workspace lock as read in this pass; null until read. */
+  let passLock: DeviceWriteLock | null = null;
+  let lockReadAt = { mono: 0, wall: 0 };
   /** This pass's DeviceUploadContext.isCurrent. */
   let isCurrent: () => boolean = () => true;
   const requireCurrent = () => { if (!isCurrent()) throw new JoinChangedError(); };
@@ -417,7 +465,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   function passEnd(r: Reply, what: string): UploadOutcome | null {
     if (r.kind === 'network') { deps.log(`cloud upload: ${what} failed (network); everything else stays local until the next pull`); return 'stopped'; }
     if (r.status === 403 && errorOf(r).code === 'workspace_locked') {
-      once('locked', 'cloud upload: the workspace is locked; local secrets, members and repositories stay local until the owner unlocks it');
+      once('locked', LOCKED_LINE);
       return 'locked';
     }
     if (isCredentialRefusal(r.status, errorOf(r).code)) { deps.log(`cloud upload: ${what} refused (${r.status}); stopped`); return 'stopped'; }
@@ -434,14 +482,47 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
   }
 
-  /** Reads this device's members from the bootstrap route. null (logged) when it cannot be read. */
-  async function readCloudMembers(c: DeviceCredentials): Promise<CloudMemberRow[] | null> {
+  /** GET bootstrap: hands a good reply to onBootstrap and takes the workspace lock from it. */
+  async function readBootstrap(c: DeviceCredentials): Promise<Reply> {
+    const readAt = performance.now();
+    lockReadAt = { mono: readAt, wall: Date.now() };
     const r = await send(c, 'GET', '/bootstrap');
-    if (r.kind === 'http' && r.status === 200 && r.body && deps.onBootstrap) {
-      try { deps.onBootstrap(r.body, c); } catch (err: any) {
+    const good = r.kind === 'http' && r.status === 200 ? r.body : null;
+    passLock = good ? readDeviceWriteLock(good, readAt) : { unlocked: false, why: 'unreadable' };
+    if (good && deps.onBootstrap) {
+      try { deps.onBootstrap(good, c); } catch (err: any) {
         once(`bootstrap-hook:${err?.code ?? 'error'}`, `cloud upload: the bootstrap reply's command keys could not be stored (${err?.code ?? 'error'}); the previous keys stay`);
       }
     }
+    return r;
+  }
+
+  /**
+   * Asked before every request that carries a secret value, and before its
+   * pending record is written (a value that was never sent must not look like
+   * a lost reply later). 'send': the workspace is known to be unlocked. 'keep':
+   * it is locked or its lock is not known, so the value stays local. Any other
+   * answer ends the pass.
+   */
+  async function valueGate(c: DeviceCredentials): Promise<'send' | 'keep' | UploadOutcome> {
+    if (passLock === null || ((passLock as DeviceWriteLock).unlocked && !lockIsFresh(lockReadAt, performance.now(), Date.now()))) {
+      const r = await readBootstrap(c);
+      if (r.kind === 'http' && r.status !== 200) {
+        const end = passEnd(r, 'reading the workspace lock');
+        if (end) return end;
+      }
+    }
+    const lock = passLock as DeviceWriteLock | null;
+    if (lock && unlockHolds(lock, performance.now(), Date.now())) return 'send';
+    if (lock && !lock.unlocked && lock.why === 'not_reported') once('lock:not_reported', 'cloud upload: the cloud does not say whether the workspace is unlocked, so no secret value is sent; local secrets stay local');
+    else if (lock && !lock.unlocked && lock.why === 'unreadable') once('lock:unreadable', 'cloud upload: could not read whether the workspace is unlocked, so no secret value is sent; local secrets stay local until a later pull reads it');
+    else once('locked', LOCKED_LINE);
+    return 'keep';
+  }
+
+  /** Reads this device's members from the bootstrap route. null (logged) when it cannot be read. */
+  async function readCloudMembers(c: DeviceCredentials): Promise<CloudMemberRow[] | null> {
+    const r = await readBootstrap(c);
     const rows = r.kind === 'http' && r.status === 200 && Array.isArray(r.body?.members) ? r.body!.members as unknown[] : null;
     if (!rows) {
       const why = r.kind === 'network' ? 'network'
@@ -950,6 +1031,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           // A rotation not yet read back (lost reply, network error) is sent again.
           if ((!sameRecord && localMs > entry.updatedAt) || (sameRecord && pending?.op === 'patch')) {
             // Rotation of a secret this device uploaded: the later write wins.
+            const gate = await valueGate(c);
+            if (gate !== 'send') return gate === 'keep' ? 'kept' : gate;
             state.secrets.pending[name] = { createdAt: cand.created_at, cloudId: entry.id, networkPolicy: policy, members: cand.allowedMembers, memberIds: idsOfNames(cand.allowedMembers), op: 'patch', own: true };
             if (!save(state)) return 'stopped';
             const r = await send(c, 'PATCH', `/device/secrets/${encodeURIComponent(entry.id)}`, { value: cand.plaintext });
@@ -1003,6 +1086,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (round === 1) break;
 
       // No cloud secret of this name is listed: upload a new one.
+      const gate = await valueGate(c);
+      if (gate !== 'send') return gate === 'keep' ? 'kept' : gate;
       pending = { createdAt: cand.created_at, networkPolicy: policy, members: cand.allowedMembers, memberIds: idsOfNames(cand.allowedMembers), op: 'post' };
       state.secrets.pending[name] = pending;
       if (!save(state)) return 'stopped';
@@ -1042,6 +1127,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     // Duplicate detection needs the manifest: no manifest, no write.
     if (!ctx.store.manifestKnown()) return 'stopped';
     throttledThisPass = false;
+    passLock = null;
     isCurrent = () => ctx.isCurrent();
     // Members read for another join are not this workspace's.
     if (!sameJoin(cloudMembersJoin, c)) { cloudMembers = null; cloudMembersStale = true; cloudMembersJoin = c; }
