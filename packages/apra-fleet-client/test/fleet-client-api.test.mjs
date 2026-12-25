@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StdioTransport } from '../src/client/transport.mjs';
 import { McpClient } from '../src/client/client.mjs';
 
@@ -539,8 +539,13 @@ describe(
             });
             await transport.start();
             t.after(() => transport.stop());
+            // The client opens `parent`: answer the server's roots/list with it, as an IDE client does.
+            transport.on('message', (message) => {
+                if (message.method !== 'roots/list') return;
+                transport.send({ jsonrpc: '2.0', id: message.id, result: { roots: [{ uri: pathToFileURL(parent).href, name: 'parent' }] } });
+            });
             const mcpClient = new McpClient(transport);
-            await mcpClient.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fleet-client', version: '1.0.0' } });
+            await mcpClient.request('initialize', { protocolVersion: '2024-11-05', capabilities: { roots: {} }, clientInfo: { name: 'fleet-client', version: '1.0.0' } });
             await transport.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
             const fleet = new ApraFleet(mcpClient);
 
@@ -549,7 +554,7 @@ describe(
             assert.notStrictEqual(named.isError, true, resultText(named));
             assert.match(resultText(named), /Repository: .*widgets/);
 
-            // Not sent: the scratch parent is no repository.
+            // Not sent: the opened scratch parent is no repository.
             const unnamed = await fleet.codeStatus();
             assert.strictEqual(unnamed.isError, true, resultText(unnamed));
             assert.match(resultText(unnamed), /E-SELF-NOT-A-REPO/);
