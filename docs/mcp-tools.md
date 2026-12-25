@@ -459,7 +459,7 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 
 **What it does:**
 
-1. Kills the LLM process PID stored for the member using a platform-appropriate kill command (`kill -9` on Unix, `taskkill /F /T /PID` on Windows).
+1. Kills the LLM process PID stored for the member using a platform-appropriate kill command (`kill -9` on Unix, on Windows the whole process tree, parents first, then `taskkill /F /T /PID`).
 2. Sets a stopped flag on the member in the in-memory registry.
 3. Returns a human-readable status message.
 
