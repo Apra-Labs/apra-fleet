@@ -127,6 +127,10 @@ function spawns(): Spawn[] {
 const spawnsOf = (folder: string) => spawns().filter(s => s.folder === folder);
 const release = (folder: string) => fs.writeFileSync(path.join(fakeBin, `release-${folder}`), '');
 const failNext = (folder: string) => fs.writeFileSync(path.join(fakeBin, `fail-${folder}`), '');
+/** Forget the release / fail marker of `folder`, so its next fake analyze waits again. */
+const resetMarkers = (folder: string) => {
+  for (const f of [`release-${folder}`, `fail-${folder}`]) fs.rmSync(path.join(fakeBin, f), { force: true });
+};
 
 async function waitFor<T>(what: string, fn: () => T | undefined | null | false, ms = WAIT_MS): Promise<T> {
   const t0 = Date.now();
@@ -165,9 +169,9 @@ async function withFakeNpx(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-function writeConfig(autoReindex: boolean): void {
+function writeConfig(autoReindex: boolean, cooldownMs?: number): void {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: autoReindex } }));
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: autoReindex, ...(cooldownMs !== undefined ? { cooldownMs } : {}) } }));
 }
 
 const uri = (dir: string) => pathToFileURL(dir).href;
@@ -392,6 +396,7 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
       // The link spelling is known from a finished run.
       expect((await callJson(viaLink, 'code_reindex')).outcome).toBe('started');
       await finishRun('rivets', co.main);
+      resetMarkers('rivets');
       expect(spawnsOf('rivets')).toHaveLength(1);
 
       const second = await callJson(viaParent, 'code_reindex', { repo_folder: 'rivets' });
@@ -419,9 +424,10 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
       // The link spelling is known from a finished run.
       expect((await callJson(viaLink, 'code_reindex')).outcome).toBe('started');
       await finishRun('studs', co.main);
+      resetMarkers('studs');
 
       failNext('studs');
-      writeConfig(true);
+      writeConfig(true, 0);
       try {
         const out = await call(viaParent, 'code_query', { query: 'anything', repo_folder: 'studs' });
         expect(out.structured?.heal).toBe('started');
@@ -434,6 +440,7 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
         expect(again.structured?.heal).toBe('paused');
         expect(spawnsOf('studs')).toHaveLength(2);
 
+        resetMarkers('studs');
         const explicit = await callJson(viaParent, 'code_reindex', { repo_folder: 'studs' });
         expect(explicit.outcome).toBe('started');
         await finishRun('studs', co.main);
