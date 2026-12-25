@@ -60,7 +60,7 @@ _activePids: Map<agentId -> pid>
 The stored PID is always that of the member's `execute_prompt` run. `stop_prompt`, a cancel, the stall kill, the kill before a retry, the busy check and `member_detail` all act on it, so:
 
 - **Only `execute_prompt` sets it** (`setStoredPid`), when its CLI reports its PID, and only while that run holds the member. A run that was stopped, cancelled, stalled or superseded and reports its PID late has that process killed; the PID is not stored.
-- **The end of a process clears it only if it is that process** (`clearStoredPidIf`, called by the local and the SSH `execCommand`, which capture the PID; the relay one captures none). `execute_prompt` also calls it when a run ends, because a run ended by its time limit can leave its channel open. Another command, a probe, an earlier attempt or an older run that ends leaves it alone.
+- **The end of a process clears it only if it is that process** (`clearStoredPidIf`, called by the local and the SSH `execCommand`, which capture the PID; the relay one captures none). `execute_prompt` also calls it once it has the reply of a run that ended by itself. A run ended by its time limit keeps its PID stored until its channel closes, because the kill may still be under way or may have failed: the next `execute_prompt` kills that PID again before it launches. Another command, a probe, an earlier attempt or an older run that ends leaves it alone.
 - **Every other command keeps the PID it captured to itself.** Its timeout kill, and the cancel of an `execute_command`, use that PID.
 
 ### Why in-memory, not persisted
@@ -80,7 +80,7 @@ The `activePid` field on `Agent` is a type-level remnant from early design; the 
 1. **At call entry** -- before writing the prompt file, kill any PID stored from a previous call.
 2. **Before each retry** -- kill the stored PID before spawning the retry command.
 
-`tryKillPid` is non-blocking and swallows "process not found" errors. Kill commands:
+`tryKillPid` waits for the kill command (5 s at most) and swallows its errors, "process not found" among them. Kill commands:
 - Unix: `kill -9 <pid>`
 - Windows: `taskkill /F /T /PID <pid>`
 

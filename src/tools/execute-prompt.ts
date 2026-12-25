@@ -2884,12 +2884,6 @@ session: ${repliedSid}`;
     // GitHub #563: the shared max_total_s ceiling fired -- a typed error.
     if (isMaxTotalKill(err)) {
       _epError = err.message;
-      // The run was killed, but its channel may still be open, and only the
-      // channel's close clears the pid otherwise. A dead pid left behind would
-      // let a third caller take the member from the next run while that one is
-      // still setting up. After any other failure the pid stays, so that the
-      // next run ends a process that survived.
-      clearStoredPidIf(agent.id, capturedPid);
       return maxTotalTimeResult();
     }
     // Only mark offline for genuine SSH/network connection failures, not for cancellations

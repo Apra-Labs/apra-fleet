@@ -513,29 +513,41 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       expect(launches()).toBe(2);
     });
 
-    it('leaves the next run alone when the first ended at its time limit and its channel never closed', async () => {
-      const first = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
-      member.unkillable.add(PROMPT); // killed, but its channel stays open
-      (await waitProc('--session-id')).report(PROMPT);
-      expect(reasonOf(await first)).toBe('max_total_time');
-      expect(getStoredPid(agent.id)).toBeUndefined();
-      member.probe = 'DEAD';
-      let pass = () => {};
-      const entered = new Promise<void>((inPreflight) => {
-        member.onPreflight = () => { inPreflight(); return new Promise<void>((r) => { pass = r; }); };
+    describe('after a run that its time limit ended', () => {
+      const firstAtItsLimit = async () => {
+        const first = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
+        const proc = await waitProc('--session-id');
+        proc.report(PROMPT);
+        expect(reasonOf(await first)).toBe('max_total_time');
+        await vi.waitFor(() => expect(killed(PROMPT)).toBe(true));
+        expect(proc.ended).toBe(false);
+        return proc;
+      };
+
+      it('the kill at the limit was lost: the next call ends the survivor before it launches', async () => {
+        member.unkillable.add(PROMPT);
+        const survivor = await firstAtItsLimit();
+        await tick();
+        member.unkillable.clear();
+        const next = second();
+        const proc = await waitProc('--session-id', 1);
+        expect(survivor.ended).toBe(true);
+        proc.end(0, reply('next done'));
+        expect(resultText(await next as any)).toContain('next done');
       });
-      const next = second();
-      await entered;
-      member.onPreflight = async () => {};
-      const third = second();
-      const early = await Promise.race([third, tick().then(tick).then(() => 'launched instead')]);
-      pass();
-      expect(early).toMatchObject({ structuredContent: { reason: 'busy' } });
-      const proc = await waitProc('--session-id', 1);
-      proc.end(0, reply('next done'));
-      expect(resultText(await next as any)).toContain('next done');
-      // Output re-armed the inactivity timer of the first run's open channel (0.3 s).
-      await new Promise((r) => setTimeout(r, 400));
+
+      it('the kill at the limit is still under way: the next call waits for the process to end', async () => {
+        member.hold = /kill -9/;
+        const dying = await firstAtItsLimit();
+        const next = second();
+        await tick().then(tick);
+        expect(launches()).toBe(1);
+        release();
+        const proc = await waitProc('--session-id', 1);
+        expect(dying.ended).toBe(true);
+        proc.end(0, reply('next done'));
+        expect(resultText(await next as any)).toContain('next done');
+      });
     });
 
     it('takes over for good: the old run launches nothing after the new one has ended', async () => {
