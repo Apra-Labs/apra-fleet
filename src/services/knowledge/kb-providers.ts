@@ -14,6 +14,7 @@ import { getEmbedder, getEmbeddingState } from './embedding/embedder.js';
 import type { EmbedderState } from './embedding/embedder.js';
 import type { EmbedderSource } from './embedding/embed-queue.js';
 import { kbProcessRole } from './kb-process-role.js';
+import { getRequestedRepoFolder } from '../tool-scope.js';
 
 /**
  * Where this host's local (sqlite) KB providers get their embedder for
@@ -362,7 +363,10 @@ function slugFor(cwd?: string, remoteUrl?: string): string {
   const dir = cwd ?? process.cwd();
   const key = `${dir}\0${remoteUrl ?? ''}`;
   let slug = _slugCache.get(key);
-  if (slug === undefined) {
+  // A call that passed repo_folder re-reads the folder's CURRENT origin every
+  // time, so the store, the Repository line and the call log name one
+  // repository after a `git remote set-url`. Other calls keep the cache.
+  if (slug === undefined || getRequestedRepoFolder() !== undefined) {
     slug = resolveProjectSlug(dir, remoteUrl);
     _slugCache.set(key, slug);
   }
