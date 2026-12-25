@@ -38,6 +38,11 @@
         },
         "repo_remote_url": {
           "description": "REMOVED -- do not pass. A call carrying it fails with E-SCOPE-KEY-REMOVED; the KB is always the calling session's own."
+        },
+        "repo_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Folder of the repository this call is about, absolute or relative to the opened folder. Needed when the session was opened in a folder that holds several repositories; use the checkout you are working in. All other paths in the call are relative to that repository. Must be inside a folder the client opened. Pass it again on follow-up calls such as code_reindex and code_status. Not for member sessions."
         }
       },
       "required": [
