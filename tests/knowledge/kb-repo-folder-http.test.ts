@@ -785,6 +785,51 @@ describe('refusals raised in the tool wrapper write one kb_call line each', { ti
   });
 });
 
+// A clone URL pasted into repo_folder may carry a user name and password: neither
+// reaches an error text or the kb_call line; scheme and host still show.
+describe('credentials typed into repo_folder never appear in an error text or the kb call log', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  const USER = 'bob';
+  const urlWithCredentials = () => `https://${USER}:${FAKE_TOKEN}@example.test/widgets-${RUN}.git`;
+  const urlShown = () => `https://example.test/widgets-${RUN}.git`;
+
+  it('a supported kb tool: the error text and the kb_call line hold neither the user name nor the secret, and still show the URL', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `cred-kb-${RUN}`;
+    const out = await call(client, 'kb_query', { query: marker, repo_folder: urlWithCredentials() });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-INVALID');
+    expect(out.text).not.toContain(USER);
+    expect(out.text).not.toContain(FAKE_TOKEN);
+    expect(out.text).toContain(urlShown());
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain(USER);
+    expect(lines[0]).not.toContain(FAKE_TOKEN);
+    expect(lines[0]).toContain(`repo_folder="${urlShown()}"`);
+  });
+
+  it('a code tool: the error text holds neither the user name nor the secret', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'code_status', { repo_folder: urlWithCredentials() });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-INVALID');
+    expect(out.text).not.toContain(USER);
+    expect(out.text).not.toContain(FAKE_TOKEN);
+  });
+
+  it('a plain folder value appears unchanged in the error text and the kb_call line', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `cred-plain-${RUN}`;
+    const folder = `no-such-widgets-${RUN}`;
+    const out = await call(client, 'kb_query', { query: marker, repo_folder: folder });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain(`'${folder}'`);
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`repo_folder="${folder}"`);
+  });
+});
+
 // Every tool in REPO_FOLDER_TOOLS, called from a session opened in the parent folder:
 // the wrapper names the repository on success even when the handler resolved nothing itself.
 describe('every repo_folder tool answers for the requested repository', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
