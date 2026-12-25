@@ -125,8 +125,7 @@ interface CallOutcome { isError: boolean; text: string }
 async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<CallOutcome> {
   const result = await client.callTool({ name, arguments: args });
   // The Repository reply line is an extra text item after the result (asserted in its own rows).
-  const text = ((result.content as Array<{ text?: string }>) ?? []).map(c => c.text ?? '').filter(t => !t.startsWith('Repository:')).join('
-');
+  const text = ((result.content as Array<{ text?: string }>) ?? []).map(c => c.text ?? '').filter(t => !t.startsWith('Repository:')).join('\n');
   return { isError: result.isError === true, text };
 }
 
