@@ -584,6 +584,7 @@ async function startHttpServer() {
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
   async function shutdown() {
+    handle.refuseNewSessions();
     try { cloudServices.stop(); } catch {}
     try { lock.release(); } catch {}
     try { fs.unlinkSync(SERVER_INFO_PATH); } catch {}

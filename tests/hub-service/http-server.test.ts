@@ -392,7 +392,7 @@ describe('hub http-server (apra-fleet-us9.4)', () => {
     expect(frames).toHaveLength(1);
     expect((frames[0] as any).envelope_id).toBe('e-cmd-2');
     expect((frames[0] as any).payload).toEqual({ cmd: 'echo streamed' });
-  }, 10000);
+  });
 
   it('rejects GET /ws/:id/stream with no token', async () => {
     const noAuth = await requestJson(port, 'GET', '/ws/ws-a/stream');

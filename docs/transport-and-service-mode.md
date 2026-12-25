@@ -59,6 +59,9 @@ next request and opens a new session. Each eviction is logged. `GET /health`
 reports `sessions`, `sessionsEvicted` and `sessionIdleMs`, and the log warns
 once when open sessions reach `APRA_FLEET_SESSION_COUNT_WARN` (default 500).
 
+From the start of a shutdown the server answers a new session (`initialize`)
+with HTTP 503 and `Retry-After`; sessions already open are not affected by this.
+
 You can override the default port with the `APRA_FLEET_PORT` environment variable.
 If the configured port is already in use, the server refuses to start with an error
 naming the port, the pid recorded in `server.json` (if any) and `APRA_FLEET_PORT`.

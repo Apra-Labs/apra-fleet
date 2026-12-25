@@ -9,7 +9,7 @@ import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, touchAgent, getStoredPid, isPosixShellMember } from '../utils/agent-helpers.js';
-import { updateAgent } from '../services/registry.js';
+import { updateAgent, getAgent } from '../services/registry.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { isRetryable, authErrorAdvice, workspaceNotTrustedAdvice, type PromptErrorCategory } from '../utils/prompt-errors.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
@@ -1165,7 +1165,12 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // The answer is about the holder and pid from before the probe. If either
     // changed meanwhile, the lock belongs to a run that nobody checked.
     const sameHolder = runningDispatches.get(agent.id) === holder && getStoredPid(agent.id) === holderPid;
-    if (staleLockPid !== undefined && sameHolder) {
+    if (!inFlightAgents.has(agent.id)) {
+      // The holding run ended during the probe and released the member, so it
+      // is free. That run may have stored a new session: re-read the member,
+      // or a resume would continue the session from before it.
+      agent = getAgent(agent.id) ?? agent;
+    } else if (staleLockPid !== undefined && sameHolder) {
       logWarn('busy_lock', `orphaned busy-lock for "${agent.friendlyName}" -- locked pid=${staleLockPid} is confirmed dead; releasing the stale lock and proceeding with this dispatch instead of rejecting it as busy`, agent);
       inFlightAgents.delete(agent.id);
       clearStoredPidIf(agent.id, staleLockPid);

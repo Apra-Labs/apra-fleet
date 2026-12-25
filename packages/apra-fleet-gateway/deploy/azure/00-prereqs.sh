@@ -66,7 +66,9 @@ if [ "$LOGGED_IN" = 1 ]; then
   else
     ROLES="$(az_try role assignment list --subscription "$SUBSCRIPTION_ID" --assignee "$OID" --include-inherited --include-groups \
       --scope "/subscriptions/$SUBSCRIPTION_ID" --query '[].roleDefinitionName' -o tsv | tr -d '\r')"
-    has() { printf '%s\n' "$ROLES" | grep -qx "$1"; }
+    # A here-string, not a pipe: grep -q stops reading at the first match, and under pipefail the
+    # writer's SIGPIPE would turn that match into "not found".
+    has() { grep -qx -- "$1" <<<"$ROLES"; }
     if has Owner; then ok "Owner on the subscription (can create resources and role assignments)"
     elif has Contributor && { has "User Access Administrator" || has "Role Based Access Control Administrator"; }; then
       ok "Contributor + role-assignment rights (can create resources and role assignments)"

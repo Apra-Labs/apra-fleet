@@ -306,7 +306,7 @@ describe('runInstall EBUSY handling on a locked built-in workflow directory', ()
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
 
     warnSpy.mockRestore();
-  }, 10000);
+  });
 });
 
 // apra-fleet-eft.19.2 -- regression coverage for apra-fleet-eft.19 (dev-mode

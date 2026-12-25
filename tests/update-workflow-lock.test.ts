@@ -113,5 +113,5 @@ describe('update-triggered re-install: EBUSY handling on a locked built-in workf
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
 
     warnSpy.mockRestore();
-  }, 10000);
+  });
 });
