@@ -178,7 +178,7 @@ the switch off, is not affected by any failure in the cloud code.
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
   the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`
-  from the heartbeat reply when the cloud sends it, kept within 60 to 540 seconds), and pulls the list of
+  from the heartbeat reply or a ping's answer when the cloud sends it, kept within 15 to 540 seconds), and pulls the list of
   attached secrets when the marker differs from the last one it handled, after a random wait of up
   to 30 seconds. It also pulls at start, and every 25 to 35 minutes whatever the marker says. A
   cloud that answers 429 is retried after a growing wait (5 seconds, doubling, at most 5 minutes).
@@ -354,8 +354,9 @@ cloud, which refuses the write and stores nothing.
 ### Signed cloud commands
 
 With `cloud.deviceSync` on, the device keeps the cloud's command-signing public keys so it can
-verify signed cloud-to-device commands. No command is received yet; only the verification is in
-place (`src/services/cloud-command-verify.ts`).
+verify signed cloud-to-device commands (`src/services/cloud-command-verify.ts`). No live command
+is received. Sprint orders are received and answered, but not carried out: see the end of this
+section.
 
 - The keys of the `apra-fleet join` reply are pinned in `cloud-command-keys.json` in the data dir,
   bound to the joined device and workspace (not in the secret store, not in the credential file).
@@ -378,6 +379,23 @@ place (`src/services/cloud-command-verify.ts`).
   `replay_store_unavailable` (for 7 minutes after an unreadable file is found, after which no lost
   nonce can still be valid and the file is rewritten).
 - With `cloud.deviceSync` off, no key is kept and nothing is written.
+
+**Sprint orders.** An order to start or stop a sprint is signed like a command, waits in the cloud
+until the device fetches it, and is valid for hours. This version starts and stops no sprint for the
+cloud, and its heartbeat does not offer to. If an order arrives all the same:
+
+- A start is refused with `start_not_supported`. Start the sprint on the computer itself.
+- A stop stays open with the reason `stop_not_supported`. The device does not report a sprint as
+  stopped that it did not stop. Stop it on the computer itself.
+- The device asks for its orders only when the cloud says that there is something new, after a
+  restart, and while an order is open. After an error it waits longer each time, up to 5 minutes.
+- Every order that was verified is written to `cloud-orders.json` in the data dir before the cloud
+  is told about it, and stays there 30 days after its end. The file holds ids, the command, times
+  and the result; no signature, no name and no text. If it cannot be read or written, no order is
+  taken, and the fleet log says so once. A damaged file is set aside as `cloud-orders.json.damaged`.
+- An order that does not prove genuine is written to the fleet log and not answered.
+- Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there is no
+  such file.
 
 ---
 
