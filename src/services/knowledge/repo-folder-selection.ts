@@ -175,6 +175,9 @@ function assertSameGitDir(realFolder: string, realTop: string): void {
   );
 }
 
+/** A scheme of two or more characters then '://' (a one-letter drive is not one). */
+const URL_INPUT = /^[a-z][a-z0-9+.-]+:\/\//i;
+
 /**
  * Resolve `repoFolder` (absolute, or relative to an opened folder) under the
  * client roots `rootFolders`, and return the real path of the top level of
@@ -185,6 +188,15 @@ function assertSameGitDir(realFolder: string, realTop: string): void {
  * in no git repository.
  */
 export function selectRepoFolder(rootFolders: readonly string[], repoFolder: string): string {
+  if (URL_INPUT.test(repoFolder)) {
+    // Refused before any path.resolve so no resolved path (and no unredacted
+    // backslash form of the URL) can reach the message.
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-INVALID',
+      `The requested repository folder '${repoFolder}' is a URL, and a URL is not a folder.`,
+      'Pass a folder path (absolute, or relative to an opened folder), not a clone URL.',
+    );
+  }
   const candidates = textCandidates(rootFolders, repoFolder);
   if (candidates.length === 0) {
     throw outsideError(repoFolder, rootFolders.map(r => path.resolve(r, repoFolder)), rootFolders);
