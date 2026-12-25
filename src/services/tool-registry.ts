@@ -283,7 +283,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
           structuredContent: { isError: true, code: KB_OFF_ERROR_CODE, kb: 'off', ...(kbOffState.sprintId ? { sprint_id: kbOffState.sprintId } : {}) },
         };
       }
-      const kbCallStart = Date.now();
+      // Starts here for a refusal raised before the roots request; restarted
+      // after rootsCache.get so elapsed= never counts the roots/list round trip.
+      let kbCallStart = Date.now();
       let repoFolder: string | undefined;
       let handlerInput: any;
       // The folder the call resolved, read inside the call context (the memo
@@ -333,6 +335,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       const roots = rootsCache && (toolName.startsWith('kb_') || toolName.startsWith('code_'))
         ? await rootsCache.get(extra?.sendRequest?.bind(extra))
         : undefined;
+      kbCallStart = Date.now();
       let raw: Awaited<ReturnType<typeof handler>>;
       try {
         // KB usage telemetry counts agent-session reads only: every call from an
