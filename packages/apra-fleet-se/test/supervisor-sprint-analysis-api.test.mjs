@@ -47,6 +47,7 @@ describe('terminal sprint analysis and result over the supervisor API', () => {
         fs.writeFileSync(path.join(oldRuns, `${SPRINT_ID}.json`), JSON.stringify({
             terminalReason: 'SPRINT_COMPLETE', result: RESULT,
             extensions: { 'sprint-analysis': ANALYSIS, terminal: { verdict: 'PASS' } },
+            summary: { status: 'success', startedAt: '2026-07-18T01:00:00.000Z', elapsedMs: 734000, durationMs: 734000, phase: 'Publish PR C1', pause: { status: 'none' }, stats: { totalCost: 1.25, totalTokens: 1600 } },
         }));
         fs.writeFileSync(path.join(oldRuns, `${NO_NS_ID}.json`), JSON.stringify({
             terminalReason: 'SPRINT_COMPLETE', result: RESULT, extensions: { terminal: { verdict: 'PASS' } },
@@ -93,6 +94,31 @@ describe('terminal sprint analysis and result over the supervisor API', () => {
         assert.ok(Array.isArray(released.json.history), 'history branch');
         assert.equal(released.json.analysis.text, held.json.analysis.text);
         assert.deepEqual(released.json.result, held.json.result);
+    });
+
+    test('cost, tokens, phase and times stay after the release, also in a restarted supervisor; status is the latest event', async () => {
+        const { json } = await getJson(port, `/api/sprints/${SPRINT_ID}`);
+        const want = { live: false, status: 'finished', cost: 1.25, tokens: 1600, phase: 'Publish PR C1', phaseKind: 'publish-pr', cycle: 1, startedAt: '2026-07-18T01:00:00.000Z', durationMs: 734000, resultStatus: 'success' };
+        const pick = (o) => Object.fromEntries(Object.keys(want).map((k) => [k, o[k]]));
+        assert.ok(Array.isArray(json.history), 'history branch');
+        assert.deepEqual(pick(json), want);
+
+        // A new supervisor on the same data folder.
+        const env = { ...process.env, APRA_FLEET_DATA_DIR: tmpDir };
+        const ledger2 = createLedger({ filePath: path.join(tmpDir, LEDGER_FILENAME) });
+        await ledger2.start();
+        const history2 = createHistory({ filePath: path.join(tmpDir, HISTORY_FILENAME) });
+        await history2.start();
+        const again = createSprintController({
+            ledger: ledger2, history: history2, spawner: { spawnSprint: async () => { throw new Error('no spawn in this test'); } },
+            listMembers: () => ({ members: [] }), getBacklog: () => ({}),
+            hasTerminalState: (id, branch) => defaultHasTerminalState(id, branch, env), resolvePort: () => undefined, getBuildVersion: () => null,
+        });
+        assert.deepEqual(pick(await again.getSprint(SPRINT_ID)), want);
+        // Without a persisted state the fields are null, as documented.
+        await history2.record({ sprintId: 'gone-1', event: 'child-exited' });
+        const gone = await again.getSprint('gone-1');
+        assert.deepEqual([gone.status, gone.cost, gone.tokens, gone.phase], ['child-exited', null, null, null]);
     });
 
     test('a terminal state without the namespace returns analysis null and still 200, held and released', async () => {
