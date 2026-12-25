@@ -458,6 +458,11 @@ PowerShell equivalent:
 Invoke-RestMethod -Method Post -Uri http://localhost:8787/api/sprints/<sprintId>/stop -ContentType application/json -Body '{}'
 ```
 
+The sprint ends its running prompts, releases its members and exits, within
+about a minute. Then check `stop.notEnded` in `GET /api/sprints/<sprintId>`: a
+member named there may still be working on the old prompt. Tell the user, and
+check that member before using it again.
+
 ## Relaunch gate
 
 If a prior run of the SAME issue root ended in a deterministic, unaddressed

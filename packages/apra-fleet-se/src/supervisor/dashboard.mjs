@@ -499,6 +499,39 @@ export function formatStopError(status, errJson) {
 }
 
 /**
+ * The operator-facing notice for a stop whose `audit.stop` lists members on
+ * which the prompt could not be shown to have ended; '' when there is none.
+ * Embedded in the page like formatStopError().
+ * @param {string} sprintId
+ * @param {{ stop?: { notEnded?: string[], members?: Array<{ member: string, detail?: string|null }> } }|null|undefined} audit
+ * @returns {string}
+ */
+export function formatNotEndedNotice(sprintId, audit) {
+    const stop = audit && audit.stop;
+    const names = stop && Array.isArray(stop.notEnded) ? stop.notEnded : [];
+    if (names.length === 0) return '';
+    const why = (stop.members || []).filter((m) => names.indexOf(m.member) !== -1)
+        .map((m) => m.member + (m.detail ? ' (' + m.detail + ')' : ''));
+    return 'Sprint ' + sprintId + ' was stopped, but these members may still be working on its prompt: ' + why.join('; ');
+}
+
+// Shows a notice above the Sprint Stack, where the live refresh, which redraws
+// and removes the rows, does not reach it. It stays until the page is reloaded.
+const STOP_NOTICE_SCRIPT = `
+    function showStopNotice(text) {
+        var stack = document.getElementById('sprint-stack');
+        if (!stack || !stack.parentNode) { alert(text); return; }
+        var box = document.createElement('div');
+        box.className = 'stop-notice';
+        box.setAttribute('role', 'alert');
+        box.style.color = '#ef4444';
+        box.style.padding = '8px 16px';
+        box.textContent = text;
+        stack.parentNode.insertBefore(box, stack);
+    }
+`;
+
+/**
  * The Sprint Stack's per-row Stop button behavior, as a source string ready
  * to inline into a `<script>` tag (same `.toString()`-embedding pattern as
  * launch-form.mjs's clientScriptSource(), so the exact code under test is the
@@ -517,14 +550,16 @@ export function formatStopError(status, errJson) {
  * browser rejection). On success the whole `<section>` is removed from the
  * DOM so the stopped sprint no longer visually claims to still be running.
  */
-const SPRINT_STOP_SCRIPT = `
+export const SPRINT_STOP_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${STOP_NOTICE_SCRIPT}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-stop-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Stop sprint ' + sprintId + '? This kills its process and releases its reservation.')) return;
+        if (!confirm('Stop sprint ' + sprintId + '? This ends its running prompts and its process, then releases its members.')) return;
         var resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         // apra-fleet-3i3.3: also disable Restart while a Stop is in flight on
@@ -543,6 +578,10 @@ const SPRINT_STOP_SCRIPT = `
                 return { status: res.status, json: json };
             });
         }).then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]') || resultEl;
+            var notice = r.status === 200 ? formatNotEndedNotice(sprintId, r.json && r.json.audit) : '';
+            if (notice) showStopNotice(notice);
             var refused = r.status === 200 && r.json && r.json.audit && r.json.audit.killRefused;
             if (refused) {
                 // Released, but the process was not confirmed as this sprint's
@@ -603,19 +642,21 @@ const SPRINT_STOP_SCRIPT = `
  */
 export const SPRINT_RESTART_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${STOP_NOTICE_SCRIPT}
     ${formatLaunchError.toString()}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-restart-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Restart sprint ' + sprintId + '? This releases its current reservation and relaunches the same scope as a NEW sprint.')) return;
+        if (!confirm('Restart sprint ' + sprintId + '? This ends its running prompts and its process, releases its members and relaunches the same scope as a NEW sprint.')) return;
         var resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         var stopBtn = section ? section.querySelector('.btn-stop-sprint') : null;
         btn.disabled = true;
         if (stopBtn) stopBtn.disabled = true;
-        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Releasing old reservation...'; }
+        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Stopping the old sprint...'; }
         fetch('/api/reservations/' + encodeURIComponent(sprintId) + '/force-release', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -625,6 +666,8 @@ export const SPRINT_RESTART_SCRIPT = `
                 return { status: res.status, json: json };
             });
         }).then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]') || resultEl;
             if (r.status !== 200) {
                 btn.disabled = false;
                 if (stopBtn) stopBtn.disabled = false;
@@ -635,6 +678,13 @@ export const SPRINT_RESTART_SCRIPT = `
             if (audit.killRefused) {
                 // The old process may still be running: never relaunch beside it.
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart stopped: the old reservation is released, but its process was NOT killed: ' + audit.killRefused; }
+                return;
+            }
+            var notice = formatNotEndedNotice(sprintId, audit);
+            if (notice) {
+                // The new sprint would meet the old prompt on the same member.
+                showStopNotice(notice + '. It was NOT started again: use the Launch Sprint form when they are free.');
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Stopped, not restarted.'; }
                 return;
             }
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];

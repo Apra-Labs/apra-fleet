@@ -85,7 +85,7 @@ argument audit" section specifically for the productize-or-prune decision on
 
 ### Environment variables
 
-- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
+- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes; not used for a sprint that was stopped) -- how
   long the CLI keeps the dashboard alive after a failed sprint so the run can
   still be inspected. `0` skips the wait entirely.
 - `APRA_FLEET_TRANSPORT`, `APRA_FLEET_SERVER_CMD`, `APRA_FLEET_SERVER_BIN`,

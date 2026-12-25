@@ -1238,6 +1238,10 @@ POST /api/reservations/:sprintId/force-release
 Body (optional): { "by": "<operator/reason tag>", "reason": "<free text>" }
 ```
 
+- Stops a child that is still alive first: it is asked to stop itself (it ends
+  its prompts and releases its members), and killed only if it does not.
+  After a kill the supervisor ends the sprint's prompts. See
+  `docs/supervisor-api.md`.
 - Releases **both ledger axes** (member set + issue-scope root) for that
   sprint id in one call, unconditionally -- no live child or reachable port
   required, unlike `POST /api/sprints/:id/stop` (which proxies to the

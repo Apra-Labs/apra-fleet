@@ -19,6 +19,7 @@ import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fle
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, validateDispatchTimeoutS, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
 import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
+import { endSprintPrompts, sprintPromptMembers, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
@@ -788,6 +789,27 @@ export function wirePauseReservations({ workflow, releaseForPause, reReserve, lo
 }
 
 /**
+ * Hand a finished run's members back. A STOPPED run (the runner has ended its
+ * prompts) first gives its open fleet calls a moment to finish and cancels the
+ * rest, so that no command of this sprint is left running on a released member.
+ * Both steps are bounded: a stop always ends.
+ */
+export async function releaseRunMembers({ stopped, endOpenCalls, releaseReservation, releaseLimitMs = STOP_RELEASE_MS, out = console } = {}) {
+    if (!stopped) {
+        await releaseReservation();
+        return;
+    }
+    const cancelled = await endOpenCalls();
+    if (cancelled > 0) out.error(`[sprint-stop] cancelled ${cancelled} call(s) still open at the fleet server.`);
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), releaseLimitMs); });
+    if (await Promise.race([releaseReservation(), limit]) === 'timeout') {
+        out.error(`[sprint-stop] WARNING: the member reservations could not be released within ${releaseLimitMs / 1000}s; exiting without it.`);
+    }
+    clearTimeout(timer);
+}
+
+/**
  * Tail of a failed sprint run (the reservation is already released by the
  * caller). A failure after the sprint started work keeps the dashboard up for
  * a bounded grace window so the FAILED state stays inspectable (xbu.4). A
@@ -795,7 +817,9 @@ export function wirePauseReservations({ workflow, releaseForPause, reReserve, lo
  * sprint phase: argument validation, preflight, member/beads set-up, the
  * launch beads-health gate) has nothing to inspect, and lingering would hold
  * the supervisor's ledger reservation (released only when the child exits)
- * for the whole window and 409 a relaunch -- so it exits at once.
+ * for the whole window and 409 a relaunch -- so it exits at once. So does a
+ * run marked `sprintStopped` (fleet-sprint/sprint-stop.mjs): whoever stopped it
+ * does not need to inspect a failure.
  * `exit`, `proc` and `graceMs` are injectable for tests.
  */
 export async function finishFailedSprint({
@@ -806,7 +830,10 @@ export async function finishFailedSprint({
     out.error('Sprint failed:', err);
     proc.exitCode = 1;
     const initFailure = Boolean(err && typeof err === 'object' && err.sprintInitFailure === true);
-    if (initFailure && graceMs > 0) {
+    const stopped = Boolean(err && typeof err === 'object' && err.sprintStopped === true);
+    if (stopped) {
+        out.log('Sprint stopped on request: exiting without the failure grace window.');
+    } else if (initFailure && graceMs > 0) {
         out.log('Sprint FAILED during init (before the first sprint phase): skipping the failure grace window so the supervisor can release its reservation and a relaunch is accepted.');
     } else if (graceMs > 0) {
         out.log(
@@ -1359,6 +1386,13 @@ async function main() {
     process.removeListener('SIGINT', onLaunchSigint);
     process.once('SIGINT', onSigint);
 
+    let stopped = false; // the runner asks for endPrompts only after a stop
+    const releaseMembers = () => releaseRunMembers({
+        stopped,
+        endOpenCalls: () => transport.endPendingRequests(STOP_OPEN_CALLS_MS),
+        releaseReservation: releaseReservationOnce,
+    });
+
     try {
         const scriptPath = resolveRunnerScriptPath();
         const res = await engine.executeFile(scriptPath, {
@@ -1396,16 +1430,25 @@ async function main() {
             // still-alive prior process before spawning a second one.
             // Mirrors createMemberReservationClient's callTool wiring above.
             callTool: (name, toolArgs) => mcpClient.callTool(name, toolArgs),
+            // Same id the prompts are dispatched under (memberReservationHolder).
+            endPrompts: () => {
+                stopped = true;
+                return endSprintPrompts({
+                    client: mcpClient,
+                    members: sprintPromptMembers(validMembers, roleMap),
+                    sprintId: memberReservationHolder(values),
+                });
+            },
         });
         process.removeListener('SIGINT', onSigint);
-        await releaseReservationOnce();
+        await releaseMembers();
         console.log('Sprint finished:', res);
         server.close();
         await closeFleetTransport();
         process.exit(0);
     } catch (err) {
         process.removeListener('SIGINT', onSigint);
-        await releaseReservationOnce();
+        await releaseMembers();
         await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort });
     }
 }
