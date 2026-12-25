@@ -35,6 +35,8 @@ export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type Devi
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
+/** Logged once by the server loop when the cloud takes the first beat. Names nothing of the workspace. */
+export const HEARTBEAT_CONNECTED_LINE = `cloud heartbeat: connected (sent every ${HEARTBEAT_INTERVAL_MS / 1000}s; only a failure and a recovery are logged after this)`;
 /** After a strict cloud refuses the full body, the full body is tried again after this long. */
 export const LEGACY_RETRY_MS = 60 * 60 * 1000;
 /** Upper bound for the disk probe; a slower volume omits diskFreeBytes for that beat. */
@@ -381,8 +383,13 @@ async function readReply(response: Response): Promise<{ ignored: string[]; chang
  * next interval. A refusal of the credential (readRefusal: 401, or a 403
  * "forbidden") means it was revoked or replaced: beats stop until a new join
  * stores a different credential.
+ *
+ * announce (the server loop): the first accepted beat, and the first one after
+ * a refused credential was replaced, is one log line, so the fleet log shows
+ * that the connection works. A recovery from any other failure has its own
+ * line; a beat that works as the one before logs nothing.
  */
-function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { value: boolean } } {
+function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<void>; stopped: { value: boolean } } {
   let lastSentFacts: string | null = null;
   let lastCredential: string | null = null;
   let refusedCredential: string | null = null;
@@ -392,6 +399,8 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   let fallbackLogged = false;
   const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
+  /** The next accepted beat is logged as the first one. */
+  let announceNext = announce;
   let inFlight = false;
   /** Set while replies come from another origin than the configured server (logged once per run). */
   let foreignLogged = false;
@@ -482,6 +491,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       }
       if (trusted && (response.status === 401 || response.status === 403) && (await readRefusal(response)).credentialRefused) {
         refusedCredential = creds.credential;
+        announceNext = announce;
         deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
         return;
       }
@@ -513,7 +523,9 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       lastIgnored = ignoredKey;
       if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
+      else if (announceNext) info(HEARTBEAT_CONNECTED_LINE);
       failing = false;
+      announceNext = false;
     } finally {
       inFlight = false;
     }
@@ -529,7 +541,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
  * Never throws; see createBeat for the body and the failure handling.
  */
 export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
-  const { beat, stopped } = createBeat(deps);
+  const { beat, stopped } = createBeat(deps, true);
   const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
 
