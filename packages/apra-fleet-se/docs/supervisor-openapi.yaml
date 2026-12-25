@@ -417,6 +417,34 @@ paths:
                 properties:
                   error: { type: string, enum: ["failed to build backlog tasks"] }
 
+  /api/sprints/check:
+    post:
+      tags: [sprints]
+      summary: Check a sprint's set-up without launching it
+      description: >
+        Takes the body of POST /api/sprints and reports every problem at once.
+        Changes nothing: no reservation, no beads pull, no spawn. See
+        supervisor-api.md "Set-up check".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "same fields as POST /api/sprints" }
+      responses:
+        "200":
+          description: the check ran; `ok` is false when a finding has level error
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, findings, notes]
+                properties:
+                  ok: { type: boolean }
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/SetupFinding" }
+                  notes: { type: array, items: { type: string } }
+
   /api/sprints:
     get:
       tags: [sprints]
@@ -673,6 +701,10 @@ paths:
                       the beads database is over its size threshold
                       (beadsSizeWarning). Empty when there is nothing to warn
                       about.
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/SetupFinding" }
+                    description: warnings of the set-up check (see POST /api/sprints/check)
                   beadsSizeWarning:
                     type: string
                     description: >
@@ -741,6 +773,8 @@ paths:
             this supervisor's history records it as ended (a force-released
             event counts only with killed: true, never serverOnly) -- see
             supervisor-api.md "Stale server-side reservations".
+            Or, without a field, the set-up check found an error that would
+            stop the sprint later (see POST /api/sprints/check).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FieldError" }
@@ -865,6 +899,10 @@ paths:
     post:
       tags: [sprints]
       summary: Proxy the child's own cooperative /stop endpoint
+      description: >
+        The child ends this sprint's prompts on its members, releases the
+        members and exits without the failure grace. GET /api/sprints/{id}
+        then carries `stop` (StopResult).
       parameters:
         - $ref: "#/components/parameters/SprintId"
       responses:
@@ -941,10 +979,11 @@ paths:
       tags: [reservations]
       summary: Manually tear down a wedged reservation
       description: >
-        Releases BOTH ledger axes (members + issueRoots) atomically, best-
-        effort kills the reservation's still-live child (SIGKILL, in the
-        production wiring; a kill failure never blocks the release), and
-        records a FORCE_RELEASED history event. When the ledger has NO
+        Asks the reservation's still-live child to stop itself and waits up to
+        60 s for it to exit; if it does not, best-effort kills it (SIGKILL, in
+        the production wiring; a kill failure never blocks the release) and
+        ends the sprint's prompts from the supervisor. Then releases BOTH
+        ledger axes (members + issueRoots) atomically and records a FORCE_RELEASED history event. When the ledger has NO
         entry for sprintId but fleet-server members carry reservedBy ==
         sprintId (for example an older version's branch-name holder, or a
         dead sprint launched directly from the CLI), those member
@@ -993,6 +1032,7 @@ paths:
                       members released) and, when the fleet server refused
                       any release, failedMembers [{member, error}].
                     properties:
+                      stop: { $ref: "#/components/schemas/StopResult" }
                       serverOnly: { type: boolean }
                       releasedMembers: { type: array, items: { type: string } }
                       failedMembers:
@@ -1557,6 +1597,18 @@ components:
             field:
               type: string
               description: name of the offending request field, present on every 400 this API returns and on the two 409s POST /api/sprints returns ("issue" or "members")
+            findings:
+              type: array
+              items: { $ref: "#/components/schemas/SetupFinding" }
+              description: POST /api/sprints only -- every problem found, not only the one in `error`
+    SetupFinding:
+      type: object
+      required: [code, level, sentence]
+      properties:
+        code: { type: string, description: "stable; listed in supervisor-api.md under Set-up check" }
+        member: { type: string, description: "present when the finding is about one member" }
+        level: { type: string, enum: [error, warning] }
+        sentence: { type: string, description: "what is wrong and what to do" }
     ScopeFreshness:
       type: object
       required: [lastSyncedAt, ageSeconds]
@@ -1596,6 +1648,21 @@ components:
             properties:
               sprintId: { type: string }
               count: { type: integer }
+    StopResult:
+      type: object
+      description: what became of a stopped sprint's running prompts
+      required: [endedAt, members, notEnded]
+      properties:
+        endedAt: { type: string, description: ISO-8601 }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              member: { type: string }
+              outcome: { type: string, enum: [stopped, not_running, not_confirmed, unknown, member_not_found] }
+              detail: { type: string, nullable: true }
+        notEnded: { type: array, items: { type: string }, description: members whose prompt could not be shown to have ended }
     HistoryEvent:
       type: object
       required: [sprintId, event, at]
@@ -1615,4 +1682,6 @@ components:
         terminalReason: { type: string, nullable: true, description: meaningful only for event=finished; the engine's own terminalReason verbatim }
         verdict: { type: string, nullable: true, description: meaningful only for event=finished }
         killed: { type: boolean, description: "event=force-released only, present when the entry had a child pid: whether the kill landed. Only killed: true lets a later launch treat the holder as dead" }
+        stop: { $ref: "#/components/schemas/StopResult" }
+        launch: { type: object, description: "event=force-released only: branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy and tierOverrides of the launch, each null when not recorded" }
         serverOnly: { type: boolean, description: "event=force-released only: the holder was known only to the fleet server and nothing was killed" }

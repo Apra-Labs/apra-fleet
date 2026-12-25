@@ -533,8 +533,12 @@ export { inFlightAgents };
 /** The execute_prompt that holds each member, from the moment it claims it.
  *  stop_prompt sets `stopped`: a run still in setup then never launches, and
  *  the run it kills is not taken for a stale session or a passing fault and
- *  launched again by an internal retry. */
-export const runningDispatches = new Map<string, { stopped: boolean }>();
+ *  launched again by an internal retry.
+ *  `sprintId` is the sprint the call came from (none: a manual prompt); it is
+ *  what stop_prompt's sprint_id is compared with. `latePid`: the pid a run
+ *  that was already ended reported afterwards; it is killed, never stored. */
+export interface RunningDispatch { stopped: boolean; sprintId?: string; latePid?: number; interactive?: boolean }
+export const runningDispatches = new Map<string, RunningDispatch>();
 
 /** The dispatch was stopped, cancelled or declared stalled while no process
  *  was running, so the launch that would have followed did not happen. */
@@ -1212,7 +1216,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // reindented to keep this release fix minimal.
   let claimGuardActive = true;
   let clearedByStall = false;
-  const running = { stopped: false };
+  const running: RunningDispatch = { stopped: false, sprintId: dispatchSprintId };
   runningDispatches.set(agent.id, running);
   // stop_prompt and a stall release the member at once, so a newer run can
   // hold it while this one is still unwinding. From then on the busy lock, the
@@ -1405,6 +1409,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     claimGuardActive = false;
     try {
       refuseIfEnded();
+      running.interactive = true;
       return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
     } finally {
       releaseMember();
@@ -2021,6 +2026,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // was known found nothing to kill. Kill this pid: the stored one may be a
     // newer run's, and so may the stall entry.
     if (running.stopped || callerCancel?.aborted || clearedByStall || !holdsMember()) {
+      running.latePid = pid;
       void killMemberPid(agent, strategy, cmds, pid).catch(() => {});
       return;
     }

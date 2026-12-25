@@ -175,6 +175,7 @@ the member list the launch form needs):
 | Method | Path |
 |---|---|
 | POST | `/api/sprints` |
+| POST | `/api/sprints/check` |
 | POST | `/api/sprints/:id/stop` |
 | POST | `/api/sprints/:id/decisions/:decisionId` |
 | POST | `/sprints/:id/live/stop` |

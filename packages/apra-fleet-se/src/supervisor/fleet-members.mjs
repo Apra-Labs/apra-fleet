@@ -21,10 +21,12 @@
 // supervisor's OWN lifecycle never depends on the fleet server's.
 // =============================================================================
 
+import { toAlignCommandResult } from '../../fleet-sprint/member-align.mjs';
 import { StreamableHttpTransport } from '@apralabs/apra-fleet-client/transport';
 import { McpClient } from '@apralabs/apra-fleet-client/client';
 import { withFleetAccessSecret } from '@apralabs/apra-fleet-client/server-resolution';
 import { ApraFleet } from '@apralabs/apra-fleet-client';
+import { endSprintPrompts, STOP_PROMPTS_MS } from '../../fleet-sprint/sprint-stop.mjs';
 
 /**
  * "The fleet member list could not be read" marker, attached to a
@@ -88,6 +90,20 @@ function errorText(err) {
 }
 
 /**
+ * The text of a tool result. The tool-registry wrapper may prepend an
+ * <apra-fleet-display> (user-audience) content item; the result is the first
+ * text item that is not one.
+ */
+function toolResultText(res) {
+    const items = res && Array.isArray(res.content) ? res.content : [];
+    const resultItem = items.find((c) => c && typeof c.text === 'string'
+        && !c.text.trimStart().startsWith('<apra-fleet-display')
+        && !(c.annotations && Array.isArray(c.annotations.audience)
+            && c.annotations.audience.length > 0 && !c.annotations.audience.includes('assistant')));
+    return resultItem ? resultItem.text : JSON.stringify(res);
+}
+
+/**
  * Fetches the fleet's registered members via a short-lived MCP connection.
  * Never throws: any resolution/connection/parse failure resolves to an empty
  * member list rather than taking down the caller (GET /api/members degrades
@@ -130,14 +146,7 @@ export async function listFleetMembers(deps = {}) {
         const mcpClient = new McpClient(transport);
         const fleetApi = new ApraFleet(mcpClient);
         const listRes = await fleetApi.listMembers({ format: 'json' });
-        // The tool-registry wrapper may prepend an <apra-fleet-display> (user-audience)
-        // content item; the tool result is the first text item that is not one.
-        const items = listRes && Array.isArray(listRes.content) ? listRes.content : [];
-        const resultItem = items.find((c) => c && typeof c.text === 'string'
-            && !c.text.trimStart().startsWith('<apra-fleet-display')
-            && !(c.annotations && Array.isArray(c.annotations.audience)
-                && c.annotations.audience.length > 0 && !c.annotations.audience.includes('assistant')));
-        const text = resultItem ? resultItem.text : JSON.stringify(listRes);
+        const text = toolResultText(listRes);
         const parsed = JSON.parse(text);
         if (!parsed || !Array.isArray(parsed.members)) {
             return markFleetMembersUnavailable({ members: [] }, 'list_members returned no members array');
@@ -222,6 +231,51 @@ export async function executeFleetCommand(opts = {}) {
         // server session (and its McpServer) open.
         try { await transport.close(); } catch { /* best-effort teardown */ }
     }
+}
+
+/**
+ * ONE short-lived connection for a batch of member reads (the sprint set-up
+ * check): member_detail and execute_command, side by side. close() cancels
+ * whatever is still running on the members, which is what bounds the check.
+ * Unlike the helpers above, opening it throws when the fleet server cannot be
+ * reached. `run` resolves toAlignCommandResult()'s soft shape
+ * (`{ ok, output, error, unreachable }`) and never rejects.
+ *
+ * @param {{ resolveConnection: () => Promise<{ mode: string, url?: string, reason?: string }> }} opts
+ * @returns {Promise<{ memberDetail: (member: string) => Promise<object>, run: (member: string, command: string, timeoutS: number) => Promise<object>, close: () => Promise<void> }>}
+ */
+export async function openFleetSession({ resolveConnection }) {
+    const connection = await resolveConnection();
+    if (!connection || connection.mode !== 'http') {
+        throw new Error(`no reachable fleet HTTP singleton (${connection && connection.reason})`);
+    }
+    const transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
+    const close = async () => { try { await transport.close(); } catch { /* best-effort teardown */ } };
+    try {
+        await transport.start();
+    } catch (err) {
+        await close();
+        throw err;
+    }
+    const fleetApi = new ApraFleet(new McpClient(transport));
+    return {
+        memberDetail: async (member) => {
+            const text = toolResultText(await fleetApi.memberDetail({ member_name: member, format: 'json' }));
+            try {
+                return JSON.parse(text);
+            } catch {
+                throw new Error(text); // a plain-text answer is the tool's own refusal
+            }
+        },
+        run: async (member, command, timeoutS) => {
+            try {
+                return toAlignCommandResult(await fleetApi.executeCommand({ command, member_name: member, timeout_s: timeoutS }));
+            } catch (err) {
+                return toAlignCommandResult(undefined, err);
+            }
+        },
+        close,
+    };
 }
 
 /**
@@ -381,6 +435,44 @@ export async function releaseFleetMemberReservation(opts = {}) {
     return structured.ok
         ? { ok: true, outcome: structured.outcome ?? null, output: out.output }
         : { ok: false, outcome: structured.outcome ?? null, error: out.output || out.error || `member_reservation release refused (${structured.outcome})` };
+}
+
+/**
+ * End the prompts a sprint left running on its members (its process was killed,
+ * so it could not do it itself), over a short-lived connection. Only that
+ * sprint's prompts are touched. Never throws, and bounded: whatever could not
+ * be shown to have ended is listed in `notEnded`.
+ * @param {{ members: string[], sprintId: string, resolveConnection: Function, timeoutMs?: number }} opts
+ * @returns {ReturnType<typeof endSprintPrompts>}
+ */
+export async function endFleetSprintPrompts({ members, sprintId, resolveConnection, timeoutMs = STOP_PROMPTS_MS }) {
+    const allUnknown = (detail) => ({
+        endedAt: new Date().toISOString(),
+        members: members.map((member) => ({ member, outcome: 'unknown', detail })),
+        notEnded: [...members],
+    });
+    let transport = null;
+    const run = async () => {
+        try {
+            const connection = await resolveConnection();
+            if (!connection || connection.mode !== 'http') return allUnknown(`no reachable fleet server (${connection && connection.reason})`);
+            transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
+            await transport.start();
+            return await endSprintPrompts({ client: new McpClient(transport), members, sprintId, timeoutMs });
+        } catch (err) {
+            return allUnknown(`the fleet server could not be asked: ${errorText(err)}`);
+        }
+    };
+    let timer;
+    const limit = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(allUnknown('the fleet server did not answer in time')), timeoutMs + 5000);
+    });
+    try {
+        return await Promise.race([run(), limit]);
+    } finally {
+        clearTimeout(timer);
+        if (transport) transport.close().catch(() => { /* best-effort teardown */ });
+    }
 }
 
 /**

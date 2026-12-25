@@ -1500,7 +1500,7 @@ const DOLT_DATA_REF = 'refs/dolt/data';
  *  attached git fails immediately instead of waiting. Passed as `-c` config
  *  because the command string must not rely on shell-level env assignment
  *  (the member's shell may be PowerShell). */
-const GIT_NO_PROMPT_FLAGS = '-c credential.interactive=never -c core.askPass=';
+export const GIT_NO_PROMPT_FLAGS = '-c credential.interactive=never -c core.askPass=';
 
 /** After this many CONSECUTIVE failed probes a member's probe is disabled
  *  for the process (cleared by the hard seams): a member that cannot

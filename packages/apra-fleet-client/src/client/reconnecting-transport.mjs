@@ -169,6 +169,11 @@ export class ReconnectingHttpTransport extends EventEmitter {
         }
     }
 
+    /** See StreamableHttpTransport.endPendingRequests. */
+    async endPendingRequests(waitMs) {
+        return this.inner && typeof this.inner.endPendingRequests === 'function' ? this.inner.endPendingRequests(waitMs) : 0;
+    }
+
     /** Release the server session (HTTP DELETE, best effort), then stop. */
     async close() {
         this.stopped = true;
