@@ -17,6 +17,7 @@ import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { withoutRepoFolder, REPO_FOLDER_TOOLS } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import { FLEET_DIR } from '../../src/paths.js';
+import { codeIndexDir } from '../../src/tools/code-intelligence-reindex.js';
 import { getActiveLogFile } from '../../src/utils/log-helpers.js';
 import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
@@ -413,6 +414,70 @@ describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, (
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain('E-SELF-NOT-A-REPO');
     expect(refused.text).toContain('repo_folder');
+    // A parallel answer never shows another folder's analyze run.
+    const last = await Promise.all(wanted.map(([folder]) => callJson(client, 'code_status', { repo_folder: folder })));
+    last.forEach((answer, i) => {
+      expect(answer.analyze === null || answer.analyze.repo === wanted[i][1], wanted[i][0]).toBe(true);
+    });
+  });
+
+  // widgets and widgets-wt share one origin, so they share one status.json / analyze.log.
+  async function withWidgetsRecord(fn: () => Promise<void>): Promise<void> {
+    const dir = codeIndexDir(repos.widgets);
+    expect(codeIndexDir(repos.wt)).toBe(dir);
+    fs.mkdirSync(dir, { recursive: true });
+    const statusFile = path.join(dir, 'status.json');
+    const logFile = path.join(dir, 'analyze.log');
+    fs.writeFileSync(statusFile, JSON.stringify({
+      repo: repos.widgets, pid: null, started: '2026-01-01T00:00:00.000Z', lockHeld: false, lastLine: 'widgets done',
+      lineCount: 1, phase: 'done', result: 'up-to-date', exitCode: 0, finished: '2026-01-01T00:01:00.000Z',
+    }));
+    fs.writeFileSync(logFile, 'widgets done\n');
+    try { await fn(); } finally {
+      fs.rmSync(statusFile, { force: true });
+      fs.rmSync(logFile, { force: true });
+    }
+  }
+
+  it('code_status for a linked worktree never shows the main checkout analyze record; the main checkout still does', async () => {
+    const client = await connectWithRoots([parent]);
+    await withWidgetsRecord(async () => {
+      const wt = await callJson(client, 'code_status', { repo_folder: 'widgets-wt' });
+      expect(wt.repo).toBe(repos.wt);
+      expect(wt.analyze).toBeNull();
+      expect(wt.logPath).toBeNull();
+      const main = await callJson(client, 'code_status', { repo_folder: 'widgets' });
+      expect(main.analyze?.repo).toBe(repos.widgets);
+      expect(main.analyze?.lastLine).toBe('widgets done');
+      expect(main.logPath).toBe(path.join(codeIndexDir(repos.widgets), 'analyze.log'));
+    });
+  });
+
+  it('code_reindex already-running for a linked worktree never returns the main checkout analyze record', async () => {
+    // A live analyze lock (this process) makes spawnAnalyze answer already-running without starting anything.
+    const client = await connectWithRoots([parent]);
+    const lockDir = path.join(repos.wt, '.gitnexus');
+    const lockFile = path.join(lockDir, 'analyze.lock');
+    const hadLockDir = fs.existsSync(lockDir);
+    await withWidgetsRecord(async () => {
+      fs.mkdirSync(lockDir, { recursive: true });
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid }));
+      try {
+        const wt = await callJson(client, 'code_reindex', { repo_folder: 'widgets-wt' });
+        expect(wt.outcome).toBe('already-running');
+        expect(wt.status).toBeNull();
+        fs.rmSync(lockFile, { force: true });
+        fs.mkdirSync(path.join(repos.widgets, '.gitnexus'), { recursive: true });
+        fs.writeFileSync(path.join(repos.widgets, '.gitnexus', 'analyze.lock'), JSON.stringify({ pid: process.pid }));
+        const main = await callJson(client, 'code_reindex', { repo_folder: 'widgets' });
+        expect(main.outcome).toBe('already-running');
+        expect(main.status?.repo).toBe(repos.widgets);
+      } finally {
+        fs.rmSync(lockFile, { force: true });
+        if (!hadLockDir) fs.rmSync(lockDir, { recursive: true, force: true });
+        fs.rmSync(path.join(repos.widgets, '.gitnexus'), { recursive: true, force: true });
+      }
+    });
   });
 
   it('all nine code tools list repo_folder and refuse a folder outside the parent; no index folder is created', async () => {
