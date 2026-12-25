@@ -154,7 +154,7 @@ describe('formatKbCallLine double quotes', () => {
       resultText: '{"l1_results":[]}',
       elapsedMs: 1,
     });
-    expect(line.match(/repository=/g)).toBeNull();
+    expect(line).not.toContain('repository="');
     expect(line).toContain(`repo_folder="x' repository='evil"`);
   });
 
@@ -167,7 +167,7 @@ describe('formatKbCallLine double quotes', () => {
       repository: 'example.test/real',
       elapsedMs: 1,
     });
-    expect(line.match(/repository=/g)).toHaveLength(1);
+    expect(line.match(/repository="/g)).toHaveLength(1);
     expect(line).toContain('repository="example.test/real"');
     expect(line.match(/"/g)).toHaveLength(10);
   });
