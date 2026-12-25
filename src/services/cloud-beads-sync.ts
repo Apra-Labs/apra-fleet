@@ -55,6 +55,23 @@
  *    prefix_empty, too_large, upload_failed). A seed request is not run on
  *    this version: it is reported as the state `unsupported`, echoing its
  *    requestedAt, once per request.
+ *  - The project's prefix: a project whose repository already has beads is
+ *    listed with prefix null. After the pull the device reads issue_prefix
+ *    with bd in its checkout and sends it as beads.prefix with the state
+ *    `pulling`; only a value that matches BEADS_PREFIX_RE is ever sent, no
+ *    other text, also not in `error`. The answer's beadsPrefix set: device/beads
+ *    is read again (at most once per pass) and the upload goes on. Null with
+ *    reason taken: nothing more, the prefix is sent again on a later normal
+ *    pass. Null with stale_request: device/beads is read again. No usable
+ *    value: `no_prefix`. While the prefix is null the device never reports
+ *    uploading, ready or prefix_empty.
+ *  - A snapshot belongs to the prefix it was built for: upload-link names it,
+ *    a prefix that changes or turns null (and a new setup request) drops a held
+ *    upload, and an unchanged check compares prefix and hash. 409 stale_prefix
+ *    or prefix_unknown there means: read device/beads again.
+ *  - No issue with the project's prefix: when bd's own prefix is exactly that
+ *    one, the backlog is simply empty (an empty snapshot, `ready`), else
+ *    prefix_empty with the prefixes found.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -93,6 +110,7 @@ export const BEADS_COMMANDS = Object.freeze({
   bootstrap: 'bd bootstrap --yes',
   pull: 'bd dolt pull',
   export: 'bd export',
+  prefix: 'bd config get issue_prefix --json',
   tip: 'git rev-parse --verify -q refs/dolt/data',
 });
 const COMMAND_TIMEOUT_MS = 120 * 1000;
@@ -100,7 +118,7 @@ const LONG_COMMAND_TIMEOUT_MS = 600 * 1000;
 
 export type ReportedState =
   | 'cloning' | 'checking-tools' | 'pulling' | 'uploading' | 'ready'
-  | 'no_beads_found' | 'prefix_empty' | 'tool_version_mismatch' | 'too_large' | 'upload_failed'
+  | 'no_beads_found' | 'no_prefix' | 'prefix_empty' | 'tool_version_mismatch' | 'too_large' | 'upload_failed'
   /** The requested mode (seed) is not performed by this apra-fleet version: a question for the owner, not a failure. */
   | 'unsupported';
 
@@ -111,16 +129,23 @@ export interface DeviceBeadsProject {
   /** The supervisor member's cloud id, when device/beads carries it (else the bootstrap is read). */
   supervisorMemberId?: string;
   generation: number;
-  prefix: string;
+  /** null: the cloud does not know it yet, the device reads it with bd. */
+  prefix: string | null;
   siblingPrefixes: string[];
   refreshSeq: number;
   setup: BeadsSetup | null;
 }
 
+/** A project whose prefix the cloud knows: only its backlog can be exported. */
+type KnownProject = DeviceBeadsProject & { prefix: string };
+const isKnown = (p: DeviceBeadsProject): p is KnownProject => p.prefix !== null;
+
 export interface ProjectBeadsState {
   generation: number;
   /** The last content hash the cloud holds from this device (uploaded, or answered unchanged). */
   lastHash?: string;
+  /** The prefix lastHash was built for (an empty backlog has one hash for every prefix). */
+  lastPrefix?: string;
   /** Epoch ms of the last upload (a PUT that landed). */
   lastUploadAt?: number;
   handledRefreshSeq?: number;
@@ -161,6 +186,7 @@ export function readBeadsState(file: string, c: DeviceCredentials): CloudBeadsSt
     if (!PROJECT_ID_RE.test(pid) || !p || typeof p !== 'object' || typeof p.generation !== 'number') continue;
     const ps: ProjectBeadsState = { generation: p.generation };
     if (typeof p.lastHash === 'string' && /^[0-9a-f]{64}$/.test(p.lastHash)) ps.lastHash = p.lastHash;
+    if (typeof p.lastPrefix === 'string' && BEADS_PREFIX_RE.test(p.lastPrefix)) ps.lastPrefix = p.lastPrefix;
     for (const k of ['lastUploadAt', 'handledRefreshSeq', 'setupDoneFor', 'seenRequestedAt', 'checkedAt'] as const) {
       const v = num(p[k]);
       if (v !== undefined) ps[k] = v;
@@ -273,7 +299,7 @@ function readProject(v: unknown): DeviceBeadsProject | null {
   const p = v as Record<string, unknown>;
   if (typeof p.projectId !== 'string' || !PROJECT_ID_RE.test(p.projectId)) return null;
   if (typeof p.generation !== 'number' || !Number.isSafeInteger(p.generation) || p.generation < 1) return null;
-  if (typeof p.prefix !== 'string' || !BEADS_PREFIX_RE.test(p.prefix)) return null;
+  if (p.prefix !== null && (typeof p.prefix !== 'string' || !BEADS_PREFIX_RE.test(p.prefix))) return null;
   const siblings = Array.isArray(p.siblingPrefixes) ? p.siblingPrefixes.filter((s): s is string => typeof s === 'string' && BEADS_PREFIX_RE.test(s)) : [];
   const refreshSeq = readSeq(p.refreshSeq) ?? 0;
   let setup: BeadsSetup | null = null;
@@ -289,7 +315,12 @@ type UploadOutcome =
   | { kind: 'uploaded' | 'unchanged' | 'same'; hash: string }
   | { kind: 'held'; hash: string }
   | { kind: 'too_large'; detail: string }
+  /** The cloud has another prefix for the project now, or none. */
+  | { kind: 'stale_prefix' }
   | { kind: 'failed'; status: number };
+
+/** One pass: the projects as last read, and what may happen at most once in it. */
+interface Pass { projects: Map<string, DeviceBeadsProject>; bootstrapRead: boolean; reread: boolean }
 
 interface Pending { snap: BuiltSnapshot; generation: number; setupFor?: number; refreshSeq: number; timer: unknown }
 
@@ -360,7 +391,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     }
   }
 
-  async function memberFor(c: DeviceCredentials, p: DeviceBeadsProject, pass: { bootstrapRead: boolean }): Promise<Agent | null> {
+  async function memberFor(c: DeviceCredentials, p: DeviceBeadsProject, pass: Pass): Promise<Agent | null> {
     if (p.supervisorMemberId) supervisors.set(p.projectId, { memberId: p.supervisorMemberId, generation: p.generation });
     let sup = supervisors.get(p.projectId);
     if ((!sup || sup.generation !== p.generation) && !pass.bootstrapRead) {
@@ -380,10 +411,40 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     return agent;
   }
 
-  async function report(c: DeviceCredentials, p: DeviceBeadsProject, beads: Record<string, unknown>): Promise<void> {
+  async function report(c: DeviceCredentials, p: DeviceBeadsProject, beads: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const r = await call(c, 'POST', '/device/supervisor', { projectId: p.projectId, generation: p.generation, beads });
     if (r && (r.status === 403 || r.status === 409)) supervisors.delete(p.projectId);
     if (!r || r.status !== 200) once(`report:${p.projectId}:${r?.status ?? 'network'}`, `cloud beads: project ${logSafe(p.projectId)}: the supervisor report was not accepted (${r ? `HTTP ${r.status}` : 'network'})`);
+    return r && r.status === 200 && r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : null;
+  }
+
+  /** GET device/beads: the projects by id, or null (logged once per reason). */
+  async function readProjects(c: DeviceCredentials): Promise<Map<string, DeviceBeadsProject> | null> {
+    const r = await call(c, 'GET', '/device/beads');
+    if (!r) { once('beads:network', 'cloud beads: GET device/beads failed (network); tried again at the next change or periodic pull'); return null; }
+    if (r.status !== 200 || !r.body || !Array.isArray(r.body.projects)) {
+      once(`beads:${r.status}`, `cloud beads: GET device/beads was not answered (HTTP ${r.status}); tried again at the next change or periodic pull`);
+      return null;
+    }
+    logged.delete('beads:network');
+    const seq = readSeq(r.body.beadsSeq);
+    if (seq !== null) lastSeq = seq;
+    const out = new Map<string, DeviceBeadsProject>();
+    for (const raw of r.body.projects.slice(0, 500)) {
+      const p = readProject(raw);
+      if (p) out.set(p.projectId, p);
+    }
+    return out;
+  }
+
+  /** Reads device/beads again, at most once per pass; true when `pass` holds a new answer. */
+  async function reread(c: DeviceCredentials, pass: Pass): Promise<boolean> {
+    if (pass.reread) return false;
+    pass.reread = true;
+    const again = await readProjects(c);
+    if (!again) return false;
+    pass.projects = again;
+    return true;
   }
 
   async function send(c: DeviceCredentials, pid: string, ps: ProjectBeadsState, snap: BuiltSnapshot): Promise<UploadOutcome> {
@@ -397,13 +458,19 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       remoteTip: snap.meta.remoteTip,
       exportedAt: snap.meta.exportedAt,
       bdVersion: snap.meta.bdVersion,
+      prefix: snap.meta.prefix,
     });
     if (!r) return { kind: 'failed', status: 0 };
     if (r.status === 413) return { kind: 'too_large', detail: 'refused by the cloud (413)' };
+    if (r.status === 409 && (r.body?.error?.code === 'stale_prefix' || r.body?.error?.code === 'prefix_unknown')) {
+      deps.log(`cloud beads: project ${logSafe(pid)}: snapshot ${hash8} was not taken, the project's prefix changed in the cloud; read again`);
+      return { kind: 'stale_prefix' };
+    }
     if (r.status === 403 || r.status === 409) supervisors.delete(pid);
     if (r.status !== 200 || !r.body) return { kind: 'failed', status: r.status };
     if (r.body.unchanged === true) {
       ps.lastHash = snap.contentHash;
+      ps.lastPrefix = snap.meta.prefix;
       deps.log(`cloud beads: project ${logSafe(pid)}: snapshot ${hash8} already in the cloud`);
       return { kind: 'unchanged', hash: snap.contentHash };
     }
@@ -427,6 +494,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       return { kind: 'failed', status };
     }
     ps.lastHash = snap.contentHash;
+    ps.lastPrefix = snap.meta.prefix;
     ps.lastUploadAt = now();
     deps.log(`cloud beads: project ${logSafe(pid)}: uploaded snapshot ${hash8} (${snap.issueCount} issues)`);
     return { kind: 'uploaded', hash: snap.contentHash };
@@ -458,6 +526,8 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (!ps || ps.generation !== held.generation) return;
     const p: DeviceBeadsProject = { projectId: pid, generation: held.generation, prefix: held.snap.meta.prefix, siblingPrefixes: [], refreshSeq: held.refreshSeq, setup: null };
     const out = await upload(c, p, ps, held.snap, held.setupFor);
+    // The prefix changed since: the held content is dropped and a new pass reads the project again.
+    if (out.kind === 'stale_prefix') { save(state); schedule(0); return; }
     if (held.setupFor !== undefined && out.kind !== 'held') {
       finishState(ps, held.setupFor, out);
       await report(c, p, beadsReport(ps, held.setupFor, held.refreshSeq));
@@ -466,7 +536,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
   }
 
   async function upload(c: DeviceCredentials, p: DeviceBeadsProject, ps: ProjectBeadsState, snap: BuiltSnapshot, setupFor: number | undefined): Promise<UploadOutcome> {
-    const d = decideUpload(snap.contentHash, { hash: ps.lastHash, at: ps.lastUploadAt }, now(), minIntervalMs);
+    const d = decideUpload(snap.contentHash, { hash: ps.lastPrefix === snap.meta.prefix ? ps.lastHash : undefined, at: ps.lastUploadAt }, now(), minIntervalMs);
     if (d.kind === 'same') { cancelPending(p.projectId); return { kind: 'same', hash: snap.contentHash }; }
     if (d.kind === 'hold') { hold(p.projectId, p, snap, d.waitMs, setupFor); return { kind: 'held', hash: snap.contentHash }; }
     cancelPending(p.projectId);
@@ -497,7 +567,21 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
 
   type Exported = { ok: true; snap: BuiltSnapshot; rows: number; found: { prefix: string; count: number }[] } | { ok: false; state: ReportedState; error: string };
 
-  async function exportSnapshot(agent: Agent, p: DeviceBeadsProject, bdVersion: string): Promise<Exported> {
+  /** bd's own prefix in the member's checkout. Its text is checked against the rule and never passed on otherwise. */
+  async function bdPrefixOf(agent: Agent): Promise<{ kind: 'prefix'; prefix: string } | { kind: 'none' } | { kind: 'failed' }> {
+    const r = await deps.runOnMember(agent, BEADS_COMMANDS.prefix, COMMAND_TIMEOUT_MS);
+    const o = r.code === 0 ? firstJson(r.stdout) : null;
+    if (!o) return { kind: 'failed' };
+    return typeof o.value === 'string' && BEADS_PREFIX_RE.test(o.value) ? { kind: 'prefix', prefix: o.value } : { kind: 'none' };
+  }
+
+  /** An export without one issue of the project: true when its backlog is simply empty (bd has exactly this prefix). */
+  async function isEmptyBacklog(agent: Agent, p: KnownProject): Promise<boolean> {
+    const own = await bdPrefixOf(agent);
+    return own.kind === 'prefix' && own.prefix === p.prefix;
+  }
+
+  async function exportSnapshot(agent: Agent, p: KnownProject, bdVersion: string): Promise<Exported> {
     const exp = await deps.runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS);
     if (exp.code !== 0) return { ok: false, state: 'upload_failed', error: 'bd export failed on the supervisor member' };
     if (exp.stdout.startsWith('[OUTPUT TRUNCATED') || SPILL_RE.test(exp.stdout.slice(0, 4096))) return { ok: false, state: 'too_large', error: 'the export is over the 10 MB command output limit' };
@@ -536,48 +620,107 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     try { const v = JSON.parse(text.slice(i)); return v && typeof v === 'object' ? v : null; } catch { return null; }
   }
 
-  /** The checkout sequence for request `requestedAt`; reports each step against it. */
-  async function checkout(c: DeviceCredentials, p: DeviceBeadsProject, ps: ProjectBeadsState, agent: Agent, requestedAt: number): Promise<void> {
-    const step = async (state: ReportedState) => { ps.state = state; ps.error = undefined; await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq)); };
-    const stop = async (state: ReportedState, error: string, extra: Record<string, unknown> = {}) => {
-      ps.state = state;
-      ps.error = error;
-      ps.setupDoneFor = requestedAt;
-      ps.handledRefreshSeq = p.refreshSeq;
-      deps.log(`cloud beads: project ${logSafe(p.projectId)}: setup stopped: ${state}`);
-      await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq, extra));
+  /**
+   * Reports of one setup request. `quiet`: only the outcome is reported, not
+   * the steps (a repeat, so the state in the console does not flicker).
+   */
+  function reporter(c: DeviceCredentials, p: DeviceBeadsProject, ps: ProjectBeadsState, requestedAt: number, quiet: boolean) {
+    return {
+      step: async (state: ReportedState): Promise<void> => {
+        ps.state = state;
+        ps.error = undefined;
+        if (!quiet) await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq));
+      },
+      stop: async (state: ReportedState, error: string, extra: Record<string, unknown> = {}): Promise<void> => {
+        ps.state = state;
+        ps.error = error;
+        ps.setupDoneFor = requestedAt;
+        ps.handledRefreshSeq = p.refreshSeq;
+        if (!quiet) deps.log(`cloud beads: project ${logSafe(p.projectId)}: setup stopped: ${state}`);
+        await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq, extra));
+      },
     };
-    deps.log(`cloud beads: project ${logSafe(p.projectId)}: running the backlog checkout on member ${logSafe(agent.friendlyName)}`);
-    await step('checking-tools');
+  }
+  type Reporter = ReturnType<typeof reporter>;
+
+  /** Tools, clone when needed, pull: bd's version, or null after a stop was reported. */
+  async function prepare(p: DeviceBeadsProject, ps: ProjectBeadsState, agent: Agent, rep: Reporter): Promise<string | null> {
+    await rep.step('checking-tools');
     const bd = await bdVersionOf(agent);
-    if (!bd.ok) return stop('tool_version_mismatch', bd.error);
-    const version = bd.version;
+    if (!bd.ok) { await rep.stop('tool_version_mismatch', bd.error); return null; }
     const plan = await deps.runOnMember(agent, BEADS_COMMANDS.plan, COMMAND_TIMEOUT_MS);
     const planObj = plan.code === 0 ? firstJson(plan.stdout) : null;
     if (planObj?.has_existing !== true) {
       // Only a clone of the configured remote; never a fresh or imported database.
-      if (planObj?.action !== 'sync') return stop('no_beads_found', 'the supervisor member work folder has no beads database and bd would not clone one from its remote');
-      await step('cloning');
+      if (planObj?.action !== 'sync') { await rep.stop('no_beads_found', 'the supervisor member work folder has no beads database and bd would not clone one from its remote'); return null; }
+      await rep.step('cloning');
       const boot = await deps.runOnMember(agent, BEADS_COMMANDS.bootstrap, LONG_COMMAND_TIMEOUT_MS);
-      if (boot.code !== 0) return stop('no_beads_found', 'bd bootstrap could not clone the backlog into the supervisor member work folder');
+      if (boot.code !== 0) { await rep.stop('no_beads_found', 'bd bootstrap could not clone the backlog into the supervisor member work folder'); return null; }
     }
-    await step('pulling');
+    await rep.step('pulling');
     const pull = await deps.runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
     if (pull.code === 0) ps.checkedAt = now();
     else deps.log(`cloud beads: project ${logSafe(p.projectId)}: bd dolt pull failed on member ${logSafe(agent.friendlyName)}; the local backlog is used`);
+    return bd.version;
+  }
+
+  /** Export and upload for request `requestedAt`, after prepare(). */
+  async function finishCheckout(c: DeviceCredentials, state: CloudBeadsState, p: KnownProject, ps: ProjectBeadsState, agent: Agent, requestedAt: number, version: string, pass: Pass): Promise<void> {
+    const rep = reporter(c, p, ps, requestedAt, false);
     const exp = await exportSnapshot(agent, p, version);
-    if (!exp.ok) return stop(exp.state, exp.error);
-    if (exp.snap.issueCount === 0) return stop('prefix_empty', `no issues with prefix ${p.prefix}`, { prefixesFound: exp.found });
-    await step('uploading');
+    if (!exp.ok) return rep.stop(exp.state, exp.error);
+    if (exp.snap.issueCount === 0 && !await isEmptyBacklog(agent, p)) return rep.stop('prefix_empty', `no issues with prefix ${p.prefix}`, { prefixesFound: exp.found });
+    await rep.step('uploading');
     ps.handledRefreshSeq = p.refreshSeq;
     const out = await upload(c, p, ps, exp.snap, requestedAt);
+    if (out.kind === 'stale_prefix') return again(c, state, p.projectId, pass);
     if (out.kind === 'held') { ps.state = 'uploading'; return; }
     finishState(ps, requestedAt, out);
     await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq));
   }
 
+  /** The checkout sequence for request `requestedAt`; reports each step against it. */
+  async function checkout(c: DeviceCredentials, state: CloudBeadsState, p: KnownProject, ps: ProjectBeadsState, agent: Agent, requestedAt: number, pass: Pass): Promise<void> {
+    deps.log(`cloud beads: project ${logSafe(p.projectId)}: running the backlog checkout on member ${logSafe(agent.friendlyName)}`);
+    const version = await prepare(p, ps, agent, reporter(c, p, ps, requestedAt, false));
+    if (version !== null) await finishCheckout(c, state, p, ps, agent, requestedAt, version, pass);
+  }
+
+  /** The cloud knows no prefix for the project: read bd's and send it, then go on when the cloud took it. */
+  async function readPrefix(c: DeviceCredentials, state: CloudBeadsState, p: DeviceBeadsProject, ps: ProjectBeadsState, agent: Agent, requestedAt: number, pass: Pass): Promise<void> {
+    const repeat = ps.setupDoneFor === requestedAt;
+    if (!repeat) deps.log(`cloud beads: project ${logSafe(p.projectId)}: reading the backlog's prefix on member ${logSafe(agent.friendlyName)}`);
+    const rep = reporter(c, p, ps, requestedAt, repeat);
+    const version = await prepare(p, ps, agent, rep);
+    if (version === null) return;
+    const own = await bdPrefixOf(agent);
+    if (own.kind === 'failed') return rep.stop('tool_version_mismatch', 'bd on the supervisor member did not report the prefix of its database');
+    if (own.kind === 'none') return rep.stop('no_prefix', 'the beads database on the supervisor member has no usable issue prefix');
+    const answer = await report(c, p, beadsReport(ps, requestedAt, p.refreshSeq, { prefix: own.prefix }));
+    if (!answer) return;
+    if (typeof answer.beadsPrefix === 'string') {
+      if (!await reread(c, pass)) return;
+      const next = pass.projects.get(p.projectId);
+      // The same request: the checkout is prepared, so only export and upload are left.
+      if (next && isKnown(next) && next.generation === p.generation && next.setup?.requestedAt === requestedAt) return finishCheckout(c, state, next, ps, agent, requestedAt, version, pass);
+      if (next) return project(c, state, next, pass);
+      return;
+    }
+    if (answer.beadsPrefixReason === 'stale_request') return again(c, state, p.projectId, pass);
+    ps.setupDoneFor = requestedAt;
+    ps.handledRefreshSeq = p.refreshSeq;
+    once(`taken:${p.projectId}:${requestedAt}`, `cloud beads: project ${logSafe(p.projectId)}: ${answer.beadsPrefixReason === 'taken' ? "the backlog's prefix belongs to another project of the workspace on this repository" : 'the cloud did not take the prefix'}; it is sent again on a later pass`);
+  }
+
+  /** The cloud's view of the project moved: reads device/beads again (once per pass) and runs the project from it. */
+  async function again(c: DeviceCredentials, state: CloudBeadsState, projectId: string, pass: Pass): Promise<void> {
+    if (!await reread(c, pass)) return;
+    const next = pass.projects.get(projectId);
+    if (next) await project(c, state, next, pass);
+  }
+
   /** A project with its setup answered: refresh when asked, detect, upload on change. */
-  async function routine(c: DeviceCredentials, p: DeviceBeadsProject, ps: ProjectBeadsState, agent: Agent): Promise<void> {
+  async function routine(c: DeviceCredentials, state: CloudBeadsState, p: KnownProject, ps: ProjectBeadsState, agent: Agent, pass: Pass): Promise<void> {
     const answered = p.setup && ps.setupDoneFor === p.setup.requestedAt ? p.setup.requestedAt : undefined;
     const bd = await bdVersionOf(agent);
     if (!bd.ok) {
@@ -596,15 +739,22 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (!exp.ok) {
       ps.state = exp.state;
       ps.error = exp.error;
+    } else if (exp.snap.issueCount === 0 && !await isEmptyBacklog(agent, p)) {
+      cancelPending(p.projectId);
+      ps.state = 'prefix_empty';
+      ps.error = `no issues with prefix ${p.prefix}`;
+      await report(c, p, beadsReport(ps, answered, p.refreshSeq, { prefixesFound: exp.found }));
+      return;
     } else {
       const out = await upload(c, p, ps, exp.snap, undefined);
+      if (out.kind === 'stale_prefix') return again(c, state, p.projectId, pass);
       finishState(ps, undefined, out);
       if (out.kind === 'held') ps.state = 'ready';
     }
     await report(c, p, beadsReport(ps, answered, p.refreshSeq));
   }
 
-  async function project(c: DeviceCredentials, state: CloudBeadsState, p: DeviceBeadsProject, pass: { bootstrapRead: boolean }): Promise<void> {
+  async function project(c: DeviceCredentials, state: CloudBeadsState, p: DeviceBeadsProject, pass: Pass): Promise<void> {
     let ps = state.projects[p.projectId];
     if (!ps || ps.generation !== p.generation) {
       // A new supervisor generation: the first upload re-stamps, even unchanged content.
@@ -616,7 +766,11 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (setup && ps.seenRequestedAt !== setup.requestedAt) {
       ps.seenRequestedAt = setup.requestedAt;
       delete ps.lastHash;
+      cancelPending(p.projectId);
     }
+    // Content of another prefix (or of a prefix the cloud no longer has) is not this project's.
+    if (p.prefix === null || (ps.lastPrefix !== undefined && ps.lastPrefix !== p.prefix)) delete ps.lastHash;
+    if (pending.has(p.projectId) && pending.get(p.projectId)!.snap.meta.prefix !== p.prefix) cancelPending(p.projectId);
     if (!setup) return;
     if (setup.mode !== 'checkout' && setup.mode !== 'seed') return;
     const agent = await memberFor(c, p, pass);
@@ -635,11 +789,14 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     // Setup runs on a queued request, and on any request this device has not
     // answered itself (a newly assigned supervisor), whatever state it shows.
     if (setup.state === 'queued' || ps.setupDoneFor !== setup.requestedAt) {
-      await checkout(c, p, ps, agent, setup.requestedAt);
+      if (isKnown(p)) await checkout(c, state, p, ps, agent, setup.requestedAt, pass);
+      else await readPrefix(c, state, p, ps, agent, setup.requestedAt, pass);
       return;
     }
-    if (ps.state === 'prefix_empty' || ps.state === 'no_beads_found' || ps.state === 'unsupported') return;
-    await routine(c, p, ps, agent);
+    if (ps.state === 'no_beads_found' || ps.state === 'unsupported') return;
+    // Not answered yet (no_prefix, or a prefix another project has): looked at again on every normal pass.
+    if (!isKnown(p)) { await readPrefix(c, state, p, ps, agent, setup.requestedAt, pass); return; }
+    await routine(c, state, p, ps, agent, pass);
   }
 
   async function pass(): Promise<void> {
@@ -651,24 +808,16 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       return;
     }
     logged.delete('secrets-not-ready');
-    const r = await call(c, 'GET', '/device/beads');
-    if (!r) { once('beads:network', 'cloud beads: GET device/beads failed (network); tried again at the next change or periodic pull'); return; }
-    if (r.status !== 200 || !r.body || !Array.isArray(r.body.projects)) {
-      once(`beads:${r.status}`, `cloud beads: GET device/beads was not answered (HTTP ${r.status}); tried again at the next change or periodic pull`);
-      return;
-    }
-    logged.delete('beads:network');
-    const seq = readSeq(r.body.beadsSeq);
-    if (seq !== null) lastSeq = seq;
+    const projects = await readProjects(c);
+    if (!projects) return;
     const state = load(c);
-    const passCtx = { bootstrapRead: false };
-    const listed = new Set<string>();
-    for (const raw of r.body.projects.slice(0, 500)) {
+    const ctx: Pass = { projects, bootstrapRead: false, reread: false };
+    for (const pid of [...projects.keys()]) {
       if (stopped) break;
-      const p = readProject(raw);
+      // From the newest answer: another project may have read device/beads again in this pass.
+      const p = ctx.projects.get(pid);
       if (!p) continue;
-      listed.add(p.projectId);
-      try { await project(c, state, p, passCtx); } catch (err: any) {
+      try { await project(c, state, p, ctx); } catch (err: any) {
         once(`project:${p.projectId}:${err?.code ?? 'error'}`, `cloud beads: project ${logSafe(p.projectId)}: the pass failed (${logSafe(err?.code ?? err?.message ?? 'error')})`);
       }
       save(state);
@@ -676,7 +825,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     // A project no longer supervised here: forget it and drop its held upload.
     let pruned = false;
     for (const pid of Object.keys(state.projects)) {
-      if (!listed.has(pid) && !stopped) { delete state.projects[pid]; cancelPending(pid); supervisors.delete(pid); pruned = true; }
+      if (!ctx.projects.has(pid) && !stopped) { delete state.projects[pid]; cancelPending(pid); supervisors.delete(pid); pruned = true; }
     }
     if (pruned) save(state);
   }

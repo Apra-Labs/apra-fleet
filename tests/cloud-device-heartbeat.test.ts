@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   HEARTBEAT_INTERVAL_MS,
   LEGACY_RETRY_MS,
+  collectDeviceFacts,
   createHealthSampler,
   installedLlmProviders,
   startDeviceHeartbeat,
@@ -424,5 +425,24 @@ describe('providers', () => {
     expect(installedLlmProviders(() => ({ providers: { claude: {}, codex: {}, 'bad name': {} } })))
       .toEqual([{ provider: 'claude' }, { provider: 'codex' }]);
     expect(installedLlmProviders(() => { throw new Error('unreadable'); })).toEqual([]);
+  });
+});
+
+describe('facts.attributes (what this device does in the device sync)', () => {
+  it('only with cloud.deviceSync on; with it off the facts have no such key', () => {
+    expect('attributes' in collectDeviceFacts(() => false)).toBe(false);
+    expect(collectDeviceFacts(() => true).attributes).toEqual({ beadsPrefix: '1' });
+    const { attributes: _a, ...rest } = collectDeviceFacts(() => true);
+    expect(JSON.stringify(rest)).toBe(JSON.stringify(collectDeviceFacts(() => false)));
+  });
+
+  it('the fallback body for an older cloud leaves them out', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400 });
+    const { deps } = makeDeps(fetchMock, () => CREDS, () => ({ ...FULL_FACTS, attributes: { beadsPrefix: '1' } }));
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyOf(fetchMock, 0).facts.attributes).toEqual({ beadsPrefix: '1' });
+    expect(bodyOf(fetchMock, 1)).toEqual({ facts: { ...FULL_FACTS, llmProviders: [] } });
+    hb.stop();
   });
 });

@@ -204,7 +204,12 @@ the switch off, is not affected by any failure in the cloud code.
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
   The first export waits for the first complete pull of the cloud secrets. bd must match the
   pinned version. A request for a new backlog (seed) is not run by this version: it is reported
-  as `unsupported`. If the snapshot code cannot load, only the snapshots stop (one fleet log
+  as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
+  reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
+  else bd prints; join and heartbeat facts say that this device does so
+  (`attributes.beadsPrefix`). If another project already has the prefix, or bd has none that is
+  usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
+  prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
