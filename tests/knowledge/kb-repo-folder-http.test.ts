@@ -571,7 +571,13 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     expect(out.isError).toBe(true);
     // The live folders vary per run; the fixture records them as placeholders.
     const resolved = path.resolve(parent, fixture.request.repo_folder);
-    const normalized = out.text.split(resolved).join('<RESOLVED>').split(parent).join('<OPENED_FOLDER>');
+    let normalized = out.text.split(resolved).join('<RESOLVED>').split(parent).join('<OPENED_FOLDER>');
+    if (process.platform === 'win32') {
+      // relativeHint() adds one Git Bash sentence on Windows only; the fixture holds the Linux text.
+      const gitBash = " A Git Bash path such as '/d/work/widgets' is not a Windows path; write 'D:\\work\\widgets' or a path relative to the opened folder.";
+      expect(normalized).toContain(gitBash);
+      normalized = normalized.replace(gitBash, '');
+    }
     expect(normalized).toBe(fixture.error.message);
     expect(normalized.startsWith(fixture.expected_error_code)).toBe(true);
   });
