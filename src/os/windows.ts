@@ -5,6 +5,7 @@ import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from
 import { escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
+import { taskInstruction } from '../utils/task-instruction.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { withGoMaxProcsDefault, GO_MAXPROCS_DEFAULT_PWSH } from './go-concurrency.js';
@@ -217,7 +218,9 @@ export class WindowsCommands implements OsCommands {
   buildAgentPromptCommand(provider: ProviderAdapter, opts: PromptOptions): string {
     const { folder, promptFile, sessionId, resuming, unattended, model, maxTurns, inv, agentName, fork } = opts;
     const escapedFolder = escapeWindowsArg(folder);
-    let instruction = `Your task is described in ${promptFile} in the current directory. Read that file first, then execute the task.`;
+    // The same condition as the resume branch below.
+    const forking = !!(fork && provider.supportsFork?.());
+    let instruction = taskInstruction(`${promptFile} in the current directory`, !forking && !!(sessionId && resuming && provider.supportsResume()));
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }

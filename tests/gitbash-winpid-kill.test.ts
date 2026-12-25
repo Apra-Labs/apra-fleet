@@ -59,7 +59,7 @@ describe('Git Bash FLEET_PID emit (unit)', () => {
 describe('linux/macOS FLEET_PID wrapper is byte-identical to before the Git Bash change', () => {
   // Captured from the builders at the commit before the change.
   const WRAP = String.raw`{ echo hi; } & _fleet_pid=$!; printf 'FLEET_PID:%s\n' "$_fleet_pid"; wait "$_fleet_pid"; exit $?`;
-  const PROMPT = String.raw`{ cd "/home/u/work" && export PATH="$HOME/.local/bin:$PATH:$HOME/.apra-fleet/bin" && unset ANTIGRAVITY_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && claude -p "Your task is described in .fleet-task.md in the current directory. Read that file first, then execute the task." --output-format json --max-turns 10 --resume "sess-1" --permission-mode auto --model "opus"; } & _fleet_pid=$!; printf 'FLEET_PID:%s\n' "$_fleet_pid"; wait "$_fleet_pid"; exit $?`;
+  const PROMPT = String.raw`{ cd "/home/u/work" && export PATH="$HOME/.local/bin:$PATH:$HOME/.apra-fleet/bin" && unset ANTIGRAVITY_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && claude -p "Your task is described in .fleet-task.md in the current directory. Read that file first, then execute the task. The file now holds a new message, different from the one you read earlier in this session, so read it again before you answer." --output-format json --max-turns 10 --resume "sess-1" --permission-mode auto --model "opus"; } & _fleet_pid=$!; printf 'FLEET_PID:%s\n' "$_fleet_pid"; wait "$_fleet_pid"; exit $?`;
 
   for (const osName of ['linux', 'macos'] as const) {
     it(`${osName}: wrapPidCapture and buildAgentPromptCommand unchanged`, () => {
