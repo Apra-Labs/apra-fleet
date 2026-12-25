@@ -476,6 +476,22 @@ describe('ApraFleet', () => {
         assert.deepStrictEqual(calls, [['code_reindex', {}], ['code_status', {}]]);
     });
 
+    test('code_reindex and code_status forward repo_folder, and kb_query and kb_capabilities pass it through', async () => {
+        const calls = [];
+        const mockClient = { async callTool(name, args) { calls.push([name, args]); return { ok: true }; } };
+        const fleet = new ApraFleet(mockClient);
+        await fleet.codeReindex({ repo_folder: 'widgets' });
+        await fleet.codeStatus({ repo_folder: 'widgets' });
+        await fleet.kbQuery({ query: 'x', repo_folder: 'widgets' });
+        await fleet.kbCapabilities({ repo_folder: 'widgets' });
+        assert.deepStrictEqual(calls, [
+            ['code_reindex', { repo_folder: 'widgets' }],
+            ['code_status', { repo_folder: 'widgets' }],
+            ['kb_query', { query: 'x', repo_folder: 'widgets' }],
+            ['kb_capabilities', { repo_folder: 'widgets' }],
+        ]);
+    });
+
     test('vcsCredentialExec forwards url (the server picks the credential for that repository) unchanged', async () => {
         let calledName, calledArgs;
         const fleet = new ApraFleet({ async callTool(name, args) { calledName = name; calledArgs = args; return { structuredContent: { ok: true, credentialLabel: 'orga', credentialResolvedBy: 'url' } }; } });

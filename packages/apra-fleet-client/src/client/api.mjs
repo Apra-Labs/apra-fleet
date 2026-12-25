@@ -1139,9 +1139,24 @@
  */
 
 /**
+ * Options shared by the code_* tools the client wraps (codeReindex, codeStatus).
+ * @typedef {Object} CodeRepoFolderOptions
+ * @property {string} [repo_folder] - Folder of the repository this call is about, absolute or
+ *   relative to the folder the client opened. Needed when the session was opened in a folder
+ *   that holds several repositories; all other paths in the call are relative to that
+ *   repository. Must be inside a folder the client opened (E-REPO-FOLDER-INVALID otherwise);
+ *   not for member sessions (E-REPO-FOLDER-UNSUPPORTED).
+ */
+
+/**
  * @typedef {Object} KbCapabilitiesOptions
- *   kb_capabilities takes no fields. The removed scope keys (repo_path, repo,
- *   repo_remote_url) are refused client-side with E-SCOPE-KEY-REMOVED.
+ *   The removed scope keys (repo_path, repo, repo_remote_url) are refused
+ *   client-side with E-SCOPE-KEY-REMOVED.
+ * @property {string} [repo_folder] - Folder of the repository this call is about, absolute or
+ *   relative to the folder the client opened. Needed when the session was opened in a folder
+ *   that holds several repositories; all other paths in the call are relative to that
+ *   repository. Must be inside a folder the client opened (E-REPO-FOLDER-INVALID otherwise);
+ *   not for member sessions (E-REPO-FOLDER-UNSUPPORTED).
  */
 
 /**
@@ -1244,6 +1259,11 @@
  * @property {boolean} [exclude_disputed] - Drop both halves of an unresolved contradiction.
  * @property {boolean} [own_scope] - Member session only: read the member's own captures
  *   (every requested tier) from the per-repo KB instead of the checkout bible.
+ * @property {string} [repo_folder] - Folder of the repository this call is about, absolute or
+ *   relative to the folder the client opened. Needed when the session was opened in a folder
+ *   that holds several repositories; all other paths in the call are relative to that
+ *   repository. Must be inside a folder the client opened (E-REPO-FOLDER-INVALID otherwise);
+ *   not for member sessions (E-REPO-FOLDER-UNSUPPORTED).
  */
 
 /**
@@ -2105,9 +2125,12 @@ export class ApraFleet {
      * provider, indexedCommit: null, detail }. Every result carries
      * `indexedCommit` (the commit the index is built at, or null when there
      * is no index or the folder is remote). Poll codeStatus() for completion.
+     * @param {CodeRepoFolderOptions} [options] - Pass repo_folder when the session was opened
+     *   in a folder that holds several repositories (see CodeRepoFolderOptions); pass the same
+     *   repo_folder to the following codeStatus() call.
      */
-    async codeReindex() {
-        return this.mcpClient.callTool('code_reindex', {});
+    async codeReindex(options = {}) {
+        return this.mcpClient.callTool('code_reindex', options);
     }
 
     /**
@@ -2135,9 +2158,10 @@ export class ApraFleet {
      * reason: 'provider-not-supported', provider, indexedCommit: null,
      * detail } rather than gitnexus readiness. Extract the JSON with
      * parseToolJson().
+     * @param {CodeRepoFolderOptions} [options] - Pass repo_folder to name the repository.
      */
-    async codeStatus() {
-        return this.mcpClient.callTool('code_status', {});
+    async codeStatus(options = {}) {
+        return this.mcpClient.callTool('code_status', options);
     }
 
     /**
