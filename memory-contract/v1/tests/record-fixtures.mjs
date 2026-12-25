@@ -820,6 +820,14 @@ await recordRefusal('kb_query', 'refusal-scope-key-removed', {
   query: 'exampleFn',
   repo_path: '/elsewhere/other-repo',
 }, 'E-SCOPE-KEY-REMOVED');
+// E-REPO-FOLDER-UNSUPPORTED: repo_folder from a member session. The matching
+// E-REPO-FOLDER-INVALID fixture (kb_query/refusal-repo-folder-invalid) needs a
+// client that offers MCP roots, which this harness does not, so it is kept by hand
+// and tests/knowledge/kb-repo-folder-http.test.ts compares it with the real error.
+await withSession('PLAIN_B', () => recordRefusal('kb_query', 'refusal-repo-folder-unsupported', {
+  query: 'exampleFn',
+  repo_folder: 'widgets',
+}, 'E-REPO-FOLDER-UNSUPPORTED'));
 await recordRefusal('kb_capture', 'refusal-scope-key-removed', {
   type: 'knowledge',
   title: 'Never stored: carries a removed scope key',

@@ -1,0 +1,15 @@
+{
+  "tool": "kb_query",
+  "case": "refusal-repo-folder-unsupported",
+  "kind": "refusal",
+  "request": {
+    "query": "exampleFn",
+    "repo_folder": "widgets"
+  },
+  "error": {
+    "message": "E-REPO-FOLDER-UNSUPPORTED: kb_query was called with repo_folder from a member session; the call was not run. Remediation: Drop it: a member's KB and code are its work folder's.",
+    "thrown": true
+  },
+  "expected_error_code": "E-REPO-FOLDER-UNSUPPORTED",
+  "session": "PLAIN_B"
+}

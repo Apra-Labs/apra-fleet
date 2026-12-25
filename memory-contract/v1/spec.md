@@ -26,7 +26,11 @@ wrapped in the same minimal text-content envelope, current fields only:
 ToolTextResponse = { content: [ { type: "text", text: string } ] }
 ```
 
-- `content` is always a single-element array; `text` is the JSON-stringified
+- `content` is a single-element array, with one exception: a successful call of
+  one of the 15 tools that take `repo_folder` (six `kb_*`, nine `code_*`) that
+  passed `repo_folder` carries exactly one more text item after the result,
+  `Repository: <host/path> (<folder>)` (only the folder when the repository has
+  no origin or a non-network one). `content[0].text` is the JSON-stringified
   handler payload -- so every response is JSON-parseable in practice even
   though no tool declares a response zod schema (`INVENTORY.md` section 3).
 - No tool in this surface returns `structuredContent` on a SUCCESS result;
@@ -44,8 +48,8 @@ ToolTextResponse = { content: [ { type: "text", text: string } ] }
   `structuredContent` -- because the schema documents `wrapTool`'s general
   contract, not the subset these 23 handlers happen to reach. The narrower
   claims above are REACHABILITY findings about this surface: all 23 handlers
-  return a bare `string`, so `wrapTool` emits exactly one text item and never
-  populates `structuredContent`. A consumer MUST validate against the schema,
+  return a bare `string`, so `wrapTool` emits exactly one text item (two when
+  `repo_folder` was used, see above) and never populates `structuredContent`. A consumer MUST validate against the schema,
   which accepts everything `wrapTool` can emit; a consumer that hard-codes the
   single-element shape from this prose alone would be stricter than the
   contract and would break if a handler later returned
