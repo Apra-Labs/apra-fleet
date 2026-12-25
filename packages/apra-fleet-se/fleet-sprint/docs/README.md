@@ -91,7 +91,7 @@ Watch progress there rather than tailing raw stdout.
 | `--base <name>` | `-B` | yes | -- | Base branch the sprint branch is created from, and the branch the eventual PR targets. |
 | `--goal <goal>` | `-g` | no | `P1/P2` | Sprint goal constraint. One of `P1`, `P1/P2`, `P1/P2/P3`. |
 | `--max-cycles <n>` | `-c` | no | `5` | Max plan/develop/review cycles. |
-| `--allow-missing-members` | | no | off | Warn and continue if some `--members` are not registered with the fleet. Without it, any missing member aborts the sprint. |
+| `--allow-missing-members` | | no | off | Warn and continue if some `--members` are not registered with the fleet. Without it, any missing member aborts the sprint. A missing member is also taken out of `--role-map`; a role that loses its last member goes to the default members, with a warning, except `backlog`: that stops the sprint. |
 | `--requirements-file <path>` | | no | -- | Path to a requirements file threaded into the planner's prompt. |
 | `--role-map <json\|@file>` | | no | -- | JSON object mapping role -> member[], e.g. `'{"doer":["m1","m2"]}'`. Inline JSON or `@path/to/file.json`. The `backlog` key names the member whose beads clone the engine runs its own `bd`/`git` commands against (`orchestrator` is its deprecated alias: accepted with a warning in 0.4.4, removed in v0.5). Without `backlog` the engine picks one and logs `backlog: <member> (auto-selected: <reason>)`. |
 | `--viewer-port <port>` | | no | `8080` | Port for the local dashboard viewer. |

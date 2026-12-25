@@ -83,7 +83,8 @@ on this list -- flags evolve and this skill can drift.
    not create the first level of it.
 2. Every `--members` name is registered with the fleet (`list_members` /
    `mcp__apra-fleet__list_members`). An unregistered member aborts the
-   sprint unless `--allow-missing-members` is passed.
+   sprint unless `--allow-missing-members` is passed (it then leaves the role
+   map too).
 3. Multi-member sprints align their members automatically: at launch every
    member is fetched and checked out on the sprint branch (WIP preserved in a
    named `fleet-sprint[<branch>]` stash, one `[Align]` line per member), so

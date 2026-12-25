@@ -105,8 +105,10 @@ one with no role. Unsigned loopback callers get the local operator as above.
 
 ## POST /api/sprints: the full precondition order
 
-`launch()` in `api.mjs` runs these checks strictly in order; any failure
-short-circuits before anything downstream runs:
+`launch()` in `api.mjs` runs these checks strictly in order. The first failure
+decides the status, the `error` text and the `field`. The launch then changes
+nothing more; it only goes on to list what else is wrong in `findings` (see
+"Set-up check" below):
 
 1. **Request-shape validation** (`validateLaunchRequest`) -- first, the body's
    top-level keys are checked against one explicit allowlist (`issue`,
@@ -247,6 +249,10 @@ short-circuits before anything downstream runs:
    which is why a large epic could stall this endpoint for minutes before it
    answered. The `--all` is required for correctness, not speed: without it a
    closed intermediate parent hides its open subtree from the overlap check.
+4b. **Set-up check** -- an `error` finding of the member probes that none of
+   the steps above refused -> `409` without a `field`, `error` = `the sprint
+   set-up check found <n> problem(s) ...`. The probes run before step 3, so
+   nothing slow sits between the overlap guards and the claim.
 5. **`ledger.claim()`** -- atomically reserves both axes (member set AND
    issue-scope root) in one disk write, so they always claim/release
    together. The generated `sprintId` (`<issue>-<uuid>`) is minted BEFORE
@@ -258,6 +264,60 @@ short-circuits before anything downstream runs:
 
 Both overlap guards (steps 3 and 4) run strictly before `ledger.claim()`, so
 a launch rejected on either axis leaves the ledger completely untouched.
+
+## Set-up check: POST /api/sprints/check
+
+Takes the body of `POST /api/sprints` and answers `200` with every problem at
+once. It reserves, releases, pulls and starts nothing
+(`src/supervisor/sprint-check.mjs`). Role in `trusted-front` mode: `operator`,
+as for the launch.
+
+```json
+{ "ok": false,
+  "findings": [
+    { "code": "member_not_registered", "member": "m2", "level": "error", "sentence": "..." }
+  ],
+  "notes": ["..."] }
+```
+
+- `code` is stable; `sentence` says what is wrong and what to do. `member` is
+  only there when the finding is about one member.
+- `error`: the sprint would stop on it. `warning`: it may matter, it could not
+  be checked, or the launch repairs it. `ok` is false when there is an `error`.
+- `notes`: what a clean result does not prove. A credential that is present is
+  no proof that the provider accepts it.
+
+`POST /api/sprints` uses the same check: `findings` is in the `201` answer
+and in a refusal, and warnings of the member probes are also in `warnings`. A
+wrong request and a backlog member that is not ready are refused at once,
+without probes.
+
+All members are read in parallel, over one connection to the fleet server,
+within 8 seconds for a launch and 30 seconds for the check route. What has not
+answered by then is a `check_not_finished` warning. A member that is offline
+gets no command, so a stopped cloud machine is not started. The beads database
+of a member that another sprint holds is not opened.
+
+| Subject | Codes |
+|---|---|
+| Request | `request_invalid`, `branch_same_as_base`, `role_map_invalid`, `tier_not_served`, `relaunch_gate` |
+| Backlog member | `backlog_member_not_ready`, `backlog_member_unverified`, `backlog_member_mismatch` |
+| Fleet server | `fleet_server_stopped`, `member_list_unavailable` |
+| Registration and roles | `member_not_registered`, `role_without_member`, `kb_maintainer_not_in_members` |
+| Member state | `member_offline`, `member_busy`, `member_in_use`, `stale_reservation`, `llm_credential_missing` |
+| Repository | `origin_unreadable`, `origin_differs`, `base_branch_missing`, `base_not_a_branch`, `base_branch_unverified`, `git_provider_mismatch` |
+| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified` |
+| Tools and beads | `tool_missing`, `tool_version`, `beads_other_project`, `beads_setup_needed`, `beads_not_pushed`, `beads_push_unverified`, `beads_size` |
+| Items | `item_not_found`, `item_in_use`, `item_closed`, `items_all_closed`, `items_unverified` |
+| The check itself | `check_failed`, `check_not_finished` |
+
+The check route judges items on the supervisor's last copy of the tracker,
+because it does not pull: a missing or closed item is a warning there. The
+launch reads the tracker again and refuses.
+
+Not checked: whether the provider accepts the LLM credential, usage limits,
+the right to push, a sprint branch that has diverged, and whether an item is
+ready to be worked on.
 
 ## "Deterministic terminal reason" (the relaunch gate's trigger)
 

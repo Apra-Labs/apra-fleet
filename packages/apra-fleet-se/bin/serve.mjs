@@ -63,6 +63,8 @@ import { ensureBacklogMember, BacklogMemberRefusedError } from '../src/superviso
 import { BeadsViewUnavailableError, createBeadsView, createBeadsViewCommand, createLaunchRowsFetcher, createSnapshotRowsReader } from '../src/supervisor/beads-view.mjs';
 import { createDoltOrphanSweep, normalizeMsysPathForPlatform } from '../src/supervisor/dolt-orphan-sweep.mjs';
 import { resolveFleetServerConnection } from './cli.mjs';
+import { createMemberCheck } from '../src/supervisor/sprint-check.mjs';
+import { openFleetSession } from '../src/supervisor/fleet-members.mjs';
 import {
     discoverBeadsDir, resolveBeadsDirArg, probeBeadsIdentity, createBeadsIdentityState,
     formatNoBeadsWarning, formatProbeFailedWarning,
@@ -801,6 +803,12 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         backlogMember,
         checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
         releaseMemberReservation,
+        checkMembers: createMemberCheck({
+            openSession: () => openFleetSession({ resolveConnection: resolveFleetServerConnection }),
+            expectedBeads: () => beadsIdentity.get(),
+        }),
+        // snapshot() alone: createSnapshotRowsReader() would start a pull.
+        beadsSnapshot: () => beadsView.snapshot(),
         // The default sprint name's bead titles: read from the cached beads
         // view (never a bd spawn on the launch path). No rows yet -> the
         // controller falls back to the bead ids.

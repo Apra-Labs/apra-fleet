@@ -91,6 +91,7 @@ export const ROUTE_POLICY = Object.freeze([
     // Launch, stop, pause, resume, answer decisions, save logs, read raw logs,
     // backlog, and the member list the launch form needs.
     { method: 'POST', path: '/api/sprints', min: 'operator' },
+    { method: 'POST', path: '/api/sprints/check', min: 'operator' },
     { method: 'POST', path: '/api/sprints/:id/stop', min: 'operator' },
     { method: 'POST', path: '/api/sprints/:id/decisions/:decisionId', min: 'operator' },
     { method: 'POST', path: '/sprints/:id/live/stop', min: 'operator' },
