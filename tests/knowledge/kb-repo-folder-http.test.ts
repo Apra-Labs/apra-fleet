@@ -46,6 +46,9 @@ const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-repo-folder-http'));
 afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
+// tests/setup.ts replaces the index build scheduler for every file; the code rows need the real one (automatic builds are switched off by config).
+vi.unmock('../../src/tools/code-index-heal.js');
+
 const ROOT = path.resolve(__dirname, '..', '..');
 const DIST_INDEX = path.join(ROOT, 'dist', 'index.js');
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
@@ -353,6 +356,95 @@ describe('repo_folder with the SQLite store', { timeout: GIT_HEAVY_TIMEOUT_MS },
     const out = await call(client, 'kb_query', { query: 'x', repo_path: repos.widgets, repo_folder: 'widgets' });
     expect(out.isError).toBe(true);
     expect(out.text).toContain("E-SCOPE-KEY-REMOVED: kb_query no longer accepts 'repo_path'");
+  });
+});
+
+// ---- the code_* tools with repo_folder ----
+
+const CODE_ARGS: Record<string, Record<string, unknown>> = {
+  code_graph: { symbol: 'x' },
+  code_impact: { target: 'x', direction: 'upstream' },
+  code_query: { query: 'x' },
+  code_context: { name: 'x' },
+  code_map: {},
+  code_flow: {},
+  code_tests: { symbol: 'x' },
+  code_reindex: {},
+  code_status: {},
+};
+
+const codeIndexRoot = () => path.join(FLEET_DIR, 'code-index');
+
+function codeIndexFolders(): string[] {
+  return fs.existsSync(codeIndexRoot()) ? fs.readdirSync(codeIndexRoot()).sort() : [];
+}
+
+describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  const configPath = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
+  let noOrigin = '';
+
+  beforeAll(() => {
+    // Automatic index builds off: no call below may start an analyze.
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: false } }));
+    noOrigin = path.join(parent, 'plain');
+    fs.mkdirSync(noOrigin);
+    git(noOrigin, 'init', '-q');
+    fs.writeFileSync(path.join(noOrigin, 'README.md'), 'plain\n');
+    git(noOrigin, 'add', '-A');
+    git(noOrigin, 'commit', '-q', '-m', 'init');
+    noOrigin = fs.realpathSync.native(noOrigin);
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  afterAll(() => {
+    fs.rmSync(configPath, { force: true });
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('code_status from the parent folder: three repositories in parallel each answer for their own folder; without repo_folder E-SELF-NOT-A-REPO names repo_folder', async () => {
+    const client = await connectWithRoots([parent]);
+    const wanted: Array<[string, string]> = [['widgets', repos.widgets], ['gadgets', repos.gadgets], ['widgets-wt', repos.wt]];
+    for (let round = 0; round < 5; round++) {
+      const answers = await Promise.all(wanted.map(([folder]) => callJson(client, 'code_status', { repo_folder: folder })));
+      answers.forEach((answer, i) => expect(answer.repo, `round ${round} ${wanted[i][0]}`).toBe(wanted[i][1]));
+    }
+    const refused = await call(client, 'code_status');
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('E-SELF-NOT-A-REPO');
+    expect(refused.text).toContain('repo_folder');
+  });
+
+  it('all nine code tools list repo_folder and refuse a folder outside the parent; no index folder is created', async () => {
+    const client = await connectWithRoots([parent]);
+    const listed = await client.listTools();
+    const before = codeIndexFolders();
+    for (const [tool, args] of Object.entries(CODE_ARGS)) {
+      const schema = listed.tools.find(t => t.name === tool)?.inputSchema as { properties?: Record<string, unknown> } | undefined;
+      expect(Object.keys(schema?.properties ?? {}), tool).toContain('repo_folder');
+      const out = await call(client, tool, { ...args, repo_folder: outside });
+      expect(out.isError, `${tool}: ${out.text}`).toBe(true);
+      expect(out.text, tool).toContain('E-REPO-FOLDER-INVALID');
+    }
+    expect(codeIndexFolders()).toEqual(before);
+  });
+
+  it('code_query on gadgets with no index and automatic builds off: E-CODE-INDEX-NOT-READY names gadgets and no code-index folder appears', async () => {
+    const client = await connectWithRoots([parent]);
+    const before = codeIndexFolders();
+    const out = await call(client, 'code_query', { query: 'anything', repo_folder: 'gadgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-CODE-INDEX-NOT-READY');
+    expect(out.text).toContain(repos.gadgets);
+    expect(out.text).toContain('Automatic index builds are off');
+    expect(codeIndexFolders()).toEqual(before);
+  });
+
+  it('repository without an origin: code_status answers for it and kb_query gives E-SELF-NO-REMOTE', async () => {
+    const client = await connectWithRoots([parent]);
+    const status = await callJson(client, 'code_status', { repo_folder: 'plain' });
+    expect(status.repo).toBe(noOrigin);
+    const kb = await call(client, 'kb_query', { query: 'x', repo_folder: 'plain' });
+    expect(kb.isError).toBe(true);
+    expect(kb.text).toContain('E-SELF-NO-REMOTE');
   });
 });
 
