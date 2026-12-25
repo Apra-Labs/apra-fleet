@@ -383,6 +383,67 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
       expect(spawnsOf('sprockets-wt')).toHaveLength(1);
     });
   });
+  it('a run started with repo_folder is found at its real path by a call without repo_folder, though an older link spelling is known: the third call is already-running and the live log is intact', async () => {
+    const co = checkouts('rivets');
+    const viaLink = await connectWithRoots([co.link]);
+    const viaParent = await connectWithRoots([parent]);
+    const viaReal = await connectWithRoots([co.main]);
+    await withFakeNpx(async () => {
+      // The link spelling is known from a finished run.
+      expect((await callJson(viaLink, 'code_reindex')).outcome).toBe('started');
+      await finishRun('rivets', co.main);
+      expect(spawnsOf('rivets')).toHaveLength(1);
+
+      const second = await callJson(viaParent, 'code_reindex', { repo_folder: 'rivets' });
+      expect(second.outcome).toBe('started');
+      expect(spawnsOf('rivets')).toHaveLength(2);
+      const liveLog = analyzeLog(co.main);
+      expect(liveLog).toContain('fake analyze rivets line 3');
+
+      const third = await callJson(viaReal, 'code_reindex');
+      expect(third.outcome).toBe('already-running');
+      expect(spawnsOf('rivets')).toHaveLength(2);
+      expect(analyzeLog(co.main)).toBe(liveLog);
+      expect(statusFile(co.main)?.pid).toBe(second.pid);
+
+      await finishRun('rivets', co.main);
+    });
+  });
+
+  it('the pause set by a failed automatic build of a repo_folder call is seen at the real path under both spellings, and an explicit code_reindex with repo_folder clears both', async () => {
+    const co = checkouts('studs');
+    const viaLink = await connectWithRoots([co.link]);
+    const viaParent = await connectWithRoots([parent]);
+    const viaReal = await connectWithRoots([co.main]);
+    await withFakeNpx(async () => {
+      // The link spelling is known from a finished run.
+      expect((await callJson(viaLink, 'code_reindex')).outcome).toBe('started');
+      await finishRun('studs', co.main);
+
+      failNext('studs');
+      writeConfig(true);
+      try {
+        const out = await call(viaParent, 'code_query', { query: 'anything', repo_folder: 'studs' });
+        expect(out.structured?.heal).toBe('started');
+        await waitFor('studs automatic run to end', () => spawnsOf('studs').length === 2 && statusFile(co.main)?.result === 'failed');
+        expect(spawnsOf('studs')).toHaveLength(2);
+
+        const paused = await callJson(viaReal, 'code_status');
+        expect(paused.autoReindexPaused?.result).toBe('failed');
+        const again = await call(viaReal, 'code_query', { query: 'anything' });
+        expect(again.structured?.heal).toBe('paused');
+        expect(spawnsOf('studs')).toHaveLength(2);
+
+        const explicit = await callJson(viaParent, 'code_reindex', { repo_folder: 'studs' });
+        expect(explicit.outcome).toBe('started');
+        await finishRun('studs', co.main);
+        expect((await callJson(viaReal, 'code_status')).autoReindexPaused).toBeNull();
+        expect((await callJson(viaLink, 'code_status')).autoReindexPaused).toBeNull();
+      } finally {
+        writeConfig(false);
+      }
+    });
+  });
 });
 
 describe('analyze runs without repo_folder keep the shared behaviour', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
@@ -414,7 +475,8 @@ describe('analyze runs without repo_folder keep the shared behaviour', { timeout
       expect(spawnsOf('nuts')).toHaveLength(1);
       expect(spawnsOf('nuts-wt')).toHaveLength(1);
       expect(codeIndexDir(co.wt)).toBe(codeIndexDir(co.main));
-      expect(statusFile(co.main)?.repo).toBe(co.wt);
+      // Both live runs rewrite the one status.json, so either folder may be named at any moment.
+      expect([co.main, co.wt]).toContain(statusFile(co.main)?.repo);
       expect(analyzeLog(co.main)).not.toContain('fake analyze nuts line');
     });
   });

@@ -92,6 +92,21 @@ function stateKeyOf(repo: string): string {
   return keys.find((k) => state.get(k)?.runningChild) ?? (state.has(repo) ? repo : keys[0] ?? repo);
 }
 
+/**
+ * Every key the run state of `repo` is kept under. A repo_folder call records
+ * it under `repo` itself (so an exact-string lookup of that path finds it) and
+ * under each other spelling already known, so the copies never disagree. Every
+ * other call uses `repo` alone.
+ */
+function stateKeysOf(repo: string): string[] {
+  if (!isRepoFolderCall()) return [repo];
+  return [...new Set([repo, ...[...state.keys()].filter((k) => sameFolder(k, repo))])];
+}
+
+function setState(keys: readonly string[], entry: ReindexEntry): void {
+  for (const k of keys) state.set(k, entry);
+}
+
 const CONFIG_PATH = join(homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
 
 export const DEFAULT_COOLDOWN_MS = 120000;
@@ -400,8 +415,8 @@ export type SpawnAnalyzeOutcome =
  */
 export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): SpawnAnalyzeOutcome {
   const auto = opts.auto === true;
-  const key = stateKeyOf(repoPath);
-  const existing = state.get(key);
+  const keys = stateKeysOf(repoPath);
+  const existing = state.get(stateKeyOf(repoPath));
   if (existing?.runningChild) return { started: false, reason: 'already-running' };
   // Checked before the log is opened: opening it truncates the other run's log.
   const other = otherCheckoutLiveRun(repoPath);
@@ -486,7 +501,7 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
     ...(previousBuildMs !== null ? { previousBuildMs } : {}),
   };
   writeStatus(dir, status);
-  state.set(key, {
+  setState(keys, {
     runningChild: child,
     runningAuto: auto,
     lastFinishedAt: existing?.lastFinishedAt,
@@ -523,14 +538,14 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
     // An index whose metadata disagrees with itself is not ready either: an
     // automatic run that leaves one pauses automatic rebuilds like any other.
     const indexReady = idx.metaPresent && idx.lastCommit !== '' && !idx.incrementalInProgress && !indexInconsistency(repoPath, idx);
-    const prev = state.get(key);
+    const prev = state.get(keys[0]);
     let autoPaused: AutoReindexPause | undefined;
     if (!indexReady && auto) {
       autoPaused = { result: status.result, lastLine: status.lastLine, logPath: logPath(dir), finished: status.finished };
     } else if (!indexReady) {
       autoPaused = prev?.autoPaused;
     }
-    state.set(key, { lastFinishedAt: Date.now(), autoPaused, gitnexusTooOld: failureCause === 'gitnexus-too-old' ? true : undefined });
+    setState(keys, { lastFinishedAt: Date.now(), autoPaused, gitnexusTooOld: failureCause === 'gitnexus-too-old' ? true : undefined });
     // One warning per finished run: the failure detail and, for an automatic
     // run, that automatic rebuilds are now paused.
     const pausedNote = autoPaused && auto
@@ -570,9 +585,8 @@ export function autoReindexPause(repoPath: string): AutoReindexPause | null {
 
 /** Re-arm automatic rebuilds of `repoPath` (an explicit code_reindex does this). */
 export function clearAutoReindexPause(repoPath: string): void {
-  const key = stateKeyOf(repoPath);
-  const entry = state.get(key);
-  if (entry?.autoPaused || entry?.gitnexusTooOld) state.set(key, { ...entry, autoPaused: undefined, gitnexusTooOld: undefined });
+  const entry = state.get(stateKeyOf(repoPath));
+  if (entry?.autoPaused || entry?.gitnexusTooOld) setState(stateKeysOf(repoPath), { ...entry, autoPaused: undefined, gitnexusTooOld: undefined });
 }
 
 // Consults config + the decision function, then starts the shared analyze
