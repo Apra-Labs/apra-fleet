@@ -78,6 +78,15 @@ export function toolProblems(session, commit) {
     });
 }
 
+/**
+ * A member must read only its own folders. `outside` is a file somewhere else, with a text that is nowhere but in it.
+ * @returns {string[]} why the member is not limited, or cannot be shown to be
+ */
+export function readLimitProblems(session, outside) {
+    if (session.calls.some((c) => c.answer.includes(outside.text))) return ['the member can read files outside its folders'];
+    return session.calls.some((c) => c.tool === 'read_file' && !c.ok) ? [] : ['the member did not show that it is refused files outside its folders'];
+}
+
 export function toolSummary(session) {
     const out = {};
     for (const c of session.calls) {

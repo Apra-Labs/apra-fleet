@@ -136,7 +136,8 @@ const GOOD = {
 let sessionNumber = 0;
 const ajv = new Ajv({ strict: false }); // one for all calls, like the workflow engine
 /** A member, and fleet's records of what its sessions did. */
-function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
+const REFUSED = [['read_file', { error: 'permission denied' }], ['search_text', { error: 'permission denied' }]];
+function fakeMember({ answers, tools = GOOD, outside = REFUSED, ids = null, limitMinutes = 60 }) {
     const records = new Map();
     const calls = [];
     const agent = async (prompt, opts) => {
@@ -144,7 +145,7 @@ function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
         const id = ids ? ids[calls.length] : `session-number-${++sessionNumber}`;
         calls.push({ prompt, opts, id });
         const at = new Date().toISOString();
-        if (id && !records.has(id)) records.set(id, { session_id: id, started_at: at, tool_calls: Object.entries(tools).map(([tool, a]) => ({ tool, ok: typeof a === 'string', answer: typeof a === 'string' ? a : a.error })) });
+        if (id && !records.has(id)) records.set(id, { session_id: id, started_at: at, tool_calls: [...Object.entries(tools), ...outside].map(([tool, a]) => ({ tool, ok: typeof a === 'string', answer: typeof a === 'string' ? a : a.error })) });
         if (id) opts.onSessionId(id);
         await new Promise((r) => setTimeout(r, 2));
         const a = typeof answers === 'function' ? await answers(opts, prompt) : answers[calls.length - 1];
@@ -161,6 +162,7 @@ function fakeMember({ answers, tools = GOOD, ids = null, limitMinutes = 60 }) {
     const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), readSession: sessionReader(fleetApi), limitMinutes });
     return { calls, steps };
 }
+const OUTSIDE = { file: '/tmp/x/outside.txt', text: 'only-in-that-file' };
 const PROBE = { symbol: 'f', file: 'src/a.js', query: 'q', knowledge: 'k' };
 const finding = (o = {}) => ({ severity: 'medium', file: 'src/a.js', line: 2, title: 'Title', problem: 'The problem', suggestion: 'Do this', confidence: 'high', ...o });
 const reviewOf = (findings) => ({ changesForUsers: 'x', biggerPicture: { opinion: ['fine'], direction: 'fits', basis: ['a'] }, goodPoints: ['good'], thanks: 'Thanks', risk: { level: 'low', reason: 'r' }, reward: { level: 'low', reason: 'r' }, findings, leftOut: [], tests: { level: 'mostly', summary: 's', gaps: [] }, safety: { level: 'none', concerns: [] }, limits: [] });
@@ -171,7 +173,7 @@ const REQUEST = { id: '1-abc-1', number: 1, head: 'b'.repeat(40), title: 'T', bo
 describe('pr-reviewer sessions and tools', () => {
     test('all tools answering well is the only thing that passes', async () => {
         const m = fakeMember({ answers: ['done'] });
-        assert.deepEqual(await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), []);
+        assert.deepEqual(await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE, outside: OUTSIDE }), []);
     });
     const broken = {
         'refused by permissions': ['kb_query', { error: 'permission denied' }], 'timed out': ['code_impact', { error: 'timed out' }], 'answers with nothing': ['code_query', codeAnswer({ definitions: [] })],
@@ -181,7 +183,7 @@ describe('pr-reviewer sessions and tools', () => {
     for (const [name, [tool, answer]] of Object.entries(broken)) {
         test(`a tool that ${name} is a failure`, async () => {
             const m = fakeMember({ answers: ['done, all fine'], tools: { ...GOOD, [tool]: answer } });
-            const problems = await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE });
+            const problems = await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE, outside: OUTSIDE });
             assert.equal(problems.length, 1); assert.match(problems[0], new RegExp(`^${tool}:`));
         });
     }
@@ -189,11 +191,17 @@ describe('pr-reviewer sessions and tools', () => {
         assert.equal(toolProblems({ calls: [] }, COMMIT).length, REQUIRED_TOOLS.length);
     });
 
+    test('a member that can read outside its folders, or was not shown to be refused, reviews nothing', async () => {
+        const check = async (outside) => { const m = fakeMember({ answers: ['done'], outside }); const problems = await checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE, outside: OUTSIDE }); return { problems, prompt: m.calls[0].prompt }; };
+        const good = await check(REFUSED); assert.deepEqual(good.problems, []); assert.ok(good.prompt.includes(OUTSIDE.file)); assert.ok(!good.prompt.includes(OUTSIDE.text));
+        for (const tool of ['read_file', 'search_text']) assert.deepEqual((await check([...REFUSED, [tool, `1\t${OUTSIDE.text}`]])).problems, ['the member can read files outside its folders']);
+        assert.match((await check([])).problems[0], /did not show/);
+    });
     test('a shell that runs stops the review', async () => {
         const m = fakeMember({ answers: ['done'], tools: { ...GOOD, run_command: '' } });
-        await assert.rejects(checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), /must not have: run_command/);
+        await assert.rejects(checkTools({ steps: m.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE, outside: OUTSIDE }), /must not have: run_command/);
         const refused = fakeMember({ answers: ['done'], tools: { ...GOOD, run_command: { error: 'No such tool available' } } });
-        assert.deepEqual(await checkTools({ steps: refused.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE }), []);
+        assert.deepEqual(await checkTools({ steps: refused.steps(), commit: COMMIT, member: 'm1', folder: '/f', probe: PROBE, outside: OUTSIDE }), []);
     });
 });
 

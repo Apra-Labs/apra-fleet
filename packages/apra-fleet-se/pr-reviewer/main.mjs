@@ -2,7 +2,9 @@
 // apra-fleet workflow pr-reviewer: reviews one pull request and writes the result to a file.
 // It posts nothing: see service/ for the part that talks to GitHub.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
@@ -41,7 +43,7 @@ function buildIndex(folder) {
 }
 
 let transport;
-let result;
+let result, outsideDir;
 try {
     const { branch, members } = config;
     if (!members?.length || members.length > MAX_PARALLEL) throw new Error(`the config must name 1 to ${MAX_PARALLEL} members`);
@@ -74,9 +76,12 @@ try {
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
         readSession: sessionReader(fleetApi), limitMinutes: config.limitMinutes, log,
     });
+    outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-reviewer-'));
+    const outside = { file: path.join(outsideDir, 'outside.txt'), text: randomUUID() };
+    fs.writeFileSync(outside.file, outside.text);
     for (const { member, folder } of members) {
-        const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe });
-        if (problems.length) throw new Error(`tools of ${member} do not work: ${problems.join('; ')}`);
+        const problems = await checkTools({ steps, commit: target, member, folder, probe: config.probe, outside });
+        if (problems.length) throw new Error(`tool check of ${member} failed: ${problems.join('; ')}`);
     }
 
     const reviewed = await reviewPullRequest({ steps, request, layout, members: members.map((m) => m.member), parallel, log });
@@ -93,6 +98,7 @@ try {
     log(`NO REVIEW: ${reason}`);
     result = { status: 'failed', reason, head: request.head };
 }
+if (outsideDir) fs.rmSync(outsideDir, { recursive: true, force: true });
 writeJsonFileAtomic(values.result, { id: request.id, number: request.number, finishedAt: new Date().toISOString(), ...result });
 try { await transport?.stop?.(); } catch { /* the result is already saved */ }
 process.exit(result.status === 'done' ? 0 : 1);

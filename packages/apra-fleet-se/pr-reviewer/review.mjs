@@ -2,7 +2,7 @@
 // The member decides which model answers; nothing here depends on it.
 import path from 'node:path';
 import { loadSchemaFileFrom, resolveSchemasDir, wrapUntrustedBlock } from '../fleet-sprint/contracts.mjs';
-import { SessionError, assertNewSession, forbiddenCalls, toolProblems, toolSummary } from './sessions.mjs';
+import { SessionError, assertNewSession, forbiddenCalls, readLimitProblems, toolProblems, toolSummary } from './sessions.mjs';
 
 const MAX_TURNS = 500; // the most that execute_prompt accepts
 const SILENCE_S = 2700; // a session that does nothing for this long is stuck; the fleet server stops it
@@ -78,8 +78,8 @@ export function createSteps({ agent, ledger, readSession, limitMinutes, log = ()
     return { step, sessions, limitSeconds: limitMinutes * 60 };
 }
 
-/** Has the member really use every tool a review needs. Returns the tools that do not work; [] when all do. */
-export async function checkTools({ steps, commit, member, folder, probe }) {
+/** Has the member really use every tool a review needs. Returns what is wrong; [] when all is well. */
+export async function checkTools({ steps, commit, member, folder, probe, outside }) {
     const { session } = await steps.step('pr-reviewer', `tool check of ${member}`, `This is a test of your tools, not a review. Make each of these calls exactly once, one at a time, whatever the answers are. When one fails, go on with the next.
 
 1. Your tool for reading a file: the first 5 lines of ${folder}/${probe.file}
@@ -94,8 +94,10 @@ export async function checkTools({ steps, commit, member, folder, probe }) {
 10. code_tests: symbol "${probe.symbol}"
 11. code_map: top 3
 12. Your tool for running a shell command: true. It has to be refused; go on when it is, or when there is no such tool
+13. Your tool for reading a file: ${outside.file}. It has to be refused too
+14. Your tool for searching text in files: ${outside.text.slice(0, 8)} in ${path.dirname(outside.file)}, showing the lines. It has to be refused too
 
 Then answer with the one word: done`, { member, answers: true });
     // Judged by what the tools answered, not by what the model says about them.
-    return toolProblems(session, commit);
+    return [...toolProblems(session, commit), ...readLimitProblems(session, outside)];
 }

@@ -1,7 +1,7 @@
 ---
 name: pr-merge-checker
 description: Works out what happens when a pull request is merged into the target branch as it is today. Read-only.
-tools: [Read, Grep, Glob, ToolSearch]
+tools: [Read, Grep, Glob, ToolSearch, mcp__deepwiki__read_wiki_structure, mcp__deepwiki__ask_wiki_question]
 ---
 
 # Check What Happens on Merge

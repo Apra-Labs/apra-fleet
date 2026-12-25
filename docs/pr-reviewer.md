@@ -53,8 +53,9 @@ engine. The role files say how to work, never what to return.
 | `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. |
 
 The members must be local to the machine that runs the workflow, because their folders are prepared on its
-disk. Give it a read-only permission list: `Read`, `Grep`, `Glob` and the reading `kb_*`/`code_*`
-tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index.
+disk. Give it a read-only permission list: `Read` for only the member folders and `reviewsDir` (for Claude:
+`Read(//home/me/reviews/**)`, which also covers `Grep` and `Glob`), the reading `kb_*`/`code_*` tools, the DeepWiki tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index. NEVER allow plain `Read`: a pull request could then talk the model into quoting any file
+the account can open. The tool check puts a file outside these folders, and no review starts when a member can read it.
 
 ### Another model
 

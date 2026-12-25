@@ -1,7 +1,7 @@
 ---
 name: pr-checker
 description: Tries to disprove each finding of a pull request review by reading the code. Read-only.
-tools: [Read, Grep, Glob, ToolSearch]
+tools: [Read, Grep, Glob, ToolSearch, mcp__deepwiki__read_wiki_structure, mcp__deepwiki__ask_wiki_question]
 ---
 
 # Check a Review Before It Is Posted
