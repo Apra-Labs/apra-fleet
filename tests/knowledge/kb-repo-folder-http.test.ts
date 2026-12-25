@@ -675,6 +675,57 @@ function kbCallLogLine(marker: string): string {
   return (JSON.parse(lines[0]) as { msg: string }).msg;
 }
 
+describe('the store follows the folder origin and the call log line cannot be forged', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  let rotating = '';
+
+  beforeAll(() => {
+    rotating = gitRepo(path.join(parent, 'rotating'), originOf('rotating'));
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('an origin change moves repo_folder calls to the new origin store, and setting it back finds the entry again', async () => {
+    const client = await connectWithRoots([parent]);
+    const title = `Rotating origin entry ${RUN}`;
+    const id = await captureId(client, title, 'rotating');
+    expect(await queryIds(client, title, 'rotating')).toContain(id);
+
+    git(rotating, 'remote', 'set-url', 'origin', originOf('rotated'));
+    try {
+      expect(await queryIds(client, title, 'rotating')).not.toContain(id);
+      const out = await callItems(client, 'kb_query', { query: title, repo_folder: 'rotating' });
+      expect(repositoryItems(out)).toEqual([`Repository: example.test/rotated-${RUN} (${rotating})`]);
+    } finally {
+      git(rotating, 'remote', 'set-url', 'origin', originOf('rotating'));
+    }
+    expect(await queryIds(client, title, 'rotating')).toContain(id);
+  });
+
+  it('a repo_folder value with a double quote and repository= cannot forge a repository field', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `forge-probe-${RUN}`;
+    const out = await callItems(client, 'kb_query', { query: marker, repo_folder: 'x" repository="evil' });
+    expect(out.isError).toBe(true);
+    const line = kbCallLogLine(marker);
+    expect(line).toContain(`repo_folder="x' repository='evil"`);
+    expect(line).not.toContain('repository="');
+  });
+
+  it('a kb tool that fails after its folder was resolved still logs repository=', async () => {
+    const client = await connectWithRoots([parent]);
+    const refused = await call(client, 'kb_capture', {
+      ...captureArgs(`Fails after resolution ${RUN}`, 'no/such/file.ts'), repo_folder: 'gadgets',
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('source file(s) do not exist');
+    const msgs = fs.readFileSync(getActiveLogFile() as string, 'utf-8').split('\n')
+      .filter(l => l.includes('"tag":"kb_call"'))
+      .map(l => (JSON.parse(l) as { msg: string }).msg)
+      .filter(m => m.startsWith('kb_capture') && m.includes('repo_folder="gadgets"'));
+    const line = msgs[msgs.length - 1];
+    expect(line).toContain('error=');
+    expect(line).toContain(`repository="example.test/gadgets-${RUN}"`);
+  });
+});
+
 // ---- the http provider: a recording listener plays the remote KB server ----
 
 interface RecordedRequest {
