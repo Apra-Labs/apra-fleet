@@ -35,7 +35,8 @@ const ROW_LISTS = ['l1_results', 'results', 'top_entries', 'entries'];
 
 function clip(text: unknown, max: number): string {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
-  const ascii = flat.replace(/[^\x20-\x7e]/g, '?');
+  // A double quote would close the quoted field and let a value forge another.
+  const ascii = flat.replace(/[^\x20-\x7e]/g, '?').replace(/"/g, "'");
   return ascii.length > max ? `${ascii.slice(0, Math.max(0, max - 3))}...` : ascii;
 }
 
