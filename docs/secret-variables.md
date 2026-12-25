@@ -337,7 +337,8 @@ place (`src/services/cloud-command-verify.ts`).
 - A command signed with a key the device does not hold makes the device re-read bootstrap once
   (with the device credential) and verify again; at most one such re-read per 10 minutes.
 - A command is refused with one code, the first check that fails, in the cloud contract's order:
-  `malformed`, `unknown_kid`, `bad_signature`, `wrong_workspace`, `wrong_device`,
+  `malformed`, `unknown_kid`, `bad_signature`, `wrong_command_id` (the message id is not the one
+  computed from the signed command), `wrong_workspace`, `wrong_device`,
   `unknown_project`, `stale_generation`, `clock_skew` (more than 60 s ahead), `expired` (more
   than 60 s past), `expiry_too_long` (over 5 minutes), `replay_store_unavailable`, `replay`,
   `unknown_command`, `unsupported_version`, `bad_args`. A refused command is never run. The fleet log shows only the
