@@ -17,7 +17,7 @@ import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { withoutRepoFolder, REPO_FOLDER_TOOLS } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import { FLEET_DIR } from '../../src/paths.js';
-import { codeIndexDir } from '../../src/tools/code-intelligence-reindex.js';
+import { codeIndexDir, findOnPath } from '../../src/tools/code-intelligence-reindex.js';
 import { getActiveLogFile } from '../../src/utils/log-helpers.js';
 import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
@@ -943,16 +943,27 @@ describe('every repo_folder tool answers for the requested repository', { timeou
   it('code_reindex names widgets in its Repository item; npx is made unavailable for the call so no analyze starts', async () => {
     const client = await connectWithRoots([parent]);
     const savedPath = process.env.PATH;
-    // Keep git reachable: drop only the folders that hold npx.
-    process.env.PATH = (savedPath ?? '').split(path.delimiter)
-      .filter(dir => !['npx', 'npx.cmd', 'npx.exe'].some(n => fs.existsSync(path.join(dir, n)))).join(path.delimiter);
+    // npx must be unavailable but git reachable, even where both live in one folder
+    // (/usr/bin): drop every folder that holds npx and put a folder holding only git first.
+    const realGit = findOnPath('git');
+    expect(realGit, 'git must be on PATH').not.toBeNull();
+    const gitOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX + 'git-only-'));
+    const gitName = path.basename(realGit!);
+    if (process.platform === 'win32') fs.copyFileSync(realGit!, path.join(gitOnlyDir, gitName));
+    else fs.symlinkSync(realGit!, path.join(gitOnlyDir, gitName));
+    const withoutNpx = (savedPath ?? '').split(path.delimiter)
+      .filter(dir => !['npx', 'npx.cmd', 'npx.exe'].some(n => fs.existsSync(path.join(dir, n))));
+    process.env.PATH = [gitOnlyDir, ...withoutNpx].join(path.delimiter);
     try {
       const out = await callItems(client, 'code_reindex', { repo_folder: 'widgets' });
       expect(out.isError, out.texts.join(' | ')).toBe(false);
-      expect(JSON.parse(out.texts[0]).outcome).toBe('not-started');
+      const reply = JSON.parse(out.texts[0]);
+      expect(reply.outcome).toBe('not-started');
+      expect(reply.reason).toBe('npx-not-found');
       expect(repositoryItems(out)).toEqual([REPOSITORY_LINE()]);
     } finally {
       process.env.PATH = savedPath;
+      fs.rmSync(gitOnlyDir, { recursive: true, force: true });
     }
   });
 
