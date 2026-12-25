@@ -111,9 +111,10 @@ describe('code_context registry wiring (code self)', () => {
     vi.restoreAllMocks();
   });
 
-  it('registers code_context with a schema that has no repo scope argument', async () => {
+  it('registers code_context with only name and repo_folder (no repo, repo_path or repo_remote_url)', async () => {
     const { schema } = (await recordRegisteredTools()).get('code_context')!;
-    expect(Object.keys(schema)).toEqual(['name']);
+    expect(Object.keys(schema)).toEqual(['name', 'repo_folder']);
+    for (const removed of ['repo', 'repo_path', 'repo_remote_url']) expect(Object.keys(schema)).not.toContain(removed);
   });
 
   it('FULL session: provider, telemetry and KB enrichment all get the server working folder', async () => {

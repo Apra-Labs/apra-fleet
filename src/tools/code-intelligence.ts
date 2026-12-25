@@ -2,6 +2,7 @@ import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import { z } from 'zod';
+import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
 import { GitNexusProvider } from './code-intelligence-gitnexus.js';
 import { CodebaseMemoryProvider } from './code-intelligence-codebase-memory.js';
 import { getAgent } from '../services/registry.js';
@@ -43,34 +44,41 @@ export const PROVIDERS: Record<string, CodeIntelligenceProvider> = {
 
 export const codeGraphSchema = z.object({
   symbol: z.string().describe('Function, class, or method name to trace in the call graph'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeImpactSchema = z.object({
   target: z.string().describe('Symbol name to analyze, e.g. "handleIPChange"'),
   direction: z.enum(['upstream', 'downstream']).describe('"upstream" to find callers, "downstream" to find callees'),
   file_path: z.string().optional().describe('File path hint for disambiguation'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeQuerySchema = z.object({
   query: z.string().describe('Code search query (symbol, pattern, or concept)'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeContextSchema = z.object({
   name: z.string().describe('Symbol name to retrieve callers, callees, and execution flows for, e.g. "validateUser"'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeMapSchema = z.object({
   top: z.number().int().positive().optional().describe('Maximum number of communities to return (default 20).'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeFlowSchema = z.object({
   from: z.string().optional().describe('Entry-point symbol or label fragment the flow must start from'),
   to: z.string().optional().describe('Terminal symbol or label fragment the flow must end at'),
   name: z.string().optional().describe('Process name or label fragment to match, e.g. "RemoveMember"'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeTestsSchema = z.object({
   symbol: z.string().describe('Function, class, or method name to find transitive test callers for'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 // ---------------------------------------------------------------------------
@@ -215,8 +223,8 @@ async function gateOnProvider(tool: 'code_reindex' | 'code_status', self: CodeSe
   };
 }
 
-export const codeReindexSchema = z.object({});
-export const codeStatusSchema = z.object({});
+export const codeReindexSchema = z.object({ ...REPO_FOLDER_SHAPE });
+export const codeStatusSchema = z.object({ ...REPO_FOLDER_SHAPE });
 
 /**
  * code_reindex: (re)build the calling session's own code index. Starts
