@@ -126,7 +126,9 @@ describe('ReconnectingHttpTransport', () => {
     test('a server that is shutting down refuses the new session -> waits for the next server, the request is sent once', async () => {
         const a = await fakeServer('A');
         const b = await fakeServer('B');
-        const urls = [a.url, a.url, b.url];
+        // The third probe still finds a server whose port is closed by the time of the request.
+        const closed = `http://127.0.0.1:${await freePort()}/mcp`;
+        const urls = [a.url, a.url, closed, b.url];
         const { t, client } = await connect(a.url, async () => urls.shift());
         a.sessions.clear(); // the session is gone, the server still answers
         a.shutDown();

@@ -123,12 +123,16 @@ export class ReconnectingHttpTransport extends EventEmitter {
         if (!this.reconnecting) {
             this.reconnecting = (async () => {
                 this.reconnects += 1;
+                let shuttingDown = false;
                 for (let attempt = 0; ; attempt++) {
                     const url = await this.relocate();
                     try {
                         return await this._open(url);
                     } catch (err) {
-                        if (!err || err.status !== 503 || this.stopped || attempt >= SHUTTING_DOWN_RETRIES) throw err;
+                        if (err && err.status === 503) shuttingDown = true;
+                        // Refused after a 503: it closed its port between the probe and this request.
+                        else if (!shuttingDown || !isNeverDeliveredError(err)) throw err;
+                        if (this.stopped || attempt >= SHUTTING_DOWN_RETRIES) throw err;
                         await new Promise((resolve) => setTimeout(resolve, SHUTTING_DOWN_RETRY_MS));
                     }
                 }
