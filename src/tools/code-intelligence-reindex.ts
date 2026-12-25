@@ -19,6 +19,7 @@ import { indexInconsistency, isPidAlive, readGitNexusIndexState, type RecordedIn
 import { excludeLineFor } from '../services/member-config-io.js';
 import type { CodeIndexNotReadyState, CodeIndexReadiness } from './code-intelligence-readiness.js';
 import { gitExecutable } from '../os/git-executable.js';
+import { getRequestedRepoFolder } from '../services/tool-scope.js';
 
 /** Why automatic rebuilds of a repo are paused: the automatic run that failed. */
 export interface AutoReindexPause {
@@ -666,6 +667,17 @@ export type CodeReindexOutcome =
   | { outcome: 'already-running'; reason: 'already-running'; detail?: string; status: AnalyzeStatus | null }
   | { outcome: 'not-started'; reason: NotStartedReason | 'analyze-failed'; detail?: string; logPath?: string };
 
+/**
+ * status.json and analyze.log are kept per origin, so linked worktrees share
+ * them. For a call that passed repo_folder, a record naming another folder is
+ * no record for the folder asked about. Calls without repo_folder keep the
+ * shared record.
+ */
+function recordIsForeign(status: AnalyzeStatus | null, repo: string): boolean {
+  return getRequestedRepoFolder() !== undefined
+    && status !== null && typeof status.repo === 'string' && status.repo !== repo;
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -691,6 +703,7 @@ async function codeReindexOutcome(repo: string, boundMs: number): Promise<CodeRe
     if (out.reason === 'already-running') {
       let status: AnalyzeStatus | null = null;
       try { status = readStatusFile(codeIndexDir(repo)); } catch { /* ignore */ }
+      if (recordIsForeign(status, repo)) status = null;
       return { outcome: 'already-running', reason: 'already-running', detail: out.detail, status };
     }
     return { outcome: 'not-started', reason: out.reason, detail: out.detail };
@@ -773,6 +786,8 @@ export interface CodeStatusResult {
 export function codeStatus(repo: string, readiness: CodeIndexReadiness): CodeStatusResult {
   const dir = codeIndexDir(repo);
   let analyze = readStatusFile(dir);
+  const foreign = recordIsForeign(analyze, repo);
+  if (foreign) analyze = null;
   // A run recorded as in-flight whose process is gone (server restarted mid-run)
   // is reconciled from the log + index instead of reporting 'running' forever.
   if (analyze && analyze.phase !== 'done' && !state.get(repo)?.runningChild && !(analyze.pid && isPidAlive(analyze.pid))) {
@@ -797,7 +812,7 @@ export function codeStatus(repo: string, readiness: CodeIndexReadiness): CodeSta
     indexedCommit: idx.lastCommit || null,
     incrementalInProgress: idx.incrementalInProgress,
     lockHeld: idx.lockHeld,
-    logPath: existsSync(log) ? log : null,
+    logPath: !foreign && existsSync(log) ? log : null,
     autoReindexPaused: autoReindexPause(repo),
     injectedBlockFiles: injected,
     injectedBlockWarning: injectedBlockWarning(injected),
