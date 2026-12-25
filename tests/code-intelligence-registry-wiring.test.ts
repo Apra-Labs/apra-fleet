@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 // The code_context handler body in src/services/tool-registry.ts joins three
 // layers: (self) resolution (resolveCodeSelf), the provider call
@@ -55,13 +56,13 @@ interface Registered {
 // Minimal stand-in for McpServer: records what each server.tool() call
 // registered. `server.server.sendLoggingMessage` is the only other member
 // registerAllTools touches (onboarding notifications).
-async function recordRegisteredTools(scope?: ToolScope): Promise<Map<string, Registered>> {
+async function recordRegisteredTools(scope?: ToolScope, clientOffersRoots = false): Promise<Map<string, Registered>> {
   const registered = new Map<string, Registered>();
   const fakeServer = {
     tool: (name: string, _description: string, schema: Record<string, unknown>, handler: ToolHandler) => {
       registered.set(name, { schema, handler });
     },
-    server: { sendLoggingMessage: async () => {} },
+    server: { sendLoggingMessage: async () => {}, ...(clientOffersRoots ? { getClientCapabilities: () => ({ roots: {} }) } : {}) },
   };
   await registerAllTools(fakeServer as never, scope);
   return registered;
@@ -145,6 +146,26 @@ describe('code_context registry wiring (code self)', () => {
     expect(recordUsageSpy).toHaveBeenCalledWith('code_context', 'validateUser', memberRepo, { memberId, sessionId: 'sess-member' });
     expect(recordUsageSpy.mock.calls[0][3]?.memberId).toBe(memberId);
     expect(enrichSpy).toHaveBeenCalledWith('validateUser', PROVIDER_RESULT, memberRepo, undefined);
+  });
+
+  it('FULL session with repo_folder: the provider input has no repo_folder and the provider folder is the requested repository', async () => {
+    // The client offers a PARENT folder as its only root; repo_folder names a repository inside it.
+    const parent = path.join(scratch, 'parent');
+    fs.mkdirSync(parent, { recursive: true });
+    const child = path.join(parent, 'proj');
+    fs.mkdirSync(child, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: child });
+    const sendRequest = async () => ({ roots: [{ uri: pathToFileURL(parent).href, name: 'parent' }] });
+    const { handler } = (await recordRegisteredTools(undefined, true)).get('code_context')!;
+    const input = codeContextSchema.parse({ name: 'validateUser', repo_folder: 'proj' });
+
+    await handler(input, { sessionId: 'sess-folder', sendRequest });
+
+    expect(handleCodeContextSpy).toHaveBeenCalledTimes(1);
+    const [providerInput, providerCtx] = handleCodeContextSpy.mock.calls[0];
+    expect(providerInput).not.toHaveProperty('repo_folder');
+    expect(providerInput).toEqual({ name: 'validateUser' });
+    expect(providerCtx.repo).toBe(fs.realpathSync.native(child));
   });
 
   it('returns the ENRICHED result, not the raw provider result', async () => {
