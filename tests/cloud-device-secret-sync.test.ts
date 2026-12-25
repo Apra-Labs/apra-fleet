@@ -26,6 +26,7 @@ import {
 } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDetachedPath, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { realHeartbeatDeps, type DeviceCredentials } from '../src/services/cloud-device.js';
+import { MAX_FRAME_BYTES } from '../src/services/cloud-change-channel-ws.js';
 import { MIN_PING_GAP_MS, PING_INTERVAL_MS } from '../src/services/cloud-change-tracker.js';
 import { cloudBeadsStatePath } from '../src/services/cloud-beads-sync.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
@@ -734,7 +735,7 @@ describe('transport hardening', () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
-    cloud.sendRaw('x'.repeat(70 * 1024));
+    cloud.sendRaw('x'.repeat(MAX_FRAME_BYTES + 1));
     await until(() => cloud.hits.upgrades === 2);
   });
 });
