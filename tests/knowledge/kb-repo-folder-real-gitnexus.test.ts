@@ -12,6 +12,7 @@ import { createHttpTransport, type HttpTransportHandle } from '../../src/service
 import { registerAllTools } from '../../src/services/tool-registry.js';
 import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { GITNEXUS_PACKAGE_SPEC } from '../../src/tools/code-intelligence-reindex.js';
+import { isPidAlive } from '../../src/tools/code-index-state.js';
 import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
 import { backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
 
@@ -165,5 +166,38 @@ describe.skipIf(!enabled)('code_context with repo_folder, real gitnexus index', 
     expect(out.text).toContain('[knowledge-bank] 1 confirmed entries');
     expect(out.text).toContain(widgetsTitle);
     expect(out.text).not.toContain(gadgetsTitle);
+  }, 840_000);
+
+  it('two real worktrees of one origin: a code_reindex of the second sent while the first builds is already-running and starts nothing', async () => {
+    // Enough files that the real build is still running when the second call arrives.
+    const cogs = repo('cogs');
+    for (let i = 0; i < 600; i++) {
+      fs.writeFileSync(path.join(cogs, 'src', `part${i}.js`), `export function part${i}(v) {\n  return v + ${i};\n}\n`);
+    }
+    git(cogs, 'add', '-A');
+    git(cogs, 'commit', '-q', '-m', 'parts');
+    git(cogs, 'worktree', 'add', '-q', '-b', 'cogs-wt-branch', path.join(parent, 'cogs-wt'));
+    const cogsWt = fs.realpathSync.native(path.join(parent, 'cogs-wt'));
+
+    const fromParent = await connect(parent);
+    const first = await callJson(fromParent, 'code_reindex', { repo_folder: 'cogs' });
+    expect(['started', 'starting']).toContain(first.outcome);
+    const second = await callJson(fromParent, 'code_reindex', { repo_folder: 'cogs-wt' });
+    expect(second.outcome).toBe('already-running');
+    expect(second.status).toBeNull();
+    expect(second.detail).toContain(cogs);
+    const wtStatus = await callJson(fromParent, 'code_status', { repo_folder: 'cogs-wt' });
+    expect(wtStatus.analyze).toBeNull();
+    expect(wtStatus.logPath).toBeNull();
+    expect(fs.existsSync(path.join(cogsWt, '.gitnexus'))).toBe(false);
+
+    // Leave no analyze behind: wait until the first build has ended.
+    await waitForReadyIndex(fromParent, 'cogs');
+    const pid = first.pid as number | null;
+    if (pid !== null) {
+      const deadline = Date.now() + 120_000;
+      while (isPidAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1_000));
+      expect(isPidAlive(pid), 'the first analyze ended').toBe(false);
+    }
   }, 840_000);
 });

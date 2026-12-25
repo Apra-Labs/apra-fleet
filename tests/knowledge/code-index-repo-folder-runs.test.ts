@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi, inject } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -91,6 +91,16 @@ const ctl = ${JSON.stringify(ctl)};
 const folder = path.basename(fs.realpathSync.native(process.cwd()));
 fs.appendFileSync(path.join(ctl, 'spawns.txt'), folder + ' ' + process.pid + '\\n');
 for (let i = 1; i <= 3; i++) console.log('fake analyze ' + folder + ' line ' + i);
+const metaMode = path.join(ctl, 'meta-' + folder);
+if (fs.existsSync(metaMode)) {
+  // Like the real builder: meta.json written early in the build, indexedAt set,
+  // no incrementalInProgress; lastCommit empty ('early') or set ('complete').
+  const complete = fs.readFileSync(metaMode, 'utf8').trim() === 'complete';
+  fs.mkdirSync(path.join(process.cwd(), '.gitnexus'), { recursive: true });
+  fs.writeFileSync(path.join(process.cwd(), '.gitnexus', 'meta.json'), JSON.stringify({
+    repoPath: process.cwd(), lastCommit: complete ? '0123456789abcdef0123456789abcdef01234567' : '', indexedAt: new Date().toISOString(),
+  }));
+}
 if (fs.existsSync(path.join(ctl, 'fail-' + folder))) process.exit(1);
 const release = path.join(ctl, 'release-' + folder);
 const safety = setTimeout(() => process.exit(3), 120000);
@@ -131,6 +141,10 @@ const failNext = (folder: string) => fs.writeFileSync(path.join(fakeBin, `fail-$
 const resetMarkers = (folder: string) => {
   for (const f of [`release-${folder}`, `fail-${folder}`]) fs.rmSync(path.join(fakeBin, f), { force: true });
 };
+
+/** Make the next fake analyzes of `folder` write an early meta.json ('early': empty lastCommit; 'complete': lastCommit set). */
+const writeMetaEarly = (folder: string, mode: 'early' | 'complete') => fs.writeFileSync(path.join(fakeBin, `meta-${folder}`), mode);
+const metaPath = (repo: string) => path.join(repo, '.gitnexus', 'meta.json');
 
 async function waitFor<T>(what: string, fn: () => T | undefined | null | false, ms = WAIT_MS): Promise<T> {
   const t0 = Date.now();
@@ -449,6 +463,151 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
       } finally {
         writeConfig(false);
       }
+    });
+  });
+});
+
+/** Asserts code_status of `wtFolder` carries nothing of the run of another checkout (`otherFolder`). */
+async function expectNothingOfOtherRun(client: Client, wtFolder: string, otherFolder: string): Promise<void> {
+  const wtStatus = await callJson(client, 'code_status', { repo_folder: wtFolder });
+  expect(wtStatus.analyze).toBeNull();
+  expect(wtStatus.logPath).toBeNull();
+  expect(JSON.stringify(wtStatus)).not.toContain(`fake analyze ${otherFolder} `);
+  expect(JSON.stringify(wtStatus)).not.toContain('previousBuildMs');
+}
+
+describe('two worktrees with repo_folder never build at once', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('an early meta.json with an empty lastCommit (as the real builder writes it) does not end the run: the second worktree is already-running, starts nothing, the first log stays intact, and builds once the first process has ended', async () => {
+    const co = checkouts('pulleys');
+    const client = await connectWithRoots([parent]);
+    writeMetaEarly('pulleys', 'early');
+    await withFakeNpx(async () => {
+      const main = await callJson(client, 'code_reindex', { repo_folder: 'pulleys' });
+      expect(main.outcome).toBe('started');
+      const meta = await waitFor('the early meta.json of pulleys', () => fs.existsSync(metaPath(co.main)) && JSON.parse(fs.readFileSync(metaPath(co.main), 'utf8')));
+      expect(meta.lastCommit).toBe('');
+      expect(Date.parse(meta.indexedAt)).toBeGreaterThan(Date.parse(statusFile(co.main)!.started));
+      const mainLog = analyzeLog(co.main);
+      expect(mainLog).toContain('fake analyze pulleys line 3');
+
+      const wt = await callJson(client, 'code_reindex', { repo_folder: 'pulleys-wt' });
+      expect(wt.outcome).toBe('already-running');
+      expect(wt.status).toBeNull();
+      expect(wt.detail).toContain(co.main);
+      expect(wt.detail).toMatch(/retry when that build has ended/);
+      expect(spawnsOf('pulleys-wt')).toHaveLength(0);
+      expect(analyzeLog(co.main)).toBe(mainLog);
+      expect(statusFile(co.main)?.repo).toBe(co.main);
+      expect(statusFile(co.main)?.pid).toBe(main.pid);
+      await expectNothingOfOtherRun(client, 'pulleys-wt', 'pulleys');
+
+      await finishRun('pulleys', co.main);
+      const after = await callJson(client, 'code_reindex', { repo_folder: 'pulleys-wt' });
+      expect(after.outcome).toBe('started');
+      expect(after.lastLine).toBe('fake analyze pulleys-wt line 3');
+      expect(spawnsOf('pulleys-wt')).toHaveLength(1);
+      await finishRun('pulleys-wt', co.wt);
+    });
+  });
+
+  it('a complete early meta.json (lastCommit set) while the first process still runs: the second worktree is still already-running', async () => {
+    const co = checkouts('levers');
+    const client = await connectWithRoots([parent]);
+    writeMetaEarly('levers', 'complete');
+    await withFakeNpx(async () => {
+      const main = await callJson(client, 'code_reindex', { repo_folder: 'levers' });
+      expect(main.outcome).toBe('started');
+      const meta = await waitFor('the complete meta.json of levers', () => fs.existsSync(metaPath(co.main)) && JSON.parse(fs.readFileSync(metaPath(co.main), 'utf8')));
+      expect(meta.lastCommit).not.toBe('');
+      expect(Date.parse(meta.indexedAt)).toBeGreaterThan(Date.parse(statusFile(co.main)!.started));
+      const mainLog = analyzeLog(co.main);
+
+      const wt = await callJson(client, 'code_reindex', { repo_folder: 'levers-wt' });
+      expect(wt.outcome).toBe('already-running');
+      expect(wt.status).toBeNull();
+      expect(wt.detail).toContain(co.main);
+      expect(spawnsOf('levers-wt')).toHaveLength(0);
+      expect(analyzeLog(co.main)).toBe(mainLog);
+      await expectNothingOfOtherRun(client, 'levers-wt', 'levers');
+      await finishRun('levers', co.main);
+    });
+  });
+
+  it('both code_reindex calls sent at the same time: exactly one build starts, 10 times in a row', async () => {
+    const co = checkouts('axles');
+    const client = await connectWithRoots([parent]);
+    writeMetaEarly('axles', 'early');
+    writeMetaEarly('axles-wt', 'early');
+    await withFakeNpx(async () => {
+      for (let round = 1; round <= 10; round++) {
+        const before = spawns().length;
+        const [a, b] = await Promise.all([
+          callJson(client, 'code_reindex', { repo_folder: 'axles' }),
+          callJson(client, 'code_reindex', { repo_folder: 'axles-wt' }),
+        ]);
+        const fresh = spawns().slice(before);
+        expect(fresh, `round ${round}: fake analyze starts`).toHaveLength(1);
+        expect([a.outcome, b.outcome].sort(), `round ${round}: outcomes`).toEqual(['already-running', 'started']);
+        const [winner, winnerRepo] = a.outcome === 'started' ? ['axles', co.main] : ['axles-wt', co.wt];
+        expect(fresh[0].folder).toBe(winner);
+        const loser = a.outcome === 'started' ? b : a;
+        expect(loser.detail).toContain(winnerRepo);
+        await finishRun(winner, winnerRepo);
+        resetMarkers('axles');
+        resetMarkers('axles-wt');
+      }
+    });
+  }, 4 * GIT_HEAVY_TIMEOUT_MS);
+
+  it('a status.json of another server (no run in memory): a live process with an early meta.json blocks, a complete meta.json is finished, a dead process never blocks', async () => {
+    const co = checkouts('hinges');
+    const client = await connectWithRoots([parent]);
+    const dir = codeIndexDir(co.main);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'analyze.log'), 'other server hinges line 1\n');
+    const recordOtherServerRun = (pid: number, lastCommit: string): void => {
+      const started = Date.now() - 2_000;
+      fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({
+        repo: co.main, pid, started: new Date(started).toISOString(), lockHeld: false, lastLine: 'other server hinges line 1',
+        lineCount: 1, phase: 'running', result: null, exitCode: null, previousBuildMs: 42_000,
+      }));
+      fs.mkdirSync(path.join(co.main, '.gitnexus'), { recursive: true });
+      fs.writeFileSync(metaPath(co.main), JSON.stringify({ repoPath: co.main, lastCommit, indexedAt: new Date(started + 1_000).toISOString() }));
+    };
+    // This test process stands in for the other server's live analyze.
+    const livePid = process.pid;
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    expect(exited.status).toBe(0);
+    const deadPid = exited.pid!;
+    expect(isPidAlive(deadPid)).toBe(false);
+
+    await withFakeNpx(async () => {
+      recordOtherServerRun(livePid, '');
+      const blocked = await callJson(client, 'code_reindex', { repo_folder: 'hinges-wt' });
+      expect(blocked.outcome).toBe('already-running');
+      expect(blocked.status).toBeNull();
+      expect(blocked.detail).toContain(co.main);
+      expect(spawnsOf('hinges-wt')).toHaveLength(0);
+      expect(analyzeLog(co.main)).toBe('other server hinges line 1\n');
+      expect(statusFile(co.main)?.pid).toBe(livePid);
+      const wtStatus = await callJson(client, 'code_status', { repo_folder: 'hinges-wt' });
+      expect(wtStatus.analyze).toBeNull();
+      expect(wtStatus.logPath).toBeNull();
+      expect(JSON.stringify(wtStatus)).not.toContain('other server hinges');
+      expect(JSON.stringify(wtStatus)).not.toContain('42000');
+
+      recordOtherServerRun(livePid, '0123456789abcdef0123456789abcdef01234567');
+      const afterComplete = await callJson(client, 'code_reindex', { repo_folder: 'hinges-wt' });
+      expect(afterComplete.outcome).toBe('started');
+      expect(spawnsOf('hinges-wt')).toHaveLength(1);
+      await finishRun('hinges-wt', co.wt);
+      resetMarkers('hinges-wt');
+
+      recordOtherServerRun(deadPid, '');
+      const afterDead = await callJson(client, 'code_reindex', { repo_folder: 'hinges-wt' });
+      expect(afterDead.outcome).toBe('started');
+      expect(spawnsOf('hinges-wt')).toHaveLength(2);
+      await finishRun('hinges-wt', co.wt);
     });
   });
 });
