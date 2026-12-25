@@ -240,11 +240,19 @@ repository's top level, not the opened folder.
 
 **Reply line:** a successful call that passed `repo_folder` gains one extra text
 item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
-and the resolved folder. Calls without the input carry no such line.
+and the resolved folder. Calls without the input carry no such line. The line is
+added only on success; refusals carry the error code and advice instead.
 
 **What is not forwarded:** fleet removes `repo_folder` before any handler runs, so
 it never reaches the remote knowledge server or code index provider -- the server
 only sees the repository resolved from it and the other call fields.
+
+**Call log:** only kb tools write call log lines (code tools do not). Lines carry a
+`repository=` field and refused `repo_folder` calls are logged too. Logged values
+are clipped and double quotes become single quotes, so a caller-supplied value
+cannot forge another log field. The repository's origin is re-read on every
+`repo_folder` call, so a changed remote is picked up without a restart; the
+cost is a few synchronous git spawns per call.
 
 **Background:** The old `repo_path` and `repo_remote_url` keys were removed
 for two reasons. (1) Scope should come from who is calling, not from
