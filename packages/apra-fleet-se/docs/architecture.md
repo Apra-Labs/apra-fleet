@@ -456,6 +456,10 @@ start rather than silently degrading:
   branch (`origin/<branch>` when it exists, else cut from `origin/<base>`,
   via the same `decideEnsureBranchAction()` the Ensure Sprint Branch phase
   uses), logging one `[Align] member '<m>': <from> -> <to>` line per member.
+  If a member's git index is locked (`index.lock`), pass 2 waits 10 s and tries
+  once more, then refuses and names the member and the full path of the file.
+  It never deletes the file: make sure that no git process works in that
+  folder, delete it, and relaunch.
   Members that were merely on other commits therefore no longer block the
   launch, and nobody aligns members by hand. It then compares an identity
   signal (`git rev-parse HEAD`) across every configured member and refuses to
