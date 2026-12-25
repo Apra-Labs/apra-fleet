@@ -204,6 +204,8 @@ describe('selectRepoFolder: repositories inside repositories', { timeout: GIT_HE
       expect(err.code, child).toBe('E-REPO-FOLDER-INVALID');
       expect(err.message, child).toContain(real(path.join(host, child)));
       expect(err.message, child).toContain(real(host));
+      // Setting up a repository there is never the advice: the caller may not own the folder.
+      expect(err.message, child).not.toMatch(/initiali[sz]e/i);
     }
   });
 

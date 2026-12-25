@@ -250,7 +250,7 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
     throw new RepoFolderError(
       'E-REPO-FOLDER-INVALID',
       `The requested repository folder '${realFolder}' is not a repository of its own: it belongs to the repository at '${realTop}', which contains the folder the client opened (a plain subfolder, an empty submodule or a broken .git).`,
-      `Pass the folder of a repository inside the opened folder, initialise the submodule or repository in '${realFolder}', or omit the folder to use the repository at '${realTop}'.`,
+      `Pass the folder of a repository inside the opened folder, or omit the folder to use the repository at '${realTop}'.`,
     );
   }
   return realTop;
