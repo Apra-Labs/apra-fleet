@@ -943,17 +943,24 @@ describe('every repo_folder tool answers for the requested repository', { timeou
   it('code_reindex names widgets in its Repository item; npx is made unavailable for the call so no analyze starts', async () => {
     const client = await connectWithRoots([parent]);
     const savedPath = process.env.PATH;
-    // npx must be unavailable but git reachable, even where both live in one folder
-    // (/usr/bin): drop every folder that holds npx and put a folder holding only git first.
+    // npx must be unavailable but git reachable: keep only the PATH folders that
+    // hold no npx. No git executable is ever copied (a copied Git for Windows
+    // git.exe cannot start). Only when git shares a folder with npx (/usr/bin) is
+    // a folder holding a symlink to the real git put first; on win32 there is no
+    // such fallback and the row fails loudly instead.
     const realGit = findOnPath('git');
     expect(realGit, 'git must be on PATH').not.toBeNull();
-    const gitOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX + 'git-only-'));
-    const gitName = path.basename(realGit!);
-    if (process.platform === 'win32') fs.copyFileSync(realGit!, path.join(gitOnlyDir, gitName));
-    else fs.symlinkSync(realGit!, path.join(gitOnlyDir, gitName));
     const withoutNpx = (savedPath ?? '').split(path.delimiter)
       .filter(dir => !['npx', 'npx.cmd', 'npx.exe'].some(n => fs.existsSync(path.join(dir, n))));
-    process.env.PATH = [gitOnlyDir, ...withoutNpx].join(path.delimiter);
+    const gitDir = path.dirname(realGit!);
+    const gitStaysReachable = withoutNpx.some(dir => path.resolve(dir) === path.resolve(gitDir));
+    let gitOnlyDir = '';
+    if (!gitStaysReachable) {
+      expect(process.platform, `git (${realGit}) shares a folder with npx: no non-copying way to keep it on PATH`).not.toBe('win32');
+      gitOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX + 'git-only-'));
+      fs.symlinkSync(realGit!, path.join(gitOnlyDir, path.basename(realGit!)));
+    }
+    process.env.PATH = [...(gitOnlyDir ? [gitOnlyDir] : []), ...withoutNpx].join(path.delimiter);
     try {
       const out = await callItems(client, 'code_reindex', { repo_folder: 'widgets' });
       expect(out.isError, out.texts.join(' | ')).toBe(false);
@@ -963,7 +970,7 @@ describe('every repo_folder tool answers for the requested repository', { timeou
       expect(repositoryItems(out)).toEqual([REPOSITORY_LINE()]);
     } finally {
       process.env.PATH = savedPath;
-      fs.rmSync(gitOnlyDir, { recursive: true, force: true });
+      if (gitOnlyDir) fs.rmSync(gitOnlyDir, { recursive: true, force: true });
     }
   });
 
