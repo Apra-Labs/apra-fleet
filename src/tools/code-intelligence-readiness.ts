@@ -282,9 +282,13 @@ function healText(heal: IndexHealOutcome | undefined): [string, string] {
     case 'paused': {
       const p = heal.pause;
       const last = p.lastLine ? `, last line '${p.lastLine}'` : '';
+      // logPath is '' once a build of another checkout sharing the log rewrote it.
+      const log = p.logPath ? `log: ${p.logPath}` : 'its log was since rewritten by a build of another checkout';
       return [
-        ` Automatic rebuilds for this folder are paused: the last automatic analyze ended '${p.result}' without a ready index (log: ${p.logPath}${last}).`,
-        'Read that log, fix the cause, then call code_reindex -- it retries the build and re-arms automatic rebuilds.',
+        ` Automatic rebuilds for this folder are paused: the last automatic analyze ended '${p.result}' without a ready index (${log}${last}).`,
+        p.logPath
+          ? 'Read that log, fix the cause, then call code_reindex -- it retries the build and re-arms automatic rebuilds.'
+          : 'Fix the cause, then call code_reindex -- it retries the build and re-arms automatic rebuilds.',
       ];
     }
     case 'disabled':
