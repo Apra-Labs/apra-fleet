@@ -77,9 +77,12 @@ async function callText(client: Client, name: string, args: Record<string, unkno
 }
 
 async function callJson(client: Client, name: string, args: Record<string, unknown>): Promise<any> {
-  const out = await callText(client, name, args);
-  expect(out.isError, `${name} failed: ${out.text}`).toBe(false);
-  return JSON.parse(out.text);
+  const result = await client.callTool({ name, arguments: args });
+  const items = (result.content as Array<{ text?: string }>) ?? [];
+  const allText = items.map(c => c.text ?? '').join('\n');
+  expect(result.isError === true, `${name} failed: ${allText}`).toBe(false);
+  // A repo_folder call appends a plain-text Repository item after the JSON result.
+  return JSON.parse(items[0]?.text ?? '');
 }
 
 /** A CONFIRMED entry for SYMBOL, made from a session opened inside `root`. */
