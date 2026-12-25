@@ -51,6 +51,10 @@ describe('members', () => {
   it('two members with one link: refused, not the first one taken', () => {
     expect(map({}, { members: [...ctx().members, member('a', { id: 'other', friendlyName: 'copy' })] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('mem-a') });
   });
+  it('two local members with one name: refused, because the supervisor goes by the name', () => {
+    expect(map({}, { members: [...ctx().members, { id: 'x', friendlyName: 'HERE-A', agentType: 'local' }] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('mem-a') });
+    expect(code(map({}, { members: [member('sup'), member('a', { friendlyName: 'same' }), member('b', { friendlyName: 'same' })] }))).toBe('member_ambiguous');
+  });
   it('a member behind another server: refused', () => {
     expect(code(map({}, { members: [member('sup'), member('b'), member('a', { agentType: 'relay' })] }))).toBe('member_relay');
   });

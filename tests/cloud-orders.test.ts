@@ -284,13 +284,33 @@ describe('what the cloud answers', () => {
     expect([cloud.state(o), cloud.state(p)]).toEqual(['received:stop_not_supported', 'refused']);
   });
 
-  it.each([[401, undefined], [403, 'forbidden']])('%s %s: nothing is asked with this credential any more; a new join starts again', async (status, c) => {
+  it.each([[401, undefined], [403, 'forbidden']])('%s %s: the order stays open and is asked for again, rarely, with one log line; a new join starts at once', async (status, c) => {
     const o = cloud.give(start());
-    failing(FETCH, () => refusal(status, c), 1);
-    await ping();
-    for (let i = 0; i < 20; i++) expect(await ping()).toEqual([]);
+    let refusing = true;
+    cloud.faults.push((w) => (refusing && w === FETCH ? refusal(status, c) : undefined));
+    let asked = 0;
+    for (let i = 0; i < 60; i++) asked += (await ping()).length;
+    expect(asked).toBeGreaterThan(3);
+    expect(asked).toBeLessThanOrEqual(12);
+    expect(lines).toEqual([expect.stringContaining(`refused the credential of this device (HTTP ${status})`)]);
+    const saved = creds;
     creds = { ...CREDS, credential: 'fc_new' };
+    refusing = false;
     expect(await ping()).toEqual([FETCH, BOOT, outcome(o)]);
+    // The same credential works again: no new join is needed.
+    creds = saved;
+    refusing = true; cloud.seq++;
+    await ping();
+    refusing = false;
+    expect(await ping(3 * RETRY_MAX_MS)).toContain(FETCH);
+  });
+  it.each([[401, undefined], [403, 'forbidden']])('%s %s to a report: not final, it is sent again with the same credential', async (status, c) => {
+    const o = cloud.give(start());
+    failing(REPORT, () => refusal(status, c), 1);
+    await ping();
+    expect(log().get(o.orderId)).toMatchObject({ state: 'refused', reported: false });
+    await ping(3 * RETRY_MAX_MS);
+    expect(log().get(o.orderId)!.reported).toBe(true);
   });
 
   it('5xx and no answer for hours: a growing wait, never a storm, and it recovers', async () => {

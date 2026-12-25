@@ -126,7 +126,6 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     again: false,
     notBefore: -Infinity,
     attempt: 0,
-    refused: false,
     /** projectId -> generation, for the projects whose supervisor is on this device; null until bootstrap was read. */
     supervised: null as Record<string, number> | null,
     readAt: -Infinity,
@@ -182,9 +181,9 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       }
       stillMine();
       if (answer && isCredentialRefusal(answer.status, answer.code)) {
-        // The heartbeat says so in the log. Nothing is asked until another credential is stored.
-        st.refused = true;
-        throw new RoundOver();
+        // Says nothing about an order: they stay open, and it is asked again, rarely.
+        once(`credential:${answer.status}`, `cloud orders: the cloud refused the credential of this device (HTTP ${answer.status}); orders are asked for again later`);
+        throw new RoundFailed(RETRY_MAX_MS);
       }
       if (answer && answer.status < 500) return answer;
       failed = true;
@@ -357,7 +356,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     const c = deps.readCredentials();
     if (!c || announced === null) return;
     if (!sameJoin(st.creds, c)) st = fresh(c);
-    if (st.refused || (!st.again && announced === st.seen) || mono() < st.notBefore) return;
+    if ((!st.again && announced === st.seen) || mono() < st.notBefore) return;
     const at = st;
     try {
       const done = await work(c);

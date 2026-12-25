@@ -126,10 +126,12 @@ export function mapStartOrder(order: OrderBody, ctx: OrderMapContext): StartMapR
     if (found.length === 0) bad.member_not_linked.push(id);
     else if (found.length > 1) bad.member_ambiguous.push(id);
     else if (found[0].agentType === 'relay') bad.member_relay.push(id);
+    // The supervisor takes members by name, in any letter case: a name two members have names neither.
+    else if (ctx.members.filter((m) => m.friendlyName.toLowerCase() === found[0].friendlyName.toLowerCase()).length > 1) bad.member_ambiguous.push(id);
     else local.set(id, found[0]);
   }
   if (bad.member_not_linked.length) return refused('member_not_linked', `not registered on this computer: ${bad.member_not_linked.join(', ')}`);
-  if (bad.member_ambiguous.length) return refused('member_ambiguous', `linked to more than one member of this computer: ${bad.member_ambiguous.join(', ')}`);
+  if (bad.member_ambiguous.length) return refused('member_ambiguous', `cannot be told apart on this computer (two members with this link, or with this name): ${bad.member_ambiguous.join(', ')}`);
   if (bad.member_relay.length) return refused('member_relay', `reached through another apra-fleet server: ${bad.member_relay.join(', ')}`);
 
   // Every folder the sprint works in must be a clone of the ordered repository.
