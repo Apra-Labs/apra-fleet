@@ -169,6 +169,20 @@ under opened folders, code calls in each repository can start index builds in
 parallel. Each worktree has its own index, so a repository with multiple
 worktrees (created by `git worktree`) maintains a separate index per worktree.
 
+**Known limitation: concurrent builds across worktrees of one origin.** The
+intended rule is that a `repo_folder` call answers `already-running` while another
+checkout of the same origin has a live analyze, so the shared run log and status
+record are not overwritten. The guard (`otherCheckoutLiveRun`) only reads the shared
+status record, and treats it as not live when the read fails, the phase is done,
+the pid is dead, or the other checkout's index metadata is newer than the run's start.
+A real indexer writes its metadata early, so a build that is still running can read
+as finished, and a second worktree's `code_reindex` then starts and overwrites the
+shared log. Two checkouts under different spellings of one path are handled; two
+worktrees started close together are not reliably. The guard never consults the
+other checkout's in-memory run state. The existing tests call the tools one after
+another, so they do not cover this; a fix needs a test that issues both calls
+concurrently.
+
 ## Current status
 
 `GitNexusProvider` is the default. `apra-fleet install` writes
