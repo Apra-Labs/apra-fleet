@@ -60,6 +60,9 @@ describe('order log', () => {
     expect(open().has('nonce-1')).toBe(false);
     walk(1, 'applying');
     expect(open().has('nonce-1')).toBe(true);
+    // Also when a later step leaves the field out.
+    open().put(entry(1, { state: 'applied' }));
+    expect(open().has('nonce-1')).toBe(true);
     open().put(entry(2, { nonce: 'nonce-1', cmd: 'stopSprint' }));
     expect(() => open().put({ ...open().get(id(2))!, state: 'applying' })).toThrow(/nonce was used/);
     expect(() => open().put({ ...open().get(id(2))!, nonce: 'other' })).toThrow(/never changes/);

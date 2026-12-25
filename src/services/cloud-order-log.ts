@@ -232,6 +232,8 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
     if (before?.nonce !== undefined && entry.nonce !== before.nonce) throw new Error('order log: the nonce of an order never changes');
     const now = this.now();
     const next: OrderLogEntry = { ...entry };
+    // A used nonce stays used, whatever the caller leaves out.
+    if (before?.nonceUsedAt !== undefined) next.nonceUsedAt = before.nonceUsedAt;
     if (next.state === 'applying' && next.nonceUsedAt === undefined) {
       if (next.nonce === undefined || Object.values(data.orders).some((e) => e.orderId !== next.orderId && e.nonce === next.nonce && e.nonceUsedAt !== undefined)) throw new Error('order log: the nonce was used before');
       next.nonceUsedAt = now;

@@ -10,7 +10,9 @@
  *    upgrade. Frames are size-capped; redirects are refused.
  *  - {"type":"ping"} once at every (re)connect and then every
  *    PING_INTERVAL_MS, never faster than MIN_PING_GAP_MS on one socket; the
- *    cloud answers {"type":"pong","changeSeq":N}, delivered as a hint. Every
+ *    cloud answers {"type":"pong","changeSeq":N}, delivered as a hint with the
+ *    markers beadsSeq and ordersSeq when it carries them; its pingIntervalSec,
+ *    when there is one, is the period from then on (onPace). Every
  *    other frame is ignored (the cloud pushes nothing).
  *  - The socket is bound to the credential that opened it: when the stored
  *    credential changes, the channel reconnects with the new one (at each
@@ -19,7 +21,7 @@
 import WebSocket from 'ws';
 import type { DeviceCredentials } from './cloud-device.js';
 import { MIN_PING_GAP_MS, PING_INTERVAL_MS } from './cloud-change-tracker.js';
-import type { ChangeChannel, ChannelGate, ChannelHealth } from './cloud-change-channel.js';
+import { deliverHint, type ChangeChannel, type ChannelGate, type ChannelHealth, type HintListener } from './cloud-change-channel.js';
 
 export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_MAX_MS = 60 * 1000;
@@ -109,12 +111,13 @@ export interface WsChannelDeps {
   now?(): number;
 }
 
-/** The websocket channel; hints are the pongs' changeSeq (and beadsSeq, when the pong carries it). */
+/** The websocket channel; hints are the pongs' changeSeq (and beadsSeq and ordersSeq, when the pong carries them). */
 export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
   const gate = deps.gate;
   const random = deps.random ?? Math.random;
   const now = () => (deps.now ? deps.now() : Date.now());
-  let hint: ((changeSeq: unknown, beadsSeq?: unknown) => void) | null = null;
+  let hint: HintListener | null = null;
+  let pace: ((pingIntervalSec: unknown) => void) | null = null;
   let started = false;
   let stopped = false;
   let wsUrl: string | null = null;
@@ -242,9 +245,10 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         // Only a pong is read; every other frame is ignored.
         if (frame && typeof frame === 'object' && (frame as { type?: unknown }).type === 'pong') {
           lastHintAt = now();
-          const f = frame as { changeSeq?: unknown; beadsSeq?: unknown };
-          if (f.beadsSeq !== undefined) hint?.(f.changeSeq, f.beadsSeq);
-          else hint?.(f.changeSeq);
+          const f = frame as { changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; pingIntervalSec?: unknown };
+          if (hint) deliverHint(hint, f.changeSeq, f.beadsSeq, f.ordersSeq);
+          // An older cloud's pong has no period: the one of the heartbeat reply stays.
+          if (f.pingIntervalSec !== undefined) pace?.(f.pingIntervalSec);
         }
       },
       onEnd: (end) => {
@@ -300,6 +304,7 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
       dropSocket();
     },
     onHint: (cb) => { hint = cb; },
+    onPace: (cb) => { pace = cb; },
     refresh: () => { recheck(); },
     setPingIntervalMs: (ms) => {
       // In use while a websocket is offered (it pings from its next open on).

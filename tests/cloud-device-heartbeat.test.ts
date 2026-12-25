@@ -450,6 +450,19 @@ describe('facts.attributes (what this device does in the device sync)', () => {
   });
 });
 
+describe('ordersSeq in the reply', () => {
+  it('goes on raw with the other markers, also alone, and is left out when the cloud sends none', async () => {
+    const replies = [{ changeSeq: 1, beadsSeq: 2, ordersSeq: 3 }, { ordersSeq: 0 }, { changeSeq: 1, beadsSeq: 2 }, { changeSeq: 1 }, {}];
+    const got: unknown[][] = [];
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => replies.shift() }));
+    const { deps } = makeDeps(fetchMock as never);
+    const hb = startDeviceHeartbeat({ ...deps, onChangeSeq: (...a) => { got.push(a); } });
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 4);
+    expect(got).toEqual([[1, 2, 3], [undefined, undefined, 0], [1, 2], [1]]);
+    hb.stop();
+  });
+});
+
 describe('the log line that shows a working connection', () => {
   const good = { ok: true, status: 200 };
   const bad = { ok: false, status: 503 };

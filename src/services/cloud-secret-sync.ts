@@ -64,12 +64,13 @@ import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } fr
 import { captureCommandKeys } from './cloud-command-state.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
-import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
+import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
+import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
 import { sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
@@ -150,6 +151,11 @@ export interface CloudSecretSyncDeps {
    */
   beads?: CloudBeadsSync;
   /**
+   * The sprint orders (cloud-orders.ts): gets every ordersSeq a channel
+   * delivers, changed or not. Absent: ordersSeq is ignored.
+   */
+  orders?: Pick<CloudOrders, 'marker' | 'stop'>;
+  /**
    * Told whether the cloud secret values are complete in this process: true
    * after a manifest pull that was applied (every listed value in memory or
    * definitively refused), false after a failed pull, a refusal or a
@@ -168,7 +174,7 @@ export interface CloudSecretSyncHandle {
   /** A changeSeq hint from any source, as a channel would deliver it (tests). */
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
-  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown): void;
+  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
   /**
    * The authenticated heartbeat reply's channel fields, raw (channels, wsUrl,
    * pingIntervalSec): which channels run, the socket URL and the ping period.
@@ -499,7 +505,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     refuse: (c, status) => refused(c, status),
     credentialChanged: () => { void tracker.pullNow('credential'); },
   };
-  let heartbeatFeed: ((changeSeq: unknown, beadsSeq?: unknown) => void) | undefined;
+  let heartbeatFeed: HintListener | undefined;
   let channels: ChangeChannel[];
   if (deps.channels) {
     channels = deps.channels;
@@ -513,10 +519,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       heartbeatFeed = hb.feed;
     }
   }
-  // beadsSeq is a separate marker: it goes to the beads sync only and never
-  // moves the manifest pull.
+  // beadsSeq and ordersSeq are separate markers: each goes to its own part
+  // only and never moves the manifest pull.
   for (const ch of channels) {
-    ch.onHint((seq, beadsSeq) => {
+    ch.onPace?.((raw) => { if (!stopped && deps.pingIntervalMs === undefined) setPingInterval(raw); });
+    ch.onHint((seq, beadsSeq, ordersSeq) => {
+      if (ordersSeq !== undefined && !stopped) { try { deps.orders?.marker(ordersSeq); } catch { /* never blocks the hint */ } }
       if (beadsSeq !== undefined && !stopped) { try { deps.beads?.hint(beadsSeq); } catch { /* never blocks the hint */ } }
       announce(seq, ch.name);
     });
@@ -570,6 +578,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     stopped = true;
     tracker.stop();
     try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
+    try { deps.orders?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
     store.clear();
     setActiveCloudSecretStore(null);
@@ -655,6 +664,37 @@ export async function withSprintViews(
   };
 }
 
+/**
+ * The sprint orders, loaded at the first ordersSeq the cloud sends (an older
+ * cloud sends none). A module that does not load costs the orders only, one
+ * log line, and is not tried again until a restart.
+ */
+export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) => void): Pick<CloudOrders, 'marker' | 'stop' | 'idle'> {
+  let real: CloudOrders | null = null;
+  let stopped = false;
+  let loading: Promise<void> | null = null;
+  let waiting: unknown;
+  return {
+    marker(seq) {
+      if (stopped) return;
+      if (real) { real.marker(seq); return; }
+      waiting = seq;
+      loading ??= (async () => {
+        try {
+          const orders = await load();
+          if (stopped) { orders.stop(); return; }
+          real = orders;
+          real.marker(waiting);
+        } catch (err: any) {
+          log(`cloud orders: sprint orders could not load (${logSafe(err?.message ?? err)}); none is taken until the server restarts with them working. Secrets, backlog snapshots and sprint views are not affected.`);
+        }
+      })();
+    },
+    stop() { stopped = true; real?.stop(); },
+    async idle() { await loading; await real?.idle(); },
+  };
+}
+
 /** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
 export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
   let values: string[] = [];
@@ -697,6 +737,10 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
     }), log);
+  }, log),
+  orders: lazyOrders(async () => {
+    const { createCloudOrders } = await import('./cloud-orders.js');
+    return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log });
   }, log),
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),

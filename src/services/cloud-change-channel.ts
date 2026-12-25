@@ -23,6 +23,16 @@
 import type { DeviceCredentials } from './cloud-device.js';
 import { logSafe } from './cloud-http.js';
 
+/** Takes the markers of one frame or reply; a marker it did not carry is undefined or left out. */
+export type HintListener = (changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown) => void;
+
+/** Hands the markers on without trailing ones that are not there. */
+export function deliverHint(to: HintListener, changeSeq: unknown, beadsSeq: unknown, ordersSeq: unknown): void {
+  if (ordersSeq !== undefined) to(changeSeq, beadsSeq, ordersSeq);
+  else if (beadsSeq !== undefined) to(changeSeq, beadsSeq);
+  else to(changeSeq);
+}
+
 export interface ChannelHealth {
   name: string;
   state: 'idle' | 'connecting' | 'connected' | 'refused' | 'stopped';
@@ -45,10 +55,12 @@ export interface ChangeChannel {
   stop(): void;
   /**
    * The one consumer of this channel's hints: a raw changeSeq, and the raw
-   * beadsSeq when the frame or reply carried one (the sync validates both).
-   * beadsSeq is a separate marker: it never moves the manifest pull.
+   * beadsSeq and ordersSeq when the frame or reply carried one (their readers
+   * validate them). Both are separate markers: neither moves the manifest pull.
    */
-  onHint(cb: (changeSeq: unknown, beadsSeq?: unknown) => void): void;
+  onHint(cb: HintListener): void;
+  /** The ping period a frame of this channel carried (raw, only when there is one). */
+  onPace?(cb: (pingIntervalSec: unknown) => void): void;
   /** The device credential changed or was refused: re-check now (a channel bound to a credential reconnects or closes). */
   refresh?(): void;
   /** A new keep-alive period (used from the next tick on). True when the channel uses it (it is offered). */
@@ -141,8 +153,8 @@ export function resolveChangeChannels(raw: unknown, log: (msg: string) => void):
  * only passes the reply's changeSeq on while it is started. `feed` is what
  * the heartbeat calls.
  */
-export function createHeartbeatChannel(now: () => number = Date.now): { channel: ChangeChannel; feed(changeSeq: unknown, beadsSeq?: unknown): void } {
-  let cb: ((changeSeq: unknown, beadsSeq?: unknown) => void) | null = null;
+export function createHeartbeatChannel(now: () => number = Date.now): { channel: ChangeChannel; feed: HintListener } {
+  let cb: HintListener | null = null;
   let started = false;
   let stopped = false;
   let lastHintAt: number | null = null;
@@ -158,11 +170,10 @@ export function createHeartbeatChannel(now: () => number = Date.now): { channel:
   };
   return {
     channel,
-    feed: (changeSeq, beadsSeq?) => {
+    feed: (changeSeq, beadsSeq?, ordersSeq?) => {
       if (!started || !offered || !cb) return;
       lastHintAt = now();
-      if (beadsSeq !== undefined) cb(changeSeq, beadsSeq);
-      else cb(changeSeq);
+      deliverHint(cb, changeSeq, beadsSeq, ordersSeq);
     },
   };
 }

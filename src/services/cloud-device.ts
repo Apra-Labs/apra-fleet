@@ -12,7 +12,7 @@
  *    The channel advertisement (channels?, wsUrl?, pingIntervalSec?) goes to
  *    onAdvert raw on every good reply, absent fields included, so the sync
  *    can fall back to its defaults.
- *    changeSeq (and beadsSeq, the beads marker) go to the cloud device sync (onChangeSeq), which uses it
+ *    changeSeq (and the markers beadsSeq and ordersSeq) go to the cloud device sync (onChangeSeq), which uses it
  *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
@@ -318,10 +318,10 @@ export interface HeartbeatDeps {
   /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
   timeoutMs?: number;
   /**
-   * The reply's changeSeq, and its beadsSeq when present, raw (the cloud
-   * device sync validates both). Never sends anything itself.
+   * The reply's changeSeq, and its beadsSeq and ordersSeq when present, raw
+   * (the cloud device sync validates them). Never sends anything itself.
    */
-  onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown): void;
+  onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
   /** The reply's channel advertisement fields, raw (any may be undefined), on every good reply. */
   onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
 }
@@ -357,15 +357,17 @@ async function discardBody(response: Response): Promise<void> {
 type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown };
 const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
 
-async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; advert: ReplyAdvert }> {
+const EMPTY_REPLY = { ignored: [] as string[], changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, advert: NO_ADVERT };
+
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; advert: ReplyAdvert }> {
   try {
-    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined, beadsSeq: undefined, advert: NO_ADVERT };
+    if (typeof response.json !== 'function') return EMPTY_REPLY;
     const body = await response.json();
-    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
+    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
     const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
-    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
+    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
   } catch {
-    return { ignored: [], changeSeq: undefined, beadsSeq: undefined, advert: NO_ADVERT };
+    return EMPTY_REPLY;
   }
 }
 
@@ -500,16 +502,17 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
         fail(`HTTP ${response.status}`);
         return;
       }
-      const { ignored, changeSeq, beadsSeq, advert } = await readReply(response);
+      const { ignored, changeSeq, beadsSeq, ordersSeq, advert } = await readReply(response);
       // A reply that was redirected, or that came from another origin than
       // the configured server, still counts as a beat, but its change marker
       // and channel list (which name the socket the credential is sent to)
       // are not taken.
       if (trusted) {
         foreignLogged = false;
-        if ((changeSeq !== undefined || beadsSeq !== undefined) && deps.onChangeSeq) {
+        if ((changeSeq !== undefined || beadsSeq !== undefined || ordersSeq !== undefined) && deps.onChangeSeq) {
           try {
-            if (beadsSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq);
+            if (ordersSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq, ordersSeq);
+            else if (beadsSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq);
             else deps.onChangeSeq(changeSeq);
           } catch { /* never fails the beat */ }
         }
@@ -562,7 +565,7 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
 
 export const realHeartbeatDeps = (
   log: (msg: string) => void,
-  onChangeSeq?: (changeSeq: unknown, beadsSeq?: unknown) => void,
+  onChangeSeq?: (changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown) => void,
   onAdvert?: (advert: ReplyAdvert) => void,
 ): HeartbeatDeps => ({
   ...(onChangeSeq ? { onChangeSeq } : {}),

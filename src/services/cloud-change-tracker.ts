@@ -38,17 +38,17 @@
 /**
  * Default websocket keep-alive ping period. Each ping is answered with a pong
  * that carries changeSeq. The cloud may set another period with
- * pingIntervalSec in the heartbeat reply (resolvePingIntervalMs); without
+ * pingIntervalSec in the heartbeat reply and the pong (resolvePingIntervalMs); without
  * it, this one is used. It must stay under the gateway's 10-minute idle
  * disconnect.
  */
 export const PING_INTERVAL_MS = 5 * 60 * 1000;
-/** Bounds for a cloud-advertised ping period, in seconds. */
-export const PING_INTERVAL_MIN_SEC = 60;
+/** Bounds for a cloud-advertised ping period, in seconds. The lower one stays above the limit of one pong per 10 s. */
+export const PING_INTERVAL_MIN_SEC = 15;
 export const PING_INTERVAL_MAX_SEC = 540;
 
 /**
- * The heartbeat reply's pingIntervalSec -> the ping period in ms: a finite
+ * The cloud's pingIntervalSec -> the ping period in ms: a finite
  * number is clamped to PING_INTERVAL_MIN_SEC..PING_INTERVAL_MAX_SEC; absent
  * or anything else gives PING_INTERVAL_MS.
  */
