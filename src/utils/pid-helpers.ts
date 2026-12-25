@@ -53,7 +53,9 @@ export async function killMemberPid(
 ): Promise<void> {
   logLine('pid_kill', `killing pid=${pid}`, agent);
   try {
-    await strategy.execCommand(cmds.killPid(pid), 5000);
+    // On a Windows member the kill starts PowerShell, which a loaded machine can
+    // take seconds over, and closing the channel early would end the kill too.
+    await strategy.execCommand(cmds.killPid(pid), 10_000);
     logLine('pid_kill', `killed pid=${pid}`, agent);
   } catch (e: any) {
     logWarn('pid_kill', `kill failed pid=${pid}: ${String(e?.message ?? e)}`, agent);

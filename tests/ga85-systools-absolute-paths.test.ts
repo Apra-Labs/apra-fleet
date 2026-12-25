@@ -33,7 +33,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 
 vi.mock('../src/os/windows-executable.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/os/windows-executable.js')>();
-  const planted = (p: string) => /^(\.[\\/]|relative[\\/]|C:\\planted[\\/]|C:\\Windows\\System32[\\/])?[a-z0-9]+\.exe$/i.test(p);
+  const planted = (p: string) => /^(\.[\\/]|relative[\\/]|C:\\planted[\\/]|C:\\Windows\\System32[\\/](WindowsPowerShell\\v1\.0\\)?)?[a-z0-9]+\.exe$/i.test(p);
   return {
     ...actual,
     windowsExecutable: (name: string) => actual.resolveWindowsExecutable(name, {
@@ -77,11 +77,11 @@ beforeEach(() => {
 afterEach(() => setPlatform(realPlatform));
 
 describe('system tools resolve to System32 on win32 (planted files in cwd/PATH are ignored)', () => {
-  it('strategy: killLocalProcessTree runs System32 taskkill.exe', async () => {
+  it('strategy: killLocalProcessTree runs System32 powershell.exe and taskkill.exe', async () => {
     setPlatform('win32');
     const { killLocalProcessTree } = await import('../src/services/strategy.js');
     killLocalProcessTree(4242, 'kill -9 4242');
-    expect(firstProgram(h.execFileSync)).toEqual([`${SYS32}\\taskkill.exe`]);
+    expect(firstProgram(h.execFileSync)).toEqual([`${SYS32}\\WindowsPowerShell\\v1.0\\powershell.exe`, `${SYS32}\\taskkill.exe`]);
   });
 
   it('process-utils: processImageName runs System32 tasklist.exe', async () => {
