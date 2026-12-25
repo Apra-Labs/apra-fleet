@@ -89,3 +89,24 @@ test('deploy kit: files an older version left next to the scripts are reported, 
   const tmp = mkTmp('fleet-gateway-deploy-');
   try { runScenario('legacy', tmp); } finally { rmTmp(tmp); }
 });
+
+// Each check stops at its first match. With a pipe into grep -q and pipefail, the writer still
+// holding more than a pipe buffer of input dies of SIGPIPE and the match reads as "not found".
+test('deploy kit: a match at the start of a long listing is still found', { skip: bash ? false : 'bash not found (Git Bash on Windows)' }, () => {
+  const kit = path.join(PKG_ROOT, 'deploy', 'azure');
+  const line = (file, re) => {
+    const found = fs.readFileSync(path.join(kit, file), 'utf8').split('\n').map((l) => re.exec(l)).filter(Boolean);
+    assert.equal(found.length, 1, `${file}: the check was not found exactly once`);
+    return found[0][1];
+  };
+  const checks = [
+    `ROLES="$BIG"; ${line('00-prereqs.sh', /^\s*(has\(\) \{.*\})$/)}; has match`,
+    `EXISTING="$BIG"; HYCO_NAME=match; ${line('01-infra.sh', /^\s*if (.*"\$HYCO_NAME".*); then$/)}`,
+    `OUT="already exists$BIG"; ${line('02-entra.sh', /^\s*elif (.*already exists.*); then say/)}`,
+  ];
+  for (const check of checks) {
+    const script = `set -euo pipefail\nBIG="match"$'\\n'"$(head -c 400000 /dev/zero | tr '\\0' 'x' | fold -w 100)"\n${check} && echo FOUND || echo MISSED\n`;
+    const r = spawnSync(bash, ['-c', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+    assert.equal(r.stdout.trim(), 'FOUND', `${check}\n${r.stderr}`);
+  }
+});
