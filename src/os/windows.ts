@@ -74,41 +74,6 @@ export function wrapPowerShellEncoded(psScript: string): string {
 }
 
 /**
- * PowerShell that ends the process tree below a Windows pid, PARENTS FIRST.
- *
- * taskkill /T ends the innermost process first. A shell waiting on that process
- * then goes on to the next step of its script, and can run it before taskkill
- * ends the shell itself. Here each process is ended before its children, and
- * the search is repeated for what was started meanwhile, until nothing new is
- * found (5 rounds at most). A process older than its recorded parent is not
- * that parent's child: the parent's pid was reused.
- *
- * Never fails: when the process table cannot be read (WMI refused), it ends
- * nothing. Callers therefore always run taskkill /F /T afterwards.
- */
-export function windowsTreeKillPs(pid: number): string {
-  return [
-    `$s=@{};$f=@(${pid})`,
-    'try{for($n=0;$n -lt 5;$n++){'
-      + '$c=@{};$k=@{};'
-      + "foreach($x in (Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,CreationDate FROM Win32_Process' -OperationTimeoutSec 3 -ErrorAction Stop)){"
-      + '$p=[int]$x.ProcessId;$c[$p]=$x.CreationDate;$k[[int]$x.ParentProcessId]+=,$p};'
-      // First round: the root. Later rounds: children of what was ended.
-      + '$q=New-Object Collections.Queue;$o=@();'
-      + 'if($n -eq 0){$f|%{if($c.ContainsKey($_)){$s[$_]=$c[$_];$o+=$_;$q.Enqueue($_)}}}else{@($s.Keys)|%{$q.Enqueue($_)}};'
-      + 'while($q.Count){$p=$q.Dequeue();foreach($h in $k[$p]){if(-not $s.ContainsKey($h) -and $c[$h] -ge $s[$p]){$s[$h]=$c[$h];$o+=$h;$q.Enqueue($h)}}};'
-      + 'if(-not $o.Count){break};'
-      + '$o|%{Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue}'
-      + '}}catch{}',
-  ].join(';');
-}
-
-/** Arguments that run `ps` with powershell.exe: no profile, no quoting. */
-export function powershellEncodedArgs(ps: string): string[] {
-  return ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')];
-}
-
-/**
  * PowerShell: remove from the global key `keyLiteral` (the key text, already
  * '-doubled for a single-quoted literal) ONLY the value equal to `valueExpr`
  * (a PowerShell expression) -- fleet's legacy helper path -- then the empty
@@ -620,10 +585,7 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
   // --- Process management ---
 
   killPid(pid: number): string {
-    // Parents first, then taskkill for whatever that left (see windowsTreeKillPs).
-    // One encoded command, so it also runs when the member's sshd shell is cmd.exe.
-    const ps = `${windowsTreeKillPs(pid)};taskkill /F /T /PID ${pid} 2>&1|Out-Null;exit 0`;
-    return `powershell ${powershellEncodedArgs(ps).join(' ')}`;
+    return `taskkill /F /T /PID ${pid}`;
   }
 
   // --- GPU activity ---

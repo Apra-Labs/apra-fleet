@@ -11,7 +11,7 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { logWarn } from '../utils/log-helpers.js';
-import { powershellEncodedArgs, windowsTreeKillPs, wrapPowerShellEncoded } from '../os/windows.js';
+import { wrapPowerShellEncoded } from '../os/windows.js';
 import { gitBashTreeKill } from '../os/windows-gitbash.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { GITBASH_INLINE_COMMAND_MAX_BYTES } from './gitbash-command-delivery.js';
@@ -63,22 +63,12 @@ export const KILL_TREE_TIMEOUT_MS = 10_000;
  * mid-kill. The command freezes and walks the MSYS /proc tree instead and runs
  * FIRST, through the member's own bash, while the tree is intact;
  * the direct taskkill.exe then runs exactly as for every other shell.
- *
- * Every other shell on a Windows host first gets the parents-first kill
- * (windowsTreeKillPs), so a killed script cannot run its next step; the direct
- * taskkill.exe then ends whatever that left, or everything if it could not run.
  */
 export function killLocalProcessTree(pid: number, posixKillCommand: string, shell?: string, msysTreeKillCommand?: string): void {
   if (process.platform === 'win32' && msysTreeKillCommand && shell) {
     try {
       execFileSync(shell, ['-c', msysTreeKillCommand], {
         stdio: 'ignore', windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS,
-      });
-    } catch { /* best-effort; the direct taskkill below still runs */ }
-  } else if (process.platform === 'win32') {
-    try {
-      execFileSync(windowsExecutable('powershell.exe'), powershellEncodedArgs(windowsTreeKillPs(pid)), {
-        stdio: 'ignore', windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS / 2,
       });
     } catch { /* best-effort; the direct taskkill below still runs */ }
   }

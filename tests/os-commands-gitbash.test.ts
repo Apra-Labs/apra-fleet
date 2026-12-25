@@ -178,9 +178,10 @@ describe('powershell5 golden comparison: the widened getOsCommands signature mus
       .toBe(legacy.readTextFile('C:\\Users\\alice\\project\\file.txt'));
   });
 
-  it('killPid output is byte-identical (a PowerShell command, not the Git Bash one)', () => {
+  it('killPid output is byte-identical (still native taskkill, PowerShell slash form)', () => {
     expect(powershell5.killPid(4242)).toBe(legacy.killPid(4242));
-    expect(powershell5.killPid(4242)).toMatch(/^powershell /);
+    expect(powershell5.killPid(4242)).toContain('/F');
+    expect(powershell5.killPid(4242)).not.toContain('//F');
   });
 
   it('disk output is byte-identical (still the PowerShell DriveInfo query)', () => {

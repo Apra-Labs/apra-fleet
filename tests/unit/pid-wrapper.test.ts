@@ -191,9 +191,12 @@ describe('LinuxCommands.killPid', () => {
 describe('WindowsCommands.killPid', () => {
   const cmds = new WindowsCommands();
 
-  it('ends with a taskkill of the whole tree (the rest: tests/windows-tree-kill.test.ts)', () => {
-    const ps = Buffer.from(cmds.killPid(5678).split(' ').at(-1)!, 'base64').toString('utf16le');
-    expect(ps).toContain(';taskkill /F /T /PID 5678 ');
+  it('returns taskkill command with force and tree flags', () => {
+    expect(cmds.killPid(5678)).toBe('taskkill /F /T /PID 5678');
+  });
+
+  it('includes /T to terminate child processes', () => {
+    expect(cmds.killPid(100)).toContain('/T');
   });
 });
 

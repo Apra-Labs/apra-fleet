@@ -14,7 +14,6 @@ vi.mock('../src/os/windows-executable.js', async (importOriginal) => ({
 }));
 
 import { execFileSync, execSync } from 'node:child_process';
-import { powershellEncodedArgs, windowsTreeKillPs } from '../src/os/windows.js';
 import { killLocalProcessTree, KILL_TREE_TIMEOUT_MS } from '../src/services/strategy.js';
 
 const realPlatform = process.platform;
@@ -34,24 +33,12 @@ describe('killLocalProcessTree', () => {
     expect(KILL_TREE_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
   });
 
-  it('on Windows ends parents first through the absolute powershell.exe (no shell), bounded and hidden', () => {
+  it('on Windows calls the absolute System32 taskkill.exe directly (no shell) with a timeout and windowsHide', () => {
     setPlatform('win32');
-    killLocalProcessTree(4242, 'ignored on windows');
-    const [file, args, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], Record<string, unknown>];
-    expect(file).toBe('C:\\Windows\\System32\\powershell.exe');
-    expect(args).toEqual(powershellEncodedArgs(windowsTreeKillPs(4242)));
-    expect(opts.timeout).toBeLessThanOrEqual(KILL_TREE_TIMEOUT_MS / 2);
-    expect(opts.windowsHide).toBe(true);
-    expect(opts.shell).toBeUndefined();
-  });
-
-  it('on Windows then calls the absolute System32 taskkill.exe directly (no shell) with a timeout and windowsHide, also when powershell failed', () => {
-    setPlatform('win32');
-    vi.mocked(execFileSync).mockImplementationOnce(() => { throw new Error('ETIMEDOUT'); });
     killLocalProcessTree(4242, 'ignored on windows', 'C:\\Program Files\\Git\\bin\\bash.exe');
     expect(execSync).not.toHaveBeenCalled();
-    expect(execFileSync).toHaveBeenCalledTimes(2);
-    const [file, args, opts] = vi.mocked(execFileSync).mock.calls[1] as [string, string[], Record<string, unknown>];
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    const [file, args, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], Record<string, unknown>];
     expect(file).toBe('C:\\Windows\\System32\\taskkill.exe');
     expect(args).toEqual(['/F', '/T', '/PID', '4242']);
     expect(opts.timeout).toBe(KILL_TREE_TIMEOUT_MS);
