@@ -81,9 +81,8 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy: process-tree kill 
 
     const start = Date.now();
     await expect(strategy.execCommand(cmd, 800)).rejects.toThrow(/timed out/);
-    // Sanity: the inactivity timeout ended this (the child never ends by itself).
-    // The time includes the kill, which starts PowerShell and so takes seconds on a slow machine.
-    expect(Date.now() - start).toBeLessThan(20_000);
+    // Sanity: the inactivity timeout (not the 30s Start-Sleep) is what ended this.
+    expect(Date.now() - start).toBeLessThan(5000);
 
     // Let any in-flight heartbeat write land and the kill fully propagate,
     // then snapshot the file across two later, well-separated windows --
