@@ -726,7 +726,70 @@ describe('the store follows the folder origin and the call log line cannot be fo
   });
 });
 
-describe('a context-cache capture with repo_folder hashes the file inside that repository', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+/** Every kb_call line msg that contains `marker` (no count assertion). */
+function kbCallLogLines(marker: string): string[] {
+  return fs.readFileSync(getActiveLogFile() as string, 'utf-8').split('\n')
+    .filter(l => l.includes('"tag":"kb_call"') && l.includes(marker))
+    .map(l => (JSON.parse(l) as { msg: string }).msg);
+}
+
+describe('refusals raised in the tool wrapper write one kb_call line each', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('kb_stats with repo_folder from a FULL session logs error=E-REPO-FOLDER-UNSUPPORTED', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `stats-refusal-${RUN}`;
+    const out = await call(client, 'kb_stats', { repo_folder: marker });
+    expect(out.isError).toBe(true);
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^kb_stats /);
+    expect(lines[0]).toContain('error=E-REPO-FOLDER-UNSUPPORTED');
+  });
+
+  it('a member-session kb_query with repo_folder logs error=E-REPO-FOLDER-UNSUPPORTED', async () => {
+    const member = await connectWithRoots([parent], memberId);
+    const marker = `member-refusal-${RUN}`;
+    const out = await call(member, 'kb_query', { query: marker, repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('session=member');
+    expect(lines[0]).toContain('error=E-REPO-FOLDER-UNSUPPORTED');
+  });
+
+  it('a non-string repo_folder logs error=E-REPO-FOLDER-INVALID', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `invalid-refusal-${RUN}`;
+    const out = await call(client, 'kb_query', { query: marker, repo_folder: 5 });
+    expect(out.isError).toBe(true);
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('error=E-REPO-FOLDER-INVALID');
+  });
+
+  it('a removed scope key (repo_path) logs error=E-SCOPE-KEY-REMOVED', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `removed-key-refusal-${RUN}`;
+    const out = await call(client, 'kb_query', { query: marker, repo_path: repos.widgets });
+    expect(out.isError).toBe(true);
+    const lines = kbCallLogLines(marker);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('error=E-SCOPE-KEY-REMOVED');
+  });
+
+  it('a successful call and a handler-raised failure still write exactly one line each', async () => {
+    const client = await connectWithRoots([parent]);
+    const okMarker = `one-line-ok-${RUN}`;
+    expect((await call(client, 'kb_query', { query: okMarker, repo_folder: 'widgets' })).isError).toBe(false);
+    expect(kbCallLogLines(okMarker)).toHaveLength(1);
+    const failMarker = `one-line-fail-${RUN}`;
+    expect((await call(client, 'kb_query', { query: failMarker, repo_folder: '../outside' })).isError).toBe(true);
+    const failLines = kbCallLogLines(failMarker);
+    expect(failLines).toHaveLength(1);
+    expect(failLines[0]).toContain('error=E-REPO-FOLDER-INVALID');
+  });
+});
+
+describe('a context-cache capture with repo_folder hashes the file inside that repository',{ timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const CACHED = 'src/ctx-only.ts';
   let ctxRepo = '';
 

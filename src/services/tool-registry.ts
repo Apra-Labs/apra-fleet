@@ -282,30 +282,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
           structuredContent: { isError: true, code: KB_OFF_ERROR_CODE, kb: 'off', ...(kbOffState.sprintId ? { sprint_id: kbOffState.sprintId } : {}) },
         };
       }
-      // Removed kb_* scope keys (repo_path, repo, repo_remote_url) are refused
-      // with a typed error before the handler runs, so an upgraded server
-      // never silently re-points an old caller at a different KB.
-      if (toolName.startsWith('kb_')) assertNoRemovedKbScopeKeys(toolName, input);
-      // repo_folder (kb-repo-folder-input.ts): refused from a member session
-      // and on a kb_* tool that does not support it; otherwise carried in the
-      // call context, and the handler gets the input without it so no handler
-      // can forward it. The error and call logs keep the original input.
-      const { repoFolder, handlerInput } = prepareRepoFolderCall(toolName, input, sessionMemberId !== undefined);
-      // Every handler can read the calling session's member id: on the extra
-      // (extra.sessionMemberId) and, for code further down the call chain,
-      // via getSessionMemberId() (src/services/tool-scope.ts). Undefined for a
-      // FULL session. getSessionKbMaintainer() likewise reports whether the
-      // member session carries the kb_maintainer grant.
-      // (extra stays exactly as received for a FULL session called without one.)
-      const cancel = extra?.signal ? cancelTracker.begin(extra.requestId) : undefined;
-      const scopedExtra = extra === undefined && sessionMemberId === undefined
-        ? undefined
-        : { ...(extra ?? {}), sessionMemberId, ...(cancel ? { cancelSignal: cancel.cancelSignal } : {}) };
-      const roots = rootsCache && (toolName.startsWith('kb_') || toolName.startsWith('code_'))
-        ? await rootsCache.get(extra?.sendRequest?.bind(extra))
-        : undefined;
-      let raw: Awaited<ReturnType<typeof handler>>;
       const kbCallStart = Date.now();
+      let repoFolder: string | undefined;
+      let handlerInput: any;
       // The folder the call resolved, read inside the call context (the memo
       // lives there). Only a call that passed repo_folder names its repository.
       let resolvedFolder: string | undefined;
@@ -322,6 +301,35 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
           elapsedMs: Date.now() - kbCallStart, repository: repositoryOfCall()?.repository, ...outcome,
         });
       };
+      // Removed kb_* scope keys (repo_path, repo, repo_remote_url) are refused
+      // with a typed error before the handler runs, so an upgraded server
+      // never silently re-points an old caller at a different KB.
+      // repo_folder (kb-repo-folder-input.ts): refused from a member session
+      // and on a kb_* tool that does not support it; otherwise carried in the
+      // call context, and the handler gets the input without it so no handler
+      // can forward it. The error and call logs keep the original input.
+      // A refusal writes its one kb_call line here, like a handler failure.
+      try {
+        if (toolName.startsWith('kb_')) assertNoRemovedKbScopeKeys(toolName, input);
+        ({ repoFolder, handlerInput } = prepareRepoFolderCall(toolName, input, sessionMemberId !== undefined));
+      } catch (err) {
+        logKb({ error: err });
+        throw err;
+      }
+      // Every handler can read the calling session's member id: on the extra
+      // (extra.sessionMemberId) and, for code further down the call chain,
+      // via getSessionMemberId() (src/services/tool-scope.ts). Undefined for a
+      // FULL session. getSessionKbMaintainer() likewise reports whether the
+      // member session carries the kb_maintainer grant.
+      // (extra stays exactly as received for a FULL session called without one.)
+      const cancel = extra?.signal ? cancelTracker.begin(extra.requestId) : undefined;
+      const scopedExtra = extra === undefined && sessionMemberId === undefined
+        ? undefined
+        : { ...(extra ?? {}), sessionMemberId, ...(cancel ? { cancelSignal: cancel.cancelSignal } : {}) };
+      const roots = rootsCache && (toolName.startsWith('kb_') || toolName.startsWith('code_'))
+        ? await rootsCache.get(extra?.sendRequest?.bind(extra))
+        : undefined;
+      let raw: Awaited<ReturnType<typeof handler>>;
       try {
         // KB usage telemetry counts agent-session reads only: every call from an
         // engine-origin session runs with usage counting off
