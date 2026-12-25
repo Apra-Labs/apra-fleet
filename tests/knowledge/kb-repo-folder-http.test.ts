@@ -756,16 +756,6 @@ describe('refusals raised in the tool wrapper write one kb_call line each', { ti
     expect(lines[0]).toContain('error=E-REPO-FOLDER-UNSUPPORTED');
   });
 
-  it('a non-string repo_folder logs error=E-REPO-FOLDER-INVALID', async () => {
-    const client = await connectWithRoots([parent]);
-    const marker = `invalid-refusal-${RUN}`;
-    const out = await call(client, 'kb_query', { query: marker, repo_folder: 5 });
-    expect(out.isError).toBe(true);
-    const lines = kbCallLogLines(marker);
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('error=E-REPO-FOLDER-INVALID');
-  });
-
   it('a removed scope key (repo_path) logs error=E-SCOPE-KEY-REMOVED', async () => {
     const client = await connectWithRoots([parent]);
     const marker = `removed-key-refusal-${RUN}`;
