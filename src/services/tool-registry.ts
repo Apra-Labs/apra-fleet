@@ -21,6 +21,23 @@ import { isKbToolName, kbOffRefusalText, KB_OFF_ERROR_CODE, memberKbOffState } f
 export type { ToolScope } from './tool-scope.js';
 
 /**
+ * The repo_folder step of a kb_*/code_* call (pure): the folder the call
+ * asked for and the input the handler gets, which never carries repo_folder.
+ * Throws what requestedRepoFolder throws (E-REPO-FOLDER-UNSUPPORTED from a
+ * member session or on a tool that does not support it, E-REPO-FOLDER-INVALID
+ * for a non-string value). A tool outside the kb_/code_ families gets its
+ * input back untouched. The input passed in is never changed.
+ */
+export function prepareRepoFolderCall<T>(toolName: string, input: T, memberSession: boolean): { repoFolder: string | undefined; handlerInput: T } {
+  const isScopedTool = toolName.startsWith('kb_') || toolName.startsWith('code_');
+  if (!isScopedTool) return { repoFolder: undefined, handlerInput: input };
+  return {
+    repoFolder: requestedRepoFolder(toolName, input, memberSession),
+    handlerInput: withoutRepoFolder(input),
+  };
+}
+
+/**
  * Wrap a session's McpServer so every server.tool(...)/registerTool(...) registration below goes
  * through the scope gate: an out-of-scope tool is simply never registered
  * (deny by omission -- absent from tools/list, unknown when called). Every
@@ -273,9 +290,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // and on a kb_* tool that does not support it; otherwise carried in the
       // call context, and the handler gets the input without it so no handler
       // can forward it. The error and call logs keep the original input.
-      const isScopedTool = toolName.startsWith('kb_') || toolName.startsWith('code_');
-      const repoFolder = isScopedTool ? requestedRepoFolder(toolName, input, sessionMemberId !== undefined) : undefined;
-      const handlerInput = isScopedTool ? withoutRepoFolder(input) : input;
+      const { repoFolder, handlerInput } = prepareRepoFolderCall(toolName, input, sessionMemberId !== undefined);
       // Every handler can read the calling session's member id: on the extra
       // (extra.sessionMemberId) and, for code further down the call chain,
       // via getSessionMemberId() (src/services/tool-scope.ts). Undefined for a
