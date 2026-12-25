@@ -22,6 +22,7 @@ import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
+import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
@@ -1028,6 +1029,25 @@ async function main() {
         }
         if (result.message) console.warn(result.message);
         validMembers = result.validMembers;
+        if (allowMissingMembers) {
+            // A missing member must leave the role map too, or the sprint
+            // would still dispatch its roles to it.
+            const findMember = createMemberLookup(parsed.members);
+            const pruned = pruneMissingRoleMembers(roleMap, (m) => findMember(m) !== undefined);
+            if (pruned.removed.length > 0) {
+                console.warn(`Warning: removed from --role-map (not registered with the fleet): ${pruned.removed.map((r) => `${r.role}: ${r.member}`).join(', ')}`);
+            }
+            const emptied = describeEmptiedRoles({ members: validMembers, pruned });
+            for (const e of emptied) {
+                if (e.fatal) console.error(`Error: ${e.sentence}`);
+                else console.warn(`Warning: ${e.sentence}`);
+            }
+            if (emptied.some((e) => e.fatal)) {
+                await closeFleetTransport();
+                process.exit(1);
+            }
+            roleMap = pruned.roleMap;
+        }
     } catch (err) {
         console.error(`Error: Failed to list fleet members: ${err.message}`);
         await closeFleetTransport();

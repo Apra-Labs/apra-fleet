@@ -406,7 +406,7 @@ Field names, exactly as the API expects them:
 | `members` | yes | array of registered member names. One member = safest default. |
 | `goal` | no | `P1`, `P1/P2` (default), or `P1/P2/P3`. |
 | `maxCycles` | no | default 5. |
-| `allowMissingMembers` | no | bool. |
+| `allowMissingMembers` | no | bool. Unregistered members leave the member list and the role map. A `backlog`, `deployer`, `integ-test-runner` or `regression-test-runner` entry left without a member stops the launch. |
 | `requirementsFile` | no | path on the supervisor's machine; a relative path resolves against the supervisor's project folder. Not found = a run-log warning only, so prefer an absolute path. |
 | `roleMap` | no | `{"doer":["m1","m2"], "reviewer":["m3"]}`. Leave out `backlog`: the supervisor injects its own backlog member; naming any other member there is a 400. `orchestrator` is the deprecated alias of `backlog` (removed in v0.5). |
 | `budget` | no | USD cap. |
@@ -417,6 +417,11 @@ Field names, exactly as the API expects them:
 | `tierPolicy` | no | `"balanced"` (default), `"economy"` or `"quality"`: the model-tier policy preset; `quality` restores the previous engine tiers (the planner and plan-reviewer tier rules apply under every preset). Any other value is a 400. See docs/fleet-sprint-tier-policy.md. |
 | `tierOverrides` | no | Object. A fixed-role key (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`) pins that role's tier; `doerDefault` (tier of an untiered doer dispatch) and `doerCeiling` (escalation stops there) take a tier; `premiumCapPct` (integer 0..100 or null) replaces the premium cap; `tierFallback` (`up` default, `down`, `fail`) decides where a tier no member of a role serves (per its `model_tiers`) runs; `fail` stops on a tier in play (fixed roles at launch -- the supervisor returns 400 naming the role and tier -- and doer bead tiers after planning). Any other key or value is a 400. See docs/fleet-sprint-tier-policy.md. |
 | `overrideRelaunchGate` | no | bool. See below. |
+
+To see every set-up problem at once without launching, send the same body to
+`POST /api/sprints/check`: `{ok, findings, notes}`, each finding with `code`,
+`level` (`error` stops a launch, `warning` does not) and a `sentence` that says
+what to do. A refused launch carries the same `findings` next to `error`.
 
 Response has `sprintId`, `pid`, `port` (its own dashboard), `logPath`, and
 `warnings` (e.g. the deprecation notice when `roleMap.orchestrator` was
