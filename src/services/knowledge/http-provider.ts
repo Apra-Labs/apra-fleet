@@ -608,6 +608,11 @@ export class HttpKbProvider implements MemoryProvider {
     return headers;
   }
 
+  /** The X-Repository value this provider sends; undefined when it sends none. */
+  repositoryRemote(): string | undefined {
+    return this.repository?.remote;
+  }
+
   /**
    * The raw origin URL the local folder has now, when it no longer matches the
    * repository this provider sends; else undefined. Never blocks (see

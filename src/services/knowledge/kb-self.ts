@@ -28,6 +28,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getRequestedRepoFolder, getSelfMemoSlot, isRepoFolderSupported, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
 import { RepoFolderError, selectRepoFolder } from './repo-folder-selection.js';
+import { readOrigin, requestedFolderOrigin, unreadableOriginMessage } from './call-origin.js';
 import { getAgent } from '../registry.js';
 import type { Agent } from '../../types.js';
 import { knownRepoRemoteUrl } from '../member-remote-url.js';
@@ -369,7 +370,18 @@ export function resolveSelfAnchor(): KbAnchor {
   const { agent, folder, memberLabel: label, memberId } = self;
   if (!agent) {
     if (self.requested) {
-      if (!hasOriginRemote(folder)) {
+      // One origin read per call (call-origin.ts), shared with the store
+      // choice, the X-Repository header, the Repository line and the call log.
+      const origin = requestedFolderOrigin(folder) ?? readOrigin(folder);
+      if (origin.kind === 'failed') {
+        throw new KbSelfError(
+          'E-SELF-NO-REMOTE',
+          folder,
+          unreadableOriginMessage(folder, origin.reason),
+          `Retry the call; if it keeps failing, run 'git remote get-url origin' in '${folder}' and fix what it reports.`,
+        );
+      }
+      if (origin.kind === 'none') {
         throw new KbSelfError(
           'E-SELF-NO-REMOTE',
           folder,

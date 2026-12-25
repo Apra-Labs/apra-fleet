@@ -120,6 +120,13 @@ interface ToolCallContext {
    * Owned by src/services/knowledge/kb-self.ts.
    */
   selfMemo?: { value?: unknown; error?: unknown };
+  /**
+   * Per-call memo of the origin remote read for a requested repository folder,
+   * keyed by folder, so the store choice, the X-Repository header, the
+   * Repository reply line and the kb call log all use ONE read.
+   * Owned by src/services/knowledge/call-origin.ts.
+   */
+  originMemo?: Map<string, unknown>;
 }
 
 const toolCallContext = new AsyncLocalStorage<ToolCallContext>();
@@ -181,6 +188,17 @@ export function getSelfMemoSlot(): { value?: unknown; error?: unknown } | undefi
   if (!store) return undefined;
   if (!store.selfMemo) store.selfMemo = {};
   return store.selfMemo;
+}
+
+/**
+ * The per-call origin memo (see ToolCallContext.originMemo), or undefined
+ * outside a tool call.
+ */
+export function getOriginMemoSlot(): Map<string, unknown> | undefined {
+  const store = toolCallContext.getStore();
+  if (!store) return undefined;
+  if (!store.originMemo) store.originMemo = new Map();
+  return store.originMemo;
 }
 
 /**

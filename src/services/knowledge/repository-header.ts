@@ -12,7 +12,7 @@
 //
 // All values come ONLY from fleet's resolved anchor, never from tool input.
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { gitExecutable } from '../../os/git-executable.js';
 
@@ -293,15 +293,19 @@ export function headBranchReader(folder: string, ttlMs = HEAD_COMMIT_TTL_MS): ()
  * the identity is that remote and the commit and branch are unknown (git
  * cannot run there). Otherwise the identity is the local folder's origin
  * remote, the commit is its HEAD and the branch its checked-out branch.
+ * `knownOrigin`, when given, is used as the local folder's origin instead of
+ * reading it again.
  */
 export async function resolveRepositoryIdentity(
-  folder: string, remoteUrl?: string, ttlMs = HEAD_COMMIT_TTL_MS,
+  folder: string, remoteUrl?: string, ttlMs = HEAD_COMMIT_TTL_MS, knownOrigin?: string,
 ): Promise<RepositoryIdentity | undefined> {
   if (remoteUrl && remoteUrl.trim()) {
     const remote = normaliseRepositoryRemote(remoteUrl);
     return remote ? { remote } : undefined;
   }
-  const origin = await gitOut(folder, ['remote', 'get-url', 'origin']);
+  // knownOrigin: the origin the running call already read (call-origin.ts), so
+  // the header names the same repository as the store and is not read twice.
+  const origin = knownOrigin ?? await gitOut(folder, ['remote', 'get-url', 'origin']);
   const remote = origin ? normaliseRepositoryRemote(origin) : undefined;
   if (!remote) return undefined;
   // The origin is re-read on the same TTL as HEAD, seeded with the value just
@@ -334,16 +338,4 @@ export function describeRepository(folder: string, originUrl: string | undefined
 /** `Repository: <host/path> (<folder>)`, or `Repository: <folder>` without a network origin. */
 export function repositoryReplyLine(info: { folder: string; repository?: string }): string {
   return info.repository ? `Repository: ${info.repository} (${info.folder})` : `Repository: ${info.folder}`;
-}
-
-/** The origin remote URL configured in `folder`; undefined when it has none or git fails. */
-export function originRemoteUrlOf(folder: string): string | undefined {
-  try {
-    const out = execFileSync(gitExecutable(), ['remote', 'get-url', 'origin'], {
-      cwd: folder, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
-    }).trim();
-    return out || undefined;
-  } catch {
-    return undefined;
-  }
 }

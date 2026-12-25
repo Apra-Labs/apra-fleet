@@ -5,7 +5,8 @@ import { FULL_TOOL_SCOPE, isToolInScope, resolvedSelfFolderOfCall, runWithSessio
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
 import { isRepoFolderTool, requestedRepoFolder, withoutRepoFolder } from './knowledge/kb-repo-folder-input.js';
-import { describeRepository, originRemoteUrlOf, repositoryReplyLine } from './knowledge/repository-header.js';
+import { describeRepository, repositoryReplyLine } from './knowledge/repository-header.js';
+import { requestedFolderOrigin, type OriginRead } from './knowledge/call-origin.js';
 import { SessionRootsCache } from './session-roots.js';
 import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
@@ -288,10 +289,13 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // The folder the call resolved, read inside the call context (the memo
       // lives there). Only a call that passed repo_folder names its repository.
       let resolvedFolder: string | undefined;
+      // The call's one origin read (call-origin.ts), taken inside the call
+      // context: the same value chose the KB store and the X-Repository header.
+      let resolvedOrigin: OriginRead | undefined;
       let repositoryInfo: ReturnType<typeof describeRepository> | undefined;
       const repositoryOfCall = () => {
         if (repoFolder === undefined || resolvedFolder === undefined) return undefined;
-        repositoryInfo ??= describeRepository(resolvedFolder, originRemoteUrlOf(resolvedFolder));
+        repositoryInfo ??= describeRepository(resolvedFolder, resolvedOrigin?.kind === 'ok' ? resolvedOrigin.url : undefined);
         return repositoryInfo;
       };
       const logKb = (outcome: { resultText?: string; error?: unknown }): void => {
@@ -350,7 +354,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
               }
               return handled;
             } finally {
-              if (repoFolder !== undefined) resolvedFolder = resolvedSelfFolderOfCall();
+              if (repoFolder !== undefined) {
+                resolvedFolder = resolvedSelfFolderOfCall();
+                if (resolvedFolder !== undefined) resolvedOrigin = requestedFolderOrigin(resolvedFolder);
+              }
             }
           }, {
             kbMaintainer, roots, repoFolder, repoFolderSupported: isRepoFolderTool(toolName),
