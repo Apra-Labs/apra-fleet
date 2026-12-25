@@ -233,7 +233,7 @@ describe('a 403 on the manifest or a value', () => {
     handle = startCloudSecretSync(deps({ fetch: (async (u: string, i?: RequestInit) => (down(String(u)) ? new Response(null, { status: 403 }) : globalThis.fetch(u, i))) as typeof fetch }));
     await handle.firstPull;
     await handle.pull();
-    expect(logs.filter((l) => l.includes('403'))).toEqual([`cloud secret sync: ${text}; tried again at the next change hint or periodic pull`]);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual([`cloud secret sync: ${text}; tried again at the next change hint or periodic pull`]);
     expect(logs.join('\n')).not.toContain(MARK);
   });
 
