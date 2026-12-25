@@ -21,7 +21,7 @@ import { isKbToolName, kbOffRefusalText, KB_OFF_ERROR_CODE, memberKbOffState } f
 export type { ToolScope } from './tool-scope.js';
 
 /**
- * The repo_folder step of a kb_*/code_* call (pure): the folder the call
+ * The repo_folder step of a kb_ or code_ call (pure): the folder the call
  * asked for and the input the handler gets, which never carries repo_folder.
  * Throws what requestedRepoFolder throws (E-REPO-FOLDER-UNSUPPORTED from a
  * member session or on a tool that does not support it, E-REPO-FOLDER-INVALID
