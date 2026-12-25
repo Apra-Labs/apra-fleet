@@ -28,8 +28,12 @@ import { backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from
 // tests/setup.ts replaces the index build scheduler for every file; this file drives the real code_reindex.
 vi.unmock('../../src/tools/code-index-heal.js');
 
+// Claimed only when opted in: the release is in the describe's afterAll, which
+// never runs when the describe is skipped, so an unset run must create nothing.
 const fileDataDir = await vi.hoisted(async () =>
-  (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-repo-folder-real-gitnexus'));
+  process.env.APRA_RUN_REAL_GITNEXUS === '1'
+    ? (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-repo-folder-real-gitnexus')
+    : '');
 
 const enabled = process.env.APRA_RUN_REAL_GITNEXUS === '1';
 const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
