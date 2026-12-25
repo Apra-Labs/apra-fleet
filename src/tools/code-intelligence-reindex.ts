@@ -38,6 +38,12 @@ interface ReindexEntry {
   runningChild?: ChildProcess;
   /** The running child was started automatically (pre-flight heal / freshness), not by code_reindex. */
   runningAuto?: boolean;
+  /**
+   * codeIndexDir of the running child's folder. Linked worktrees of one origin
+   * share it, so a repo_folder call can tell from memory alone (no git call)
+   * that another checkout sharing its status folder is building.
+   */
+  runningIndexDir?: string;
   lastFinishedAt?: number;
   /**
    * Set when an AUTOMATIC run ends without a ready index. While set, no
@@ -419,7 +425,10 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
   const existing = state.get(stateKeyOf(repoPath));
   if (existing?.runningChild) return { started: false, reason: 'already-running' };
   // Checked before the log is opened: opening it truncates the other run's log.
-  const other = otherCheckoutLiveRun(repoPath);
+  // Everything from here to setState below is synchronous, so two calls in
+  // this process can never both pass this check and both start.
+  const indexDir = codeIndexDirOrNull(repoPath);
+  const other = otherCheckoutRunningHere(repoPath, indexDir) ?? otherCheckoutLiveRun(repoPath);
   if (other !== null) {
     return {
       started: false, reason: 'already-running',
@@ -504,6 +513,7 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
   setState(keys, {
     runningChild: child,
     runningAuto: auto,
+    runningIndexDir: dir,
     lastFinishedAt: existing?.lastFinishedAt,
     autoPaused: auto ? existing?.autoPaused : undefined,
     gitnexusTooOld: auto ? existing?.gitnexusTooOld : undefined,
@@ -645,10 +655,30 @@ export function isRecordedAnalyzeAlive(repoPath: string, now: number = Date.now(
     const status = readStatusFile(codeIndexDir(repoPath));
     // codeIndexDir is keyed by project slug, which two folders can share.
     if (!status || !recordIsFor(status, repoPath)) return false;
-    return recordedRunIsLive(status, repoPath, now);
+    return recordedRunIsLive(status, repoPath, now, isRepoFolderCall());
   } catch {
     return false;
   }
+}
+
+/** codeIndexDir(repo), or null when it cannot be resolved. Never throws. */
+function codeIndexDirOrNull(repo: string): string | null {
+  try { return codeIndexDir(repo); } catch { return null; }
+}
+
+/**
+ * For a call that passed repo_folder: the folder of ANOTHER checkout for which
+ * THIS server has a running analyze in the status folder `indexDir`; null when
+ * there is none, and for every call without repo_folder. Read from the run
+ * state only: while that child runs, the other checkout's metadata, status and
+ * log do not matter.
+ */
+function otherCheckoutRunningHere(repoPath: string, indexDir: string | null): string | null {
+  if (!isRepoFolderCall() || indexDir === null) return null;
+  for (const [folder, entry] of state) {
+    if (entry.runningChild && entry.runningIndexDir === indexDir && !sameFolder(folder, repoPath)) return folder;
+  }
+  return null;
 }
 
 /**
@@ -663,14 +693,20 @@ function otherCheckoutLiveRun(repoPath: string, now: number = Date.now()): strin
   try {
     const status = readStatusFile(codeIndexDir(repoPath));
     if (!status || typeof status.repo !== 'string' || recordIsFor(status, repoPath)) return null;
-    return recordedRunIsLive(status, status.repo, now) ? status.repo : null;
+    return recordedRunIsLive(status, status.repo, now, true) ? status.repo : null;
   } catch {
     return null;
   }
 }
 
-/** True when `status`, the record of an analyze in `folder`, has not finished and its process is alive. */
-function recordedRunIsLive(status: AnalyzeStatus, folder: string, now: number): boolean {
+/**
+ * True when `status`, the record of an analyze in `folder`, has not finished
+ * and its process is alive. `strictMeta` (repo_folder calls) counts the index
+ * metadata as that run's final write only when it also names a commit: the
+ * gitnexus builder writes meta.json early in a build with an empty lastCommit.
+ * Without it the b8d98508 reading is kept (calls without repo_folder).
+ */
+function recordedRunIsLive(status: AnalyzeStatus, folder: string, now: number, strictMeta: boolean): boolean {
   try {
     if (status.phase === 'done') return false;
     if (typeof status.pid !== 'number' || !Number.isInteger(status.pid) || status.pid <= 0) return false;
@@ -682,7 +718,8 @@ function recordedRunIsLive(status: AnalyzeStatus, folder: string, now: number): 
     // recorded run, so this keeps a stale record from fencing it for hours.
     const idx = readGitNexusIndexState(folder);
     const indexedAt = Date.parse(idx.indexedAt);
-    if (idx.metaPresent && !idx.incrementalInProgress && Number.isFinite(started) && Number.isFinite(indexedAt) && indexedAt > started) return false;
+    const metaNamesCommit = !strictMeta || idx.lastCommit !== '';
+    if (idx.metaPresent && metaNamesCommit && !idx.incrementalInProgress && Number.isFinite(started) && Number.isFinite(indexedAt) && indexedAt > started) return false;
     return isPidAlive(status.pid);
   } catch {
     return false;

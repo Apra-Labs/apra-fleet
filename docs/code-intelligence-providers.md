@@ -169,19 +169,28 @@ under opened folders, code calls in each repository can start index builds in
 parallel. Each worktree has its own index, so a repository with multiple
 worktrees (created by `git worktree`) maintains a separate index per worktree.
 
-**Known limitation: concurrent builds across worktrees of one origin.** The
-intended rule is that a `repo_folder` call answers `already-running` while another
-checkout of the same origin has a live analyze, so the shared run log and status
-record are not overwritten. The guard (`otherCheckoutLiveRun`) only reads the shared
-status record, and treats it as not live when the read fails, the phase is done,
-the pid is dead, or the other checkout's index metadata is newer than the run's start.
-A real indexer writes its metadata early, so a build that is still running can read
-as finished, and a second worktree's `code_reindex` then starts and overwrites the
-shared log. Two checkouts under different spellings of one path are handled; two
-worktrees started close together are not reliably. The guard never consults the
-other checkout's in-memory run state. The existing tests call the tools one after
-another, so they do not cover this; a fix needs a test that issues both calls
-concurrently.
+**Builds across worktrees of one origin.** Linked worktrees of one origin share
+one status folder (run log and status record). A `repo_folder` call for one of
+them answers `already-running`, names the other checkout, and starts nothing
+while another checkout sharing that folder has a live analyze, so the shared log
+and record are never overwritten. Two rules decide "live":
+
+1. When this server runs an analyze for another folder with the same status
+   folder, that run is live until its process has ended, whatever the other
+   checkout's index metadata, status record or log say. The check and the start
+   happen without a pause in between, so two calls arriving together never both
+   start.
+2. Otherwise (the server restarted, or another server started the run) the
+   shared status record decides: the run is live when it is not done, younger
+   than six hours, its process is alive, and the index metadata does not show it
+   finished. The metadata shows a finished run only when it names a commit AND
+   was stamped after the run started, because gitnexus writes its metadata early
+   in a build with an empty commit.
+
+A dead process never blocks, and the second worktree can build as soon as the
+first process has ended. The same stricter metadata reading applies to a
+`repo_folder` call's own recorded run. Calls without `repo_folder` keep the
+earlier behaviour.
 
 ## Current status
 
