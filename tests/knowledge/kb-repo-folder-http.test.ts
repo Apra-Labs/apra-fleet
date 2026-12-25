@@ -450,6 +450,104 @@ describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, (
   });
 });
 
+// ---- every row of the repo_folder error-text table ----
+
+/** An MCP SDK client that does not declare the roots capability, so the session has no roots. */
+async function connectWithoutRoots(): Promise<Client> {
+  const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
+  const client = new Client({ name: 'kb-repo-folder-http-noroots', version: '1.0.0' }, { capabilities: {} });
+  clients.push(client);
+  await client.connect(new StreamableHTTPClientTransport(url, { reconnectionOptions: RECONNECT, requestInit: memberSecretRequestInit() }));
+  return client;
+}
+
+describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  let noOriginRoot = '';
+
+  beforeAll(() => {
+    noOriginRoot = path.join(scratch, 'noorigin-root');
+    fs.mkdirSync(noOriginRoot);
+    git(noOriginRoot, 'init', '-q');
+    fs.writeFileSync(path.join(noOriginRoot, 'README.md'), 'noorigin\n');
+    git(noOriginRoot, 'add', '-A');
+    git(noOriginRoot, 'commit', '-q', '-m', 'init');
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('offered roots, none in a git repository, supported tool: names repo_folder, no git init, no git remote add origin', async () => {
+    const notARepo = path.join(scratch, 'not-a-repo');
+    fs.mkdirSync(notARepo, { recursive: true });
+    const client = await connectWithRoots([notARepo]);
+    const out = await call(client, 'kb_query', { query: 'x' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SELF-NOT-A-REPO');
+    expect(out.text).toContain('Pass repo_folder naming a repository inside the opened folder, or open the client inside one.');
+    expect(out.text).not.toContain('git init');
+    expect(out.text).not.toContain('git remote add origin');
+  });
+
+  it('offered roots, none with an origin, supported tool: names repo_folder, no git init, no git remote add origin', async () => {
+    const client = await connectWithRoots([noOriginRoot]);
+    const out = await call(client, 'kb_query', { query: 'x' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SELF-NO-REMOTE');
+    expect(out.text).toContain('Pass repo_folder naming a repository inside the opened folder, or open the client inside one.');
+    expect(out.text).not.toContain('git init');
+    expect(out.text).not.toContain('git remote add origin');
+  });
+
+  it('offered roots, none with an origin, other tool (kb_stats): open the client inside a repository that has an origin, no repo_folder', async () => {
+    const client = await connectWithRoots([noOriginRoot]);
+    const out = await call(client, 'kb_stats');
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SELF-NO-REMOTE');
+    expect(out.text).toContain('open the client in a repository that has an origin remote');
+    expect(out.text).not.toContain('repo_folder');
+  });
+
+  it('E-REPO-FOLDER-UNSUPPORTED, member session: says to drop it', async () => {
+    const member = await connectWithRoots([parent], memberId);
+    const out = await call(member, 'kb_query', { query: 'x', repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-UNSUPPORTED');
+    expect(out.text).toContain('Drop it');
+  });
+
+  it('E-REPO-FOLDER-UNSUPPORTED, no usable roots: says to open the client inside the repository', async () => {
+    const client = await connectWithoutRoots();
+    const out = await call(client, 'kb_query', { query: 'x', repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-UNSUPPORTED');
+    expect(out.text).toContain('Open the client inside the repository');
+  });
+
+  it('E-REPO-FOLDER-UNSUPPORTED, other kb tool (kb_promote): says to open the client inside that repository and run the tool there', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'kb_promote', { id: 'any-id', reason: 'checked', repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-UNSUPPORTED');
+    expect(out.text).toContain('Open the client inside that repository and run the tool there.');
+  });
+
+  it('E-SCOPE-KEY-REMOVED for repo_path on a supported kb tool: starts with nothing -- drop it and names repo_folder', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'kb_query', { query: 'x', repo_path: repos.widgets });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SCOPE-KEY-REMOVED');
+    expect(out.text).toContain('repo_path: nothing -- drop it');
+    expect(out.text).toContain('pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities');
+  });
+
+  it('tools/list descriptions of a kb tool and a code tool mention repo_folder', async () => {
+    const client = await connectWithRoots([parent]);
+    const tools = (await client.listTools()).tools;
+    for (const name of ['kb_query', 'code_status']) {
+      const tool = tools.find(t => t.name === name);
+      expect(tool, `${name} listed`).toBeDefined();
+      expect(tool!.description).toContain('passes repo_folder');
+    }
+  });
+});
+
 // ---- the Repository reply line and the kb call log ----
 
 interface CallItems { isError: boolean; texts: string[]; structured: unknown }
