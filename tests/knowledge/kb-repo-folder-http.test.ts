@@ -827,7 +827,9 @@ describe('every repo_folder tool answers for the requested repository', { timeou
   it('code_reindex names widgets in its Repository item; npx is made unavailable for the call so no analyze starts', async () => {
     const client = await connectWithRoots([parent]);
     const savedPath = process.env.PATH;
-    process.env.PATH = path.join(scratch, 'no-npx-here');
+    // Keep git reachable: drop only the folders that hold npx.
+    process.env.PATH = (savedPath ?? '').split(path.delimiter)
+      .filter(dir => !['npx', 'npx.cmd', 'npx.exe'].some(n => fs.existsSync(path.join(dir, n)))).join(path.delimiter);
     try {
       const out = await callItems(client, 'code_reindex', { repo_folder: 'widgets' });
       expect(out.isError, out.texts.join(' | ')).toBe(false);
