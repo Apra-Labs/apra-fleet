@@ -271,7 +271,7 @@ describe('what the cloud answers', () => {
 
   it.each<[string, () => Response | 'drop']>([
     ['409 order.conflict', () => refusal(409, 'order.conflict')], ['an unknown 409', () => refusal(409, 'order.something-new')], ['a 409 without a code', () => refusal(409)],
-    ['a 403 of a gateway', () => refusal(403)], ['a 404 without a code', () => refusal(404)], ['400', () => refusal(400, 'bad_args')], ['500', () => refusal(500)], ['503 with a listed code', () => refusal(503, 'order.closed')],
+    ['a 403 of a gateway', () => refusal(403)], ['a 404 without a code', () => refusal(404)], ['400', () => refusal(400, 'bad_args')], ['a listed code with another status', () => refusal(400, 'order.closed')], ['500', () => refusal(500)], ['503 with a listed code', () => refusal(503, 'order.closed')],
     ['429', () => refusal(429, 'rate_limited')], ['no answer', () => 'drop'],
   ])('%s is not final: the order stays, and the report comes again', async (_n, answer) => {
     const o = cloud.give(stop());
