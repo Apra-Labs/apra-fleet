@@ -13,7 +13,7 @@ import { registerAllTools } from '../../src/services/tool-registry.js';
 import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { GITNEXUS_PACKAGE_SPEC } from '../../src/tools/code-intelligence-reindex.js';
 import { releaseFileDataDir } from '../helpers/file-kb-data-dir.js';
-import { backupAndResetRegistry, restoreRegistry } from '../test-helpers.js';
+import { backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
 
 // code_context with repo_folder against a REAL gitnexus index, real HTTP
 // transport, real git repositories and the real SQLite KB. Opt-in
@@ -66,7 +66,7 @@ async function connect(root: string): Promise<Client> {
   const client = new Client({ name: 'kb-repo-folder-real-gitnexus', version: '1.0.0' }, { capabilities: { roots: { listChanged: true } } });
   client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: pathToFileURL(root).href, name: path.basename(root) }] }));
   clients.push(client);
-  await client.connect(new StreamableHTTPClientTransport(url, { reconnectionOptions: RECONNECT }));
+  await client.connect(new StreamableHTTPClientTransport(url, { reconnectionOptions: RECONNECT, requestInit: memberSecretRequestInit() }));
   return client;
 }
 
