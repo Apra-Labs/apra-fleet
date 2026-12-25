@@ -84,8 +84,7 @@ export function wrapPowerShellEncoded(psScript: string): string {
  * that parent's child: the parent's pid was reused.
  *
  * Never fails: when the process table cannot be read (WMI refused), it ends
- * nothing. Callers therefore always run taskkill /F /T afterwards
- * (it only helps then: it finds no tree once the root is gone).
+ * nothing. Callers therefore always run taskkill /F /T afterwards.
  */
 export function windowsTreeKillPs(pid: number): string {
   return [
@@ -621,7 +620,7 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
   // --- Process management ---
 
   killPid(pid: number): string {
-    // Parents first, then taskkill in case that could not run (see windowsTreeKillPs).
+    // Parents first, then taskkill for whatever that left (see windowsTreeKillPs).
     // One encoded command, so it also runs when the member's sshd shell is cmd.exe.
     const ps = `${windowsTreeKillPs(pid)};taskkill /F /T /PID ${pid} 2>&1|Out-Null;exit 0`;
     return `powershell ${powershellEncodedArgs(ps).join(' ')}`;

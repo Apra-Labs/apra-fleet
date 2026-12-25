@@ -54,7 +54,7 @@ describe('killLocalProcessTree', () => {
     const [file, args, opts] = vi.mocked(execFileSync).mock.calls[1] as [string, string[], Record<string, unknown>];
     expect(file).toBe('C:\\Windows\\System32\\taskkill.exe');
     expect(args).toEqual(['/F', '/T', '/PID', '4242']);
-    expect(opts.timeout).toBe(KILL_TREE_TIMEOUT_MS / 2); // both steps together stay within the bound
+    expect(opts.timeout).toBe(KILL_TREE_TIMEOUT_MS);
     expect(opts.windowsHide).toBe(true);
     expect(opts.shell).toBeUndefined();
   });

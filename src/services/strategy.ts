@@ -65,12 +65,10 @@ export const KILL_TREE_TIMEOUT_MS = 10_000;
  * the direct taskkill.exe then runs exactly as for every other shell.
  *
  * Every other shell on a Windows host first gets the parents-first kill
- * (windowsTreeKillPs), so a killed script cannot run its next step. The direct
- * taskkill.exe is the fallback for when that ended nothing: once the root is
- * gone, taskkill finds no tree. Both share KILL_TREE_TIMEOUT_MS.
+ * (windowsTreeKillPs), so a killed script cannot run its next step; the direct
+ * taskkill.exe then ends whatever that left, or everything if it could not run.
  */
 export function killLocalProcessTree(pid: number, posixKillCommand: string, shell?: string, msysTreeKillCommand?: string): void {
-  let taskkillTimeout = KILL_TREE_TIMEOUT_MS;
   if (process.platform === 'win32' && msysTreeKillCommand && shell) {
     try {
       execFileSync(shell, ['-c', msysTreeKillCommand], {
@@ -78,7 +76,6 @@ export function killLocalProcessTree(pid: number, posixKillCommand: string, shel
       });
     } catch { /* best-effort; the direct taskkill below still runs */ }
   } else if (process.platform === 'win32') {
-    taskkillTimeout = KILL_TREE_TIMEOUT_MS / 2;
     try {
       execFileSync(windowsExecutable('powershell.exe'), powershellEncodedArgs(windowsTreeKillPs(pid)), {
         stdio: 'ignore', windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS / 2,
@@ -88,7 +85,7 @@ export function killLocalProcessTree(pid: number, posixKillCommand: string, shel
   try {
     if (process.platform === 'win32') {
       execFileSync(windowsExecutable('taskkill.exe'), ['/F', '/T', '/PID', String(pid)], {
-        stdio: 'ignore', windowsHide: true, timeout: taskkillTimeout,
+        stdio: 'ignore', windowsHide: true, timeout: KILL_TREE_TIMEOUT_MS,
       });
     } else {
       execSync(posixKillCommand, {
