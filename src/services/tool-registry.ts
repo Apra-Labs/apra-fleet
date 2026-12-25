@@ -212,7 +212,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   const { kbResolveContradictionSchema, kbResolveContradiction } = await tools.load('kb_resolve_contradiction', () => import('../tools/kb-resolve-contradiction.js'));
   const { kbReconcilePrefilterSchema, kbReconcilePrefilter } = await tools.load('kb_reconcile_prefilter', () => import('../tools/kb-reconcile-prefilter.js'));
   const { kbSetupSchema, kbSetup } = await tools.load('kb_setup', () => import('../tools/kb-setup.js'));
-  const { KB_SELF_NOTE } = await tools.load('kb_*', () => import('./knowledge/kb-self.js'));
+  const { KB_SELF_NOTE, resolveSelfSession } = await tools.load('kb_*', () => import('./knowledge/kb-self.js'));
 
   // Onboarding helpers
   async function sendOnboardingNotification(srv: typeof server, text: string): Promise<void> {
@@ -337,7 +337,18 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         raw = await runWithUsageCounting(!engineOrigin, () =>
           runWithSessionMember(sessionMemberId, async () => {
             try {
-              return await handler(handlerInput, scopedExtra);
+              const handled = await handler(handlerInput, scopedExtra);
+              // A handler that returned without resolving self (an early return, or
+              // another way of finding its folder) must not drop the Repository
+              // line: resolve it here, with the same resolution, in the call context.
+              if (repoFolder !== undefined && resolvedSelfFolderOfCall() === undefined) {
+                try {
+                  resolveSelfSession();
+                } catch (err) {
+                  logWarn('repo_folder', `${toolName}: could not resolve the repository folder for the Repository line: ${(err as Error).message}`);
+                }
+              }
+              return handled;
             } finally {
               if (repoFolder !== undefined) resolvedFolder = resolvedSelfFolderOfCall();
             }
