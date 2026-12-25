@@ -88,10 +88,40 @@ export function cleanText(v: unknown, ctx: CleanContext, max: number): string | 
   return out;
 }
 
+/** From this length on, "..." at the end is taken for a cut and not for the writer's own. */
+const CUT_TEXT_MIN = 200;
+/** A text that ends with this many first characters of a known secret was cut inside it. */
+const MIN_SECRET_START = 6;
+
+/** Replaces the known forms of secrets, also one of which only the beginning is there because the text ends. */
+function replaceSecrets(text: string, forms: string[]): string {
+  const hits: [number, number][] = [];
+  const end = text.endsWith('...') ? text.length - 3 : text.length;
+  for (const f of forms) {
+    for (let i = text.indexOf(f); i >= 0; i = text.indexOf(f, i + 1)) hits.push([i, i + f.length]);
+    for (let n = Math.min(f.length - 1, end); n >= MIN_SECRET_START; n--) {
+      if (text.startsWith(f.slice(0, n), end - n)) { hits.push([end - n, end]); break; }
+    }
+  }
+  if (hits.length === 0) return text;
+  // By place, so that a short secret inside a longer one never leaves the rest of the longer.
+  hits.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let out = '';
+  let from = 0;
+  let to = -1;
+  for (const [a, b] of hits) {
+    if (a >= to) { out += text.slice(from, a) + REDACTED; to = b; } else to = Math.max(to, b);
+    from = to;
+  }
+  return out + text.slice(from);
+}
+
 function cleaned(v: string, ctx: CleanContext, max: number): string | null {
   // Far over any limit: the tail can never be sent, so it is not scanned.
-  let s = v.length > 20_000 ? v.slice(0, 20_000) : v;
-  for (const f of ctx.secrets) if (s.includes(f)) s = s.split(f).join(REDACTED);
+  let s = replaceSecrets(v.length > 20_000 ? v.slice(0, 20_000) : v, ctx.secrets);
+  // The engine cuts long texts at 400 characters. The last word may be the
+  // beginning of a secret or of a token that is not recognised any more.
+  if (s.length >= CUT_TEXT_MIN && s.endsWith('...') && !s.endsWith(`${REDACTED}...`)) s = s.replace(/\S+$/, '...');
   s = redactTokenShapes(s, REDACTED);
   s = s
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, REDACTED)
@@ -228,6 +258,15 @@ export function parsePhaseTitle(title: unknown): { kind: string | null; cycle: n
 /** The backlog prefix a run works on: published by the engine once its beads check passed. */
 export function backlogPrefixOf(run: Obj): string | null {
   return str(obj(obj(obj(run.extensions).beadsIdentity).expected).prefix);
+}
+
+/**
+ * The git remote that the run's backlog syncs with, else the remote of its
+ * checkout; null when neither is known.
+ */
+export function backlogRemoteOf(run: Obj): string | null {
+  const expected = obj(obj(obj(run.extensions).beadsIdentity).expected);
+  return str(expected.syncRemote)?.trim() || str(expected.repoRemote)?.trim() || null;
 }
 
 const RUNNING_STATUSES = new Set(['running', 'starting', 'pending']);

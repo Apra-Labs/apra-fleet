@@ -50,7 +50,7 @@ export function sampleRun(): Obj {
     ] }],
     extensions: {
       'sprint-args': { branch: 'feat/shop', baseBranch: 'main', goal: 'P1/P2', maxCycles: 3, requirementsFile: `/home/someone/${PRIVATE}` },
-      beadsIdentity: { expected: { prefix: 'shop', dir: `/home/someone/${PRIVATE}` }, warnings: [PRIVATE] },
+      beadsIdentity: { expected: { prefix: 'shop', syncRemote: 'git+https://git.example/acme/shop-beads.git', repoRemote: 'https://git.example/acme/shop.git', dir: `/home/someone/${PRIVATE}` }, warnings: [PRIVATE] },
       beads: {
         goalMax: 2, decomposedParentIds: ['shop-1'], fetchedAt: at(15),
         sprintTasks: [

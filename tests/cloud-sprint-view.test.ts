@@ -14,6 +14,8 @@ import { buildSprintView, cleanText, contentHashOf, cut, endWordOf, packRun, par
 import { at, listRow, phase, PRIVATE, REPLIES, sampleRun, START } from './helpers/sprint-run.js';
 // @ts-expect-error -- the engine's viewer is plain .mjs
 import { createDashboardViewer } from '../packages/apra-fleet-workflow/src/viewer/index.mjs';
+// @ts-expect-error -- the engine's cutting is plain .mjs
+import { leanifyState } from '../packages/apra-fleet-workflow/src/viewer/lean-state.mjs';
 // @ts-expect-error -- the supervisor is plain .mjs
 import { resolveChildState } from '../packages/apra-fleet-se/src/supervisor/api.mjs';
 
@@ -211,6 +213,41 @@ describe('cleaning', () => {
   it('cuts after cleaning, between two characters', () => {
     expect(cut('ab\u{1F600}', 3)).toBe('ab');
     expect(cleanText(`${'x'.repeat(295)} known-secret-value`, ctx, 300)).toBe(`${'x'.repeat(295)} [red`);
+  });
+
+  const engineCut = (question: string): string => leanifyState({ status: 'running', tree: [], extensions: { decisions: { pending: [{ question }] } } }).extensions.decisions.pending[0].question;
+  it('a secret that the engine cut is replaced, at every place of the cut', () => {
+    const secret = 'Zq8vLmT4xWn2RbYc7KpD9sHf';
+    const phrase = 'correct horse battery staple';
+    const c = prepareClean([secret, phrase], null);
+    for (const [value, before] of [[secret, 'word '], [secret, 'key='], [secret, '('], [phrase, 'say ']] as const) {
+      for (let kept = 1; kept <= value.length + 3; kept++) {
+        const start = 400 - kept;
+        const text = `${'lorem ipsum '.repeat(50).slice(0, start - before.length)}${before}${value} and more text after it`;
+        const cutText = engineCut(text);
+        expect(cutText).toHaveLength(403);
+        const out = cleanText(cutText, c, 900)!;
+        // Nothing of it is left, but for a few letters of a secret with spaces.
+        const left = value === secret ? `${before}${value.slice(0, Math.min(3, kept))}` : value.slice(0, 6);
+        expect([kept, out.includes(left)]).toEqual([kept, false]);
+        expect(out.startsWith('lorem ipsum lorem')).toBe(true);
+      }
+    }
+    // A token of a known shape that was cut is not recognised by its shape any more.
+    expect(cleanText(engineCut(`${'x '.repeat(195)}ghp_${'a'.repeat(36)}`), c, 900)).not.toContain('ghp_');
+  });
+
+  it('a secret cut by anyone else is found from 6 characters on; a short text keeps its last word', () => {
+    const c = prepareClean(['Zq8vLmT4xWn2RbYc7KpD9sHf'], null);
+    expect(cleanText('use Zq8vLm...', c, 300)).toBe('use [redacted]...');
+    expect(cleanText('use Zq8vLmT4xW', c, 300)).toBe('use [redacted]');
+    expect(cleanText('use Zq8vL', c, 300)).toBe('use Zq8vL');
+    expect(cleanText('Fix the login...', c, 300)).toBe('Fix the login...');
+  });
+
+  it('secrets that overlap leave nothing of the longer one', () => {
+    const c = prepareClean(['abcdefgh1234', 'gh1234XYZW98', '1234XYZW'], null);
+    expect(cleanText('a abcdefgh1234XYZW98 b gh1234XYZW98 c', c, 300)).toBe('a [redacted] b [redacted] c');
   });
 
   it('a long hostile text is cleaned in little time', () => {

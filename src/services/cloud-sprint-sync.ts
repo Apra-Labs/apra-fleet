@@ -12,7 +12,9 @@
  *  - Nothing is polled while no project of `GET device/beads` has a prefix and
  *    no begun sprint is open. The project list comes from the beads sync.
  *  - A sprint is begun only when it was seen alive (no backfill) and when its
- *    backlog prefix is that of exactly one project. It keeps its project.
+ *    backlog has the prefix AND the git repository of exactly one project: a
+ *    prefix alone is no identity (a fork or another repository can have the
+ *    same). Unknown is no match. It keeps its project.
  *  - First the run file, then the state row that names its hash. Row: on a
  *    change at most every 15 s, else every 5 minutes. Run file: at most every
  *    60 s. At the end both at once; the final row stays on disk until it is
@@ -24,11 +26,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceCredentials } from './cloud-device.js';
+import { repositoryKey } from './cloud-device-upload.js';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { logSafe, readJsonCapped } from './cloud-http.js';
 import {
-  backlogPrefixOf, buildSprintView, ENDED, finishedPrompts, packRun, endWordOf, prepareClean, replyFacts, stateWord, viewIdOf,
+  backlogPrefixOf, backlogRemoteOf, buildSprintView, ENDED, finishedPrompts, packRun, endWordOf, prepareClean, replyFacts, stateWord, viewIdOf,
   type BuiltView, type CleanContext, type ReplyFacts, type SprintRow, type SprintWord,
 } from './cloud-sprint-view.js';
 
@@ -44,7 +47,10 @@ const RETRY_MIN_MS = 5 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 const MAX_LOCAL_BYTES = 64 * 1024 * 1024;
 const MAX_REPLY_BYTES = 64 * 1024;
+const MAX_BOOTSTRAP_BYTES = 4 * 1024 * 1024;
 const GIVE_UP_MS = 30 * 24 * 60 * 60 * 1000;
+/** Answers after which nothing is sent until beadsSeq is another one. */
+const STOP_CODES = new Set(['not_supervisor', 'not_found', 'project_not_found', 'stale_generation']);
 /** Replies read per sprint and poll. */
 const MAX_REPLIES = 20;
 /** Polls without a summary before a live sprint is unresponsive. */
@@ -62,7 +68,14 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** One project of GET device/beads, as far as this module needs it. */
-export interface SprintProject { projectId: string; generation: number; prefix: string | null }
+export interface SprintProject { projectId: string; generation: number; prefix: string | null; beadsRepositoryId?: string }
+
+/** One spelling for the ssh, https and git+ forms of a remote, without login; null when it is none of a host. */
+export function remoteKey(url: string): string | null {
+  const u = url.trim().replace(/^git\+/i, '');
+  const key = repositoryKey(/:\/\//.test(u) || /^[^/]*@/.test(u) || !/^[\w.-]{2,}:/.test(u) ? u : `git@${u}`);
+  return key && !key.startsWith('/') ? key.replace(/^([^/:]+):(?:22|443)\//, '$1/') : null;
+}
 
 type SentRow = SprintRow & { run?: { contentHash: string; bytes: number } | null };
 
@@ -169,10 +182,15 @@ interface Live {
   signature: string;
   silent: number;
   gone: number;
+  /** The full state is not asked for again before this, after `failedReads` failures in a row. */
+  nextReadAt: number;
+  failedReads: number;
   ended: SprintWord | null;
   view: BuiltView | null;
   /** What `view` was built from, besides `run`. */
   built: string;
+  /** The `built` whose run file needs no more work: it is in the cloud, or can not be sent. */
+  packed: string;
   sentRow: string;
   sentRowAt: number;
   runHash: string;
@@ -207,13 +225,16 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   let stopped = false;
   let state: SprintState | null = null;
   let stored = '';
+  /** Repository id -> url, from the bootstrap; a repository never changes its url. */
+  const repos = new Map<string, string>();
+  let reposReadAt = -Infinity;
   let clean: { values: string[]; user: string | null; ctx: CleanContext } | null = null;
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
 
   function loadState(c: DeviceCredentials): SprintState {
     if (!state || state.binding.deviceId !== c.deviceId || state.binding.workspaceId !== c.workspaceId) {
-      if (state) live.clear();
+      if (state) { live.clear(); repos.clear(); reposReadAt = -Infinity; }
       state = readSprintState(stateFile, c);
     }
     return state;
@@ -227,7 +248,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   const liveOf = (id: string): Live => {
     let l = live.get(id);
     if (!l) {
-      l = { run: null, row: null, replies: new Map(), unread: new Map(), readAt: 0, signature: '', silent: 0, gone: 0, built: '', ended: null, view: null, sentRow: '', sentRowAt: 0, runHash: '', runBytes: 0, sentRunAt: 0, retryAt: 0, attempt: 0, blockedSeq: undefined, needProjects: false, staleGeneration: null, dropped: new Set(), short: false };
+      l = { run: null, row: null, replies: new Map(), unread: new Map(), readAt: 0, signature: '', silent: 0, gone: 0, nextReadAt: 0, failedReads: 0, packed: '', built: '', ended: null, view: null, sentRow: '', sentRowAt: 0, runHash: '', runBytes: 0, sentRunAt: 0, retryAt: 0, attempt: 0, blockedSeq: undefined, needProjects: false, staleGeneration: null, dropped: new Set(), short: false };
       live.set(id, l);
     }
     return l;
@@ -264,6 +285,8 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     if (!listed || listed.status !== 200 || !Array.isArray(listed.body?.sprints)) {
       // Not a crash of the sprints: they may well go on. The cloud shows that it hears nothing.
       if (Object.keys(st.sprints).length > 0) once('supervisor', 'cloud sprints: the fleet-sprint supervisor of this user does not answer; sprints are shown in the cloud again once it does');
+      port = null; // Something else may have the port by now.
+      await withoutSupervisor(c, st);
       return;
     }
     said.delete('supervisor');
@@ -278,9 +301,27 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
         once(`sprint:${id}`, `cloud sprints: sprint ${logSafe(id)} could not be sent (${logSafe(err?.code ?? err?.name ?? 'error')}); tried again later`);
       }
     }
-    // A final row the cloud never takes (its project is gone) is given up after a while.
-    for (const [id, rec] of Object.entries(st.sprints)) if (rec.final && !rows.has(id) && now() - Number(rec.viewId.slice(0, 13)) > GIVE_UP_MS) { delete st.sprints[id]; save(); }
+    giveUpOld(st, (id) => rows.has(id));
     for (const id of live.keys()) if (!rows.has(id) && !st.sprints[id]) live.delete(id);
+  }
+
+  /** The ends that are known without the supervisor: final rows that wait, and end records on disk. */
+  async function withoutSupervisor(c: DeviceCredentials, st: SprintState): Promise<void> {
+    for (const [id, rec] of Object.entries(st.sprints)) {
+      if (stopped) return;
+      try {
+        const end = rec.final || live.get(id)?.ended ? null : endRecord(id);
+        if (rec.final || live.get(id)?.ended || (end && endWordOf(end))) await sprint(c, st, id, null);
+      } catch (err: any) {
+        once(`sprint:${id}`, `cloud sprints: sprint ${logSafe(id)} could not be sent (${logSafe(err?.code ?? err?.name ?? 'error')}); tried again later`);
+      }
+    }
+    giveUpOld(st, () => false);
+  }
+
+  /** A final row the cloud never takes (its project is gone) is given up after a while. */
+  function giveUpOld(st: SprintState, listed: (id: string) => boolean): void {
+    for (const [id, rec] of Object.entries(st.sprints)) if (rec.final && !listed(id) && now() - Number(rec.viewId.slice(0, 13)) > GIVE_UP_MS) { delete st.sprints[id]; save(); }
   }
 
   async function sprint(c: DeviceCredentials, st: SprintState, id: string, row: Obj | null): Promise<void> {
@@ -293,7 +334,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     }
     if (row) l.row = row;
     await look(id, l, rec, row);
-    const begun = rec ?? begin(c, st, id, l);
+    const begun = rec ?? await begin(c, st, id, l);
     if (!begun) return;
     // After a restart the row on disk may be old: it is sent again only once its end is known.
     if (l.run === null && (!begun.row || (!l.ended && !begun.final))) return;
@@ -320,14 +361,22 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     const signature = JSON.stringify([row.status, row.phase, row.pause, row.cost, row.tokens]);
     const age = now() - l.readAt;
     if (!over && l.run !== null && (age < RUN_MIN_MS || (signature === l.signature && age < ROW_REPEAT_MS))) return;
-    if (!over && row.status == null) return;
+    if ((!over && row.status == null) || now() < l.nextReadAt) return;
     const full = await supervisor(`/api/sprints/${encodeURIComponent(id)}`);
     const run = full?.status === 200 && isObj(full.body?.state) ? full.body.state : null;
-    if (!run) return;
+    if (!run) {
+      // The dearest question for the sprint's process: never asked more often because it is slow.
+      l.nextReadAt = now() + Math.min(RUN_MIN_MS * 2 ** Math.min(l.failedReads++, 10), RETRY_MAX_MS);
+      once(`read:${id}`, `cloud sprints: the state of sprint ${logSafe(id)} could not be read (${full ? `HTTP ${full.status}${full.status === 200 ? ', too large or not understood' : ''}` : 'no answer'}); tried again less often`);
+      return;
+    }
+    l.failedReads = 0;
+    said.delete(`read:${id}`);
     l.run = run;
     l.readAt = now();
     l.signature = signature;
-    if (over) l.ended = endWordOf(run);
+    // The full state can be newer than the row: once it says that the run ended, it has.
+    l.ended = endWordOf(run);
     readInline(l);
   }
 
@@ -374,15 +423,37 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     }
   }
 
-  function begin(c: DeviceCredentials, st: SprintState, id: string, l: Live): SprintRecord | null {
+  /** The url of a project's backlog repository. The bootstrap is read only for an id that is not known yet, at most every 5 minutes. */
+  async function repositoryUrl(c: DeviceCredentials, id: string | undefined): Promise<string | null> {
+    if (!id) return null;
+    if (!repos.has(id) && now() - reposReadAt >= RETRY_MAX_MS) {
+      reposReadAt = now();
+      const r = await cloud(c, 'GET', '/bootstrap', undefined, MAX_BOOTSTRAP_BYTES);
+      if (r?.status === 200 && Array.isArray(r.body?.repositories)) {
+        for (const x of r.body.repositories) if (isObj(x) && typeof x.id === 'string' && typeof x.url === 'string') repos.set(x.id, x.url);
+      }
+    }
+    return repos.get(id) ?? null;
+  }
+
+  async function begin(c: DeviceCredentials, st: SprintState, id: string, l: Live): Promise<SprintRecord | null> {
     if (!l.run) return null;
     const prefix = backlogPrefixOf(l.run);
     if (!prefix) return null; // Its beads check is not done yet.
-    const hits = projects.filter((p) => p.prefix === prefix);
-    if (hits.length !== 1) {
-      once(`project:${id}`, `cloud sprints: sprint ${logSafe(id)} is not shown in the cloud: ${hits.length === 0 ? 'no project' : 'more than one project'} supervised by this device has the prefix of its backlog`);
-      return null;
+    const skip = (why: string): null => { once(`project:${id}:${why}`, `cloud sprints: sprint ${logSafe(id)} is not shown in the cloud: ${why}`); return null; };
+    const samePrefix = projects.filter((p) => p.prefix === prefix);
+    if (samePrefix.length === 0) return skip('no project supervised by this device has the prefix of its backlog');
+    const remote = remoteKey(backlogRemoteOf(l.run) ?? '');
+    if (!remote) return skip('the git repository of its backlog is not known, so it can not be compared with that of the project');
+    const hits: SprintProject[] = [];
+    let unknown = false;
+    for (const p of samePrefix) {
+      const key = remoteKey(await repositoryUrl(c, p.beadsRepositoryId) ?? '');
+      if (!key) unknown = true;
+      else if (key === remote) hits.push(p);
     }
+    if (hits.length === 0) return skip(unknown ? 'the backlog repository of the project with its prefix could not be read from the cloud yet' : 'the project with the prefix of its backlog has another backlog repository');
+    if (hits.length > 1) return skip('more than one project supervised by this device has its backlog');
     const viewId = viewIdOf(c.deviceId, id, l.run.startedAt);
     if (!viewId || !PROJECT_ID_RE.test(hits[0].projectId)) return null;
     return (st.sprints[id] = { viewId, projectId: hits[0].projectId, generation: hits[0].generation, seq: 0 });
@@ -456,13 +527,13 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     l.retryAt = now() + (a.kind === 'retry' && a.afterMs !== undefined ? a.afterMs : step / 2 + random() * (step / 2));
   }
 
-  async function cloud(c: DeviceCredentials, method: string, route: string, body: unknown): Promise<{ status: number; body: Obj | null } | null> {
+  async function cloud(c: DeviceCredentials, method: string, route: string, body: unknown, maxBytes = MAX_REPLY_BYTES): Promise<{ status: number; body: Obj | null } | null> {
     try {
       const res = await deps.fetch(`${c.server}/v1/ws/${encodeURIComponent(c.workspaceId)}${route}`, {
         method, redirect: 'manual', signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS),
-        headers: { Authorization: `Bearer ${c.credential}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        headers: { Authorization: `Bearer ${c.credential}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      const b = await readJsonCapped(res, MAX_REPLY_BYTES);
+      const b = await readJsonCapped(res, maxBytes);
       return { status: res.status, body: isObj(b) ? b : null };
     } catch {
       return null;
@@ -485,15 +556,17 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       return { kind: 'retry', afterMs: 0 };
     }
     once(`${rec.viewId}:${what}:${code}`, `cloud sprints: ${what} of sprint view ${rec.viewId} was not taken (${logSafe(code)}${typeof err.field === 'string' ? `, field ${logSafe(err.field)}` : ''})`);
-    if (r.status === 401) return { kind: 'retry', afterMs: RETRY_MAX_MS };
-    return { kind: 'stop' };
+    // Only the cloud's own word that this device or project is out ends it. Anything
+    // else (a 403 or 404 of a gateway has no code) may pass.
+    if (STOP_CODES.has(code)) return { kind: 'stop' };
+    return { kind: 'retry', ...(r.status === 401 || r.status === 400 ? { afterMs: RETRY_MAX_MS } : {}) };
   }
 
   async function sendRun(c: DeviceCredentials, l: Live, rec: SprintRecord): Promise<Answer> {
-    if (!l.view) return { kind: 'done' };
+    if (!l.view || l.packed === l.built) return { kind: 'done' };
     const packed = packRun(l.view.run, rec.seq + 1, new Date(now()).toISOString());
-    if (!packed) { once(`${rec.viewId}:size`, `cloud sprints: the details of sprint view ${rec.viewId} are too large; only its state is sent`); return { kind: 'done' }; }
-    if (packed.contentHash === l.runHash) return { kind: 'done' };
+    if (!packed) { once(`${rec.viewId}:size`, `cloud sprints: the details of sprint view ${rec.viewId} are too large; only its state is sent`); l.packed = l.built; return { kind: 'done' }; }
+    if (packed.contentHash === l.runHash) { l.packed = l.built; return { kind: 'done' }; }
     // The link of a slower upload is answered 412, an expired one 403: one more link, then a later poll.
     for (let i = 0; i < 2; i++) {
       const r = await cloud(c, 'POST', `/device/projects/${rec.projectId}/sprints/${rec.viewId}/upload-link`, {
@@ -511,6 +584,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
         if (put === 412 || put === 403) continue;
         if (put !== 200) return { kind: 'retry' };
       }
+      l.packed = l.built;
       l.runHash = packed.contentHash;
       l.runBytes = packed.gz.length;
       l.sentRunAt = now();
@@ -543,7 +617,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     const err = isObj(r?.body?.error) ? r.body.error : {};
     if (r?.status === 409 && err.code === 'stale_seq') {
       const stored = [err.seq, r.body?.seq].find((v): v is number => Number.isInteger(v));
-      if (stored === undefined || stored < rec.seq) return { kind: 'stop' };
+      if (stored === undefined || stored < rec.seq) return { kind: 'retry' };
       rec.seq = stored;
       return { kind: 'again' };
     }
@@ -586,7 +660,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   return {
     projects(listNow, seq) {
       try {
-        projects = listNow.map((p) => ({ projectId: p.projectId, generation: p.generation, prefix: p.prefix }));
+        projects = listNow.map((p) => ({ projectId: p.projectId, generation: p.generation, prefix: p.prefix, ...(p.beadsRepositoryId ? { beadsRepositoryId: p.beadsRepositoryId } : {}) }));
         beadsSeq = seq;
         if (state) for (const [id, rec] of Object.entries(state.sprints)) {
           const p = projects.find((x) => x.projectId === rec.projectId);
@@ -606,7 +680,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
 
 /** The run state with the list row's newer status, pause and cost: the row is read four times as often. */
 function withSummary(run: Obj, row: Obj | null, over: boolean): Obj {
-  if (over || !row || typeof row.status !== 'string') return run;
+  if (over || endWordOf(run) || !row || typeof row.status !== 'string') return run;
   const cost = typeof row.cost === 'number' && isObj(run.stats) ? { stats: { ...run.stats, totalCost: row.cost } } : {};
   return { ...run, status: row.status, ...(isObj(row.pause) ? { pause: row.pause } : {}), ...cost };
 }

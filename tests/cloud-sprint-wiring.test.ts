@@ -43,7 +43,8 @@ beforeEach(async () => {
     const url = String(input);
     if (url.startsWith('http://127.0.0.1:')) return real(input, init);
     cloudAsked.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}`);
-    if (url.endsWith('/device/beads')) return new Response(JSON.stringify({ beadsSeq: 1, projects: [{ projectId: 'proj-shop', generation: 1, prefix: 'shop', siblingPrefixes: [], refreshSeq: 0, setup: null }] }));
+    if (url.endsWith('/device/beads')) return new Response(JSON.stringify({ beadsSeq: 1, projects: [{ projectId: 'proj-shop', generation: 1, prefix: 'shop', beadsRepositoryId: 'repo-1', siblingPrefixes: [], refreshSeq: 0, setup: null }] }));
+    if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ repositories: [{ id: 'repo-1', url: 'https://git.example/acme/shop-beads' }] }));
     return new Response('{}', { status: 503 });
   });
 });

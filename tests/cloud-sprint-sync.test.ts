@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { createCloudSprintSync, readEndRecord, type CloudSprintSync, type CloudSprintSyncDeps } from '../src/services/cloud-sprint-sync.js';
+import { createCloudSprintSync, readEndRecord, remoteKey, type CloudSprintSync, type CloudSprintSyncDeps } from '../src/services/cloud-sprint-sync.js';
 import { withSprintViews } from '../src/services/cloud-secret-sync.js';
 import type { CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
@@ -19,7 +19,7 @@ type Obj = Record<string, any>;
 const ID = 'shop-1-abc123';
 const SECRET_URL = 'https://bucket.test/run.json.gz?sig=SIGNATURE-1';
 const creds: DeviceCredentials = { server: 'https://cloud.test', workspaceId: 'ws1', deviceId: 'dev-1', installId: 'i', credential: 'DEVICE-CRED' };
-const SHOP = { projectId: 'proj-shop', generation: 3, prefix: 'shop' };
+const SHOP = { projectId: 'proj-shop', generation: 3, prefix: 'shop', beadsRepositoryId: 'repo-shop' };
 
 let dir: string;
 let stateFile: string;
@@ -35,6 +35,7 @@ let answers: { row: [number, Obj?][]; link: [number, Obj?][]; bucket: number[] }
 let stored: { rows: Obj[]; hash: string | null; files: Obj[] };
 let ends: Record<string, Obj>;
 let online: boolean;
+let repositories: Obj[] | null;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
@@ -63,6 +64,7 @@ const fakeFetch = (async (input: string | URL, init: RequestInit = {}) => {
     if (status === 200) stored.files.push(file); else stored.hash = null;
     return new Response(null, { status });
   }
+  if (url === 'https://cloud.test/v1/ws/ws1/bootstrap') { note('GET bootstrap'); return repositories ? json(200, { repositories }) : json(503, {}); }
   const body = JSON.parse(String(init.body));
   if (url.endsWith('/upload-link')) {
     note('POST link', body);
@@ -100,7 +102,7 @@ async function advance(sync: CloudSprintSync, ms: number): Promise<void> {
   clock = end;
 }
 
-const cloudCalls = () => calls.filter((c) => !c.what.includes('local')).map((c) => c.what);
+const cloudCalls = () => calls.filter((c) => !c.what.includes('local') && c.what !== 'GET bootstrap').map((c) => c.what);
 const localCalls = (p: string) => calls.filter((c) => c.what === `GET local ${p}`).length;
 /** The supervisor lists the sprint as running with this state. */
 function runs(run: Obj = sampleRun(), row: Obj = {}): Obj {
@@ -135,6 +137,7 @@ beforeEach(() => {
   stored = { rows: [], hash: null, files: [] };
   ends = {};
   online = true;
+  repositories = [{ id: 'repo-shop', url: 'git@git.example:Acme/Shop-Beads.git' }, { id: 'repo-app', url: 'https://git.example/acme/shop' }];
 });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -156,7 +159,7 @@ describe('which sprints', () => {
     sync.projects([{ projectId: 'other', generation: 1, prefix: 'other' }, SHOP], 1);
     await advance(sync, 0);
     expect(cloudCalls()).toEqual(['POST link', 'PUT bucket', 'PUT row']);
-    const [link, put, row] = calls.filter((c) => !c.what.includes('local'));
+    const [link, put, row] = calls.filter((c) => !c.what.includes('local') && c.what !== 'GET bootstrap');
     expect(link.body).toMatchObject({ generation: 3, piece: 'run' });
     expect(put.headers).toEqual({ 'Content-Type': 'application/json', 'If-None-Match': '*' });
     expect(row.url).toMatch(new RegExp(`^https://cloud\\.test/v1/ws/ws1/device/projects/proj-shop/sprints/${Date.parse(START)}-[0-9a-f]{24}$`));
@@ -186,6 +189,63 @@ describe('which sprints', () => {
     sync.projects([{ projectId: 'other', generation: 1, prefix: 'other' }], 1);
     await advance(sync, 60_000);
     expect(calls.filter((c) => c.what.includes('/activities/'))).toEqual([]);
+  });
+
+  // A prefix alone is no identity: a fork or a private copy can have the same.
+  const from = (syncRemote: string, repoRemote = '') => { const run = runs(); Object.assign(run.extensions.beadsIdentity.expected, { syncRemote, repoRemote }); };
+  it.each([
+    ['another repository', () => from('git@git.example:jo/private-beads.git', 'https://git.example/acme/shop-beads'), 'has another backlog repository'],
+    ['the same path on another host', () => from('https://other.example/acme/shop-beads'), 'has another backlog repository'],
+    ['only the checkout is known, of another repository', () => from('', 'https://git.example/jo/shop-beads'), 'has another backlog repository'],
+    ['no remote is known', () => from(''), 'is not known'],
+    ['a remote that is no host (a folder)', () => from('file:///srv/shop-beads.git'), 'is not known'],
+    ['the cloud does not tell the repository', () => { runs(); repositories = []; }, 'could not be read from the cloud'],
+    ['the cloud does not answer', () => { runs(); repositories = null; }, 'could not be read from the cloud'],
+  ])('the prefix is right, but %s: nothing is sent, one log line', async (_n, setup, why) => {
+    setup();
+    const sync = make();
+    sync.projects([SHOP], 1);
+    await advance(sync, 14 * 60_000);
+    expect(cloudCalls()).toEqual([]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain(why);
+    expect(calls.filter((c) => c.what === 'GET bootstrap').length).toBeLessThanOrEqual(3);
+    expect(fs.existsSync(stateFile)).toBe(false);
+  });
+
+  it('a project without its repository id (an older cloud) is not matched', async () => {
+    runs();
+    const sync = make();
+    sync.projects([{ projectId: 'proj-shop', generation: 3, prefix: 'shop' }], 1);
+    await advance(sync, 60_000);
+    expect(calls.filter((c) => !c.what.includes('local'))).toEqual([]);
+  });
+
+  it('of two projects with the prefix the one with the repository is taken; the bootstrap is read once', async () => {
+    runs();
+    const sync = make();
+    sync.projects([{ ...SHOP, projectId: 'fork', beadsRepositoryId: 'repo-app' }, SHOP], 1);
+    await advance(sync, 600_000);
+    expect(calls.filter((c) => c.what === 'PUT row').every((c) => c.url.includes('/proj-shop/'))).toBe(true);
+    expect(stored.rows.length).toBeGreaterThan(0);
+    expect(calls.filter((c) => c.what === 'GET bootstrap')).toHaveLength(1);
+  });
+
+  it('the repository could not be read at first: the sprint is shown once it can', async () => {
+    runs();
+    repositories = null;
+    const sync = make();
+    sync.projects([SHOP], 1);
+    await advance(sync, 60_000);
+    repositories = [{ id: 'repo-shop', url: 'https://git.example/acme/shop-beads' }];
+    await advance(sync, 5 * 60_000);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'running' });
+  });
+
+  it('one key for every spelling of a remote; none for a folder', () => {
+    for (const u of ['https://git.example/Acme/Shop.git', 'git+https://jo:pw@git.example/acme/shop/', 'git@git.example:acme/shop.git', 'git.example:acme/shop', 'ssh://git@git.example/acme/shop.git', 'git+ssh://git@git.example:22/acme/shop', 'https://git.example:443/acme/shop']) expect([u, remoteKey(u)]).toEqual([u, 'git.example/acme/shop']);
+    for (const u of ['', 'shop', '/srv/shop.git', 'C:\\srv\\shop', 'C:/srv/shop', 'file:///srv/shop.git', 'git+file:///C:/srv/shop.git']) expect([u, remoteKey(u)]).toEqual([u, null]);
+    expect(remoteKey('ssh://git@git.example:2222/acme/shop')).toBe('git.example:2222/acme/shop');
   });
 
   it('a sprint whose beads check is not done yet is taken as soon as it is', async () => {
@@ -252,6 +312,29 @@ describe('pace', () => {
     expect(n('POST link')).toBeLessThanOrEqual(10);
     expect(n('POST link')).toBeGreaterThan(5);
     expect(localCalls(`/api/sprints/${ID}`)).toBeLessThanOrEqual(10);
+  });
+
+  it('the full state can not be read: asked again after 1, 2, 4 and then every 5 minutes, one log line', async () => {
+    runs();
+    const run = local.runs[ID];
+    delete local.runs[ID];
+    const sync = make();
+    sync.projects([SHOP], 1);
+    await advance(sync, 32 * 60_000);
+    const when = calls.filter((c) => c.what === `GET local /api/sprints/${ID}`).map((c) => (c.at - Date.parse(at(30))) / 60_000);
+    expect(when.slice(0, 6)).toEqual([0, 1, 3, 7, 12, 17]);
+    expect(logs.filter((l) => l.includes('could not be read'))).toHaveLength(1);
+    local.runs[ID] = run;
+    await advance(sync, 5 * 60_000);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'running' });
+  });
+
+  it('a read that fails later: the row goes on from the list', async () => {
+    const sync = await begun();
+    delete local.runs[ID];
+    for (let i = 0; i < 32; i++) { local.rows[0].cost += 1; await advance(sync, 15_000); }
+    expect(localCalls(`/api/sprints/${ID}`)).toBeLessThanOrEqual(4);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'running', cost: { usd: 34.5 } });
   });
 
   it('nothing changed: the texts are not cleaned again', async () => {
@@ -367,6 +450,52 @@ describe('the end', () => {
     if (!listed) local.rows = [];
     await advance(sync, 15_000);
     expect(stored.rows.at(-1)).toMatchObject({ state: 'stopped', endedAt: at(40), now: null });
+  });
+
+  it.each([['the same server', false], ['a restarted server', true]])('no supervisor any more, %s: the final row that waits is still sent', async (_n, restart) => {
+    let sync = await begun();
+    online = false;
+    ended('success');
+    await advance(sync, 60_000);
+    local.up = false;
+    if (restart) { sync.stop(); sync = make({ supervisorPort: () => null }); sync.projects([], 9); }
+    await advance(sync, 60_000);
+    expect(stored.rows).toHaveLength(1);
+    online = true;
+    await advance(sync, 300_000);
+    expect(stored.rows.at(-1)).toMatchObject({ seq: 2, state: 'succeeded', endedAt: at(40) });
+    await advance(sync, 60_000);
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf-8')).sprints).toEqual({});
+  });
+
+  it('it ended while no supervisor answers: the end record is enough', async () => {
+    const sync = await begun();
+    local.up = false;
+    await advance(sync, 60_000);
+    expect(cloudCalls()).toEqual([]);
+    ended('failed');
+    await advance(sync, 15_000);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'failed', endedAt: at(40) });
+  });
+
+  it('the full state says success while the list still says running: succeeded', async () => {
+    const sync = await begun();
+    const run = sampleRun();
+    Object.assign(run, { status: 'success', endedAt: at(40) });
+    local.runs[ID] = { sprintId: ID, live: true, state: run };
+    local.rows[0].cost = 3;
+    await advance(sync, 60_000);
+    expect(stored.rows.find((r) => r.endedAt)).toMatchObject({ state: 'succeeded' });
+    expect(stored.rows.map((r) => r.state)).not.toContain('stopped');
+  });
+
+  it('another service has the port: it is looked up again', async () => {
+    let at0 = 8787;
+    const sync = await begun({ supervisorPort: () => at0, fetch: (async (u: string, i: RequestInit) => (at0 !== 8787 && String(u).includes(':8787/') ? json(200, { hello: 1 }) : fakeFetch(u, i))) as typeof fetch });
+    at0 = 8788;
+    local.rows[0].cost = 44;
+    await advance(sync, 30_000);
+    expect(stored.rows.at(-1)).toMatchObject({ cost: { usd: 44 } });
   });
 
   it('the supervisor does not answer: that is not a crash; the sprint goes on when it is back', async () => {
@@ -508,6 +637,28 @@ describe('answers other than 200', () => {
     sync.projects([SHOP], 2);
     await advance(sync, 60_000);
     expect(stored.rows.length).toBeGreaterThan(1);
+  });
+
+  it.each([['the link', 'link'], ['the row', 'row']] as const)('a 403 or 404 without a code of the cloud on %s of the end: tried again with growing pauses until it is taken', async (_n, where) => {
+    const sync = await begun();
+    ended('success');
+    answers[where] = [[403, { message: 'Forbidden' }], [404, {}], [403, { message: 'Forbidden' }]];
+    await advance(sync, 5 * 60_000);
+    expect(answers[where]).toEqual([]);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('a 403 without a code that stays: at most one attempt every 5 minutes, never given up', async () => {
+    const sync = await begun();
+    ended('success');
+    answers.link = Array.from({ length: 1000 }, () => [403, { message: 'Forbidden' }] as [number, Obj]);
+    await advance(sync, 24 * 3_600_000);
+    const n = cloudCalls().length;
+    expect(n).toBeGreaterThan(200);
+    expect(n).toBeLessThan(310);
+    answers.link = [];
+    await advance(sync, 315_000);
+    expect(stored.rows.at(-1)).toMatchObject({ state: 'succeeded' });
   });
 
   it('400 names an optional field: it is left out, the final row too', async () => {

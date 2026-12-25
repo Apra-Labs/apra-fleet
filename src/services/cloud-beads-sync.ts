@@ -126,6 +126,8 @@ export interface BeadsSetup { mode: string; requestedAt: number; state: string }
 
 export interface DeviceBeadsProject {
   projectId: string;
+  /** The cloud's repository that holds the project's backlog. */
+  beadsRepositoryId?: string;
   /** The supervisor member's cloud id, when device/beads carries it (else the bootstrap is read). */
   supervisorMemberId?: string;
   generation: number;
@@ -310,7 +312,8 @@ function readProject(v: unknown): DeviceBeadsProject | null {
     if (typeof s.mode === 'string' && readSeq(s.requestedAt) !== null && typeof s.state === 'string') setup = { mode: s.mode, requestedAt: s.requestedAt as number, state: s.state };
   }
   const sup = typeof p.supervisorMemberId === 'string' && p.supervisorMemberId.length > 0 && p.supervisorMemberId.length <= 128 ? { supervisorMemberId: p.supervisorMemberId } : {};
-  return { projectId: p.projectId, ...sup, generation: p.generation, prefix: p.prefix, siblingPrefixes: siblings, refreshSeq, setup };
+  const repo = typeof p.beadsRepositoryId === 'string' && PROJECT_ID_RE.test(p.beadsRepositoryId) ? { beadsRepositoryId: p.beadsRepositoryId } : {};
+  return { projectId: p.projectId, ...sup, ...repo, generation: p.generation, prefix: p.prefix, siblingPrefixes: siblings, refreshSeq, setup };
 }
 
 type UploadOutcome =
