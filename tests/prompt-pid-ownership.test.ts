@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Agent } from '../src/types.js';
 
 /** One process on the fake member; `end` closes its channel (SSH) or child (local). */
-interface Proc { command: string; pid?: number; ended: boolean; report(pid: number): void; error(): void; end(code: number, stdout?: string): void }
+interface Proc { command: string; pid?: number; ended: boolean; report(pid: number): void; print(text: string): void; error(): void; end(code: number, stdout?: string): void }
 
 const member = vi.hoisted(() => ({
   procs: [] as any[],
@@ -138,6 +138,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
         command,
         ended: false,
         report(pid) { this.pid = pid; out.emit('data', Buffer.from(`FLEET_PID:${pid}\n`)); },
+        print(text) { out.emit('data', Buffer.from(text)); },
         error() { ch.emit('error', new Error('channel broke')); },
         end(code, stdout) {
           if (this.ended) return;
@@ -288,6 +289,26 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     await tick();
     expect(cancel.signal.aborted).toBe(true);
     expect(member.kills).toEqual([]);
+  });
+
+  it.each([
+    ['in the middle of a line', ['partFLEET_PID:2001\n', 'ial\n']],
+    ['split across chunks', ['partFLEET', '_PID:20', '01\n', 'ial\n']],
+  ])('a pid marker %s is captured and never shown', async (_name, chunks) => {
+    const cmd = await startCommand({ signal: new AbortController().signal });
+    for (const c of chunks) cmd.proc.print(c);
+    cmd.proc.pid = COMMAND;
+    cmd.proc.end(0);
+    const text = resultText(await cmd.result as any);
+    expect(text).toContain('partial');
+    expect(text).not.toContain('FLEET_PID');
+
+    // The captured pid is what a timeout kills on the member.
+    const timed = executeCommand({ member_id: agent.id, command: 'echo user-command', timeout_s: 0.3 } as any);
+    const proc = await waitProc('user-command', 1);
+    for (const c of chunks.slice(0, -1)) proc.print(c);
+    await timed;
+    if (kind === 'ssh') await vi.waitFor(() => expect(killed(COMMAND)).toBe(true));
   });
 
   it('a command that times out during the prompt kills its own process only', async () => {
