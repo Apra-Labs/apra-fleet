@@ -542,6 +542,9 @@ async function startHttpServer() {
       url: handle.url,
       version: serverVersion,
       startedAt: new Date().toISOString(),
+      // kb_* and code_* tools accept repo_folder (kb-repo-folder-input.ts);
+      // a session plugin reads this instead of guessing from the version.
+      kb_repo_folder: true,
     }),
   );
 

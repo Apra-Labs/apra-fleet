@@ -4,6 +4,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 import { FULL_TOOL_SCOPE, isToolInScope, runWithSessionMember, scopeHasKbMaintainer, scopeIsEngineOrigin, scopeMemberId, type ToolScope } from './tool-scope.js';
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
+import { isRepoFolderTool, requestedRepoFolder, withoutRepoFolder } from './knowledge/kb-repo-folder-input.js';
 import { SessionRootsCache } from './session-roots.js';
 import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
@@ -267,6 +268,13 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // with a typed error before the handler runs, so an upgraded server
       // never silently re-points an old caller at a different KB.
       if (toolName.startsWith('kb_')) assertNoRemovedKbScopeKeys(toolName, input);
+      // repo_folder (kb-repo-folder-input.ts): refused from a member session
+      // and on a kb_* tool that does not support it; otherwise carried in the
+      // call context, and the handler gets the input without it so no handler
+      // can forward it. The error and call logs keep the original input.
+      const isScopedTool = toolName.startsWith('kb_') || toolName.startsWith('code_');
+      const repoFolder = isScopedTool ? requestedRepoFolder(toolName, input, sessionMemberId !== undefined) : undefined;
+      const handlerInput = isScopedTool ? withoutRepoFolder(input) : input;
       // Every handler can read the calling session's member id: on the extra
       // (extra.sessionMemberId) and, for code further down the call chain,
       // via getSessionMemberId() (src/services/tool-scope.ts). Undefined for a
@@ -294,7 +302,9 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         // engine-origin session runs with usage counting off
         // (src/services/knowledge/kb-usage-counting.ts).
         raw = await runWithUsageCounting(!engineOrigin, () =>
-          runWithSessionMember(sessionMemberId, () => handler(input, scopedExtra), { kbMaintainer, roots }));
+          runWithSessionMember(sessionMemberId, () => handler(handlerInput, scopedExtra), {
+            kbMaintainer, roots, repoFolder, repoFolderSupported: isRepoFolderTool(toolName),
+          }));
       } catch (err) {
         logKb({ error: err });
         // A thrown error carrying machine-readable detail (structuredContent,
