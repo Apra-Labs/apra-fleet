@@ -89,7 +89,7 @@ vi.mock('../src/services/member-secret-env.js', async (importOriginal) => ({
 }));
 
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
-import { addAgent } from '../src/services/registry.js';
+import { addAgent, getAgent } from '../src/services/registry.js';
 import { executePrompt, inFlightAgents, runningDispatches } from '../src/tools/execute-prompt.js';
 import { executeCommand } from '../src/tools/execute-command.js';
 import { stopPrompt } from '../src/tools/stop-prompt.js';
@@ -492,6 +492,31 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       expect(launches()).toBe(2);
     });
 
+    it('leaves the next run alone when the first ended at its time limit and its channel never closed', async () => {
+      const first = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
+      member.unkillable.add(PROMPT); // killed, but its channel stays open
+      (await waitProc('--session-id')).report(PROMPT);
+      expect(reasonOf(await first)).toBe('max_total_time');
+      expect(getStoredPid(agent.id)).toBeUndefined();
+      member.probe = 'DEAD';
+      let pass = () => {};
+      const entered = new Promise<void>((inPreflight) => {
+        member.onPreflight = () => { inPreflight(); return new Promise<void>((r) => { pass = r; }); };
+      });
+      const next = second();
+      await entered;
+      member.onPreflight = async () => {};
+      const third = second();
+      const early = await Promise.race([third, tick().then(tick).then(() => 'launched instead')]);
+      pass();
+      expect(early).toMatchObject({ structuredContent: { reason: 'busy' } });
+      const proc = await waitProc('--session-id', 1);
+      proc.end(0, reply('next done'));
+      expect(resultText(await next as any)).toContain('next done');
+      // Output re-armed the inactivity timer of the first run's open channel (0.3 s).
+      await new Promise((r) => setTimeout(r, 400));
+    });
+
     it('takes over for good: the old run launches nothing after the new one has ended', async () => {
       const first = await startPrompt();
       member.unkillable.add(PROMPT);
@@ -536,6 +561,24 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
         expect(member.kills).toEqual([]);
         third.proc.end(0, reply('third done'));
         expect(resultText(await third.result as any)).toContain('third done');
+      });
+
+      it('the first run ends and nobody takes the member: the caller is accepted, and resumes the session that run stored', async () => {
+        const first = await startPrompt();
+        first.proc.report(PROMPT);
+        const late = executePrompt({ member_id: agent.id, prompt: 'second', resume: true, timeout_s: 60 });
+        await waitHeld(1);
+        const sid = /--session-id "([^"]+)"/.exec(first.proc.command)![1];
+        first.proc.end(0, JSON.stringify({ type: 'result', result: 'first done', session_id: sid }));
+        await first.result;
+        expect(getAgent(agent.id)!.sessionId).toBe(sid);
+        member.probe = 'DEAD';
+        release();
+        const next = await waitProc(`--resume "${sid}"`);
+        next.end(0, JSON.stringify({ type: 'result', result: 'second done', session_id: sid }));
+        expect(resultText(await late as any)).toContain('second done');
+        expect(member.kills).toEqual([]);
+        expect(inFlightAgents.has(agent.id)).toBe(false);
       });
 
       it('the first run retries: the retry is not killed', async () => {
