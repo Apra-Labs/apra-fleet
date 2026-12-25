@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { KB_REMOVED_SCOPE_KEYS_SHAPE } from '../services/knowledge/kb-removed-scope-keys.js';
 import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
-import { computeFileHash } from '../services/knowledge/kb-service.js';
-import { getSelfKbProviders, memberOwnerTag, type KbAnchor } from '../services/knowledge/kb-self.js';
+import { computeFileHash, computeFileHashBatch } from '../services/knowledge/kb-service.js';
+import { getSelfKbProviders, memberOwnerTag, resolveKbAnchor, type KbAnchor } from '../services/knowledge/kb-self.js';
+import { getRequestedRepoFolder } from '../services/tool-scope.js';
 import { validateFilePaths } from '../services/knowledge/path-validation.js';
 import { memberLacksKbMaintainer } from '../services/knowledge/kb-maintainer-grant.js';
 import { isSqliteProject } from '../services/knowledge/require-sqlite-project.js';
@@ -61,7 +62,12 @@ export async function kbCapture(input: KbCaptureInput, anchor?: KbAnchor): Promi
   let content_hash_type: 'git' | 'sha256' = 'sha256';
 
   if (input.type === 'context-cache' && input.source_file) {
-    const result = await computeFileHash(input.source_file);
+    // A call that passed repo_folder hashes source_file inside the repository it
+    // resolved (the same anchor kb_context hashes against), not the server's
+    // process cwd. A call without it keeps hashing exactly as before.
+    const result = getRequestedRepoFolder() !== undefined
+      ? (await computeFileHashBatch([input.source_file], { cwd: resolveKbAnchor(anchor).folder }))[input.source_file]
+      : await computeFileHash(input.source_file);
     if (result) {
       content_hash = result.hash;
       content_hash_type = result.type;
