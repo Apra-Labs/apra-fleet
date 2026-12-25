@@ -22,7 +22,7 @@ import {
   type CloudSecretSyncHandle,
 } from '../src/services/cloud-secret-sync.js';
 import { defaultMemberFolder } from '../src/services/cloud-device.js';
-import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, type DeviceUploader } from '../src/services/cloud-device-upload.js';
+import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, readDeviceWriteLock, unlockHolds, type DeviceUploader } from '../src/services/cloud-device-upload.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { readUploadState, writeUploadState, emptyUploadState } from '../src/services/cloud-upload-state.js';
 import {
@@ -303,6 +303,105 @@ describe('a secret that backs a git credential stays local', () => {
     expect(secretWrites()).toHaveLength(0);
     expect(localNames()).toContain('DEPLOY_KEY');
     expect(logs.join('\n')).toContain('secrets stay local this pass: the member list could not be read');
+  });
+});
+
+describe('a secret value is never sent to a workspace that is not known to be unlocked', () => {
+  // Every request of the pass, so a value anywhere (a URL, a header, a body) is seen.
+  let sent: string[];
+  const spy = (): DeviceUploader => uploader({ fetch: (async (u: string, i?: RequestInit) => { sent.push(`${i?.method} ${u} ${JSON.stringify(i?.headers)} ${String(i?.body ?? '')}`); return globalThis.fetch(u, i); }) as typeof fetch });
+  const valueSends = () => sent.filter((x) => x.includes(MARK));
+  beforeEach(() => { sent = []; });
+
+  it.each([
+    ['locked', { unlocked: false, until: null }, 'the workspace is locked'],
+    ['the field is missing (a cloud that does not report the lock)', 'absent', 'the cloud does not say whether the workspace is unlocked'],
+    ['until has passed', { unlocked: true, until: 1 }, 'the workspace is locked'],
+    ['until is not a number', { unlocked: true, until: 'soon' }, 'the cloud does not say whether the workspace is unlocked'],
+    ['unlocked is not a boolean', { unlocked: 'yes', until: null }, 'the cloud does not say whether the workspace is unlocked'],
+  ])('%s: no request carries the value, nothing is recorded as sent, one log line', async (_n, lock, line) => {
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    credentialSet('B_KEY', VALUE, true, 'allow');
+    cloud.setReportedLock(lock);
+    await start(spy());
+    await handle!.pull();
+    expect(valueSends()).toEqual([]);
+    expect(secretWrites()).toEqual([]);
+    expect(localNames()).toEqual(expect.arrayContaining(['A_KEY', 'B_KEY']));
+    // Not sent, so not a lost reply: a later same-named secret of someone else is not taken for this upload.
+    expect(readUploadState(stateFile).secrets.pending).toEqual({});
+    expect(logs.filter((l) => l.includes(line))).toHaveLength(1);
+    // Read once in each pass that has a value to send.
+    expect(cloud.hits.bootstrap).toBe(2);
+    cloud.setReportedLock({ unlocked: true, until: Date.now() + 60_000 });
+    await handle!.pull();
+    expect(cloudNamed('A_KEY')).toHaveLength(1);
+    expect(localNames()).not.toContain('A_KEY');
+  });
+
+  it('a rotation (PATCH) is held back too, and goes up after the unlock', async () => {
+    credentialSet('ROT', VALUE, true, 'allow');
+    await start(spy());
+    const id = cloudNamed('ROT')[0].id;
+    await new Promise((r) => setTimeout(r, 5));
+    credentialSet('ROT', `${VALUE}-2`, true, 'allow');
+    sent = [];
+    cloud.setLocked(true);
+    await handle!.pull();
+    expect(valueSends()).toEqual([]);
+    expect(cloud.secrets.get(id)!.value).toBe(VALUE);
+    expect(localNames()).toContain('ROT');
+    cloud.setLocked(false);
+    await handle!.pull();
+    expect(cloud.secrets.get(id)!.value).toBe(`${VALUE}-2`);
+  });
+
+  it('a secret that never went up locked is not taken over when someone else makes an equal one', async () => {
+    credentialSet('SAME', VALUE, true, 'allow');
+    cloud.setLocked(true);
+    await start(spy());
+    cloud.secrets.set('theirs', { id: 'theirs', name: 'SAME', kind: 'static', valueVersion: 1, value: VALUE, updatedAt: Date.now(), expiresAt: null, networkPolicy: 'allow' });
+    cloud.setLocked(false);
+    await handle!.pull();
+    expect(readUploadState(stateFile).secrets.uploaded.theirs?.own).not.toBe(true);
+    expect(cloud.secrets.get('theirs')!.value).toBe(VALUE);
+  });
+
+  it('bootstrap unreadable: nothing is sent, said once; 429 ends the pass as throttled', async () => {
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    cloud.faults.push({ route: 'bootstrap', mode: 'oversize' });
+    await start(spy());
+    expect(valueSends()).toEqual([]);
+    expect(logs.filter((l) => l.includes('could not read whether the workspace is unlocked'))).toHaveLength(1);
+    cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 429, code: 'throttled' });
+    await handle!.pull();
+    expect(valueSends()).toEqual([]);
+    expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
+  });
+
+  it('a workspace locked right after the read: the cloud refuses the write (403) and everything stays', async () => {
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    cloud.onBootstrapRead(() => cloud.setLocked(true));
+    await start(spy());
+    expect(secretWrites()).toHaveLength(1);
+    expect(localNames()).toContain('A_KEY');
+    expect(logs.filter((l) => l.includes('workspace is locked'))).toHaveLength(1);
+  });
+
+  it('the end of the unlock is measured by the cloud clock; the device clock only without serverTime', () => {
+    const at = (serverTime: unknown, until: unknown) => readDeviceWriteLock({ workspace: { deviceWrites: { unlocked: true, until } }, serverTime }, 100);
+    // The device clock (5) is far behind: 1000 ms later the cloud is past the end.
+    expect(unlockHolds(at(10_000, 11_000), 600, 5)).toBe(true);
+    expect(unlockHolds(at(10_000, 11_000), 1100, 5)).toBe(false);
+    expect(unlockHolds(at(undefined, 11_000), 0, 10_999)).toBe(true);
+    expect(unlockHolds(at(undefined, 11_000), 0, 11_000)).toBe(false);
+    expect(unlockHolds(at(10_000, null), 1e12, 1e15)).toBe(true);
+  });
+
+  it('a pass without a value to send does not read the lock', async () => {
+    await start(spy());
+    await handle!.pull();
+    expect(cloud.hits.bootstrap).toBe(0);
   });
 });
 

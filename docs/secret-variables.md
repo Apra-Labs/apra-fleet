@@ -243,8 +243,10 @@ the switch off, is not affected by any failure in the cloud code.
 
 With the same two conditions, the server also uploads this device's local secrets, members and
 repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull; a locked workspace refuses the first write, everything stays local, and
-the next pull tries again.
+It tries after each pull; while the workspace is locked everything stays local, and the next pull
+tries again. A secret value is never sent to a locked workspace: each pass that has one to send
+first reads from the workspace whether it is unlocked and until when. If the cloud does not say,
+or it cannot be read, that counts as locked and the fleet log says so once.
 
 - Persistent static secrets upload with their network policy, allowed members and expiry. The
   local copy is then removed, but only after the cloud copy was read back by its id and matched,
