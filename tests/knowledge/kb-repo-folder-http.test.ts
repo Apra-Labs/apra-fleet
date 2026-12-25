@@ -16,7 +16,8 @@ import { addAgent } from '../../src/services/registry.js';
 import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { withoutRepoFolder, REPO_FOLDER_TOOLS } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
-import { FLEET_DIR, LOG_FILE_PATH } from '../../src/paths.js';
+import { FLEET_DIR } from '../../src/paths.js';
+import { getActiveLogFile } from '../../src/utils/log-helpers.js';
 import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
@@ -123,7 +124,9 @@ interface CallOutcome { isError: boolean; text: string }
 
 async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<CallOutcome> {
   const result = await client.callTool({ name, arguments: args });
-  const text = ((result.content as Array<{ text?: string }>) ?? []).map(c => c.text ?? '').join('\n');
+  // The Repository reply line is an extra text item after the result (asserted in its own rows).
+  const text = ((result.content as Array<{ text?: string }>) ?? []).map(c => c.text ?? '').filter(t => !t.startsWith('Repository:')).join('
+');
   return { isError: result.isError === true, text };
 }
 
@@ -527,9 +530,11 @@ describe('the Repository reply line and the kb call log line', { timeout: GIT_HE
   });
 });
 
-/** The msg of the kb_call line of the call whose query held `marker`, read from the real server log file. */
+/** The msg of the kb_call line of the call whose query held `marker`, read from the real server log file (logs/fleet-<pid>.log). */
 function kbCallLogLine(marker: string): string {
-  const lines = fs.readFileSync(LOG_FILE_PATH, 'utf-8').split('\n').filter(l => l.includes('"tag":"kb_call"') && l.includes(marker));
+  const logFile = getActiveLogFile();
+  expect(logFile, 'the server has no open log file').not.toBeNull();
+  const lines = fs.readFileSync(logFile as string, 'utf-8').split('\n').filter(l => l.includes('"tag":"kb_call"') && l.includes(marker));
   expect(lines, `no kb_call log line mentions ${marker}`).toHaveLength(1);
   return (JSON.parse(lines[0]) as { msg: string }).msg;
 }
