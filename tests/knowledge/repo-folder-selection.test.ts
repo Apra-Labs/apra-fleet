@@ -296,3 +296,76 @@ describe('kb (self) and code (self) resolution with a requested folder',{ timeou
     expect(seen.kb.folder).toBe(path.join(scratch, 'member-work'));
   });
 });
+
+describe('selectRepoFolder: the folder and its top level must be one repository', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('a repository inside another whose core.worktree points at the containing one is refused and names both folders', () => {
+    // The opened folder holds outer, so outer is strictly inside it: only the
+    // git directory tells the nested repository apart from outer.
+    const opened = mkdir(path.join(scratch, 'cw-nested-opened'));
+    const outer = gitRepo(path.join(opened, 'outer'), 'https://example.test/cw-outer.git', true);
+    const inner = gitRepo(path.join(outer, 'inner'), 'https://example.test/cw-inner.git');
+    git(inner, 'config', 'core.worktree', outer);
+    expect(real(git(inner, 'rev-parse', '--show-toplevel'))).toBe(real(outer));
+
+    for (const requested of [path.join('outer', 'inner'), inner]) {
+      const err = errorOf(() => selectRepoFolder([opened], requested));
+      expect(err.code, requested).toBe('E-REPO-FOLDER-INVALID');
+      expect(err.message, requested).toContain(real(inner));
+      expect(err.message, requested).toContain(real(outer));
+      expect(err.message, requested).toMatch(/different repositories/);
+    }
+    // outer itself is still answered from outer.
+    expect(selectRepoFolder([opened], 'outer')).toBe(real(outer));
+  });
+
+  it('a subfolder, a linked worktree, an initialised submodule and a child of an origin-less parent are accepted, also from a subfolder', () => {
+    const opened = mkdir(path.join(scratch, 'one-repo-opened'));
+    // Plain subfolder of a repository.
+    const plainRepo = gitRepo(path.join(opened, 'plain-repo'), 'https://example.test/plain-repo.git', true);
+    mkdir(path.join(plainRepo, 'a', 'b'));
+    // Linked worktree (its git directory is under plain-repo/.git/worktrees).
+    const worktree = path.join(opened, 'plain-repo-wt');
+    git(plainRepo, 'worktree', 'add', '-q', worktree);
+    mkdir(path.join(worktree, 'extra'));
+    // Initialised submodule, added from a local repository.
+    const superRepo = gitRepo(path.join(opened, 'super'), 'https://example.test/super.git', true);
+    git(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', plainRepo, 'sub');
+    mkdir(path.join(superRepo, 'sub', 'extra'));
+    // Child repository of an origin-less parent.
+    const nest = gitRepo(path.join(opened, 'origin-less'));
+    const child = gitRepo(path.join(nest, 'child'), 'https://example.test/child.git');
+    mkdir(path.join(child, 'extra'));
+
+    const cases: Array<[string[], string, string]> = [
+      [[opened], path.join('plain-repo', 'a', 'b'), plainRepo],
+      [[opened], 'plain-repo-wt', worktree],
+      [[opened], path.join('plain-repo-wt', 'extra'), worktree],
+      [[superRepo], 'sub', path.join(superRepo, 'sub')],
+      [[superRepo], path.join('sub', 'extra'), path.join(superRepo, 'sub')],
+      [[nest], 'child', child],
+      [[nest], path.join('child', 'extra'), child],
+    ];
+    for (const [roots, requested, expected] of cases) {
+      expect(selectRepoFolder(roots, requested), requested).toBe(real(expected));
+    }
+  });
+
+  it('a link in one opened folder leading into another opened folder is refused, and the text says the link leaves its folder', () => {
+    const first = mkdir(path.join(scratch, 'opened-first'));
+    const second = mkdir(path.join(scratch, 'opened-second'));
+    const target = gitRepo(path.join(second, 'target'), 'https://example.test/target.git');
+    const link = path.join(first, 'to-second');
+    fs.symlinkSync(target, link, WIN ? 'junction' : 'dir');
+
+    for (const requested of ['to-second', link]) {
+      const err = errorOf(() => selectRepoFolder([first, second], requested));
+      expect(err.code, requested).toBe('E-REPO-FOLDER-INVALID');
+      expect(err.message, requested).toMatch(/leaves the opened folder it is in/);
+      expect(err.message, requested).toContain(first);
+      expect(err.message, requested).toContain(real(target));
+      expect(err.message, requested).not.toMatch(/outside every folder the client opened/);
+    }
+    // The real path itself is accepted.
+    expect(selectRepoFolder([first, second], target)).toBe(real(target));
+  });
+});
