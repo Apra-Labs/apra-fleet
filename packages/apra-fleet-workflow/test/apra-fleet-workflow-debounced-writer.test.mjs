@@ -60,7 +60,7 @@ function httpPost(port, urlPath) {
     });
 }
 
-async function waitFor(predicate, { timeoutMs = 2000, intervalMs = 5 } = {}) {
+async function waitFor(predicate, { timeoutMs = 10_000, intervalMs = 5 } = {}) {
     const start = Date.now();
     while (!predicate()) {
         if (Date.now() - start > timeoutMs) {

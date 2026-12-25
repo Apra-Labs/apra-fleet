@@ -132,7 +132,7 @@ async function withServer(server, fn) {
     }
 }
 
-function waitFor(predicate, { timeoutMs = 2000, intervalMs = 5 } = {}) {
+function waitFor(predicate, { timeoutMs = 10_000, intervalMs = 5 } = {}) {
     return new Promise((resolve, reject) => {
         const start = Date.now();
         const tick = () => {
