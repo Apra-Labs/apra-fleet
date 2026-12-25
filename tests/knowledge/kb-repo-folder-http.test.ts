@@ -796,10 +796,12 @@ describe('every repo_folder tool answers for the requested repository', { timeou
   }, GIT_HEAVY_TIMEOUT_MS);
 
   const succeedsWithoutIndex = ['kb_query', 'kb_context', 'kb_session_prime', 'kb_capture', 'kb_feedback', 'kb_capabilities', 'code_status'];
-  const needsIndex = ['code_graph', 'code_impact', 'code_query', 'code_context', 'code_map', 'code_flow', 'code_tests', 'code_reindex'];
+  const needsIndex = ['code_graph', 'code_impact', 'code_query', 'code_context', 'code_map', 'code_flow', 'code_tests'];
+  // code_reindex answers without an index but would start a real analyze: its own row below.
+  const startsAnalyze = ['code_reindex'];
 
   it('the test has a case for every tool in REPO_FOLDER_TOOLS', () => {
-    expect([...succeedsWithoutIndex, ...needsIndex].sort()).toEqual([...REPO_FOLDER_TOOLS].sort());
+    expect([...succeedsWithoutIndex, ...needsIndex, ...startsAnalyze].sort()).toEqual([...REPO_FOLDER_TOOLS].sort());
   });
 
   it('the six kb tools and code_status: the JSON item parses and one Repository item names widgets', async () => {
@@ -819,6 +821,20 @@ describe('every repo_folder tool answers for the requested repository', { timeou
       expect(out.isError, `${tool}: ${out.texts.join(' | ')}`).toBe(false);
       expect(() => JSON.parse(out.texts[0]), `${tool}: first item is JSON`).not.toThrow();
       expect(repositoryItems(out), tool).toEqual([REPOSITORY_LINE()]);
+    }
+  });
+
+  it('code_reindex names widgets in its Repository item; npx is made unavailable for the call so no analyze starts', async () => {
+    const client = await connectWithRoots([parent]);
+    const savedPath = process.env.PATH;
+    process.env.PATH = path.join(scratch, 'no-npx-here');
+    try {
+      const out = await callItems(client, 'code_reindex', { repo_folder: 'widgets' });
+      expect(out.isError, out.texts.join(' | ')).toBe(false);
+      expect(JSON.parse(out.texts[0]).outcome).toBe('not-started');
+      expect(repositoryItems(out)).toEqual([REPOSITORY_LINE()]);
+    } finally {
+      process.env.PATH = savedPath;
     }
   });
 
