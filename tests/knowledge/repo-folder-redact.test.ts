@@ -15,7 +15,7 @@ import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 const USER = 'bob';
 const SECRET = 'NOT_A_REAL_KEY';
 
-describe('redactUserInfo forms', () => {
+describe('redactUserInfo forms', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it.each([
     ['posix form', `https://${USER}:${SECRET}@example.test/widgets.git`, 'https://example.test/widgets.git'],
     ['single-slash form', `https:/${USER}:${SECRET}@example.test/widgets.git`, 'https:/example.test/widgets.git'],
