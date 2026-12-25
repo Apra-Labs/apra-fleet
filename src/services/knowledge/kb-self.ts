@@ -374,7 +374,7 @@ export function resolveSelfAnchor(): KbAnchor {
           'E-SELF-NO-REMOTE',
           folder,
           `The requested repository folder '${folder}' has no origin remote, so it has no KB identity (code tools can still use it).`,
-          `Run 'git remote add origin <url>' in '${folder}', or pass the folder of a repository that has an origin remote.`,
+          'Pass the folder of a repository that has an origin remote.',
         );
       }
       return { folder };

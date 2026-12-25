@@ -10,8 +10,9 @@
 //   2. Exactly one candidate must exist as a folder.
 //   3. Compare again with the real paths of root and candidate, so a symlink
 //      or junction leading outside is refused.
-//   4. Take the repository top level. Accept it when it lies strictly inside a
-//      root, or when the requested folder is itself a root; otherwise the
+//   4. Take the repository top level. Refuse it when the real folder is not
+//      inside it (core.worktree pointing elsewhere). Accept it when it lies
+//      strictly inside a root, or when the requested folder is itself a root; otherwise the
 //      folder only belongs to the repository around the root (a plain
 //      subfolder, an empty submodule, a broken .git) and is refused.
 //   5. Return the top level's real path, so every spelling of a folder names
@@ -141,8 +142,9 @@ function realRootsContaining(candidate: Candidate, realFolder: string): string[]
  * Resolve `repoFolder` (absolute, or relative to an opened folder) under the
  * client roots `rootFolders`, and return the real path of the top level of
  * the git repository it names. Throws RepoFolderError E-REPO-FOLDER-INVALID
- * when the folder is outside every root, missing, ambiguous or only part of
- * the repository around a root, and KbSelfError E-SELF-NOT-A-REPO when it is
+ * when the folder is outside every root, missing or a file, ambiguous, outside
+ * its own git top level (core.worktree) or only part of the repository around
+ * a root, and KbSelfError E-SELF-NOT-A-REPO when it is
  * in no git repository.
  */
 export function selectRepoFolder(rootFolders: readonly string[], repoFolder: string): string {
@@ -166,10 +168,19 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
       'E-SELF-NOT-A-REPO',
       realFolder,
       `The requested repository folder '${realFolder}' is not in a git repository.`,
-      `Pass a folder inside a git repository, or run 'git init' in '${realFolder}'.`,
+      'Pass the folder of an existing git repository inside the folder the client opened.',
     );
   }
   const realTop = fs.realpathSync.native(top);
+  if (relativeInside(realTop, realFolder) === null) {
+    // core.worktree can point a repository's top level somewhere else: the
+    // requested folder must never be answered from a different repository.
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-INVALID',
+      `The requested repository folder '${realFolder}' is not inside its git top level '${realTop}' (the repository's core.worktree points elsewhere), so the call would be answered from a different folder than the one requested.`,
+      'Pass the folder of a repository whose work tree contains that folder.',
+    );
+  }
   const strictlyInsideRoot = realRoots.some(root => {
     const rel = relativeInside(root, realTop);
     return rel !== null && rel !== '';
