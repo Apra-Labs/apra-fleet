@@ -779,6 +779,59 @@ describe('refusals raised in the tool wrapper write one kb_call line each', { ti
   });
 });
 
+// Every tool in REPO_FOLDER_TOOLS, called from a session opened in the parent folder:
+// the wrapper names the repository on success even when the handler resolved nothing itself.
+describe('every repo_folder tool answers for the requested repository', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  const configPath = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
+  const REPOSITORY_LINE = () => `Repository: example.test/widgets-${RUN} (${repos.widgets})`;
+
+  beforeAll(() => {
+    // Automatic index builds off: no call below may start an analyze.
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: false } }));
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  afterAll(() => {
+    fs.rmSync(configPath, { force: true });
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  const succeedsWithoutIndex = ['kb_query', 'kb_context', 'kb_session_prime', 'kb_capture', 'kb_feedback', 'kb_capabilities', 'code_status'];
+  const needsIndex = ['code_graph', 'code_impact', 'code_query', 'code_context', 'code_map', 'code_flow', 'code_tests', 'code_reindex'];
+
+  it('the test has a case for every tool in REPO_FOLDER_TOOLS', () => {
+    expect([...succeedsWithoutIndex, ...needsIndex].sort()).toEqual([...REPO_FOLDER_TOOLS].sort());
+  });
+
+  it('the six kb tools and code_status: the JSON item parses and one Repository item names widgets', async () => {
+    const client = await connectWithRoots([parent]);
+    const entryId = await captureId(client, `Guard entry ${RUN}`, 'widgets');
+    const argsOf: Record<string, Record<string, unknown>> = {
+      kb_query: { query: `guard ${RUN}` },
+      kb_context: { files: ['README.md'] },
+      kb_session_prime: {},
+      kb_capture: captureArgs(`Guard capture ${RUN}`),
+      kb_feedback: { id: entryId, reason: 'checked by the repository line guard' },
+      kb_capabilities: {},
+      code_status: {},
+    };
+    for (const tool of succeedsWithoutIndex) {
+      const out = await callItems(client, tool, { ...argsOf[tool], repo_folder: 'widgets' });
+      expect(out.isError, `${tool}: ${out.texts.join(' | ')}`).toBe(false);
+      expect(() => JSON.parse(out.texts[0]), `${tool}: first item is JSON`).not.toThrow();
+      expect(repositoryItems(out), tool).toEqual([REPOSITORY_LINE()]);
+    }
+  });
+
+  it('every other code tool answers for the requested repository: its error names that folder', async () => {
+    const client = await connectWithRoots([parent]);
+    for (const tool of needsIndex) {
+      const out = await call(client, tool, { ...CODE_ARGS[tool], repo_folder: 'widgets' });
+      expect(out.isError, `${tool}: ${out.text}`).toBe(true);
+      expect(out.text, tool).toContain(repos.widgets);
+    }
+  });
+});
+
 describe('a context-cache capture with repo_folder hashes the file inside that repository',{ timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   const CACHED = 'src/ctx-only.ts';
   let ctxRepo = '';
