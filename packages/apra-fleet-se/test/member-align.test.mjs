@@ -197,6 +197,81 @@ describe('real git: two clones on different branches/commits', { skip: gitSuppor
     });
 });
 
+describe('real git: a leftover index lock on a member', { skip: gitSupport.ok ? false : gitSupport.reason }, () => {
+    const align = async (fx, dir, { onSleep = () => {} } = {}) => {
+        const issued = [];
+        const logs = [];
+        const waits = [];
+        const res = await alignMembersToBase({
+            members: ['mA'], baseBranch: BASE, branch: SPRINT, runGit: realRunner(fx.root, { mA: dir }, issued),
+            log: (m) => logs.push(m), sleep: async (ms) => { waits.push(ms); onSleep(); },
+        });
+        return { res, issued, logs, waits };
+    };
+    const lockOf = (fx, dir) => {
+        const lock = path.resolve(dir, gitIn(fx.root, dir, ['rev-parse', '--git-path', 'index.lock']).stdout);
+        fs.writeFileSync(lock, '');
+        return lock;
+    };
+    const fixture = (fn) => async () => {
+        const fx = createGitRepoFixture({ branch: BASE, prefix: 'member-align-lock-' });
+        try { await fn(fx, fx.clonePath); } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+    };
+    const dirtyUp = (dir) => fs.writeFileSync(path.join(dir, 'README.md'), 'wip\n', 'utf-8');
+    const samePath = (message, lock) => {
+        const named = /locked by the file '([^']+)'/.exec(message);
+        assert.ok(named, message);
+        assert.ok(path.isAbsolute(named[1]), named[1]);
+        assert.equal(fs.realpathSync.native(named[1]), fs.realpathSync.native(lock));
+        return message.replace(named[1], '<lock>');
+    };
+
+    test('refused after one 10 s wait and one retry, with the same text with and without uncommitted changes; nothing is deleted', async () => {
+        const texts = [];
+        for (const dirty of [false, true]) {
+            await fixture(async (fx, dir) => {
+                if (dirty) dirtyUp(dir);
+                const lock = lockOf(fx, dir);
+                const { res, waits, logs } = await align(fx, dir);
+                assert.equal(res.ok, false);
+                assert.deepEqual(waits, [10_000]);
+                assert.ok(logs.some((l) => /member 'mA'.*trying again in 10s/.test(l)), logs.join('\n'));
+                texts.push(samePath(res.message, lock));
+                assert.ok(fs.existsSync(lock), 'the lock is not touched');
+                if (dirty) assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf-8'), 'wip\n');
+            })();
+        }
+        assert.equal(texts[0], texts[1]);
+        assert.match(texts[0], /member 'mA'.*make sure that no git process works in that folder on the member, then delete the file and relaunch/);
+    });
+
+    test('a linked worktree: the refusal names the lock in its own git directory', fixture(async (fx, dir) => {
+        const wt = path.join(fx.root, 'linked');
+        assert.ok(gitIn(fx.root, dir, ['worktree', 'add', wt, '-b', 'wt']).ok);
+        dirtyUp(wt);
+        const lock = lockOf(fx, wt);
+        assert.match(lock.replace(/\\/g, '/'), /\.git\/worktrees\//);
+        samePath((await align(fx, wt)).res.message, lock);
+    }));
+
+    test('a git process that finishes during the wait does not stop the launch, and the work is stashed', fixture(async (fx, dir) => {
+        dirtyUp(dir);
+        const lock = lockOf(fx, dir);
+        const { res, waits } = await align(fx, dir, { onSleep: () => fs.rmSync(lock) });
+        assert.equal(res.ok, true, res.message);
+        assert.equal(waits.length, 1);
+        assert.ok(gitIn(fx.root, dir, ['stash', 'list']).stdout.includes(launchAlignStashMessage(SPRINT)));
+    }));
+
+    test('without a lock: no wait and no extra command', fixture(async (fx, dir) => {
+        dirtyUp(dir);
+        const { res, waits, issued } = await align(fx, dir);
+        assert.equal(res.ok, true, res.message);
+        assert.deepEqual(waits, []);
+        assert.ok(!issued.some((c) => /update-index|--git-path/.test(c.cmd)));
+    }));
+});
+
 // ---------------------------------------------------------------------------
 // Fake-runner cases
 // ---------------------------------------------------------------------------
@@ -483,6 +558,33 @@ test('fake runner: a stash failing for another reason reports git stderr and no 
     assert.ok(res.message.includes('Unable to create index.lock: File exists'), res.message);
     assert.ok(!/stash the work on the member by hand/.test(res.message), res.message);
     assert.ok(!res.message.includes('[stderr]'), res.message);
+});
+
+test('fake runner: an index that cannot be locked for another reason is no leftover lock: no wait, the error as before', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd) => (/^git (checkout|update-index)/.test(cmd)
+            ? { ok: false, output: '', error: "fatal: Unable to create '/w/.git/index.lock': Permission denied", unreachable: false } : undefined),
+    });
+    const res = await alignMembersToBase({ members: ['m1'], baseBranch: BASE, branch: SPRINT, runGit, sleep: () => assert.fail('must not wait') });
+    assert.equal(res.ok, false);
+    assert.match(res.message, /Permission denied/);
+    assert.ok(!res.message.includes('delete the file'), res.message);
+});
+
+test('fake runner: conflicted files plus a lock: the same refusal; a path that the shell wrapped is asked from git', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd) => {
+            if (cmd === 'git status --porcelain') return { ok: true, output: 'UU a.txt', error: null };
+            if (cmd === 'git ls-files -u') return { ok: true, output: '100644 abc 1\ta.txt', error: null };
+            if (cmd === 'git add -A') return { ok: false, output: '', error: "git : fatal: Unable to create 'C:/w/a very long folder\n/.git/index.lock': File \nexists.", unreachable: false };
+            if (cmd.includes('--git-path index.lock')) return { ok: true, output: 'C:/w/a very long folder/.git/index.lock\n', error: null };
+            return undefined;
+        },
+    });
+    let waits = 0;
+    const res = await alignMembersToBase({ members: ['m1'], baseBranch: BASE, branch: SPRINT, runGit, sleep: async () => { waits += 1; } });
+    assert.equal(waits, 1);
+    assert.match(res.message, /member 'm1': its git index is locked by the file 'C:\/w\/a very long folder\/\.git\/index\.lock'.*delete the file and relaunch/);
 });
 
 test('fake runner: a failing heal refuses with git stderr, the paths and a workable manual fix', async () => {

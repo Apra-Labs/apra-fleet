@@ -55,6 +55,7 @@ import { launchTierRefusals } from '../../fleet-sprint/tier-eligibility.mjs';
 import { isDeterministicTerminalReason, HISTORY_EVENTS } from './history.mjs';
 import { defaultHasTerminalState } from './watchdog.mjs';
 import { terminalInfoFromState, terminalInfoFromHistory } from './pr-not-opened.mjs';
+import { stopResultFromState } from './stop-child.mjs';
 import { toBeadsSummary } from './beads-identity.mjs';
 import { unpushedBeadsMessage, UNPUSHED_BEADS_REMEDY } from './beads-pushed-check.mjs';
 import { fleetMembersUnavailableReason, fleetMembersStoppedByUserReason } from './fleet-members.mjs';
@@ -1570,7 +1571,8 @@ export function createSprintController(deps = {}) {
     // GET ?full=1 is accepted by the route and returns the same response.
     // Additive terminal fields from a persisted terminal run state: `analysis`
     // ({ text, generatedAt } from the sprint-analysis extension namespace, null
-    // for older runs) and `result` (the run's verdict/status/notes).
+    // for older runs) and `result` (the run's verdict/status/notes). A stopped
+    // run adds `stop`: per member what became of its prompt, and `notEnded`.
     function terminalAnalysisFields(st) {
         if (!st || typeof st !== 'object') return {};
         const ns = st.extensions && typeof st.extensions === 'object' ? st.extensions['sprint-analysis'] : null;
@@ -1578,7 +1580,8 @@ export function createSprintController(deps = {}) {
             ? { text: ns.text, generatedAt: ns.generatedAt ?? null }
             : null;
         const res = st.result && typeof st.result === 'object' ? st.result : null;
-        return { analysis, result: res ? { ...res } : null };
+        const stop = stopResultFromState(st);
+        return { analysis, result: res ? { ...res } : null, ...(stop ? { stop } : {}) };
     }
 
     async function getSprint(id) {
@@ -1651,6 +1654,8 @@ export function createSprintController(deps = {}) {
                 // latest history event's name.
                 ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
                 sprintId: id, live: false, history: events, latest,
+                // A killed sprint has its stop result only here.
+                ...(latest.stop ? { stop: latest.stop } : {}),
                 ...terminalAnalysisFields(persisted),
                 ...(fin && fin.resultStatus ? { resultStatus: fin.resultStatus } : {}),
                 ...(warnings.length > 0 ? { warnings } : {}),

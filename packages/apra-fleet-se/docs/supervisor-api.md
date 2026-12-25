@@ -402,14 +402,21 @@ presenting overlap checks as ground truth. See `docs/architecture.md`
 These are two different operator actions, easy to confuse:
 
 - **`POST /api/sprints/:id/stop`** is COOPERATIVE: it proxies to the still-
-  live child's own `/stop` endpoint and asks it to wind down gracefully. It
+  live child's own `/stop` endpoint and asks it to wind down. The child ends
+  the prompts of this sprint on its members (never a manual prompt or another
+  sprint's), gives its other open fleet calls 10 s to finish and cancels the
+  rest, releases its members and exits, without the failure grace. It
   requires the reservation to still resolve to a reachable port (`409` if
   not); it does NOT release the ledger reservation itself -- that happens
   later, normally, once the child actually exits and the watchdog/spawner
   observe it.
-- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL: it
-  releases both ledger axes immediately regardless of whether the child is
-  still alive, and best-effort SIGKILLs the child if a pid was recorded. Use
+- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL, and
+  is what the dashboard's Stop and Restart buttons call. It first asks the
+  child to stop as above and waits up to 60 s for it to exit. If the child does
+  not answer or exit, it is SIGKILLed (best effort) and the supervisor ends the
+  sprint's prompts itself. Then it releases both ledger axes. The answer
+  therefore can take over a minute; a second request for the same sprint
+  meanwhile joins the first. Use
   this to recover a wedged reservation whose child is
   unresponsive to the cooperative stop, or already gone but never observed
   as released. It records a `force-released` history event and echoes back
@@ -430,6 +437,29 @@ These are two different operator actions, easy to confuse:
   fleet server refused). This is how an older-version holder written as a
   branch name, or a dead sprint launched directly from the CLI, is cleared.
   It is still `404` when neither the ledger nor any member holds the id.
+
+**When a prompt cannot be shown to have ended**, the stop finishes anyway and
+names the member: in the run log, in the `stop` field of `GET
+/api/sprints/:id`, of the `force-released` event and of the force-release
+`audit`, and in a red notice on the dashboard. `stop` is `{ endedAt, members:
+[{ member, outcome, detail }], notEnded: [<member>] }`. Two outcomes count as
+not ended:
+
+- `not_confirmed`: a prompt of this sprint was found and could not be ended
+  (member unreachable, relay member, interactive session). The member may still
+  be working; the fleet server keeps it busy until the prompt ends. Restart asks
+  before it starts the new sprint; on Cancel the notice keeps a button that
+  starts it later with the same values.
+- `unknown`: the fleet server could not tell (it is gone, or older and without
+  this check), so perhaps no prompt was running. Restart goes on.
+
+Nothing new holds the member: a launch is not refused for it.
+
+The `force-released` event also carries `launch` (`branch`, `base`, `goal`,
+`maxCycles`, `dispatchTimeoutS`, `tierPolicy`, `tierOverrides`). When the answer
+of a force-release gets lost, for example to a gateway that gives up before the
+stop is done, the dashboard reads the outcome and these values from `GET
+/api/sprints/:id` and goes on.
 
 ## Stale server-side reservations
 

@@ -403,7 +403,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   if (tools.has('monitor_task')) server.tool('monitor_task', 'Check status of a long-running background task on a cloud member. Optionally stop the cloud instance automatically when the task completes.', monitorTaskSchema.shape, wrapTool('monitor_task', (input) => monitorTask(input as any)));
 
   // Agent Lifecycle
-  if (tools.has('stop_prompt')) server.tool('stop_prompt', 'Kill the active LLM process on a member. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
+  if (tools.has('stop_prompt')) server.tool('stop_prompt', 'Kill the active LLM process on a member. With sprint_id, only a prompt of that sprint. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
 
   // Credential Store
   if (tools.has('credential_store_set')) server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. A new name is stored persistently with network policy allow for all members, like apra-fleet secret --set NAME. On an existing secret only the value changes, plus any field passed explicitly. Returns the name and tier it was stored in. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));

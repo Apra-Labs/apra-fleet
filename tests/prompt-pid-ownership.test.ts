@@ -92,7 +92,7 @@ import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegis
 import { addAgent } from '../src/services/registry.js';
 import { executePrompt, inFlightAgents, runningDispatches } from '../src/tools/execute-prompt.js';
 import { executeCommand } from '../src/tools/execute-command.js';
-import { stopPrompt } from '../src/tools/stop-prompt.js';
+import { stopPrompt, STOP_CONFIRM_MS } from '../src/tools/stop-prompt.js';
 import { memberDetail } from '../src/tools/member-detail.js';
 import { writeStatusline } from '../src/services/statusline.js';
 import { recordKnownSession } from '../src/services/known-sessions.js';
@@ -627,6 +627,129 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     });
   });
 
+  describe('stop_prompt with sprint_id', () => {
+    const startSprintPrompt = async (sprintId: string | undefined, nth = 0) => {
+      const result = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, ...(sprintId ? { sprint_id: sprintId } : {}) } as any);
+      return { result, proc: await waitProc('--session-id', nth) };
+    };
+    const stop = async (sprintId = 'mine') => (await stopPrompt({ member_id: agent.id, sprint_id: sprintId })).structuredContent;
+    beforeEach(() => {
+      // Is a pid still running? Local: signal 0. SSH: the probe on the member.
+      const running = (pid: number) => member.procs.some((p) => p.pid === pid && !p.ended);
+      vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+        if (running(pid)) return true;
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      }) as any);
+      const start = member.start!;
+      member.start = (command, ch) => {
+        const pid = command.includes('kill -0') ? member.procs.find((p) => p.pid && new RegExp(`\\b${p.pid}\\b`).test(command))?.pid : undefined;
+        if (pid !== undefined && !running(pid) && member.probe === 'ALIVE') member.probe = 'DEAD';
+        start(command, ch);
+      };
+    });
+    afterEach(() => { vi.mocked(process.kill).mockRestore(); });
+    /** Local members are killed on this host, not through member.start. */
+    const endWhenKilled = (proc: Proc) => {
+      const timer = setInterval(() => { if (killed(proc.pid!)) { clearInterval(timer); proc.end(137); } }, 5);
+    };
+
+    it('ends the prompt of this sprint and frees the member', async () => {
+      const prompt = await startSprintPrompt('mine');
+      prompt.proc.report(PROMPT);
+      endWhenKilled(prompt.proc);
+      expect(await stop()).toMatchObject({ outcome: 'stopped', pid: PROMPT });
+      expect(killed(PROMPT)).toBe(true);
+      expect(inFlightAgents.has(agent.id)).toBe(false);
+      expect(getStoredPid(agent.id)).toBeUndefined();
+      await prompt.result;
+      expect(await stop()).toMatchObject({ outcome: 'not_running' });
+    });
+
+    it.each([['another sprint', 'other'], ['a manual prompt', undefined]])('leaves %s alone', async (_name, owner) => {
+      const prompt = await startSprintPrompt(owner);
+      prompt.proc.report(PROMPT);
+      expect(await stop()).toMatchObject({ outcome: 'not_running' });
+      expect(member.kills).toEqual([]);
+      expect(getStoredPid(agent.id)).toBe(PROMPT);
+      expect(inFlightAgents.has(agent.id)).toBe(true);
+      prompt.proc.end(0, reply('done'));
+      expect(resultText(await prompt.result as any)).toContain('done');
+    });
+
+    it('a prompt of someone else that begins while this sprint\'s one is being ended is not touched', async () => {
+      const mine = await startSprintPrompt('mine');
+      mine.proc.report(PROMPT);
+      member.hold = /kill -9/;
+      const stopping = stop();
+      // It ends by itself; the member's next prompt begins before the stop is through.
+      mine.proc.end(0, reply('mine done'));
+      await mine.result;
+      const other = await startSprintPrompt('other', 1);
+      other.proc.report(PROMPT_2);
+      release();
+      expect((await stopping).outcome).toBe('stopped');
+      expect(killed(PROMPT_2)).toBe(false);
+      expect(getStoredPid(agent.id)).toBe(PROMPT_2);
+      expect(inFlightAgents.has(agent.id)).toBe(true);
+      other.proc.end(0, reply('other done'));
+      expect(resultText(await other.result as any)).toContain('other done');
+    });
+
+    it('a prompt that survives the kill: not confirmed in a bounded time, and the member stays busy until it ends', async () => {
+      const prompt = await startSprintPrompt('mine');
+      prompt.proc.report(PROMPT);
+      member.unkillable.add(PROMPT);
+      const began = Date.now();
+      const out = await stop();
+      expect(Date.now() - began).toBeLessThan(STOP_CONFIRM_MS + 3000);
+      expect(out).toMatchObject({ outcome: 'not_confirmed', pid: PROMPT });
+      expect(inFlightAgents.has(agent.id)).toBe(true);
+      expect(getStoredPid(agent.id)).toBe(PROMPT);
+      prompt.proc.end(0, reply('late'));
+      await prompt.result;
+      expect(inFlightAgents.has(agent.id)).toBe(false);
+    }, 25_000);
+
+    it.runIf(kind === 'ssh')('a member that cannot be reached: not confirmed, and it stays busy', async () => {
+      const prompt = await startSprintPrompt('mine');
+      prompt.proc.report(PROMPT);
+      // Neither the kill nor the question whether the pid still runs gets an answer.
+      member.hold = /kill -(9|0)/;
+      expect(await stop()).toMatchObject({ outcome: 'not_confirmed', pid: PROMPT });
+      expect(inFlightAgents.has(agent.id)).toBe(true);
+      expect(getStoredPid(agent.id)).toBe(PROMPT);
+      release();
+      prompt.proc.end(0, reply('late'));
+      await prompt.result;
+      expect(inFlightAgents.has(agent.id)).toBe(false);
+    }, 25_000);
+
+    it('a prompt whose pid is not known yet is not started, or killed when the pid arrives', async () => {
+      const prompt = await startSprintPrompt('mine');
+      const stopping = stop();
+      await tick();
+      expect(member.kills).toEqual([]);
+      endWhenKilled(prompt.proc);
+      prompt.proc.report(PROMPT);
+      expect(await stopping).toMatchObject({ outcome: 'stopped', pid: PROMPT });
+      expect(killed(PROMPT)).toBe(true);
+      await prompt.result;
+    });
+
+    it('two stops at once are harmless', async () => {
+      const prompt = await startSprintPrompt('mine');
+      prompt.proc.report(PROMPT);
+      endWhenKilled(prompt.proc);
+      const outcomes = (await Promise.all([stop(), stop()])).map((o) => o.outcome);
+      expect(outcomes).toEqual(['stopped', 'stopped']);
+      await prompt.result;
+    });
+
+    it('says so when the member is not registered', async () => {
+      expect((await stopPrompt({ member_name: 'nobody', sprint_id: 'mine' })).structuredContent.outcome).toBe('member_not_found');
+    });
+  });
+
   it('a failed run leaves no pid behind', async () => {
     const run = await startPrompt();
     run.proc.report(PROMPT);
@@ -656,6 +779,26 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
  * random stops, failed attempts, channels that close late and failed probes.
  * Time is faked and the seed is fixed, so every schedule is repeatable.
  */
+describe('stop_prompt with sprint_id on a relay member', () => {
+  it('says plainly that the prompt cannot be ended, and leaves the member busy', async () => {
+    backupAndResetRegistry();
+    const agent = { ...makeTestAgent({ friendlyName: 'pid-relay' }), agentType: 'relay' } as Agent;
+    addAgent(agent);
+    runningDispatches.set(agent.id, { stopped: false, sprintId: 'mine' });
+    inFlightAgents.add(agent.id);
+    try {
+      const { text, structuredContent } = await stopPrompt({ member_id: agent.id, sprint_id: 'mine' });
+      expect(structuredContent.outcome).toBe('not_confirmed');
+      expect(text).toContain('cannot be ended');
+      expect(inFlightAgents.has(agent.id)).toBe(true);
+    } finally {
+      runningDispatches.delete(agent.id);
+      inFlightAgents.delete(agent.id);
+      restoreRegistry();
+    }
+  });
+});
+
 describe('random schedules of competing callers (ssh member)', () => {
   const SCHEDULES = Number(process.env.PID_SCHEDULES ?? 10);
   interface Cli { pid: number; alive: boolean; stopped: boolean; end(code: number, text?: string): void }

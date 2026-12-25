@@ -378,8 +378,8 @@ start with no login (`loginctl enable-linger <username>`).
    automatically at launch (WIP preserved in a named stash, one `[Align]`
    line per member) -- do not align members by hand. The launch refuses only
    for an unreachable member, differing origin URLs, a base missing on
-   origin, a fetch auth failure or a diverged sprint branch, naming the
-   member, cause and fix. Don't guess a member list -- ask, or default to
+   origin, a fetch auth failure, a diverged sprint branch or a leftover git
+   index lock, naming the member, cause and fix. Don't guess a member list -- ask, or default to
    one.
 
 ## 2. Start a sprint
@@ -462,6 +462,11 @@ PowerShell equivalent:
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8787/api/sprints/<sprintId>/stop -ContentType application/json -Body '{}'
 ```
+
+The sprint ends its running prompts, releases its members and exits, within
+about a minute. Then check `stop.notEnded` in `GET /api/sprints/<sprintId>`: a
+member named there may still be working on the old prompt. Tell the user, and
+check that member before using it again.
 
 ## Relaunch gate
 

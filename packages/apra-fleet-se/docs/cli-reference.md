@@ -85,7 +85,7 @@ argument audit" section specifically for the productize-or-prune decision on
 
 ### Environment variables
 
-- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
+- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes; not used for a sprint that was stopped) -- how
   long the CLI keeps the dashboard alive after a failed sprint so the run can
   still be inspected. `0` skips the wait entirely.
 - `APRA_FLEET_TRANSPORT`, `APRA_FLEET_SERVER_CMD`, `APRA_FLEET_SERVER_BIN`,
@@ -167,7 +167,8 @@ In order, `main()` in `bin/cli.mjs` performs:
     `[Align]` line per member); only what cannot be reconciled (unreachable
     member, differing origin URLs, base missing on origin, fetch auth
     failure, diverged sprint branch) refuses the launch, before any member is
-    moved. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
+    moved. A git index lock that is still there after 10 s also refuses it;
+    the message names the file to delete. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
     topology") then compares `git rev-parse HEAD` across the aligned members.
     Single-member sprints trivially pass.
 

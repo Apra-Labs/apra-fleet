@@ -120,6 +120,8 @@ Callers that set only `timeout_s` behave identically to before (activity-based k
 
 Always call `TaskStop` on the dispatching background agent **after** calling `stop_prompt`.
 
+With `sprint_id`, only a prompt sent with that same id is ended, and the result says whether it was shown to have ended. A stopped fleet-sprint uses this on each of its members before it releases them.
+
 The next `execute_prompt` call after a `stop_prompt` proceeds immediately.
 
 An explicit MCP cancel (Esc) also kills the member process, as does an HTTP server shutdown. A caller disconnect does not: the dispatch continues, bounded as usual, and `member_detail` reports it (`session.detachedDispatch`) -- see [mcp-tools.md](../mcp-tools.md#stop_prompt).

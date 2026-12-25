@@ -108,6 +108,31 @@ function refusal(failures) {
     );
 }
 
+/** How long a git process that still holds the index lock gets to finish. */
+export const INDEX_LOCK_WAIT_MS = 10_000;
+
+/**
+ * The full path of the index lock file that made a git command fail, or null
+ * when the failure has another cause. `git stash push` does not name the lock,
+ * so git is then asked to rewrite its index unchanged, which does name it. The
+ * path always comes from git: a linked worktree has its own.
+ * @param {string|null} error - the failed command's error text
+ * @param {(cmd: string) => Promise<{ ok: boolean, output: string, error: string|null }>} runOnMember
+ */
+async function heldIndexLock(error, runOnMember) {
+    const isLock = (text) => /index\.lock/.test(text || '') && /File\s+exists/i.test(text);
+    let text = error;
+    if (!isLock(text)) {
+        const probe = await runOnMember('git update-index --force-write-index');
+        if (probe.ok || !isLock(probe.error)) return null;
+        text = probe.error;
+    }
+    const named = /'(.*index\.lock)'/.exec(text);
+    if (named) return named[1];
+    const asked = await runOnMember('git rev-parse --path-format=absolute --git-path index.lock');
+    return asked.ok ? firstLine(asked.output) : 'index.lock in its git directory';
+}
+
 /**
  * Describe a failed fetch of `ref` as a cause + fix pair.
  * @param {{ member: string, ref: string, originUrl: string|null, res: any, unreachable: boolean, isBase: boolean }} p
@@ -162,10 +187,11 @@ function describeFetchFailure({ ref, originUrl, res, unreachable, isBase }) {
  *   runGit: (cmd: string, member: string) => Promise<{ ok: boolean, output?: string, error?: string|null, unreachable?: boolean }>,
  *   log?: (msg: string) => void,
  *   maxTransientRetries?: number,
+ *   sleep?: (ms: number) => Promise<void>,
  * }} opts
  * @returns {Promise<{ ok: boolean, message: string, aligned: Array<{ member: string, from: string, to: string, startPoint: string|null, reused: boolean, stash: string|null }>, failures?: Array<{ member: string, cause: string, fix: string }> }>}
  */
-export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1 }) {
+export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
     if (!Array.isArray(members) || members.length === 0) {
         return { ok: true, message: `${ALIGN_LOG_PREFIX} No members to align.`, aligned: [] };
     }
@@ -328,6 +354,31 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     for (const { member, decision, dirty, from } of plans) {
         let stash = null;
         const alreadyAligned = () => aligned.map((a) => a.member).join(', ') || 'none';
+        // A git process that was killed while it wrote the index leaves its lock
+        // file behind. A live one gets a moment to finish; the file is never
+        // deleted here.
+        let indexLock = null;
+        const runWrite = async (cmd) => {
+            const res = await run(cmd, member);
+            if (res.ok || unreachableSeen.has(member)) return res;
+            const lock = await heldIndexLock(res.error, (c) => run(c, member));
+            if (!lock) return res;
+            log(`${ALIGN_LOG_PREFIX} member '${member}': the git index is locked by '${lock}'; trying again in ${INDEX_LOCK_WAIT_MS / 1000}s.`);
+            await sleep(INDEX_LOCK_WAIT_MS);
+            const again = await run(cmd, member);
+            if (!again.ok && !unreachableSeen.has(member)) indexLock = await heldIndexLock(again.error, (c) => run(c, member));
+            return again;
+        };
+        const lockRefusal = () => ({
+            ok: false,
+            aligned,
+            message:
+                `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': its git index is locked by the file '${indexLock}', which is ` +
+                `still there after ${INDEX_LOCK_WAIT_MS / 1000}s; a git process that was ended early can leave it behind` +
+                (stash ? '; its uncommitted work is preserved in stash "' + stash + '"' : '') +
+                ' -- fix: make sure that no git process works in that folder on the member, then delete the file and relaunch. ' +
+                `Members already aligned: ${alreadyAligned()}.`,
+        });
         if (dirty) {
             // An unmerged (conflicted) index makes a plain `git stash push`
             // fail ("needs merge"), so heal it first, exactly as Ensure Sprint
@@ -337,13 +388,14 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
             try {
                 heal = await healUnmergedIndex({
                     command: async (cmd, opts) => {
-                        const r = await run(cmd, opts.member_name);
+                        const r = opts.failSoft ? await run(cmd, opts.member_name) : await runWrite(cmd);
                         if (!r.ok && !opts.failSoft) throw new Error(r.error || 'command failed');
                         return r;
                     },
                     log, member, branch, prefix: ALIGN_LOG_PREFIX, when: 'before launch alignment',
                 });
             } catch (err) {
+                if (indexLock) return lockRefusal();
                 const why = err && err.message ? err.message : String(err);
                 return { ok: false, message: `${why} Members already aligned: ${alreadyAligned()}.`, aligned };
             }
@@ -351,8 +403,9 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
                 stash = heal.stash;
             } else {
                 stash = launchAlignStashMessage(branch);
-                const stashRes = await run(`git stash push -u -m "${stash}"`, member);
+                const stashRes = await runWrite(`git stash push -u -m "${stash}"`);
                 if (!stashRes.ok) {
+                    if (indexLock) { stash = null; return lockRefusal(); }
                     const message =
                         `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': could not preserve its uncommitted work in a ` +
                         `named stash (git: ${gitErrorDetail(stashRes.error)}); its working tree was left untouched -- fix: resolve ` +
@@ -361,8 +414,9 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
                 }
             }
         }
-        const checkout = await run(decision.command, member);
+        const checkout = await runWrite(decision.command);
         if (!checkout.ok) {
+            if (indexLock) return lockRefusal();
             const stashNote = stash ? '; its uncommitted work is preserved in stash "' + stash + '"' : '';
             const message =
                 `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': '${decision.command}' failed (${firstLine(checkout.error)})` +

@@ -687,6 +687,25 @@
  */
 
 /**
+ * @typedef {Object} StopPromptOptions
+ * @property {string} [member_id] - UUID of the member
+ * @property {string} [member_name] - Friendly name of the member
+ * @property {string} [sprint_id] - Stop the running prompt only if its execute_prompt carried this
+ *   sprint_id. A server that does not know the parameter ignores it and stops ANY prompt: check its
+ *   tools/list entry first.
+ */
+
+/**
+ * @typedef {Object} StopPromptStructured
+ * Present only when sprint_id was given.
+ * @property {'stopped'|'not_running'|'not_confirmed'|'member_not_found'} outcome - "stopped": the
+ *   prompt was shown to have ended; "not_running": no prompt of this sprint runs on the member (another
+ *   one is left alone); "not_confirmed": it may still be running and the member stays busy until it ends
+ * @property {string} [detail] - One sentence saying why
+ * @property {number} [pid] - The process that was killed, when known
+ */
+
+/**
  * @typedef {Object} MemberReservationOptions
  * @property {string} [member_id] - UUID of the member
  * @property {string} [member_name] - Friendly name of the member
@@ -1657,6 +1676,16 @@ export class ApraFleet {
             timeoutMs: timeoutMs ?? deriveTimeoutMs(payload),
             signal
         });
+    }
+
+    /**
+     * End the LLM prompt running on a member; with sprint_id, only a prompt of that sprint.
+     * @param {StopPromptOptions & { timeoutMs?: number, signal?: AbortSignal }} options
+     * @returns {Promise<{ content: Array<{type: string, text: string}>, structuredContent?: StopPromptStructured }>}
+     */
+    async stopPrompt(options) {
+        const { timeoutMs, signal, ...payload } = options;
+        return this.mcpClient.callTool('stop_prompt', payload, { timeoutMs, signal });
     }
 
     /**

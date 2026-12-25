@@ -26,6 +26,7 @@ import { StreamableHttpTransport } from '@apralabs/apra-fleet-client/transport';
 import { McpClient } from '@apralabs/apra-fleet-client/client';
 import { withFleetAccessSecret } from '@apralabs/apra-fleet-client/server-resolution';
 import { ApraFleet } from '@apralabs/apra-fleet-client';
+import { endSprintPrompts, STOP_PROMPTS_MS } from '../../fleet-sprint/sprint-stop.mjs';
 
 /**
  * "The fleet member list could not be read" marker, attached to a
@@ -434,6 +435,44 @@ export async function releaseFleetMemberReservation(opts = {}) {
     return structured.ok
         ? { ok: true, outcome: structured.outcome ?? null, output: out.output }
         : { ok: false, outcome: structured.outcome ?? null, error: out.output || out.error || `member_reservation release refused (${structured.outcome})` };
+}
+
+/**
+ * End the prompts a sprint left running on its members (its process was killed,
+ * so it could not do it itself), over a short-lived connection. Only that
+ * sprint's prompts are touched. Never throws, and bounded: whatever could not
+ * be shown to have ended is listed in `notEnded`.
+ * @param {{ members: string[], sprintId: string, resolveConnection: Function, timeoutMs?: number }} opts
+ * @returns {ReturnType<typeof endSprintPrompts>}
+ */
+export async function endFleetSprintPrompts({ members, sprintId, resolveConnection, timeoutMs = STOP_PROMPTS_MS }) {
+    const allUnknown = (detail) => ({
+        endedAt: new Date().toISOString(),
+        members: members.map((member) => ({ member, outcome: 'unknown', detail })),
+        notEnded: [...members],
+    });
+    let transport = null;
+    const run = async () => {
+        try {
+            const connection = await resolveConnection();
+            if (!connection || connection.mode !== 'http') return allUnknown(`no reachable fleet server (${connection && connection.reason})`);
+            transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
+            await transport.start();
+            return await endSprintPrompts({ client: new McpClient(transport), members, sprintId, timeoutMs });
+        } catch (err) {
+            return allUnknown(`the fleet server could not be asked: ${errorText(err)}`);
+        }
+    };
+    let timer;
+    const limit = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(allUnknown('the fleet server did not answer in time')), timeoutMs + 5000);
+    });
+    try {
+        return await Promise.race([run(), limit]);
+    } finally {
+        clearTimeout(timer);
+        if (transport) transport.close().catch(() => { /* best-effort teardown */ });
+    }
 }
 
 /**

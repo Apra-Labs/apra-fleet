@@ -56,6 +56,7 @@ import { readJsonBody, sendJson } from './server.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
 import { withTimestamps } from './log-timestamp.mjs';
 import { verifySprintChild } from './process-identity.mjs';
+import { notEndedWarning } from '../../fleet-sprint/sprint-stop.mjs';
 
 /**
  * Default liveness probe: signal 0 tests for the process's existence without
@@ -138,6 +139,8 @@ export class SprintNotFoundError extends Error {
  *   },
  *   history: { record: (entry: object) => Promise<object> },
  *   isPidAlive?: (pid: number) => boolean,
+ *   stopChild?: (entry: object) => Promise<{ exited: boolean, result: object|null }>,
+ *   endPrompts?: (opts: { members: string[], sprintId: string }) => Promise<object>,
  *   killPid?: (pid: number, identity: { sprintId: string }) => boolean|{ killed: false, refused: string }|Promise<boolean|{ killed: false, refused: string }>,
  *   now?: () => string,
  *   logger?: { log?: Function, error?: Function },
@@ -157,6 +160,11 @@ export function createReconciler(deps = {}) {
     // doc's explanation of why a real kill must be an explicit opt-in, never
     // an accidental default.
     const kill = deps.killPid ?? (() => false);
+    // The sprint process's own cooperative stop (stop-child.mjs), tried before
+    // the kill, and the way to end its prompts after a kill. Absent -> only the
+    // kill, as before them.
+    const stopChild = typeof deps.stopChild === 'function' ? deps.stopChild : null;
+    const endPrompts = typeof deps.endPrompts === 'function' ? deps.endPrompts : null;
     const now = deps.now ?? (() => new Date().toISOString());
     // Optional fleet-server collaborators for force-releasing a holder id that
     // has no ledger entry (see forceReleaseServerOnly). Absent -> such an id
@@ -206,10 +214,22 @@ export function createReconciler(deps = {}) {
         return { released, retained };
     }
 
+    // One stop per sprint at a time: a second one joins the first.
+    const stopping = new Map();
+    function forceRelease(sprintId, audit = {}) {
+        const current = stopping.get(sprintId);
+        if (current) return current;
+        const run = doForceRelease(sprintId, audit).finally(() => stopping.delete(sprintId));
+        stopping.set(sprintId, run);
+        return run;
+    }
+
     /**
-     * Operator force-release of a wedged reservation. apra-fleet-3i3.1: ALSO
-     * kills the reservation's still-live child (if any, via the injected
-     * `killPid`) in the SAME action, before releasing both axes and
+     * Operator force-release of a wedged reservation. A live child is first
+     * asked to stop itself (`stopChild`): it ends its prompts and hands its
+     * members back. If it does not, it is killed (via the injected `killPid`)
+     * and its prompts are ended from here (`endPrompts`) -- after the kill, so
+     * that it cannot start another one. All in the SAME action, before releasing both axes and
      * recording an audit reason -- a kill failure (or no recorded childPid at
      * all) never blocks the release that follows it. Throws
      * SprintNotFoundError for an unknown sprint.
@@ -219,13 +239,14 @@ export function createReconciler(deps = {}) {
      *   recorded as `stoppedBy`; the entry's own `launchedBy` is carried over.
      * @returns {Promise<object>} the recorded history event, plus `childPid`,
      *   `killed` (whether the kill signal was believed to land; null when
-     *   there was no recorded childPid to kill), and (apra-fleet-3i3.3) the
+     *   there was no recorded childPid to kill), `stop` (the prompts' outcome,
+     *   when known), and (apra-fleet-3i3.3) the
      *   released entry's `branch`/`base`/`goal`/`maxCycles`/`dispatchTimeoutS`/
      *   `tierPolicy`/`tierOverrides`
      *   (each `null` when the entry never persisted it -- a pre-3i3.2 legacy
      *   entry, or an omitted launch field)
      */
-    async function forceRelease(sprintId, audit = {}) {
+    async function doForceRelease(sprintId, audit) {
         if (typeof sprintId !== 'string' || sprintId.length === 0) {
             throw new TypeError('forceRelease requires a non-empty sprintId');
         }
@@ -234,11 +255,22 @@ export function createReconciler(deps = {}) {
             return forceReleaseServerOnly(sprintId, audit);
         }
         const childPid = entry.childPid ?? null;
+        let own = null;
+        if (childPid != null && stopChild) {
+            try {
+                own = await stopChild({ ...entry, sprintId });
+            } catch (err) {
+                (logger.warn ?? logger.log)?.(`[reconcile] force-release '${sprintId}': the sprint process did not answer the stop (${err && err.message ? err.message : err}); killing it.`);
+            }
+        }
+        const exited = Boolean(own && own.exited);
         // The kill is told which sprint the pid must still belong to; the
         // real killPid refuses (never kills) a pid it cannot confirm.
         let killed = null;
         let killRefused = null;
-        if (childPid != null) {
+        if (exited) {
+            killed = true; // gone, the same reading killPid gives a pid that already exited
+        } else if (childPid != null) {
             const result = await kill(childPid, { sprintId });
             if (result && typeof result === 'object') {
                 killed = result.killed === true;
@@ -250,6 +282,10 @@ export function createReconciler(deps = {}) {
                 (logger.warn ?? logger.error ?? logger.log)?.(`[reconcile] force-release '${sprintId}': child pid ${childPid} NOT killed: ${killRefused}. The reservation is released anyway.`);
             }
         }
+        let stop = exited ? own.result : null;
+        if (!stop && endPrompts) stop = await endPrompts({ members: entry.members, sprintId });
+        const warning = notEndedWarning(stop);
+        if (warning) (logger.warn ?? logger.error ?? logger.log)?.(`[reconcile] force-release '${sprintId}': ${warning}`);
         // apra-fleet-3i3.3: capture BEFORE release() below deletes the whole
         // entry -- this is the last point these are readable from the ledger.
         const branch = entry.branch ?? null;
@@ -278,6 +314,8 @@ export function createReconciler(deps = {}) {
             // confirmed kill from a failed one (EPERM) or no child at all.
             ...(typeof killed === 'boolean' ? { killed } : {}),
             ...(killRefused ? { killRefused } : {}),
+            ...(stop ? { stop } : {}),
+            launch: { branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy, tierOverrides },
         });
         return { ...recorded, childPid, killed, ...(killRefused ? { killRefused } : {}), branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy, tierOverrides, name: entry.name ?? null };
     }
