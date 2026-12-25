@@ -6,11 +6,15 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { StreamableHttpTransport } from '@apralabs/apra-fleet-client/transport';
+import { McpClient } from '@apralabs/apra-fleet-client/client';
+import { withFleetAccessSecret } from '@apralabs/apra-fleet-client/server-resolution';
+import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { killOwned } from './helpers/owned-pids.mjs';
 
 // Carry-over regression guard (recurrence of an earlier closed fix): the
@@ -18,7 +22,9 @@ import { killOwned } from './helpers/owned-pids.mjs';
 // /api/health and /api/members (valid empty JSON), log no "failed to list
 // fleet members", and bring its backlog member up ready on the first attempt,
 // so an immediate POST /api/sprints is not refused with 503 "fleet member
-// list unavailable" / "backlog member is not ready".
+// list unavailable" / "backlog member is not ready". A launch on a member that
+// is not registered is refused for that reason alone; once the member is
+// registered, the same launch passes all gates.
 //
 // Nothing here is stubbed: a REAL fleet server (dist/index.js, http transport,
 // sandboxed data dir => empty registry) answers list_members through the REAL
@@ -190,12 +196,33 @@ describe(
             // Criterion 2: the backlog member came up ready on the first attempt (no 30s retry).
             await waitFor(() => /\[backlog-member\] (registered|adopted)/.test(sup.output()),
                 `backlog member registered; output:\n${sup.output()}`, T(30000, 6));
-            const launch = await request(supPort, '/api/sprints', 'POST', {
+            const body = {
                 issue: fixture.issues[0].id,
                 branch: 'sprint/wk8e-empty-registry',
                 base: 'main',
                 members: ['dev-a'],
-            });
+            };
+            // With no such member the sprint process would stop at once: refused.
+            const early = await request(supPort, '/api/sprints', 'POST', body);
+            assert.equal(early.status, 409, early.body);
+            assert.deepEqual(JSON.parse(early.body).findings.filter((f) => f.level === 'error').map((f) => [f.code, f.member]),
+                [['member_not_registered', 'dev-a']], early.body);
+
+            // The first member of a fresh install: a clone of a repository with
+            // the base branch, registered with the real server. No LLM.
+            const work = path.join(root, 'dev-a');
+            const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { stdio: 'pipe' });
+            git('init', '-q', '--bare', path.join(root, 'origin.git'));
+            git('init', '-q', work);
+            git('-C', work, 'commit', '-q', '--allow-empty', '-m', 'start');
+            git('-C', work, 'remote', 'add', 'origin', path.join(root, 'origin.git'));
+            git('-C', work, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+            const transport = new StreamableHttpTransport(`http://127.0.0.1:${fleetPort}/mcp`, withFleetAccessSecret({}, sharedEnv));
+            await transport.start();
+            await new ApraFleet(new McpClient(transport)).registerMember({ friendly_name: 'dev-a', member_type: 'local', work_folder: work, llm_provider: 'none' });
+            await transport.close();
+            assert.match((await request(supPort, '/api/members')).body, /"dev-a"/);
+            const launch = await request(supPort, '/api/sprints', 'POST', body);
             // Positive signal: the request passed BOTH hard-pin gates (backlog member
             // ready, fleet list readable) and spawned a sprint child -- 201, not 503.
             // A merely-absent refusal text would also pass if an earlier 4xx fired.
