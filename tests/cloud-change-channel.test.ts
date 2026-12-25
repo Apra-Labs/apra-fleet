@@ -301,13 +301,14 @@ describe('channel health', () => {
 });
 
 describe('ping interval from the heartbeat reply', () => {
-  it('resolves: in range kept, clamped to 60..540 s, absent or non-numeric gives 300 s', () => {
+  it('resolves: in range kept, clamped to 15..540 s, absent or non-numeric gives 300 s', () => {
     expect(PING_INTERVAL_MS).toBe(300_000);
     expect(resolvePingIntervalMs(120)).toBe(120_000);
     expect(resolvePingIntervalMs(60)).toBe(60_000);
     expect(resolvePingIntervalMs(540)).toBe(540_000);
-    expect(resolvePingIntervalMs(5)).toBe(60_000);
-    expect(resolvePingIntervalMs(-1)).toBe(60_000);
+    expect(resolvePingIntervalMs(15)).toBe(15_000);
+    expect(resolvePingIntervalMs(5)).toBe(15_000);
+    expect(resolvePingIntervalMs(-1)).toBe(15_000);
     expect(resolvePingIntervalMs(9999)).toBe(540_000);
     expect(resolvePingIntervalMs(undefined)).toBe(300_000);
     expect(resolvePingIntervalMs(null)).toBe(300_000);
@@ -323,10 +324,10 @@ describe('ping interval from the heartbeat reply', () => {
     handle = startCloudSecretSync(deps({ channels: [f.channel] }));
     await handle.firstPull;
     for (const v of [undefined, 120, 120, 10, 9999, 'fast']) handle.applyAdvert({ pingIntervalSec: v });
-    expect(got).toEqual([120_000, 60_000, 540_000, 300_000]);
+    expect(got).toEqual([120_000, 15_000, 540_000, 300_000]);
     expect(logs.filter((l) => l.includes('ping interval'))).toEqual([
       'cloud secret sync: ping interval is now 120s',
-      'cloud secret sync: ping interval is now 60s',
+      'cloud secret sync: ping interval is now 15s',
       'cloud secret sync: ping interval is now 540s',
       'cloud secret sync: ping interval is now 300s',
     ]);
@@ -360,6 +361,51 @@ describe('ping interval from the heartbeat reply', () => {
     expect(sent).toBe(3);
     expect(handlers).toHaveLength(1);
     ws.stop();
+  });
+
+  it('ws: a pong hands on ordersSeq and its own period; an older pong changes neither', () => {
+    let h: SocketHandlers | null = null;
+    const ws = createWsChannel({
+      gate: { creds: () => creds, isRefused: () => false, refuse: () => {}, credentialChanged: () => {} },
+      log: () => {}, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      openSocket: (_u, _hd, handlers) => { h = handlers; return { send: () => {}, close: () => {} }; },
+    });
+    const hints: unknown[][] = [];
+    const paces: unknown[] = [];
+    ws.onHint((...a) => hints.push(a));
+    ws.onPace!((v) => paces.push(v));
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
+    ws.start();
+    h!.onOpen();
+    for (const m of [{ changeSeq: 1 }, { changeSeq: 1, beadsSeq: 2 }, { changeSeq: 1, beadsSeq: 2, ordersSeq: 3, pingIntervalSec: 15 }, { changeSeq: 1, ordersSeq: 0 }]) h!.onMessage(JSON.stringify({ type: 'pong', ...m }));
+    h!.onMessage(JSON.stringify({ type: 'cmd', ordersSeq: 9, pingIntervalSec: 20 }));
+    expect(hints).toEqual([[1], [1, 2], [1, 2, 3], [1, undefined, 0]]);
+    expect(paces).toEqual([15]);
+    ws.stop();
+  });
+
+  it('the period of a pong counts from then on (clamped); ordersSeq goes to the orders only, every time, and never pulls', async () => {
+    const f = fakeChannel();
+    const got: number[] = [];
+    let pace: (v: unknown) => void = () => {};
+    let hint: (...a: unknown[]) => void = () => {};
+    const markers: unknown[] = [];
+    f.channel.setPingIntervalMs = (ms) => { got.push(ms); return true; };
+    f.channel.onPace = (cb) => { pace = cb; };
+    f.channel.onHint = (cb) => { hint = cb as never; };
+    let ended = 0;
+    handle = startCloudSecretSync(deps({ channels: [f.channel], orders: { marker: (v) => { markers.push(v); }, stop: () => { ended++; } } }));
+    await handle.firstPull;
+    const pulls = cloud.hits.manifest;
+    pace(15); pace(3); pace(60); pace(60);
+    expect(got).toEqual([15_000, 60_000]);
+    hint(cloud.changeSeq(), undefined, 5); hint(cloud.changeSeq(), 1, 5); hint(cloud.changeSeq(), 1); hint(cloud.changeSeq());
+    expect(markers).toEqual([5, 5]);
+    await settle();
+    expect(cloud.hits.manifest).toBe(pulls);
+    handle.stop();
+    pace(120); hint(1, 1, 6);
+    expect([got.length, markers.length, ended]).toEqual([2, 2, 1]);
   });
 
   it('ws: a period that changes at every heartbeat (2 min) still pings', async () => {

@@ -37,6 +37,13 @@
  *    normalise), so a signature is malleable: nothing may ever be keyed on
  *    the signature bytes; replay is keyed on the signed nonce.
  *
+ * Sprint orders (contract "Sprint orders") are verified by verifyOrder: the
+ * same checks and codes in the same order, but issuedBy is required (part of
+ * malformed), each cmd has its own lifetime, only ORDER_REGISTRY is looked at,
+ * and the nonce is only looked up: it counts as used when the order is
+ * applied. The two registries never mix, so a live command is never taken as
+ * an order, nor an order as a live command.
+ *
  * Logging: never the args or the signature; only the refusal code, the
  * requestId and the cmd (sanitised, since they are untrusted until verified).
  */
@@ -70,6 +77,11 @@ export interface CommandBody {
   nonce: string;
   kid: string;
 }
+
+/** Who gave a sprint order. */
+export type OrderIssuer = { type: 'user' } | { type: 'device'; deviceId: string };
+export type OrderCmd = 'startSprint' | 'stopSprint';
+export type OrderBody = CommandBody & { cmd: OrderCmd; issuedBy: OrderIssuer };
 
 export type RefusalCode =
   | 'malformed'
@@ -218,7 +230,8 @@ export function commandIdOf(body: { workspaceId?: unknown; projectId?: unknown; 
   return out;
 }
 
-export interface CommandVerifierDeps {
+/** What both kinds of signed payload are checked against. */
+interface VerifyBase {
   /** The device's current key set (pinned at join, replaced by bootstrap). Read on every verify. */
   keys(): CommandKey[];
   workspaceId: string;
@@ -226,6 +239,77 @@ export interface CommandVerifierDeps {
   /** projectId -> the supervisor generation this device holds (the projects it supervises). */
   supervised(): Record<string, number>;
   now(): number;
+}
+
+interface VerifySpec {
+  nonces: Pick<NonceStore, 'available' | 'has'>;
+  commands: CommandRegistry;
+  /** Longest expiresAt - issuedAt for a cmd. */
+  maxLifetimeMs(cmd: unknown): number;
+  /** An order names who gave it. */
+  issuer: boolean;
+}
+
+type Inner = { ok: true; command: CommandBody } | { ok: false; code: RefusalCode; refreshable?: boolean; field?: string };
+
+const isIssuer = (v: unknown): v is OrderIssuer => {
+  if (!isObj(v)) return false;
+  const n = Object.keys(v).length;
+  return (v.type === 'user' && n === 1) || (v.type === 'device' && n === 2 && typeof v.deviceId === 'string' && v.deviceId.length > 0);
+};
+
+/** Every check of the contract, in its order; records nothing. */
+function verifySigned(payload: unknown, msgId: unknown, deps: VerifyBase, spec: VerifySpec): Inner {
+  const refuse = (code: RefusalCode): Inner => ({ ok: false, code });
+  if (!isObj(payload) || !isObj(payload.body) || typeof payload.sig !== 'string' || typeof payload.kid !== 'string') return refuse('malformed');
+  const raw = payload.body;
+  if (typeof raw.requestId !== 'string' || raw.requestId.length === 0
+    || typeof raw.nonce !== 'string' || raw.nonce.length === 0
+    || !Number.isInteger(raw.issuedAt) || !Number.isInteger(raw.expiresAt)
+    || (spec.issuer && !isIssuer(raw.issuedBy))) {
+    return refuse('malformed');
+  }
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(canonicalJson(raw), 'utf8');
+  } catch {
+    return refuse('malformed');
+  }
+  const body = raw as unknown as CommandBody;
+  if (body.kid !== payload.kid) return { ok: false, code: 'unknown_kid', refreshable: false };
+  const key = acceptCommandKeys(deps.keys()).get(payload.kid);
+  if (!key) return { ok: false, code: 'unknown_kid', refreshable: true };
+  const sig = strictBase64(payload.sig);
+  let good = false;
+  try {
+    good = sig !== null && cryptoVerify('sha256', bytes, { key, dsaEncoding: 'der' }, sig);
+  } catch {
+    good = false;
+  }
+  if (!good) return refuse('bad_signature');
+  const commandId = commandIdOf(raw);
+  if (commandId === null || msgId !== commandId) return refuse('wrong_command_id');
+  if (body.workspaceId !== deps.workspaceId) return refuse('wrong_workspace');
+  if (body.targetDeviceId !== deps.deviceId) return refuse('wrong_device');
+  const supervised = deps.supervised();
+  if (typeof body.projectId !== 'string' || !own(supervised, body.projectId)) return refuse('unknown_project');
+  if (body.generation !== supervised[body.projectId]) return refuse('stale_generation');
+  const now = deps.now();
+  if (body.issuedAt > now + CLOCK_SKEW_MS) return refuse('clock_skew');
+  if (body.expiresAt + CLOCK_SKEW_MS < now) return refuse('expired');
+  if (body.expiresAt <= body.issuedAt || body.expiresAt - body.issuedAt > spec.maxLifetimeMs(body.cmd)) return refuse('expiry_too_long');
+  if (!spec.nonces.available(now)) return refuse('replay_store_unavailable');
+  if (spec.nonces.has(body.nonce, now)) return refuse('replay');
+  const versions = typeof body.cmd === 'string' && own(spec.commands, body.cmd) ? spec.commands[body.cmd] : undefined;
+  if (!versions) return refuse('unknown_command');
+  const entry = typeof body.v === 'number' && own(versions, body.v) ? versions[body.v] : undefined;
+  if (!entry) return refuse('unsupported_version');
+  const field = entry.validate(body.args);
+  if (field !== undefined) return { ok: false, code: 'bad_args', field };
+  return { ok: true, command: body };
+}
+
+export interface CommandVerifierDeps extends VerifyBase {
   nonces: NonceStore;
   commands: CommandRegistry;
   /**
@@ -259,65 +343,23 @@ export function createCommandVerifier(deps: CommandVerifierDeps): CommandVerifie
     return { ok: false, code };
   }
 
-  /** Refusals before the log line, so a refreshed retry logs only its final answer. */
-  type Inner = VerifyResult | { ok: false; code: 'unknown_kid'; refreshable: boolean };
+  const spec: VerifySpec = { nonces: deps.nonces, commands: deps.commands, maxLifetimeMs: () => MAX_LIFETIME_MS, issuer: false };
 
+  /** Logs nothing, so a refreshed retry logs only its final answer. */
   function verifyOnce(payload: unknown, msgId: unknown): Inner {
-    const refuse = (code: RefusalCode, _p: unknown): VerifyResult => ({ ok: false, code });
-    if (!isObj(payload) || !isObj(payload.body) || typeof payload.sig !== 'string' || typeof payload.kid !== 'string') {
-      return refuse('malformed', payload);
-    }
-    const raw = payload.body;
-    if (typeof raw.requestId !== 'string' || raw.requestId.length === 0
-      || typeof raw.nonce !== 'string' || raw.nonce.length === 0
-      || !Number.isInteger(raw.issuedAt) || !Number.isInteger(raw.expiresAt)) {
-      return refuse('malformed', payload);
-    }
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(canonicalJson(raw), 'utf8');
-    } catch {
-      return refuse('malformed', payload);
-    }
-    const body = raw as unknown as CommandBody;
-    if (body.kid !== payload.kid) return { ok: false, code: 'unknown_kid', refreshable: false };
-    const key = acceptCommandKeys(deps.keys()).get(payload.kid);
-    if (!key) return { ok: false, code: 'unknown_kid', refreshable: true };
-    const sig = strictBase64(payload.sig);
-    let good = false;
-    try {
-      good = sig !== null && cryptoVerify('sha256', bytes, { key, dsaEncoding: 'der' }, sig);
-    } catch {
-      good = false;
-    }
-    if (!good) return refuse('bad_signature', payload);
-    const commandId = commandIdOf(raw);
-    if (commandId === null || msgId !== commandId) return refuse('wrong_command_id', payload);
-    if (body.workspaceId !== deps.workspaceId) return refuse('wrong_workspace', payload);
-    if (body.targetDeviceId !== deps.deviceId) return refuse('wrong_device', payload);
-    const supervised = deps.supervised();
-    if (typeof body.projectId !== 'string' || !own(supervised, body.projectId)) return refuse('unknown_project', payload);
-    if (body.generation !== supervised[body.projectId]) return refuse('stale_generation', payload);
+    const r = verifySigned(payload, msgId, deps, spec);
+    if (!r.ok) return r;
+    const body = r.command;
     const now = deps.now();
-    if (body.issuedAt > now + CLOCK_SKEW_MS) return refuse('clock_skew', payload);
-    if (body.expiresAt + CLOCK_SKEW_MS < now) return refuse('expired', payload);
-    if (body.expiresAt <= body.issuedAt || body.expiresAt - body.issuedAt > MAX_LIFETIME_MS) return refuse('expiry_too_long', payload);
-    if (!deps.nonces.available(now)) return refuse('replay_store_unavailable', payload);
-    if (deps.nonces.has(body.nonce, now)) return refuse('replay', payload);
-    const versions = typeof body.cmd === 'string' && own(deps.commands, body.cmd) ? deps.commands[body.cmd] : undefined;
-    if (!versions) return refuse('unknown_command', payload);
-    const entry = typeof body.v === 'number' && own(versions, body.v) ? versions[body.v] : undefined;
-    if (!entry) return refuse('unsupported_version', payload);
-    if (entry.validate(body.args) !== undefined) return refuse('bad_args', payload);
     // Recorded (durably) only once every check passed. A store that cannot
     // persist refuses: running a command whose nonce is not recorded would
     // reopen the replay window after a restart.
     try {
       deps.nonces.add(body.nonce, body.expiresAt + CLOCK_SKEW_MS, now);
     } catch (err) {
-      return refuse(err instanceof NonceReplayedError ? 'replay' : 'replay_store_unavailable', payload);
+      return { ok: false, code: err instanceof NonceReplayedError ? 'replay' : 'replay_store_unavailable' };
     }
-    return { ok: true, command: body };
+    return r;
   }
 
   /** When the last refresh was started (in memory: one verifier per process; see createDeviceCommandVerifier). */
@@ -325,7 +367,7 @@ export function createCommandVerifier(deps: CommandVerifierDeps): CommandVerifie
 
   async function verifyCommand(payload: unknown, msgId: unknown): Promise<VerifyResult> {
     let r = verifyOnce(payload, msgId);
-    if (!r.ok && 'refreshable' in r && r.refreshable && deps.refreshKeys) {
+    if (!r.ok && r.refreshable && deps.refreshKeys) {
       const now = deps.now();
       if (lastRefreshAt === null || now - lastRefreshAt >= KEY_REFRESH_INTERVAL_MS || now < lastRefreshAt) {
         lastRefreshAt = now;
@@ -373,4 +415,137 @@ export function generateSprintNameV1Args(args: unknown): string | undefined {
     if (b.priority !== undefined && !Number.isInteger(b.priority)) return `beads.${i}.priority`;
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Sprint orders
+// ---------------------------------------------------------------------------
+
+const HOUR_MS = 60 * 60_000;
+/**
+ * How long each order may be valid (contract "Sprint orders"). Also of the
+ * orders that are not available yet, so one of those is unknown_command.
+ */
+export const ORDER_LIFETIME_MS: Readonly<Record<string, number>> = Object.freeze({
+  startSprint: 24 * HOUR_MS,
+  stopSprint: 72 * HOUR_MS,
+  answerQuestion: 72 * HOUR_MS,
+  changeItems: 72 * HOUR_MS,
+  pauseSprint: HOUR_MS,
+  resumeSprint: HOUR_MS,
+});
+
+export interface OrderMember { id: string; name: string }
+export interface StopSprintArgs { runId: string; orderNo: number }
+export interface StartSprintArgs extends StopSprintArgs {
+  items: string[];
+  members: OrderMember[];
+  roles: Record<string, OrderMember[]>;
+  repositoryId: string;
+  repositoryUrl: string;
+  base: string;
+  branch: string;
+  goal?: string;
+  limits: { budgetUsd?: number; maxCycles?: number };
+  phases?: { regression: 'run' | 'skip' };
+  requirementsFile?: string;
+}
+
+const ORDER_ID_FIELD_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const MAX_ORDER_MEMBERS = 95;
+/** The most a signed order body holds. */
+const MAX_ORDER_BODY_BYTES = 64 * 1024;
+const isId = (v: unknown): boolean => typeof v === 'string' && ORDER_ID_FIELD_RE.test(v);
+const isRef = (v: unknown): boolean => typeof v === 'string' && v.length <= 200 && /^[A-Za-z0-9._/-]+$/.test(v) && !/^[-/]/.test(v) && !v.includes('..');
+const unknownField = (o: Record<string, unknown>, known: readonly string[]): string | undefined => Object.keys(o).find((k) => !known.includes(k));
+
+function orderMembersField(v: unknown, min: number, at: string): string | undefined {
+  if (!Array.isArray(v) || v.length < min || v.length > MAX_ORDER_MEMBERS) return at;
+  for (const [i, m] of v.entries()) {
+    if (!isObj(m) || unknownField(m, ['id', 'name']) !== undefined || !isId(m.id)
+      || typeof m.name !== 'string' || m.name.length < 1 || m.name.length > 200) return `${at}.${i}`;
+  }
+  return undefined;
+}
+
+/** stopSprint v1 args: {runId, orderNo}. */
+export function stopSprintV1Args(args: unknown): string | undefined {
+  if (!isObj(args)) return 'args';
+  const extra = unknownField(args, ['runId', 'orderNo']);
+  if (extra !== undefined) return extra;
+  if (!isId(args.runId)) return 'runId';
+  return Number.isSafeInteger(args.orderNo) && (args.orderNo as number) >= 1 ? undefined : 'orderNo';
+}
+
+const START_FIELDS = ['runId', 'orderNo', 'items', 'members', 'roles', 'repositoryId', 'repositoryUrl', 'base', 'branch', 'goal', 'limits', 'phases', 'requirementsFile'];
+
+/**
+ * startSprint v1 args, exactly as the contract gives them. The stricter rules
+ * of this device (known members, project, repository, branches) are not here
+ * but in cloud-order-map.ts, with codes of their own.
+ */
+export function startSprintV1Args(args: unknown): string | undefined {
+  if (!isObj(args)) return 'args';
+  if (Buffer.byteLength(JSON.stringify(args), 'utf8') > MAX_ORDER_BODY_BYTES) return 'args';
+  const extra = unknownField(args, START_FIELDS);
+  if (extra !== undefined) return extra;
+  const common = stopSprintV1Args({ runId: args.runId, orderNo: args.orderNo });
+  if (common !== undefined) return common;
+  if (!Array.isArray(args.items) || args.items.length < 1 || args.items.length > 100
+    || !args.items.every((i) => typeof i === 'string' && i.length <= 200 && /^[A-Za-z0-9._-]+$/.test(i) && !i.startsWith('-'))) return 'items';
+  const members = orderMembersField(args.members, 1, 'members');
+  if (members !== undefined) return members;
+  if (!isObj(args.roles)) return 'roles';
+  for (const [role, list] of Object.entries(args.roles)) {
+    if (!/^[a-z][a-z_-]{0,63}$/.test(role)) return 'roles';
+    const bad = orderMembersField(list, 0, `roles.${role}`);
+    if (bad !== undefined) return bad;
+  }
+  if (!isId(args.repositoryId)) return 'repositoryId';
+  if (typeof args.repositoryUrl !== 'string' || args.repositoryUrl.length > 2048 || !/^[A-Za-z0-9][^\s\p{Cc}]*$/u.test(args.repositoryUrl)
+    || /^[^/]*:\/\/[^/]*@/.test(args.repositoryUrl)) return 'repositoryUrl';
+  if (!isRef(args.base)) return 'base';
+  if (!isRef(args.branch)) return 'branch';
+  if (args.goal !== undefined && (typeof args.goal !== 'string' || !/^P[1-3](\/P[1-3]){0,2}$/.test(args.goal))) return 'goal';
+  if (!isObj(args.limits) || unknownField(args.limits, ['budgetUsd', 'maxCycles']) !== undefined) return 'limits';
+  const { budgetUsd, maxCycles } = args.limits;
+  if (budgetUsd !== undefined && !(typeof budgetUsd === 'number' && Number.isFinite(budgetUsd) && budgetUsd >= 0)) return 'limits.budgetUsd';
+  if (maxCycles !== undefined && !(Number.isSafeInteger(maxCycles) && (maxCycles as number) >= 1)) return 'limits.maxCycles';
+  if (args.phases !== undefined && (!isObj(args.phases) || unknownField(args.phases, ['regression']) !== undefined
+    || (args.phases.regression !== 'run' && args.phases.regression !== 'skip'))) return 'phases';
+  const file = args.requirementsFile;
+  if (file !== undefined && (typeof file !== 'string' || file.length < 1 || file.length > 500
+    || /[\\:\p{Cc}]/u.test(file) || /^[-/]/.test(file) || file.split('/').includes('..'))) return 'requirementsFile';
+  return undefined;
+}
+
+/** The orders this device knows, apart from every live command. */
+export const ORDER_REGISTRY: CommandRegistry = Object.freeze({
+  startSprint: { 1: { validate: startSprintV1Args } },
+  stopSprint: { 1: { validate: stopSprintV1Args } },
+});
+
+export interface OrderVerifyContext extends VerifyBase {
+  /** The nonces of the orders applied here (the order log). Looked up only, never written. */
+  nonces: Pick<NonceStore, 'available' | 'has'>;
+}
+
+export type OrderVerifyResult =
+  | { ok: true; order: OrderBody }
+  /** `field`: the argument that does not fit (bad_args). */
+  | { ok: false; code: RefusalCode; field?: string };
+
+/**
+ * Verifies one signed sprint order that the cloud listed as `orderId`. Changes
+ * nothing and logs nothing: the caller re-reads its state, reports or logs.
+ */
+export function verifyOrder(payload: unknown, orderId: unknown, ctx: OrderVerifyContext): OrderVerifyResult {
+  const r = verifySigned(payload, orderId, ctx, {
+    nonces: ctx.nonces,
+    commands: ORDER_REGISTRY,
+    maxLifetimeMs: (cmd) => (typeof cmd === 'string' && own(ORDER_LIFETIME_MS, cmd) ? ORDER_LIFETIME_MS[cmd] : MAX_LIFETIME_MS),
+    issuer: true,
+  });
+  if (r.ok) return { ok: true, order: r.command as OrderBody };
+  return { ok: false, code: r.code, ...(r.field !== undefined ? { field: r.field } : {}) };
 }

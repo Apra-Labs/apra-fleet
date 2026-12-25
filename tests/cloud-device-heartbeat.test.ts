@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  HEARTBEAT_CONNECTED_LINE,
   HEARTBEAT_INTERVAL_MS,
   LEGACY_RETRY_MS,
   collectDeviceFacts,
   createHealthSampler,
   installedLlmProviders,
+  sendHeartbeatOnce,
   startDeviceHeartbeat,
   type DeviceHealth,
   type DeviceCredentials,
@@ -31,7 +33,8 @@ function makeDeps(fetchImpl: ReturnType<typeof vi.fn>, creds: () => DeviceCreden
     fetch: fetchImpl as unknown as typeof fetch,
     readCredentials: creds,
     collectFacts: facts,
-    log,
+    // The one line of the first good beat has its own tests below; `log` sees every other line.
+    log: (m) => { if (m !== HEARTBEAT_CONNECTED_LINE) log(m); },
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
   };
@@ -444,5 +447,76 @@ describe('facts.attributes (what this device does in the device sync)', () => {
     expect(bodyOf(fetchMock, 0).facts.attributes).toEqual({ beadsPrefix: '1' });
     expect(bodyOf(fetchMock, 1)).toEqual({ facts: { ...FULL_FACTS, llmProviders: [] } });
     hb.stop();
+  });
+});
+
+describe('ordersSeq in the reply', () => {
+  it('goes on raw with the other markers, also alone, and is left out when the cloud sends none', async () => {
+    const replies = [{ changeSeq: 1, beadsSeq: 2, ordersSeq: 3 }, { ordersSeq: 0 }, { changeSeq: 1, beadsSeq: 2 }, { changeSeq: 1 }, {}];
+    const got: unknown[][] = [];
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => replies.shift() }));
+    const { deps } = makeDeps(fetchMock as never);
+    const hb = startDeviceHeartbeat({ ...deps, onChangeSeq: (...a) => { got.push(a); } });
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 4);
+    expect(got).toEqual([[1, 2, 3], [undefined, undefined, 0], [1, 2], [1]]);
+    hb.stop();
+  });
+});
+
+describe('the log line that shows a working connection', () => {
+  const good = { ok: true, status: 200 };
+  const bad = { ok: false, status: 503 };
+  /** Every line the loop logs, for one reply per beat. */
+  async function lines(replies: object[], creds: () => DeviceCredentials | null = () => CREDS): Promise<string[][]> {
+    const fetchMock = vi.fn();
+    for (const r of replies) fetchMock.mockResolvedValueOnce(r);
+    const { deps } = makeDeps(fetchMock, creds);
+    const got: string[] = [];
+    const perBeat: string[][] = [];
+    const hb = startDeviceHeartbeat({ ...deps, log: (m) => got.push(m) });
+    for (let i = 0; i < replies.length; i++) {
+      await vi.advanceTimersByTimeAsync(i === 0 ? 0 : HEARTBEAT_INTERVAL_MS);
+      perBeat.push(got.splice(0));
+    }
+    hb.stop();
+    return perBeat;
+  }
+
+  it('one line at the first good beat, nothing while it keeps working', async () => {
+    expect(await lines([good, good, good, good])).toEqual([[HEARTBEAT_CONNECTED_LINE], [], [], []]);
+    expect(HEARTBEAT_CONNECTED_LINE).not.toMatch(/ws-1|dev-1|inst-1|cred-1|cloud\.example/);
+  });
+
+  it('one line for a failure and one for the recovery, every time', async () => {
+    const failing = expect.stringMatching(/^cloud heartbeat failing: HTTP 503/);
+    expect(await lines([good, bad, bad, good, good, bad, good])).toEqual([
+      [HEARTBEAT_CONNECTED_LINE], [failing], [], ['cloud heartbeat recovered'], [], [failing], ['cloud heartbeat recovered'],
+    ]);
+  });
+
+  it('a start that fails first: the recovery is the one line, not two', async () => {
+    expect((await lines([bad, good, good])).slice(1)).toEqual([['cloud heartbeat recovered'], []]);
+  });
+
+  it('a refused credential, then a new join: connected again', async () => {
+    let creds = CREDS;
+    const replies = [good, { ok: false, status: 401 }];
+    const got: string[] = [];
+    const fetchMock = vi.fn(async () => replies.shift() ?? good);
+    const { deps } = makeDeps(fetchMock as never, () => creds);
+    const hb = startDeviceHeartbeat({ ...deps, log: (m) => got.push(m) });
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+    creds = { ...CREDS, credential: 'cred-2' };
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 2);
+    expect(got).toEqual([HEARTBEAT_CONNECTED_LINE, expect.stringContaining('cloud heartbeat stopped'), HEARTBEAT_CONNECTED_LINE]);
+    hb.stop();
+  });
+
+  it('a device that never joined logs nothing and sends nothing; the one beat of join has no line of its own', async () => {
+    expect(await lines([good, good], () => null)).toEqual([[], []]);
+    const log = vi.fn();
+    const { deps } = makeDeps(ok());
+    await sendHeartbeatOnce({ ...deps, log });
+    expect(log).not.toHaveBeenCalled();
   });
 });

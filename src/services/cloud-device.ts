@@ -12,7 +12,7 @@
  *    The channel advertisement (channels?, wsUrl?, pingIntervalSec?) goes to
  *    onAdvert raw on every good reply, absent fields included, so the sync
  *    can fall back to its defaults.
- *    changeSeq (and beadsSeq, the beads marker) go to the cloud device sync (onChangeSeq), which uses it
+ *    changeSeq (and the markers beadsSeq and ordersSeq) go to the cloud device sync (onChangeSeq), which uses it
  *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
@@ -35,6 +35,8 @@ export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type Devi
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
+/** Logged once by the server loop when the cloud takes the first beat. Names nothing of the workspace. */
+export const HEARTBEAT_CONNECTED_LINE = `cloud heartbeat: connected (sent every ${HEARTBEAT_INTERVAL_MS / 1000}s; only a failure and a recovery are logged after this)`;
 /** After a strict cloud refuses the full body, the full body is tried again after this long. */
 export const LEGACY_RETRY_MS = 60 * 60 * 1000;
 /** Upper bound for the disk probe; a slower volume omits diskFreeBytes for that beat. */
@@ -316,10 +318,10 @@ export interface HeartbeatDeps {
   /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
   timeoutMs?: number;
   /**
-   * The reply's changeSeq, and its beadsSeq when present, raw (the cloud
-   * device sync validates both). Never sends anything itself.
+   * The reply's changeSeq, and its beadsSeq and ordersSeq when present, raw
+   * (the cloud device sync validates them). Never sends anything itself.
    */
-  onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown): void;
+  onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
   /** The reply's channel advertisement fields, raw (any may be undefined), on every good reply. */
   onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
 }
@@ -355,15 +357,17 @@ async function discardBody(response: Response): Promise<void> {
 type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown };
 const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
 
-async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; advert: ReplyAdvert }> {
+const EMPTY_REPLY = { ignored: [] as string[], changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, advert: NO_ADVERT };
+
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; advert: ReplyAdvert }> {
   try {
-    if (typeof response.json !== 'function') return { ignored: [], changeSeq: undefined, beadsSeq: undefined, advert: NO_ADVERT };
+    if (typeof response.json !== 'function') return EMPTY_REPLY;
     const body = await response.json();
-    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
+    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
     const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
-    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
+    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
   } catch {
-    return { ignored: [], changeSeq: undefined, beadsSeq: undefined, advert: NO_ADVERT };
+    return EMPTY_REPLY;
   }
 }
 
@@ -381,8 +385,13 @@ async function readReply(response: Response): Promise<{ ignored: string[]; chang
  * next interval. A refusal of the credential (readRefusal: 401, or a 403
  * "forbidden") means it was revoked or replaced: beats stop until a new join
  * stores a different credential.
+ *
+ * announce (the server loop): the first accepted beat, and the first one after
+ * a refused credential was replaced, is one log line, so the fleet log shows
+ * that the connection works. A recovery from any other failure has its own
+ * line; a beat that works as the one before logs nothing.
  */
-function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { value: boolean } } {
+function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<void>; stopped: { value: boolean } } {
   let lastSentFacts: string | null = null;
   let lastCredential: string | null = null;
   let refusedCredential: string | null = null;
@@ -392,6 +401,8 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   let fallbackLogged = false;
   const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
+  /** The next accepted beat is logged as the first one. */
+  let announceNext = announce;
   let inFlight = false;
   /** Set while replies come from another origin than the configured server (logged once per run). */
   let foreignLogged = false;
@@ -482,6 +493,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       }
       if (trusted && (response.status === 401 || response.status === 403) && (await readRefusal(response)).credentialRefused) {
         refusedCredential = creds.credential;
+        announceNext = announce;
         deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
         return;
       }
@@ -490,16 +502,17 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(`HTTP ${response.status}`);
         return;
       }
-      const { ignored, changeSeq, beadsSeq, advert } = await readReply(response);
+      const { ignored, changeSeq, beadsSeq, ordersSeq, advert } = await readReply(response);
       // A reply that was redirected, or that came from another origin than
       // the configured server, still counts as a beat, but its change marker
       // and channel list (which name the socket the credential is sent to)
       // are not taken.
       if (trusted) {
         foreignLogged = false;
-        if ((changeSeq !== undefined || beadsSeq !== undefined) && deps.onChangeSeq) {
+        if ((changeSeq !== undefined || beadsSeq !== undefined || ordersSeq !== undefined) && deps.onChangeSeq) {
           try {
-            if (beadsSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq);
+            if (ordersSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq, ordersSeq);
+            else if (beadsSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq);
             else deps.onChangeSeq(changeSeq);
           } catch { /* never fails the beat */ }
         }
@@ -513,7 +526,9 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       lastIgnored = ignoredKey;
       if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
+      else if (announceNext) info(HEARTBEAT_CONNECTED_LINE);
       failing = false;
+      announceNext = false;
     } finally {
       inFlight = false;
     }
@@ -529,7 +544,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
  * Never throws; see createBeat for the body and the failure handling.
  */
 export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
-  const { beat, stopped } = createBeat(deps);
+  const { beat, stopped } = createBeat(deps, true);
   const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
 
@@ -550,7 +565,7 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
 
 export const realHeartbeatDeps = (
   log: (msg: string) => void,
-  onChangeSeq?: (changeSeq: unknown, beadsSeq?: unknown) => void,
+  onChangeSeq?: (changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown) => void,
   onAdvert?: (advert: ReplyAdvert) => void,
 ): HeartbeatDeps => ({
   ...(onChangeSeq ? { onChangeSeq } : {}),
