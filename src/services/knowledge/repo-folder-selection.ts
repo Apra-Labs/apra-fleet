@@ -9,9 +9,12 @@
 //      the candidates that lie inside that root (case-insensitive on win32).
 //   2. Exactly one candidate must exist as a folder.
 //   3. Compare again with the real paths of root and candidate, so a symlink
-//      or junction leading outside is refused.
+//      or junction leading outside is refused -- also one leading into
+//      another opened folder, whose text says the link leaves its folder.
 //   4. Take the repository top level. Refuse it when the real folder is not
-//      inside it (core.worktree pointing elsewhere). Accept it when it lies
+//      inside it (core.worktree pointing elsewhere), or when the folder and
+//      the top level use different git directories (a repository nested in
+//      another whose core.worktree points at the containing one). Accept it when it lies
 //      strictly inside a root, or when the requested folder is itself a root; otherwise the
 //      folder only belongs to the repository around the root (a plain
 //      subfolder, an empty submodule, a broken .git) and is refused.
@@ -21,7 +24,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { KbSelfError, rootRepoTopLevel } from './kb-self.js';
+import { KbSelfError, absoluteGitDir, rootRepoTopLevel } from './kb-self.js';
 
 export type RepoFolderErrorCode = 'E-REPO-FOLDER-INVALID' | 'E-REPO-FOLDER-UNSUPPORTED';
 
@@ -138,6 +141,37 @@ function realRootsContaining(candidate: Candidate, realFolder: string): string[]
   return kept;
 }
 
+/** The real paths of the roots that still resolve. */
+function realRootsOf(rootFolders: readonly string[]): string[] {
+  const real: string[] = [];
+  for (const root of rootFolders) {
+    try {
+      real.push(fs.realpathSync.native(root));
+    } catch {
+      // A root that no longer resolves contains nothing.
+    }
+  }
+  return real;
+}
+
+/**
+ * Rule 4, second half: the folder and its top level must be ONE repository.
+ * A repository nested inside another whose core.worktree points at the
+ * containing one reports that one as its top level, which does contain the
+ * folder; only the git directory each uses tells them apart. A plain
+ * subfolder uses the same git directory as its top level.
+ */
+function assertSameGitDir(realFolder: string, realTop: string): void {
+  const folderGitDir = absoluteGitDir(realFolder);
+  const topGitDir = absoluteGitDir(realTop);
+  if (folderGitDir !== null && topGitDir !== null && sameCase(folderGitDir) === sameCase(topGitDir)) return;
+  throw new RepoFolderError(
+    'E-REPO-FOLDER-INVALID',
+    `The requested repository folder '${realFolder}' and its git top level '${realTop}' are different repositories (git directory '${folderGitDir ?? 'unreadable'}' versus '${topGitDir ?? 'unreadable'}': the repository's core.worktree points at the folder around it), so the call would be answered from a different repository than the one requested.`,
+    `Pass the folder of a repository whose work tree is its own folder, or pass '${realTop}' to use the repository there.`,
+  );
+}
+
 /**
  * Resolve `repoFolder` (absolute, or relative to an opened folder) under the
  * client roots `rootFolders`, and return the real path of the top level of
@@ -156,6 +190,16 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
   const realFolder = fs.realpathSync.native(candidate.folder);
   const realRoots = realRootsContaining(candidate, realFolder);
   if (realRoots.length === 0) {
+    const reached = realRootsOf(rootFolders).filter(root => relativeInside(root, realFolder) !== null);
+    if (reached.length > 0) {
+      // The link leads into ANOTHER opened folder: still refused (a link must
+      // not lead out of the folder it is in), but not "outside every folder".
+      throw new RepoFolderError(
+        'E-REPO-FOLDER-INVALID',
+        `The requested repository folder '${repoFolder}' (${candidate.folder}) is a link that leaves the opened folder it is in (${listRoots(candidate.roots)}): its real path '${realFolder}' is in another opened folder (${listRoots(reached)}). A link may not lead out of the folder it is in.`,
+        `Pass the real path '${realFolder}' instead of the link.`,
+      );
+    }
     throw new RepoFolderError(
       'E-REPO-FOLDER-INVALID',
       `The requested repository folder '${repoFolder}' (${candidate.folder}) is a link whose real path '${realFolder}' is outside every folder the client opened (${listRoots(rootFolders)}).`,
@@ -181,6 +225,7 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
       'Pass the folder of a repository whose work tree contains that folder.',
     );
   }
+  if (sameCase(realTop) !== sameCase(realFolder)) assertSameGitDir(realFolder, realTop);
   const strictlyInsideRoot = realRoots.some(root => {
     const rel = relativeInside(root, realTop);
     return rel !== null && rel !== '';

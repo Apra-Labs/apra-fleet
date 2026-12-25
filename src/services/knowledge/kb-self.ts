@@ -215,6 +215,22 @@ export function rootRepoTopLevel(root: string): string | null {
 }
 
 /**
+ * The absolute git directory git uses from `folder` (`git rev-parse
+ * --absolute-git-dir`, no ceiling, like rootRepoTopLevel), as a real path;
+ * null when git fails or the folder is in no repository. A linked worktree
+ * answers its own directory under the main repository's .git/worktrees.
+ */
+export function absoluteGitDir(folder: string): string | null {
+  const dir = gitOut(folder, ['rev-parse', '--absolute-git-dir'], { ceiling: false });
+  if (!dir) return null;
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+/**
  * FULL session (self) selection (owner decision: client roots first, server
  * working folder only when the client offers no roots). A root inside a git
  * repository stands for that repository's top level, so a client opened in a
