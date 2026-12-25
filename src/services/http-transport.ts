@@ -128,6 +128,9 @@ export interface HttpTransportHandle {
   sessions: Map<string, Session>;
   /** Runs one idle-eviction pass now; returns how many sessions it evicted. */
   sweepIdleSessions(): number;
+  /** The server is about to stop: answer 503 to every new session from now on.
+   *  Sessions already open are not affected. close() implies it. */
+  refuseNewSessions(): void;
   close(): Promise<void>;
 }
 
@@ -341,6 +344,17 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
     return true;
   }
 
+  // Set for good once a shutdown starts. A session accepted then would be gone
+  // milliseconds later: its client has a successful initialize, fails on its
+  // next request, and may keep a server without tools. MCP clients treat a 5xx
+  // on initialize as transient and retry it, as they do a refused connection.
+  let shuttingDown = false;
+  function refuseSession(res: http.ServerResponse): void {
+    logLine('session', 'refused a new session: the server is shutting down');
+    res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '2', Connection: 'close' });
+    res.end(JSON.stringify({ error: 'server shutting down', detail: 'This apra-fleet server is stopping. Retry shortly.' }));
+  }
+
   const httpServer = http.createServer(async (req, res) => {
     const url = req.url ?? '/';
 
@@ -374,6 +388,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
       const body = JSON.stringify({ status: 'shutting-down' });
       // GitHub #585: name the real cause before re-entering the SIGINT path.
       recordShutdown('http_shutdown');
+      shuttingDown = true;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(body);
       setTimeout(() => {
@@ -465,6 +480,10 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
       }
 
       if (isInitializeRequest(parsedBody)) {
+        if (shuttingDown) {
+          refuseSession(res);
+          return;
+        }
         logLine('session', `initialize jwt=${rawToken !== null} jwt_valid=${postClaims !== null} member_param=${memberParam ?? 'none'} engine_origin=${engineOrigin} kb_maintainer=${kbMaintainerParam}`);
         if (kbMaintainerParam && !engineOrigin) {
           logLine('session', 'kb_maintainer=1 without origin=engine ignored: the grant is engine-only');
@@ -683,6 +702,11 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
         });
         await registerTools(sessionServer, toolScope);
         await sessionServer.connect(sessionTransport);
+        if (shuttingDown) { // it started while the tools were being registered
+          (sessionServer as any).server?.close().catch(() => {});
+          refuseSession(res);
+          return;
+        }
         await sessionTransport.handleRequest(req, res, parsedBody);
         return;
       }
@@ -784,7 +808,9 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
     url,
     sessions,
     sweepIdleSessions,
+    refuseNewSessions(): void { shuttingDown = true; },
     close(): Promise<void> {
+      shuttingDown = true;
       clearInterval(idleSweepTimer);
       // LOW-1: Unsubscribe all fleet event listeners
       for (const cleanup of eventCleanups) cleanup();

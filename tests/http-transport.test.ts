@@ -403,6 +403,49 @@ describe('(g) /shutdown requires the local admin key', () => {
   });
 });
 
+describe('a server that is shutting down refuses new sessions', () => {
+  const initialize = (port: number, headers = memberSecretHeaders()) => fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'late', version: '1' } } }),
+  });
+
+  it('answers 503 from POST /shutdown on, while an open session keeps working', async () => {
+    const handle = await createHttpTransport({ registerTools: (s) => { s.tool('ping', async () => ({ content: [] })); }, preferredPort: 0 });
+    handles.push(handle);
+    const client = makeClient(handle.port);
+    clients.push(client);
+    await client.connect(makeTransport(handle.port));
+
+    expect(await postShutdownRaw(handle.port, `Bearer ${getOrCreateKey()}`)).toBe(200);
+    const res = await initialize(handle.port);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('2');
+    expect(res.headers.get('mcp-session-id')).toBeNull();
+    // Still nothing for a caller without the access secret.
+    expect((await initialize(handle.port, {} as any)).status).toBe(401);
+    expect((await client.listTools()).tools.map((x) => x.name)).toEqual(['ping']);
+    expect(handle.sessions.size).toBe(1);
+  });
+
+  it('refuses a session whose tools were still being registered when the shutdown began', async () => {
+    let entered = () => {};
+    let finish = () => {};
+    const registering = new Promise<void>((r) => { entered = r; });
+    const handle = await createHttpTransport({
+      registerTools: () => { entered(); return new Promise<void>((r) => { finish = r; }); },
+      preferredPort: 0,
+    });
+    handles.push(handle);
+    const late = initialize(handle.port);
+    await registering;
+    handle.refuseNewSessions();
+    finish();
+    expect((await late).status).toBe(503);
+    expect(handle.sessions.size).toBe(0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // (i) JWT auth and ?member= URL-param fallback on /mcp initialize (apra-fleet-2xs.6)
 // ---------------------------------------------------------------------------

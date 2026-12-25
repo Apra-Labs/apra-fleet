@@ -23,6 +23,7 @@ function fakeServer(name, port = 0) {
     const deleted = [];
     const sockets = new Set();
     let n = 0;
+    let stopping = false;
     const server = http.createServer((req, res) => {
         if (req.method === 'DELETE') {
             const sid = req.headers['mcp-session-id'];
@@ -42,6 +43,7 @@ function fakeServer(name, port = 0) {
         req.on('end', () => {
             const msg = JSON.parse(body);
             if (msg.method === 'initialize') {
+                if (stopping) { res.writeHead(503); res.end(); return; }
                 const sid = `${name}-${++n}`;
                 sessions.add(sid);
                 res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sid });
@@ -56,13 +58,15 @@ function fakeServer(name, port = 0) {
         });
     });
     server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+    /** From now on new sessions get 503, as from a fleet server that is shutting down. */
+    const shutDown = () => { stopping = true; };
     const kill = () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); });
     cleanups.push(kill);
     return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({
         name, received, sessions, deleted,
         url: `http://127.0.0.1:${server.address().port}/mcp`,
         port: server.address().port,
-        kill,
+        kill, shutDown,
     })));
 }
 
@@ -117,6 +121,28 @@ describe('ReconnectingHttpTransport', () => {
         assert.strictEqual(b.received.filter((m) => m.method === 'tools/call').length, 1, 'retried exactly once');
         t.stop();
         await b.kill();
+    });
+
+    test('a server that is shutting down refuses the new session -> waits for the next server, the request is sent once', async () => {
+        const a = await fakeServer('A');
+        const b = await fakeServer('B');
+        const urls = [a.url, a.url, b.url];
+        const { t, client } = await connect(a.url, async () => urls.shift());
+        a.sessions.clear(); // the session is gone, the server still answers
+        a.shutDown();
+        assert.deepStrictEqual(await client.request('tools/list', {}, { timeoutMs: 15000 }), { from: 'B' });
+        assert.strictEqual(urls.length, 0);
+        assert.strictEqual(b.received.filter((m) => m.method === 'tools/list').length, 1);
+        t.stop();
+    });
+
+    test('connecting to a server that is shutting down waits for the next one', async () => {
+        const a = await fakeServer('A');
+        const b = await fakeServer('B');
+        a.shutDown();
+        const { t, client } = await connect(a.url, async () => b.url);
+        assert.deepStrictEqual(await client.request('tools/list', {}, { timeoutMs: 15000 }), { from: 'B' });
+        t.stop();
     });
 
     test('in-flight execute_prompt when the server dies -> rejected, never re-sent; the NEXT request reconnects', async () => {
