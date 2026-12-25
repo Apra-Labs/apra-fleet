@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { KbSelfError, absoluteGitDir, rootRepoTopLevel } from './kb-self.js';
+import { redactUserInfo } from './repo-folder-redact.js';
 
 export type RepoFolderErrorCode = 'E-REPO-FOLDER-INVALID' | 'E-REPO-FOLDER-UNSUPPORTED';
 
@@ -32,7 +33,9 @@ export class RepoFolderError extends Error {
   readonly code: RepoFolderErrorCode;
   readonly remediation: string;
   constructor(code: RepoFolderErrorCode, problem: string, remediation: string) {
-    super(`${code}: ${problem} Remediation: ${remediation}`);
+    // Every problem text may quote the requested folder, or a path resolved
+    // from it: credentials typed into a pasted URL are removed here, once.
+    super(redactUserInfo(`${code}: ${problem} Remediation: ${remediation}`));
     this.name = 'RepoFolderError';
     this.code = code;
     this.remediation = remediation;

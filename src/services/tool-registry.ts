@@ -5,6 +5,7 @@ import { FULL_TOOL_SCOPE, isToolInScope, resolvedSelfFolderOfCall, runWithSessio
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
 import { isRepoFolderTool, requestedRepoFolder, withoutRepoFolder } from './knowledge/kb-repo-folder-input.js';
+import { redactUserInfo } from './knowledge/repo-folder-redact.js';
 import { describeRepository, repositoryReplyLine } from './knowledge/repository-header.js';
 import { requestedFolderOrigin, type OriginRead } from './knowledge/call-origin.js';
 import { SessionRootsCache } from './session-roots.js';
@@ -349,7 +350,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
                 try {
                   resolveSelfSession();
                 } catch (err) {
-                  logWarn('repo_folder', `${toolName}: could not resolve the repository folder for the Repository line: ${(err as Error).message}`);
+                  logWarn('repo_folder', `${toolName}: could not resolve the repository folder for the Repository line: ${redactUserInfo((err as Error).message)}`);
                 }
               }
               return handled;

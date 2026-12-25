@@ -14,6 +14,7 @@
 // number. callerKind() is the small helper a usage-counting change can reuse.
 import { getAgent } from '../registry.js';
 import { logLine, logWarn } from '../../utils/log-helpers.js';
+import { redactUserInfo } from './repo-folder-redact.js';
 
 /** Longest query text / filter text logged. */
 export const KB_LOG_QUERY_MAX = 80;
@@ -52,7 +53,7 @@ function queryPart(input: unknown): string {
   if (Array.isArray(a.files) && a.files.length) parts.push(`files="${clip(listText(a.files), KB_LOG_QUERY_MAX)}"`);
   if (Array.isArray(a.symbols) && a.symbols.length) parts.push(`symbols="${clip(listText(a.symbols), KB_LOG_QUERY_MAX)}"`);
   if (typeof a.tag === 'string' && a.tag) parts.push(`tag="${clip(a.tag, KB_LOG_QUERY_MAX)}"`);
-  if (typeof a.repo_folder === 'string' && a.repo_folder) parts.push(`repo_folder="${clip(a.repo_folder, KB_LOG_QUERY_MAX)}"`);
+  if (typeof a.repo_folder === 'string' && a.repo_folder) parts.push(`repo_folder="${clip(redactUserInfo(a.repo_folder), KB_LOG_QUERY_MAX)}"`);
   return parts.join(' ');
 }
 
