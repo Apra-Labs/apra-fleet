@@ -22,7 +22,7 @@ import {
   type CloudSecretSyncHandle,
 } from '../src/services/cloud-secret-sync.js';
 import { defaultMemberFolder } from '../src/services/cloud-device.js';
-import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, readDeviceWriteLock, unlockHolds, type DeviceUploader } from '../src/services/cloud-device-upload.js';
+import { createDeviceUploader, repositoryKey, repositoryBody, memberBody, folderKey, readDeviceWriteLock, lockIsFresh, unlockHolds, type DeviceUploader } from '../src/services/cloud-device-upload.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { readUploadState, writeUploadState, emptyUploadState } from '../src/services/cloud-upload-state.js';
 import {
@@ -386,6 +386,31 @@ describe('a secret value is never sent to a workspace that is not known to be un
     expect(secretWrites()).toHaveLength(1);
     expect(localNames()).toContain('A_KEY');
     expect(logs.filter((l) => l.includes('workspace is locked'))).toHaveLength(1);
+  });
+
+  it('the machine slept in the middle of a pass: the lock is read again before the next value', async () => {
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    credentialSet('B_KEY', VALUE, true, 'allow');
+    const real = Date.now.bind(Date);
+    let asleep = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + asleep);
+    try {
+      await start(uploader({ fetch: (async (u: string, i?: RequestInit) => {
+        const r = await globalThis.fetch(u, i);
+        if (i?.method === 'POST' && String(i.body).includes(MARK)) { asleep = 10_000; cloud.setLocked(true); }
+        return r;
+      }) as typeof fetch }));
+    } finally { clock.mockRestore(); }
+    expect(secretWrites().map((w) => w.body.name)).toHaveLength(1);
+    expect(logs.filter((l) => l.includes('workspace is locked'))).toHaveLength(1);
+  });
+
+  it('the lock is fresh for 5 seconds on both clocks, never after the device clock went back', () => {
+    const at = { mono: 1000, wall: 50_000 };
+    expect(lockIsFresh(at, 6000, 55_000)).toBe(true);
+    expect(lockIsFresh(at, 6001, 50_000)).toBe(false);
+    expect(lockIsFresh(at, 1000, 55_001)).toBe(false);
+    expect(lockIsFresh(at, 1000, 49_999)).toBe(false);
   });
 
   it('the end of the unlock is measured by the cloud clock; the device clock only without serverTime', () => {

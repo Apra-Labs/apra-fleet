@@ -265,6 +265,15 @@ export function readDeviceWriteLock(body: Record<string, unknown>, readAt: numbe
   return { unlocked: true, until: dw.until, serverTime: typeof st === 'number' && Number.isFinite(st) ? st : null, readAt };
 }
 
+/** How old an answer about the lock may be when a value is sent. */
+export const LOCK_FRESH_MS = 5 * 1000;
+
+/** False once the lock must be read again. Both clocks are asked: the monotonic one may stand still while the machine sleeps. */
+export function lockIsFresh(readAt: { mono: number; wall: number }, mono: number, wall: number): boolean {
+  const age = wall - readAt.wall;
+  return mono - readAt.mono <= LOCK_FRESH_MS && age >= 0 && age <= LOCK_FRESH_MS;
+}
+
 /** True while a value may be sent: unlocked, and its end (by the cloud's clock, else the device's) has not passed. */
 export function unlockHolds(lock: DeviceWriteLock, monotonicNow: number, wallNow: number): boolean {
   if (!lock.unlocked) return false;
@@ -404,6 +413,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   let cloudMembersJoin: DeviceCredentials | null = null;
   /** The workspace lock as read in this pass; null until read. */
   let passLock: DeviceWriteLock | null = null;
+  let lockReadAt = { mono: 0, wall: 0 };
   /** This pass's DeviceUploadContext.isCurrent. */
   let isCurrent: () => boolean = () => true;
   const requireCurrent = () => { if (!isCurrent()) throw new JoinChangedError(); };
@@ -475,6 +485,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** GET bootstrap: hands a good reply to onBootstrap and takes the workspace lock from it. */
   async function readBootstrap(c: DeviceCredentials): Promise<Reply> {
     const readAt = performance.now();
+    lockReadAt = { mono: readAt, wall: Date.now() };
     const r = await send(c, 'GET', '/bootstrap');
     const good = r.kind === 'http' && r.status === 200 ? r.body : null;
     passLock = good ? readDeviceWriteLock(good, readAt) : { unlocked: false, why: 'unreadable' };
@@ -494,7 +505,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
    * answer ends the pass.
    */
   async function valueGate(c: DeviceCredentials): Promise<'send' | 'keep' | UploadOutcome> {
-    if (passLock === null) {
+    if (passLock === null || ((passLock as DeviceWriteLock).unlocked && !lockIsFresh(lockReadAt, performance.now(), Date.now()))) {
       const r = await readBootstrap(c);
       if (r.kind === 'http' && r.status !== 200) {
         const end = passEnd(r, 'reading the workspace lock');
