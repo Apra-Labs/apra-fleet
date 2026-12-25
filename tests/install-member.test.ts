@@ -178,6 +178,31 @@ describe('install --member', () => {
     expect([...files.keys()].filter(k => k.includes('member-install'))).toEqual([expect.stringContaining('member-install.json')]);
   });
 
+  describe('macOS with nobody logged in at the screen', () => {
+    const noGui = () => Object.assign(new Error('Command failed: launchctl bootstrap gui/501 x\nBootstrap failed: 125: Domain does not support specified action'), { awaitsLogin: true });
+    const said = (m: 'log' | 'warn' | 'error') => vi.mocked(console[m]).mock.calls.flat().join('\n');
+
+    it.each([[[]], [['--force']]])('a member install succeeds with a warning and keeps the service definition (%j)', async (extra) => {
+      mockSvcMgr.register.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--member', ...extra]);
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(said('error')).not.toContain('E-MEMBER-AUTOSTART');
+      expect(said('warn')).toContain('nobody is logged in at the screen');
+      expect(said('log')).toContain('installed successfully');
+      expect(said('log')).toContain('Service:     starts at the next login (see the warning above)');
+      expect(mockSvcMgr.start).not.toHaveBeenCalled();
+      expect(mockSvcMgr.unregister).not.toHaveBeenCalled();
+    });
+
+    it('a full install reports it as any other registration failure', async () => {
+      mockSvcMgr.register.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--skill', 'none']);
+      expect(said('warn')).toContain('Service registration skipped: Command failed: launchctl bootstrap gui/501');
+      expect(said('warn')).not.toContain('nobody is logged in');
+      expect(said('log')).toContain('Service:     registration skipped');
+    });
+  });
+
   describe('what apra-fleet update runs on a member, through the real installer', () => {
     const MARKER = `${HOME}/.apra-fleet/data/member-install.json`;
     const markerRemoved = () => vi.mocked(fs.rmSync).mock.calls.some(c => String(c[0]).replace(/\\/g, '/').endsWith('member-install.json'));

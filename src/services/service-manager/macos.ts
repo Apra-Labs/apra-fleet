@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { ServiceManager, ServiceStatus } from './types.js';
-import { MACOS_PLIST_LABEL, SERVICE_ENV_MARKER } from './types.js';
+import { AWAITS_LOGIN, MACOS_PLIST_LABEL, SERVICE_ENV_MARKER } from './types.js';
 import { gracefulStopByServerJson } from './index.js';
 import { clearServiceStartFailures } from '../service-start-guard.js';
 import { computeServicePath } from './service-path.js';
@@ -80,13 +80,27 @@ export function macosLabelEnabled(label: string, printDisabled: () => string): b
   return !(v === 'disabled' || v === 'true');
 }
 
+/** `launchctl bootstrap gui/<uid>` with nobody logged in at the screen. */
+function isNoGuiDomainError(err: unknown): boolean {
+  const e = err as { stderr?: unknown; message?: unknown } | undefined;
+  return /\b125: Domain does not support specified action/i.test(`${e?.stderr ?? ''}\n${e?.message ?? ''}`);
+}
+
 export class MacOSServiceManager implements ServiceManager {
   async register(binaryPath: string, args: string[], logPath: string): Promise<void> {
     fs.mkdirSync(PLIST_DIR, { recursive: true });
     fs.writeFileSync(PLIST_PATH, buildPlist(binaryPath, args, logPath, computeServicePath({ platform: 'darwin' })), 'utf8');
     // Bootout first to make register idempotent
     try { execFileSync('launchctl', ['bootout', `${domain()}/${MACOS_PLIST_LABEL}`]); } catch {}
-    execFileSync('launchctl', ['bootstrap', domain(), PLIST_PATH]);
+    try {
+      execFileSync('launchctl', ['bootstrap', domain(), PLIST_PATH]);
+    } catch (err) {
+      // The gui/<uid> domain exists only while the user is logged in at the
+      // screen (not over SSH). The plist stays: launchd loads it at the next
+      // login. Same error either way; the tag lets a member install tell.
+      if (isNoGuiDomainError(err)) (err as Record<string, unknown>)[AWAITS_LOGIN] = true;
+      throw err;
+    }
   }
 
   async unregister(): Promise<void> {
