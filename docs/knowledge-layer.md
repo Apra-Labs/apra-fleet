@@ -246,8 +246,8 @@ and the resolved folder. Calls without the input carry no such line.
 it never reaches the remote knowledge server or code index provider -- the server
 only sees the repository resolved from it and the other call fields.
 
-**PR 586 background:** The old `repo_path` and `repo_remote_url` keys were removed
-on 2026-10-01 for two reasons. (1) Scope should come from who is calling, not from
+**Background:** The old `repo_path` and `repo_remote_url` keys were removed
+for two reasons. (1) Scope should come from who is calling, not from
 untrusted input, so a sprint member cannot read another repository's KB. (2) An MCP
 server built from a schema drops undeclared keys silently, so an old caller using
 removed keys would switch repositories without knowing. The new `repo_folder` key

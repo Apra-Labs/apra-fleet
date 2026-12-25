@@ -691,8 +691,8 @@ qualifies, the same refusals apply (`E-SELF-NOT-A-REPO`, `E-SELF-NO-REMOTE` for 
 same repository per call. A call cannot mix their scope: the second plane (code
 or kb) honors the same repo resolved from the input.
 
-**PR 586 background:** The old keys `repo_path` and `repo_remote_url` (and `repo`
-on `kb_stats`/`kb_import`) were removed 2026-10-01 for two reasons. (1) Scope
+**Background:** The old keys `repo_path` and `repo_remote_url` (and `repo`
+on `kb_stats`/`kb_import`) were removed for two reasons. (1) Scope
 should come from who is calling, not untrusted input, so a sprint member cannot
 read another repository's KB. (2) An MCP schema that drops undeclared keys
 silently would let an old caller switch repositories without knowing. The new
