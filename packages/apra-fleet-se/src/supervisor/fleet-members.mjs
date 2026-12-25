@@ -393,26 +393,26 @@ export async function releaseFleetMemberReservation(opts = {}) {
  * @returns {ReturnType<typeof endSprintPrompts>}
  */
 export async function endFleetSprintPrompts({ members, sprintId, resolveConnection, timeoutMs = STOP_PROMPTS_MS }) {
-    const allUnconfirmed = (detail) => ({
+    const allUnknown = (detail) => ({
         endedAt: new Date().toISOString(),
-        members: members.map((member) => ({ member, outcome: 'not_confirmed', detail })),
+        members: members.map((member) => ({ member, outcome: 'unknown', detail })),
         notEnded: [...members],
     });
     let transport = null;
     const run = async () => {
         try {
             const connection = await resolveConnection();
-            if (!connection || connection.mode !== 'http') return allUnconfirmed(`no reachable fleet server (${connection && connection.reason})`);
+            if (!connection || connection.mode !== 'http') return allUnknown(`no reachable fleet server (${connection && connection.reason})`);
             transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
             await transport.start();
             return await endSprintPrompts({ client: new McpClient(transport), members, sprintId, timeoutMs });
         } catch (err) {
-            return allUnconfirmed(`the fleet server could not be asked: ${errorText(err)}`);
+            return allUnknown(`the fleet server could not be asked: ${errorText(err)}`);
         }
     };
     let timer;
     const limit = new Promise((resolve) => {
-        timer = setTimeout(() => resolve(allUnconfirmed('the fleet server did not answer in time')), timeoutMs + 5000);
+        timer = setTimeout(() => resolve(allUnknown('the fleet server did not answer in time')), timeoutMs + 5000);
     });
     try {
         return await Promise.race([run(), limit]);

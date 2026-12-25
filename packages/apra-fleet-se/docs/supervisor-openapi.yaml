@@ -1614,7 +1614,7 @@ components:
             type: object
             properties:
               member: { type: string }
-              outcome: { type: string, enum: [stopped, not_running, not_confirmed, member_not_found] }
+              outcome: { type: string, enum: [stopped, not_running, not_confirmed, unknown, member_not_found] }
               detail: { type: string, nullable: true }
         notEnded: { type: array, items: { type: string }, description: members whose prompt could not be shown to have ended }
     HistoryEvent:
@@ -1637,4 +1637,5 @@ components:
         verdict: { type: string, nullable: true, description: meaningful only for event=finished }
         killed: { type: boolean, description: "event=force-released only, present when the entry had a child pid: whether the kill landed. Only killed: true lets a later launch treat the holder as dead" }
         stop: { $ref: "#/components/schemas/StopResult" }
+        launch: { type: object, description: "event=force-released only: branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy and tierOverrides of the launch, each null when not recorded" }
         serverOnly: { type: boolean, description: "event=force-released only: the holder was known only to the fleet server and nothing was killed" }

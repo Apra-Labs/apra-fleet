@@ -168,6 +168,7 @@ test('an older fleet server, which would stop any prompt, is not asked to', { ti
     assert.equal(await s.exited, 1);
     assert.equal(s.fleet.calls('stop_prompt').length, 0);
     assert.match(s.output(), /WARNING: .*alice \(the running fleet server is too old/);
+    assert.equal(stopResultFromState(s.readState(s.entry)).members[0].outcome, 'unknown');
 });
 
 test('dashboard Stop: the sprint process stops itself; a second click joins the first', { timeout: 90_000 }, async () => {
@@ -185,6 +186,7 @@ test('dashboard Stop: the sprint process stops itself; a second click joins the 
     assert.equal(ledger.get(RUN_ID), undefined);
     assert.equal(history.forSprint(RUN_ID).length, 1);
     assert.deepEqual(history.latestFor(RUN_ID).stop.notEnded, ['alice'], 'kept in the history');
+    assert.equal(history.latestFor(RUN_ID).launch.branch, 'feat/stop-me', 'with what a Restart needs');
     const order = stopOrder(s.fleet);
     assert.ok(order.stop < order.release, JSON.stringify(order));
 });

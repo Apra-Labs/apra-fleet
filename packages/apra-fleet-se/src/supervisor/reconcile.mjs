@@ -315,6 +315,7 @@ export function createReconciler(deps = {}) {
             ...(typeof killed === 'boolean' ? { killed } : {}),
             ...(killRefused ? { killRefused } : {}),
             ...(stop ? { stop } : {}),
+            launch: { branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy, tierOverrides },
         });
         return { ...recorded, childPid, killed, ...(killRefused ? { killRefused } : {}), branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy, tierOverrides, name: entry.name ?? null };
     }

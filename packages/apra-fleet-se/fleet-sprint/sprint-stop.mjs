@@ -38,12 +38,15 @@ export function sprintPromptMembers(members, roleMap) {
  *   sprintId: string, timeoutMs?: number, now?: () => string,
  * }} opts
  * @returns {Promise<{ endedAt: string, members: Array<{ member: string, outcome: string, detail: string|null }>, notEnded: string[] }>}
- *   `notEnded`: members whose prompt could not be shown to have ended.
+ *   `notEnded`: members whose prompt could not be shown to have ended. Their
+ *   outcome keeps two cases apart: 'not_confirmed' (the fleet server found a
+ *   prompt of this sprint and could not end it) and 'unknown' (the server could
+ *   not tell, so perhaps none was running).
  */
 export async function endSprintPrompts({ client, members, sprintId, timeoutMs = STOP_PROMPTS_MS, now = () => new Date().toISOString() }) {
     const deadline = Date.now() + timeoutMs;
     const left = () => Math.max(1, deadline - Date.now());
-    const unconfirmed = (detail) => ({ outcome: 'not_confirmed', detail });
+    const unknown = (detail) => ({ outcome: 'unknown', detail });
 
     let blocked = null;
     try {
@@ -58,14 +61,14 @@ export async function endSprintPrompts({ client, members, sprintId, timeoutMs = 
 
     const fleetApi = new ApraFleet(client);
     const results = await Promise.all(members.map(async (member) => {
-        if (blocked) return { member, ...unconfirmed(blocked) };
+        if (blocked) return { member, ...unknown(blocked) };
         try {
             const res = await fleetApi.stopPrompt({ member_name: member, sprint_id: sprintId, timeoutMs: left() });
             const sc = res && res.structuredContent;
-            if (!sc || typeof sc.outcome !== 'string') return { member, ...unconfirmed(resultText(res) || 'the fleet server gave no outcome') };
+            if (!sc || typeof sc.outcome !== 'string') return { member, ...unknown(resultText(res) || 'the fleet server gave no outcome') };
             return { member, outcome: sc.outcome, detail: sc.detail ?? null };
         } catch (err) {
-            return { member, ...unconfirmed(err && err.message ? err.message : String(err)) };
+            return { member, ...unknown(err && err.message ? err.message : String(err)) };
         }
     }));
     return {

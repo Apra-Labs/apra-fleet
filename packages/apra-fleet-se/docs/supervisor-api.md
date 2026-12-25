@@ -355,15 +355,6 @@ These are two different operator actions, easy to confuse:
   `dispatchTimeoutS`, `tierPolicy`, `tierOverrides`, `childPid`, whether the
   kill landed) that a dashboard "Restart" control can replay the
   same `POST /api/sprints` request without a separate lookup.
-
-**When a prompt cannot be shown to have ended** (member unreachable, relay
-member, fleet server gone or older), the stop finishes anyway and names the
-member: in the run log, in the `stop` field of `GET /api/sprints/:id`, of the
-`force-released` event and of the force-release `audit`, and in a red notice on
-the dashboard. `stop` is `{ endedAt, members: [{ member, outcome, detail }],
-notEnded: [<member>] }`. Such a member may still be working; the fleet server
-keeps it busy until the prompt ends. Nothing new holds it: a launch is not
-refused for it. The Restart button does not start the new sprint in that case.
 - For an id WITH a ledger entry, force-release touches only this
   supervisor's own ledger (the child, when it exits, releases its own
   fleet-server reservations).
@@ -377,6 +368,29 @@ refused for it. The Restart button does not start the new sprint in that case.
   fleet server refused). This is how an older-version holder written as a
   branch name, or a dead sprint launched directly from the CLI, is cleared.
   It is still `404` when neither the ledger nor any member holds the id.
+
+**When a prompt cannot be shown to have ended**, the stop finishes anyway and
+names the member: in the run log, in the `stop` field of `GET
+/api/sprints/:id`, of the `force-released` event and of the force-release
+`audit`, and in a red notice on the dashboard. `stop` is `{ endedAt, members:
+[{ member, outcome, detail }], notEnded: [<member>] }`. Two outcomes count as
+not ended:
+
+- `not_confirmed`: a prompt of this sprint was found and could not be ended
+  (member unreachable, relay member, interactive session). The member may still
+  be working; the fleet server keeps it busy until the prompt ends. Restart asks
+  before it starts the new sprint; on Cancel the notice keeps a button that
+  starts it later with the same values.
+- `unknown`: the fleet server could not tell (it is gone, or older and without
+  this check), so perhaps no prompt was running. Restart goes on.
+
+Nothing new holds the member: a launch is not refused for it.
+
+The `force-released` event also carries `launch` (`branch`, `base`, `goal`,
+`maxCycles`, `dispatchTimeoutS`, `tierPolicy`, `tierOverrides`). When the answer
+of a force-release gets lost, for example to a gateway that gives up before the
+stop is done, the dashboard reads the outcome and these values from `GET
+/api/sprints/:id` and goes on.
 
 ## Stale server-side reservations
 

@@ -810,6 +810,30 @@ export async function releaseRunMembers({ stopped, endOpenCalls, releaseReservat
 }
 
 /**
+ * From the moment a stopped run ends its prompts, a Ctrl-C hands the members
+ * back before the process exits. The handlers present so far (the viewer's
+ * saves the run state and exits at once) run after that, unless the state is
+ * already saved. A second Ctrl-C exits at once.
+ * @returns {() => void} removes the handler again
+ */
+export function releaseOnStopSigint({ releaseReservation, closeTransport, stateSaved, releaseLimitMs = STOP_RELEASE_MS, proc = process, exit = (code) => process.exit(code) }) {
+    const earlier = proc.listeners('SIGINT');
+    for (const l of earlier) proc.removeListener('SIGINT', l);
+    const onSigint = () => {
+        const limit = new Promise((resolve) => { setTimeout(resolve, releaseLimitMs); });
+        Promise.race([releaseReservation(), limit])
+            .catch((err) => console.error('[member-reservation] release-on-SIGINT failed:', err))
+            .then(closeTransport)
+            .finally(() => {
+                if (!stateSaved()) for (const l of earlier) l();
+                exit(130);
+            });
+    };
+    proc.once('SIGINT', onSigint);
+    return () => proc.removeListener('SIGINT', onSigint);
+}
+
+/**
  * Tail of a failed sprint run (the reservation is already released by the
  * caller). A failure after the sprint started work keeps the dashboard up for
  * a bounded grace window so the FAILED state stays inspectable (xbu.4). A
@@ -1363,11 +1387,10 @@ async function main() {
         }),
     });
 
-    let reservationReleased = false;
-    const releaseReservationOnce = async () => {
-        if (reservationReleased) return;
-        reservationReleased = true;
-        await sprintReservation.releaseAll();
+    let releasing = null;
+    const releaseReservationOnce = () => {
+        releasing ??= sprintReservation.releaseAll();
+        return releasing;
     };
     // Ctrl-C during an in-flight sprint previously had no handler at all (Node's
     // default: immediate termination, no cleanup). Registering one here is what
@@ -1387,11 +1410,16 @@ async function main() {
     process.once('SIGINT', onSigint);
 
     let stopped = false; // the runner asks for endPrompts only after a stop
-    const releaseMembers = () => releaseRunMembers({
-        stopped,
-        endOpenCalls: () => transport.endPendingRequests(STOP_OPEN_CALLS_MS),
-        releaseReservation: releaseReservationOnce,
-    });
+    let settled = false; // the run is over and its final state is saved
+    let dropStopSigint = () => {};
+    const releaseMembers = () => {
+        settled = true;
+        return releaseRunMembers({
+            stopped,
+            endOpenCalls: () => transport.endPendingRequests(STOP_OPEN_CALLS_MS),
+            releaseReservation: releaseReservationOnce,
+        });
+    };
 
     try {
         const scriptPath = resolveRunnerScriptPath();
@@ -1433,6 +1461,11 @@ async function main() {
             // Same id the prompts are dispatched under (memberReservationHolder).
             endPrompts: () => {
                 stopped = true;
+                dropStopSigint = releaseOnStopSigint({
+                    releaseReservation: releaseReservationOnce,
+                    closeTransport: closeFleetTransport,
+                    stateSaved: () => settled,
+                });
                 return endSprintPrompts({
                     client: mcpClient,
                     members: sprintPromptMembers(validMembers, roleMap),
@@ -1442,6 +1475,7 @@ async function main() {
         });
         process.removeListener('SIGINT', onSigint);
         await releaseMembers();
+        dropStopSigint();
         console.log('Sprint finished:', res);
         server.close();
         await closeFleetTransport();
@@ -1449,6 +1483,7 @@ async function main() {
     } catch (err) {
         process.removeListener('SIGINT', onSigint);
         await releaseMembers();
+        dropStopSigint();
         await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort });
     }
 }

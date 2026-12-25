@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 
-import { releaseRunMembers, finishFailedSprint } from '../bin/cli.mjs';
+import { releaseRunMembers, releaseOnStopSigint, finishFailedSprint } from '../bin/cli.mjs';
 import { settleStoppedRun, endSprintPrompts, STOP_PROMPTS_MS, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS, STOP_CHILD_EXIT_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { createChildStopper } from '../src/supervisor/stop-child.mjs';
 import { SPRINT_STOP_SCRIPT, SPRINT_RESTART_SCRIPT } from '../src/supervisor/dashboard.mjs';
@@ -59,6 +59,24 @@ describe('a stopped run', () => {
         assert.ok(out.lines.some((l) => /WARNING: the member reservations could not be released/.test(l)));
     });
 
+    test('Ctrl-C while it stops releases the members, then lets the viewer save the state, then exits', async () => {
+        for (const saved of [false, true]) {
+            const steps = [];
+            const proc = new EventEmitter();
+            proc.on('SIGINT', () => steps.push('viewer saves'));
+            const drop = releaseOnStopSigint({
+                proc, exit: (c) => steps.push(`exit:${c}`), stateSaved: () => saved,
+                releaseReservation: async () => { await new Promise((r) => setTimeout(r, 10)); steps.push('release'); },
+                closeTransport: async () => { steps.push('close'); },
+            });
+            proc.emit('SIGINT');
+            assert.equal(proc.listenerCount('SIGINT'), 0, 'a second Ctrl-C exits at once');
+            await new Promise((r) => setTimeout(r, 60));
+            assert.deepEqual(steps, ['release', 'close', ...(saved ? [] : ['viewer saves']), 'exit:130']);
+            drop();
+        }
+    });
+
     test('the supervisor waits longer than all steps of the exit together', () => {
         assert.ok(STOP_CHILD_EXIT_MS >= STOP_PROMPTS_MS + STOP_OPEN_CALLS_MS + STOP_RELEASE_MS + 10_000);
     });
@@ -100,50 +118,114 @@ describe('asking the sprint process to stop', () => {
     });
 });
 
-/** Click a button of the page; `audit` is what the force-release answers. */
-async function click(script, cls, audit) {
+/** A page element, enough of one for the scripts. */
+const element = () => {
+    const el = { style: {}, textContent: '', children: [], disabled: false, setAttribute() {}, appendChild(c) { this.children.push(c); }, addEventListener(ev, fn) { this[ev] = fn; } };
+    return el;
+};
+
+/**
+ * Click a button of the page. `audit` is what the force-release answers;
+ * `respond(url)` overrides an answer. `ok` answers the "start anyway?" question.
+ */
+async function click(script, cls, audit, { respond = () => undefined, ok = true } = {}) {
     const requests = [];
+    const asked = [];
     const boxes = [];
     let handler;
-    const resultEl = { style: {}, textContent: '', appendChild() {} };
-    const section = { querySelector: () => null, removed: false, remove() { this.removed = true; } };
+    const resultEl = element();
+    const section = { querySelector: () => null, remove() {} };
     const btn = { disabled: false, getAttribute: () => 'sprint-1', closest: (sel) => (sel === cls ? btn : (sel.startsWith('section') ? section : null)) };
     vm.runInNewContext(script, {
-        confirm: () => true, window: { prompt: () => '' }, encodeURIComponent,
+        confirm: (q) => { asked.push(q); return asked.length === 1 || ok; }, window: { prompt: () => '' }, encodeURIComponent,
+        setTimeout: (fn) => setImmediate(fn),
         document: {
             addEventListener: (ev, fn) => { if (ev === 'click') handler = fn; },
             querySelector: () => resultEl,
             getElementById: () => ({ parentNode: { insertBefore: (box) => boxes.push(box) } }),
-            createElement: () => ({ style: {}, setAttribute() {} }),
+            createElement: element,
         },
-        fetch: async (url) => {
-            requests.push(url);
-            return { status: 200, json: async () => ({ audit }) };
+        fetch: async (url, init) => {
+            requests.push({ url, body: init && init.body ? JSON.parse(init.body) : undefined });
+            const r = await respond(url) ?? (url === '/api/sprints' ? { status: 201, json: { sprintId: 'sprint-2' } } : { status: 200, json: { audit } });
+            return { status: r.status, json: async () => r.json };
         },
     });
     handler({ target: btn });
-    await new Promise((r) => setTimeout(r, 30));
-    return { requests, notices: boxes.map((b) => b.textContent), resultEl };
+    const settle = () => new Promise((r) => setTimeout(r, 60));
+    await settle();
+    return { requests, asked: asked.slice(1), boxes, notices: boxes.map((b) => b.textContent), resultEl, btn, settle, launches: () => requests.filter((q) => q.url === '/api/sprints') };
 }
 
-describe('dashboard buttons when a prompt could not be shown to have ended', () => {
-    const base = { issueRoots: ['PROJ-1'], members: ['alice', 'bob'], branch: 'feat/x', base: 'main', goal: 'P1' };
-    const notEnded = { ...base, stop: { notEnded: ['bob'], members: [{ member: 'alice', outcome: 'stopped' }, { member: 'bob', outcome: 'not_confirmed', detail: 'no answer' }] } };
+describe('dashboard buttons after a stop', () => {
+    const launch = { branch: 'feat/x', base: 'main', goal: 'P1', maxCycles: 3, dispatchTimeoutS: null, tierPolicy: 'economy', tierOverrides: null };
+    const base = { issueRoots: ['PROJ-1'], members: ['alice', 'bob'], ...launch };
+    const withStop = (outcome) => ({ ...base, stop: { notEnded: ['bob'], members: [{ member: 'alice', outcome: 'stopped' }, { member: 'bob', outcome, detail: 'why' }] } });
+    const launchBody = { issue: 'PROJ-1', members: ['alice', 'bob'], branch: 'feat/x', base: 'main', goal: 'P1', maxCycles: 3, tierPolicy: 'economy' };
+    const restart = (audit, over) => click(SPRINT_RESTART_SCRIPT, '.btn-restart-sprint', audit, over);
 
     test('Stop names the member outside the rows that are redrawn', async () => {
-        const r = await click(SPRINT_STOP_SCRIPT, '.btn-stop-sprint', notEnded);
+        const r = await click(SPRINT_STOP_SCRIPT, '.btn-stop-sprint', withStop('not_confirmed'));
         assert.equal(r.notices.length, 1);
-        assert.match(r.notices[0], /bob \(no answer\)/);
+        assert.match(r.notices[0], /may still be working on its prompt: bob \(why\)/);
         assert.doesNotMatch(r.notices[0], /alice/);
         assert.equal((await click(SPRINT_STOP_SCRIPT, '.btn-stop-sprint', base)).notices.length, 0);
     });
 
-    test('Restart names the member and does not start the new sprint; otherwise it starts it', async () => {
-        const r = await click(SPRINT_RESTART_SCRIPT, '.btn-restart-sprint', notEnded);
-        assert.match(r.notices[0], /bob \(no answer\).*NOT started again/);
-        assert.deepEqual(r.requests, ['/api/reservations/sprint-1/force-release']);
+    test('Restart relaunches without a question when every prompt has ended', async () => {
+        const r = await restart(base);
+        assert.deepEqual(r.asked, []);
+        assert.deepEqual(r.notices, []);
+        assert.deepEqual(r.launches().map((q) => q.body), [launchBody]);
+    });
+
+    test('Restart relaunches without a question, with a notice, when nothing is known about a prompt', async () => {
+        const r = await restart(withStop('unknown'));
+        assert.deepEqual(r.asked, []);
+        assert.match(r.notices[0], /could not be checked .*bob \(why\)/);
+        assert.equal(r.launches().length, 1);
+    });
+
+    test('Restart asks when a prompt may still be running, and OK relaunches', async () => {
+        const r = await restart(withStop('not_confirmed'));
+        assert.equal(r.asked.length, 1);
+        assert.match(r.asked[0], /still be running on bob\. Start the new sprint anyway\?/);
+        assert.deepEqual(r.launches().map((q) => q.body), [launchBody]);
+    });
+
+    test('Cancel starts nothing and keeps the launch values behind one button', async () => {
+        const r = await restart(withStop('not_confirmed'), { ok: false });
+        assert.equal(r.launches().length, 0);
         assert.equal(r.resultEl.textContent, 'Stopped, not restarted.');
-        const ok = await click(SPRINT_RESTART_SCRIPT, '.btn-restart-sprint', base);
-        assert.deepEqual(ok.requests, ['/api/reservations/sprint-1/force-release', '/api/sprints']);
+        const button = r.boxes[0].children.find((c) => c.textContent === 'Start it again now');
+        button.click();
+        await r.settle();
+        assert.deepEqual(r.launches().map((q) => q.body), [launchBody]);
+    });
+
+    // A gateway gave up on the answer, or the connection dropped; the stop went on.
+    for (const [name, lost] of [['a gateway timeout', () => ({ status: 500, json: { error: 'app_timeout' } })], ['a dropped connection', () => { throw new Error('Failed to fetch'); }]]) {
+        test(`Restart still relaunches, once, when the answer is lost to ${name}`, async () => {
+            let polls = 0;
+            const respond = (url) => {
+                if (url.endsWith('/force-release')) return lost();
+                if (url !== '/api/sprints/sprint-1') return undefined;
+                polls += 1;
+                if (polls === 1) return { status: 200, json: { live: true } };
+                if (polls === 2) return { status: 200, json: { latest: { event: 'finished' } } };
+                return { status: 200, json: { latest: { event: 'force-released', issueRoots: base.issueRoots, members: base.members, launch } } };
+            };
+            const r = await restart(null, { respond });
+            assert.deepEqual(r.launches().map((q) => q.body), [launchBody]);
+            assert.equal(r.requests.filter((q) => q.url.endsWith('/force-release')).length, 1);
+        });
+    }
+
+    test('a force-release that really failed shows its error and starts nothing', async () => {
+        const r = await restart(null, { respond: (url) => (url.endsWith('/force-release') ? { status: 500, json: { error: 'disk full' } } : { status: 200, json: { live: true } }) });
+        await r.settle();
+        assert.equal(r.launches().length, 0);
+        assert.match(r.resultEl.textContent, /disk full/);
+        assert.equal(r.btn.disabled, false);
     });
 });
