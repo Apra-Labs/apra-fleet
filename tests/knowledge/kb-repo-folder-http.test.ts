@@ -16,7 +16,7 @@ import { addAgent } from '../../src/services/registry.js';
 import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
 import { withoutRepoFolder, REPO_FOLDER_TOOLS } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
-import { FLEET_DIR } from '../../src/paths.js';
+import { FLEET_DIR, LOG_FILE_PATH } from '../../src/paths.js';
 import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
 import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
 import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
@@ -447,6 +447,92 @@ describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, (
     expect(kb.text).toContain('E-SELF-NO-REMOTE');
   });
 });
+
+// ---- the Repository reply line and the kb call log ----
+
+interface CallItems { isError: boolean; texts: string[]; structured: unknown }
+
+async function callItems(client: Client, name: string, args: Record<string, unknown>): Promise<CallItems> {
+  const result = await client.callTool({ name, arguments: args });
+  const texts = ((result.content as Array<{ type: string; text?: string }>) ?? []).map(c => c.text ?? '');
+  return { isError: result.isError === true, texts, structured: result.structuredContent };
+}
+
+const repositoryItems = (r: CallItems) => r.texts.filter(t => t.startsWith('Repository:'));
+
+describe('the Repository reply line and the kb call log line', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  let plain = '';
+  let withUserinfo = '';
+
+  beforeAll(() => {
+    plain = path.join(parent, 'reply-plain');
+    fs.mkdirSync(plain);
+    git(plain, 'init', '-q');
+    fs.writeFileSync(path.join(plain, 'README.md'), 'plain\n');
+    git(plain, 'add', '-A');
+    git(plain, 'commit', '-q', '-m', 'init');
+    plain = fs.realpathSync.native(plain);
+    withUserinfo = gitRepo(path.join(parent, 'reply-creds'), `https://user:${FAKE_TOKEN}@example.test/creds-${RUN}.git`);
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('repo_folder widgets: exactly one extra text item names the repository and the real folder', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await callItems(client, 'kb_query', { query: `reply line ${RUN}`, repo_folder: 'widgets' });
+    expect(out.isError).toBe(false);
+    expect(repositoryItems(out)).toEqual([`Repository: example.test/widgets-${RUN} (${repos.widgets})`]);
+  });
+
+  it('no repo_folder: no Repository item, and the other items and structuredContent equal those of the same call with repo_folder', async () => {
+    const fromParent = await connectWithRoots([parent]);
+    const inWidgets = await connectWithRoots([repos.widgets]);
+    const args = { query: `same items ${RUN}` };
+    const plainCall = await callItems(inWidgets, 'kb_query', args);
+    const folderCall = await callItems(fromParent, 'kb_query', { ...args, repo_folder: 'widgets' });
+    expect(repositoryItems(plainCall)).toEqual([]);
+    expect(repositoryItems(folderCall)).toHaveLength(1);
+    expect(folderCall.texts.filter(t => !t.startsWith('Repository:'))).toEqual(plainCall.texts);
+    expect(folderCall.structured).toEqual(plainCall.structured);
+  });
+
+  it('a repository without an origin (code_status): the item shows only the folder', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await callItems(client, 'code_status', { repo_folder: 'reply-plain' });
+    expect(out.isError).toBe(false);
+    expect(repositoryItems(out)).toEqual([`Repository: ${plain}`]);
+  });
+
+  it('an origin with userinfo: the reply line and the call log line never carry it', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `userinfo-probe-${RUN}`;
+    const out = await callItems(client, 'kb_query', { query: marker, repo_folder: 'reply-creds' });
+    expect(out.isError).toBe(false);
+    expect(repositoryItems(out)).toEqual([`Repository: example.test/creds-${RUN} (${withUserinfo})`]);
+    for (const text of out.texts) {
+      expect(text).not.toContain(FAKE_TOKEN);
+      expect(text).not.toContain('user:');
+    }
+    const line = kbCallLogLine(marker);
+    expect(line).toContain('repository="example.test/creds-');
+    expect(line).not.toContain(FAKE_TOKEN);
+    expect(line).not.toContain('user:');
+  });
+
+  it('the real kb call log line of a kb_query with repo_folder carries repo_folder= and repository=', async () => {
+    const client = await connectWithRoots([parent]);
+    const marker = `log-probe-${RUN}`;
+    await callItems(client, 'kb_query', { query: marker, repo_folder: 'gadgets' });
+    const line = kbCallLogLine(marker);
+    expect(line).toContain('repo_folder="gadgets"');
+    expect(line).toContain(`repository="example.test/gadgets-${RUN}"`);
+  });
+});
+
+/** The msg of the kb_call line of the call whose query held `marker`, read from the real server log file. */
+function kbCallLogLine(marker: string): string {
+  const lines = fs.readFileSync(LOG_FILE_PATH, 'utf-8').split('\n').filter(l => l.includes('"tag":"kb_call"') && l.includes(marker));
+  expect(lines, `no kb_call log line mentions ${marker}`).toHaveLength(1);
+  return (JSON.parse(lines[0]) as { msg: string }).msg;
+}
 
 // ---- the http provider: a recording listener plays the remote KB server ----
 

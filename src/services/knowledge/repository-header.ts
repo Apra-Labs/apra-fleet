@@ -12,7 +12,7 @@
 //
 // All values come ONLY from fleet's resolved anchor, never from tool input.
 
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { gitExecutable } from '../../os/git-executable.js';
 
@@ -319,4 +319,31 @@ export async function resolveRepositoryIdentity(
       return next !== undefined && next !== remote ? (url as string) : undefined;
     },
   };
+}
+
+/**
+ * The repository a call was about, for the reply line and the call log:
+ * `repository` is the normalised origin (host/path, never user info or
+ * credentials) and is undefined when the origin is missing or not a network URL.
+ */
+export function describeRepository(folder: string, originUrl: string | undefined): { folder: string; repository?: string } {
+  const repository = originUrl ? normaliseRepositoryRemote(originUrl) : undefined;
+  return repository ? { folder, repository } : { folder };
+}
+
+/** `Repository: <host/path> (<folder>)`, or `Repository: <folder>` without a network origin. */
+export function repositoryReplyLine(info: { folder: string; repository?: string }): string {
+  return info.repository ? `Repository: ${info.repository} (${info.folder})` : `Repository: ${info.folder}`;
+}
+
+/** The origin remote URL configured in `folder`; undefined when it has none or git fails. */
+export function originRemoteUrlOf(folder: string): string | undefined {
+  try {
+    const out = execFileSync(gitExecutable(), ['remote', 'get-url', 'origin'], {
+      cwd: folder, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
 }

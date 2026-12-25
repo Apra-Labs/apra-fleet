@@ -200,3 +200,14 @@ export function getSessionMemberId(): string | undefined {
 export function getSessionKbMaintainer(): boolean {
   return toolCallContext.getStore()?.kbMaintainer === true;
 }
+
+/**
+ * The folder the running call's (self) resolution chose, read from the
+ * per-call memo (kb-self.ts resolveSelfSession); undefined when the call has
+ * not resolved one (or failed before it did) and outside a tool call. Never
+ * resolves anything itself.
+ */
+export function resolvedSelfFolderOfCall(): string | undefined {
+  const value = getSelfMemoSlot()?.value as { folder?: unknown } | undefined;
+  return typeof value?.folder === 'string' ? value.folder : undefined;
+}

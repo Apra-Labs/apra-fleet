@@ -1,10 +1,11 @@
 import { logKbCall, callerKind } from './knowledge/kb-call-log.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { FULL_TOOL_SCOPE, isToolInScope, runWithSessionMember, scopeHasKbMaintainer, scopeIsEngineOrigin, scopeMemberId, type ToolScope } from './tool-scope.js';
+import { FULL_TOOL_SCOPE, isToolInScope, resolvedSelfFolderOfCall, runWithSessionMember, scopeHasKbMaintainer, scopeIsEngineOrigin, scopeMemberId, type ToolScope } from './tool-scope.js';
 import { recordMemberToolCall } from './member-call-counts.js';
 import { assertNoRemovedKbScopeKeys } from './knowledge/kb-removed-scope-keys.js';
 import { isRepoFolderTool, requestedRepoFolder, withoutRepoFolder } from './knowledge/kb-repo-folder-input.js';
+import { describeRepository, originRemoteUrlOf, repositoryReplyLine } from './knowledge/repository-header.js';
 import { SessionRootsCache } from './session-roots.js';
 import { installClientCancelTracker } from './mcp-client-cancel.js';
 import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
@@ -290,11 +291,20 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         : undefined;
       let raw: Awaited<ReturnType<typeof handler>>;
       const kbCallStart = Date.now();
+      // The folder the call resolved, read inside the call context (the memo
+      // lives there). Only a call that passed repo_folder names its repository.
+      let resolvedFolder: string | undefined;
+      let repositoryInfo: ReturnType<typeof describeRepository> | undefined;
+      const repositoryOfCall = () => {
+        if (repoFolder === undefined || resolvedFolder === undefined) return undefined;
+        repositoryInfo ??= describeRepository(resolvedFolder, originRemoteUrlOf(resolvedFolder));
+        return repositoryInfo;
+      };
       const logKb = (outcome: { resultText?: string; error?: unknown }): void => {
         if (!toolName.startsWith('kb_')) return;
         logKbCall({
           toolName, input, caller: callerKind(sessionMemberId, engineOrigin), memberId: sessionMemberId,
-          elapsedMs: Date.now() - kbCallStart, ...outcome,
+          elapsedMs: Date.now() - kbCallStart, repository: repositoryOfCall()?.repository, ...outcome,
         });
       };
       try {
@@ -302,7 +312,13 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
         // engine-origin session runs with usage counting off
         // (src/services/knowledge/kb-usage-counting.ts).
         raw = await runWithUsageCounting(!engineOrigin, () =>
-          runWithSessionMember(sessionMemberId, () => handler(handlerInput, scopedExtra), {
+          runWithSessionMember(sessionMemberId, async () => {
+            try {
+              return await handler(handlerInput, scopedExtra);
+            } finally {
+              if (repoFolder !== undefined) resolvedFolder = resolvedSelfFolderOfCall();
+            }
+          }, {
             kbMaintainer, roots, repoFolder, repoFolderSupported: isRepoFolderTool(toolName),
           }));
       } catch (err) {
@@ -346,6 +362,10 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       if (suffix) {
         content.push({ type: 'text' as const, text: `<apra-fleet-display>\n${suffix}\n</apra-fleet-display>`, annotations: { audience: ['user'], priority: 0.8 } });
       }
+      // A successful call that passed repo_folder names the repository it was
+      // answered from; the JSON result and structuredContent are unchanged.
+      const repositoryLine = isError ? undefined : repositoryOfCall();
+      if (repositoryLine) content.push({ type: 'text' as const, text: repositoryReplyLine(repositoryLine) });
       return { content, ...(structuredContent ? { structuredContent } : {}), ...(isError ? { isError: true } : {}) };
     };
   }

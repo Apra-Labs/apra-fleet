@@ -51,6 +51,7 @@ function queryPart(input: unknown): string {
   if (Array.isArray(a.files) && a.files.length) parts.push(`files="${clip(listText(a.files), KB_LOG_QUERY_MAX)}"`);
   if (Array.isArray(a.symbols) && a.symbols.length) parts.push(`symbols="${clip(listText(a.symbols), KB_LOG_QUERY_MAX)}"`);
   if (typeof a.tag === 'string' && a.tag) parts.push(`tag="${clip(a.tag, KB_LOG_QUERY_MAX)}"`);
+  if (typeof a.repo_folder === 'string' && a.repo_folder) parts.push(`repo_folder="${clip(a.repo_folder, KB_LOG_QUERY_MAX)}"`);
   return parts.join(' ');
 }
 
@@ -92,6 +93,8 @@ export interface KbCallRecord {
   resultText?: string;
   /** Set when the call failed: a thrown error or an isError result's text. */
   error?: unknown;
+  /** Normalised origin (host/path) of the repository a repo_folder call resolved to; absent otherwise. */
+  repository?: string;
   elapsedMs: number;
 }
 
@@ -105,6 +108,7 @@ export function formatKbCallLine(r: KbCallRecord, memberName?: string): string {
   ];
   const q = queryPart(r.input);
   if (q) parts.push(q);
+  if (r.repository) parts.push(`repository="${clip(r.repository, 200)}"`);
   if (r.error !== undefined) {
     parts.push(`error=${errorCodeOf(r.error)}`);
   } else {
