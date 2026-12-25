@@ -726,6 +726,46 @@ describe('the store follows the folder origin and the call log line cannot be fo
   });
 });
 
+describe('a context-cache capture with repo_folder hashes the file inside that repository', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  const CACHED = 'src/ctx-only.ts';
+  let ctxRepo = '';
+
+  beforeAll(() => {
+    ctxRepo = gitRepo(path.join(parent, 'ctxcache'), originOf('ctxcache'));
+    fs.mkdirSync(path.join(ctxRepo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(ctxRepo, CACHED), 'export const cached = 1;\n');
+    git(ctxRepo, 'add', '-A');
+    git(ctxRepo, 'commit', '-q', '-m', 'ctx-only file');
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('fresh after the capture, stale after the file changes and is committed', async () => {
+    expect(fs.existsSync(path.join(process.cwd(), CACHED))).toBe(false);
+    const client = await connectWithRoots([parent]);
+    const captured = await callJson(client, 'kb_capture', {
+      type: 'context-cache',
+      title: `Context cache ctx-only ${RUN}`,
+      summary: `Summary of ${CACHED} captured over the real MCP HTTP transport.`,
+      content: `Context cache entry for ${CACHED}, captured with repo_folder.`,
+      source_file: CACHED,
+      source_files: [CACHED],
+      repo_folder: 'ctxcache',
+    });
+    expect(typeof captured.id).toBe('string');
+
+    const fresh = await callJson(client, 'kb_context', { files: [CACHED], repo_folder: 'ctxcache' });
+    expect(fresh.fresh.map((r: { file: string }) => r.file)).toEqual([CACHED]);
+    expect(fresh.stale).toEqual([]);
+
+    fs.writeFileSync(path.join(ctxRepo, CACHED), 'export const cached = 2;\n');
+    git(ctxRepo, 'add', '-A');
+    git(ctxRepo, 'commit', '-q', '-m', 'change ctx-only file');
+
+    const stale = await callJson(client, 'kb_context', { files: [CACHED], repo_folder: 'ctxcache' });
+    expect(stale.fresh).toEqual([]);
+    expect(stale.stale.map((r: { file: string; reason: string }) => [r.file, r.reason])).toEqual([[CACHED, 'hash_mismatch']]);
+  });
+});
+
 // ---- the http provider: a recording listener plays the remote KB server ----
 
 interface RecordedRequest {
