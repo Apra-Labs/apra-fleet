@@ -495,6 +495,32 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     expect(out.text).not.toContain('git remote add origin');
   });
 
+  it('repo_folder naming a folder in no git repository (kb_query): E-SELF-NOT-A-REPO, no git init, no git remote add', async () => {
+    const host = path.join(scratch, 'requested-plain-host');
+    fs.mkdirSync(path.join(host, 'plain-child'), { recursive: true });
+    const client = await connectWithRoots([host]);
+    const out = await call(client, 'kb_query', { query: 'x', repo_folder: 'plain-child' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SELF-NOT-A-REPO');
+    expect(out.text).toContain(fs.realpathSync.native(path.join(host, 'plain-child')));
+    expect(out.text).not.toContain('git init');
+    expect(out.text).not.toContain('git remote add');
+  });
+
+  it('repo_folder naming a repository without an origin (kb_query): E-SELF-NO-REMOTE, no git init, no git remote add', async () => {
+    const host = path.join(scratch, 'requested-noorigin-host');
+    const child = path.join(host, 'noorigin-child');
+    fs.mkdirSync(child, { recursive: true });
+    git(child, 'init', '-q');
+    const client = await connectWithRoots([host]);
+    const out = await call(client, 'kb_query', { query: 'x', repo_folder: 'noorigin-child' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-SELF-NO-REMOTE');
+    expect(out.text).toContain('Pass the folder of a repository that has an origin remote.');
+    expect(out.text).not.toContain('git init');
+    expect(out.text).not.toContain('git remote add');
+  });
+
   it('offered roots, none with an origin, other tool (kb_stats): open the client inside a repository that has an origin, no repo_folder', async () => {
     const client = await connectWithRoots([noOriginRoot]);
     const out = await call(client, 'kb_stats');

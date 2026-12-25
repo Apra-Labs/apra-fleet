@@ -214,7 +214,46 @@ describe('selectRepoFolder: repositories inside repositories', { timeout: GIT_HE
   });
 });
 
-describe('kb (self) and code (self) resolution with a requested folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+describe('selectRepoFolder: core.worktree pointing elsewhere and a file', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('a repository whose core.worktree points at a sibling folder is refused and names both folders', () => {
+    const a = gitRepo(path.join(parent, 'cw-a'), 'https://example.test/cw-a.git');
+    const b = mkdir(path.join(parent, 'cw-b'));
+    git(a, 'config', 'core.worktree', b);
+    const err = errorOf(() => selectRepoFolder([parent], 'cw-a'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toContain(real(a));
+    expect(err.message).toContain(real(b));
+    expect(err.message).toMatch(/core\.worktree/);
+  });
+
+  it('an opened root whose core.worktree points outside it, requested as ".", is refused and names both folders', () => {
+    const root = gitRepo(path.join(scratch, 'cw-root'), 'https://example.test/cw-root.git');
+    const elsewhere = mkdir(path.join(scratch, 'cw-elsewhere'));
+    git(root, 'config', 'core.worktree', elsewhere);
+    const err = errorOf(() => selectRepoFolder([root], '.'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toContain(real(root));
+    expect(err.message).toContain(real(elsewhere));
+  });
+
+  it('a repo_folder naming a file is refused as not a folder', () => {
+    const file = path.join(parent, 'widgets', 'README.md');
+    const err = errorOf(() => selectRepoFolder([parent], 'widgets/README.md'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toContain(file);
+    expect(err.message).toMatch(/not a folder/);
+  });
+
+  it('a folder in no git repository: E-SELF-NOT-A-REPO whose text has neither git init nor git remote add', () => {
+    const err = errorOf(() => selectRepoFolder([parent], 'plain'));
+    expect(err.code).toBe('E-SELF-NOT-A-REPO');
+    expect(err.message).toMatch(/existing git repository/);
+    expect(err.message).not.toContain('git init');
+    expect(err.message).not.toContain('git remote add');
+  });
+});
+
+describe('kb (self) and code (self) resolution with a requested folder',{ timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('through resolveSelfAnchor: the requested folder wins over the first root, and omitting it returns the first root as before', () => {
     const gadgets = path.join(parent, 'gadgets');
     const roots = rootsOf(gadgets, parent);
