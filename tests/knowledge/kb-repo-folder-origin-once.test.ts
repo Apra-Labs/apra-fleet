@@ -251,6 +251,8 @@ describe('calls without repo_folder behave as before', { timeout: GIT_HEAVY_TIME
     // A repo_folder call follows the new origin.
     const followed = await asRepoFolderCall([parent], 'no-folder-arg', () => getKbProviders(plain));
     expect(followed.projectSlug).toBe(slugify(originOf('moved')));
+    // ...and leaves the slug of later calls without repo_folder as it was.
+    expect((await getKbProviders(plain)).projectSlug).toBe(first.projectSlug);
   });
 });
 

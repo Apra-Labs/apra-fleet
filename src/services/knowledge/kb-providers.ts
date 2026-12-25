@@ -364,9 +364,9 @@ const _slugCache = new Map<string, string>();
 
 function slugFor(cwd?: string, remoteUrl?: string): string {
   const dir = cwd ?? process.cwd();
-  const key = `${dir}\0${remoteUrl ?? ''}`;
   const requested = remoteUrl ? undefined : requestedFolderOrigin(dir);
-  if (requested !== undefined) return requestedFolderSlug(dir, key, requested);
+  if (requested !== undefined) return requestedFolderSlug(dir, requested);
+  const key = `${dir}\0${remoteUrl ?? ''}`;
   let slug = _slugCache.get(key);
   if (slug === undefined) {
     slug = resolveProjectSlug(dir, remoteUrl);
@@ -378,11 +378,11 @@ function slugFor(cwd?: string, remoteUrl?: string): string {
 // A call that passed repo_folder uses the folder's CURRENT origin, read once
 // for the whole call (call-origin.ts), so the store, the X-Repository header,
 // the Repository line and the call log name one repository, and a `git remote
-// set-url` is followed on the next such call. Only a slug derived from an
-// origin is cached. When the origin cannot be read the call fails naming the
-// folder: a folder-name fallback slug is never used, never cached, and never
-// replaces the slug later calls without repo_folder keep using.
-function requestedFolderSlug(dir: string, key: string, origin: OriginRead): string {
+// set-url` is followed on the next such call. The slug is never cached here:
+// that would replace the slug later calls without repo_folder keep using. When
+// the origin cannot be read the call fails naming the folder: a folder-name
+// fallback slug is never used.
+function requestedFolderSlug(dir: string, origin: OriginRead): string {
   if (origin.kind === 'failed') throw new Error(unreadableOriginMessage(dir, origin.reason));
   const slug = origin.kind === 'ok' ? slugify(origin.url) : '';
   if (!slug) {
@@ -390,7 +390,6 @@ function requestedFolderSlug(dir: string, key: string, origin: OriginRead): stri
       `The requested repository folder '${dir}' has no origin remote a KB store name can be derived from; the call was not run and no store named after the folder was used.`,
     );
   }
-  _slugCache.set(key, slug);
   return slug;
 }
 
