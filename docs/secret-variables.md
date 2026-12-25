@@ -211,6 +211,20 @@ the switch off, is not affected by any failure in the cloud code.
   usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
   prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
+- Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
+  user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
+  project this device supervises has a known prefix or a sprint already shown has not ended). It
+  sends a sprint that it saw running and whose backlog prefix is that of exactly one such project. A
+  small state row goes on a change (at most every 15 seconds, and every 5 minutes without one) and
+  the details at most every 60 seconds. They hold: the state, step, cycle, cost, branch names, goal
+  and result; ids, titles, states and order of the beads; per prompt its member, model tier, role,
+  duration, tokens, cost and outcome; open questions with their options; member names. Titles and
+  questions go through the same best-effort replacement as a snapshot, and e-mail addresses, home
+  folders, private network addresses and this OS user's name are replaced too. Never sent: prompts,
+  replies, notes, commands, logs, error texts, bead descriptions, file contents and work folders. A
+  streak is shown as given out as a whole, never which bead in it is being worked on. The last state
+  of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the cloud took it. A
+  sprint and the supervisor never wait for this, and a failure of it costs the sprint views only.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.

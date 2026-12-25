@@ -278,6 +278,8 @@ export interface CloudBeadsDeps {
   /** cloud.beadsMinUploadIntervalSec (raw). */
   minUploadIntervalSec?: unknown;
   stateFile?: string;
+  /** The projects of each GET device/beads and its beadsSeq (the sprint views need no poller of their own). Its errors are ignored. */
+  onProjects?(projects: DeviceBeadsProject[], beadsSeq: number | null): void;
 }
 
 export interface CloudBeadsSync {
@@ -434,6 +436,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       const p = readProject(raw);
       if (p) out.set(p.projectId, p);
     }
+    try { deps.onProjects?.([...out.values()], lastSeq); } catch { /* the backlog does not depend on it */ }
     return out;
   }
 
