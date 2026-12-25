@@ -1,0 +1,523 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, inject } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
+import http from 'node:http';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createHttpTransport, type HttpTransportHandle } from '../../src/services/http-transport.js';
+import { registerAllTools } from '../../src/services/tool-registry.js';
+import { addAgent } from '../../src/services/registry.js';
+import { resetKbProviders } from '../../src/services/knowledge/kb-providers.js';
+import { withoutRepoFolder, REPO_FOLDER_TOOLS } from '../../src/services/knowledge/kb-repo-folder-input.js';
+import { encryptPassword } from '../../src/utils/crypto.js';
+import { FLEET_DIR } from '../../src/paths.js';
+import { KB_CONFIG_PATH } from '../../src/services/knowledge/kb-config.js';
+import { releaseFileDataDir, fileDataDirViolations } from '../helpers/file-kb-data-dir.js';
+import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from '../test-helpers.js';
+import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
+
+// repo_folder on the kb_* tools, end to end over the REAL MCP HTTP transport
+// (createHttpTransport + registerAllTools), with a real MCP SDK client that
+// answers roots/list with a parent folder holding several real git
+// repositories, the real kb_* handlers and the real SQLite store.
+//
+// The one stand-in is a local HTTP listener playing the remote knowledge
+// server for the http-provider rows: it records every request fleet sends
+// (path, query, headers, body), as kb-providers-repository-headers.test.ts
+// does. No vi.mock, no vi.spyOn.
+//
+// Fixture (one scratch folder under the OS temp dir, removed in afterAll):
+//   scratch/parent/widgets      repo, origin https://example.test/widgets-<run>.git, branch main
+//   scratch/parent/gadgets      repo, origin https://example.test/gadgets-<run>.git, branch main
+//   scratch/parent/widgets-wt   a real git worktree of widgets on branch wt-branch,
+//                               one commit ahead, with a file only it has
+//   scratch/outside             repo next to parent, never inside a root
+//   scratch/member-work         the registered work folder of a member
+//   scratch/server              data dir and cwd of the spawned server (server.json row)
+// Every repository commits notes/n<k>.md files so each capture cites its own file.
+
+const fileDataDir = await vi.hoisted(async () =>
+  (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-repo-folder-http'));
+afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const DIST_INDEX = path.join(ROOT, 'dist', 'index.js');
+const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };
+const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const TMP_PREFIX = 'kb-repo-folder-http-';
+const ALL_TIERS = ['CONFIRMED', 'INFERRED', 'UNVERIFIED'];
+const NOTE_COUNT = 40;
+const FAKE_TOKEN = 'NOT_A_REAL_KEY';
+const GIT_ID = ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false'];
+
+const originOf = (name: string) => `https://example.test/${name}-${RUN}.git`;
+
+let scratch: string;
+let parent: string;
+let outside: string;
+let memberWork: string;
+let tmpBaseline: string[];
+let handle: HttpTransportHandle;
+let memberId = '';
+const clients: Client[] = [];
+const repos: Record<'widgets' | 'gadgets' | 'wt', string> = { widgets: '', gadgets: '', wt: '' };
+let noteCursor = 0;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', [...GIT_ID, ...args], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function tmpEntries(): string[] {
+  return fs.readdirSync(os.tmpdir()).filter(n => n.startsWith(TMP_PREFIX));
+}
+
+function knowledgeDirs(): string[] {
+  const dir = path.join(FLEET_DIR, 'knowledge');
+  return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
+}
+
+/** A repository on branch main with an origin and committed README.md and notes/n<k>.md files. */
+function gitRepo(dir: string, origin: string): string {
+  fs.mkdirSync(path.join(dir, 'notes'), { recursive: true });
+  git(dir, 'init', '-q');
+  git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  git(dir, 'remote', 'add', 'origin', origin);
+  fs.writeFileSync(path.join(dir, 'README.md'), `${path.basename(dir)}\n`);
+  for (let k = 0; k < NOTE_COUNT; k++) fs.writeFileSync(path.join(dir, 'notes', `n${k}.md`), `note ${k}\n`);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'init');
+  return fs.realpathSync.native(dir);
+}
+
+/** A fresh notes file every capture can cite on its own (same path in every fixture repository). */
+function nextNote(): string {
+  if (noteCursor >= NOTE_COUNT) throw new Error(`fixture has only ${NOTE_COUNT} notes files`);
+  return `notes/n${noteCursor++}.md`;
+}
+
+const uri = (dir: string) => pathToFileURL(dir).href;
+
+/** An MCP SDK client that declares the roots capability and answers roots/list with `roots`. */
+async function connectWithRoots(roots: string[], member?: string): Promise<Client> {
+  const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
+  if (member) url.searchParams.set('member', member);
+  const client = new Client({ name: 'kb-repo-folder-http', version: '1.0.0' }, { capabilities: { roots: { listChanged: true } } });
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({
+    roots: roots.map(d => ({ uri: uri(d), name: path.basename(d) })),
+  }));
+  clients.push(client);
+  await client.connect(new StreamableHTTPClientTransport(url, { reconnectionOptions: RECONNECT, requestInit: memberSecretRequestInit() }));
+  return client;
+}
+
+interface CallOutcome { isError: boolean; text: string }
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}): Promise<CallOutcome> {
+  const result = await client.callTool({ name, arguments: args });
+  const text = ((result.content as Array<{ text?: string }>) ?? []).map(c => c.text ?? '').join('\n');
+  return { isError: result.isError === true, text };
+}
+
+async function callJson(client: Client, name: string, args: Record<string, unknown> = {}): Promise<any> {
+  const out = await call(client, name, args);
+  expect(out.isError, `${name} failed: ${out.text}`).toBe(false);
+  return JSON.parse(out.text);
+}
+
+function captureArgs(title: string, sourceFile = nextNote()): Record<string, unknown> {
+  return {
+    type: 'knowledge',
+    title,
+    summary: `${title} -- a fact recorded by the folder choice HTTP test.`,
+    content: `${title}. Captured over the real MCP HTTP transport.`,
+    source_files: [sourceFile],
+  };
+}
+
+async function captureId(client: Client, title: string, repoFolder?: string): Promise<string> {
+  const captured = await callJson(client, 'kb_capture', { ...captureArgs(title), ...(repoFolder ? { repo_folder: repoFolder } : {}) });
+  expect(typeof captured.id).toBe('string');
+  return captured.id as string;
+}
+
+async function queryHits(client: Client, query: string, repoFolder?: string): Promise<Array<{ id: string; title: string }>> {
+  const hits = await callJson(client, 'kb_query', {
+    query, confidence: ALL_TIERS, limit: 50, ...(repoFolder ? { repo_folder: repoFolder } : {}),
+  });
+  return hits.l1_results as Array<{ id: string; title: string }>;
+}
+
+async function queryIds(client: Client, query: string, repoFolder?: string): Promise<string[]> {
+  return (await queryHits(client, query, repoFolder)).map(e => e.id);
+}
+
+async function queryTitles(client: Client, query: string, repoFolder?: string): Promise<string[]> {
+  return (await queryHits(client, query, repoFolder)).map(e => e.title);
+}
+
+beforeAll(async () => {
+  tmpBaseline = tmpEntries();
+  backupAndResetRegistry();
+  scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX)));
+  parent = path.join(scratch, 'parent');
+  fs.mkdirSync(parent);
+  repos.widgets = gitRepo(path.join(parent, 'widgets'), originOf('widgets'));
+  repos.gadgets = gitRepo(path.join(parent, 'gadgets'), originOf('gadgets'));
+  git(repos.widgets, 'worktree', 'add', '-q', '-b', 'wt-branch', path.join(parent, 'widgets-wt'));
+  repos.wt = fs.realpathSync.native(path.join(parent, 'widgets-wt'));
+  fs.mkdirSync(path.join(repos.wt, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repos.wt, 'src', 'wt-only.ts'), 'export const onlyInTheWorktree = 1;\n');
+  git(repos.wt, 'add', '-A');
+  git(repos.wt, 'commit', '-q', '-m', 'worktree only');
+  fs.mkdirSync(path.join(repos.widgets, 'src', 'deep'), { recursive: true });
+  outside = gitRepo(path.join(scratch, 'outside'), originOf('outside'));
+  memberWork = gitRepo(path.join(scratch, 'member-work'), originOf('member-work'));
+  const agent = makeTestLocalAgent({ friendlyName: `repo-folder-member-${RUN}`, workFolder: memberWork });
+  addAgent(agent);
+  memberId = agent.id;
+  handle = await createHttpTransport({ registerTools: registerAllTools, preferredPort: 0 });
+}, GIT_HEAVY_TIMEOUT_MS);
+
+afterAll(async () => {
+  for (const c of clients.splice(0)) { try { await c.close(); } catch { /* already closed */ } }
+  try { await handle?.close(); } catch { /* already closed */ }
+  resetKbProviders();
+  restoreRegistry();
+  fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  expect(tmpEntries()).toEqual(tmpBaseline);
+}, GIT_HEAVY_TIMEOUT_MS);
+
+describe('isolation guard', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('this suite reads its own fleet data dir and KB config file, not the run-shared ones', () => {
+    expect(fileDataDirViolations({
+      label: 'kb-repo-folder-http', claimed: fileDataDir, fleetDir: FLEET_DIR,
+      kbConfigPath: KB_CONFIG_PATH, runSharedDir: inject('APRA_FLEET_TEST_DATA_DIR'),
+    })).toEqual([]);
+  });
+});
+
+describe('withoutRepoFolder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('removes only repo_folder, leaves the original unchanged, and returns the same object when the key is absent', () => {
+    const input = { query: 'x', repo_folder: 'widgets', limit: 3 };
+    const copy = withoutRepoFolder(input);
+    expect(copy).toEqual({ query: 'x', limit: 3 });
+    expect(copy).not.toBe(input);
+    expect(input).toEqual({ query: 'x', repo_folder: 'widgets', limit: 3 });
+
+    const plain = { query: 'x' };
+    expect(withoutRepoFolder(plain)).toBe(plain);
+    const undefinedKey = { query: 'x', repo_folder: undefined };
+    expect(withoutRepoFolder(undefinedKey)).toEqual({ query: 'x' });
+    expect(withoutRepoFolder(undefined)).toBeUndefined();
+  });
+
+  it('the supported tools are the six kb tools and the nine code tools', () => {
+    expect([...REPO_FOLDER_TOOLS].sort()).toEqual([
+      'code_context', 'code_flow', 'code_graph', 'code_impact', 'code_map', 'code_query', 'code_reindex', 'code_status', 'code_tests',
+      'kb_capabilities', 'kb_capture', 'kb_context', 'kb_feedback', 'kb_query', 'kb_session_prime',
+    ]);
+  });
+});
+
+describe('repo_folder with the SQLite store', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('parent folder: a capture to widgets is found in widgets and not in gadgets', async () => {
+    const client = await connectWithRoots([parent]);
+    const title = `Widgets cache key ${RUN}`;
+    const id = await captureId(client, title, 'widgets');
+    expect(await queryIds(client, title, 'widgets')).toContain(id);
+    expect(await queryIds(client, title, 'gadgets')).not.toContain(id);
+  });
+
+  it('two repositories in parallel for 10 rounds: each id is found only under its own repository', async () => {
+    const client = await connectWithRoots([parent]);
+    const rounds: Array<{ widgets: string; gadgets: string; wTitle: string; gTitle: string }> = [];
+    for (let round = 0; round < 10; round++) {
+      const wTitle = `Parallel widgets round${round} ${RUN}`;
+      const gTitle = `Parallel gadgets round${round} ${RUN}`;
+      const note = nextNote();
+      const [widgets, gadgets] = await Promise.all([
+        callJson(client, 'kb_capture', { ...captureArgs(wTitle, note), repo_folder: 'widgets' }),
+        callJson(client, 'kb_capture', { ...captureArgs(gTitle, note), repo_folder: 'gadgets' }),
+      ]);
+      rounds.push({ widgets: widgets.id, gadgets: gadgets.id, wTitle, gTitle });
+    }
+    for (const r of rounds) {
+      const [inWidgets, inGadgets] = await Promise.all([
+        queryIds(client, `${r.wTitle} ${r.gTitle}`, 'widgets'),
+        queryIds(client, `${r.wTitle} ${r.gTitle}`, 'gadgets'),
+      ]);
+      expect(inWidgets).toContain(r.widgets);
+      expect(inWidgets).not.toContain(r.gadgets);
+      expect(inGadgets).toContain(r.gadgets);
+      expect(inGadgets).not.toContain(r.widgets);
+    }
+  });
+
+  it('same KB by both routes: captured with repo_folder widgets, found by a session opened in widgets', async () => {
+    const fromParent = await connectWithRoots([parent]);
+    const title = `Both routes widgets ${RUN}`;
+    const id = await captureId(fromParent, title, 'widgets');
+    const inWidgets = await connectWithRoots([repos.widgets]);
+    expect(await queryIds(inWidgets, title)).toContain(id);
+  });
+
+  it('single repository, no input: capture and query work as before', async () => {
+    const client = await connectWithRoots([repos.gadgets]);
+    const title = `Single repo gadgets ${RUN}`;
+    const id = await captureId(client, title);
+    expect(await queryIds(client, title)).toContain(id);
+  });
+
+  it('repository subfolder, no input: resolves to the repository', async () => {
+    const fromParent = await connectWithRoots([parent]);
+    const title = `Subfolder widgets ${RUN}`;
+    const id = await captureId(fromParent, title, 'widgets');
+    const inSubfolder = await connectWithRoots([path.join(repos.widgets, 'src', 'deep')]);
+    expect(await queryIds(inSubfolder, title)).toContain(id);
+  });
+
+  it('worktree: a file only widgets-wt has is accepted with repo_folder widgets-wt and refused with widgets', async () => {
+    const client = await connectWithRoots([parent]);
+    const accepted = await callJson(client, 'kb_capture', {
+      ...captureArgs(`Worktree only file ${RUN}`, 'src/wt-only.ts'), repo_folder: 'widgets-wt',
+    });
+    expect(typeof accepted.id).toBe('string');
+
+    const refused = await call(client, 'kb_capture', {
+      ...captureArgs(`Worktree file from widgets ${RUN}`, 'src/wt-only.ts'), repo_folder: 'widgets',
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('source file(s) do not exist');
+    expect(refused.text).toContain(repos.widgets);
+  });
+
+  it('outside the opened folder: E-REPO-FOLDER-INVALID, and no KB is created for outside', async () => {
+    const client = await connectWithRoots([parent]);
+    const before = knowledgeDirs();
+    for (const folder of ['../outside', outside]) {
+      const out = await call(client, 'kb_capture', { ...captureArgs(`Never stored outside ${RUN}`), repo_folder: folder });
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain('E-REPO-FOLDER-INVALID');
+    }
+    expect(knowledgeDirs()).toEqual(before);
+    expect(knowledgeDirs().some(d => d.includes(`outside-${RUN}`))).toBe(false);
+  });
+
+  it('member session: E-REPO-FOLDER-UNSUPPORTED, and the member KB is unchanged', async () => {
+    const member = await connectWithRoots([parent], memberId);
+    const title = `Member never stores this ${RUN}`;
+    for (const tool of ['kb_query', 'kb_capture']) {
+      const args = tool === 'kb_query' ? { query: title } : captureArgs(title);
+      const out = await call(member, tool, { ...args, repo_folder: 'widgets' });
+      expect(out.isError, `${tool}: ${out.text}`).toBe(true);
+      expect(out.text).toContain('E-REPO-FOLDER-UNSUPPORTED');
+      expect(out.text).toContain("Drop it: a member's KB and code are its work folder's.");
+    }
+    expect(await queryTitles(member, title)).not.toContain(title);
+    const fromParent = await connectWithRoots([parent]);
+    expect(await queryTitles(fromParent, title, 'widgets')).not.toContain(title);
+  });
+
+  it('kb_promote with repo_folder: E-REPO-FOLDER-UNSUPPORTED', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'kb_promote', { id: 'any-id', reason: 'checked', repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain('E-REPO-FOLDER-UNSUPPORTED');
+    expect(out.text).toContain('Open the client inside that repository and run the tool there.');
+  });
+
+  it('repo_path with repo_folder: E-SCOPE-KEY-REMOVED', async () => {
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'kb_query', { query: 'x', repo_path: repos.widgets, repo_folder: 'widgets' });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain("E-SCOPE-KEY-REMOVED: kb_query no longer accepts 'repo_path'");
+  });
+});
+
+// ---- the http provider: a recording listener plays the remote KB server ----
+
+interface RecordedRequest {
+  method: string;
+  path: string;
+  query: string;
+  headers: Record<string, string | string[] | undefined>;
+  rawHeaders: string[];
+  body: string;
+}
+
+const recorded: RecordedRequest[] = [];
+let listener: http.Server;
+let listenerUrl = '';
+
+function reply(method: string, pathname: string, body: string): [number, unknown] {
+  if (method === 'POST' && pathname === '/api/kb/capture') return [201, { id: `srv-${recorded.length}`, audn_decision: 'add' }];
+  if (method === 'GET' && pathname === '/api/kb/query') return [200, { results: [], total: 0, l1_only: false }];
+  if (method === 'GET' && pathname === '/api/kb/context') return [200, { results: [] }];
+  if (method === 'POST' && pathname === '/api/kb/prime') {
+    return [200, { session_warm: true, stale_files: [], top_entries: [], fresh_summaries: [], recommended_code_calls: [], token_estimate: 0 }];
+  }
+  if (method === 'POST' && pathname === '/api/kb/feedback') {
+    const id = (JSON.parse(body || '{}') as { id?: string }).id;
+    return [200, { id, stale: true, flagged_for_review: true, confidence: 'INFERRED' }];
+  }
+  // A server without GET /api/kb/capabilities (or any other route).
+  return [404, { error: 'Not found', code: 'NOT_FOUND' }];
+}
+
+function writeHttpConfig(): void {
+  fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
+  fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify({ provider: 'http', url: listenerUrl, token_encrypted: encryptPassword(FAKE_TOKEN) }, null, 2));
+}
+
+describe('repo_folder with the http provider', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  beforeAll(async () => {
+    listener = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+      req.on('end', () => {
+        const url = new URL(req.url ?? '/', 'http://listener');
+        recorded.push({ method: req.method ?? '', path: url.pathname, query: url.search, headers: req.headers, rawHeaders: req.rawHeaders, body });
+        const [status, payload] = reply(req.method ?? '', url.pathname, body);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      });
+    });
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    listenerUrl = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  afterAll(async () => {
+    fs.rmSync(KB_CONFIG_PATH, { force: true });
+    resetKbProviders();
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  beforeEach(() => {
+    writeHttpConfig();
+    resetKbProviders();
+    recorded.length = 0;
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  afterEach(() => {
+    fs.rmSync(KB_CONFIG_PATH, { force: true });
+    resetKbProviders();
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('nothing forwarded: each of the six kb tools sends at least one request and repo_folder is in none of them', async () => {
+    const client = await connectWithRoots([parent]);
+    const captureTitle = `Forwarded capture title ${RUN}`;
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['kb_query', { query: 'anything' }],
+      ['kb_context', { files: ['README.md'] }],
+      ['kb_session_prime', {}],
+      ['kb_capture', captureArgs(captureTitle, 'README.md')],
+      ['kb_feedback', { id: 'srv-entry', reason: 'it was wrong in practice' }],
+      ['kb_capabilities', {}],
+    ];
+    const all: RecordedRequest[] = [];
+    for (const [tool, args] of calls) {
+      recorded.length = 0;
+      const out = await call(client, tool, { ...args, repo_folder: 'widgets' });
+      expect(out.text).not.toContain('E-REPO-FOLDER');
+      expect(recorded.length, `${tool} sent no request (${out.text})`).toBeGreaterThan(0);
+      all.push(...recorded);
+    }
+    for (const r of all) {
+      const where = `${r.method} ${r.path}`;
+      expect(r.path, where).not.toContain('repo_folder');
+      expect(r.query, where).not.toContain('repo_folder');
+      expect(r.rawHeaders.join('\n'), where).not.toContain('repo_folder');
+      expect(r.body, where).not.toContain('repo_folder');
+    }
+    expect(all.some(r => r.method === 'POST' && r.path === '/api/kb/capture' && r.body.includes(captureTitle))).toBe(true);
+  });
+
+  it('headers: X-Repository, commit and branch follow repo_folder for widgets, gadgets and widgets-wt, in turn and in parallel', async () => {
+    const client = await connectWithRoots([parent]);
+    const expected = {
+      widgets: { repository: `example.test/widgets-${RUN}`, commit: git(repos.widgets, 'rev-parse', 'HEAD'), branch: 'main' },
+      gadgets: { repository: `example.test/gadgets-${RUN}`, commit: git(repos.gadgets, 'rev-parse', 'HEAD'), branch: 'main' },
+      'widgets-wt': { repository: `example.test/widgets-${RUN}`, commit: git(repos.wt, 'rev-parse', 'HEAD'), branch: 'wt-branch' },
+    };
+    expect(expected['widgets-wt'].commit).not.toBe(expected.widgets.commit);
+    const folders = Object.keys(expected) as Array<keyof typeof expected>;
+
+    const headersFor = (folder: string) => recorded
+      .filter(r => r.path === '/api/kb/query' && new URLSearchParams(r.query).get('query') === `headers ${folder}`)
+      .map(r => ({
+        repository: r.headers['x-repository'], commit: r.headers['x-repository-commit'], branch: r.headers['x-repository-branch'],
+      }));
+
+    for (const folder of folders) {
+      await callJson(client, 'kb_query', { query: `headers ${folder}`, repo_folder: folder });
+    }
+    for (const folder of folders) expect(headersFor(folder)).toEqual([expected[folder]]);
+
+    recorded.length = 0;
+    await Promise.all(folders.map(folder => callJson(client, 'kb_query', { query: `headers ${folder}`, repo_folder: folder })));
+    for (const folder of folders) expect(headersFor(folder)).toEqual([expected[folder]]);
+  });
+});
+
+// ---- server.json of a real started server ----------------------------------
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as AddressInfo).port;
+      s.close(() => resolve(port));
+    });
+    s.on('error', reject);
+  });
+}
+
+describe('server.json of a started server', { timeout: GIT_HEAVY_TIMEOUT_MS * 3 }, () => {
+  let child: ChildProcess | undefined;
+  let serverOut = '';
+
+  afterAll(async () => {
+    if (child && child.exitCode === null) {
+      const exited = new Promise<void>(resolve => child!.once('exit', () => resolve()));
+      child.kill('SIGTERM');
+      const hard = setTimeout(() => child?.kill('SIGKILL'), 10_000);
+      await exited;
+      clearTimeout(hard);
+    }
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('contains kb_repo_folder: true', async () => {
+    if (!fs.existsSync(DIST_INDEX)) throw new Error(`built server missing at ${DIST_INDEX}: run npm run build first`);
+    const dataDir = path.join(scratch, 'server');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const port = await freePort();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, APRA_FLEET_DATA_DIR: dataDir, APRA_FLEET_PORT: String(port),
+      NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
+    };
+    child = spawn(process.execPath, [DIST_INDEX], { cwd: dataDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child.stdout?.on('data', d => { serverOut += d; });
+    child.stderr?.on('data', d => { serverOut += d; });
+    const serverJson = path.join(dataDir, 'server.json');
+    const deadline = Date.now() + 60_000;
+    type ServerInfo = { pid: number; port: number; kb_repo_folder?: unknown };
+    const readInfo = (): ServerInfo | undefined => {
+      try { return JSON.parse(fs.readFileSync(serverJson, 'utf-8')) as ServerInfo; } catch { return undefined; }
+    };
+    let info = readInfo();
+    while (info === undefined) {
+      if (child.exitCode !== null || Date.now() > deadline) throw new Error(`server did not write server.json: ${serverOut.slice(-2000)}`);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      info = readInfo();
+    }
+    expect(info.pid).toBe(child.pid);
+    expect(info.port).toBe(port);
+    expect(info.kb_repo_folder).toBe(true);
+  });
+});
