@@ -26,7 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { getRequestedRepoFolder, getSelfMemoSlot, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
+import { getRequestedRepoFolder, getSelfMemoSlot, isRepoFolderSupported, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
 import { RepoFolderError, selectRepoFolder } from './repo-folder-selection.js';
 import { getAgent } from '../registry.js';
 import type { Agent } from '../../types.js';
@@ -248,6 +248,10 @@ function isFleetDataDir(folder: string): boolean {
   }
 }
 
+/** Remediation for offered roots with no usable repository, for tools that accept repo_folder. */
+const REPO_FOLDER_FIX =
+  'Pass repo_folder naming a repository inside the opened folder, or open the client inside one.';
+
 function selectFullSessionFolder(): SelfSession {
   const roots = getSessionRoots();
   if (roots?.fetchError !== undefined) {
@@ -297,7 +301,9 @@ function selectFullSessionFolder(): SelfSession {
     'E-SELF-NOT-A-REPO',
     roots.folders[0],
     `This is a FULL session (no member identity) and the client offered MCP roots, but none of them (${listForError(roots.folders)}) is in a git repository, so the session has no KB or code scope.`,
-    `Open the client in a git repository with an origin remote (or add one as a root), or run 'git init' and 'git remote add origin <url>' in '${roots.folders[0]}'.`,
+    isRepoFolderSupported()
+      ? REPO_FOLDER_FIX
+      : 'Open the client in a git repository with an origin remote (or add one as a root).',
   );
 }
 
@@ -378,7 +384,9 @@ export function resolveSelfAnchor(): KbAnchor {
         'E-SELF-NO-REMOTE',
         folder,
         `This is a FULL session (no member identity) and none of the client's MCP roots (${listForError(self.roots?.folders ?? [folder])}) is in a git repository with an origin remote, so the session has no KB identity (code tools use the first offered git repository, '${folder}').`,
-        `Run 'git remote add origin <url>' in '${folder}', or open the client in a repository that has an origin remote.`,
+        isRepoFolderSupported()
+          ? REPO_FOLDER_FIX
+          : 'Use a client that opens in a repository with an origin, or open the client in a repository that has an origin remote.',
       );
     }
     return validateSelfFolder(folder);

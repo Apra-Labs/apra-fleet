@@ -324,6 +324,22 @@ describe('repo_folder with the SQLite store', { timeout: GIT_HEAVY_TIMEOUT_MS },
     expect(await queryTitles(fromParent, title, 'widgets')).not.toContain(title);
   });
 
+  it('parent folder, no repo_folder: kb_query names repo_folder and not git init; kb_stats does not mention it', async () => {
+    const client = await connectWithRoots([parent]);
+    const query = await call(client, 'kb_query', { query: 'anything' });
+    expect(query.isError).toBe(true);
+    expect(query.text).toContain('E-SELF-NOT-A-REPO');
+    expect(query.text).toContain('repo_folder');
+    expect(query.text).not.toContain('git init');
+    expect(query.text).not.toContain('git remote add origin');
+
+    const stats = await call(client, 'kb_stats');
+    expect(stats.isError).toBe(true);
+    expect(stats.text).toContain('E-SELF-NOT-A-REPO');
+    expect(stats.text).not.toContain('repo_folder');
+    expect(stats.text).toContain('Open the client in a git repository with an origin remote');
+  });
+
   it('kb_promote with repo_folder: E-REPO-FOLDER-UNSUPPORTED', async () => {
     const client = await connectWithRoots([parent]);
     const out = await call(client, 'kb_promote', { id: 'any-id', reason: 'checked', repo_folder: 'widgets' });
