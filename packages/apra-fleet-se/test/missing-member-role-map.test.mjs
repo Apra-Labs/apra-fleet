@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { createRoleMemberResolver, describeEmptiedRoles, pruneMissingRoleMembers } from '../fleet-sprint/role-members.mjs';
+import { createMemberLookup, createRoleMemberResolver, describeEmptiedRoles, pruneMissingRoleMembers } from '../fleet-sprint/role-members.mjs';
 import { stubFleet } from './helpers/stub-fleet.mjs';
 import { openFleetSession } from '../src/supervisor/fleet-members.mjs';
 
@@ -25,13 +25,29 @@ describe('pruneMissingRoleMembers', () => {
         assert.deepEqual(pruned.roleMap, { doer: ['bob'], planner: ['alice'] });
         assert.deepEqual(pruned.emptied, ['reviewer']);
         const { getMembersForRole } = createRoleMemberResolver({ members: ['alice', 'bob'], roleMap: pruned.roleMap });
-        for (const role of ['doer', 'reviewer', 'planner', 'deployer', 'harvester']) {
+        for (const role of ['doer', 'reviewer', 'planner', 'harvester']) {
             assert.ok(getMembersForRole(role).length > 0, role);
             assert.ok(!getMembersForRole(role).includes('ghost'), role);
         }
         const [said] = describeEmptiedRoles({ members: ['alice', 'bob'], pruned });
         assert.equal(said.fatal, false);
         assert.match(said.sentence, /'reviewer'.*'ghost'.*'(alice|bob)'/);
+    });
+
+    test('a role that sits on a dedicated machine on purpose does not move to another one', () => {
+        for (const role of ['deployer', 'integ-test-runner', 'regression-test-runner', 'backlog']) {
+            const pruned = pruneMissingRoleMembers({ [role]: ['ghost'] }, known);
+            const [said] = describeEmptiedRoles({ members: ['alice', 'bob'], pruned });
+            assert.equal(said.fatal, true, role);
+            assert.match(said.sentence, new RegExp(`'${role}'.*'ghost'`));
+        }
+    });
+
+    test('a member is found by id, or by name in any letter case, as the fleet server finds it', () => {
+        const find = createMemberLookup([{ id: 'id-1', name: 'Bob' }, { id: 'id-2', name: 'id-1' }, null, {}]);
+        assert.deepEqual(['bob', 'BOB', 'id-1', 'id-2'].map((r) => find(r)?.id), ['id-1', 'id-1', 'id-1', 'id-2']);
+        for (const ref of ['bo', 'ID-9', '', undefined, 7]) assert.equal(find(ref), undefined);
+        assert.equal(createMemberLookup(undefined)('bob'), undefined);
     });
 
     test('without a role map, or with nothing missing, nothing changes', () => {
@@ -85,6 +101,31 @@ describe('sprint process with --allow-missing-members', () => {
             const { code, out } = await runSprint(fleet, ['--members', 'alice', '--allow-missing-members', '--role-map', JSON.stringify({ backlog: ['ghost'] })]);
             assert.equal(code, 1, out);
             assert.match(out, /Error: Role 'backlog' has no member left: 'ghost'/, out);
+            assert.deepEqual(fleet.calls.filter((c) => c.name === 'execute_command'), []);
+        } finally { await fleet.close(); }
+    });
+});
+
+describe('sprint process: a role map entry as the fleet server accepts it', () => {
+    for (const [ref, role] of [['Bob', 'reviewer'], ['id-bob', 'reviewer'], ['Bob', 'backlog'], ['id-bob', 'backlog'], ['BOB', 'deployer']]) {
+        test(`${role}: ${ref} stays`, async () => {
+            const fleet = await stubFleet(['alice', 'bob'], { exitCode: 0 });
+            try {
+                const { out } = await runSprint(fleet, ['--members', 'alice', '--allow-missing-members', '--role-map', JSON.stringify({ [role]: [ref] })]);
+                assert.doesNotMatch(out, /removed from --role-map|has no member left/, out);
+                assert.match(out, /Starting fleet-sprint/, out);
+                // The stub stops the sprint before a deployer is addressed.
+                if (role !== 'deployer') assert.ok(fleet.calls.some((c) => c.name === 'execute_command' && c.args.member_name === ref), out);
+            } finally { await fleet.close(); }
+        });
+    }
+
+    test('a missing deployer stops the sprint before any command', async () => {
+        const fleet = await stubFleet(['alice'], { exitCode: 0 });
+        try {
+            const { code, out } = await runSprint(fleet, ['--members', 'alice', '--allow-missing-members', '--role-map', JSON.stringify({ deployer: ['ghost'] })]);
+            assert.equal(code, 1, out);
+            assert.match(out, /Error: Role 'deployer' has no member left: 'ghost'/, out);
             assert.deepEqual(fleet.calls.filter((c) => c.name === 'execute_command'), []);
         } finally { await fleet.close(); }
     });

@@ -406,7 +406,7 @@ Field names, exactly as the API expects them:
 | `members` | yes | array of registered member names. One member = safest default. |
 | `goal` | no | `P1`, `P1/P2` (default), or `P1/P2/P3`. |
 | `maxCycles` | no | default 5. |
-| `allowMissingMembers` | no | bool. Unregistered members leave the member list and the role map. |
+| `allowMissingMembers` | no | bool. Unregistered members leave the member list and the role map. A `backlog`, `deployer`, `integ-test-runner` or `regression-test-runner` entry left without a member stops the launch. |
 | `requirementsFile` | no | path on the supervisor's machine; a relative path resolves against the supervisor's project folder. Not found = a run-log warning only, so prefer an absolute path. |
 | `roleMap` | no | `{"doer":["m1","m2"], "reviewer":["m3"]}`. Leave out `backlog`: the supervisor injects its own backlog member; naming any other member there is a 400. `orchestrator` is the deprecated alias of `backlog` (removed in v0.5). |
 | `budget` | no | USD cap. |

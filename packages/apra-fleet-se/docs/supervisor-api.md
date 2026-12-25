@@ -288,15 +288,24 @@ as for the launch.
   no proof that the provider accepts it.
 
 `POST /api/sprints` uses the same check: `findings` is in the `201` answer
-and in a refusal, and warnings of the member probes are also in `warnings`. A
+and in a refusal, and warnings of the member probes are also in `warnings`
+(except `deploy_file_missing` and `playbook_missing`). A
 wrong request and a backlog member that is not ready are refused at once,
 without probes.
 
 All members are read in parallel, over one connection to the fleet server,
 within 8 seconds for a launch and 30 seconds for the check route. What has not
-answered by then is a `check_not_finished` warning. A member that is offline
+answered by then is a `check_not_finished` warning, which is normal on a slow
+connection. A member that is offline
 gets no command, so a stopped cloud machine is not started. The beads database
 of a member that another sprint holds is not opened.
+
+A `roleMap` entry names a member as the fleet server accepts it: by id, or by
+name in any letter case. `members` needs the exact names.
+
+With `allowMissingMembers`, a `backlog`, `deployer`, `integ-test-runner` or
+`regression-test-runner` entry whose members are all unregistered is an error;
+any other role goes to the default members, with a warning.
 
 | Subject | Codes |
 |---|---|

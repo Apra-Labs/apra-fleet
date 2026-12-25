@@ -58,7 +58,7 @@ import { terminalInfoFromState, terminalInfoFromHistory } from './pr-not-opened.
 import { toBeadsSummary } from './beads-identity.mjs';
 import { unpushedBeadsMessage, UNPUSHED_BEADS_REMEDY } from './beads-pushed-check.mjs';
 import { fleetMembersUnavailableReason, fleetMembersStoppedByUserReason } from './fleet-members.mjs';
-import { CHECK_NOTES, CHECK_ONLY_BUDGET_MS, LAUNCH_CHECK_BUDGET_MS, checkItemsOpen, finding, previewItems } from './sprint-check.mjs';
+import { CHECK_NOTES, CHECK_ONLY_BUDGET_MS, LAUNCH_CHECK_BUDGET_MS, QUIET_CODES, checkItemsOpen, finding, previewItems } from './sprint-check.mjs';
 import { resolveStringRefs } from '@apralabs/apra-fleet-workflow/viewer/lean-state';
 import { buildSprintSummary, runSummaryFromState } from './sprint-summary.mjs';
 
@@ -1331,7 +1331,7 @@ export function createSprintController(deps = {}) {
         }
         if (found.refusal) throwRefusal();
         return {
-            findings, probeWarnings: probed.map((f) => f.sentence),
+            findings, probeWarnings: probed.filter((f) => !QUIET_CODES.has(f.code)).map((f) => f.sentence),
             issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
             aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
         };

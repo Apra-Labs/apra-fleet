@@ -84,13 +84,15 @@ function setup({ members = {}, rows, beads = [{ id: 'toy-1', status: 'open' }], 
         },
         run: async (member, cmd) => {
             w.commands.push({ member, cmd });
+            const fleetDolt = FLEET_DOLT.includes(cmd) && all[member].fleetDolt;
+            if (fleetDolt) return typeof fleetDolt === 'function' ? fleetDolt() : fleetDolt;
             const key = Object.keys({ ...HEALTHY, ...all[member].answers }).find((k) => cmd.startsWith(k));
             const answer = (all[member].answers ?? {})[key] ?? (key ? HEALTHY[key] : fail('No such file or directory'));
             return typeof answer === 'function' ? answer(cmd) : answer;
         },
         close: async () => { w.closed += 1; },
     };
-    const list = rows ?? { members: Object.entries(all).filter(([, v]) => v.row !== null).map(([name, v]) => ({ name, type: 'local', ...v.row })) };
+    const list = rows ?? { members: Object.entries(all).filter(([, v]) => v.row !== null).map(([name, v]) => ({ id: `id-${name}`, name, type: 'local', os: 'linux', ...v.row })) };
     const check = createMemberCheck({ openSession: openSession ?? (async () => session), expectedBeads: () => supervisorIdentity });
     const ledger = {
         list: () => live, get: (id) => live.find((r) => r.sprintId === id), getScopeFreshness: () => null,
@@ -205,6 +207,13 @@ const CASES = [
     ['bd missing', { members: { bob: { answers: { 'bd --version': fail('bash: bd: command not found') } } } }, ['error tool_missing bob']],
     ['wrong bd', { members: { bob: { answers: { 'bd --version': ok('bd version 0.1.0') } } } }, ['error tool_version bob']],
     ['wrong dolt', { members: { bob: { answers: { 'dolt version': ok('dolt version 0.1.0') } } } }, ['error tool_version bob']],
+    ['wrong dolt of the fleet itself', { members: { bob: { fleetDolt: ok('dolt version 0.1.0') } } }, ['error tool_version bob']],
+    ['wrong dolt on PATH, and the fleet dolt did not answer', { members: { bob: { fleetDolt: fail('channel closed', { unreachable: true }), answers: { 'dolt version': ok('dolt version 0.1.0') } } } }, ['warning check_failed bob']],
+    ['wrong dolt on PATH, and the fleet dolt failed in an unclear way', { members: { bob: { fleetDolt: fail('Exit code: 1'), answers: { 'dolt version': ok('dolt version 0.1.0') } } } }, ['warning check_failed bob']],
+    ['wrong dolt on PATH, right dolt of the fleet', { members: { bob: { fleetDolt: HEALTHY['dolt version'], answers: { 'dolt version': ok('dolt version 0.1.0') } } } }, []],
+    ['missing deployer, allowed: does not move', {}, ['error role_without_member'], { roleMap: { deployer: ['ghost'] }, allowMissingMembers: true }],
+    ['missing integ-test-runner, allowed: does not move', {}, ['error role_without_member'], { roleMap: { 'integ-test-runner': ['ghost'] }, allowMissingMembers: true }],
+    ['missing regression-test-runner, allowed: does not move', {}, ['error role_without_member'], { roleMap: { 'regression-test-runner': ['ghost'] }, allowMissingMembers: true }],
     ['bd version not readable', { members: { bob: { answers: { 'bd --version': fail('timed out', { unreachable: true }) } } } }, ['warning check_failed bob']],
     ['beads of another project', { members: { bob: { answers: { 'bd where': ok(JSON.stringify({ path: '/w/.beads', prefix: 'other', database_path: '/w/.beads/dolt' })) } } } }, ['error beads_other_project bob']],
     ['no beads database yet', { members: { bob: { answers: { 'bd where': fail('no beads database found') } } } }, ['warning beads_setup_needed bob']],
@@ -233,6 +242,39 @@ describe('set-up check: each finding', () => {
             assert.doesNotMatch(JSON.stringify(r), /hunter2/, 'no credential of a URL');
         });
     }
+
+    for (const allowMissingMembers of [false, true]) {
+        for (const ref of ['Bob', 'BOB', 'id-bob']) {
+            for (const role of ['reviewer', 'backlog', 'deployer']) {
+                test(`role map ${role}: ${ref} is the member bob (allowMissingMembers ${allowMissingMembers})`, async () => {
+                    const body = { members: ['alice'], roleMap: { [role]: [ref] }, allowMissingMembers };
+                    const c = setup();
+                    assert.deepEqual((await c.check(body)).findings, []);
+                    assert.deepEqual([...c.details].sort(), ['alice', 'bob'], 'each member is read once, by its registered name');
+                    const l = setup();
+                    assert.deepEqual((await l.launch(body)).findings, []);
+                    assert.deepEqual(l.spawned[0].roleMap[role], [ref], 'the sprint gets the entry as written');
+                });
+            }
+        }
+    }
+
+    test('a finding about a member named by id uses its name, and holds for that role', async () => {
+        const w = setup({ members: { bob: { answers: { 'bd --version': fail('bash: bd: command not found') } } } });
+        assert.deepEqual(brief((await w.check({ members: ['alice'], roleMap: { backlog: ['id-bob'] } })).findings), ['error tool_missing bob']);
+    });
+
+    test('a member a running sprint holds under another spelling: its beads database is not opened', async () => {
+        const w = setup({ live: [{ sprintId: 's9', members: ['BOB'], issueRoots: ['toy-9'] }] });
+        await w.check();
+        assert.deepEqual(w.commands.filter((c) => c.member === 'bob' && /^bd (where|config)/.test(c.cmd)), []);
+    });
+
+    test('the member list needs exact names, as the sprint process does; the sentence gives the right one', async () => {
+        const [f] = (await setup().check({ members: ['alice', 'BOB'] })).findings;
+        assert.deepEqual([f.code, f.level], ['member_not_registered', 'error']);
+        assert.match(f.sentence, /exact name: 'bob'/);
+    });
 
     test('relaunch gate, and its override', async () => {
         const history = { latestForIssueRoot: () => ({ sprintId: 's1', event: HISTORY_EVENTS.LAUNCH_FAILED, reason: 'x' }), latestFor: () => undefined, forSprint: () => [] };
@@ -268,7 +310,7 @@ describe('set-up check: each finding', () => {
     });
 
     test('the fleet dolt is looked for in the shell of the member', async () => {
-        const w = setup({ members: { bob: { detail: { os: 'windows', shell: 'powershell' } } } });
+        const w = setup({ members: { bob: { row: { os: 'windows' }, detail: { os: 'windows', shell: 'powershell' } } } });
         await w.check();
         assert.ok(w.commands.some((c) => c.member === 'bob' && c.cmd === FLEET_DOLT[2]));
         assert.ok(w.commands.some((c) => c.member === 'alice' && c.cmd === FLEET_DOLT[0]));
@@ -323,6 +365,29 @@ describe('set-up check: time', () => {
         assert.equal(w.closed, 1, 'closing cancels what still runs');
     });
 
+    test('a slow member_detail holds back nothing that does not need it', async () => {
+        const detail = () => new Promise((r) => { setTimeout(() => r(detailOf()), 5000).unref(); });
+        const slow = Object.fromEntries(Object.entries(HEALTHY).map(([k, v]) => [k, async () => { await new Promise((r) => setTimeout(r, 40)); return v; }]));
+        const w = setup({ budgetMs: 700, members: { alice: { detail, answers: slow }, bob: { row: { type: 'remote', llm_auth: 'oauth' }, detail, answers: { ...slow, 'bd where': ok(JSON.stringify({ path: '/w/.beads', prefix: 'other', database_path: '/w/.beads/dolt' })) } } } });
+        const r = await w.check();
+        assert.deepEqual(brief(r.findings), ['error beads_other_project bob', 'warning check_not_finished alice', 'warning check_not_finished bob']);
+        assert.match(r.findings.find((f) => f.code === 'check_not_finished').sentence, /not known: connection and credential\./);
+    });
+
+    test('on Windows only the dolt version waits for member_detail', async () => {
+        const w = setup({ budgetMs: 400, members: { bob: { row: { os: 'windows' }, detail: never } } });
+        const r = await w.check();
+        assert.deepEqual(brief(r.findings), ['warning check_not_finished bob']);
+        assert.match(r.findings[0].sentence, /not known: connection and credential, tool versions\./);
+        assert.ok(w.commands.some((c) => c.member === 'bob' && c.cmd === 'bd where --json'));
+    });
+
+    test('a bd of another version opens no database', async () => {
+        const w = setup({ members: { bob: { answers: { 'bd --version': ok('bd version 0.1.0') } } } });
+        await w.check();
+        assert.deepEqual(w.commands.filter((c) => c.member === 'bob' && /^bd (where|config)/.test(c.cmd)), []);
+    });
+
     test('a connection that never opens is bounded too', async () => {
         const w = setup({ budgetMs: 200, openSession: never });
         const r = await w.check();
@@ -361,6 +426,13 @@ describe('launch: the same check', () => {
         assert.ok(r.findings.length >= 5);
         assert.ok(r.findings.every((f) => f.level === 'warning'));
         assert.equal(r.warnings.length, r.findings.length);
+    });
+
+    test('a repository without deploy.md and playbook: listed, but no warning at each launch', async () => {
+        const none = { answers: { 'git ls-tree': ok('') } };
+        const r = await setup({ members: { alice: none, bob: none } }).launch();
+        assert.deepEqual(brief(r.findings), ['warning deploy_file_missing', 'warning playbook_missing']);
+        assert.deepEqual(r.warnings, []);
     });
 
     test('the probes failing altogether does not stop a launch', async () => {

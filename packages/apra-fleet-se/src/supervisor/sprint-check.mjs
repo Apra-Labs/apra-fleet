@@ -13,7 +13,7 @@
 // so a launch that works without this check still works with it.
 // =============================================================================
 
-import { createRoleMemberResolver, pruneMissingRoleMembers, describeEmptiedRoles } from '../../fleet-sprint/role-members.mjs';
+import { createMemberLookup, createRoleMemberResolver, pruneMissingRoleMembers, describeEmptiedRoles } from '../../fleet-sprint/role-members.mjs';
 import { ROLE_BACKLOG, selectBacklogMember } from '../../fleet-sprint/backlog-role.mjs';
 import { ROLE_KB_MAINTAINER } from '../../fleet-sprint/kb-maintainer.mjs';
 import { ROLES } from '../../fleet-sprint/contracts.mjs';
@@ -22,6 +22,7 @@ import { BEADS_READING_ROLES, createBeadsIdentityProber, verifyPinnedToolVersion
 import { compareIdentity, hasBeadsDatabase } from '../../fleet-sprint/beads-identity.mjs';
 import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS } from '../../fleet-sprint/errors.mjs';
 import { discoverScope } from '../../fleet-sprint/beads-scope.mjs';
+import { BEADS_VERSION, TOOL_VERSION_PROBES, checkPinnedVersion, parseVersionLine } from '../../fleet-sprint/tool-version-pin.mjs';
 import { GIT_NO_PROMPT_FLAGS } from '../../fleet-sprint/dolt-sync.mjs';
 import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { assertPrMemberProviderMatchesRepo, redactUrlUserinfo, VCS_PROVIDER_MISMATCH } from '../../fleet-sprint/vcs-auth.mjs';
@@ -41,6 +42,9 @@ export const CHECK_NOTES = Object.freeze([
 
 const DEPLOY_FILE = 'deploy.md';
 const PLAYBOOK_FILE = 'integ-test-playbook.md';
+
+/** Normal for many repositories: listed, but no reason to warn at each launch. */
+export const QUIET_CODES = new Set(['deploy_file_missing', 'playbook_missing']);
 
 /** One line of printable ASCII, without URL credentials, capped. */
 export function plainText(text, max = 300) {
@@ -103,20 +107,26 @@ export async function previewItems({ snapshot, ledger, issueRoots }) {
 
 /**
  * Registration findings plus the member sets the sprint process will use,
- * resolved with the engine's own role rules.
+ * resolved with the engine's own role rules. The member list takes exact names,
+ * as the sprint process does; a role map entry may be anything the fleet
+ * server accepts. The engine's rules see the entries as written; the returned
+ * sets hold registered names.
  */
 function planMembers({ members, roleMap, rows, allowMissingMembers }) {
     const findings = [];
     const registered = new Map(rows.filter((r) => r && r.name).map((r) => [r.name, r]));
-    const has = (m) => registered.has(m);
-    const valid = members.filter(has);
-    const missing = members.filter((m) => !has(m));
+    const find = createMemberLookup(rows);
+    const has = (m) => find(m) !== undefined;
+    const canonical = (m) => find(m)?.name ?? m;
+    const valid = members.filter((m) => registered.has(m));
+    const missing = members.filter((m) => !registered.has(m));
     const none = members.length > 0 && valid.length === 0;
     for (const m of missing) {
+        const hint = has(m) ? ` The member list needs the exact name: '${canonical(m)}'.` : '';
         findings.push(finding(allowMissingMembers && !none ? 'warning' : 'error', 'member_not_registered',
             allowMissingMembers && !none
-                ? `Member '${m}' is not registered with the fleet. The sprint runs without it.`
-                : `Member '${m}' is not registered with the fleet. Register it or take it out of the list.`, m));
+                ? `Member '${m}' is not registered with the fleet. The sprint runs without it.${hint}`
+                : `Member '${m}' is not registered with the fleet. Register it or take it out of the list.${hint}`, m));
     }
 
     let map = roleMap && typeof roleMap === 'object' ? roleMap : null;
@@ -129,8 +139,8 @@ function planMembers({ members, roleMap, rows, allowMissingMembers }) {
     }
     const listOf = (role) => (map && Array.isArray(map[role]) ? map[role] : []);
     const { getMemberForRole, getMembersForRole } = createRoleMemberResolver({ members: valid, roleMap: map });
-    const known = (list) => new Set(list.filter((m) => typeof m === 'string' && m));
-    const backlog = selectBacklogMember({ roleMap: map ?? undefined, members: valid }).member;
+    const known = (list) => new Set(list.filter((m) => typeof m === 'string' && m).map(canonical));
+    const backlog = canonical(selectBacklogMember({ roleMap: map ?? undefined, members: valid }).member);
     const branchMembers = known(computeBranchEnsureMembers(getMembersForRole, null, []));
     const beadsMembers = known([...valid, backlog, ...BEADS_READING_ROLES.flatMap(getMembersForRole)]);
     const mustWork = new Set([...branchMembers, ...beadsMembers]);
@@ -153,9 +163,9 @@ function planMembers({ members, roleMap, rows, allowMissingMembers }) {
     const reservable = valid.filter((m) => !registered.get(m).unreservable);
     const aligned = reservable.length > 0 ? reservable : valid;
     return {
-        findings, registered, backlog,
-        harvester: getMemberForRole('harvester'),
-        probed: [...new Set([...mustWork, ...roleOnly.keys()])].filter(has),
+        findings, registered, canonical, backlog,
+        harvester: canonical(getMemberForRole('harvester')),
+        probed: [...known([...mustWork, ...roleOnly.keys()])].filter(has),
         mustWork, beadsMembers,
         identityMembers: known([...valid, backlog]),
         aligned,
@@ -176,7 +186,6 @@ const isOffline = (detail) => detail?.connectivity?.status === 'offline';
  */
 async function readMember({ member, row, session, readGit, base, timeoutS, beadsGate, readBeads, facts }) {
     const run = (cmd) => session.run(member, cmd, timeoutS);
-    const command = (cmd) => run(cmd);
     const detail = session.memberDetail(member).then(
         (value) => { facts.detail = { value }; return value; },
         (err) => { facts.detail = { error: plainText(err && err.message ? err.message : err) }; return null; },
@@ -197,11 +206,21 @@ async function readMember({ member, row, session, readGit, base, timeoutS, beads
         // The commit is only readable when this clone already has it.
         if (sha) facts.files = await run(`git ls-tree --name-only ${sha} -- ${DEPLOY_FILE} ${PLAYBOOK_FILE}`);
     };
-    const beads = async () => {
+    const bdVersion = run(TOOL_VERSION_PROBES.bd);
+    const tools = async () => {
         try {
             await verifyPinnedToolVersions({
-                command, members: [member], timeoutS,
+                members: [member], timeoutS,
+                command: async (cmd) => {
+                    if (cmd === TOOL_VERSION_PROBES.bd) return bdVersion;
+                    const res = await run(cmd);
+                    if (cmd !== TOOL_VERSION_PROBES.dolt) facts.fleetDolt = res;
+                    return res;
+                },
+                // Only a Windows member's command depends on its shell, which
+                // the member list does not give.
                 memberShell: async () => {
+                    if (row.os === 'linux' || row.os === 'macos') return getSeCommands({ os: row.os, shell: '' });
                     const d = await detail;
                     if (!d || !d.os) throw new Error('member OS unknown');
                     return getSeCommands({ os: d.os, shell: d.shell ?? '' });
@@ -210,14 +229,18 @@ async function readMember({ member, row, session, readGit, base, timeoutS, beads
             facts.tools = { ok: true };
         } catch (err) {
             facts.tools = { error: err };
-            return;
         }
-        if (!readBeads) return;
+    };
+    const beads = async () => {
+        // A bd of another version may convert the database it opens.
+        const bd = await bdVersion;
+        if (!readBeads || !bd.ok || !checkPinnedVersion(bd.output, BEADS_VERSION).ok) return;
+        facts.bdUsable = true;
         await beadsGate;
         facts.gateOpen = true;
-        facts.beads = await createBeadsIdentityProber({ command, timeoutS }).probe(member);
+        facts.beads = await createBeadsIdentityProber({ command: run, timeoutS }).probe(member);
     };
-    await Promise.all([detail, readGit ? git() : null, beads()]);
+    await Promise.all([detail, readGit ? git() : null, tools(), beads()]);
 }
 
 /** `<sha> <ref>` lines of git ls-remote as ref -> sha. */
@@ -246,6 +269,19 @@ function judgeReachable(member, plan, facts) {
     return finding(certain ? 'error' : 'warning', 'member_offline', `Member '${member}' cannot be reached (${why}). Switch it on or check its connection.`, member);
 }
 
+const NOT_THERE = /No such file|not found|not\s+recognized|cannot\s+find/i;
+
+/**
+ * The sprint uses the fleet's own dolt, else the one on PATH. So a wrong
+ * version proves something only when the fleet's own one answered, or the
+ * member clearly said that it is not there.
+ */
+function doltIsProven({ fleetDolt }) {
+    if (!fleetDolt) return false;
+    if (fleetDolt.ok) return Boolean(parseVersionLine(fleetDolt.output));
+    return !fleetDolt.unreachable && NOT_THERE.test(fleetDolt.error);
+}
+
 function judgeTools(member, plan, facts) {
     const err = facts.tools?.error;
     if (!err) return [];
@@ -256,12 +292,12 @@ function judgeTools(member, plan, facts) {
     }
     if (reason === BEADS_IDENTITY_FAILURE_REASONS.VERSION_MISMATCH) {
         return err.details.offenders.map((o) => {
-            // Without member_detail the fleet's own dolt was not looked at, so
-            // a dolt found on PATH proves nothing.
-            const proven = !o.notRunnable && /^\d+\.\d+/.test(o.found) && (o.tool !== 'dolt' || facts.detail?.value);
+            const proven = !o.notRunnable && /^\d+\.\d+/.test(o.found) && (o.tool !== 'dolt' || doltIsProven(facts));
             return proven
                 ? finding(surelyStops, 'tool_version', `Member '${member}' has ${o.tool} ${o.found}; the sprint needs ${o.tool} ${o.expected}.x. Run the fleet install for this member again.`, member)
-                : finding('warning', 'check_failed', `The ${o.tool} version of member '${member}' could not be read: ${plainText(o.found)}.`, member);
+                : finding('warning', 'check_failed', o.tool === 'dolt' && !o.notRunnable
+                    ? `The dolt that the sprint uses on member '${member}' could not be read; another one there says ${plainText(o.found)}.`
+                    : `The ${o.tool} version of member '${member}' could not be read: ${plainText(o.found)}.`, member);
         });
     }
     return [finding('warning', 'check_failed', `The tool versions of member '${member}' could not be read: ${plainText(err.message ?? err)}.`, member)];
@@ -362,16 +398,16 @@ async function judgeProvider(plan, factsOf) {
 }
 
 /** The gate for `bd` commands did not open in time: no member is to blame. */
-const heldBack = (facts, readBeads) => readBeads && facts.tools?.ok && !facts.beads && !facts.gateOpen;
+const heldBack = (facts) => facts.bdUsable && !facts.gateOpen;
 
 /** What a member still owed at the deadline, in words. */
-function unfinished(facts, { readGit, base, readBeads }) {
+function unfinished(facts, { readGit, base }) {
     if (facts.skipped) return [];
     const owed = [];
     if (!facts.detail) owed.push('connection and credential');
     if (readGit && (!facts.origin || (base && facts.origin.ok && !facts.refs) || (headSha(facts.refs, base) && !facts.files))) owed.push('repository');
     if (!facts.tools) owed.push('tool versions');
-    if (readBeads && facts.tools?.ok && facts.gateOpen && !facts.beads) owed.push('beads database');
+    if (facts.gateOpen && !facts.beads) owed.push('beads database');
     return owed;
 }
 
@@ -408,7 +444,8 @@ export function createMemberCheck({ openSession, expectedBeads = () => null }) {
         const allFacts = new Map(plan.probed.map((m) => [m, {}]));
         const factsOf = (m) => allFacts.get(m) ?? {};
         const readsGit = (m) => plan.originMembers.has(m);
-        const held = (m) => heldMembers.has(m) || (plan.registered.get(m).reservedBy && !plan.registered.get(m).unreservable);
+        const heldNames = new Set([...heldMembers].map(plan.canonical));
+        const held = (m) => heldNames.has(m) || (plan.registered.get(m).reservedBy && !plan.registered.get(m).unreservable);
         const readsBeads = (m) => plan.beadsMembers.has(m) && !held(m);
 
         if (plan.probed.length === 0) return plan.findings;
@@ -437,7 +474,7 @@ export function createMemberCheck({ openSession, expectedBeads = () => null }) {
             await Promise.race([gathering, deadline]);
             over = true;
             clearTimeout(timer);
-            // Not awaited: closing cancels what still runs on the members.
+            // Not awaited: closing cancels the commands that still run.
             if (session) Promise.resolve(session.close()).catch(() => {});
             if (openError) return [...plan.findings, failed(openError)];
             // Late answers must not change the facts while they are judged.
@@ -455,9 +492,9 @@ export function createMemberCheck({ openSession, expectedBeads = () => null }) {
                 }
                 if (detail?.error) out.push(finding('warning', 'check_failed', `Member '${m}' could not be read: ${detail.error}.`, m));
                 if (facts.error) out.push(finding('warning', 'check_failed', `The check of member '${m}' failed: ${plainText(facts.error.message ?? facts.error)}.`, m));
-                const owed = unfinished(facts, { readGit: readsGit(m), base, readBeads: readsBeads(m) });
+                const owed = unfinished(facts, { readGit: readsGit(m), base });
                 if (owed.length > 0 && !facts.error) {
-                    out.push(finding('warning', 'check_not_finished', `Member '${m}' did not answer within ${timeoutS} s (${owed.join(', ')}). This was not checked.`, m));
+                    out.push(finding('warning', 'check_not_finished', `The check of member '${m}' was not finished within ${timeoutS} s; not known: ${owed.join(', ')}. That can happen on a slow connection.`, m));
                 }
                 const d = detail?.value;
                 if (d && plan.llmMembers.has(m) && d.llmProvider && d.llmProvider !== 'none' && d.llm_cli?.auth === 'none') {
@@ -466,7 +503,7 @@ export function createMemberCheck({ openSession, expectedBeads = () => null }) {
                 if (d?.session?.status === 'busy') out.push(finding('warning', 'member_busy', `Member '${m}' is busy with another prompt. Its first role waits or fails if that is still running.`, m));
                 out.push(...judgeTools(m, plan, facts), ...judgeBeads(m, plan, facts, expected));
             }
-            if (plan.probed.some((m) => heldBack(factsOf(m), readsBeads(m)))) {
+            if (plan.probed.some((m) => heldBack(factsOf(m)))) {
                 out.push(finding('warning', 'check_not_finished', 'The beads databases of the members were not checked: the check for unpushed beads took too long.'));
             }
             out.push(...judgeOrigins(plan, factsOf), ...judgeBase(plan, factsOf, base), ...await judgeProvider(plan, factsOf), ...judgeFiles(plan, factsOf, base));

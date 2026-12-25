@@ -16,8 +16,8 @@ export async function stubFleet(names, { exitCode = 1 } = {}) {
         const { name, arguments: args = {} } = msg.params ?? {};
         if (name) calls.push({ name, args });
         let result = { content: [] };
-        if (name === 'list_members') result = { content: [{ type: 'text', text: JSON.stringify({ members: names.map((n) => ({ name: n, type: 'local' })) }) }] };
-        if (name === 'member_detail') result = { content: [{ type: 'text', text: names.includes(args.member_name) ? JSON.stringify({ name: args.member_name }) : 'Member not found' }] };
+        if (name === 'list_members') result = { content: [{ type: 'text', text: JSON.stringify({ members: names.map((n) => ({ id: `id-${n}`, name: n, type: 'local' })) }) }] };
+        if (name === 'member_detail') result = { content: [{ type: 'text', text: names.some((n) => `id-${n}` === args.member_name || n.toLowerCase() === String(args.member_name).toLowerCase()) ? JSON.stringify({ name: args.member_name }) : 'Member not found' }] };
         if (name === 'execute_command') result = { isError: exitCode !== 0, content: [{ type: 'text', text: `Exit code: ${exitCode}\nx` }], structuredContent: { exitCode, stdout: 'x', stderr: '' } };
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n\n`);
