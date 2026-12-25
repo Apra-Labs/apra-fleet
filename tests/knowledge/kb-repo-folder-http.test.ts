@@ -537,6 +537,19 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     expect(out.text).toContain('pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities');
   });
 
+  it('the committed refusal-repo-folder-invalid fixture is what the real tool returns for a folder outside the opened one', async () => {
+    const fixturePath = path.join(ROOT, 'memory-contract', 'v1', 'fixtures', 'kb_query', 'refusal-repo-folder-invalid.json');
+    const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf-8'));
+    const client = await connectWithRoots([parent]);
+    const out = await call(client, 'kb_query', fixture.request);
+    expect(out.isError).toBe(true);
+    // The live folders vary per run; the fixture records them as placeholders.
+    const resolved = path.resolve(parent, fixture.request.repo_folder);
+    const normalized = out.text.split(resolved).join('<RESOLVED>').split(parent).join('<OPENED_FOLDER>');
+    expect(normalized).toBe(fixture.error.message);
+    expect(normalized.startsWith(fixture.expected_error_code)).toBe(true);
+  });
+
   it('tools/list descriptions of a kb tool and a code tool mention repo_folder', async () => {
     const client = await connectWithRoots([parent]);
     const tools = (await client.listTools()).tools;
