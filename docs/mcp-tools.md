@@ -530,7 +530,9 @@ PAT) onto a member as a git credential helper, then verifies it. The result's
 `structuredContent.reason` is `ok`, `deployed_unverified` or
 `deployed_verification_skipped` when the credential was deployed, and
 `structuredContent.verificationReason` names the failing verification channel
-when the provider reports one.
+when the provider reports one. Reason `app_not_configured` means that
+`github-app` mode was asked for and this server has no GitHub App: nothing was
+changed, and a credential the member already has stays as it was.
 
 **Out-of-band collection:** required non-secret fields (Bitbucket
 `workspace`, Azure DevOps `org_url`) are validated first; a missing one
@@ -804,5 +806,6 @@ Assembles a multi-section report covering:
 - **Token Usage:** Accumulated lifetime token totals.
 - **Code intelligence** (`codeIntel`): `{ provider, available, cause?, remedy? }` for local members. `available: false` names the cause and remedy, e.g. `npx` or `node` not found on the apra-fleet service PATH (reinstall the service so it records node/npx, or add them to the PATH) or provider `none`. `null` for remote members, whose code tools run on their own host. Compact format adds a `codeIntel=` line (plus cause and fix lines when unavailable).
 - **Registry facts** (`"json"` format): the member's recorded VCS provider (`vcsProvider`), repo origin URL (`repo_remote_url`), and git access level (`gitAccess`, from `register_member`/`update_member`'s `git_access`). `member_detail` is the only MCP surface exposing these, and fleet-sprint -- which keeps no registry of its own -- reads them from here to scope credentials and to warn before a push its credential level cannot carry (e.g. a `.github/workflows/**` change on a level without GitHub's `workflows` permission).
+- **Expired App sign-ins** (`"json"` format, `expiredAppSignIns`): `{ provider, label, scopeUrl, expiredAt, madeBy }` for each GitHub App sign-in the server removed because it expired; `[]` when none. Not a credential. A new sign-in for the same provider and scope or label, or `revoke_vcs_auth` for the provider, removes the entry. fleet-sprint renews such a sign-in when a fetch is refused before its own sync steps run.
 - **Model tiers** (`"json"` format, `modelTiers`): the member's `model_tiers` as declared -- the tiers it serves -- or `null` (every tier).
 - **Permission config paths** (`"json"` format, `permissionConfigPaths`): the file(s) the member's LLM provider composes with `compose_permissions` (work-folder-relative, or home-anchored `~/...`), straight from the provider adapter -- e.g. `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex; `[]` when the provider cannot name them yet. Reported even for an offline member. fleet-sprint's member preflight probes these before any dispatch and re-composes a config lost to a re-clone or `git clean -xdf`.

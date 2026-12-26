@@ -11,8 +11,20 @@ with `provider: 'github'`):
 | GitHub App (recommended for orgs) | `github-app` (default) | One App, once, via this guide + `setup_git_app` | ~1 hour, re-minted by fleet |
 | Personal access token | `pat` | Nothing here -- pass `token` | Whatever you chose |
 
-This guide is only for GitHub App mode. PAT mode ignores `git_access`
-entirely; its reach is whatever scopes you gave the PAT.
+The rest of this guide is for GitHub App mode.
+
+### Personal access token instead of an App
+
+PAT mode ignores `git_access`: the token can do what you gave it on GitHub.
+To push a sprint branch and open its pull request it needs:
+
+- **Fine-grained token:** access to the repository, with **Contents: Read and
+  write** and **Pull requests: Read and write**; also **Workflows: Read and
+  write** when a sprint changes files under `.github/workflows/`.
+- **Classic token:** the `repo` scope; also `workflow` for the same case.
+- **Approval by the organization:** where it enforces single sign-on, authorize
+  a classic token for it ("Configure SSO" in the GitHub token settings); a
+  fine-grained token may have to be approved by an organization owner.
 
 ## How permissions work (read this first)
 
@@ -180,7 +192,8 @@ under the installation's **Repository access** (Step 3).
 
 **`GitHub App not configured. Run setup_git_app first.`** -- Step 4 not done
 on this fleet server (or a different data dir). Without an App, deploy a
-personal access token instead (`provision_vcs_auth`, `github_mode: pat`).
+personal access token instead (`provision_vcs_auth`, `github_mode: pat`; see
+[its permissions](#personal-access-token-instead-of-an-app)).
 
 **`No git_access level specified and none on agent config.`** -- pass
 `git_access`, or set it with `update_member`.

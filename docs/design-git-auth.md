@@ -210,6 +210,11 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > member's helpers per scope URL, so every git it starts -- in the clone, a worktree,
 > or bd/dolt's own cache repository -- finds them. See `src/services/vcs-git-env.ts`.
 >
+> When a token's recorded expiry passes, the server removes the helper and its record. A
+> GitHub App token leaves a mark on the member (`expiredAppSignIns`: label, scope, expiry; no
+> token), so a sprint launch can tell it from a token a person deployed and mint a new one.
+> The mark is not a credential; a new sign-in for that scope or label, or a revoke, removes it.
+>
 > The `gh` CLI is different: it keeps one login per OS user, so a GitHub deploy
 > runs `gh auth login` only for label `github` on a remote member no other
 > registered member shares, unless the caller passes `gh_login: true` (or never,
@@ -568,7 +573,8 @@ secret the tool exists to protect.
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
 - **GitHub without an App.** When no GitHub App is configured on the fleet
   server (`reason: app_not_configured`), the sprint uses the GitHub credential
-  already deployed on the member (e.g. a personal access token) for its push
+  already deployed on the member (e.g. a personal access token, with
+  [these permissions](github-app-setup.md#personal-access-token-instead-of-an-app)) for its push
   and its pull request. Any failure to open the pull request with it is a
   skipped pull request; the sprint keeps its verdict. A configured App whose
   mint fails never falls back to another credential.

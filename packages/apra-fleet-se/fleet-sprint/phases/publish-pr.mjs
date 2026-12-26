@@ -504,7 +504,7 @@ export async function runPublishPrPhase({
                 } else if (prResult.skipPr) {
                     recordSkip('create-failed');
                     log(`[Publish PR Skipped] could not raise a PR for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed): ${prResult.error}`);
-                    prSkipped = { reason: 'create-failed', message: 'PR not opened: the pull request call failed' };
+                    prSkipped = { reason: 'create-failed', message: 'PR not opened, or not confirmed: the pull request call failed' };
                 } else {
                     recordSkip('create-failed');
                     throw new CommandError(

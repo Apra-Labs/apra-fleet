@@ -12,9 +12,11 @@ const ok = (text = '', structuredContent = undefined) => ({ content: [{ type: 't
  *   dataDir: string, members: string[],
  *   stopPrompt?: (args: object) => object|Promise<object>, sprintIdSupported?: boolean,
  *   hold?: (tool: string, args: object) => boolean|Promise<boolean>,
+ *   respond?: (tool: string, args: object) => object|undefined|Promise<object|undefined>,
  * }} opts
+ *   `respond` answers a call itself; undefined leaves the default answer.
  */
-export async function startFakeFleetServer({ dataDir, members, stopPrompt = () => ({ outcome: 'stopped' }), sprintIdSupported = true, hold = () => false }) {
+export async function startFakeFleetServer({ dataDir, members, stopPrompt = () => ({ outcome: 'stopped' }), sprintIdSupported = true, hold = () => false, respond = () => undefined }) {
     /** Entries: { type: 'call'|'cancel'|'delete', tool?, args?, requestId? } */
     const log = [];
     const heldCalls = new Map();
@@ -54,7 +56,7 @@ export async function startFakeFleetServer({ dataDir, members, stopPrompt = () =
             const { name, arguments: args = {} } = msg.params;
             log.push({ type: 'call', tool: name, args, requestId: msg.id });
             if (await hold(name, args)) { heldCalls.set(msg.id, name); return; }
-            reply(await answer(name, args));
+            reply(await respond(name, args) ?? await answer(name, args));
         } else {
             reply({ protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'fake' } });
         }

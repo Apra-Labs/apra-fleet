@@ -463,6 +463,44 @@ export async function runGitStep({ command, member, cmd, label, log, maxTransien
 }
 
 /**
+ * For a plain fetch that runs outside runGitStep: run it, and only when it is
+ * refused for the member's credential renew that once through `onAuthFailure`
+ * (the engine's self-heal) and run it once more. A fetch that works costs
+ * nothing extra; any other failure, and one the renewal cannot repair, comes
+ * back exactly as the fetch itself returned or threw it. One instance renews
+ * at most once, so make one per member and step.
+ * @param {{ member: string, onAuthFailure?: Function, log?: Function }} opts
+ * @returns {(cmd: string, attempt: () => Promise<{ ok: boolean, error?: string|null }>) => Promise<any>}
+ */
+export function createSignInRetry({ member, onAuthFailure, log = () => {} }) {
+    let renewed = typeof onAuthFailure !== 'function';
+    return async (cmd, attempt) => {
+        let outcome;
+        let error;
+        try {
+            const res = await attempt();
+            if (!res || res.ok !== false) return res;
+            outcome = () => res;
+            error = res.error;
+        } catch (err) {
+            outcome = () => { throw err; };
+            error = err && err.message;
+        }
+        if (renewed) return outcome();
+        const { kind, permissionScope } = classifyFailure(error, { tool: 'git' });
+        if (permissionScope || toGitVerdict(kind) !== 'auth') return outcome();
+        renewed = true;
+        try {
+            await onAuthFailure({ member, label: cmd, cmd, error, source: 'git', failureKind: 'auth' });
+        } catch (healErr) {
+            log(`[Sync] self-heal for member '${member}' (${cmd}) failed; not retrying: ${healErr.message}`);
+            return outcome();
+        }
+        return attempt();
+    };
+}
+
+/**
  * True when `error` is git's exact "the named ref does not exist on the
  * remote" message (`fatal: couldn't find remote ref <branch>`): a branch never
  * pushed to the remote, so there is nothing there to fetch/rebase against.

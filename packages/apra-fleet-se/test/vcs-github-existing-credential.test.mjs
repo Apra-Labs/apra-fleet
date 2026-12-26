@@ -32,14 +32,14 @@ const PROVISION_ANSWERS = {
     app: { ok: true, reason: 'ok', expiresAt: '2099-01-01T00:00:00.000Z', metadata: { repos: 'acme/widgets' } },
 };
 
-function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, { number: 42, html_url: PR_URL }], exec, detail, failAfterCreate } = {}) {
+function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, { number: 42, html_url: PR_URL }], exec, detail, failAfterCreate, os = 'linux', openPrs = [] } = {}) {
     const staged = createStagedFileRecorder();
-    const s = { provision: [], exec: [], creates: 0, details: 0, logs: [], commands: [] };
+    const s = { provision: [], exec: [], creates: 0, updates: [], details: 0, logs: [], commands: [] };
     s.log = (m) => s.logs.push(String(m));
     s.callTool = async (name, args) => {
         if (name === 'member_detail') {
             if (detail) return { content: [{ text: detail(++s.details) }] };
-            return { content: [{ text: JSON.stringify({ id: 'm1', vcsProvider: 'github', os: 'linux', shell: '', folder: TEST_MEMBER_FOLDER, type: 'remote', vcsCredentials: credentials }) }] };
+            return { content: [{ text: JSON.stringify({ id: 'm1', vcsProvider: 'github', os, shell: '', folder: os === 'windows' ? 'C:\\work\\repo' : TEST_MEMBER_FOLDER, type: 'remote', vcsCredentials: credentials }) }] };
         }
         if (name === 'provision_vcs_auth') {
             s.provision.push(args);
@@ -55,7 +55,9 @@ function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, 
             if (exec) return { content: [{ text: '[FAIL] exec' }], structuredContent: { ...used, ...exec } };
             const isCreate = /-X POST/.test(args.command) && /\/pulls\b/.test(args.command);
             if (isCreate) s.creates++;
-            const [status, body, headers = {}] = isCreate ? create : [200, []];
+            const isUpdate = /-X PATCH/.test(args.command);
+            if (isUpdate) s.updates.push(args.command);
+            const [status, body, headers = {}] = isCreate ? create : [200, isUpdate ? openPrs[0] : openPrs];
             const head = / -D -/.test(args.command) ? `HTTP/2 ${status} \r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n` : '';
             return { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${head}${JSON.stringify(body)}\n${status}`, stderr: '', ...used } };
         }
@@ -72,8 +74,8 @@ function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, 
     return s;
 }
 
-const raise = (s) => raiseVcsPrForMember({
-    fleetApi: new ApraFleet({ callTool: s.callTool }), command: s.command, member: 'dev1', base: 'main', head: 'feat/x',
+const raise = (s, member = 'dev1') => raiseVcsPrForMember({
+    fleetApi: new ApraFleet({ callTool: s.callTool }), command: s.command, member, base: 'main', head: 'feat/x',
     title: 'T', body: 'B', log: s.log, logPrefix: '[Publish PR]', remoteUrlOverride: REMOTE,
 });
 
@@ -117,7 +119,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
         const s = fakeServer({ credentials: [{ ...PAT, label: 'work', scopeUrl: 'https://github.com/acme' }] });
         const r = await raise(s);
         assert.equal(r.ok, true, s.text());
-        assert.match(s.text(), /label 'work'/);
+        assert.match(s.text(), /label 'work', scope https:\/\/github\.com\/acme\)/);
     });
 
     test('the CI gate gets its repo and transport', async () => {
@@ -153,19 +155,20 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
         });
         assert.equal(r.ok, false);
         assert.equal(pushes, 1);
-        assert.match(s.text(), /label 'github'.*renew it/);
+        assert.match(s.text(), /label 'github', scope https:\/\/github\.com\).*renew it, or deploy one whose scope covers the repository/);
         assert.doesNotMatch(s.text(), /credentials re-provisioned/);
     });
 
     const SCOPES = { 'x-oauth-scopes': 'read:org', 'x-accepted-oauth-scopes': 'repo' };
     const REFUSALS = [
+        ['a token GitHub does not accept (401)', 401, { message: 'Bad credentials' }, {}, /HTTP 401: Bad credentials/, 'auth-failure'],
         ['missing permission (fine-grained)', 403, { message: 'Resource not accessible by personal access token' }, {}, /needs permission for pull requests on that repository/, 'auth-failure'],
         ['missing permission (classic, by scope headers)', 403, { message: 'x' }, SCOPES, /needs permission for pull requests on that repository/, 'auth-failure'],
         ['single sign-on, by header', 403, { message: 'x' }, { 'X-GitHub-SSO': 'required; url=https://github.com/orgs/acme/sso?authorization_request=SECRETLINK' }, /authorize the existing token/, 'auth-failure'],
         ['primary rate limit, by header', 403, { message: 'x' }, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '4102444800' }, /hourly API rate limit.*2100-01-01/, 'create-failed'],
         ['secondary rate limit, by header', 403, { message: 'x' }, { 'Retry-After': '60' }, /secondary rate limit.*Retry after 60 seconds/, 'create-failed'],
         ['rate limit by status', 429, { message: 'x' }, {}, /secondary rate limit/, 'create-failed'],
-        ['unclear 403', 403, { message: 'Forbidden' }, {}, /possible causes: .*no permission.*single sign-on/, 'auth-failure'],
+        ['unclear 403', 403, { message: 'Forbidden' }, {}, /possible causes: .*no permission.*single sign-on.*IP addresses.*archived/, 'auth-failure'],
         ['bare 404', 404, { message: 'Not Found' }, {}, /possible causes: .*cannot see the repository.*origin address/, 'auth-failure'],
     ];
     for (const [name, status, body, headers, text, reason] of REFUSALS) {
@@ -174,7 +177,8 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             const { result, closes } = await publish(s);
             assert.equal(result.prSkipped && result.prSkipped.reason, reason, s.text());
             assert.match(s.text(), text);
-            assert.doesNotMatch(s.text(), /SECRETLINK|deploy a personal access token|provision_vcs_auth\(/i);
+            assert.doesNotMatch(s.text(), /SECRETLINK|provision_vcs_auth\(/i);
+            if (status !== 401) assert.doesNotMatch(s.text(), /deploy a personal access token/i);
             if (!/permission/.test(name) && !/possible causes/.test(text.source)) assert.doesNotMatch(s.text(), /permission for pull requests/);
             assert.equal(s.creates, 1, 'the same credential is not sent twice');
             assert.deepEqual(closes, []);
@@ -198,6 +202,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.equal(result.pushed, true);
             assert.ok(result.prSkipped, s.text());
             assert.match(s.logs.find((l) => l.startsWith('[Publish PR Skipped]')), cause);
+            if (result.prSkipped.reason === 'create-failed') assert.match(result.prSkipped.message, /^PR not opened, or not confirmed/);
             assert.deepEqual(closes, []);
             const a = fakeServer(opts);
             const r = await abort(a);
@@ -207,6 +212,49 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.match(a.text(), cause);
         });
     }
+
+    test('an abort refused on that credential does not claim a retry', async () => {
+        const s = fakeServer({ create: [401, { message: 'Bad credentials' }] });
+        const r = await abort(s);
+        assert.equal(r.reason, 'pr-auth-failed', s.text());
+        assert.equal(s.creates, 1);
+        assert.doesNotMatch(s.text(), /self-heal retry/);
+    });
+
+    test('a relaunch updates the pull request that is already open', async () => {
+        const s = fakeServer({
+            create: [422, { message: 'Validation Failed', errors: [{ message: 'A pull request already exists for acme:feat/x.' }] }],
+            openPrs: [{ number: 42, title: 'T', body: 'old', html_url: PR_URL }],
+        });
+        const { result } = await publish(s);
+        assert.equal(result.prSkipped, undefined, s.text());
+        assert.equal(s.creates, 1);
+        assert.equal(s.updates.length, 1);
+        assert.match(s.updates[0], /\/pulls\/42 -D -$/);
+        assert.match(s.text(), /already exists -- updated its fleet block/);
+    });
+
+    test('an expired credential beside a valid one: the preflight goes on with the valid one', async () => {
+        const s = fakeServer({ credentials: [{ ...PAT, label: 'old', expiresAt: '2020-01-01T00:00:00.000Z' }, { ...PAT, expiresAt: '2099-01-01T00:00:00.000Z' }] });
+        const preflight = createVcsAuthPreflightCallback({ callTool: s.callTool, command: s.command, log: s.log });
+        await preflight('dev1');
+        await preflight('dev1');
+        assert.equal(s.provision.length, 1, 'the expired one does not make the member stale');
+        assert.match(s.text(), /going on with the credential recorded on member 'dev1' \(label 'github'/);
+        assert.doesNotMatch(s.text(), /label 'old'/);
+    });
+
+    test('a Windows member: the headers are asked for in the PowerShell form and tell the cause', async () => {
+        const s = fakeServer({ os: 'windows', create: [403, { message: 'x' }, { 'X-RateLimit-Remaining': '0' }] });
+        const r = await raise(s, 'win1'); // the OS is cached per member name
+        assert.ok(s.exec.length, s.text());
+        const create = s.exec.find((e) => /-X POST/.test(e.command)).command;
+        assert.match(create, /^curl\.exe /);
+        assert.match(create, /--data-binary '@C:\\work\\repo/);
+        assert.match(create, /\/repos\/acme\/widgets\/pulls -D -$/);
+        assert.equal(r.skipPr, true);
+        assert.match(r.error, /hourly API rate limit/);
+    });
 
     test('a call that throws after the pull request was opened does not hide it', async () => {
         const s = fakeServer({ failAfterCreate: true });

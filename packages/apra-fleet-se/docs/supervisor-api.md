@@ -760,7 +760,8 @@ held (from the persisted terminal state's `result`), and after the watchdog
 has released it (from the durable `finished` history event, which carries
 `resultStatus` and `warnings`). `resultStatus` is `success` or
 `success-with-warnings`; the latter is returned when the branch was pushed but
-the PR was not opened for a VCS auth failure, and `warnings` then holds the
+the PR was skipped (reason `auth-failure`, `pr-response-unmapped` or
+`create-failed`), and `warnings` then holds the
 reason (e.g. `PR not opened: VCS auth failure ... auth-failure`). The verdict
 is unchanged (a PASS stays PASS) and `success-with-warnings` is a success, not
 a failure. `warnings` is omitted when empty. Terminal sprints are not listed

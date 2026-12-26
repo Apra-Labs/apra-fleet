@@ -103,6 +103,7 @@ import {
     createLlmAuthSelfHealCallback,
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
+import { createAppSignInRenewal } from './app-sign-in-renewal.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName } from './sprint-args.mjs';
 import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
@@ -3089,6 +3090,9 @@ async function runSprintCycle(context) {
     await runEnsureSprintBranchPhase({
         command, log, group, phase, endGroup, publishState,
         branchEnsureMembers, validated,
+        onAuthFailure: args && typeof args.callTool === 'function'
+            ? createAppSignInRenewal({ callTool: args.callTool, command, log })
+            : undefined,
     });
 
     // NON-DESTRUCTIVE re-ensure of the sprint branch on every member: an agent

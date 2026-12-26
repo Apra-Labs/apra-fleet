@@ -647,6 +647,10 @@
  *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,
+ *   madeBy: "github-app"}>} [expiredAppSignIns] - GitHub App sign-ins the server removed when they
+ *   expired. NOT credentials: nothing is left on the member. A new sign-in for the same provider and
+ *   scope or label, or revoke_vcs_auth, removes the entry. Absent on older servers.
  * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [gitAccess] - Git access level
  *   this member's VCS credentials are minted at (register_member/update_member's git_access). Absent
  *   when the member was registered without an explicit level. Consumers that need to know whether a

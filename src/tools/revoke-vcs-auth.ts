@@ -6,7 +6,7 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { PROVIDER_HOSTS } from '../services/vcs/constants.js';
 import { logLine } from '../utils/log-helpers.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
-import { listVcsCredentials, forgetVcsCredential, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
+import { listVcsCredentials, forgetVcsCredential, forgetExpiredAppSignIns, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import type { Agent } from '../types.js';
 
@@ -85,6 +85,8 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
     }
     messages.push(`${result.message}${target.label ? ` (label ${target.label})` : ''}${left}`);
   }
+
+  forgetExpiredAppSignIns(agent.id, input.provider);
 
   touchAgent(agent.id);
   logLine('revoke_vcs_auth', `provider=${input.provider}`, agent);

@@ -894,7 +894,7 @@ Two topology modes are supported, selected explicitly when a sprint starts:
 Guards enforcing whichever mode is selected:
 
 1. **Branch-ensure everywhere** (both modes): before the first doer round, the runner git-ensures the sprint branch (`fetch` + `checkout -B`) on **every** member in the union of the backlog/doer/reviewer pools -- not just the backlog member -- and non-destructively re-checks-out the branch on each member at the start of later cycles (it never resets to base once work is committed).
-2. **Topology precondition**: `bin/cli.mjs` calls `checkMemberTopology()` before starting a multi-member sprint. In `legacy` mode it first **aligns every member to the sprint base** (`packages/apra-fleet-se/fleet-sprint/member-align.mjs`): it checks every member's preconditions (same origin URL, base fetchable, sprint branch not diverged, member reachable) and refuses before moving any member if one fails, then preserves uncommitted work in a named `fleet-sprint[<branch>]` stash and checks out the sprint branch (`origin/<branch>` if it exists, else cut from `origin/<base>`), logging one `[Align]` line per member. It then compares an identity signal (`git rev-parse HEAD`) across the aligned members and **refuses to start with a clear error** if they still disagree (a member keeping local-only sprint-branch commits) or if a member's signal can't be obtained; in `synced` mode HEADs are allowed to differ, but every member must share the same git remote origin and pass a live beads-Dolt-pull probe. Single-member sprints trivially pass either check.
+2. **Topology precondition**: `bin/cli.mjs` calls `checkMemberTopology()` before starting a multi-member sprint. In `legacy` mode it first **aligns every member to the sprint base** (`packages/apra-fleet-se/fleet-sprint/member-align.mjs`): it checks every member's preconditions (same origin URL, base fetchable, sprint branch not diverged, member reachable) and refuses before moving any member if one fails (a fetch refused for the member's VCS credential renews that credential once and is tried again first, but only when the member's record shows a GitHub App token, i.e. a GitHub credential with an expiry, or no GitHub credential and the mark of an App token that expired (`expiredAppSignIns`): a token a person deployed is never replaced), then preserves uncommitted work in a named `fleet-sprint[<branch>]` stash and checks out the sprint branch (`origin/<branch>` if it exists, else cut from `origin/<base>`), logging one `[Align]` line per member. It then compares an identity signal (`git rev-parse HEAD`) across the aligned members and **refuses to start with a clear error** if they still disagree (a member keeping local-only sprint-branch commits) or if a member's signal can't be obtained; in `synced` mode HEADs are allowed to differ, but every member must share the same git remote origin and pass a live beads-Dolt-pull probe. Single-member sprints trivially pass either check.
 
 See `packages/apra-fleet-se/docs/architecture.md` for the full internals of both modes, including the escalation ladders and the always-on supervisor service that launches and tracks sprints.
 
@@ -2603,6 +2603,11 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > member's helpers per scope URL, so every git it starts -- in the clone, a worktree,
 > or bd/dolt's own cache repository -- finds them. See `src/services/vcs-git-env.ts`.
 >
+> When a token's recorded expiry passes, the server removes the helper and its record. A
+> GitHub App token leaves a mark on the member (`expiredAppSignIns`: label, scope, expiry; no
+> token), so a sprint launch can tell it from a token a person deployed and mint a new one.
+> The mark is not a credential; a new sign-in for that scope or label, or a revoke, removes it.
+>
 > The `gh` CLI is different: it keeps one login per OS user, so a GitHub deploy
 > runs `gh auth login` only for label `github` on a remote member no other
 > registered member shares, unless the caller passes `gh_login: true` (or never,
@@ -2961,7 +2966,8 @@ secret the tool exists to protect.
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
 - **GitHub without an App.** When no GitHub App is configured on the fleet
   server (`reason: app_not_configured`), the sprint uses the GitHub credential
-  already deployed on the member (e.g. a personal access token) for its push
+  already deployed on the member (e.g. a personal access token, with
+  [these permissions](github-app-setup.md#personal-access-token-instead-of-an-app)) for its push
   and its pull request. Any failure to open the pull request with it is a
   skipped pull request; the sprint keeps its verdict. A configured App whose
   mint fails never falls back to another credential.
@@ -3005,8 +3011,20 @@ with `provider: 'github'`):
 | GitHub App (recommended for orgs) | `github-app` (default) | One App, once, via this guide + `setup_git_app` | ~1 hour, re-minted by fleet |
 | Personal access token | `pat` | Nothing here -- pass `token` | Whatever you chose |
 
-This guide is only for GitHub App mode. PAT mode ignores `git_access`
-entirely; its reach is whatever scopes you gave the PAT.
+The rest of this guide is for GitHub App mode.
+
+### Personal access token instead of an App
+
+PAT mode ignores `git_access`: the token can do what you gave it on GitHub.
+To push a sprint branch and open its pull request it needs:
+
+- **Fine-grained token:** access to the repository, with **Contents: Read and
+  write** and **Pull requests: Read and write**; also **Workflows: Read and
+  write** when a sprint changes files under `.github/workflows/`.
+- **Classic token:** the `repo` scope; also `workflow` for the same case.
+- **Approval by the organization:** where it enforces single sign-on, authorize
+  a classic token for it ("Configure SSO" in the GitHub token settings); a
+  fine-grained token may have to be approved by an organization owner.
 
 ## How permissions work (read this first)
 
@@ -3174,7 +3192,8 @@ under the installation's **Repository access** (Step 3).
 
 **`GitHub App not configured. Run setup_git_app first.`** -- Step 4 not done
 on this fleet server (or a different data dir). Without an App, deploy a
-personal access token instead (`provision_vcs_auth`, `github_mode: pat`).
+personal access token instead (`provision_vcs_auth`, `github_mode: pat`; see
+[its permissions](#personal-access-token-instead-of-an-app)).
 
 **`No git_access level specified and none on agent config.`** -- pass
 `git_access`, or set it with `update_member`.

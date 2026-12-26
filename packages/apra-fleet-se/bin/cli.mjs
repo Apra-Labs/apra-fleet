@@ -22,6 +22,7 @@ import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { endSprintPrompts, sprintPromptMembers, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
+import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
 import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
@@ -1240,6 +1241,14 @@ async function main() {
             });
     };
     process.once('SIGINT', onLaunchSigint);
+    // The same self-heal the run uses, for the fetches outside it (launch
+    // alignment, resume), and only for a sign-in the GitHub App made. Nothing
+    // is asked or renewed unless a fetch is refused.
+    const onAuthFailure = createAppSignInRenewal({
+        callTool: (name, args) => mcpClient.callTool(name, args),
+        command: (cmd, { member_name }) => runAlignGit(cmd, member_name),
+        log: (msg) => console.log(msg),
+    });
     const topology = await reserveThenAlign({ sprintReservation, serviceUrl, align: () => prepareLaunchTopology({
         members: topologyMembers,
         mode: syncedMode ? 'synced' : 'legacy',
@@ -1250,6 +1259,7 @@ async function main() {
         getIdentity: (member) => runCommand('git rev-parse HEAD', member),
         getOriginUrl: (member) => runCommand('git remote get-url origin', member),
         doltProbe: (member) => runCommand('bd dolt pull', member),
+        onAuthFailure,
     }) });
     if (!topology.ok) {
         console.error(`Error: ${topology.message}`);
@@ -1401,6 +1411,7 @@ async function main() {
                 runGit: (cmd) => runGitSoft(cmd, member),
                 doltPull: (m) => runCommand('bd dolt pull', m),
                 log: (msg) => console.log(msg),
+                onAuthFailure,
             }),
             requestPause: (reason) => workflow.requestPause(reason),
             log: (msg) => console.error(msg),

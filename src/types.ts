@@ -23,6 +23,22 @@ export interface VcsCredentialRecord {
   secretNames?: string[];
 }
 
+/**
+ * What is left on a member of a sign-in the fleet's GitHub App made, after the
+ * server removed it because it expired (Agent.expiredAppSignIns). NOT a
+ * credential: nothing is on the member and nothing can be read from it. It
+ * tells the fleet-sprint engine that a new App token replaces no sign-in a
+ * person set up.
+ */
+export interface ExpiredAppSignIn {
+  provider: 'github';
+  label: string;
+  scopeUrl: string;
+  /** ISO 8601 */
+  expiredAt: string;
+  madeBy: 'github-app';
+}
+
 export interface Agent {
   id: string;
   friendlyName: string;
@@ -84,6 +100,10 @@ export interface Agent {
    *  The legacy single fields are still written, mirroring the most recently
    *  provisioned label, for readers that predate this map. */
   vcsCredentials?: Record<string, VcsCredentialRecord>;
+  /** Marks of expired and removed GitHub App sign-ins. Kept apart from
+   *  vcsCredentials so that no reader of credentials can count one. Written
+   *  only by src/services/vcs-credential-record.ts. */
+  expiredAppSignIns?: ExpiredAppSignIn[];
   llmProvider?: LlmProvider;  // default: 'claude' for backwards compat
   /** AGY only: id of the member's own agy project (~/.gemini/config/projects/<id>.json),
    *  created by `agy --new-project` and passed as `--project <id>` on every dispatch.

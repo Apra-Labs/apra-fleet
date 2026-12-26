@@ -866,7 +866,7 @@ paths:
                       latest: { $ref: "#/components/schemas/HistoryEvent" }
                       resultStatus:
                         type: string
-                        description: present for a finished sprint; success or success-with-warnings (branch pushed, PR skipped for a VCS auth failure). Treat both as success.
+                        description: present for a finished sprint; success or success-with-warnings (branch pushed, PR skipped, the reason is in warnings). Treat both as success.
                       warnings:
                         type: array
                         items: { type: string }
