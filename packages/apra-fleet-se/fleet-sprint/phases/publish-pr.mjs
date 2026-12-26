@@ -77,6 +77,9 @@ import { DoltSync } from '../dolt-sync.mjs';
  *  at the sprint terminal (after the one terminal retry). */
 export const BEADS_SYNC_FAILED_REASON = 'beads-sync-failed';
 
+/** The run-state namespace that records why no pull request was opened. */
+export const PUBLISH_PR_STATE_NAMESPACE = 'publishPr';
+
 /**
  * The sprint-terminal beads check. Asks DoltSync.flush() whether any D-push
  * this run degraded is still pending. When one is, retries the beads push ONCE
@@ -185,6 +188,9 @@ export async function runPublishPrPhase({
     kbUsage = null,
     // kbWork.harvestWrites(): what the harvest review confirmed or discarded.
     kbHarvest = [],
+    // Optional: records why no pull request was opened, as one code. It
+    // changes neither what this phase does nor what it returns.
+    publishState = undefined,
 }) {
     phase(`Publish PR C${finalCycleLabel}`);
     // The branch push is the LAST step of a sprint that has already done all of
@@ -245,6 +251,14 @@ export async function runPublishPrPhase({
     // The sprint-terminal beads check (checkTerminalBeadsSync above), run at
     // most once: before the PR body is built on the PR path, otherwise just
     // before this phase returns (after any direct target-issue D-push).
+    const recordSkip = (code) => {
+        if (typeof publishState !== 'function') return;
+        try {
+            publishState(PUBLISH_PR_STATE_NAMESPACE, { skipped: code });
+        } catch (err) {
+            log(`Publish PR: could not record the skipped pull request in the run state (non-fatal): ${(err && err.message) || err}`);
+        }
+    };
     let beadsSyncChecked = false;
     let beadsSyncFailure = null;
     const ensureTerminalBeadsCheck = async () => {
@@ -256,6 +270,7 @@ export async function runPublishPrPhase({
     const withBeadsSync = (result) => (beadsSyncFailure ? { ...result, beadsSyncFailure } : result);
     if (!pushed) {
         await ensureTerminalBeadsCheck();
+        recordSkip('push');
         log(`[Publish Push Failed] Could not push sprint branch '${validated.branch}' to origin (bounded transient retry, and a rebase-then-re-push if diverged, both exhausted) -- the sprint's work is COMMITTED LOCALLY ONLY and is NOT on the remote. Skipping PR creation and target-issue closure (neither is meaningful for an unpushed branch); the sprint's own computed verdict (${finalVerdictResult.verdict}) is preserved and returned with pushed:false. Push the branch by hand and raise the PR, or re-run finalization once the remote is reachable. Last error: ${lastPushError}`);
         return withBeadsSync({ pushed: false });
     }
@@ -332,6 +347,7 @@ export async function runPublishPrPhase({
     if (!hostedRemote) {
         log(`Publish PR: origin remote '${originUrl || '(unresolved)'}' cannot open a pull request (host: ${publishPrCapabilities.host || 'unknown'}) -- ` +
             'skipping PR creation entirely (no dependency on any VCS provider\'s auth for this path).');
+        recordSkip(originUrl ? 'host' : 'remote');
         await closeTargetsDirectly('non-hosted remote');
     } else {
         // finalVerdictResult.notes is LLM-authored free text. It used to go
@@ -404,6 +420,7 @@ export async function runPublishPrPhase({
         // invisible.
         const fleetApiForPr = (args && typeof args.callTool === 'function') ? new ApraFleet({ callTool: args.callTool }) : null;
         if (!fleetApiForPr) {
+            recordSkip('no-service');
             // Graceful degradation (apra-fleet-tfx.8.1): minting the push+pr
             // credential VCSModule needs to raise this PR requires an MCP
             // client. When no callTool is wired (e.g. a mock-sprint scenario
@@ -455,6 +472,7 @@ export async function runPublishPrPhase({
             }
             if (!prResult.ok) {
                 if (prResult.credentialAbsent) {
+                    recordSkip('no-credential');
                     // No PR credential is deployed at all for a provider whose
                     // credential is out-of-band only, so no PR is possible:
                     // keep the no-PR behaviour (close targets directly on
@@ -463,6 +481,7 @@ export async function runPublishPrPhase({
                     log(`[Publish PR Skipped] NO pull request was opened for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed): no PR credential is deployed -- closing target issue(s) directly on PASS as for a remote that cannot open a PR. Deploy a credential to get PRs: ${prResult.error}`);
                     await closeTargetsDirectly('no PR credential deployed');
                 } else if (prResult.authFailure) {
+                    recordSkip('auth');
                     // apra-fleet-5co8.15: an auth failure raiseVcsPrForMember
                     // could not clear -- including one that never got past
                     // credential provisioning, e.g. a missing Azure DevOps PAT
@@ -474,6 +493,7 @@ export async function runPublishPrPhase({
                     log(`[Publish PR Skipped] could not raise a PR for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed) due to an unrecoverable VCS auth failure: ${prResult.error}`);
                     prSkipped = { reason: 'auth-failure', message: 'PR not opened: VCS auth failure' };
                 } else if (prResult.reason === PR_RESPONSE_UNMAPPED) {
+                    recordSkip('response');
                     // The provider answered 2xx but the response identifies
                     // no pull request (see vcs-providers/index.mjs): nothing
                     // to point at, so report the skip, not a created PR.
