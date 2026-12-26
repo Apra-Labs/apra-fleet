@@ -388,7 +388,9 @@ cloud, and its heartbeat does not offer to. If an order arrives all the same:
 - A stop stays open with the reason `stop_not_supported`. The device does not report a sprint as
   stopped that it did not stop. Stop it on the computer itself.
 - The device asks for its orders only when the cloud says that there is something new, after a
-  restart, and while an order is open. After an error it waits longer each time, up to 5 minutes.
+  restart, and while an order is open. After an error it waits longer each time, up to 5 minutes; as long
+  as the cloud says when it asks for too many requests (at most 1 hour); and at least 5 minutes when
+  the cloud refuses the credential of the device.
 - Every order that was verified is written to `cloud-orders.json` in the data dir before the cloud
   is told about it, and stays there 30 days after its end. The file holds ids, the command, times
   and the result; no signature, no name and no text. If it cannot be read or written, no order is

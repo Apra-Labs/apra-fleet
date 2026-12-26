@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ORDERS_TAKEN, RETRY_MAX_MS, createCloudOrders, type CloudOrders, type CloudOrdersDeps } from '../src/services/cloud-orders.js';
+import { ORDERS_TAKEN, RETRY_AFTER_MAX_MS, RETRY_MAX_MS, createCloudOrders, type CloudOrders, type CloudOrdersDeps } from '../src/services/cloud-orders.js';
 import { OrderLog, type OrderLogEntry, type OrderState } from '../src/services/cloud-order-log.js';
 import { captureCommandKeys, commandKeysPath } from '../src/services/cloud-command-state.js';
 import type { DeviceCredentials } from '../src/services/cloud-joined.js';
@@ -341,6 +341,35 @@ describe('what the cloud answers', () => {
     await ping();
     for (let i = 0; i < 9; i++) expect(await ping()).toEqual([]);
     expect(await ping(2 * MIN)).toEqual([FETCH]);
+  });
+  it('429: a wait of days is cut to the longest one allowed', async () => {
+    failing(FETCH, () => refusal(429, 'rate_limited', { retryAfterSec: 7 * 24 * 3600 }), 1);
+    await ping();
+    expect(await ping(RETRY_AFTER_MAX_MS - MIN)).toEqual([]);
+    expect(await ping(2 * MIN)).toEqual([FETCH]);
+  });
+  it('409 order.conflict that lasts: the wait grows as after an error; one or two cost nothing', async () => {
+    const o = cloud.give(start());
+    let conflict = true;
+    cloud.faults.push((w) => (conflict && REPORT.test(w) ? refusal(409, 'order.conflict') : undefined));
+    let reports = 0;
+    const early: number[] = [];
+    for (let i = 0; i < 240; i++) { const n = (await ping(15_000)).filter((r) => REPORT.test(r)).length; reports += n; if (i < 3) early.push(n); }
+    expect(early).toEqual([1, 1, 1]);
+    // An hour of pings every 15 s: not 240 reports.
+    expect(reports).toBeLessThan(20);
+    conflict = false;
+    await ping(2 * RETRY_MAX_MS);
+    expect(cloud.state(o)).toBe('refused');
+  });
+  it('a new join says again what stands in its way', async () => {
+    cloud.faults.push((w) => (w === FETCH ? refusal(401) : undefined));
+    await ping();
+    await ping(3 * RETRY_MAX_MS);
+    expect(lines).toHaveLength(1);
+    creds = { ...CREDS, credential: 'fc_new' };
+    await ping();
+    expect(lines).toHaveLength(2);
   });
   it('an answer that is no list of orders is a failure, not an empty list', async () => {
     failing(FETCH, () => json(200, { ordersSeq: 1 }), 1);

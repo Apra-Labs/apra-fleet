@@ -120,6 +120,58 @@ describe('order log', () => {
     }
   });
 
+  it('two processes write at the same time: no entry is lost, and a step with `from` is taken by one of them', async () => {
+    const js = path.join(dir, 'two.mjs');
+    await build({
+      stdin: { contents: `import { OrderLog } from './cloud-order-log.ts'; const log = new OrderLog(${JSON.stringify(JOIN)}, { file: process.argv[2], now: () => ${T} }); const who = process.argv[3];
+        const id = (n) => String(n).padStart(26, '0'); let won = 0;
+        const retry = (fn) => { for (;;) try { return fn(); } catch (e) { if (e.name !== 'OrderLogUnavailableError') throw e; } };
+        while (Date.now() < Number(process.argv[4])) { /* both begin together */ }
+        for (let i = 0; i < 15; i++) {
+          retry(() => log.put({ orderId: who + id(i).slice(1), projectId: 'p', state: 'received', reported: false, receivedAt: 1 }));
+          const e = retry(() => log.get(id(i)));
+          try { retry(() => log.put({ ...e, state: 'applying' }, 'received')); won++; } catch { /* the other one */ }
+        }
+        console.log(won);`,
+        resolveDir: path.resolve(__dirname, '../src/services'), loader: 'ts' },
+      bundle: true, platform: 'node', format: 'esm', outfile: js, logLevel: 'error', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+    });
+    for (let i = 0; i < 15; i++) open().put(entry(i, { nonce: `own-${i}` }));
+    const at = String(Date.now() + 1500);
+    const run = (who: string) => new Promise<number>((done, fail) => {
+      const child = spawn(process.execPath, [js, file, who, at], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = ''; let err = '';
+      child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { err += d; });
+      child.once('exit', (code) => (code === 0 ? done(Number(out)) : fail(new Error(err))));
+    });
+    const won = await Promise.all([run('A'), run('B')]);
+    expect(won[0] + won[1]).toBe(15);
+    expect(open().all()).toHaveLength(45);
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['cloud-orders.json']);
+  }, 60_000);
+
+  it('a lock of a live process: unavailable, nothing changes; of a process that is gone, or an old one: taken over', () => {
+    open().put(entry(1));
+    const lock = `${file}.lock`;
+    fs.writeFileSync(lock, `${process.pid} other`);
+    expect(() => open().put(entry(2))).toThrow(OrderLogUnavailableError);
+    expect([open().all().length, open().available(), fs.readFileSync(lock, 'utf8')]).toEqual([1, true, `${process.pid} other`]);
+    fs.utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    open().put(entry(2));
+    fs.writeFileSync(lock, '999999999 gone');
+    open().put(entry(3));
+    expect(open().all()).toHaveLength(3);
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('the unfinished file of a killed writer goes with the next write', () => {
+    open().put(entry(1));
+    fs.writeFileSync(`${file}.4711.tmp`, '{');
+    fs.writeFileSync(`${file}.damaged`, 'kept');
+    open().put(entry(2));
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual(['cloud-orders.json', 'cloud-orders.json.damaged']);
+  });
+
   it.each([['not JSON', '{"version":1,"ord'], ['empty', ''], ['a list', '[]'], ['without a version', '{"orders":{}}'], ['without a binding', '{"version":1,"orders":{}}']])('damaged (%s): kept aside, and it says that something is lost', (_n, text) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);

@@ -53,11 +53,13 @@ const MAX_ANSWER_BYTES = 256 * 1024;
 export const RETRY_MIN_MS = 15 * 1000;
 export const RETRY_MAX_MS = 5 * 60 * 1000;
 /** The longest wait a 429 may name. */
-const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
+export const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
 /** Bootstrap is read again for a project or generation this soon at the earliest, then twice as late each time it did not help. */
 export const REREAD_MIN_MS = 30 * 1000;
 /** Requests without a usable answer after which a round ends. */
 const MAX_FAILURES = 3;
+/** Answers "somebody else writes this order now" in a row, after which the wait grows as after an error. */
+const MAX_CONFLICTS = 3;
 /** End states reported in one round, beside the orders it lists. */
 const MAX_LATE_REPORTS = 50;
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -130,6 +132,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     supervised: null as Record<string, number> | null,
     readAt: -Infinity,
     rereads: 0,
+    /** orderId -> order.conflict answers in a row. */
+    conflicts: new Map<string, number>(),
   });
   let st = fresh(null);
 
@@ -194,10 +198,17 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     /** ok: the cloud took it. final: its answer ends the order. again: report it once more later. */
     async function send(e: OrderLogEntry, report: Report): Promise<{ kind: 'ok' | 'again' } | { kind: 'final'; code: string }> {
       const r = await call('POST', `/device/projects/${encodeURIComponent(e.projectId)}/orders/${e.orderId}/outcome`, MAX_ANSWER_BYTES, report);
+      const conflict = r?.status === 409 && r.code === 'order.conflict';
+      if (r && !conflict) st.conflicts.delete(e.orderId);
       if (r && r.status >= 200 && r.status < 300) return { kind: 'ok' };
       if (r && FINAL_ANSWERS.has(`${r.status} ${r.code}`)) return { kind: 'final', code: r.code! };
       open = true;
-      if (r && !(r.status === 409 && r.code === 'order.conflict')) {
+      if (conflict) {
+        const n = (st.conflicts.get(e.orderId) ?? 0) + 1;
+        st.conflicts.set(e.orderId, n);
+        if (n < MAX_CONFLICTS) return { kind: 'again' };
+      }
+      if (r) {
         failed = true;
         once(`answer:${e.orderId}:${r.status}:${r.code}`, `cloud orders: ${nameOf(e)}: the cloud did not take the report (HTTP ${r.status}${r.code ? ` ${logSafe(r.code)}` : ''}); reported again later`);
       }
@@ -355,7 +366,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
   async function round(): Promise<void> {
     const c = deps.readCredentials();
     if (!c || announced === null) return;
-    if (!sameJoin(st.creds, c)) st = fresh(c);
+    // What was said about the join before says nothing about this one.
+    if (!sameJoin(st.creds, c)) { st = fresh(c); said.clear(); }
     if ((!st.again && announced === st.seen) || mono() < st.notBefore) return;
     const at = st;
     try {
