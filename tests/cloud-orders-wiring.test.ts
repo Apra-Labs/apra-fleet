@@ -70,14 +70,15 @@ describe('sprint orders in the server', () => {
     expect(logs).toEqual(joined ? [expect.stringMatching(/^cloud heartbeat: connected/)] : []);
   });
 
-  it('joined with cloud.deviceSync on: the order is fetched, logged and refused; the heartbeat says of no order that this device takes it', async () => {
+  it('joined with cloud.deviceSync on: it is carried out as far as this computer can, and the heartbeat says of no order that this device takes it', async () => {
     join();
     config({ deviceSync: true });
     const logs: string[] = [];
     const handle = await startCloudServices((m) => logs.push(m));
     try {
-      await vi.waitFor(() => expect(answers).toHaveLength(1), { timeout: 20_000, interval: 20 });
-      expect(answers[0]).toMatchObject({ state: 'refused', code: 'start_not_supported' });
+      await vi.waitFor(() => expect(answers).toHaveLength(2), { timeout: 20_000, interval: 20 });
+      expect(answers).toEqual([{ state: 'received' }, expect.objectContaining({ state: 'refused', code: 'member_not_linked' })]);
+      expect(fs.existsSync(path.join(path.dirname(cloudOrderLogPath()), 'cloud-order-work.json'))).toBe(false);
       expect(fs.existsSync(cloudOrderLogPath())).toBe(true);
       expect(beats.length).toBeGreaterThan(0);
       for (const b of beats) {

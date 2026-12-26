@@ -98,6 +98,7 @@ import { writeStatusline } from '../src/services/statusline.js';
 import { recordKnownSession } from '../src/services/known-sessions.js';
 import { getStrategy } from '../src/services/strategy.js';
 import { closeAllConnections } from '../src/services/ssh.js';
+import { setDispatchPidListener } from '../src/utils/dispatch-pid-hook.js';
 import { getStallDetector } from '../src/services/stall/index.js';
 import { getStoredPid, setStoredPid, clearStoredPid, clearStoredPidIf } from '../src/utils/agent-helpers.js';
 
@@ -204,6 +205,21 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     const result = executeCommand({ member_id: agent.id, command: 'echo user-command', timeout_s: 60, ...over } as any, extra);
     return { result, proc: await waitProc('user-command') };
   };
+
+  it('the listener hears the pid of a sprint prompt with its sprint; a throw in it changes nothing', async () => {
+    const heard: unknown[] = [];
+    setDispatchPidListener((d) => { heard.push(d); throw new Error('listener'); });
+    try {
+      const result = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, sprint_id: 'cloud-x' });
+      const proc = await waitProc('--session-id');
+      proc.report(PROMPT);
+      await tick();
+      expect(heard).toEqual([{ memberId: agent.id, sprintId: 'cloud-x', pid: PROMPT }]);
+      expect(getStoredPid(agent.id)).toBe(PROMPT);
+      proc.end(0, reply('fine'));
+      expect(resultText(await result as any)).toContain('fine');
+    } finally { setDispatchPidListener(null); }
+  });
 
   it('a command that finishes during the prompt leaves the pid; member_detail reports it and stop kills it', async () => {
     const cmd = await startCommand();

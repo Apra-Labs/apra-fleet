@@ -4,8 +4,8 @@
  * hold. The signature proves who gave an order, not that it is harmless, so
  * every rule is checked here again.
  *
- * Pure: it reads no file, asks nobody and starts nothing. Nothing calls it to
- * launch a sprint in this version (cloud-orders.ts, ORDERS_TAKEN).
+ * Pure: it reads no file, asks nobody and starts nothing (cloud-order-run.ts
+ * does).
  *
  * Three results:
  *  - request: the body of POST /api/sprints, or what to stop. The set-up check
@@ -78,11 +78,13 @@ function branchProblem(name: string): string | undefined {
   if (/\.\.|\/\/|\/\./.test(name)) return 'holds .., // or /.';
   if (name.split('/').some((p) => p.toLowerCase().endsWith('.lock'))) return 'has a part that ends with .lock';
   if (/^(?:[A-Z]+_)?HEAD$/i.test(name)) return 'is a name git uses itself';
+  // Another spelling of a branch: git takes heads/main for main.
+  if (/^(?:refs|heads|tags|remotes|origin)(?:\/|$)/i.test(name)) return 'must be the plain name, without refs, heads, tags, remotes or origin in front';
   return undefined;
 }
 
-/** main, origin/main and refs/heads/main are one branch; so are names that differ in case only. */
-const branchKey = (name: string): string => name.toLowerCase().replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, '');
+/** Names that differ in case only are one branch, as for a local start. The other spellings a local start knows are refused above. */
+const branchKey = (name: string): string => name.toLowerCase();
 
 function filePathOk(file: string): boolean {
   return file.length >= 1 && file.length <= 500 && !/[\\:\p{Cc}]/u.test(file) && !/^[-/]/.test(file)

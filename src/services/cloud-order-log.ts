@@ -1,7 +1,8 @@
 /**
  * The order log (cloud contract: docs/api-contract.md "Sprint orders"): what
  * became of every sprint order this device took, in cloud-orders.json in the
- * data dir. The fleet server is its only writer.
+ * data dir. Only fleet servers write it, one at a time (`cloud-orders.json.lock`):
+ * two can share a data dir for a moment while one takes over from the other.
  *
  * Rules:
  *  - A state is written here before what it announces: `received` before the
@@ -19,10 +20,10 @@
  *  - Never in it: the signature, the claim token (the same claim again gives
  *    the same one), any credential, any text of an item, any name.
  *
- * All states of the contract are here, also those this version never writes
- * (claiming, claimed, applying): a log of a version that does is read, kept
- * and never misread.
+ * All states of the contract are here. An entry with a state or a command that
+ * this version does not know is kept and never misread.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
@@ -34,6 +35,15 @@ export const CLOUD_ORDER_LOG_FILE = 'cloud-orders.json';
 export const ORDER_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** How long an entry stays after its end, or after the expiry of an order that only waited. */
 export const ORDER_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long a write waits for the lock of another process, which is held for one
+ * read and one write. The whole server waits with it, so it is short: the round
+ * ends as when the log cannot be written, and the next one goes on.
+ */
+const LOCK_WAIT_MS = 25;
+/** A lock this old was left behind, also when its process id is in use again. */
+const LOCK_STALE_MS = 30 * 1000;
 
 export type OrderState =
   /** Valid and waiting; nothing was done for it. One past its expiry is over. */
@@ -48,6 +58,9 @@ export type OrderState =
   | 'refused'
   /** Ended by the cloud before it was applied (replaced, expired, closed, gone): never applied. */
   | 'over';
+
+/** Work of a sprint on a member that was not seen to end. `cloudId`: the member as the cloud names it, when it is one of the run. */
+export interface OpenWork { sprintId: string; memberId: string; cloudId?: string }
 
 export interface OrderLogEntry {
   orderId: string;
@@ -73,13 +86,17 @@ export interface OrderLogEntry {
   error?: { code: string; message: string };
   /** Of an applied stop: ids of the members whose work was not seen to end. */
   notEnded?: string[];
+  /** The same as this device sees it, until it is empty. */
+  open?: OpenWork[];
   /** An end state the cloud has, or does not want any more. */
   reported: boolean;
   /** Of a start: the local sprint, and when it was asked for. */
   sprintId?: string;
   sentAt?: number;
   /** Of a start: how its run ended here, until the cloud took it. */
-  runEnd?: { status: 'success' | 'failed'; terminalReason?: string; reported: boolean };
+  runEnd?: { status: 'success' | 'failed' | 'cancelled'; at?: number; body?: Record<string, unknown>; reported: boolean };
+  /** Of a start: the cloud ids of its members. */
+  memberIds?: string[];
   /** Of an applied start: the cloud said that its claim is over, and the sprint was ended here. */
   lost?: true;
   receivedAt: number;
@@ -137,11 +154,32 @@ export interface OrderLogDeps {
   write?(file: string, data: unknown): void;
 }
 
+/** Deletes a lock whose process is gone, or that is older than any write. True when the caller may try again at once. */
+function dropStaleLock(lock: string): boolean {
+  try {
+    const text = fs.readFileSync(lock, 'utf-8');
+    const pid = Number(text.split(' ')[0]);
+    let gone = Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
+    if (!gone && Number.isSafeInteger(pid) && pid > 0) {
+      try { process.kill(pid, 0); } catch (err: any) { gone = err?.code === 'ESRCH'; }
+    }
+    if (!gone) return false;
+    // Moved away first: of two that find it stale, one gets it, and a lock
+    // taken in between is seen by its content and put back.
+    const aside = `${lock}.${process.pid}`;
+    fs.renameSync(lock, aside);
+    if (fs.readFileSync(aside, 'utf-8') !== text) { try { fs.linkSync(aside, lock); } catch { /* taken again */ } }
+    fs.rmSync(aside, { force: true });
+    return true;
+  } catch { return false; }
+}
+
 /** The log of one join. Read from the file at every use, replaced as a whole. */
 export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
   private readonly file: string;
   private readonly now: () => number;
   private readonly write: (file: string, data: unknown) => void;
+  private locked = false;
 
   constructor(private readonly creds: Pick<DeviceCredentials, 'deviceId' | 'workspaceId'>, private readonly deps: OrderLogDeps = {}) {
     this.file = deps.file ?? cloudOrderLogPath();
@@ -151,6 +189,48 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
 
   private empty(lostBefore?: number): LogFile {
     return { version: FORMAT, binding: { deviceId: this.creds.deviceId, workspaceId: this.creds.workspaceId }, ...(lostBefore !== undefined ? { lostBefore } : {}), orders: {} };
+  }
+
+  /**
+   * Runs `fn` as the only writer among all processes: what it reads is what it
+   * replaces. A lock that cannot be had is an unavailable log, never a write
+   * without it.
+   */
+  private exclusively<T>(fn: () => T): T {
+    if (this.locked) return fn();
+    const lock = `${this.file}.lock`;
+    const mine = `${process.pid} ${crypto.randomUUID()}`;
+    const until = Date.now() + LOCK_WAIT_MS;
+    for (;;) {
+      try {
+        fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(lock, mine, { flag: 'wx', mode: 0o600 });
+        break;
+      } catch (err: any) {
+        // Windows answers EPERM or EBUSY while another process deletes it.
+        if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw new OrderLogUnavailableError(String(err?.code ?? 'error'), 'its lock cannot be written');
+        if (Date.now() >= until) throw new OrderLogUnavailableError(err.code === 'EEXIST' ? 'locked' : err.code, err.code === 'EEXIST' ? 'another process holds its lock' : 'its lock cannot be written');
+        if (!dropStaleLock(lock)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    this.locked = true;
+    try {
+      this.dropLeftBehind();
+      return fn();
+    } finally {
+      this.locked = false;
+      try { if (fs.readFileSync(lock, 'utf-8') === mine) fs.rmSync(lock, { force: true }); } catch { /* the next one finds it stale */ }
+    }
+  }
+
+  /** The unfinished files of writers that were killed. */
+  private dropLeftBehind(): void {
+    const name = `${path.basename(this.file)}.`;
+    try {
+      for (const f of fs.readdirSync(path.dirname(this.file))) {
+        if (f.startsWith(name) && /^\d+\.tmp$/.test(f.slice(name.length))) fs.rmSync(path.join(path.dirname(this.file), f), { force: true });
+      }
+    } catch { /* they do no harm */ }
   }
 
   private save(data: LogFile): void {
@@ -186,6 +266,8 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
       }
     }
     if (!damaged) return { data: { ...this.empty(), ...(raw as unknown as LogFile), orders }, foreign: false };
+    // Repaired by one process: the other reads what the first one wrote.
+    if (!this.locked) return this.exclusively(() => this.load());
     // The copy first, then the new file in one step: a crash between the two finds the damage again.
     this.keepAside('damaged');
     const data = { ...this.empty(this.now()), orders };
@@ -221,13 +303,19 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
    * Writes one entry; it is on disk when this returns. `applying` uses the
    * nonce in the same write. Throws OrderLogUnavailableError when it cannot be
    * written (nothing has changed then), and a plain Error for a step the
-   * rules forbid.
+   * rules forbid. `from`: the state it must still have in the file, for a step
+   * that only one process may take.
    */
-  put(entry: OrderLogEntry): OrderLogEntry {
+  put(entry: OrderLogEntry, from?: OrderState): OrderLogEntry {
+    return this.exclusively(() => this.putLocked(entry, from));
+  }
+
+  private putLocked(entry: OrderLogEntry, from?: OrderState): OrderLogEntry {
     const { data, foreign } = this.load();
     if (!ORDER_ID_RE.test(entry.orderId)) throw new Error('not an order id');
     const before = Object.prototype.hasOwnProperty.call(data.orders, entry.orderId) ? data.orders[entry.orderId] : undefined;
     const allowed = before === undefined ? ['received', 'refused'] : isKnownState(before.state) ? NEXT[before.state] : [];
+    if (from !== undefined && before?.state !== from) throw new Error(`order log: the order is ${before?.state ?? 'not there'}, not ${from}`);
     if (!allowed.includes(entry.state)) throw new Error(`order log: ${before?.state ?? 'a new order'} -> ${entry.state} is not a step`);
     if (before?.nonce !== undefined && entry.nonce !== before.nonce) throw new Error('order log: the nonce of an order never changes');
     const now = this.now();
@@ -249,7 +337,27 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
 
   /** Long past any use. An order whose effect may exist never is. */
   private old(e: OrderLogEntry, now: number): boolean {
+    // Work that was not seen to end is still looked after.
+    if (e.open?.length) return false;
+    // A sprint that was started and whose end the cloud does not know yet.
+    if (e.cmd === 'startSprint' && e.state === 'applied' && !e.lost && !e.runEnd?.reported) return false;
     if (e.endedAt !== undefined && ['applied', 'refused', 'over'].includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
     return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
   }
+}
+
+/** One run in the `runs` of a heartbeat. */
+export type RunDigest = { runId: string; status: 'running' | 'succeeded' | 'failed' | 'aborted'; terminalAt?: number };
+/** The most a digest takes. */
+const MAX_RUNS = 50;
+
+/** The run digest of a heartbeat: every sprint of an order that runs, or whose end the cloud has not heard. */
+export function runDigest(entries: OrderLogEntry[]): RunDigest[] {
+  return entries.filter((e) => e.cmd === 'startSprint' && e.runId !== undefined && !e.lost && (e.state === 'applying' || (e.state === 'applied' && !e.runEnd?.reported)))
+    .slice(-MAX_RUNS)
+    .map((e) => ({
+      runId: e.runId!,
+      status: e.runEnd ? (e.runEnd.status === 'success' ? 'succeeded' : e.runEnd.status === 'cancelled' ? 'aborted' : 'failed') : 'running',
+      ...(e.runEnd?.at !== undefined ? { terminalAt: e.runEnd.at } : {}),
+    }));
 }

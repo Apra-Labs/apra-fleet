@@ -141,7 +141,7 @@ describe('run file', () => {
       ['r1', 's4', 'reviewer', 'sent_back', 1, null], ['d2', 's5', 'doer', null, 1, 'basket'],
     ]);
     expect(activity[2]).toMatchObject({ ms: 120_000, costUsd: 0.6, tokens: { in: 20, out: 40, cacheRead: 60, cacheWrite: 80 }, startedAt: at(5), ok: true });
-    expect(activity[3].reasons).toEqual([{ kind: 'sent_back', item: 'shop-a2', text: 'Sent back by the review' }, { kind: 'new_item', item: null, text: 'The review added an item (P1)' }]);
+    expect(activity[3].reasons).toEqual([{ kind: 'sent_back', item: 'shop-a2', text: 'The review asked to reopen this item' }, { kind: 'new_item', item: null, text: 'The review proposed an item (P1)' }]);
     expect(activity[1].reasons).toEqual([{ kind: 'finding', item: 'shop-a2', text: 'The plan review found: missing test task' }]);
     expect(activity[4]).toMatchObject({ ms: null, costUsd: null, tokens: null, ok: true, reasons: [], text: { sent: null, received: null } });
     expect(activity[3].text.received).toBe(REPLIES.r1.length);
@@ -184,7 +184,7 @@ describe('run file', () => {
   it('a reply that is not JSON is done, and an id in a reply that is no item of the sprint is not passed on', () => {
     expect(replyFacts(`${PRIVATE} text`)).toMatchObject({ outcome: 'done', reasons: [] });
     const r = replies().set('r1', replyFacts(JSON.stringify({ verdict: 'CHANGES_NEEDED', reopenIds: [PRIVATE] })));
-    expect(view({ replies: r }).run.activity[3].reasons).toEqual([{ kind: 'sent_back', item: null, text: 'Sent back by the review' }]);
+    expect(view({ replies: r }).run.activity[3].reasons).toEqual([{ kind: 'sent_back', item: null, text: 'The review asked to reopen this item' }]);
   });
 
   it('a run with missing or broken parts gives a smaller view, never an error', () => {

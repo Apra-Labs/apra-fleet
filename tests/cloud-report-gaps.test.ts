@@ -50,7 +50,7 @@ describe('every verdict and status word of the engine', () => {
   it('the final review names the items it reopens in {id, reason} rows', () => {
     const f = replyFacts(JSON.stringify({ verdict: 'FAIL', notes: 'n', reopenIds: [{ id: 'shop-a2', reason: PRIVATE }] }), 'final-review');
     expect(f.sentBack).toEqual(['shop-a2']);
-    expect(f.reasons).toEqual([{ kind: 'sent_back', item: 'shop-a2', text: 'Sent back by the review' }]);
+    expect(f.reasons).toEqual([{ kind: 'sent_back', item: 'shop-a2', text: 'The review asked to reopen this item' }]);
   });
 
   it('only the final review keeps any text of a reply', () => {

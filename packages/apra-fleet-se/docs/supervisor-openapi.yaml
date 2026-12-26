@@ -31,7 +31,8 @@ info:
     401 {"error":"unauthenticated"}; unsigned loopback callers are the local
     operator. A verified caller below a route's minimum role gets 403
     {"error":"forbidden","requiredRole":"<role>"}; a local-only route (the
-    dolt-push-mutex and child-id-allocator callbacks) or an unlisted route is
+    dolt-push-mutex and child-id-allocator callbacks, and the cloud-orders and
+    cloud-runs routes) or an unlisted route is
     403 {"error":"forbidden"}. These 401/403 answers apply to every route
     below and are not repeated per operation.
   version: "1.0.0"
@@ -50,6 +51,8 @@ tags:
     description: Cross-sprint dolt-push serialization (dolt-mutex.mjs)
   - name: id-allocator
     description: Cross-sprint child-bead-id minting (id-allocator.mjs)
+  - name: cloud-orders
+    description: Sprint orders of the cloud, local-only (cloud-orders.mjs)
   - name: commands
     description: Supervisor command registry (commands/index.mjs)
   - name: dashboard
@@ -1344,6 +1347,103 @@ paths:
                               expiresAt: { type: integer }
 
   # ---------------------------------------------------------------------
+  # Sprint orders of the cloud (cloud-orders.mjs): local-only, for the fleet
+  # server of this computer. supervisor-api.md "Sprint orders of the cloud"
+  # ---------------------------------------------------------------------
+  /api/cloud-orders:
+    get:
+      tags: [cloud-orders]
+      summary: The backlog member, the reserved sprints, and what cannot be used
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, storeId, supervisor, reserved, strays]
+                properties:
+                  version: { type: integer }
+                  storeId: { type: string, nullable: true }
+                  supervisor: { type: string, nullable: true }
+                  damaged: { type: string, description: path of a cloud-orders.json that cannot be used }
+                  reserved:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sprintId: { type: string }
+                        members: { type: array, items: { type: string } }
+                  strays: { type: array, items: { type: string } }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}:
+    get:
+      tags: [cloud-orders]
+      summary: What became of an order
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      responses:
+        "200": { $ref: "#/components/responses/CloudOrderState" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}/check:
+    post:
+      tags: [cloud-orders]
+      summary: Whether a start would go through; starts nothing
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody: { $ref: "#/components/requestBodies/CloudOrderStart" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  findings: { type: array, items: { type: object } }
+                  storeId: { type: string }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "409": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}/start:
+    post:
+      tags: [cloud-orders]
+      summary: Starts the sprint of an order, at most one process for each order
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody: { $ref: "#/components/requestBodies/CloudOrderStart" }
+      responses:
+        "200": { $ref: "#/components/responses/CloudOrderState" }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "409": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-runs/{runId}/stop:
+    post:
+      tags: [cloud-orders]
+      summary: Remembers the run as stopped and ends its sprint; may be asked again
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orderIds: { type: array, maxItems: 100, items: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ended, sprints]
+                properties:
+                  ended: { type: boolean, description: false when a process may still run }
+                  sprints: { type: array, items: { type: object } }
+                  strays: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+
+  # ---------------------------------------------------------------------
   # Dashboard / per-sprint live, history, log views -- HTML/plain-text, not JSON
   # ---------------------------------------------------------------------
   /:
@@ -1549,6 +1649,49 @@ components:
       name: id
       required: true
       schema: { type: string }
+    OrderId:
+      in: path
+      name: orderId
+      required: true
+      schema: { type: string, pattern: "^[0-9A-HJKMNP-TV-Z]{26}$" }
+  requestBodies:
+    CloudOrderStart:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [runId, supervisor, launch]
+            properties:
+              runId: { type: string }
+              supervisor: { type: string, description: name of the backlog member of the project }
+              launch: { type: object, description: a part of the fields of POST /api/sprints }
+              retryFailed: { type: boolean, enum: [true] }
+              storeId: { type: string, description: from the check; needed for a start }
+  responses:
+    CloudOrderState:
+      description: What became of the order
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [phase]
+            properties:
+              phase: { type: string, enum: [none, starting, not_started, running, ended, unknown] }
+              sprintId: { type: string }
+              end: { type: object, nullable: true }
+              storeId: { type: string, nullable: true }
+    CloudOrderRefused:
+      description: Refused, with a code
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              code: { type: string }
+              findings: { type: array, items: { type: object } }
+              failedItems: { type: array, items: { type: string } }
   schemas:
     SprintSummary:
       type: object

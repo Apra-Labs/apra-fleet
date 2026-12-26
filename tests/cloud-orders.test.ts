@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ORDERS_TAKEN, RETRY_MAX_MS, createCloudOrders, type CloudOrders, type CloudOrdersDeps } from '../src/services/cloud-orders.js';
+import { ORDERS_TAKEN, RETRY_AFTER_MAX_MS, RETRY_MAX_MS, createCloudOrders, type CloudOrders, type CloudOrdersDeps } from '../src/services/cloud-orders.js';
 import { OrderLog, type OrderLogEntry, type OrderState } from '../src/services/cloud-order-log.js';
 import { captureCommandKeys, commandKeysPath } from '../src/services/cloud-command-state.js';
 import type { DeviceCredentials } from '../src/services/cloud-joined.js';
@@ -105,7 +105,7 @@ beforeEach(() => {
 afterEach(() => { for (const d of all) d.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('an order that arrives although this version takes none', () => {
-  it('takes none', () => { expect(ORDERS_TAKEN).toEqual([]); });
+  it('with nothing that can carry one out, none is taken', () => { expect(ORDERS_TAKEN).toEqual(['startSprint', 'stopSprint']); expect(device.heartbeat()).toEqual({}); });
 
   it('a start: refused with a reason, once, so that its run does not wait; never claimed, received or applied', async () => {
     const o = cloud.give(start());
@@ -166,7 +166,7 @@ describe('a device that takes orders (the ability on, only here)', () => {
     expect(lines.some((l) => l.includes('given by device dev-7'))).toBe(true);
   });
 
-  it('a start after a stop with a higher number, and a second start of one run, are refused from the log', async () => {
+  it('a start of a run that was stopped, whatever its number, and a second start of one run, are refused from the log', async () => {
     const applied = (o: Listed, over: object) => { const e = { orderId: o.orderId, projectId: PROJ, nonce: String(o.payload.body.nonce), reported: true, receivedAt: T, ...over } as OrderLogEntry; for (const state of ['received', 'applying', 'applied'] as const) log().put({ ...e, state }); };
     applied(stop(), { cmd: 'stopSprint', runId: 'run-1', orderNo: 2 });
     applied(start(), { cmd: 'startSprint', runId: 'run-2', orderNo: 1 });
@@ -174,7 +174,7 @@ describe('a device that takes orders (the ability on, only here)', () => {
     const b = cloud.give(start({ args: startArgs({ runId: 'run-2', orderNo: 3 }) }));
     const c = cloud.give(start({ args: startArgs({ runId: 'run-1', orderNo: 3 }) }));
     await ping();
-    expect([a, b, c].map((o) => cloud.orders.get(o.orderId)!.error)).toEqual(['stopped', 'already_started', undefined]);
+    expect([a, b, c].map((o) => cloud.orders.get(o.orderId)!.error)).toEqual(['stopped', 'already_started', 'stopped']);
   });
 
   it('the nonce of an applied order under another order id is a replay', async () => {
@@ -342,6 +342,35 @@ describe('what the cloud answers', () => {
     for (let i = 0; i < 9; i++) expect(await ping()).toEqual([]);
     expect(await ping(2 * MIN)).toEqual([FETCH]);
   });
+  it('429: a wait of days is cut to the longest one allowed', async () => {
+    failing(FETCH, () => refusal(429, 'rate_limited', { retryAfterSec: 7 * 24 * 3600 }), 1);
+    await ping();
+    expect(await ping(RETRY_AFTER_MAX_MS - MIN)).toEqual([]);
+    expect(await ping(2 * MIN)).toEqual([FETCH]);
+  });
+  it('409 order.conflict that lasts: the wait grows as after an error; one or two cost nothing', async () => {
+    const o = cloud.give(start());
+    let conflict = true;
+    cloud.faults.push((w) => (conflict && REPORT.test(w) ? refusal(409, 'order.conflict') : undefined));
+    let reports = 0;
+    const early: number[] = [];
+    for (let i = 0; i < 240; i++) { const n = (await ping(15_000)).filter((r) => REPORT.test(r)).length; reports += n; if (i < 3) early.push(n); }
+    expect(early).toEqual([1, 1, 1]);
+    // An hour of pings every 15 s: not 240 reports.
+    expect(reports).toBeLessThan(20);
+    conflict = false;
+    await ping(2 * RETRY_MAX_MS);
+    expect(cloud.state(o)).toBe('refused');
+  });
+  it('a new join says again what stands in its way', async () => {
+    cloud.faults.push((w) => (w === FETCH ? refusal(401) : undefined));
+    await ping();
+    await ping(3 * RETRY_MAX_MS);
+    expect(lines).toHaveLength(1);
+    creds = { ...CREDS, credential: 'fc_new' };
+    await ping();
+    expect(lines).toHaveLength(2);
+  });
   it('an answer that is no list of orders is a failure, not an empty list', async () => {
     failing(FETCH, () => json(200, { ordersSeq: 1 }), 1);
     await ping();
@@ -410,11 +439,12 @@ describe('orders that do not verify', () => {
     ['another generation', () => start({ generation: 9 }), 'stale_generation'],
     ['a key nobody advertises', () => signedOrder(newKey(), 'startSprint', T), 'unknown_kid'],
     ['the clock of this computer is behind', () => signedOrder(key, 'startSprint', T + 24 * 60 * MIN), 'clock_skew'],
-  ])('%s: left open and not reported, bootstrap is read ever more rarely', async (_n, make, why) => {
+  ])('%s: left open and not taken, bootstrap is read ever more rarely', async (_n, make, why) => {
     cloud.give(make());
     let boots = 0;
     for (let i = 0; i < 120; i++) { const r = await ping(); expect(r).toContain(FETCH); boots += r.filter((x) => x === BOOT).length; }
-    expect(cloud.reports).toEqual([]);
+    // Told once, so that a person sees it; the others may be nobody's order.
+    expect(cloud.reports.map((r) => r.body)).toEqual(why === 'clock_skew' ? [{ state: 'received', waiting: { code: 'clock_wrong' } }] : []);
     expect(log().all()).toEqual([]);
     expect(boots).toBeGreaterThan(5);
     expect(boots).toBeLessThan(20);

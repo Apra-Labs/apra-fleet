@@ -209,6 +209,11 @@ role):
 | POST | `/api/child-id-allocator/confirm` |
 | POST | `/api/child-id-allocator/release` |
 | GET | `/api/child-id-allocator` |
+| GET | `/api/cloud-orders` |
+| GET | `/api/cloud-orders/:orderId` |
+| POST | `/api/cloud-orders/:orderId/check` |
+| POST | `/api/cloud-orders/:orderId/start` |
+| POST | `/api/cloud-runs/:runId/stop` |
 
 Rules:
 
@@ -469,8 +474,8 @@ Any front MUST:
    `X-Forwarded-Prefix`, every other `X-Fleet-*` header, `Authorization`, and its own session
    cookie. Send `X-Forwarded-Prefix` only if it publishes the supervisor under a path, and only
    with a value the supervisor accepts.
-5. Block the local-only routes (`/api/dolt-push-mutex` and `/api/child-id-allocator`, and
-   everything under them) from outside, in a way that case, percent-encoding or repeated slashes
+5. Block the local-only routes (`/api/dolt-push-mutex`, `/api/child-id-allocator`,
+   `/api/cloud-orders` and `/api/cloud-runs`, and everything under them) from outside, in a way that case, percent-encoding or repeated slashes
    cannot bypass. The supervisor refuses them anyway; blocking them at the front keeps them off
    the network entirely.
 6. Map the identity provider's groups or app roles to the fleet roles `viewer`, `operator` and

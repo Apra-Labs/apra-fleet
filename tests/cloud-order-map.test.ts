@@ -106,9 +106,15 @@ describe('branch and base', () => {
     expect(map({ branch: name })).toMatchObject({ code: 'branch_not_allowed', message: expect.stringContaining('branch name') });
     expect(map({ base: name })).toMatchObject({ code: 'branch_not_allowed', message: expect.stringContaining('base name') });
   });
-  it.each(['main', 'MAIN', 'origin/main', 'refs/heads/main'])('%s is the base branch', (branch) => { expect(map({ branch })).toMatchObject({ code: 'branch_not_allowed', message: 'the branch is the base branch' }); });
+  it.each(['heads/main', 'HEADS/main', 'refs/heads/main', 'origin/main', 'Origin/Main', 'refs/remotes/origin/main', 'remotes/origin/main', 'tags/v1', 'origin'])('%s is another spelling of a branch: refused as branch and as base', (name) => {
+    expect(map({ base: 'release/1', branch: name })).toMatchObject({ code: 'branch_not_allowed', message: expect.stringContaining('plain name') });
+    expect(map({ base: name })).toMatchObject({ code: 'branch_not_allowed', message: expect.stringContaining('plain name') });
+  });
+  it.each(['heads-up/x', 'feat/origin/x', 'originals'])('%s is an ordinary name', (branch) => { expect(code(map({ branch }))).toBe('request'); });
+  it.each(['main', 'MAIN'])('%s is the base branch', (branch) => { expect(map({ branch })).toMatchObject({ code: 'branch_not_allowed', message: 'the branch is the base branch' }); });
   it('the default branch of the repository is refused, also when it is not the base', () => {
     expect(map({ base: 'release/1', branch: 'main' })).toMatchObject({ code: 'branch_not_allowed', message: 'the branch is the default branch of the repository' });
+    expect(map({ base: 'release/1', branch: 'Main' })).toMatchObject({ code: 'branch_not_allowed' });
     expect(code(map({ base: 'release/1' }))).toBe('request');
   });
   it('a default branch that is not known: left open', () => { expect(map({}, { defaultBranch: null })).toEqual({ kind: 'open', code: 'default_branch_unknown' }); });
