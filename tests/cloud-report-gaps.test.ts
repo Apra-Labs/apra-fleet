@@ -1,0 +1,316 @@
+/**
+ * What a joined computer reports: every verdict word of the engine, the busy
+ * or idle of its members in the heartbeat, a publish step without a pull
+ * request, and the final review in the run file (the one reply whose texts
+ * leave the device).
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  buildSprintView, cleanText, packRun, prepareClean, replyFacts, replyWord, PR_SKIPPED_OTHER, PR_SKIPPED_SENTENCES, type SprintInput,
+} from '../src/services/cloud-sprint-view.js';
+import { collectMemberStatus, type MemberStatusDeps } from '../src/services/cloud-member-status.js';
+import { realHeartbeatDeps, startDeviceHeartbeat, type HeartbeatDeps } from '../src/services/cloud-device.js';
+// @ts-expect-error -- the engine's contracts are plain .mjs
+import { SCHEMAS, FALLBACK_SCHEMAS } from '../packages/apra-fleet-se/fleet-sprint/contracts.mjs';
+import { agent, at, listRow, phase, PRIVATE, REPLIES, sampleRun, START } from './helpers/sprint-run.js';
+
+type Obj = Record<string, any>;
+const STEPS = ['plan', 'review', 'final-review', 'integ-test', 'regression-test', 'deploy', 'harvest', 'develop'];
+
+describe('every verdict and status word of the engine', () => {
+  const words = [...new Set([...Object.values(SCHEMAS as Obj), ...Object.values(FALLBACK_SCHEMAS as Obj)].flatMap((s: Obj) =>
+    ['verdict', 'status'].flatMap((k) => (s.properties?.[k]?.enum ?? []) as string[])))];
+
+  it('has a meaning here: a new word fails this test until it is mapped', () => {
+    expect(words).toEqual(expect.arrayContaining(['APPROVED', 'PASS', 'FAIL', 'INCONCLUSIVE', 'FAILED', 'OK', 'VERIFY', 'green']));
+    for (const w of words) for (const step of STEPS) expect(replyWord(w, step), `${w} in ${step}`).not.toBeNull();
+    expect(replyWord('SOMETHING_NEW', 'review')).toBeNull();
+  });
+
+  it.each<[Obj, string, string, string | null]>([
+    [{ verdict: 'PASS' }, 'final-review', 'approved', 'approved'],
+    [{ verdict: 'FAIL' }, 'final-review', 'failed', 'failed'],
+    [{ verdict: 'PASS', passed: true }, 'regression-test', 'done', 'done'],
+    [{ verdict: 'FAIL', passed: false }, 'regression-test', 'failed', 'failed'],
+    [{ verdict: 'PASS', passed: false }, 'regression-test', 'failed', 'failed'],
+    [{ verdict: 'INCONCLUSIVE', passed: false }, 'regression-test', 'part_not_run', 'part_not_run'],
+    [{ status: 'FAILED' }, 'harvest', 'failed', 'failed'],
+    [{ status: 'OK' }, 'harvest', 'done', null],
+    [{ status: 'OK' }, 'plan', 'done', null],
+  ])('%j in %s is %s', (reply, step, outcome, result) => {
+    expect(replyFacts(JSON.stringify(reply), step)).toMatchObject({ outcome, step: result });
+  });
+
+  it('the final review names the items it reopens in {id, reason} rows', () => {
+    const f = replyFacts(JSON.stringify({ verdict: 'FAIL', notes: 'n', reopenIds: [{ id: 'shop-a2', reason: PRIVATE }] }), 'final-review');
+    expect(f.sentBack).toEqual(['shop-a2']);
+    expect(f.reasons).toEqual([{ kind: 'sent_back', item: 'shop-a2', text: 'Sent back by the review' }]);
+  });
+
+  it('only the final review keeps any text of a reply', () => {
+    const reply = JSON.stringify({ verdict: 'FAIL', notes: PRIVATE, reopenIds: [] });
+    for (const step of STEPS) {
+      expect(JSON.stringify(replyFacts(reply, step)).includes(PRIVATE), step).toBe(step === 'final-review');
+    }
+    expect(JSON.stringify(replyFacts(reply))).not.toContain(PRIVATE);
+  });
+});
+
+// ------------------------------------------------------------ the run file
+
+const SECRET = 'known-secret-value';
+const REVIEW = {
+  verdict: 'PASS',
+  notes: 'Line one.\nLine two with\u0007 a bell.\r\nPath C:\\Users\\jdoe\\work\\shop\\a.ts and D:\\src dir\\x\\b.ts and /opt/build/shop/c.ts; key known-secret-value; see src/api/x.ts and /api/x',
+  reopenIds: [{ id: 'shop-a2', reason: `Not done: ${SECRET}\nat /home/jdoe/shop` }, { id: 'nobody-1', reason: 'gone' }],
+  newTasks: [{ title: `Fix ${SECRET}`, description: PRIVATE, priority: 'P1' }, { title: 'Second', description: PRIVATE, priority: '2' }, { title: 'Third', description: PRIVATE, priority: 'high' }],
+  merge_assessment: { value: 'v', risk: 'r ' + SECRET, default_path_changes: 'none', blast_radius: 'b', upgrade_impact: 'none', proof: 'p', recommendation: 'merge', reason: 'why', extra: PRIVATE },
+  kb_captures: [{ title: PRIVATE }],
+};
+
+function finalRun(record: Obj | null, over: Obj = {}): Obj {
+  const run = sampleRun();
+  run.tree[0].phases.at(-1).phaseEndedAt = at(20);
+  run.tree[0].phases.push(phase('Final Review C1', 20, 25, [agent('f1', 20, { label: 'Final Review', member: 'elm' })]));
+  if (record) run.extensions.finalReview = record;
+  Object.assign(run, over);
+  return run;
+}
+const replies = (review: Obj | string | null) => {
+  const m = new Map(Object.entries(REPLIES).map(([k, v]) => [k, replyFacts(v, 'review')]));
+  if (review) m.set('f1', replyFacts(typeof review === 'string' ? review : JSON.stringify(review), 'final-review'));
+  return m;
+};
+const input = (run: Obj, review: Obj | null = REVIEW, over: Partial<SprintInput> = {}): SprintInput => ({
+  sprintId: 'shop-1-abc123', viewId: 'v', row: listRow(), run, ended: null, unresponsive: false, replies: replies(review), clean: prepareClean([SECRET], 'jdoe'), ...over,
+});
+const view = (run: Obj, review: Obj | null = REVIEW) => buildSprintView(input(run, review))!;
+const record = (over: Obj = {}) => ({ verdict: 'PASS', at: at(25), ...over });
+
+describe('finalReview', () => {
+  it('the reviewer passed and the engine kept it: cleaned texts, line breaks kept, the eight names', () => {
+    const v = view(finalRun(record()));
+    expect(v.run.finalReview).toEqual({
+      result: 'approved', at: at(21),
+      notes: 'Line one.\nLine two with  a bell.\nPath [path] and [path] and [path]; key [redacted]; see src/api/x.ts and /api/x',
+      reopened: [{ item: 'shop-a2', reason: 'Not done: [redacted] at [path]' }, { item: null, reason: 'gone' }],
+      newItems: [{ title: 'Fix [redacted]', priority: 1 }, { title: 'Second', priority: 2 }, { title: 'Third', priority: null }],
+      mergeAssessment: { value: 'v', risk: 'r [redacted]', defaultPathChanges: 'none', blastRadius: 'b', upgradeImpact: 'none', proof: 'p', recommendation: 'merge', reason: 'why' },
+    });
+    const sent = JSON.stringify(v);
+    for (const gone of [SECRET, PRIVATE, 'jdoe', 'shop\\\\a.ts', '/opt/', 'kb_', 'description']) expect(sent, gone).not.toContain(gone);
+    // Never in the state row.
+    expect(JSON.stringify(v.row)).not.toContain('Line one');
+    expect(v.run.items.find((i) => i.id === 'shop-a2')!.marks).toContain('sent_back');
+    expect(v.run.steps.at(-1)).toMatchObject({ kind: 'final-review', result: 'approved' });
+  });
+
+  it.each([
+    ['deploy', 'last deployment did not succeed'], ['open-work', 'still open'], ['verify-block', 'could not run'], ['carry-over', 'carried over'],
+    ['verify-carry-over', 'waiting for verification'], ['red-build', 'failing build'], ['a-newer-gate', 'although the final review passed it'],
+  ])('the engine forced FAIL (%s): failed, the notes stay, one fixed sentence', (forcedBy, words) => {
+    const v = view(finalRun(record({ verdict: 'FAIL', forcedBy })));
+    expect(v.run.finalReview).toMatchObject({ result: 'failed', forced: expect.stringContaining(words), mergeAssessment: { recommendation: 'do_not_merge' } });
+    expect(v.run.finalReview!.notes).toContain('Line one.');
+    expect(v.run.finalReview).not.toHaveProperty('made');
+    expect(v.run.steps.at(-1)!.result).toBe('failed');
+    expect(v.run.activity.at(-1)!.outcome).toBe('failed');
+    expect(v.run.items.find((i) => i.id === 'shop-a2')!.marks).toContain('sent_back');
+  });
+
+  it('no answer of a reviewer: made by the engine, no notes', () => {
+    const v = view(finalRun(record({ verdict: 'FAIL', made: 'engine' })), null);
+    expect(v.run.finalReview).toEqual({ result: 'failed', at: at(25), notes: null, reopened: [], newItems: [], made: 'engine' });
+    expect(v.run.steps.at(-1)!.result).toBe('failed');
+  });
+
+  it('nothing while the engine has not said what it made of it, or the answer is not read', () => {
+    expect(view(finalRun(null)).run.finalReview).toBeUndefined();
+    expect(view(finalRun(record()), null).run.finalReview).toBeUndefined();
+    // An engine that records nothing: the ended run's verdict counts.
+    const ended = view(finalRun(null, { status: 'failed', endedAt: at(30), result: { verdict: 'FAIL' } }));
+    expect(ended.run.finalReview).toMatchObject({ result: 'failed', forced: 'The engine marked the sprint failed although the final review passed it' });
+  });
+
+  it('the newest final review counts', () => {
+    const run = finalRun(record({ verdict: 'FAIL' }));
+    run.tree[0].phases.push(phase('Final Review C2', 30, 35, [agent('f2', 30, { label: 'Final Review' })]));
+    const m = replies(REVIEW);
+    m.set('f2', replyFacts(JSON.stringify({ verdict: 'FAIL', notes: 'second' }), 'final-review'));
+    expect(buildSprintView(input(run, REVIEW, { replies: m }))!.run.finalReview).toMatchObject({ result: 'failed', notes: 'second', reopened: [] });
+  });
+
+  it('no other step sends text, whatever its reply holds', () => {
+    const talk = JSON.stringify({ verdict: 'PASS', notes: PRIVATE, newTasks: [{ title: PRIVATE, priority: 'P1' }], merge_assessment: { value: PRIVATE } });
+    const m = new Map(['p1', 'p2', 'd1b', 'r1'].map((id) => [id, replyFacts(talk, 'review')]));
+    const v = buildSprintView(input(finalRun(record()), null, { replies: m }))!;
+    expect(JSON.stringify(v)).not.toContain(PRIVATE);
+    expect(v.run.finalReview).toBeUndefined();
+  });
+
+  it('limits: notes 8000, other texts 500, 50 entries, and truncated says so inside it', () => {
+    const big = {
+      verdict: 'PASS', notes: 'word '.repeat(3000),
+      reopenIds: Array.from({ length: 60 }, (_, i) => ({ id: `x-${i}`, reason: 'r'.repeat(900) })),
+      newTasks: [{ title: 't'.repeat(900), priority: 0 }],
+    };
+    const v = view(finalRun(record()), big).run;
+    expect(v.finalReview!.notes).toHaveLength(8000);
+    expect(v.finalReview!.reopened).toHaveLength(50);
+    expect(v.finalReview!.reopened[0].reason).toHaveLength(500);
+    expect(v.finalReview!.newItems[0]).toEqual({ title: 't'.repeat(500), priority: 0 });
+    expect(v.finalReview!.truncated).toBe(true);
+    expect(v.truncated).toBe(false);
+  });
+
+  it('a secret across the 8000 limit, or across the scanned limit, leaves no part of itself', () => {
+    for (const before of [8000 - 7, 20_000 - 3]) {
+      const notes = `${'a '.repeat(before).slice(0, before)}${SECRET} end`;
+      const v = view(finalRun(record()), { verdict: 'PASS', notes }).run.finalReview!;
+      expect(v.notes).not.toContain('known-');
+      expect(v.truncated).toBe(true);
+    }
+    // A long text whose redactions make it shorter still has nothing of a later secret.
+    const notes = `${`${SECRET} `.repeat(1100)}${SECRET}`;
+    expect(view(finalRun(record()), { verdict: 'PASS', notes }).run.finalReview!.notes).not.toContain('known');
+  });
+
+  it('paths are only replaced where asked for: other texts are unchanged', () => {
+    const ctx = prepareClean([], null);
+    expect(cleanText('see /opt/x/y', ctx, 100)).toBe('see /opt/x/y');
+    expect(cleanText('see /opt/x/y', ctx, 100, { paths: true })).toBe('see [path]');
+    expect(cleanText('a\nb', ctx, 100)).toBe('a b');
+    expect(cleanText('a\nb', ctx, 100, { lines: true })).toBe('a\nb');
+    for (const p of ['\\\\nas\\share\\a b\\c.txt', '~/.ssh/id_x', '"C:/Program Files/app/bin"', 'file /var/log/x.log']) {
+      expect(cleanText(p, ctx, 200, { paths: true }), p).toMatch(/\[path\]/);
+      expect(cleanText(p, ctx, 200, { paths: true }), p).not.toMatch(/nas|ssh|Program|log\/x/);
+    }
+    expect(cleanText('https://host.example/opt/x and packages/a/data/b', ctx, 200, { paths: true })).toBe('https://host.example/opt/x and packages/a/data/b');
+  });
+
+  it('over the size limit: the reasons go first and finalReview last', () => {
+    const noise = Array.from({ length: 120 }, (_, i) => Buffer.from(`${i * 7919}-${Math.sin(i)}`).toString('base64')).join(' ');
+    const { run } = view(finalRun(record()), { verdict: 'PASS', notes: noise });
+    const open = (gz: Buffer) => JSON.parse(gunzipSync(gz).toString());
+    const full = packRun(run, 1, at(1))!;
+    const without = packRun({ ...run, activity: run.activity.map((a) => ({ ...a, reasons: [] })) }, 1, at(1))!;
+    const kept = open(packRun(run, 1, at(1), full.gz.length - 1)!.gz);
+    expect(kept.finalReview).toBeDefined();
+    expect(kept.truncated).toBe(true);
+    const dropped = open(packRun(run, 1, at(1), without.gz.length - 1000)!.gz);
+    expect(dropped.finalReview).toBeUndefined();
+    expect(dropped.activity.every((a: Obj) => a.reasons.length === 0)).toBe(true);
+    expect(packRun(run, 1, at(1), 100)).toBeNull();
+  });
+});
+
+describe('a publish step without a pull request', () => {
+  const published = (ext: Obj | null, result: Obj | null) => {
+    const run = finalRun(record());
+    run.tree[0].phases.push(phase('Publish PR C1', 26, 28, []));
+    if (ext) run.extensions.publishPr = ext;
+    if (result) Object.assign(run, { status: 'success', endedAt: at(30), result });
+    const v = view(run).run;
+    const step = v.steps.at(-1)!;
+    return { result: step.result, problems: v.problems.filter((p) => p.step === step.id).map((p) => p.text) };
+  };
+
+  it.each(Object.entries(PR_SKIPPED_SENTENCES))('%s: part_not_run with its own fixed sentence', (code, sentence) => {
+    expect(published({ skipped: code }, null)).toEqual({ result: 'part_not_run', problems: [sentence] });
+  });
+
+  it('read from the result when nothing else was recorded; a code of a newer engine gets the general sentence', () => {
+    expect(published(null, { pushed: false })).toEqual({ result: 'part_not_run', problems: [PR_SKIPPED_SENTENCES.push] });
+    expect(published(null, { pushed: true, prSkipped: { reason: 'auth-failure', message: PRIVATE } }).problems).toEqual([PR_SKIPPED_SENTENCES.auth]);
+    expect(published(null, { pushed: true, prSkipped: { reason: 'pr-response-unmapped', message: PRIVATE } }).problems).toEqual([PR_SKIPPED_SENTENCES.response]);
+    expect(published({ skipped: PRIVATE }, null).problems).toEqual([PR_SKIPPED_OTHER]);
+  });
+
+  it('a pull request without a link in the result is done', () => {
+    expect(published(null, { pushed: true, verdict: 'PASS' })).toEqual({ result: 'done', problems: [] });
+  });
+});
+
+// ------------------------------------------------------------ memberStatus
+
+describe('memberStatus', () => {
+  const link = (cloudId: string, deviceId = 'dev-1') => ({ id: cloudId, deviceId });
+  const deps = (over: Partial<MemberStatusDeps> = {}): MemberStatusDeps => ({
+    listAgents: () => [
+      { id: 'l1', cloudMember: link('c-busy') }, { id: 'l2', cloudMember: link('c-idle') }, { id: 'l3', cloudMember: link('c-stalled') },
+      { id: 'l4', cloudMember: link('c-off') }, { id: 'l5', cloudMember: link('c-prompt') }, { id: 'l6', cloudMember: link('c-other-device', 'dev-2') },
+      { id: 'l7' }, { id: 'l8', cloudMember: link('c-twice') }, { id: 'l9', cloudMember: link('c-twice') }, { id: 'l10', cloudMember: link('c-new') },
+    ],
+    statuses: () => ({ l1: 'busy(02:14)', l2: 'idle', l3: 'unknown', l4: 'offline', l5: 'idle', l7: 'busy' }),
+    inFlight: new Set(['l5']),
+    ...over,
+  });
+
+  it('is keyed by the cloud id of the members of this device', () => {
+    expect(collectMemberStatus('dev-1', deps())).toEqual({ 'c-busy': 'busy', 'c-idle': 'idle', 'c-stalled': 'unknown', 'c-off': 'unknown', 'c-prompt': 'busy', 'c-new': 'idle' });
+  });
+
+  it('says unknown when the state can not be read, and names at most 500', () => {
+    expect(collectMemberStatus('dev-1', deps({ statuses: () => null }))).toMatchObject({ 'c-idle': 'unknown', 'c-prompt': 'busy' });
+    const many = Array.from({ length: 600 }, (_, i) => ({ id: `l${i}`, cloudMember: link(`c${i}`) }));
+    expect(Object.keys(collectMemberStatus('dev-1', deps({ listAgents: () => many })))).toHaveLength(500);
+  });
+
+  const CREDS = { server: 'https://cloud.test', workspaceId: 'ws', deviceId: 'dev-1', installId: 'i', credential: 'c' };
+  const beat = async (over: Partial<HeartbeatDeps>) => {
+    const bodies: Obj[] = [];
+    const statuses = [400, 200];
+    const hb = startDeviceHeartbeat({
+      fetch: (async (_u: unknown, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return new Response('{}', { status: over.now ? statuses.shift() ?? 200 : 200 }); }) as typeof fetch,
+      readCredentials: () => CREDS,
+      collectFacts: () => ({ hostname: 'h', osUser: 'u', os: 'linux', osVersion: '1', arch: 'x64', homeDir: '/h', agentVersion: 'v1', llmProviders: [] }),
+      log: () => {}, setInterval: () => ({}), clearInterval: () => {}, ...over,
+    });
+    await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(over.now ? 1 : 0));
+    // The first beat is over before the next one is asked for.
+    await new Promise((r) => setTimeout(r, 20));
+    await hb.beat();
+    hb.stop();
+    return bodies;
+  };
+
+  it('is in every beat, also when nothing changed and when empty', async () => {
+    const bodies = await beat({ collectMemberStatus: () => ({ 'c-1': 'idle' }) });
+    expect(bodies.map((b) => b.memberStatus)).toEqual([{ 'c-1': 'idle' }, { 'c-1': 'idle' }]);
+    expect((await beat({ collectMemberStatus: () => ({}) }))[0].memberStatus).toEqual({});
+  });
+
+  it('a collector that throws costs only this field; the basic body of an older cloud has none', async () => {
+    expect((await beat({ collectMemberStatus: () => { throw new Error('x'); } }))[0]).not.toHaveProperty('memberStatus');
+    const bodies = await beat({ collectMemberStatus: () => ({ 'c-1': 'busy' }), now: () => 1000 });
+    expect(bodies[0]).toHaveProperty('memberStatus');
+    expect(bodies[1]).not.toHaveProperty('memberStatus');
+  });
+
+  it('a computer that never joined: nothing is collected, sent or written', async () => {
+    const collect = vi.fn(() => ({}));
+    const send = vi.fn();
+    const dir = process.env.APRA_FLEET_DATA_DIR!;
+    const listing = () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+    const before = listing();
+    expect(typeof realHeartbeatDeps(() => {}).collectMemberStatus).toBe('function');
+    const hb = startDeviceHeartbeat({ ...realHeartbeatDeps(() => {}), readCredentials: () => null, collectMemberStatus: collect, fetch: send as unknown as typeof fetch, setInterval: () => ({}), clearInterval: () => {} });
+    await hb.beat();
+    hb.stop();
+    expect(collect).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(listing()).toEqual(before);
+  });
+
+  it('reading the members and their status creates no file', () => {
+    const dir = process.env.APRA_FLEET_DATA_DIR!;
+    const listing = () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+    const before = listing();
+    collectMemberStatus('dev-1');
+    expect(listing()).toEqual(before);
+  });
+});
