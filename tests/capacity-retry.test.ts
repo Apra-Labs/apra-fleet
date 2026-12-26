@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
-import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS } from '../scripts/ci/capacity-retry.mjs';
+import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS, markCut, verdict } from '../scripts/ci/capacity-retry.mjs';
+// @ts-expect-error -- plain .mjs helper
+import { sweep as runSweep } from '../scripts/ci/nightly-sweep.mjs';
 
 // A run is re-run only when a macOS job in it was lost to runner capacity
 // (cancelled before any step started). A real failure must never be re-run.
@@ -183,19 +185,99 @@ describe('nightly capacity sweep wiring', () => {
     expect(watched.map((f) => read(f).match(/^name: (.+)$/m)![1]).sort()).toEqual(names.sort());
   });
 
-  it('decides with the shared rules, checks again before re-running, and runs only default-branch code', () => {
-    expect(sweep).toContain('capacity-retry.mjs sweep-candidate');
-    expect(sweep).toContain('--attempt "$attempt" --max-attempts 6');
-    expect(sweep).toContain('jobs?filter=all&per_page=100');
-    expect(sweep).toContain('gh run rerun "$id" --failed');
-    // The only shell line that keeps a refused run from being re-run.
-    const gate = sweep.indexOf('[[ "$verdict" == rerun=true:* ]] || continue\n');
-    expect(gate).toBeGreaterThan(0);
-    expect(gate).toBeLessThan(sweep.indexOf('gh run rerun'));
-    expect(sweep).toContain('if [ "$again" != "$found" ]');
+  it('runs the sweep script, only default-branch code, with the workflow token', () => {
+    expect(sweep).toContain('run: node scripts/ci/nightly-sweep.mjs $WATCHED\n');
+    expect(sweep).toContain('GH_TOKEN: ${{ github.token }}');
     expect(sweep).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');
+    expect(sweep).toContain('sparse-checkout: scripts/ci\n');
     expect(sweep).not.toMatch(/\bref:|head_sha|head_branch/);
     expect(wf).toContain('permissions:\n  actions: write\n  contents: read\n');
     expect(sweep).not.toContain('permissions:');
+  });
+
+  it('lets no scheduled regression run, or re-run of one, cancel another', () => {
+    expect(read('regression.yml')).toContain(
+      "concurrency:\n  group: regression-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name != 'schedule' }}\n",
+    );
+  });
+});
+
+// Only the newest attempt in which a lost job ran to a verdict decides.
+describe('a lost job with earlier attempts', () => {
+  const NAME = 'undici-pack-install (macos-15)';
+  const on = (run_attempt: number, job: object) => ({ ...job, run_attempt });
+  const failedJob = { ...ok(NAME, ['macos-15']), conclusion: 'failure' };
+  const cutJob = { ...lost(NAME), conclusion: 'cancelled', steps: [...ran, ...steps(['completed', 'cancelled'])] };
+
+  it('fail, pass, lost is re-run; pass, fail, lost is not', () => {
+    expect(decide([on(1, failedJob), on(2, ok(NAME, ['macos-15'])), on(3, lost(NAME))], 3, 6).rerun).toBe(true);
+    expect(decide([on(1, ok(NAME, ['macos-15'])), on(2, failedJob), on(3, lost(NAME))], 3, 6).rerun).toBe(false);
+  });
+
+  it('a job a cancel cut short proves nothing; a timeout in a run that was not cancelled does', () => {
+    expect(verdict(markCut([cutJob], 'cancelled')[0])).toBeNull();
+    expect(verdict(markCut([cutJob], 'failure')[0])).toBe('fail');
+    expect(decide([on(1, markCut([cutJob], 'cancelled')[0]), on(2, lost(NAME))], 2, 6).rerun).toBe(true);
+    expect(decide([on(1, cutJob), on(2, lost(NAME))], 2, 6).rerun).toBe(false);
+    // Cancelled before it started: it did not run, so an earlier verdict stands.
+    expect(decide([on(1, failedJob), on(2, lost(NAME)), on(3, lost(NAME))], 3, 6).rerun).toBe(false);
+  });
+});
+
+describe('nightly-sweep.mjs against a stubbed gh', () => {
+  const now = Date.parse('2026-12-24T15:37:00Z');
+  const NAME = 'undici-pack-install (macos-15)';
+  const run = (over: object = {}) => ({ id: 3, event: 'schedule', status: 'completed', conclusion: 'failure',
+    run_attempt: 2, created_at: '2026-12-24T11:56:20Z', updated_at: '2026-12-24T12:29:05Z', ...over });
+  const on = (run_attempt: number, job: object) => ({ ...job, run_attempt });
+  const cutJob = { ...lost(NAME), steps: [...ran, ...steps(['completed', 'cancelled'])] };
+  const stub = ({ jobs = [on(2, lost(NAME))] as object[], lists = [[run()]] as object[][], attempt1 = 'failure', broken = '' } = {}) => {
+    const writes: string[] = [];
+    let listed = 0;
+    const gh = (args: string[]) => {
+      if (args[0] === 'run') return writes.push(args.join(' ')), '';
+      const url = args[1];
+      if (broken && url.includes(broken)) throw new Error('HTTP 502');
+      if (url.includes('/workflows/')) return JSON.stringify({ workflow_runs: lists[Math.min(listed++, lists.length - 1)] });
+      if (url.includes('/attempts/1')) return JSON.stringify({ conclusion: attempt1 });
+      if (url.includes('/jobs?filter=all')) return JSON.stringify({ jobs });
+      throw new Error(`unexpected ${url}`);
+    };
+    return { gh, writes };
+  };
+  const go = (opts: Parameters<typeof stub>[0], workflows = ['regression.yml']) => {
+    const { gh, writes } = stub(opts);
+    const lines: string[] = [];
+    const ok_ = runSweep({ gh, repo: 'o/r', workflows, now: () => now, log: (l: string) => lines.push(l) });
+    return { ok: ok_, writes, log: lines.join('\n') };
+  };
+
+  it('re-runs the failed jobs of a capacity night once', () => {
+    expect(go({})).toMatchObject({ ok: true, writes: ['run rerun 3 --failed'] });
+  });
+
+  it('does not re-run a mixed night or a hidden failure', () => {
+    const windows = { ...ok('x (windows-2022)', ['windows-2022']), conclusion: 'failure' };
+    expect(go({ jobs: [on(2, lost(NAME)), on(2, windows)] }).writes).toEqual([]);
+    expect(go({ jobs: [on(1, { ...ok(NAME, ['macos-15']), conclusion: 'failure' }), on(2, lost(NAME))] }).writes).toEqual([]);
+  });
+
+  it('reads the attempt conclusion for a job cut mid-step', () => {
+    const jobs = [on(1, cutJob), on(2, lost(NAME))];
+    expect(go({ jobs, attempt1: 'cancelled' }).writes).toEqual(['run rerun 3 --failed']);
+    expect(go({ jobs, attempt1: 'failure' }).writes).toEqual([]);
+  });
+
+  it('does not re-run when a run is pending, or appeared before the re-run', () => {
+    expect(go({ lists: [[run(), run({ id: 4, status: 'pending', conclusion: null })]] }).writes).toEqual([]);
+    const changed = go({ lists: [[run()], [run({ id: 4, status: 'queued', conclusion: null }), run()]] });
+    expect(changed.writes).toEqual([]);
+    expect(changed.log).toContain('Not re-running 3');
+  });
+
+  it('reports an API error and still handles the other workflows', () => {
+    const r = go({ broken: 'regression-nightly.yml' }, ['regression-nightly.yml', 'regression.yml']);
+    expect(r).toMatchObject({ ok: false, writes: ['run rerun 3 --failed'] });
+    expect(r.log).toContain('::error::regression-nightly.yml: HTTP 502');
   });
 });

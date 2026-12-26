@@ -130,6 +130,7 @@ jobs:
         env:
           PREV_RUN_ID: ${{ steps.runs.outputs.prev_run_id }}
           STREAK: ${{ steps.runs.outputs.streak }}
+          PREV_CONCLUSION: ${{ steps.runs.outputs.prev_conclusion }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
@@ -143,8 +144,11 @@ jobs:
           else
             echo '[]' > "$RUNNER_TEMP/night.json"
           fi
-          jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
-            '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0]}' \
+          # A cancelled attempt or night cut its jobs short: not failures.
+          before=""
+          if [ "$RUN_ATTEMPT" -gt 1 ]; then before="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/$(( RUN_ATTEMPT - 1 ))" --jq '.conclusion')"; fi
+          jq -n --arg pc "$before" --arg nc "${PREV_CONCLUSION:-}" --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
+            '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0], prevConclusion: $pc, prevScheduledConclusion: $nc}' \
             | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT" --event "$RUN_EVENT" --workflow "$WORKFLOW_NAME" \
                 --conclusion "$CONCLUSION" --streak "${STREAK:-1}"
 
@@ -183,71 +187,7 @@ jobs:
 
       - name: Open or update the red-streak alert
         shell: bash
-        run: |
-          set -euo pipefail
-          newer="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&status=success&per_page=20" \
-            --jq '.workflow_runs[] | select(.created_at > env.RUN_CREATED_AT) | .html_url' | sed -n 1p)"
-          if [ -n "$newer" ]; then echo "A newer run already succeeded: $newer"; exit 0; fi
-
-          # The red streak: this run and the scheduled runs before it back to the
-          # last one that did not end red, newest first, each with its jobs.
-          hist="$RUNNER_TEMP/history.jsonl"; : > "$hist"
-          add() { jq -s --argjson id "$1" --arg at "$2" --arg c "$3" --arg url "$4" '{id: $id, created_at: $at, conclusion: $c, url: $url, jobs: .}' >> "$hist"; }
-          # Every attempt of this run: a real failure that a later attempt lost
-          # to capacity must not be reported as a shortage only.
-          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?filter=all&per_page=100" \
-            --jq '.jobs[] | select(.run_attempt <= (env.RUN_ATTEMPT | tonumber))' \
-            | add "$RUN_ID" "$RUN_CREATED_AT" "$CONCLUSION" "$RUN_URL"
-          earlier="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=schedule&status=completed&per_page=30" \
-            --jq '[.workflow_runs[] | select(.created_at < env.RUN_CREATED_AT)] | sort_by(.created_at) | reverse | .[:29]
-                  | . as $r | ([$r[] | .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral"] | index(true)) as $green
-                  | (if $green == null then $r else $r[:$green] end)[] | "\(.id) \(.created_at) \(.conclusion) \(.html_url)"')"
-          while read -r id at c url; do
-            [ -n "${id:-}" ] || continue
-            gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=all&per_page=100" --jq '.jobs[]' | add "$id" "$at" "$c" "$url"
-          done <<<"$earlier"
-
-          # The same one-open-issue rule and hidden marker as claim, so green
-          # closes it.
-          issue="$(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&sort=created&direction=asc&per_page=100" \
-            --jq '.[] | select(.pull_request == null) | select(.user.login == env.MARKER_AUTHOR)
-                  | select((.body // "") | contains(env.ISSUE_MARKER)) | .number' | sed -n 1p)"
-          # An open issue means no green since, so its alert is this streak's:
-          # edit it. If claim's streak alert already mentioned someone there,
-          # say this without a second mention.
-          found=""; notify="${NOTIFY:-}"
-          mine='.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith(env.ALERT_PREFIX)) | .id'
-          if [ -n "$issue" ]; then
-            found="$(ALERT_PREFIX='<!-- main-guard:red-alert ' gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" --jq "$mine" | sed -n 1p)"
-            pinged="$(ALERT_PREFIX='<!-- main-guard:streak-alert' gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" --jq "$mine" | sed -n 1p)"
-            if [ -n "$pinged" ]; then notify=""; fi
-          fi
-
-          out="$RUNNER_TEMP/alert.out"; : > "$out"
-          text="$(jq -s '.' "$hist" | GITHUB_OUTPUT="$out" node scripts/ci/main-guard-route.mjs red-alert \
-            --workflow "$WORKFLOW_NAME" --run-url "$RUN_URL" --notify "$notify")"
-          if [ -z "$text" ]; then echo "No red streak; nothing to alert."; exit 0; fi
-          if [ -n "$found" ]; then
-            gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}" -f body="$text" >/dev/null
-            echo "Updated the alert on #$issue."; exit 0
-          fi
-          if [ -z "$issue" ]; then
-            # Already alerted on an issue someone has since closed: stay quiet.
-            since="$(sed -n 's/^since=//p' "$out")"
-            since_date="$(sed -n 's/^since_date=//p' "$out")"
-            seen="$(ALERT_PREFIX="<!-- main-guard:red-alert since=${since} -->" gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since_date}T00:00:00Z&per_page=100" --jq "$mine" | sed -n 1p)"
-            if [ -n "$seen" ]; then echo "This streak was already alerted."; exit 0; fi
-          fi
-
-          if [ -z "$issue" ]; then
-            gh label create main-red --color B60205 --description 'CI on main is red (tracked by main-guard)' 2>/dev/null || true
-            gh label create nightly --color 5319E7 --description 'main-guard: a nightly workflow on main is red' 2>/dev/null || true
-            body="$(printf '%s\nNightly workflow `%s` stays red on its scheduled runs on main and no autofix agent is dispatched for it; see the comment below.\n\nClaim protocol: docs/main-ci-autofix.md.\n' "$ISSUE_MARKER" "$WORKFLOW_NAME")"
-            issue="$(gh api "repos/${GH_REPO}/issues" -f title="nightly red: ${WORKFLOW_NAME}" -f "labels[]=main-red" -f "labels[]=nightly" -f body="$body" --jq .number)"
-            echo "Opened main-red issue #$issue for ${WORKFLOW_NAME}"
-          fi
-          gh api "repos/${GH_REPO}/issues/${issue}/comments" -f body="$text" >/dev/null
-          echo "Posted the alert on #$issue."
+        run: node scripts/ci/red-alert.mjs
 
   claim:
     name: claim main-red failure

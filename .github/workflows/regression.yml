@@ -63,9 +63,13 @@ on:
     - cron: '47 4 * * *'
   workflow_dispatch:
 
+# A manual run cancels its predecessor on that ref. A scheduled run (and a
+# re-run of one) cancels nothing: it waits for a run still going, so a night's
+# capacity re-run is not cut off by the next night. GitHub keeps one waiting run
+# per group, so a third one replaces the one waiting.
 concurrency:
   group: regression-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # Fork-safe: read-only token, no secrets anywhere in this workflow.
 permissions:
