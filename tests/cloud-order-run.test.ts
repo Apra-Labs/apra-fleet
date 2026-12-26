@@ -543,9 +543,33 @@ describe('exactly once', () => {
     const o = start();
     await ping();
     delete cloud.of(o).end;
+    cloud.seq++;
     sup.sprints.clear();
     await ping(2);
     expect([cloud.says(o), sup.spawned.length]).toEqual(['applied', 1]);
+  });
+
+  it.each<[string, () => void, string]>([
+    ['refused', () => { sup.findings = [{ level: 'error', code: 'base_branch_missing' }]; }, 'refused:base_branch_missing'],
+    ['started', () => {}, 'applied'],
+  ])('%s in the round that told it as received: the list is not asked for again, and nothing is told twice', async (_n, set, end) => {
+    set();
+    const o = start();
+    await ping();
+    expect(cloud.says(o)).toBe(end);
+    const told = cloud.outcomes.length;
+    await ping(3);
+    expect([cloud.count('GET /device/orders'), cloud.outcomes.length]).toEqual([1, told]);
+  });
+
+  it('the answer that ended it got lost: it is told again, once', async () => {
+    sup.findings = [{ level: 'error', code: 'base_branch_missing' }];
+    const o = start();
+    let lost = 0;
+    cloud.fault = (what, body) => (what.endsWith('/outcome') && body.state === 'refused' && !lost++ ? 'drop' : undefined);
+    await ping(4, 60_000);
+    expect(cloud.says(o)).toBe('refused:base_branch_missing');
+    expect(lost).toBe(2);
   });
 
   it('claimed here, then ended by the cloud before the launch: not started', async () => {
