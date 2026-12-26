@@ -1,0 +1,548 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-reviewer-output@1",
+  "version": 1,
+  "title": "pr-reviewer output",
+  "description": "Output contract for the pr-reviewer role. Everything is posted on the PR except leftOut, which goes to the log, and safety, which goes privately to the maintainers.",
+  "type": "object",
+  "required": [
+    "changesForUsers",
+    "biggerPicture",
+    "goodPoints",
+    "risk",
+    "reward",
+    "findings",
+    "tests",
+    "safety",
+    "limits",
+    "leftOut"
+  ],
+  "properties": {
+    "changesForUsers": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What changes for users, in one plain sentence, taken from the code."
+    },
+    "biggerPicture": {
+      "type": "object",
+      "description": "Your opinion of this change as a whole, for the maintainer and the contributor. Public. Give a view. Do not mention the findings: they are shown already.",
+      "required": [
+        "opinion",
+        "direction",
+        "basis"
+      ],
+      "properties": {
+        "opinion": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Your view as one to four separate points, the most important first: whether this solves the right problem in the right place, how it fits where the project is going, and what it commits the project to maintain.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One point, in one or two short sentences."
+          }
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "fits",
+            "fits-with-changes",
+            "questionable",
+            "unclear"
+          ],
+          "description": "fits: right problem, right place. fits-with-changes: right problem, but the approach should change. questionable: it works against the design or direction of the project, or solves a problem users do not have. unclear: the documents and code do not show enough to judge."
+        },
+        "betterWay": {
+          "type": "string",
+          "description": "A simpler or more lasting way to reach the same goal, including something the project already has. Omit it when you see none."
+        },
+        "basis": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A document, file, issue or knowledge bank entry you read."
+          },
+          "description": "What the opinion rests on, so that others can check it."
+        }
+      }
+    },
+    "goodPoints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One specific thing the PR does well, in one sentence."
+      },
+      "description": "What the PR does well, one specific point each, at most three. Shown first in the review. Send [] if there is honestly nothing."
+    },
+    "thanks": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Thanks to the contributor, in one short sentence. Omit when the author is a bot."
+    },
+    "risk": {
+      "type": "object",
+      "description": "What it could cost if merged as it is. Scored independently of reward.",
+      "required": [
+        "level",
+        "reason"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "description": "low: small, contained, easy to undo. medium: touches working features or shared code, but a mistake could be fixed quickly. high: could break features people rely on, lose or expose data, damage users' trust, or be hard to undo."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why this level, in one short sentence, based on the change itself and not on what the PR description claims."
+        }
+      }
+    },
+    "reward": {
+      "type": "object",
+      "description": "What users gain. Scored independently of risk.",
+      "required": [
+        "level",
+        "reason"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "description": "low: little that anyone would notice, or you cannot say who gains. medium: a useful fix or improvement for some users. high: an important new ability, or the end of a long-standing pain."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why this level, in one short sentence, based on the change itself and not on what the PR description claims."
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Problems found, most serious first. Each one is posted as a review comment on its line. Send [] when there are none; do not invent any.",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "file",
+          "line",
+          "title",
+          "problem",
+          "suggestion",
+          "confidence",
+          "from"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "nit"
+            ],
+            "description": "critical: must not be merged (a security hole, lost or exposed data, or a main feature broken for most users). high: fix before merging (a feature broken in realistic use, or a supported platform stops working). medium: should be fixed (a real problem in less common cases, or an important change with no test). low: small improvement, or a document made out of date. nit: tiny and optional. When unsure between two levels, take the lower one."
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative path."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The line the comment is posted on: a changed line, numbered as in the file with the PR applied."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The problem in one line of at most 80 characters: what breaks, and when."
+          },
+          "problem": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How it goes wrong in practice, in at most four short sentences: when it happens, what the user sees, and the line that causes it. Use a numbered list when it takes several steps to happen."
+          },
+          "suggestion": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The fix in one or two short sentences, concrete enough to act on. Use a numbered list when it takes several steps."
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "description": "How sure you are that this is a real problem, after reading the surrounding code."
+          },
+          "alsoAt": {
+            "type": "array",
+            "description": "Optional. Other places with the same problem.",
+            "items": {
+              "type": "object",
+              "required": [
+                "file",
+                "line"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Repo-relative path."
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Line number in the file with the PR applied."
+                }
+              },
+              "description": "One other place with the same problem."
+            }
+          },
+          "from": {
+            "type": "array",
+            "description": "The numbers of the checked findings this one is made of. [] for a problem you found yourself.",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "A number from checkedFindings."
+            }
+          }
+        },
+        "description": "One problem. Report the same problem once, with its other places in alsoAt."
+      }
+    },
+    "tests": {
+      "type": "object",
+      "description": "How complete the tests are for this change, judged by reading them. Public.",
+      "required": [
+        "level",
+        "summary",
+        "gaps"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "mostly",
+            "weak",
+            "none",
+            "not-needed"
+          ],
+          "description": "complete: every changed behaviour, failure paths included, has a test that would fail if it broke. mostly: only small gaps. weak: an important behaviour or failure path has no test. none: no tests for a change that needs them. not-needed: nothing testable changed."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 20,
+          "description": "One plain sentence: what is covered and what is not. Do not list the gaps here."
+        },
+        "gaps": {
+          "type": "array",
+          "description": "Behaviours without a test that would catch them breaking, most important first. [] when there are none.",
+          "items": {
+            "type": "object",
+            "required": [
+              "behaviour",
+              "suggestedTest"
+            ],
+            "properties": {
+              "behaviour": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What is not covered, in one short sentence, with the file it lives in. Leave out a gap that is already a finding."
+              },
+              "suggestedTest": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The case a test should set up and what it should check, in one or two short sentences."
+              }
+            }
+          }
+        }
+      }
+    },
+    "earlierFindings": {
+      "type": "array",
+      "description": "Status of each finding supplied in the earlierFindings input. Omit on a first review.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Copied verbatim from the input; never invent one."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "still_open"
+            ],
+            "description": "fixed: the problem is gone from the code. still_open: it is still there."
+          }
+        },
+        "description": "One earlier finding."
+      }
+    },
+    "beforeCi": {
+      "type": "object",
+      "description": "Only when prSource is external, otherwise omit. Facts a maintainer needs before letting CI run. Suspected deliberate harm goes in safety, not here.",
+      "required": [
+        "advice",
+        "whatRuns",
+        "watchFor"
+      ],
+      "properties": {
+        "advice": {
+          "type": "string",
+          "enum": [
+            "run",
+            "look_first"
+          ],
+          "description": "run: every changed file was read and nothing in it is a risk when CI runs it. look_first: anything else, also when unsure. Shown on the PR."
+        },
+        "whatRuns": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What CI would run from this change."
+        },
+        "watchFor": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line",
+              "whatItDoes"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Repo-relative path."
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Line number in the file with the PR applied."
+              },
+              "whatItDoes": {
+                "type": "string",
+                "minLength": 1,
+                "description": "For example: contacts the network, starts a program, reads an environment variable."
+              }
+            },
+            "description": "One place to look at."
+          },
+          "description": "Places in the change a maintainer should look at before CI runs it. Send [] when there are none."
+        }
+      }
+    },
+    "proposedMemories": {
+      "type": "array",
+      "description": "Optional. Lasting knowledge about the project that you suggest adding to its knowledge bank, or corrections to entries you found wrong. Posted at the end of the review for a maintainer to accept or ignore; nothing is saved automatically. Omit when there is none, which is normal. Public: never hint at a safety concern here.",
+      "items": {
+        "type": "object",
+        "description": "One suggested memory, about one thing.",
+        "required": [
+          "title",
+          "summary",
+          "content",
+          "sourceFiles"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What it is about, 8 to 160 characters."
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The point in one or two sentences, 20 to 500 characters."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The detail someone needs to use it, 40 to 2000 characters. Adds to the summary instead of repeating it."
+          },
+          "sourceFiles": {
+            "type": "array",
+            "minItems": 1,
+            "description": "The files that show it is true.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Repo-relative path."
+            }
+          },
+          "corrects": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional. The id of the knowledge bank entry this corrects, copied exactly."
+          }
+        }
+      }
+    },
+    "safety": {
+      "type": "object",
+      "description": "PRIVATE: never posted on the PR. Signs of deliberate harm or bad faith only; honest mistakes go in findings.",
+      "required": [
+        "level",
+        "concerns"
+      ],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "none",
+            "suspected"
+          ],
+          "description": "none: no signs of deliberate harm. suspected: at least one sign, listed in concerns."
+        },
+        "concerns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line",
+              "whatItDoes",
+              "confidence"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Repo-relative path."
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Line number in the file with the PR applied."
+              },
+              "whatItDoes": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What the change does. Never who the author is or what they intended."
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "description": "How sure you are that the change does this."
+              },
+              "honestExplanation": {
+                "type": "string",
+                "minLength": 1,
+                "description": "How this could be innocent. Omit if you see no such explanation."
+              }
+            },
+            "description": "One sign of deliberate harm."
+          },
+          "description": "The evidence, one entry per sign. Required when level is suspected; must be [] when level is none."
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "description": "Anything you did not check, or that was missing or cut short. Send [] only if there is nothing to say.",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One specific thing you did not check and why, in one short sentence. That no code was run is always so: leave it out."
+      }
+    },
+    "leftOut": {
+      "type": "array",
+      "description": "Checked findings that you do not report, with the reason. Not posted. Every checked finding is either in the from list of a finding or here.",
+      "items": {
+        "type": "object",
+        "description": "One finding left out.",
+        "required": [
+          "number",
+          "reason"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its number."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "description": "Why, for example: the discussion shows that it was settled."
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "level": {
+                "const": "suspected"
+              }
+            },
+            "required": [
+              "level"
+            ]
+          }
+        },
+        "required": [
+          "safety"
+        ]
+      },
+      "then": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "concerns": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "concerns": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

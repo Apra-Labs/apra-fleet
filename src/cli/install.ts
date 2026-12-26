@@ -676,12 +676,14 @@ export function buildDevManifest(root: string): AssetManifest {
 
   const fleetSprintDir = path.join(root, 'packages', 'apra-fleet-se');
   const helloWorldDir = path.join(root, 'examples', 'workflows', 'hello-world');
+  const prReviewerDir = path.join(fleetSprintDir, 'workflows', 'pr-reviewer');
   let builtinWorkflows: Record<string, string> | undefined;
   if (fs.existsSync(fleetSprintDir) || fs.existsSync(helloWorldDir)) {
     builtinWorkflows = {
       ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint') : {}),
       ...collectShippedDocs(root, fleetSprintDir),
       ...(fs.existsSync(helloWorldDir) ? collectPackageTree(root, helloWorldDir, 'hello-world') : {}),
+      ...(fs.existsSync(prReviewerDir) ? collectPackageTree(root, prReviewerDir, 'pr-reviewer') : {}),
     };
   }
 
@@ -1594,7 +1596,8 @@ Options:
                           Fails with E-MEMBER-AUTOSTART if the auto-start cannot be registered.
   --workflows <mode>      Which workflow assets to install: all (default) or none. Installs
                           ~/.apra-fleet/node_modules (workflow runtime), /schemas (agent role
-                          schemas), and /workflows/{fleet-sprint,hello-world} (built-in workflows).
+                          schemas), and /workflows/{fleet-sprint,hello-world,pr-reviewer}
+                          (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
@@ -2394,7 +2397,7 @@ ${manualStopHint(pidsAfterStop)}
   }
 
   // --- Workflow-subsystem install step (optional, --workflows all|none) ---
-  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world}}.
+  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world,pr-reviewer}}.
   // See docs/workflow-subsystem-plan.md Section 6 / Section 2.1 for the layout.
   if (installWorkflows) {
     // Two steps follow workflows (dolt, then Beads) before the optional service step.

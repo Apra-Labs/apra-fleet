@@ -200,7 +200,8 @@ ${m.KB_SERVER_USAGE}`);
 } else if (arg === 'operator-auth') {
   import('./cli/operator-auth.js')
     .then(m => m.runOperatorAuth(process.argv.slice(3)))
-    .then(code => process.exit(code))
+    // Written out first: where a pipe is not synchronous, exiting would cut off a large answer.
+    .then(code => process.stdout.write('', () => process.exit(code)))
     .catch(err => { process.stderr.write(`apra-fleet operator-auth failed: ${err.message}\n`); process.exit(1); });
 } else if (arg === 'watch') {
   import('./cli/watch.js')

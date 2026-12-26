@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-reviewer-input@1",
+  "version": 1,
+  "title": "pr-reviewer input",
+  "description": "Required dispatch-context keys for the pr-reviewer role, per agents/pr-reviewer.md Inputs section. Consumed by callers for pre-dispatch validation only -- never appended to the prompt or shown to the LLM.",
+  "type": "object",
+  "required": [
+    "pr",
+    "diff",
+    "code",
+    "projectDocs",
+    "prSource",
+    "ciStatus",
+    "parts",
+    "checkedFindings"
+  ],
+  "properties": {
+    "pr": {
+      "type": "object",
+      "description": "Title, description, author and commits."
+    },
+    "diff": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where to read the diff."
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Folder holding the full code with the PR applied."
+    },
+    "projectDocs": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Folder holding the project documents, taken from the target branch."
+    },
+    "prSource": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external"
+      ],
+      "description": "internal: a PR from somebody who can push to the repository; reviewed after CI. external: a PR from OUTSIDE the project; nobody has vouched for the code, it is reviewed before CI, first for safety and bad faith, and the review advises whether CI may run."
+    },
+    "ciStatus": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "is still running",
+        "has not started",
+        "unknown"
+      ],
+      "description": "What CI says about this commit. has not started: no test has run, for example because of merge conflicts or because CI waits for approval."
+    },
+    "earlierFindings": {
+      "type": "array",
+      "description": "Findings from the last review of this PR, each with its id.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Finding id."
+          },
+          "suggestion": {
+            "type": "string",
+            "description": "The fix that you suggested."
+          }
+        }
+      }
+    },
+    "history": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File with the recent commits of the changed files."
+    },
+    "discussion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File with the reviews and comments already on the pull request."
+    },
+    "parts": {
+      "type": "array",
+      "description": "What the review of each part found out: summary, good points, tests, answered questions and limits."
+    },
+    "whenMerged": {
+      "type": "object",
+      "description": "Only when the target branch has moved on: how far behind, the files with conflicts, and what a trial merge showed."
+    },
+    "disproved": {
+      "type": "array",
+      "description": "Suspicions that the check disproved, each with the reason. They stay out of the review."
+    },
+    "checkedFindings": {
+      "type": "array",
+      "description": "The findings of all parts that were checked and held, numbered."
+    },
+    "failedTests": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Names of the tests or checks that failed, one per line. Only when ciStatus is failed."
+    }
+  }
+}

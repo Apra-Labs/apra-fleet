@@ -590,6 +590,23 @@ export interface EnsureWorkspaceTrustedResult {
   mcpServersSeeded?: string[];
 }
 
+/** What a tool call does, under one name for every provider's CLI. A fleet tool
+ *  keeps its own name (kb_query, code_impact, ...); a tool that is not listed
+ *  here keeps the name the CLI gave it. */
+export type CommonToolName =
+  | 'read_file' | 'search_text' | 'find_files' | 'run_command' | 'write_file' | 'start_agent' | 'use_web';
+
+/** One tool call of a session, as the CLI recorded it. */
+export interface SessionToolCall {
+  tool: CommonToolName | (string & {});
+  /** False when the call was refused, failed, or never got an answer. */
+  ok: boolean;
+  /** True when the CLI did not let the tool run. A tool that ran and failed is not refused. */
+  refused: boolean;
+  /** What the tool answered, or why it failed. */
+  answer: string;
+}
+
 export interface ProviderAdapter {
   readonly name: LlmProvider;
   readonly processName: string;
@@ -724,6 +741,14 @@ export interface ProviderAdapter {
    *  null when this provider has no pollable log directory at all, or when the
    *  member's home directory could not be resolved. */
   resolveSessionLogDir(workFolder: string, homeDir?: string | null, targetOs?: TargetOS): string | null;
+  /** Was the session new? When its first entry was written (ms since epoch), from the content of the
+   *  log at {@link resolveSessionLogPath}; null when the log has no dated entry. A session that
+   *  continues an older one starts before the dispatch that used it.
+   *  Omitted: not implemented for this provider yet. */
+  sessionStartedAt?(log: string): number | null;
+  /** Did the tools work? Every tool call in the log, in order, with what it answered.
+   *  Omitted: not implemented for this provider yet. */
+  sessionToolCalls?(log: string): SessionToolCall[];
 
   // Model tier mapping
   modelTiers(): Record<'cheap' | 'standard' | 'premium', string>;

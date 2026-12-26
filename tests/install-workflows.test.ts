@@ -7,7 +7,7 @@ import { runInstall, _setSeaOverride, _setManifestOverride } from '../src/cli/in
 import { writeInstallConfig, INSTALL_CONFIG_PATH } from '../src/cli/config.js';
 
 // apra-fleet-7pm.5 -- install.ts additive workflow-install step
-// (~/.apra-fleet/node_modules, /schemas, /workflows/{fleet-sprint,hello-world}),
+// (~/.apra-fleet/node_modules, /schemas, /workflows/{fleet-sprint,hello-world,pr-reviewer}),
 // the --workflows <all|none> flag, and install-config workflowsMode persistence.
 // See docs/workflow-subsystem-plan.md Section 6 / Section 2.1.
 
@@ -43,6 +43,8 @@ const NEW_MANIFEST = {
     'fleet-sprint/main.mjs': 'fleet-sprint/main.mjs',
     'hello-world/workflow.json': 'hello-world/workflow.json',
     'hello-world/main.mjs': 'hello-world/main.mjs',
+    'pr-reviewer/workflow.json': 'pr-reviewer/workflow.json',
+    'pr-reviewer/main.mjs': 'pr-reviewer/main.mjs',
   },
 };
 
@@ -218,6 +220,7 @@ describe('runInstall workflow-runtime extraction (new manifest)', () => {
     const helloWorldDest = path.join(WORKFLOWS_DIR, 'hello-world');
     expect(renameCalls.some(c => c[1] === fleetSprintDest)).toBe(true);
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
+    expect(renameCalls.some(c => c[1] === path.join(WORKFLOWS_DIR, 'pr-reviewer'))).toBe(true);
 
     // clearDirSync/rmSync must never target the workflows/ root itself.
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
@@ -230,7 +233,7 @@ describe('runInstall workflow-runtime extraction (new manifest)', () => {
     const installedCall = writeCalls.find(c => c[0] === path.join(WORKFLOWS_DIR, '.installed.json'));
     expect(installedCall).toBeDefined();
     const data = JSON.parse(installedCall![1] as string);
-    expect(data.builtin.sort()).toEqual(['fleet-sprint', 'hello-world']);
+    expect(data.builtin.sort()).toEqual(['fleet-sprint', 'hello-world', 'pr-reviewer']);
     expect(typeof data.version).toBe('string');
   });
 });

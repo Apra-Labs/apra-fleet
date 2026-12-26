@@ -59,7 +59,7 @@ export const REGISTERED_TOOL_NAMES: readonly string[] = Object.freeze([
   'kb_list', 'kb_harvest', 'kb_promote', 'kb_demote', 'kb_freshness_sweep', 'kb_import',
   'kb_resolve_contradiction', 'kb_reconcile_prefilter', 'kb_setup', 'kb_export',
   'kb_stats', 'kb_feedback', 'kb_bible_commit', 'kb_capabilities',
-  'query_errors',
+  'query_errors', 'session_record',
 ]);
 
 /**

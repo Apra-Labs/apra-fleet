@@ -305,7 +305,8 @@ if (!existsSync(agentSchemasDir)) {
 const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
-// test/docs/scripts) plus the hello-world example authored in-repo.
+// test/docs/scripts) plus the hello-world example and the
+// pr-reviewer entry, whose code is in the fleet-sprint tree.
 // docs/ is excluded from the package tree, except the one doc the runtime
 // points operators at (the beads size warning names its installed path).
 // Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
@@ -320,6 +321,7 @@ const builtinWorkflows = {
   ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
   ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
+  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se', 'workflows', 'pr-reviewer'), 'pr-reviewer'),
 };
 
 const versionFile = JSON.parse(readFileSync(join(root, 'version.json'), 'utf-8'));

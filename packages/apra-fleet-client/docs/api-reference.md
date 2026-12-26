@@ -486,6 +486,13 @@ fields and registry bounds: `query_errors` in docs/mcp-tools.md.
 `QueryErrorsOptions`, `QueryErrorsResult`, `ErrorEntry` and `ToolErrorsReport`
 are pinned against the server by `test/client-server-typedef-parity.test.mjs`.
 
+#### `sessionRecord(options: SessionRecordOptions)`
+
+Calls `session_record` -- when a session on a member began and which tools it
+used, read from the log its CLI keeps. Extract the JSON with `parseToolJson()`:
+a `SessionRecordResult`. Parameters and tool names: `session_record` in
+docs/mcp-tools.md.
+
 #### `memberDetail(options)`
 
 Calls `member_detail` -- detailed status for one member: connectivity,

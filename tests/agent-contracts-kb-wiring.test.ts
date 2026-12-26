@@ -23,6 +23,12 @@ const ROLES = [
   'reviewer',
 ];
 
+// The pr-reviewer workflow's roles read a pull request and never a sprint, so the sprint's
+// Step 0 wording does not apply to them. Two of them prime the KB; the grouper sees only
+// file names, and the two checkers judge from the code alone.
+const PR_PRIMING_ROLES = ['pr-part-reviewer', 'pr-reviewer'];
+const PR_ROLES = [...PR_PRIMING_ROLES, 'pr-checker', 'pr-file-grouper', 'pr-merge-checker'];
+
 function assetsByRole(): Map<string, string> {
   const byRole = new Map<string, string>();
   for (const { relPath, content } of loadAgentAssets()) {
@@ -82,11 +88,11 @@ function body(content: string): string {
 describe('every role contract carries working KB wiring', () => {
   const byRole = assetsByRole();
 
-  it('ships all 11 role contracts', () => {
-    expect([...byRole.keys()].sort()).toEqual([...ROLES].sort());
+  it('ships every role contract', () => {
+    expect([...byRole.keys()].sort()).toEqual([...ROLES, ...PR_ROLES].sort());
   });
 
-  it.each(KB_PRIMING_ROLES)('%s has a Knowledge Bank step that primes the KB', (role) => {
+  it.each([...KB_PRIMING_ROLES, ...PR_PRIMING_ROLES])('%s has a Knowledge Bank step that primes the KB', (role) => {
     const content = byRole.get(role)!;
     expect(content).toMatch(/^## Step 0[a-z]? -- Knowledge Bank/m);
     expect(content).toContain('kb_session_prime');

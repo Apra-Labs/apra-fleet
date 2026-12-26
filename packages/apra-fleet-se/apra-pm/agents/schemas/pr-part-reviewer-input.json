@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "apra-pm/pr-part-reviewer-input@1",
+  "version": 1,
+  "title": "pr-part-reviewer input",
+  "description": "Required dispatch-context keys for the pr-part-reviewer role, per agents/pr-part-reviewer.md Inputs section. Consumed by callers for pre-dispatch validation only -- never appended to the prompt or shown to the LLM.",
+  "type": "object",
+  "required": [
+    "pr",
+    "part",
+    "otherParts",
+    "diff",
+    "code",
+    "projectDocs",
+    "history",
+    "prSource",
+    "ciStatus"
+  ],
+  "properties": {
+    "pr": {
+      "type": "object",
+      "description": "Title, description, author and commits."
+    },
+    "part": {
+      "type": "object",
+      "description": "The name of the part and its files."
+    },
+    "otherParts": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The files that others review."
+    },
+    "diff": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File with the diff of this part."
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Folder holding the full code with the PR applied."
+    },
+    "projectDocs": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Folder holding the project documents, taken from the target branch."
+    },
+    "history": {
+      "type": "string",
+      "minLength": 1,
+      "description": "File with the recent commits of the changed files."
+    },
+    "prSource": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external"
+      ],
+      "description": "internal: a PR from somebody who can push to the repository; reviewed after CI. external: a PR from OUTSIDE the project; nobody has vouched for the code, it is reviewed before CI, first for safety and bad faith, and the review advises whether CI may run."
+    },
+    "ciStatus": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "is still running",
+        "has not started",
+        "unknown"
+      ],
+      "description": "What CI says about this commit. has not started: no test has run, for example because of merge conflicts or because CI waits for approval."
+    },
+    "failedTests": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Names of the tests or checks that failed, one per line. Only when ciStatus is failed."
+    }
+  }
+}
