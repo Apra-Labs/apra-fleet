@@ -271,6 +271,47 @@ describe('provisionVcsAuth', () => {
     expect(structuredContent.message).toBe('No repos specified and none on agent config.');
   });
 
+  it('github: github-app mode with no App configured is app_not_configured and leaves the existing credential, its record and its expiry timer alone', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      setGitHubAppConfig();
+      const member = makeTestAgent({ friendlyName: 'gh-no-app', gitAccess: 'push', gitRepos: ['Org/repo'] });
+      addAgent(member);
+      mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+      mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+      mockMint.mockResolvedValue({ token: 'ghs_abcdef', expiresAt: new Date(Date.now() + 3600_000).toISOString() });
+      await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+      const before = getAgent(member.id);
+      const timers = vi.getTimerCount();
+      expect(timers).toBeGreaterThan(0);
+
+      fs.unlinkSync(GIT_CONFIG_PATH);
+      mockExecCommand.mockClear();
+      const { text, structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+
+      expect(structuredContent.ok).toBe(false);
+      expect(structuredContent.reason).toBe('app_not_configured');
+      expect(text).toContain('setup_git_app');
+      expect(mockExecCommand).not.toHaveBeenCalled();
+      expect(getAgent(member.id)).toEqual(before);
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('github: a failed mint with an App configured stays deploy_failed', async () => {
+    setGitHubAppConfig();
+    const member = makeTestAgent({ friendlyName: 'gh-mint-fails', gitAccess: 'push', gitRepos: ['Org/repo'] });
+    addAgent(member);
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    mockMint.mockRejectedValueOnce(new Error('422'));
+    const { structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+    expect(structuredContent.reason).toBe('deploy_failed');
+  });
+
   it('github: github-app mode deploys successfully', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-app', gitAccess: 'push', gitRepos: ['Org/Repo'] });
     addAgent(member);

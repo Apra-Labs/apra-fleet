@@ -11,6 +11,7 @@ import { memberSharingHostUser } from '../member-host-user.js';
 
 const HOST = 'github.com';
 const USERNAME = 'x-access-token';
+const APP_NOT_CONFIGURED = 'GitHub App not configured. Run setup_git_app first.';
 
 /**
  * Whether this deploy also logs the gh CLI in with the new token.
@@ -81,7 +82,7 @@ async function deployAppToken(
   scopeUrl?: string,
 ): Promise<VcsDeployResult> {
   const ghApp = getGitHubApp();
-  if (!ghApp) return { success: false, message: 'GitHub App not configured. Run setup_git_app first.' };
+  if (!ghApp) return { success: false, message: APP_NOT_CONFIGURED };
 
   const accessLevel = creds.git_access ?? agent.gitAccess;
   if (!accessLevel) return { success: false, message: 'No git_access level specified and none on agent config.' };
@@ -182,6 +183,15 @@ export const githubProvider: VcsProviderService = {
     field: 'token',
     isMissing: (input) => (input.github_mode ?? 'github-app') === 'pat' && input.token === undefined,
     promptFor: (memberName) => `Enter GitHub personal access token for ${memberName}`,
+  },
+
+  appNotConfigured(credentials) {
+    if ((credentials as GitHubCredentials).type !== 'github-app') return null;
+    try {
+      return getGitHubApp() ? null : APP_NOT_CONFIGURED;
+    } catch {
+      return null; // an unreadable config is not "no app": deploy() reports it
+    }
   },
 
   async deploy(agent, cmds, exec, credentials, label?, scopeUrl?) {

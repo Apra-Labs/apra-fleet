@@ -297,9 +297,9 @@ uses the fixed user `x-bitbucket-api-token-auth`), and **Azure DevOps** (org URL
 + PAT), so a GitHub- or AzDevOps-hosted git repo is fully supported. For a
 GitHub repo, opening the PR needs a GitHub App configured on the fleet
 (`setup_git_app`, see
-[GitHub App setup](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/github-app-setup.md)):
-with only a PAT the sprint pushes the branch but logs `[Publish PR Skipped]
-... GitHub App not configured` and opens no PR.
+[GitHub App setup](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/github-app-setup.md))
+or, with no App configured, a PAT deployed on the member that may open pull
+requests; otherwise the sprint pushes the branch and logs `[Publish PR Skipped]`.
 
 For a Bitbucket or Azure DevOps member, the sprint's VCS preflight judges the
 exact credential the sprint will use -- the fleet-written, provider-labelled git

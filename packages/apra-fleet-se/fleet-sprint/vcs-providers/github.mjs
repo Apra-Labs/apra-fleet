@@ -726,6 +726,11 @@ export const GitHubVCS = Object.freeze({
     // makes a provider part of resolveProvider()'s/buildVcsCommand()'s known
     // vocabulary -- see ./index.mjs's isAuthBackend().
     defaultAuthMode: 'github-app',
+    // Used only when the fleet server has no GitHub App (see ./index.mjs).
+    existingCredentialRemedy: Object.freeze({
+        setup: 'Fix: configure a GitHub App with setup_git_app, or deploy a personal access token on the member with provision_vcs_auth (provider github, github_mode pat); a personal access token needs permission to push and to open pull requests.',
+        pullRequest: 'the token needs permission for pull requests on that repository (fine-grained token: repository access plus "Pull requests: Read and write"; classic token: the "repo" scope). Create such a token and deploy it with provision_vcs_auth (provider github, github_mode pat).',
+    }),
     // apra-fleet-lzfv.4: GitHub's create-pull-request response dialect, stated
     // explicitly instead of left implicit in a caller (see above).
     pullRequestResponse,

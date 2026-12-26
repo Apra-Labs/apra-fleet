@@ -893,10 +893,12 @@
  *   "member_not_found" | "member_offline" | "secret_variable_not_found" |
  *   "secret_variable_denied" | "secret_variable_expired" | "oob_cancelled" |
  *   "credential_missing" | "credential_assembly_unsupported" | "credential_assembly_failed" |
- *   "deploy_threw" | "deploy_failed" | "scope_url_invalid"} reason - Machine-readable outcome
+ *   "deploy_threw" | "deploy_failed" | "app_not_configured" | "scope_url_invalid"} reason - Machine-readable outcome
  *   code. Branch on this, never on the text. "credential_missing": non_interactive was set and
  *   the secret field is absent (message names it; nothing was prompted). "scope_url_invalid":
  *   scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed.
+ *   "app_not_configured": github-app mode was asked for but this server has no GitHub App;
+ *   nothing on the member was touched.
  * @property {string} provider - The VCS provider requested.
  * @property {string} credentialLabel - Credential label the helper was deployed under
  *   (defaults to the provider name).

@@ -185,6 +185,14 @@ export interface VcsProviderService {
    */
   missingCredential?: VcsMissingCredentialDescriptor;
 
+  /**
+   * The message to refuse with when these credentials need a provider app this
+   * server has not configured, else null. Asked before anything on the member
+   * is touched, so the member's existing credential stays as it was. Must not
+   * throw. OPTIONAL: only a provider that mints through an app has one.
+   */
+  appNotConfigured?(credentials: unknown): string | null;
+
   /** Deploy credentials to the agent's filesystem and configure git credential helper. */
   deploy(
     agent: Agent,

@@ -196,6 +196,8 @@ export type ProvisionVcsAuthReason =
   | 'deploy_threw'
   /** service.deploy() returned success:false. */
   | 'deploy_failed'
+  /** App mode was asked for but this server has no app configured; nothing on the member was touched. */
+  | 'app_not_configured'
   /** scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed. */
   | 'scope_url_invalid';
 
@@ -448,13 +450,19 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
 
   // Cancel the cleanup timer of THIS label only: every other label this
   // member holds keeps its own timer (src/services/credential-cleanup.ts).
-  cancelCredentialCleanup(agent.id, label);
+  // With no app to mint from nothing is replaced, so the timer stays too.
+  const noApp = service.appNotConfigured?.(creds) ?? null;
+  if (!noApp) cancelCredentialCleanup(agent.id, label);
 
   const strategy = getStrategy(agent);
   const conn = await strategy.testConnection();
   if (!conn.ok) {
     return vcsResult(`[FAIL] Member "${agent.friendlyName}" is offline: ${conn.error}`,
       { ...who, reason: 'member_offline', scopeUrl });
+  }
+
+  if (noApp) {
+    return vcsResult(`[FAIL] ${noApp}`, { ...who, reason: 'app_not_configured', scopeUrl });
   }
 
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));

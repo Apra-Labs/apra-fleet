@@ -566,6 +566,11 @@ secret the tool exists to protect.
   same probe-first path: they are no longer re-provisioned on every bracket,
   so a PAT rotated in the credential store is picked up only once the old one
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
+- **GitHub without an App.** When no GitHub App is configured on the fleet
+  server (`reason: app_not_configured`), the sprint uses the GitHub credential
+  already deployed on the member (e.g. a personal access token) for its push,
+  its pull request and its CI gate. A configured App whose mint fails never
+  falls back to another credential.
 - **Upgrading from 0.4.4.**
   - Secret name: the secret is `bitbucket_api_token`. Users who followed the
     older skill doc stored it as `bitbucket_token`; store it again under
