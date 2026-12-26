@@ -10,6 +10,19 @@ name: Retry macOS jobs that never got a machine
 # succeed, so they do not block it. The decision is scripts/ci/capacity-retry.mjs
 # (tests/capacity-retry.test.ts).
 #
+# A re-run at once often meets the same shortage, so a scheduled sweep tries
+# again hours later: it looks at the newest scheduled run on main of each
+# watched nightly (main-guard.yml's NIGHTLIES, WATCHED below) and re-runs its
+# failed jobs under the same rules, up to attempt 6, within the limits of
+# capacity-retry.mjs (failed, idle 2h, younger than 20h, nothing of that
+# workflow still running on main, and no lost job that failed for real in an
+# earlier attempt). The 2h idle limit keeps it behind the
+# immediate retries (this one and regression-macos-retry.yml), so no two
+# workflows re-run the same attempt. The ticks follow the nightlies' finish;
+# GitHub may start them hours late, which those limits, not the cron, cover.
+# main-guard.yml raises the alert for a nightly that stays red with nothing
+# dispatched, whether for lack of a Mac or any other mix of causes.
+#
 # Fork-safe: runs from the default branch's copy of this file, checks out only
 # the default branch (never the triggering run's code), and reads job metadata
 # through the API with a token limited to actions: write.
@@ -17,6 +30,8 @@ on:
   workflow_run:
     workflows: ['macOS Apple silicon - full lane nightly', 'CI - Build & Test']
     types: [completed]
+  schedule:
+    - cron: '37 15,18,21,0,3 * * *'
 
 permissions:
   actions: write
@@ -58,3 +73,55 @@ jobs:
         run: |
           gh run rerun "$RUN_ID" --failed
           echo "Requested a re-run of the failed jobs of run $RUN_ID (after attempt $ATTEMPT)."
+
+  sweep:
+    name: re-run nightlies still lost to macOS runner capacity
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: nightly-capacity-sweep
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WATCHED: 'regression.yml regression-nightly.yml macos-arm-nightly.yml'
+    steps:
+      - name: Checkout the default branch (decision script only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Sweep
+        shell: bash
+        run: |
+          set -euo pipefail
+          # "<run id> <attempt>" of the run that may be re-run, or nothing.
+          candidate() {
+            gh api "repos/${GH_REPO}/actions/workflows/$1/runs?branch=main&per_page=50" \
+              --jq '[.workflow_runs[] | {id, event, status, conclusion, run_attempt, created_at, updated_at}]' \
+              | node scripts/ci/capacity-retry.mjs sweep-candidate
+          }
+          failed=0
+          for wf in $WATCHED; do
+            echo "== $wf"
+            if ! found="$(candidate "$wf")"; then echo "::error::could not read the runs of $wf"; failed=1; continue; fi
+            [ -n "$found" ] || continue
+            read -r id attempt <<<"$found"
+            if ! verdict="$(gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=all&per_page=100" --jq '.jobs[]' \
+              | jq -s '.' | node scripts/ci/capacity-retry.mjs --attempt "$attempt" --max-attempts 6)"; then
+              echo "::error::could not decide on run $id"; failed=1; continue
+            fi
+            echo "$verdict"
+            [[ "$verdict" == rerun=true:* ]] || continue
+            # Look again right before the re-run: a new run may have started.
+            if ! again="$(candidate "$wf")"; then echo "::error::could not re-read the runs of $wf"; failed=1; continue; fi
+            if [ "$again" != "$found" ]; then echo "Not re-running $id: the runs of $wf changed."; continue; fi
+            if gh run rerun "$id" --failed; then
+              echo "Requested a re-run of the failed jobs of run $id (after attempt $attempt)."
+            else
+              echo "::error::could not re-run $id"; failed=1
+            fi
+          done
+          exit "$failed"

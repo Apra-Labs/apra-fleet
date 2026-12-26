@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
-import { decide, pickRunner, hostedLabel, isReal, previousScheduledRun, streakLength, MAX_RERUN_ATTEMPT, FALLBACK_RUNNER, REGRESSION_WORKFLOW } from '../scripts/ci/main-guard-route.mjs';
+import { decide, pickRunner, hostedLabel, isReal, previousScheduledRun, streakLength, MAX_RERUN_ATTEMPT, FALLBACK_RUNNER, REGRESSION_WORKFLOW, redStreak, redAlert, ARM_WORKFLOW, ALERT_HISTORY } from '../scripts/ci/main-guard-route.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { decide as capacityDecide } from '../scripts/ci/capacity-retry.mjs';
 
@@ -196,5 +198,193 @@ describe('previous scheduled run and red streak', () => {
     expect(streakLength([run(17, 17, 'success')], current)).toBe(1);
     expect(streakLength([], current)).toBe(1);
     expect(streakLength([run(17, 17, 'timed_out'), run(16, 16, 'cancelled'), run(15, 15, 'success')], current)).toBe(3);
+  });
+});
+
+// The nights of 12-23, 12-24 and 12-25, as the jobs API reported them: every
+// unsuccessful job a macOS job cancelled with no steps, or skipped behind one.
+describe('a nightly that stays red', () => {
+  const ARM = 'build-installer (macos-15, apra-fleet-installer-darwin-arm64)';
+  const UNDICI = 'undici-pack-install (macos-15)';
+  const WIN = 'member-host-upgrade (windows-2022)';
+  const skippedLegs = { name: 'fresh-install (macos-15, pass ${{ matrix.pass }})', conclusion: 'skipped', labels: [], steps: [] };
+  const others = [ok('fresh-install (ubuntu-latest, pass U)'), ok(WIN, ['windows-2022'])];
+  const noBuild = [...others, lost(ARM, 'macos-15'), lost(UNDICI, 'macos-15'), skippedLegs];
+  const noLegs = [...others, ok(ARM, ['macos-15']), lost(UNDICI, 'macos-15'), ok('fresh-install (macos-15, pass A)', ['macos-15']),
+    ...['U2', 'U', 'B'].map((p) => lost(`fresh-install (macos-15, pass ${p})`, 'macos-15'))];
+  const winFailed = [ok(ARM, ['macos-15']), failed(WIN, ['windows-2022'])];
+  const at = (day: number, jobs: unknown[], conclusion = 'failure') => ({ id: day, created_at: `2026-12-${day}T11:50:00Z`, conclusion, url: `https://run/${day}`, jobs });
+  const all = (attempt: number, jobs: object[]) => jobs.map((j) => ({ ...j, run_attempt: attempt, html_url: `https://job/${attempt}` }));
+  const masked = [...all(1, [failed(UNDICI, ['macos-15'])]), ...all(2, noBuild)];
+  const nightly = { event: 'schedule', workflow: REGRESSION_WORKFLOW };
+  const opts = { workflow: REGRESSION_WORKFLOW, runUrl: 'https://run', notify: 'owner' };
+
+  it('alerts from the second red run on, without dispatching anything', () => {
+    for (const streak of [2, 3]) {
+      const d = decide({ ...nightly, jobs: noBuild, attempt: 2, streak });
+      expect(d).toMatchObject({ action: 'red-alert', runner: '', failedJobs: [] });
+    }
+  });
+
+  it('does not require the earlier runs to be capacity losses', () => {
+    // Real failure, then capacity: the alert. Capacity, then real: routed as before.
+    expect(decide({ ...nightly, jobs: noBuild, prevScheduledJobs: winFailed, attempt: 2, streak: 2 }).action).toBe('red-alert');
+    expect(decide({ ...nightly, jobs: winFailed, prevScheduledJobs: noBuild, attempt: 1, streak: 2 }).action).toBe('rerun');
+    expect(decide({ ...nightly, jobs: winFailed, prevScheduledJobs: winFailed, attempt: 1, streak: 2 }).action).toBe('dispatch');
+  });
+
+  it('does not alert on a streak of 1, or for push CI', () => {
+    expect(decide({ ...nightly, jobs: noLegs, attempt: 2, streak: 1 }).action).toBe('none');
+    expect(decide({ jobs: noBuild, attempt: 3, streak: 5 }).action).toBe('none');
+    expect(redAlert(redStreak([at(23, noLegs)]), opts)).toBe('');
+  });
+
+  it('alerts on a red run with no failed job', () => {
+    expect(decide({ ...nightly, jobs: [], attempt: 1, streak: 2 }).action).toBe('red-alert');
+  });
+
+  it('never re-runs or dispatches a run that did not conclude failure; it can only alert', () => {
+    const cut = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
+    for (const conclusion of ['cancelled', 'timed_out']) {
+      expect(decide({ ...nightly, jobs: [cut], prevJobs: [cut], prevScheduledJobs: [cut], attempt: 2, streak: 2, conclusion }).action).toBe('red-alert');
+      expect(decide({ ...nightly, jobs: [cut], attempt: 1, streak: 1, conclusion }).action).toBe('none');
+    }
+  });
+
+  it('waits while an immediate re-run of the attempt is pending', () => {
+    expect(decide({ ...nightly, jobs: noBuild, attempt: 1, streak: 3 }).action).toBe('none');
+    const arm = { event: 'schedule', workflow: ARM_WORKFLOW, streak: 2 };
+    const jobs = [lost('test (macos-15 arm64, full lane)', 'macos-15')];
+    for (const attempt of [1, 2]) expect(decide({ ...arm, jobs, attempt }).action).toBe('none');
+    expect(decide({ ...arm, jobs, attempt: 3 }).action).toBe('red-alert');
+  });
+
+  it('says GitHub had no Mac, which jobs have not run and since when, and mentions once', () => {
+    const streak = redStreak([at(25, noBuild), at(24, noBuild), at(23, noLegs)]);
+    expect(streak).toMatchObject({ length: 3, id: 23, since: '2026-12-23', truncated: false, onlyCapacity: true });
+    const text = redAlert(streak, opts);
+    expect(text.split('\n')[0]).toBe('<!-- main-guard:red-alert since=23 -->');
+    expect(text.match(/@owner/g)).toHaveLength(1);
+    expect(text).toContain('GitHub had no Mac free');
+    expect(text).toContain('3 consecutive scheduled runs on main, since 2026-12-23');
+    // The arm64 installer did build on 12-23; it has not run since 12-24.
+    expect(text).toContain(`- \`${ARM}\`: first missed in the run of 2026-12-24`);
+    expect(text).toContain(`- \`${UNDICI}\`: first missed in the run of 2026-12-23`);
+    // Some macOS legs ran on 12-23 (pass A), so the whole group is out since 12-24.
+    expect(text).toContain('- `fresh-install (macos-15)`: first missed in the run of 2026-12-24');
+    expect(text).not.toContain('${{');
+  });
+
+  it('follows a matrix leg back through a night where the whole group was skipped', () => {
+    const streak = redStreak([at(24, noLegs), at(23, noBuild)]);
+    expect(streak.notRun).toContainEqual({ name: 'fresh-install (macos-15, pass U)', since: '2026-12-23' });
+  });
+
+  it('capacity after a real failure: says it is not only a shortage and names the failure', () => {
+    const text = redAlert(redStreak([at(25, noBuild), at(24, winFailed)]), opts);
+    expect(text).toContain('This is not only a Mac shortage');
+    expect(text).not.toContain('only for that reason');
+    expect(text).not.toContain('no job failed in its steps');
+    expect(text).toContain(`- 2026-12-24: \`${WIN}\` (https://run/24)`);
+    expect(text).toContain(`- \`${UNDICI}\`: first missed in the run of 2026-12-25`);
+  });
+
+  it('a failure hidden by its own lost re-run is named with its attempt and link', () => {
+    const streak = redStreak([at(25, masked), at(24, noBuild)]);
+    expect(streak).toMatchObject({ onlyCapacity: false, masked: [{ name: UNDICI, attempt: 1, url: 'https://job/1' }] });
+    const text = redAlert(streak, opts);
+    expect(text).toContain('the re-run then got no Mac');
+    expect(text).toContain(`- \`${UNDICI}\`: failed in attempt 1 (https://job/1)`);
+    expect(text).not.toContain(`- \`${UNDICI}\`: first missed`);
+    expect(text).not.toContain('only for that reason');
+  });
+
+  it('keeps naming a hidden failure from an earlier night', () => {
+    const streak = redStreak([at(25, noBuild), at(24, masked)]);
+    expect(streak.onlyCapacity).toBe(false);
+    const text = redAlert(streak, opts);
+    expect(text).not.toContain('only for that reason');
+    expect(text).toContain(`- 2026-12-24: \`${UNDICI}\`: failed in attempt 1 (https://job/1), and the re-run then got no Mac`);
+  });
+
+  it('does not list a group as skipped when a later attempt ran its legs', () => {
+    const jobs = [...all(1, [skippedLegs, lost(ARM, 'macos-15')]), ...all(2, noLegs)];
+    const streak = redStreak([at(23, jobs), at(22, noBuild)]);
+    expect(streak.skipped).toEqual([]);
+    expect(streak.notRun.map((j: { name: string }) => j.name)).toContain('fresh-install (macos-15, pass U)');
+  });
+
+  it('does not wait for a retry that a timed out run never gets', () => {
+    for (const workflow of [REGRESSION_WORKFLOW, ARM_WORKFLOW]) {
+      const d = decide({ event: 'schedule', workflow, jobs: [lost('test (macos-15 arm64, full lane)', 'macos-15')], attempt: 1, streak: 2, conclusion: 'timed_out' });
+      expect(d.action, workflow).toBe('red-alert');
+    }
+  });
+
+  it('a flake that passed on its re-run does not count against the shortage', () => {
+    const flake = [...all(1, [failed(WIN, ['windows-2022'])]), ...all(2, noBuild)];
+    expect(redStreak([at(25, flake), at(24, noBuild)])).toMatchObject({ onlyCapacity: true, masked: [] });
+  });
+
+  it('lists what did not succeed in a cancelled run', () => {
+    const cut = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
+    const text = redAlert(redStreak([at(25, [cut], 'cancelled'), at(24, noBuild)]), opts);
+    expect(text).toContain('concluded `cancelled`');
+    expect(text).toContain(`- \`${WIN}\` (cancelled)`);
+  });
+
+  it('says "at least" when the streak fills the history read', () => {
+    const streak = redStreak(Array.from({ length: ALERT_HISTORY }, () => at(20, noBuild)));
+    expect(redAlert(streak, opts)).toContain(`at least ${ALERT_HISTORY} consecutive`);
+  });
+});
+
+describe('main-guard red-streak alert wiring', () => {
+  const dir = path.join(__dirname, '..', '.github', 'workflows');
+  const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+  const wf = read('main-guard.yml');
+  const job = wf.slice(wf.indexOf('\n  red-alert:\n'), wf.indexOf('\n  claim:\n'));
+  const route = wf.slice(wf.indexOf('\n  route:\n'), wf.indexOf('\n  red-alert:\n'));
+
+  it('names the nightlies exactly', () => {
+    expect(read('macos-arm-nightly.yml')).toContain(`name: ${ARM_WORKFLOW}\n`);
+    expect(read('regression.yml')).toContain(`name: ${REGRESSION_WORKFLOW}\n`);
+  });
+
+  it('routes every red scheduled run, and only failed push runs, passing conclusion and streak', () => {
+    expect(route).toContain("github.event.workflow_run.conclusion == 'failure' ||\n");
+    expect(route).toContain("(github.event.workflow_run.event == 'schedule' &&\n");
+    expect(route).toContain('!contains(fromJSON(\'["success", "skipped", "neutral"]\'), github.event.workflow_run.conclusion)');
+    expect(route).toContain('--conclusion "$CONCLUSION" --streak "${STREAK:-1}"');
+  });
+
+  it('runs only for the alert action, can write issues and nothing else, and holds no secret', () => {
+    expect(job).toContain("if: needs.route.outputs.action == 'red-alert'\n");
+    expect(job).toContain('permissions:\n      actions: read\n      contents: read\n      issues: write\n');
+    expect(job).not.toMatch(/environment:|secrets\.|\bref:|head_sha/);
+    expect(job).not.toContain('group: main-autofix');
+  });
+
+  it('reads only its own markers, and exits on a newer green run or an already alerted streak', () => {
+    // Both the issue and the comment lookups count the workflow's own posts only.
+    expect(job.match(/select\(\.user\.login == env\.MARKER_AUTHOR\)/g)).toHaveLength(2);
+    expect(job).toContain("mine='.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith(env.ALERT_PREFIX)) | .id'");
+    const newer = job.indexOf('if [ -n "$newer" ]; then echo "A newer run already succeeded: $newer"; exit 0; fi');
+    const seen = job.indexOf('if [ -n "$seen" ]; then echo "This streak was already alerted."; exit 0; fi');
+    const post = job.indexOf('gh api "repos/${GH_REPO}/issues" -f title=');
+    expect(newer).toBeGreaterThan(0);
+    expect(seen).toBeGreaterThan(newer);
+    expect(post).toBeGreaterThan(seen);
+  });
+
+  it('uses the one-issue marker, edits its comment, and shares one mention with the streak alert', () => {
+    expect(job).toContain('contains(env.ISSUE_MARKER)');
+    expect(job.match(/jobs\?filter=all&per_page=100/g)).toHaveLength(2);
+    expect(job).not.toContain('filter=latest');
+    expect(job).toContain('gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}"');
+    expect(job).toContain('if [ -n "$pinged" ]; then notify=""; fi');
+    expect(job).not.toMatch(/main-autofix:dispatch|autofix-in-progress/);
+    expect(wf).toContain('startswith("<!-- main-guard:streak-alert") or startswith("<!-- main-guard:red-alert")');
+    expect(wf).toContain("if: needs.route.outputs.action == 'dispatch'\n");
   });
 });

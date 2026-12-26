@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
-import { decide, neverStarted, capacityLost, MAX_ATTEMPTS } from '../scripts/ci/capacity-retry.mjs';
+import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS } from '../scripts/ci/capacity-retry.mjs';
 
 // A run is re-run only when a macOS job in it was lost to runner capacity
 // (cancelled before any step started). A real failure must never be re-run.
@@ -95,5 +95,107 @@ describe('capacity retry workflow wiring', () => {
     expect(wf).toContain('gh run rerun "$RUN_ID" --failed');
     // Never the triggering run's code.
     expect(wf).not.toMatch(/head_sha|ref: \$\{\{ github\.event\.workflow_run/);
+  });
+});
+
+// The sweep re-runs a nightly hours after the immediate retry met the same shortage.
+describe('nightly capacity sweep', () => {
+  const ARM = 'build-installer (macos-15, apra-fleet-installer-darwin-arm64)';
+  const night = [ok('fresh-install (ubuntu-latest, pass A)'), lost(ARM), lost('undici-pack-install (macos-15)'),
+    { name: 'fresh-install (macos-15, pass ${{ matrix.pass }})', conclusion: 'skipped', labels: [], steps: [] }];
+  const at = (t: string) => Date.parse(t);
+  const run = (over: Record<string, unknown> = {}) => ({ id: 3, event: 'schedule', status: 'completed', conclusion: 'failure',
+    run_attempt: 2, created_at: '2026-12-24T11:56:20Z', updated_at: '2026-12-24T12:29:05Z', ...over });
+  const now = at('2026-12-24T15:37:00Z');
+  const picked = (runs: unknown[], when = now) => sweepCandidate(runs, when).run?.id ?? null;
+
+  it('re-runs the night that the immediate retry left red, up to a bounded attempt', () => {
+    expect(picked([run()])).toBe(3);
+    for (let attempt = 2; attempt < SWEEP_MAX_ATTEMPTS; attempt += 1) {
+      expect(decide(night, attempt, 6).rerun, `attempt ${attempt}`).toBe(true);
+    }
+    expect(SWEEP_MAX_ATTEMPTS).toBe(6);
+    expect(decide(night, 6, 6).rerun).toBe(false);
+    // The immediate retry keeps its own, lower bound.
+    expect(decide(night, 3).rerun).toBe(false);
+  });
+
+  it('does not sweep a mixed run with one real failure', () => {
+    const mixed = [...night, { ...ok('fresh-install (windows-2022, pass U)', ['windows-2022']), conclusion: 'failure' }];
+    expect(decide(mixed, 2, 6).rerun).toBe(false);
+    const macFailed = [...night, { ...ok('undici-pack-install (macos-15)', ['macos-15']), conclusion: 'failure' }];
+    expect(decide(macFailed, 2, 6).rerun).toBe(false);
+  });
+
+  it('does not sweep a job that failed for real and then got no Mac, but does after it passed', () => {
+    const all = (attempt: number, job: object) => ({ ...job, run_attempt: attempt });
+    const failedMac = { ...ok('undici-pack-install (macos-15)', ['macos-15']), conclusion: 'failure' };
+    const masked = [all(1, failedMac), all(2, lost('undici-pack-install (macos-15)'))];
+    expect(decide(masked, 2, 6)).toMatchObject({ rerun: false });
+    expect(decide(masked, 2, 6).reason).toMatch(/earlier attempt/);
+    const flake = { ...ok('test (windows-latest)', ['windows-latest']), conclusion: 'failure' };
+    const passed = [all(1, flake), all(2, ok('test (windows-latest)', ['windows-latest'])), all(1, lost(ARM)), all(2, lost(ARM))];
+    expect(decide(passed, 2, 6).rerun).toBe(true);
+  });
+
+  it('waits out the immediate retries, so re-runs are hours apart and never doubled', () => {
+    expect(picked([run()], at('2026-12-24T12:30:00Z'))).toBeNull();
+    expect(picked([run()], at('2026-12-24T14:29:06Z'))).toBe(3);
+  });
+
+  it('leaves an old run alone, so a re-run does not run into the next night', () => {
+    expect(picked([run()], at('2026-12-25T07:00:00Z'))).toBe(3);
+    expect(picked([run()], at('2026-12-25T08:00:00Z'))).toBeNull();
+  });
+
+  it('never re-runs while any run of the workflow on main is going: it would cancel it', () => {
+    for (const status of ['queued', 'in_progress', 'waiting', 'pending']) {
+      expect(picked([run(), run({ id: 4, event: 'workflow_dispatch', status, conclusion: null })]), status).toBeNull();
+    }
+  });
+
+  it('looks only at the newest scheduled run, and only when it concluded failure', () => {
+    const older = run({ id: 2, created_at: '2026-12-23T11:49:22Z' });
+    expect(picked([older, run({ conclusion: 'success' })])).toBeNull();
+    expect(picked([older, run({ conclusion: 'cancelled' })])).toBeNull();
+    expect(picked([older, run(), run({ id: 9, event: 'workflow_dispatch', created_at: '2026-12-24T13:00:00Z' })])).toBe(3);
+    expect(picked([])).toBeNull();
+  });
+});
+
+describe('nightly capacity sweep wiring', () => {
+  const dir = path.join(__dirname, '..', '.github', 'workflows');
+  const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+  const wf = read('macos-capacity-retry.yml');
+  const sweep = wf.slice(wf.indexOf('\n  sweep:\n'));
+
+  it('runs on a schedule, outside the start window of the regression nightly', () => {
+    const cron = wf.match(/- cron: '(\d+) ([\d,]+) \* \* \*'/)!;
+    expect(cron).not.toBeNull();
+    for (const h of cron[2].split(',').map(Number)) expect(h < 4 || h >= 15, `hour ${h}`).toBe(true);
+    expect(sweep).toContain("if: github.event_name == 'schedule'\n");
+  });
+
+  it('watches every nightly main-guard watches', () => {
+    const names = read('main-guard.yml').match(/\n    workflows:\n((?:      - .+\n)+)/)![1]
+      .trim().split('\n').map((l) => l.trim().slice(3, -1)).filter((n) => n !== 'CI - Build & Test');
+    const watched = sweep.match(/WATCHED: '([^']+)'/)![1].split(' ');
+    expect(watched.map((f) => read(f).match(/^name: (.+)$/m)![1]).sort()).toEqual(names.sort());
+  });
+
+  it('decides with the shared rules, checks again before re-running, and runs only default-branch code', () => {
+    expect(sweep).toContain('capacity-retry.mjs sweep-candidate');
+    expect(sweep).toContain('--attempt "$attempt" --max-attempts 6');
+    expect(sweep).toContain('jobs?filter=all&per_page=100');
+    expect(sweep).toContain('gh run rerun "$id" --failed');
+    // The only shell line that keeps a refused run from being re-run.
+    const gate = sweep.indexOf('[[ "$verdict" == rerun=true:* ]] || continue\n');
+    expect(gate).toBeGreaterThan(0);
+    expect(gate).toBeLessThan(sweep.indexOf('gh run rerun'));
+    expect(sweep).toContain('if [ "$again" != "$found" ]');
+    expect(sweep).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');
+    expect(sweep).not.toMatch(/\bref:|head_sha|head_branch/);
+    expect(wf).toContain('permissions:\n  actions: write\n  contents: read\n');
+    expect(sweep).not.toContain('permissions:');
   });
 });
