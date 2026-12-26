@@ -804,7 +804,7 @@ function stepRows(b: Built, input: SprintInput, final: FinalOutcome | null, over
   const unpublished = over && obj(input.run.result).pushed !== true;
   // A catch-up review splits the final review's phase: the part before it has no prompt and is no step.
   const split = (p: Built['phases'][number], i: number): boolean => p.kind === 'final-review' && !!p.endedAt
-    && !p.events.some((a) => a.type === 'agent') && b.phases.slice(i + 1).some((q) => q.kind === p.kind);
+    && !p.events.some((a) => a.type === 'agent' || a.success === false) && b.phases.slice(i + 1).some((q) => q.kind === p.kind);
   return b.phases.filter((p, i) => !split(p, i)).slice(-MAX_LIST).map((p) => {
     let result: RunStep['result'] = null;
     if (p.endedAt) {

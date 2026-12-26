@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  isApraFleetCommandLine, processCommandLine, processCommandLineNative, isApraFleetProcess,
+  isApraFleetCommandLine, processCommandLine, processCommandLineAsync, processCommandLineNative, isApraFleetProcess,
   processImageName, parseTasklistImage, isApraFleetImage,
 } from '../src/utils/process-utils.js';
 
@@ -25,6 +25,12 @@ describe('apra-fleet process identity', () => {
     expect(processCommandLine(2147483646)).toBeNull();
     expect(isApraFleetProcess(-1)).toBeNull();
   }, 30_000);
+
+  it('the reader that does not block reads the same line, and null for a dead or invalid pid', async () => {
+    expect((await processCommandLineAsync(process.pid))!.toLowerCase()).toContain('node');
+    expect(await processCommandLineAsync(2147483646)).toBeNull();
+    expect(await processCommandLineAsync(-1)).toBeNull();
+  }, 40_000);
 
   describe('Windows non-WMI command-line reader', () => {
     // Real reader, no WMI: removing it (or stubbing it to null) fails this.
