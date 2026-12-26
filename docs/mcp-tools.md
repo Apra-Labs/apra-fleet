@@ -544,6 +544,12 @@ field named in `structuredContent.message`. With no terminal available, the
 fallback text tells the operator to store the value as a named secret
 (`apra-fleet secret --set NAME`) and pass `{{secret.NAME}}`.
 
+**Values that are refused:** line breaks at the end of a token are cut off. A token with
+any other line break or control character is refused before anything is sent (reason
+`credential_assembly_failed`; the message names the field and the secret, never the
+value). For a Windows member, whose sign-in file is a batch file, so is one with a
+character that is no plain ASCII, or with more than about 8000 characters.
+
 **Cloud secrets:** `{{secret.NAME}}` may name a secret of the cloud workspace; it must then be
 the whole value of the field. The sign-in follows the secret: renewed with a new value, removed
 when the secret is withdrawn, expired or no longer shared with the member (see

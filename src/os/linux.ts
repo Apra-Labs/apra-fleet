@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
 import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
+import { checkedSignIn, signInValueProblem } from './git-sign-in-value.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
 
@@ -359,7 +360,12 @@ export class LinuxCommands implements OsCommands {
 
   // --- Git credential helper ---
 
+  gitSignInValueProblem(value: string): string | null {
+    return signInValueProblem(value, false);
+  }
+
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, _scopeUrl?: string, memberId?: string): string {
+    ({ host, username, token } = checkedSignIn({ host, username, token }, false));
     // The helper prints each line with printf '%s\n' '<line>', and is itself
     // written that way: a value is quoted once for each shell that reads it and
     // is never part of a format string. (No echo: some interpret backslashes.)

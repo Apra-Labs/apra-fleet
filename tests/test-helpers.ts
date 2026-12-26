@@ -184,3 +184,12 @@ export function memberSecretHeaders(): Record<string, string> {
 export function memberSecretRequestInit(): { headers: Record<string, string> } {
   return { headers: memberSecretHeaders() };
 }
+
+/**
+ * For a stand-in member: the token in the command that writes a git sign-in
+ * file on a POSIX member (gitCredentialHelperWrite), undefined for any other
+ * command. Only for tokens without a single quote.
+ */
+export function tokenInSignInWrite(cmd: string): string | undefined {
+  return /'password=([^']*)'/.exec(cmd)?.[1];
+}

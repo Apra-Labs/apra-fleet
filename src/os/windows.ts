@@ -4,6 +4,7 @@ export { defaultWindowsPidWrapper as pidWrapWindows };
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
 import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
+import { checkedSignIn, signInValueProblem } from './git-sign-in-value.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { taskInstruction } from '../utils/task-instruction.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
@@ -413,16 +414,18 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
 
   // --- Git credential helper ---
 
+  gitSignInValueProblem(value: string): string | null {
+    return signInValueProblem(value, true);
+  }
+
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    const escapedHost = escapePowerShellArgInner(escapeWindowsArg(host));
-    const escapedUser = escapePowerShellArgInner(escapeWindowsArg(username));
-    const batchToken = escapeBatchMetachars(token);
-    const escapedToken = escapePowerShellArgInner(batchToken);
+    ({ host, username, token } = checkedSignIn({ host, username, token }, true));
+    const line = (name: string, value: string) => `'echo ${name}=${escapePowerShellArgInner(escapeBatchMetachars(value))}'`;
     // Per member AND label, registered nowhere in git config: git finds it
     // through gitCredentialEnvPrefix() at dispatch time.
     const credFileName = gitCredentialHelperStem(label, memberId);
     return [
-      `$script = ('@echo off','echo protocol=https','echo host=${escapedHost}','echo username=${escapedUser}','echo password=${escapedToken}') -join [Environment]::NewLine`,
+      `$script = ('@echo off','setlocal DisableDelayedExpansion','echo protocol=https',${line('host', host)},${line('username', username)},${line('password', token)}) -join [Environment]::NewLine`,
       `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $gcTmp = "$gcFile.tmp"; $gcs = $null`,
       // The user by SID: the bare name is no account on a cloud-joined PC or in a service.
       `$gcUser = $env:USERNAME; try { $gcUser = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch {}`,

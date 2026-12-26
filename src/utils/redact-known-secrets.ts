@@ -19,6 +19,7 @@ import {
   escapeDoubleQuoted,
   escapeForDoubleQuotes,
   escapePowerShellArgInner,
+  escapePrintfBArgInner,
   escapeShellArgInner,
   escapeWindowsArg,
 } from './shell-escape.js';
@@ -50,7 +51,7 @@ function forms(secret: string, usernames: string[]): string[] {
   // PowerShell / POSIX single-quoted carriers.
   add(escapeBatchMetachars(secret));
   add(escapePowerShellArgInner(escapeBatchMetachars(secret)));
-  add(escapeShellArgInner(escapeBatchMetachars(secret)));
+  add(escapePrintfBArgInner(escapeBatchMetachars(secret)));
   // cmd.exe double quotes (windows ghAuthLogin) inside PowerShell single quotes.
   add(escapeWindowsArg(secret));
   add(escapePowerShellArgInner(escapeWindowsArg(secret)));

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { backupAndResetRegistry, makeTestAgent, makeTestLocalAgent, restoreRegistry } from './test-helpers.js';
+import { backupAndResetRegistry, makeTestAgent, makeTestLocalAgent, restoreRegistry, tokenInSignInWrite } from './test-helpers.js';
 import { addAgent, getAgent, updateAgent } from '../src/services/registry.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { revokeVcsAuth } from '../src/tools/revoke-vcs-auth.js';
@@ -61,14 +61,14 @@ vi.mock('../src/services/strategy.js', () => ({
       const held = files.get(agent.id) ?? files.set(agent.id, new Map()).get(agent.id)!;
       const stem = /\.fleet-git-credential-([a-z-]+)\./.exec(cmd)?.[1];
       if (stem && cmd.includes('FLEET_GIT_HELPER_SHA256')) {
-        const token = /'password=([^']*)'/.exec(held.get(stem) ?? '')?.[1];
+        const token = tokenInSignInWrite(held.get(stem) ?? '');
         return { stdout: token === undefined ? 'FLEET_GIT_HELPER=gone' : `FLEET_GIT_HELPER_SHA256=${crypto.createHash('sha256').update(token).digest('hex')}\n`, stderr: '', code: 0 };
       }
       if (stem && cmd.includes('FLEET_GIT_HELPER=')) return { stdout: `FLEET_GIT_HELPER=${held.has(stem) ? 'there' : 'gone'}\n`, stderr: '', code: 0 };
       if (stem && cmd.startsWith('rm -f')) held.delete(stem);
-      else if (stem && cmd.includes("'password=") && !deaf.has(agent.id)) held.set(stem, cmd);
-      if (stem && lost.has(agent.id) && cmd.includes("'password=")) throw new Error('connection lost');
-      return { stdout: stem && odd.has(agent.id) && cmd.includes("'password=") ? 'FLEET_GIT_HELPER_FILE=unrestricted\n' : '', stderr: '', code: 0 };
+      else if (stem && tokenInSignInWrite(cmd) !== undefined && !deaf.has(agent.id)) held.set(stem, cmd);
+      if (stem && lost.has(agent.id) && tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost');
+      return { stdout: stem && odd.has(agent.id) && tokenInSignInWrite(cmd) !== undefined ? 'FLEET_GIT_HELPER_FILE=unrestricted\n' : '', stderr: '', code: 0 };
     },
     transferFiles: vi.fn(), close: vi.fn(),
   }),
@@ -201,6 +201,63 @@ describe('the sign-in follows the cloud secret', () => {
     expect(sent).toEqual([]);
   });
 
+  it.each([
+    ['linux', 'tok\r\ncopy nul ran', 'has a line break in it'], ['windows', 'tok\ncopy nul ran', 'has a line break in it'],
+    ['windows', 'tok\uff06copy nul ran', 'no plain ASCII'], ['linux', '\r\n', 'is empty'],
+  ] as const)('a new value that cannot be written (%s, %j): nothing is sent, the old sign-in stays, one line; the next version is written', async (osName, value, text) => {
+    await github();
+    updateAgent(member.id, { os: osName });
+    sent.length = 0;
+    logs = [];
+    store.applyManifest([entry({ valueVersion: 2 })], ['s1']);
+    store.setValue('s1', 2, value);
+    for (let i = 0; i < 3; i++) { signIns.reconcile(); await signIns.idle(); }
+    expect(sent).toEqual([]);
+    expect(timers.filter((t) => t.ms === RETRY_FIRST_MS)).toEqual([]);
+    expect(signInOf()).toMatchObject({ valueVersion: 1 });
+    expect(signInOf()?.removal).toBeUndefined();
+    expect(logs).toEqual([expect.stringMatching(new RegExp(`GIT_TOKEN: its new value .*${text}.*"github" of member build-box .*keeps the old value`))]);
+    expect(logs.join()).not.toMatch(/tok[^e]|copy/);
+    updateAgent(member.id, { os: 'linux' });
+    await list(entry({ valueVersion: 3 }));
+    expect(signInOf()).toMatchObject({ valueVersion: 3 });
+    expect(fileOf()).toContain(`v3-${MARK}`);
+  });
+
+  it('a value with line breaks at the end is used without them, first and when renewed', async () => {
+    store.setValue('s1', 1, `v1-${MARK}\r\n`);
+    expect((await github()).structuredContent.ok).toBe(true);
+    expect(fileOf()).toContain(`'password=v1-${MARK}'`);
+    store.applyManifest([entry({ valueVersion: 2 })], ['s1']);
+    store.setValue('s1', 2, `v2-${MARK}\n`);
+    signIns.reconcile();
+    await signIns.idle();
+    expect(fileOf()).toContain(`'password=v2-${MARK}'`);
+    expect(signInOf()).toMatchObject({ valueVersion: 2 });
+  });
+
+  it('provisioning a value that cannot be written: refused before anything is sent or recorded; the answer names field and secret', async () => {
+    const before = getAgent(member.id)?.vcsCredentials;
+    for (const [provider, over, field] of [['github', {}, 'token'], ['bitbucket', { api_token: '{{secret.GIT_TOKEN}}', workspace: 'ws', token: undefined }, 'api_token'], ['azure-devops', { pat: '{{secret.GIT_TOKEN}}', org_url: 'https://dev.azure.com/o', token: undefined }, 'pat']] as const) {
+      store.setValue('s1', 1, `${MARK}\r\ncopy nul ran`);
+      sent.length = 0;
+      const r = await github({ provider, ...over });
+      expect(r.structuredContent).toMatchObject({ ok: false, reason: 'credential_assembly_failed' });
+      expect(r.text).toContain(`"${field}" (secret "GIT_TOKEN") has a line break in it. Nothing was sent`);
+      expect(JSON.stringify(r)).not.toMatch(new RegExp(`${MARK}|copy nul`));
+      expect(sent).toEqual([]);
+      expect(getAgent(member.id)?.vcsCredentials).toEqual(before);
+    }
+    // A local secret and a typed token go the same way; a field that is not used is no reason.
+    await list();
+    sent.length = 0;
+    credentialSet('GIT_TOKEN', 'a\nb', true, 'allow');
+    expect((await github()).text).toContain('(secret "GIT_TOKEN") has a line break in it');
+    expect((await github({ token: 'a\tb' })).text).toContain('"token" has a control character in it');
+    expect(sent).toEqual([]);
+    expect((await github({ provider: 'bitbucket', api_token: 'good', workspace: 'ws', token: 'a\tb' })).structuredContent.ok).toBe(true);
+  });
+
   it('a write that changed nothing on the member does not count: the version stays, the log says so, and it is tried again', async () => {
     deaf.add(member.id);
     await list(entry({ valueVersion: 2 }));
@@ -232,7 +289,7 @@ describe('the sign-in follows the cloud secret', () => {
   });
 
   it('a sign-in by hand over it: the cloud one is taken away first; when the new one then fails, nothing of either is left to be mistaken', async () => {
-    onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost'); };
     expect((await github({ token: 'typed-by-hand' })).structuredContent).toMatchObject({ ok: false });
     onSend = null;
     expect(fileOf()).toBeUndefined();
@@ -397,7 +454,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
   it('the same when the secret is withdrawn before the member can be asked', async () => {
     await byHand();
     lost.add(member.id);
-    onSend = (_id, cmd) => { if (cmd.includes("'password=")) away.add(member.id); };
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) away.add(member.id); };
     await github();
     onSend = null; lost.clear();
     await list();
@@ -411,7 +468,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
   it.each([['the cloud refused this computer', () => signIns.endAll('refused')], ['withdrawn', () => store.applyManifest([])]])('%s while the member is away: noted for good, also when the secret is listed again before the member is back', async (_n, end) => {
     await byHand();
     lost.add(member.id);
-    onSend = (_id, cmd) => { if (cmd.includes("'password=")) away.add(member.id); };
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) away.add(member.id); };
     await github();
     onSend = null; lost.clear();
     end();
@@ -426,7 +483,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
 
   it('the value did not arrive: the sign-in by hand stays, whatever happens to the secret', async () => {
     await byHand();
-    onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost'); };
     await github();
     onSend = null;
     await list();
@@ -533,7 +590,7 @@ describe('remove_member', () => {
     addAgent(local);
     await github({ member_id: local.id, token: 'typed-by-hand' });
     signIns.stop();
-    if (arrived) lost.add(local.id); else onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
+    if (arrived) lost.add(local.id); else onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost'); };
     await github({ member_id: local.id });
     lost.clear(); onSend = null;
     expect(await removeMember({ member_id: local.id, force: false })).not.toContain('cloud secret');

@@ -28,7 +28,7 @@ describe('Windows gitCredentialHelperWrite', () => {
 
   it('handles tokens with double quotes', () => {
     const cmd = windows.gitCredentialHelperWrite('github.com', 'x-access-token', 'tok"en');
-    expect(cmd).toContain('tok"en');
+    expect(cmd).toContain('tok^"en');
   });
 
   it('handles tokens with dollar signs (literal in PS single-quoted strings)', () => {
@@ -49,7 +49,7 @@ describe('Windows gitCredentialHelperWrite', () => {
     expect(cmd).toContain('echo protocol=https');
   });
 
-  it('escapes cmd.exe metacharacters in host via escapeWindowsArg', () => {
+  it('escapes cmd.exe metacharacters in host', () => {
     const cmd = windows.gitCredentialHelperWrite('host&inject', 'user', 'token');
     // & should be escaped as ^& for cmd.exe safety
     expect(cmd).toContain('host^&inject');
@@ -57,8 +57,8 @@ describe('Windows gitCredentialHelperWrite', () => {
 
   it('escapes batch metacharacters in token for .bat safety', () => {
     const cmd = windows.gitCredentialHelperWrite('github.com', 'x-access-token', 'tok&en|pipe>out<in^caret%pct');
-    // Each batch metacharacter should be prefixed with ^
-    expect(cmd).toContain('tok^&en^|pipe^>out^<in^^caret^%pct');
+    // Each batch metacharacter gets a ^ in front; a percent sign is doubled
+    expect(cmd).toContain('tok^&en^|pipe^>out^<in^^caret%%pct');
     // Original unescaped token must not appear
     expect(cmd).not.toContain('tok&en|pipe>out<in^caret%pct');
   });

@@ -904,6 +904,8 @@
  *   code. Branch on this, never on the text. "credential_missing": non_interactive was set and
  *   the secret field is absent (message names it; nothing was prompted). "scope_url_invalid":
  *   scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed.
+ *   "credential_assembly_failed": a required field is absent, or the token cannot be written on
+ *   the member (a line break or control character in it; message names the field and the secret).
  *   "app_not_configured": github-app mode was asked for but this server has no GitHub App;
  *   nothing on the member was touched.
  * @property {string} provider - The VCS provider requested.

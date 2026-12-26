@@ -357,7 +357,9 @@ the switch off, is not affected by any failure in the cloud code.
   moment, and its file on the member is removed. A member that cannot be reached is tried again until
   it worked, also after a restart; the fleet log and `member_detail` (`removalPending`) name it. A
   removal that has begun is finished even if the secret comes back: provision the member again then.
-  A new value counts as written only once the member confirmed it.
+  A new value counts as written only once the member confirmed it. One that cannot be written (a line
+  break in it, or on a Windows member a character that is no plain ASCII) is not sent: the old sign-in stays, the log names
+  the secret, and the next version is tried.
   `remove_member` removes these sign-ins too, on a local member as well, and names those it could not
   remove. When `update_member` points a member at another host, port or user, they are taken off the old one
   first and must be provisioned again; the answer names those that could not be removed there. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local

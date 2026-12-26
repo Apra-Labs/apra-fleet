@@ -10,6 +10,7 @@ import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revok
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
 import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
+import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
 import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
@@ -201,7 +202,7 @@ export type ProvisionVcsAuthReason =
   | 'credential_missing'
   /** The resolved provider implements no buildCredentials hook (a wiring bug). */
   | 'credential_assembly_unsupported'
-  /** The provider rejected the supplied fields (e.g. a required field is absent). */
+  /** The provider rejected the supplied fields (e.g. a required field is absent), or a token cannot be written on the member (e.g. a line break in it). */
   | 'credential_assembly_failed'
   /** service.deploy() threw. */
   | 'deploy_threw'
@@ -401,12 +402,14 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   const legacyNames: string[] = [];
   const secretNames = new Set<string>();
   const cloudFields = new Map<string, NonNullable<CredentialMeta['cloud']>>();
+  const secretsOf = new Map<string, string[]>();
   for (const field of ['token', 'api_token', 'pat'] as const) {
     if (resolvedInput[field]) {
       const r = resolveSecretField(resolvedInput[field]!, agent.friendlyName);
       if ('error' in r) return vcsResult(`[FAIL] ${r.error}`, { ...who, reason: r.code });
-      resolvedInput[field] = r.resolved;
-      if (r.resolved) knownSecrets.push(r.resolved);
+      resolvedInput[field] = cutLineEnd(r.resolved);
+      if (resolvedInput[field]) knownSecrets.push(resolvedInput[field]!);
+      secretsOf.set(field, [...r.names, ...(r.cloud ? [r.cloud.name] : [])]);
       legacyNames.push(...r.legacyNames);
       for (const n of r.names) secretNames.add(n);
       if (r.cloud) cloudFields.set(field, r.cloud);
@@ -444,7 +447,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     if ('fallback' in oob) {
       return vcsResult(oob.fallback ?? 'Error: OOB operation cancelled.', { ...who, reason: 'oob_cancelled' });
     }
-    resolvedInput[missing.field] = decryptPassword(oob.password!);
+    resolvedInput[missing.field] = cutLineEnd(decryptPassword(oob.password!));
     knownSecrets.push(resolvedInput[missing.field] as string);
   }
 
@@ -461,6 +464,22 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
       ...who,
       reason: assemblyUnsupported ? 'credential_assembly_unsupported' : 'credential_assembly_failed',
     });
+  }
+
+  // A token that cannot be written is refused here, before anything is sent or changed.
+  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+  for (const field of ['token', 'api_token', 'pat'] as const) {
+    const value = resolvedInput[field];
+    // A field this provider or mode does not use is no reason.
+    if (!value || !Object.values(creds as object).includes(value)) continue;
+    const problem = cmds.gitSignInValueProblem(value);
+    if (!problem) continue;
+    const names = secretsOf.get(field) ?? [];
+    const from = names.length > 0 ? ` (secret ${names.map((n) => `"${n}"`).join(', ')})` : '';
+    return vcsResult(
+      `[FAIL] The value of "${field}"${from} ${problem}. Nothing was sent to the member and nothing was changed. ${names.length > 0 ? 'Store the secret again' : 'Pass the token again'}: only the token itself, in one line.`,
+      { ...who, reason: 'credential_assembly_failed' },
+    );
   }
 
   // The cloud secret whose value goes to the member, if one does: a field this
@@ -501,7 +520,6 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     return vcsResult(`[FAIL] ${noApp}`, { ...who, reason: 'app_not_configured', scopeUrl });
   }
 
-  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   let unrestricted = false;
   const exec = async (cmd: string): Promise<string> => {
     const result = await strategy.execCommand(cmd, 15000);

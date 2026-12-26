@@ -184,6 +184,11 @@ export interface OsCommands {
   // gitCredentialEnvPrefix(), which every fleet dispatch to the member
   // prepends (src/services/vcs-git-env.ts).
   /**
+   * Why a value cannot be part of a git sign-in on this member (the end of a
+   * sentence, without the value), or null. gitCredentialHelperWrite throws then.
+   */
+  gitSignInValueProblem(value: string): string | null;
+  /**
    * Write the helper file for (label, memberId). File only -- touches no git config.
    * Restricted to the user before the content goes in; where that is not
    * possible the file is written all the same and GIT_HELPER_UNRESTRICTED is

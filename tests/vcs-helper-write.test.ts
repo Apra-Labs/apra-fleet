@@ -21,7 +21,8 @@ const shells: [string, OsCommands][] = win ? [['PowerShell', new WindowsCommands
 const sha = (v: string) => GIT_HELPER_SHA256 + crypto.createHash('sha256').update(v).digest('hex');
 
 /** Each character that a shell, printf or echo treats specially, alone and together. */
-const POSIX_TOKENS = [...`%"'$\`\\&^ `].map((c) => `a${c}b${c}`).concat(`%s%d%\\ "q" 'r' $HOME \`id\` \\n\\t\\\\0 & ^ !z`, `'`, `''`);
+const EACH_SPECIAL = [...`%"'$\`\\&^ !|<>()=/?,;:~*@#`].map((c) => `a${c}b${c}`).concat(`'`, `''`, '%', '"', '!', '/?', '%PATH%', '%%PATH%%', '%~dp0%1', 'a\\\\b\\\\\\\\"', '!PATH!', '""a&b"', 'a"b&c^d', 'on', '1>2');
+const ALL_SPECIAL = `%s%d%\\ "q" 'r' $HOME %PATH% !PATH! \`id\` \\n\\t\\\\0 & ^ | < > /? !z`;
 
 let dir: string;
 let holder: ChildProcess | null = null;
@@ -53,9 +54,7 @@ describe.each(shells)('%s', (shell, cmds) => {
 
   it('writes, replaces and removes; the digest is that of the token git gets, and shows no token', async () => {
     expect(await digest()).toBe(GIT_HELPER_GONE);
-    // Characters the shells and cmd.exe treat specially. (A batch file cannot
-    // echo a double quote or a percent sign written this way; no git host uses one in a token.)
-    for (const token of ['first-token', 'sec&o^nd$t`o|k<e>n', ...(win ? [] : POSIX_TOKENS)]) {
+    for (const token of ['first-token', 'sec&o^nd$t`o|k<e>n', ALL_SPECIAL, ...(win ? [] : EACH_SPECIAL)]) {
       expect(await write(token)).toMatchObject({ code: 0, stderr: '' });
       expect(helper()).toHaveLength(1);
       expect(await digest()).toBe(sha(token));
@@ -64,12 +63,50 @@ describe.each(shells)('%s', (shell, cmds) => {
     const file = path.join(dir, helper()[0]);
     if (win) {
       expect(otherAccountsOn(file)).toEqual([]);
-      expect(fs.readFileSync(file, 'utf-8')).toMatch(/^@echo off\r\necho protocol=https\r\necho host=github\.com\r\necho username=x-access-token\r\necho password=last/);
+      expect(fs.readFileSync(file, 'utf-8')).toMatch(/^@echo off\r\nsetlocal DisableDelayedExpansion\r\necho protocol=https\r\necho host=github\.com\r\necho username=x-access-token\r\necho password=last/);
     } else {
       expect(fs.statSync(file).mode & 0o777).toBe(0o700);
     }
     await run(shell, cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'm1'));
     expect(helper()).toEqual([]);
+  }, 60_000);
+
+  it.runIf(win)('the batch file prints every character as it is, also where delayed expansion is on', async () => {
+    for (const token of EACH_SPECIAL) {
+      expect(await write(token)).toMatchObject({ code: 0, stderr: '' });
+      const file = path.join(dir, helper()[0]);
+      for (const v of ['/v:off', '/v:on']) {
+        expect(execFileSync('cmd.exe', ['/d', v, '/c', file], { encoding: 'utf-8' }), token).toBe(`protocol=https\r\nhost=github.com\r\nusername=x-access-token\r\npassword=${token}\r\n`);
+      }
+    }
+  }, 120_000);
+
+  // What each value would do in the batch file of a Windows member: leave the file "ran" there.
+  const marker = () => path.join(dir, 'ran');
+  const bad: [string, string][] = [
+    ['CR LF', 'zq\r\ncopy nul RAN'], ['LF', 'zq\ncopy nul RAN'], ['CR', 'zq\rcopy nul RAN'], ['a line break before the end', 'zq\r\ncopy nul RAN\r\n'],
+    ['NUL', 'zq\0x'], ['a tab', 'zq\tx'], ['escape', 'zq\x1b[0m'], ['DEL', 'zq\x7f'],
+    ...(win ? [['a full-width &, which Windows makes a plain one', 'zq\uff06copy nul RAN'], ['no ASCII', 'zq\u00e9'], ['too long', 'x'.repeat(8100)]] as [string, string][] : []),
+  ];
+  it.each(bad.flatMap(([what, value]) => (['token', 'username', 'host'] as const).map((field) => [what, field, value] as const)))('%s in the %s: refused, and nothing of it runs', async (_what, field, raw) => {
+    const v = { host: 'github.com', username: 'x-access-token', token: 'tok', [field]: raw.replace('RAN', `"${marker()}"`) };
+    let cmd = '';
+    let error = '';
+    try { cmd = cmds.gitCredentialHelperWrite(v.host, v.username, v.token, 'lab', undefined, 'm1'); } catch (e) { error = (e as Error).message; }
+    // Were it written, git or the digest would run it.
+    if (cmd) { await run(shell, cmd); await digest(); }
+    expect(fs.existsSync(marker())).toBe(false);
+    expect(error).toMatch(new RegExp(`^the ${field} (has|is) .*not written$`));
+    expect(error).not.toMatch(/zq|xxx|copy/);
+    expect(helper()).toEqual([]);
+  }, 60_000);
+
+  it('line breaks at the end are cut off', async () => {
+    for (const end of ['\n', '\r\n', '\r\n\r\n']) {
+      const cmd = cmds.gitCredentialHelperWrite(`github.com${end}`, `x-access-token${end}`, `tok${end}`, 'lab', undefined, 'm1');
+      expect(await run(shell, cmd)).toMatchObject({ code: 0, stderr: '' });
+      expect(await digest()).toBe(sha('tok'));
+    }
   }, 60_000);
 
   it.runIf(win)('a user whose bare name is no account (a cloud-joined PC, a service): written and restricted all the same', async () => {

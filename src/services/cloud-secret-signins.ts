@@ -15,6 +15,8 @@
  *    another join. What is merely unknown changes nothing.
  *  - A renewal counts only once the member confirmed, by a digest, that git gets
  *    the new value there.
+ *  - A new value that cannot be written on the member (a line break in it) is
+ *    not sent: the old sign-in stays until the secret has another version.
  *  - A deploy from a cloud secret over a sign-in of another kind that broke off
  *    leaves a note (`unsettled`). The file is taken for a cloud one only when
  *    its digest is that of the cloud value; else the note is dropped.
@@ -28,6 +30,7 @@
 import type { Agent, CloudSignIn, CloudSignInEnd, UnsettledCloudDeploy, VcsCredentialRecord } from '../types.js';
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { getOsCommands } from '../os/index.js';
+import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { decryptPassword, sha256Hex } from '../utils/crypto.js';
@@ -104,6 +107,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   const failing = new Set<string>();
   /** Members where a sign-in file could not be restricted: logged once. */
   const unrestricted = new Set<string>();
+  /** New values that cannot be written on a member: logged once for each version. */
+  const unusable = new Set<string>();
 
   function agents(): Agent[] {
     try { return getAllAgents(); } catch { return []; }
@@ -130,14 +135,23 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     return null;
   }
 
-  /** The value to write again, when the member holds another version and may have the new one. */
-  function renewal(agent: Agent, cs: CloudSignIn): { value: string; valueVersion: number } | null {
+  /** The value to write again, when the member holds another version and may have the new one, and it can be written there. */
+  function renewal(agent: Agent, label: string, cs: CloudSignIn): { value: string; valueVersion: number } | null {
     if (!store || cs.removal) return null;
     const entry = store.secretById(cs.id).entry;
     const now_ = entry && entry.valueVersion !== cs.valueVersion ? store.usableValue(cs.id) : null;
     if (!entry || !now_ || now_.valueVersion === cs.valueVersion) return null;
     const { members } = cloudSidePolicy(store, entry);
-    return members === '*' || members.includes(agent.friendlyName) ? now_ : null;
+    if (members !== '*' && !members.includes(agent.friendlyName)) return null;
+    const value = cutLineEnd(now_.value);
+    const problem = value === '' ? 'is empty' : getOsCommands(getAgentOS(agent), getAgentShell(agent)).gitSignInValueProblem(value);
+    if (!problem) return { value, valueVersion: now_.valueVersion };
+    const key = `${agent.id}|${label}|${cs.id}|${now_.valueVersion}`;
+    if (!unusable.has(key)) {
+      unusable.add(key);
+      deps.log(`cloud secret ${logSafe(cs.name)}: its new value ${problem}, so the git sign-in "${label}" of member ${logSafe(agent.friendlyName)} is not renewed and keeps the old value. Save the secret again in the cloud console: only the token itself, in one line`);
+    }
+    return null;
   }
 
   function markNote(agentId: string, label: string, why: CloudSignInEnd): void {
@@ -175,7 +189,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
       ...cloudRecords(fresh).flatMap(({ agent, label, rec }): Job[] => {
         const { name } = rec.cloudSecret;
         if (rec.cloudSecret.removal) return [{ agent, label, name, what: 'remove' }];
-        return renewal(agent, rec.cloudSecret) ? [{ agent, label, name, what: 'renew' }] : [];
+        return renewal(agent, label, rec.cloudSecret) ? [{ agent, label, name, what: 'renew' }] : [];
       }),
     ];
   }
@@ -230,7 +244,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
       }
       return true;
     }
-    const next = renewal(agent, rec.cloudSecret);
+    const next = renewal(agent, label, rec.cloudSecret);
     if (!next) return true;
     const deployed = await vcsProviderServices[rec.provider].deploy(agent, cmds, exec, {
       // One field per provider; the others only end up in the metadata, which is dropped here.
