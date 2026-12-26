@@ -644,9 +644,11 @@
  * @property {string} [repo_remote_url] - Origin URL of the git repo in `folder`, when known
  * @property {string} [vcsProvider] - VCS provider configured for this member
  * @property {Array<{label: string, provider: string, scopeUrl: string|null, expiresAt: string|null,
- *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
+ *   memberScoped: boolean, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ *   cloudSecret: the name of the cloud secret it was made from. removalPending: it is no longer used
+ *   and its file is still to be removed from the member.
  * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,
  *   madeBy: "github-app"}>} [expiredAppSignIns] - GitHub App sign-ins the server removed when they
  *   expired. NOT credentials: nothing is left on the member. A new sign-in for the same provider and
@@ -2240,7 +2242,8 @@ export class ApraFleet {
      * locally once its cloud copy was read back and matched. The secrets the
      * cloud gives this device follow the local ones, with scope 'cloud'. When a
      * local secret has the same name, both entries carry wins: 'cloud' | 'local';
-     * unavailable (a text) says why a secret cannot be used now.
+     * unavailable (a text) says why a secret cannot be used now, and
+     * temporary: true marks a cloud secret that is kept in memory only.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});
