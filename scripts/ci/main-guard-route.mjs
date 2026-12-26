@@ -50,8 +50,8 @@
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  capacityLost, onMacos, AGGREGATOR, isBad, isReal, markCut, classify, covers, latestJobs, maskedFailures,
-  decide as capacityDecide, SWEEP_MAX_ATTEMPTS, SWEEP_MIN_IDLE_HOURS, SWEEP_MAX_AGE_HOURS,
+  capacityLost, neverStarted, onMacos, AGGREGATOR, isBad, isReal, markCut, classify, covers, latestJobs, maskedFailures,
+  decide as capacityDecide, sweepTickAhead, SWEEP_MAX_ATTEMPTS, SWEEP_MAX_AGE_HOURS,
 } from './capacity-retry.mjs';
 
 export { isBad, isReal };
@@ -189,6 +189,8 @@ export function redStreak(history, older = []) {
     ...run,
     jobs: run.jobs.map((j) => ((j.run_attempt ?? 0) === lastAttempt(run) ? markCut([j], run.conclusion)[0] : j)),
   }));
+  const capacityOnly = (run) =>
+    run.conclusion !== 'cancelled' && classify(latestJobs(run.jobs)).only && maskedFailures(run.jobs).length === 0;
   // The first run of the unbroken stretch, ending now, that missed this job.
   const since = (name) => {
     let from = day(runs[0]);
@@ -215,7 +217,7 @@ export function redStreak(history, older = []) {
     conclusion: runs[0]?.conclusion ?? '',
     createdAt: runs[0]?.created_at ?? '',
     attempt: runs.length > 0 ? lastAttempt(runs[0]) : 0,
-    onlyCapacity: runs.every((run) => run.conclusion !== 'cancelled' && classify(latestJobs(run.jobs)).only && maskedFailures(run.jobs).length === 0),
+    onlyCapacity: runs.every(capacityOnly),
     notRun: listed(latest.filter((j) => capacityLost(j) && !hidden.has(j.name))),
     // Skipped jobs carry no runner labels, so the name says which are macOS.
     skipped: listed(latest.filter((j) => j.conclusion === 'skipped' && /macos/i.test(j.name))),
@@ -223,15 +225,21 @@ export function redStreak(history, older = []) {
     other: latest
       .filter((j) => isBad(j) && !capacityLost(j) && !(AGGREGATOR.test(j.name) && j.conclusion === 'failure'))
       .map((j) => ({ name: j.name, conclusion: j.conclusion })),
+    // Every earlier run that is more than a shortage, named jobs or not.
     earlier: runs
       .slice(1)
+      .filter((run) => !capacityOnly(run))
       .map((run) => ({
         day: day(run),
         url: run.url ?? '',
+        conclusion: run.conclusion,
         names: classify(latestJobs(run.jobs)).real.map((j) => plain(j.name)),
         masked: hiddenIn(run),
-      }))
-      .filter((run) => run.names.length > 0 || run.masked.length > 0),
+        // Stopped while running: by a cancel, or by a time limit reported as one.
+        cut: latestJobs(run.jobs)
+          .filter((j) => j.cut && j.conclusion === 'cancelled' && !neverStarted(j))
+          .map((j) => plain(j.name)),
+      })),
   };
 }
 
@@ -252,6 +260,9 @@ export function redAlert(streak, { workflow, runUrl, notify = '', now = Date.now
   const earlier = streak.earlier.flatMap((r) => [
     ...r.masked.map((j) => `- ${r.day}: ${failedIn(j)}, and the re-run then got no Mac, so it has not been disproved`),
     ...(r.names.length > 0 ? [`- ${r.day}: ${r.names.map((n) => `\`${n}\``).join(', ')} (${r.url})`] : []),
+    ...(r.names.length === 0 && r.masked.length === 0
+      ? [`- ${r.day}: concluded \`${r.conclusion}\`, with no job that reported a failure${r.cut.length > 0 ? `; stopped while running: ${r.cut.map((n) => `\`${n}\``).join(', ')}` : ''} (${r.url})`]
+      : []),
   ]);
   // What nightly-sweep.mjs will actually re-run.
   const sweeps =
@@ -260,9 +271,9 @@ export function redAlert(streak, { workflow, runUrl, notify = '', now = Date.now
     streak.masked.length === 0 &&
     streak.other.length === 0 &&
     streak.attempt < SWEEP_MAX_ATTEMPTS &&
-    (now - Date.parse(streak.createdAt)) / 3_600_000 + SWEEP_MIN_IDLE_HOURS < SWEEP_MAX_AGE_HOURS;
+    sweepTickAhead(streak.createdAt, now);
   let rerun = '';
-  if (sweeps) rerun = ` The sweep tries the lost jobs again hours later, while this is the newest scheduled run and under ${SWEEP_MAX_AGE_HOURS}h old, up to attempt ${SWEEP_MAX_ATTEMPTS}.`;
+  if (sweeps) rerun = ` The sweep is due to try the lost jobs again hours later, while this is the newest scheduled run and under ${SWEEP_MAX_AGE_HOURS}h old, up to attempt ${SWEEP_MAX_ATTEMPTS}.`;
   else if (streak.notRun.length > 0 || streak.masked.length > 0) rerun = ' The sweep will not re-run this run.';
   return [
     // Names the streak by its first run; red-alert.mjs matches this line.
@@ -272,7 +283,7 @@ export function redAlert(streak, { workflow, runUrl, notify = '', now = Date.now
     ...section(cancelled ? 'Cancelled before any step started, so these jobs have not run:' : 'GitHub had no Mac free for these jobs, which have not run:', streak.notRun, missed),
     ...section('Skipped because a job they need did not run:', streak.skipped, missed),
     ...section(`Also unsuccessful in the latest run (concluded \`${streak.conclusion}\`):`, streak.other, (j) => `- \`${j.name}\` (${j.conclusion})`),
-    ...section('Earlier runs of this streak had failures that were not a shortage:', earlier, (line) => line),
+    ...section('Earlier runs of this streak that were not only a shortage:', earlier, (line) => line),
     '',
     `No autofix agent is dispatched for the latest run${streak.onlyCapacity ? ', and no job failed in its steps in the latest attempt of these runs' : ''}.${rerun} A green run closes this issue. Latest run: ${runUrl}`,
   ].join('\n');

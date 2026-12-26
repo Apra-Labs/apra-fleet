@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
-import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS, markCut, verdict } from '../scripts/ci/capacity-retry.mjs';
+import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS, markCut, verdict, sweepTickAhead, SWEEP_TICK_HOURS, SWEEP_TICK_MINUTE } from '../scripts/ci/capacity-retry.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { sweep as runSweep } from '../scripts/ci/nightly-sweep.mjs';
 
@@ -176,6 +176,21 @@ describe('nightly capacity sweep wiring', () => {
     expect(cron).not.toBeNull();
     for (const h of cron[2].split(',').map(Number)) expect(h < 4 || h >= 15, `hour ${h}`).toBe(true);
     expect(sweep).toContain("if: github.event_name == 'schedule'\n");
+  });
+
+  it('keeps the tick times the alert reckons with equal to the cron', () => {
+    expect(wf).toContain(`- cron: '${SWEEP_TICK_MINUTE} ${[15, 18, 21, 0, 3].join(',')} * * *'`);
+    expect([...SWEEP_TICK_HOURS].sort((a, b) => a - b)).toEqual([0, 3, 15, 18, 21]);
+  });
+
+  it('knows whether a tick still falls where the run would be re-run', () => {
+    const created = '2026-12-25T11:46:55Z';
+    // Finished 05:26 the next day: the next tick after the idle time is 15:37, too late.
+    expect(sweepTickAhead(created, Date.parse('2026-12-26T05:26:00Z'))).toBe(false);
+    expect(sweepTickAhead(created, Date.parse('2026-12-25T12:20:00Z'))).toBe(true);
+    // 00:37 is the last tick that leaves the idle time before 03:37.
+    expect(sweepTickAhead(created, Date.parse('2026-12-26T01:30:00Z'))).toBe(true);
+    expect(sweepTickAhead(created, Date.parse('2026-12-26T01:40:00Z'))).toBe(false);
   });
 
   it('watches every nightly main-guard watches', () => {

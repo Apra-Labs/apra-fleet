@@ -360,23 +360,33 @@ describe('a nightly that stays red', () => {
   it('promises a sweep re-run only when the sweep will do one', () => {
     const now = Date.parse('2026-12-25T13:00:00Z');
     const say = (history: unknown[], when = now) => redAlert(redStreak(history), { ...opts, now: when });
-    const promise = 'The sweep tries the lost jobs again';
+    const promise = 'The sweep is due to try the lost jobs again';
     expect(say([at(25, noBuild), at(24, noBuild)])).toContain(promise);
     for (const text of [
       say([at(25, noBuild, 'cancelled'), at(24, noBuild)]),
       say([at(25, masked), at(24, noBuild)]),
       say([at(25, [...noBuild, failed(WIN, ['windows-2022'])]), at(24, noBuild)]),
       say([at(25, all(6, noBuild)), at(24, noBuild)]),
-      say([at(25, noBuild), at(24, noBuild)], Date.parse('2026-12-26T06:00:00Z')),
+      // Under 20h old, but no tick falls before it is too old.
+      say([at(25, noBuild), at(24, noBuild)], Date.parse('2026-12-26T05:26:00Z')),
     ]) {
       expect(text).not.toContain(promise);
       expect(text).toContain('The sweep will not re-run this run.');
     }
   });
 
+  it('lists an earlier night that was cancelled or had no job, so the headline has something behind it', () => {
+    const cancelled = redAlert(redStreak([at(25, noBuild), at(24, noBuild, 'cancelled')]), opts);
+    expect(cancelled).toContain('- 2026-12-24: concluded `cancelled`, with no job that reported a failure (https://run/24)');
+    const empty = redAlert(redStreak([at(25, noBuild), at(24, [], 'startup_failure')]), opts);
+    expect(empty).toContain('- 2026-12-24: concluded `startup_failure`, with no job that reported a failure (https://run/24)');
+    expect(redAlert(redStreak([at(25, noBuild), at(24, noBuild)]), opts)).not.toContain('Earlier runs of this streak');
+  });
+
   it('does not count jobs a cancel cut short as failures of an earlier night or attempt', () => {
     const cut = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
-    expect(redStreak([at(25, noBuild), at(24, [cut], 'cancelled')]).earlier).toEqual([]);
+    expect(redStreak([at(25, noBuild), at(24, [cut], 'cancelled')]).earlier).toMatchObject([{ names: [], masked: [], cut: [WIN] }]);
+    expect(redAlert(redStreak([at(25, noBuild), at(24, [cut], 'cancelled')]), opts)).toContain(`stopped while running: \`${WIN}\``);
     expect(redStreak([at(25, noBuild), at(24, [cut])]).earlier).toHaveLength(1);
     const night = { ...nightly, jobs: [failed(WIN, ['windows-2022'])], prevScheduledJobs: [cut], attempt: 1, streak: 2 };
     expect(decide({ ...night, prevScheduledConclusion: 'cancelled' }).action).toBe('rerun');

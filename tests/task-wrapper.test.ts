@@ -230,13 +230,12 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
   // in a fresh PowerShell session pays a one-time module-load/runspace-init
   // cost (worse under CI disk/CPU contention or AV-scanning a freshly
   // spawned powershell.exe). Only the FIRST scenario below ever timed out
-  // in CI (20000ms), while every later scenario in this same describe block
+  // in CI, while every later scenario in this same describe block
   // -- using the identical execSync+Start-Job mechanism -- passed within
   // budget: the signature of a one-time cold-start tax landing inside a
   // single test's timer instead of an evenly-distributed slow environment.
-  // Pay that cold-start cost here, in beforeAll (not itself budget-limited
-  // by any single scenario's 20000ms), so no scenario's timer has to absorb
-  // it.
+  // Pay that cold-start cost here, in beforeAll, so no scenario's timer has to
+  // absorb it.
   beforeAll(() => {
     try {
       execSync(
@@ -247,7 +246,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
       // Best-effort warm-up only -- if it fails, scenarios below still run
       // (and pay the cold-start cost themselves, same as before this fix).
     }
-  }, 30000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   afterAll(() => {
     rmSync(tmpDir, { recursive: true, force: true });

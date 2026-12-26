@@ -43,6 +43,25 @@ export const MAX_ATTEMPTS = 3;
 export const SWEEP_MAX_ATTEMPTS = 6;
 export const SWEEP_MIN_IDLE_HOURS = 2;
 export const SWEEP_MAX_AGE_HOURS = 20;
+/** The sweep's cron in macos-capacity-retry.yml (UTC). */
+export const SWEEP_TICK_HOURS = [0, 3, 15, 18, 21];
+export const SWEEP_TICK_MINUTE = 37;
+
+/**
+ * True when a sweep tick falls where the sweep would still re-run a run created
+ * at `createdAt` that finishes now: after the idle time, before it is too old.
+ */
+export function sweepTickAhead(createdAt, now) {
+  const from = now + SWEEP_MIN_IDLE_HOURS * 3_600_000;
+  const until = Date.parse(createdAt) + SWEEP_MAX_AGE_HOURS * 3_600_000;
+  const day = new Date(from).setUTCHours(0, 0, 0, 0);
+  return [0, 1].some((d) =>
+    SWEEP_TICK_HOURS.some((h) => {
+      const tick = day + d * 86_400_000 + (h * 60 + SWEEP_TICK_MINUTE) * 60_000;
+      return tick >= from && tick < until;
+    }),
+  );
+}
 
 /** ci.yml's required-check aggregators: they run no tests of their own. */
 export const AGGREGATOR = /^build-and-test \(/;
