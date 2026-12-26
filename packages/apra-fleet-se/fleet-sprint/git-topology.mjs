@@ -182,7 +182,7 @@ export async function checkMemberTopology({ members, getIdentity, mode = 'legacy
                     '[Topology] Refusing to start the synced-mode sprint: the configured members report DIVERGENT origin URLs, so ' +
                     'they do not push/pull the same remote branch and the git sync layer cannot reconcile them. Per-member origins: ' +
                     probes.map((p) => `${p.member}=${p.originUrl}`).join(', ') +
-                    '. Every member must report the same `git remote get-url origin`. ' +
+                    '. Clones of the same repository need the same address of origin, written the same way; for a clone of another repository, do not change its address: use another member, or make a new clone in a new folder. ' +
                     'See docs/architecture.md "Multi-member topology (fleet-sprint)".',
             };
         }

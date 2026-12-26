@@ -62,6 +62,8 @@ const HEALTHY = {
     'bd where': ok(JSON.stringify({ path: '/w/.beads', prefix: 'toy', database_path: '/w/.beads/dolt' })),
     'bd config': ok(JSON.stringify({ key: 'sync.remote', value: REMOTE })),
 };
+/** Every answer with other text before it. */
+const noisy = (text) => Object.fromEntries(Object.entries(HEALTHY).map(([k, a]) => [k, ok(text + a.output)]));
 const detailOf = (over = {}) => ({
     type: 'local', os: 'linux', shell: 'bash', vcsProvider: 'github', llmProvider: 'claude',
     connectivity: { status: 'connected' }, llm_cli: { auth: 'oauth' }, session: { status: 'idle' }, ...over,
@@ -198,6 +200,10 @@ const CASES = [
     ['origin command fails without an answer of git', { members: { bob: { answers: { 'git remote': fail('Exit code: 124') } } } }, ['warning check_failed bob']],
     ['origin not readable because the member did not answer', { members: { bob: { answers: { 'git remote': fail('timed out', { unreachable: true }) } } } }, ['warning check_failed bob']],
     ['different origins', { members: { bob: { answers: { 'git remote': ok('https://user:hunter2@github.com/acme/other.git') } } } }, ['error beads_other_project bob', 'error origin_differs']],
+    ['text of a shell profile before every answer, on every member', { members: Object.fromEntries(['alice', 'bob'].map((m) => [m, { answers: noisy('PowerShell 7.4.1\n') }])) }, []],
+    ['... in the same line as an answer of git', { members: { alice: { answers: { 'git -c': ok(`Welcome ${SHA}\trefs/heads/main\n`) } } } }, []],
+    ['... on one of two members: the launch could not read its origin', { members: { bob: { answers: noisy('PowerShell 7.4.1\n') } } }, ['error origin_unreadable']],
+    ['... and the clone is of another repository', { members: { bob: { answers: { 'git remote': ok('Welcome\nhttps://github.com/acme/other.git\n') } } } }, ['error beads_other_project bob', 'error origin_differs']],
     ['base branch not on origin', { members: { alice: { answers: { 'git -c': ok('') } }, bob: { answers: { 'git -c': ok(`${SHA}\trefs/heads/x/main\n`) } } } }, ['error base_branch_missing']],
     ['... with one member', { members: { alice: { answers: { 'git -c': ok('') } } } }, ['error base_branch_missing'], { members: ['alice'] }],
     ['base is a tag', { members: { alice: { answers: { 'git -c': ok(`${SHA}\trefs/tags/main`) } } } }, ['warning base_not_a_branch'], { members: ['alice'] }],
@@ -242,6 +248,21 @@ describe('set-up check: each finding', () => {
             assert.doesNotMatch(JSON.stringify(r), /hunter2/, 'no credential of a URL');
         });
     }
+
+    test('a finding about several members lists them; its level, member and sentence are as before', async () => {
+        const cannotAsk = await setup({ members: { bob: { answers: { 'git -c': fail('fatal: could not read Username') } } } }).check();
+        assert.deepEqual(cannotAsk.findings, [{
+            code: 'base_branch_unverified', members: ['bob'], level: 'warning',
+            sentence: "Not every member could ask origin for the base branch 'main': bob: fatal: could not read Username. Check the network and the git access of these members.",
+        }]);
+        assert.equal(cannotAsk.ok, true);
+        const absent = await setup({ members: { alice: { answers: { 'git -c': ok('') } }, bob: { answers: { 'git -c': ok('') } } } }).check();
+        assert.deepEqual(absent.findings.map((f) => [f.code, f.members]), [['base_branch_missing', ['alice', 'bob']]]);
+        const differs = await setup({ members: { bob: { answers: { 'git remote': ok('https://github.com/acme/other.git') } } } }).check();
+        assert.deepEqual(differs.findings.find((f) => f.code === 'origin_differs').members, ['alice', 'bob']);
+        // A clone of another repository must not get the address of this one: its next push would bring foreign commits here.
+        assert.match(differs.findings.find((f) => f.code === 'origin_differs').sentence, /clone of another repository, do not change its address: use another member, or make a new clone/);
+    });
 
     for (const allowMissingMembers of [false, true]) {
         for (const ref of ['Bob', 'BOB', 'id-bob']) {

@@ -16,7 +16,7 @@ import type { Agent } from '../types.js';
 
 export type CloudMemberStatus = 'busy' | 'idle' | 'unknown';
 export const MAX_MEMBER_STATUS = 500;
-const MEMBER_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const MEMBER_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export interface MemberStatusDeps {
   listAgents(): Pick<Agent, 'id' | 'cloudMember'>[];

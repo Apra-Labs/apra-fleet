@@ -1367,6 +1367,7 @@ paths:
                   storeId: { type: string, nullable: true }
                   supervisor: { type: string, nullable: true }
                   damaged: { type: string, description: path of a cloud-orders.json that cannot be used }
+                  noBacklog: { type: boolean, enum: [true], description: present when the supervisor runs for no backlog member }
                   reserved:
                     type: array
                     items:
@@ -1750,6 +1751,7 @@ components:
       properties:
         code: { type: string, description: "stable; listed in supervisor-api.md under Set-up check" }
         member: { type: string, description: "present when the finding is about one member" }
+        members: { type: array, items: { type: string }, description: "present when the finding is about several members" }
         level: { type: string, enum: [error, warning] }
         sentence: { type: string, description: "what is wrong and what to do" }
     ScopeFreshness:

@@ -515,7 +515,7 @@ export function createCloudOrders(deps) {
         /** `damaged`: the file that cannot be used. The rest is still right. */
         overview() {
             if (!problem) usable();
-            return { version: 1, ...(problem ? { damaged: filePath } : {}), storeId: store.storeId, supervisor: backlogName(), reserved: ledger.list().map((r) => ({ sprintId: r.sprintId, members: r.members })), strays: strays() };
+            return { version: 1, ...(problem ? { damaged: filePath } : {}), storeId: store.storeId, supervisor: backlogName(), ...(deps.backlogMember?.get?.()?.noBacklog ? { noBacklog: true } : {}), reserved: ledger.list().map((r) => ({ sprintId: r.sprintId, members: r.members })), strays: strays() };
         },
         /** True for a sprint an order started here (api.mjs: its failed start does not gate a local one). */
         isOrderSprint: (sprintId) => typeof sprintId === 'string' && ORDER_SPRINT_ID.test(sprintId) && recordOf(sprintId.slice('cloud-'.length)) !== undefined,

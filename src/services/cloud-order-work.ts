@@ -80,8 +80,8 @@ export interface OrderWork {
   note(d: DispatchPid): void;
   /** An interactive session answered this message. */
   answered(message: string): void;
-  /** What is left of a sprint on a member, and what a person can do about it. A sentence for a person. */
-  hint(sprintId: string, memberId: string): string;
+  /** What is left of a sprint on a member, and what a person can do about it. A sentence for a person; `file`: how it names the file of the record (default: its path). */
+  hint(sprintId: string, memberId: string, file?: string): string;
   /** Ends what is left of a sprint on a member, and says whether all of it is gone. */
   end(sprintId: string, memberId: string): Promise<EndResult>;
   /** What is recorded: throws when the file cannot be read. */
@@ -165,7 +165,8 @@ export function endCommand(pid: number, mark: string, { os, shell }: Shell): str
 
 function parse(stdout: string): Map<number, string> {
   const out = new Map<number, string>();
-  for (const m of stdout.matchAll(/^\s*fleet-work (\d{1,10}) ([A-Za-z0-9:-]{1,120});/gm)) out.set(Number(m[1]), m[2]);
+  // What a shell profile printed may stand before it in the line.
+  for (const m of stdout.matchAll(/fleet-work (\d{1,10}) ([A-Za-z0-9:-]{1,120});/gm)) out.set(Number(m[1]), m[2]);
   return out;
 }
 
@@ -257,20 +258,22 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
     try { if (records().some((r) => r.message === message)) save(records().filter((r) => r.message !== message)); } catch { /* it cannot be read: nothing rests on it */ }
   }
 
-  function hint(sprintId: string, memberId: string): string {
+  function hint(sprintId: string, memberId: string, file = deps.file): string {
     const name = logSafe(deps.getMember(memberId)?.friendlyName ?? memberId);
     let own: WorkRecord[] = [];
     try { own = records().filter((r) => r.sprintId === sprintId && r.memberId === memberId); } catch { /* said when it was read */ }
     const session = own.find((r) => r.message !== undefined && r.pid !== null);
     const blind = own.find((r) => r.pid === null);
     const process = own.find((r) => r.message === undefined && r.pid !== null);
-    if (blind) return `member "${name}": it cannot be seen whether a prompt of the earlier sprint ${sprintId} still runs. Close what works there, then delete ${deps.file}`;
+    if (blind) return `member "${name}": it cannot be seen whether a prompt of the earlier sprint ${sprintId} still runs. Close what works there, then delete ${file}`;
     if (process) return `member "${name}": process ${process.pid} of the earlier sprint ${sprintId} ${process.mark === null ? 'may still run. End it if it is a prompt' : 'could not be ended. Make the member reachable, or end it there'}`;
     if (session) return `member "${name}": an interactive session (process ${session.pid}) may still work for the earlier sprint ${sprintId}. This is over when it answers or is closed`;
     return `member "${name}": a prompt of the earlier sprint ${sprintId} could not be ended`;
   }
 
   async function end(sprintId: string, memberId: string): Promise<EndResult> {
+    // Only what a sprint of an order left is ever ended from here.
+    if (!ORDER_SPRINT_ID_RE.test(sprintId)) return 'unknown';
     await looking.get(memberId);
     const outcome = await deps.stopPrompt(memberId, sprintId);
     const own = () => records().filter((r) => r.sprintId === sprintId && r.memberId === memberId);
@@ -300,7 +303,7 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
       }
       let stdout = '';
       try { ({ stdout } = await deps.exec(agent, endCommand(r.pid, r.mark, shellOf(agent)), END_TIMEOUT_MS)); } catch { /* no answer */ }
-      if (!/^\s*fleet-work-end\s*$/m.test(stdout)) { worse('silent'); continue; }
+      if (!/fleet-work-end\s*$/m.test(stdout)) { worse('silent'); continue; }
       const left = [...parse(stdout)];
       if (left.some(([pid, mark]) => pid === r.pid && mark === 'unknown')) { worse('unknown'); continue; }
       if (left.length) worse('running');

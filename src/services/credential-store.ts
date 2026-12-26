@@ -1377,6 +1377,36 @@ function cloudWinner(name: string): CloudWinner | undefined {
   return { kind: 'value', plaintext: value, meta };
 }
 
+/** A cloud secret attached to this device, for a listing. Has no value. */
+export interface CloudSecretListing {
+  meta: CredentialMeta;
+  /** Only when a local secret has the same name: which of the two a placeholder uses. */
+  wins?: 'cloud' | 'local';
+  /** Why the cloud secret cannot be used here now. */
+  unavailable?: string;
+}
+
+/** The cloud secrets attached to this device, by the rules of a resolve; [] when no cloud store is active. */
+export function cloudSecretList(): CloudSecretListing[] {
+  const store = activeCloudSecretStore();
+  if (!store) return [];
+  return [...new Set(store.manifestEntries().map((e) => e.name))].flatMap((name) => {
+    const win = cloudWinner(name);
+    const wins = localRecordForCloud(name) ? { wins: win ? 'cloud' as const : 'local' as const } : {};
+    return store.manifestNamed(name).filter((h) => !h.detached).map(({ entry }): CloudSecretListing => {
+      const side = cloudSidePolicy(store, entry);
+      const hit = store.lookup(name);
+      const unavailable = hit.status === 'ambiguous' ? 'two cloud secrets have this name; detach one of them in the cloud console'
+        : hit.status === 'none' || hit.value === undefined ? 'its value is not on this device' : undefined;
+      const meta: CredentialMeta = win && win.kind !== 'ambiguous' ? win.meta : {
+        name, scope: 'session', source: 'cloud', ...stricterNetworkPolicy(null, side.policy), created_at: new Date(entry.updatedAt).toISOString(), allowedMembers: side.members,
+        ...(entry.expiresAt !== null ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
+      };
+      return { meta, ...wins, ...(unavailable !== undefined ? { unavailable } : {}) };
+    });
+  });
+}
+
 function secretsBlockedText(name: string): string {
   return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets.`;
 }

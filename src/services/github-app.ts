@@ -44,6 +44,13 @@ async function githubGet(path: string, jwt: string): Promise<{ ok: boolean; stat
   }
 }
 
+/** The default branch of `owner/name`, asked with the App itself. Throws when it does not answer. */
+export async function readDefaultBranch(appId: string, privateKey: string, installationId: number, repo: string): Promise<string | null> {
+  const { token } = await mintGitToken(appId, privateKey, installationId, [repo], { metadata: 'read' });
+  const r = await githubGet(`/repos/${repo}`, token);
+  return r.ok && typeof r.data?.default_branch === 'string' && r.data.default_branch ? r.data.default_branch : null;
+}
+
 /**
  * Verify GitHub App connectivity: authenticate as the app, then check the installation exists.
  */

@@ -6,14 +6,15 @@
 import { readJsonCapped } from './cloud-http.js';
 import type { OrderLaunchRequest } from './cloud-order-map.js';
 
-export interface SupervisorFinding { level: string; code: string }
+/** `sentence`: for a person at this computer; cloud-order-reasons.ts decides whether it may leave it. */
+export interface SupervisorFinding { level: string; code: string; sentence?: string; member?: string; members?: string[] }
 export type SupervisorAnswer<T> =
   | { ok: true; body: T }
   /** status 0: no usable answer. */
   | { ok: false; status: number; code: string | null; findings: SupervisorFinding[]; failedItems: string[] };
 
 /** `damaged`: the path of its record of orders, when that cannot be used. */
-export interface SupervisorOverview { storeId: string | null; supervisor: string | null; reserved: { sprintId: string; members: string[] }[]; strays: string[]; damaged?: string }
+export interface SupervisorOverview { storeId: string | null; supervisor: string | null; reserved: { sprintId: string; members: string[] }[]; strays: string[]; damaged?: string; /** With `supervisor` null: there is no backlog that it could run for. */ noBacklog?: boolean }
 export interface SprintEnd { status: string | null; verdict: string | null; terminalReason: string | null; prUrl: string | null; endedAt: string | null }
 export interface SprintPhase { phase: 'none' | 'starting' | 'not_started' | 'running' | 'ended' | 'unknown'; sprintId?: string; end?: SprintEnd | null }
 export interface OrderStartRequest { runId: string; supervisor: string; launch: OrderLaunchRequest; retryFailed?: true }
@@ -38,7 +39,9 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const PHASES = new Set(['none', 'starting', 'not_started', 'running', 'ended', 'unknown']);
-const findingsOf = (v: unknown): SupervisorFinding[] => (Array.isArray(v) ? v.filter((f): f is SupervisorFinding => isObj(f) && typeof f.level === 'string' && typeof f.code === 'string') : []);
+const findingsOf = (v: unknown): SupervisorFinding[] => (Array.isArray(v) ? v : []).filter((f) => isObj(f) && typeof f.level === 'string' && typeof f.code === 'string').map((f) => ({
+  level: f.level, code: f.code, ...(typeof f.sentence === 'string' ? { sentence: f.sentence } : {}), ...(typeof f.member === 'string' ? { member: f.member } : {}), ...(strings(f.members) ? { members: f.members } : {}),
+}));
 
 export function createOrderSupervisor(deps: { fetch: typeof fetch; port(): number | null }): OrderSupervisor {
   async function ask<T>(method: 'GET' | 'POST', route: string, timeoutMs: number, valid: (b: Obj) => boolean, body?: unknown): Promise<SupervisorAnswer<T>> {
@@ -53,7 +56,7 @@ export function createOrderSupervisor(deps: { fetch: typeof fetch; port(): numbe
       });
       const read = await readJsonCapped(res, MAX_BYTES);
       if (!isObj(read)) return none(res.status);
-      if (res.status === 200) return valid(read) ? { ok: true, body: read as T } : none(200);
+      if (res.status === 200) return valid(read) ? { ok: true, body: ('findings' in read ? { ...read, findings: findingsOf(read.findings) } : read) as T } : none(200);
       return { ok: false, status: res.status, code: typeof read.code === 'string' ? read.code : null, findings: findingsOf(read.findings), failedItems: strings(read.failedItems) ? read.failedItems : [] };
     } catch { return none(); }
   }
