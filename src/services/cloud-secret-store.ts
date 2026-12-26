@@ -37,6 +37,7 @@ import {
 } from './cloud-secret-gate.js';
 import {
   deleteSecretFile,
+  emptySecretFile,
   readSecretFile,
   sameSecretJoin,
   secretFileText,
@@ -242,8 +243,10 @@ export class CloudSecretStore {
 
   /**
    * Writes what changed since the last write, in one step. When that fails the
-   * old file is removed (it may hold a value or a rule that no longer counts)
-   * and the next flush tries again. Never throws.
+   * old file is emptied (it may hold a value or a rule that no longer counts)
+   * and the next flush tries again. An empty file reads as damaged, so a start
+   * before that refuses secrets: with no file at all, a local secret that the
+   * cloud limits would be used without its limits. Never throws.
    */
   flush(): void {
     if (!this.dirty || !this.secretsFile || !this.join) return;
@@ -272,7 +275,9 @@ export class CloudSecretStore {
       }
     } catch {
       complete = false;
-      try { deleteSecretFile(this.secretsFile); this.onDisk = null; } catch { /* tried again at the next flush */ }
+      if (entries.length > 0) {
+        try { emptySecretFile(this.secretsFile); this.onDisk = ''; } catch { /* tried again at the next flush */ }
+      }
     }
     this.dirty = !complete;
     if (!complete && !this.writeFailed) this.note('cloud secret sync: the cloud secrets could not be stored on this computer; they are kept in memory only, and storing them is tried again');
@@ -691,8 +696,9 @@ export class CloudSecretStore {
     return true;
   }
 
-  /** Forgets everything held in memory (the sync stopped). The file stays: the next start reads it. */
+  /** Stores what is new and forgets everything held in memory (the sync stopped). The next start reads the file; nothing changes it from here on. */
   clear(): void {
+    this.flush();
     this.byId.clear();
     this.listedIds.clear();
     this.hasManifest = false;

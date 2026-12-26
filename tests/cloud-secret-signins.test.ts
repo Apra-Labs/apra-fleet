@@ -29,6 +29,8 @@ import { LinuxCommands } from '../src/os/linux.js';
 import { WindowsCommands } from '../src/os/windows.js';
 import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
 import { GIT_HELPER_GONE, GIT_HELPER_THERE } from '../src/os/os-commands.js';
+import { CONFIRM_REFUSAL_MS, startCloudSecretSync, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
+import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 import type { Agent } from '../src/types.js';
 
 const joined = vi.hoisted(() => ({ ended: null as null | 'left' | 'off' }));
@@ -312,6 +314,85 @@ describe('the sign-in follows the cloud secret', () => {
     signIns.stop();
     signIns = createCloudSignIns({ store: null, join: () => ({ workspaceId: 'ws-2', deviceId: 'dev-1' }), log: (m) => logs.push(m), ...timerDeps });
     signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+});
+
+describe('with the running sync and a local fake cloud', () => {
+  let cloud: FakeCloud;
+  let sync: CloudSecretSyncHandle;
+  let creds: { server: string; workspaceId: string; deviceId: string; installId: string; credential: string };
+  let refuse: (() => Response) | null;
+  let left: boolean;
+  const pull = async () => { await sync.pull(); await signIns.idle(); };
+  const revoked = () => new Response('{"error":{"code":"revoked"}}', { status: 401 });
+
+  beforeEach(async () => {
+    cloud = await startFakeCloud();
+    refuse = null; left = false;
+    creds = { server: cloud.server, workspaceId: FAKE_WS, deviceId: 'dev-1', installId: 'i', credential: FAKE_CREDENTIAL };
+    cloud.secrets.set('s1', { ...entry(), value: `v1-${MARK}` } as never);
+    signIns.stop();
+    store = new CloudSecretStore({ detachFile: path.join(dir, 'd2.json'), uploadStateFile: path.join(dir, 'u2.json'), secretsFile: path.join(dir, 's2.json'), now: () => clock, joined: () => creds, log: (m) => logs.push(m) });
+    signIns = createCloudSignIns({ store, join: () => creds, log: (m) => logs.push(m), now: () => clock, ...timerDeps });
+    // Only what the sync itself connects counts here.
+    setCloudSignInsListener(null);
+    sync = startCloudSecretSync({
+      fetch: (async (u: string, i?: RequestInit) => refuse?.() ?? globalThis.fetch(u, i)) as typeof fetch,
+      openSocket: () => ({ send: () => {}, close: () => {} }), readCredentials: () => (left ? null : creds), hasLeft: () => left,
+      store, signIns, log: (m) => logs.push(m), now: () => clock, random: () => 0, setInterval: () => 0, clearInterval: () => {}, channels: [], ...timerDeps,
+    });
+    await sync.firstPull;
+    await github();
+    await signIns.idle();
+    expect(fileOf()).toContain(`v1-${MARK}`);
+  });
+  afterEach(async () => { sync.stop(); await cloud.close(); });
+
+  it('a new value is written on the member', async () => {
+    cloud.secrets.set('s1', { ...entry({ valueVersion: 2 }), value: `v2-${MARK}` } as never);
+    await pull();
+    expect(fileOf()).toContain(`v2-${MARK}`);
+  });
+
+  it('withdrawn: removed', async () => {
+    cloud.secrets.delete('s1');
+    await pull();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('deleted on this computer: removed at once, without a pull', async () => {
+    credentialDelete('GIT_TOKEN');
+    await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('withdrawn while it was provisioned: removed without another pull', async () => {
+    onSend = (_id, cmd) => { if (cmd.includes('chmod')) store.applyManifest([], []); };
+    await github();
+    await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('refused once: it stays; refused again some minutes later: removed', async () => {
+    refuse = revoked;
+    await pull();
+    expect(fileOf()).toBeDefined();
+    clock += CONFIRM_REFUSAL_MS;
+    await pull();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('joined to another workspace: removed before the new one has answered', async () => {
+    creds = { ...creds, workspaceId: 'ws-other', credential: 'x' };
+    refuse = () => { throw new TypeError('fetch failed'); };
+    await pull();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('left the workspace: removed', async () => {
+    left = true;
+    await pull();
     expect(fileOf()).toBeUndefined();
   });
 });

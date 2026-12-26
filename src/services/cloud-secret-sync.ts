@@ -304,6 +304,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
    * minutes after the first.
    */
   function refused(c: DeviceCredentials, status: number, counts: boolean): void {
+    // A late answer: the sync stopped, or the computer joined again meanwhile.
+    if (stopped || creds()?.credential !== c.credential) return;
     const held = store.suspension();
     const t = nowMs();
     const first = held?.at401;
@@ -561,10 +563,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     for (const ch of channels) ch.refresh?.();
     const c = creds();
     if (!c && heldFor !== null && deps.hasLeft?.()) leftWorkspace();
-    if (!c || c.credential === refusedCredential) return { kind: 'failed' };
-    forgetIfCredentialChanged(c);
     // What could not be stored or deleted last time.
     store.flush();
+    if (!c || c.credential === refusedCredential) return { kind: 'failed' };
+    forgetIfCredentialChanged(c);
     listArrived = false;
     // Anything a changeSeq or the periodic pull reports may include a member change.
     if (reason === 'change' || reason === 'follow-up' || reason === 'periodic' || reason === 'credential') membersStale = true;

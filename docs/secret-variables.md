@@ -317,7 +317,7 @@ the switch off, is not affected by any failure in the cloud code.
 - **Without a connection** the last known rules stay in force: policy, members, expiry (an expired
   secret is refused at once) and what was deleted here. What was withdrawn in the cloud meanwhile
   is learned at the next contact.
-- **If the file is damaged**, no secret is used, local ones included, until the cloud has sent its list
+- **If the file is damaged, or its last write failed**, no secret is used after a start, local ones included, until the cloud has sent its list
   again: the rules it held are unknown. The refusal, `credential_store_list` and the fleet log say so.
 - **When the cloud refuses this computer** (its own 401, for example after the computer was revoked),
   the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses

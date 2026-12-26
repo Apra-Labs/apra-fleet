@@ -153,6 +153,11 @@ export function writeSecretFile(file: string, text: string, deps: OwnerOnlyDeps 
   }
 }
 
+/** Leaves an empty file, which reads as damaged. Throws when the old content is still there. */
+export function emptySecretFile(file: string): void {
+  whileBusy(() => fs.writeFileSync(file, '', { mode: 0o600 }));
+}
+
 /** Removes the file. Throws when it is still there. */
 export function deleteSecretFile(file: string): void {
   whileBusy(() => fs.rmSync(file, { force: true }));

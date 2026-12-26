@@ -138,15 +138,22 @@ describe('stored on the computer', () => {
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 
-  it('a write that fails: the values stay in memory, the old file does not stay, the next pull stores them', async () => {
-    secret();
+  it('a write that fails: the values stay in memory, nothing old stays in the file, the next pull stores them', async () => {
+    credentialSet(NAME, 'older-local', true, 'allow');
+    clock += 60_000;
+    secret({ networkPolicy: 'deny' });
     await start();
-    secret({ valueVersion: 2, value: `v2-${MARK}` });
+    secret({ valueVersion: 2, value: `v2-${MARK}`, networkPolicy: 'deny' });
     let broken = true;
     await start({ writeFile: (f, t) => { if (broken) throw new Error('disk full'); writeSecretFile(f, t); } });
     expect(valueOf()).toBe(`v2-${MARK}`);
-    expect(fs.existsSync(file)).toBe(false);
+    expect(onDisk()).toBe('');
     expect(logs.filter((l) => l.includes('could not be stored'))).toHaveLength(1);
+    // A start before it is stored again: the older local secret does not lose the cloud's deny.
+    online = offline;
+    await start();
+    expect(why()).toContain('could not be read');
+    online = null;
     broken = false;
     await handle!.pull();
     online = offline;
@@ -168,6 +175,36 @@ describe('stored on the computer', () => {
     online = null;
     await handle!.pull();
     expect(valueOf()).toBe(`v2-${MARK}`);
+  });
+
+  it('the server stops while a value is fetched: what was there stays stored, and a late answer changes nothing', async () => {
+    for (const late of [() => null, answer(401, '{"error":{"code":"revoked"}}')]) {
+      cloud.secrets.clear();
+      secret();
+      await start();
+      secret({ id: 's2', name: 'LATE_KEY' });
+      let go = () => {};
+      const wait = new Promise<void>((r) => { go = r; });
+      let asked = () => {};
+      const began = new Promise<void>((r) => { asked = r; });
+      handle!.stop();
+      store = open();
+      handle = startCloudSecretSync({ ...deps(), fetch: (async (u: string, i?: RequestInit) => {
+        if (String(u).includes('/s2/value')) { asked(); await wait; const r = late(); if (r) return r; }
+        return globalThis.fetch(u, i);
+      }) as typeof fetch });
+      await began;
+      const before = onDisk();
+      handle.stop();
+      go();
+      await handle.firstPull;
+      expect(onDisk()).toBe(before);
+      online = offline;
+      await start();
+      expect(valueOf()).toBe(`v1-${MARK}`);
+      expect(store.suspension()).toBeNull();
+      online = null;
+    }
   });
 
   it('a withdrawn secret is gone from memory and from the file at the next contact; the last one takes the file with it', async () => {
@@ -456,6 +493,17 @@ describe('the cloud refuses the credential', () => {
     online = null;
     await handle!.pull();
     expect(valueOf()).toBe(`v1-${MARK}`);
+  });
+
+  it('a late second 401 for the old credential, after the computer joined again, deletes nothing', async () => {
+    secret();
+    await start();
+    online = revoked;
+    await handle!.pull();
+    clock += CONFIRM_REFUSAL_MS;
+    online = () => { creds = { ...creds, credential: 'joined-again' }; return revoked(); };
+    await handle!.pull();
+    expect(onDisk()).toContain('"enc"');
   });
 
   it('left the workspace while the server runs: deleted; a credential file that only cannot be read deletes nothing', async () => {
