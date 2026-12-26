@@ -201,6 +201,7 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
     const lock = `${this.file}.lock`;
     const mine = `${process.pid} ${crypto.randomUUID()}`;
     const until = Date.now() + LOCK_WAIT_MS;
+    let dropped = 0;
     for (;;) {
       try {
         fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
@@ -209,8 +210,10 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
       } catch (err: any) {
         // Windows answers EPERM or EBUSY while another process deletes it.
         if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw new OrderLogUnavailableError(String(err?.code ?? 'error'), 'its lock cannot be written');
+        // Looked at before the time: one slow try must not make a lock left behind look held.
+        if (dropped < 3 && dropStaleLock(lock)) { dropped++; continue; }
         if (Date.now() >= until) throw new OrderLogUnavailableError(err.code === 'EEXIST' ? 'locked' : err.code, err.code === 'EEXIST' ? 'another process holds its lock' : 'its lock cannot be written');
-        if (!dropStaleLock(lock)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
     }
     this.locked = true;
