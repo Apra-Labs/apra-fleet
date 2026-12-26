@@ -118,6 +118,12 @@ export const ROUTE_POLICY = Object.freeze([
     { method: 'POST', path: '/api/child-id-allocator/confirm', min: POLICY_LOCAL_ONLY },
     { method: 'POST', path: '/api/child-id-allocator/release', min: POLICY_LOCAL_ONLY },
     { method: 'GET', path: '/api/child-id-allocator', min: POLICY_LOCAL_ONLY },
+    // Sprint orders of the cloud, from the fleet server of this computer only.
+    { method: 'GET', path: '/api/cloud-orders', min: POLICY_LOCAL_ONLY },
+    { method: 'GET', path: '/api/cloud-orders/:orderId', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-orders/:orderId/check', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-orders/:orderId/start', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-runs/:runId/stop', min: POLICY_LOCAL_ONLY },
 ]);
 
 function compilePolicyPattern(path) {

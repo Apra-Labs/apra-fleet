@@ -461,6 +461,45 @@ of a force-release gets lost, for example to a gateway that gives up before the
 stop is done, the dashboard reads the outcome and these values from `GET
 /api/sprints/:id` and goes on.
 
+## Sprint orders of the cloud
+
+The fleet server of a computer that is joined to a cloud workspace verifies the
+signed orders and brings them here. These routes are for it only: an identity
+that a front asserts is refused, whatever its role. Without an order nothing
+here is used, and no file is written.
+
+- `GET /api/cloud-orders`: `{ version, storeId, supervisor, reserved, strays }`.
+  `supervisor` is the backlog member, `null` while it is not ready; `reserved`
+  the sprints with their members; `strays` sprints with the id of an order that
+  this supervisor has no record of.
+- `POST /api/cloud-orders/:orderId/check`, body `{ runId, supervisor, launch,
+  retryFailed? }`: whether a start would go through. `launch` takes a part of the
+  fields of `POST /api/sprints`; none that switches a check off.
+- `POST /api/cloud-orders/:orderId/start`, the same body and the `storeId` of the
+  check. **One order starts at most one process.** The sprint id is
+  `cloud-<orderId>`, and it is written to `cloud-orders.json` in the data dir
+  before the process is created. The same request again, also after a restart or
+  a kill of the supervisor, answers what became of the sprint.
+- `GET /api/cloud-orders/:orderId`: `phase` is `none` (no process was created),
+  `starting`, `not_started`, `running`, `ended` (with `end`) or `unknown` (it
+  cannot be told now, for example because the processes cannot be listed).
+- `POST /api/cloud-runs/:runId/stop`: remembers the run as stopped, so that a
+  start of it that comes later is refused, and force-releases its sprint.
+  `ended: false` means that its process may still run. Asking again is harmless.
+
+A refusal has a `code`: `stopped`, `already_started`, `last_start_failed` (with
+`failedItems`), `requirements_file_refused`, `supervisor_other`,
+`supervisor_starting`, `orders_unavailable` or `request_invalid`; a refusal of
+the launch itself has its `findings`.
+
+`last_start_failed` is the relaunch gate for an order: the last start of an item,
+by an order or here, ended in a way that another start would repeat. `retryFailed:
+true` passes the gate for that order. A failed start by an order never makes a
+start here ask for `overrideRelaunchGate`.
+
+A damaged `cloud-orders.json` is never replaced: the orders wait, and sprints
+started here are not affected.
+
 ## Stale server-side reservations
 
 A member's fleet-server `reservedBy` can outlive its sprint (a child that

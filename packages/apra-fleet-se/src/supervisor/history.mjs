@@ -336,13 +336,14 @@ export function createHistory(deps = {}) {
          * incarnations are still live/running-unresponsive with nothing
          * terminal yet) -- callers must treat that as "nothing to gate on".
          * @param {string} issue
+         * @param {Set<string>} [skip] sprint ids to look past
          * @returns {{ sprintId: string, event: string|null, reason: string|null, terminalReason: string|null, verdict: string|null, at: string }|undefined}
          */
-        latestForIssueRoot(issue) {
+        latestForIssueRoot(issue, skip) {
             if (typeof issue !== 'string' || issue.length === 0) return undefined;
             let anchor;
             for (let i = events.length - 1; i >= 0; i--) {
-                if ((events[i].issueRoots ?? []).includes(issue)) { anchor = events[i]; break; }
+                if ((events[i].issueRoots ?? []).includes(issue) && !skip?.has(events[i].sprintId)) { anchor = events[i]; break; }
             }
             if (!anchor) return undefined;
             let detail = anchor;

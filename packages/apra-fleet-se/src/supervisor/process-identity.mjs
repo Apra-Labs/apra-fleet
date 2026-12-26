@@ -126,6 +126,39 @@ export function commandLineHasArg(commandLine, arg, value) {
     return re.test(commandLine);
 }
 
+/**
+ * The live process on this machine that carries `--run-id <sprintId>`.
+ * `ok: false`: the processes could not be listed, or more than one matches.
+ * @param {string} sprintId
+ * @param {NodeJS.Platform} [platform]
+ * @param {{ execFile?: Function }} [deps]
+ * @returns {Promise<{ ok: true, pid: number|null }|{ ok: false }>}
+ */
+export async function findSprintChild(sprintId, platform = process.platform, deps = {}) {
+    const exec = deps.execFile ?? execFileAsync;
+    const opts = { encoding: 'utf-8', windowsHide: true, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 };
+    let out;
+    try {
+        if (platform === 'win32') {
+            const script = `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition @'
+${NATIVE_CMDLINE_CS}
+'@; foreach ($p in Get-Process) { $c = [FleetCmd]::Read($p.Id); if ($c) { [Console]::Out.WriteLine("$($p.Id) $($c -replace '[\\r\\n]', ' ')") } }; [Console]::Out.WriteLine('end')`;
+            const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+            ({ stdout: out } = await exec(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], opts));
+            if (!/^end\s*$/m.test(out)) return { ok: false };
+        } else {
+            ({ stdout: out } = await exec('ps', ['-A', '-ww', '-o', 'pid=,command='], opts));
+        }
+    } catch {
+        return { ok: false };
+    }
+    const pids = String(out).split(/\r?\n/)
+        .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
+        .filter((m) => m && commandLineHasArg(m[2], RUN_ID_ARG, sprintId))
+        .map((m) => Number(m[1]));
+    return pids.length > 1 ? { ok: false } : { ok: true, pid: pids[0] ?? null };
+}
+
 function defaultIsAlive(pid) {
     try {
         process.kill(pid, 0);

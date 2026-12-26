@@ -54,6 +54,7 @@ import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.
 import { createDashboard, registerDashboardRoutes } from '../src/supervisor/dashboard.mjs';
 import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs';
 import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, proxyChildStop, ApiError } from '../src/supervisor/api.mjs';
+import { createCloudOrders, registerCloudOrderRoutes } from '../src/supervisor/cloud-orders.mjs';
 import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
 import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation, endFleetSprintPrompts } from '../src/supervisor/fleet-members.mjs';
 import { createCommandRegistry } from '../src/supervisor/commands/index.mjs';
@@ -824,8 +825,12 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         // controller falls back to the bead ids.
         beadTitles: createBeadTitleLookup(createSnapshotRowsReader(beadsView)),
         generateSprintName: (beads, opts) => generateSprintNameCommand.run({ beads }, opts),
+        isOrderSprint: (sprintId) => cloudOrders.isOrderSprint(sprintId),
     });
     registerSprintRoutes(supervisor, sprintController);
+    // Sprint orders of the cloud, brought by the fleet server of this computer.
+    const cloudOrders = createCloudOrders({ controller: sprintController, ledger, history, reconciler, backlogMember, repoRoot });
+    registerCloudOrderRoutes(supervisor, cloudOrders);
     registerCommandRoutes(supervisor, commandRegistry);
 
     // eft.5.4: operator force-release of a wedged reservation.
@@ -894,6 +899,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // child.
     await history.start();
     await readopter.readopt();
+    await cloudOrders.start();
 
     // One non-blocking startup refresh of the cached beads view (never
     // awaited, never rejects -- failures land in the view's lastError).
