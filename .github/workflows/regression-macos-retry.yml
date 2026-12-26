@@ -3,7 +3,9 @@ name: Regression - retry macOS-only failures once
 # Companion of regression.yml (see its header). When a regression run finishes
 # as failure or cancelled on its FIRST attempt and every failed or cancelled job
 # ran on a macOS runner, rerun the failed jobs once (`gh run rerun --failed`).
-# The rerun is attempt 2, so this workflow never retries again.
+# The rerun is attempt 2, so this workflow never retries again. Later re-runs
+# of a scheduled run on main lost only to runner capacity, hours apart, come
+# from the sweep in macos-capacity-retry.yml.
 #
 # Fork-safe: it never checks out or executes code from the triggering run, and
 # only reads job metadata through the API. It runs from the default branch's

@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { FleetWorkflow } from '@apralabs/apra-fleet-workflow';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { connectFleet } from '@apralabs/apra-fleet-client/server-resolution';
-import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from './workspace.mjs';
+import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, npxCommand, verifyTarget, verifyTree } from './workspace.mjs';
 import { SessionLedger, sessionReader } from './sessions.mjs';
 import { checkTools, createSteps } from './review.mjs';
 import { readConfig } from './config.mjs';
@@ -35,8 +35,7 @@ const out = path.join(config.reviewsDir, String(request.id));
 function buildIndex(folder) {
     log('building the code index');
     // The same command the fleet server uses, so that both work with one version of the index.
-    // On Windows npx is a script that only a shell can start. Its own program needs none.
-    const [command, ...first] = process.platform === 'win32' ? [process.execPath, path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')] : ['npx'];
+    const [command, ...first] = npxCommand();
     execFileSync(command, [...first, '-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], {
         windowsHide: true,
         cwd: folder, stdio: 'ignore', timeout: 15 * 60 * 1000,
@@ -78,7 +77,7 @@ try {
     const { agent, parallel } = new FleetWorkflow(fleetApi).createContext({});
     const steps = createSteps({
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
-        readSession: sessionReader(fleetApi), limitMinutes: config.limitMinutes, log,
+        readSession: sessionReader(fleetApi), limitMinutes: config.limitMinutes, log, concerns,
     });
     outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-reviewer-'));
     const outside = { file: path.join(outsideDir, 'outside.txt'), text: randomUUID() };

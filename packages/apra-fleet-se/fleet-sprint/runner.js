@@ -5310,6 +5310,7 @@ async function runSprintCycle(context) {
         computeChildFloor, createChildBeadWithAllocatedId, sanitizePrText,
         reviewMergeBaseFor,
         reviewCatchUp,
+        publishState,
     });
 
     // =======================
@@ -5415,7 +5416,7 @@ async function runSprintCycle(context) {
     const lowerQualityBanner = logLowerQualityWarn(log, MEMBER_INIT_LOG_PREFIX, sprintState.memberInit, 'summary');
     const { pushed, prSkipped, beadsSyncFailure } = await runPublishPrPhase({
         lowerQualityBanner,
-        phase, log, command,
+        phase, log, command, publishState,
         args, validated, targetIssues, backlogMember, finalCycleLabel,
         gitSync, getMemberForRole,
         finalVerdictResult, costAnalysis,

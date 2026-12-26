@@ -97,6 +97,9 @@ import { applyCarryOverVerdictGate, applyOpenWorkVerdictGate } from '../set-asid
 import { buildVerifyCarryOver, applyVerifyCarryOverVerdictGate } from '../verify-carry-over.mjs';
 import { applyRedBuildIntegSkipVerdictGate, formatRedBuildIntegSkipVerdictReason } from '../red-build-integ-gate.mjs';
 
+/** The run-state namespace that records the final verdict the engine ended with. */
+export const FINAL_REVIEW_STATE_NAMESPACE = 'finalReview';
+
 /**
  * Runs the Final Review phase: the sprint's closing evidence-based verdict,
  * plus the orchestrator-applied transitions that verdict asks for.
@@ -206,6 +209,8 @@ export async function runFinalReviewPhase({
     // Called once, after this phase's D-pull and fresh reads; when it ran
     // (reviewed or reopened beads) the reads below are taken again.
     reviewCatchUp = null,
+    // Optional: records the final verdict in the run state (see below).
+    publishState = undefined,
 }) {
     phase(`Final Review C${finalCycleLabel}`);
 
@@ -425,6 +430,14 @@ export async function runFinalReviewPhase({
         resumeLabel: `Final Review (resume, max_turns=${secondaryMaxTurns('final-review')})`,
     });
     finalVerdictResult = finalReviewOutcome.value;
+    // What the reviewer itself answered (null: the engine made the verdict),
+    // and the first gate below that turns its PASS into a FAIL. Recorded as
+    // codes for readers of the run state; neither changes anything here.
+    const reviewerVerdict = finalReviewOutcome.degraded ? null : finalVerdictResult?.verdict ?? null;
+    let forcedBy = null;
+    const noteForcedBy = (gate) => {
+        if (!forcedBy && reviewerVerdict === 'PASS' && finalVerdictResult?.verdict !== 'PASS') forcedBy = gate;
+    };
     // The merge assessment is advisory for humans and must never change the
     // verdict: the schema accepts any shape for it, and it is normalized here
     // (valid fields kept, the rest dropped and named) before anything renders it.
@@ -446,16 +459,19 @@ export async function runFinalReviewPhase({
     if (lastDeployFailure) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyDeployFailureVerdictGate(finalVerdictResult, lastDeployFailure);
+        noteForcedBy('deploy');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${formatDeployFailureReason(lastDeployFailure)}`);
     }
     if (verifyBlockDiagnosis) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyVerifyBlockVerdictGate(finalVerdictResult, verifyBlockDiagnosis);
+        noteForcedBy('verify-block');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${verifyBlockDiagnosis}`);
     }
     if (carryOverExit) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyCarryOverVerdictGate(finalVerdictResult, carryOverExit);
+        noteForcedBy('carry-over');
         log(carryOverExit.atGoalIds.length > 0
             ? `Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${carryOverExit.atGoalIds.length} at/above-goal bead(s) carried over: ${carryOverExit.atGoalIds.join(', ')}`
             : `Final Review: carry-over named in the verdict notes: ${carryOverExit.entries.map((e) => e.id).join(', ')}`);
@@ -463,6 +479,7 @@ export async function runFinalReviewPhase({
     if (verifyCarryOver) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyVerifyCarryOverVerdictGate(finalVerdictResult, verifyCarryOver);
+        noteForcedBy('verify-carry-over');
         const forcedIds = [...verifyCarryOver.needsEvidenceIds, ...verifyCarryOver.bounceCapIds];
         log(forcedIds.length > 0
             ? `Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${forcedIds.length} verify-routed bead(s) carried over as needs-external-evidence or deferred by the verify bounce cap: ${forcedIds.join(', ')}`
@@ -471,6 +488,7 @@ export async function runFinalReviewPhase({
     if (redBuildIntegSkip) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyRedBuildIntegSkipVerdictGate(finalVerdictResult, redBuildIntegSkip);
+        noteForcedBy('red-build');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${formatRedBuildIntegSkipVerdictReason(redBuildIntegSkip)}`);
     }
     // A sprint cannot PASS while at/above-goal work is still open or a
@@ -494,6 +512,7 @@ export async function runFinalReviewPhase({
         ];
         const openAtGoalIds = finalOpenAtGoal.map((b) => b.id);
         finalVerdictResult = applyOpenWorkVerdictGate(finalVerdictResult, { openAtGoalIds, unclosedVerifyIds: blockingVerifyIds, alreadyNamedIds });
+        noteForcedBy('open-work');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- open at/above goal: ${openAtGoalIds.join(', ') || '(none)'}; unclosed verify-routed: ${blockingVerifyIds.join(', ') || '(none)'}`);
     }
     if (finalVerdictResult && belowGoalCarryOverIds && belowGoalCarryOverIds.size > 0) {
@@ -513,6 +532,18 @@ export async function runFinalReviewPhase({
         const prior = typeof finalVerdictResult.notes === 'string' ? finalVerdictResult.notes : '';
         finalVerdictResult = { ...finalVerdictResult, notes: prior ? `${prior}\n\n${cappedNote}` : cappedNote };
         log(`Final Review: ${cappedNote}`);
+    }
+    if (typeof publishState === 'function' && finalVerdictResult) {
+        try {
+            publishState(FINAL_REVIEW_STATE_NAMESPACE, {
+                verdict: finalVerdictResult.verdict === 'PASS' ? 'PASS' : 'FAIL',
+                ...(finalReviewOutcome.degraded ? { made: 'engine' } : {}),
+                ...(forcedBy ? { forcedBy } : {}),
+                at: new Date().toISOString(),
+            });
+        } catch (err) {
+            log(`Final Review: could not record the verdict in the run state (non-fatal): ${(err && err.message) || err}`);
+        }
     }
     // Advisory merge recommendation must agree with the final (post-gate)
     // verdict: a non-PASS verdict never carries `merge`. Verdict unchanged.

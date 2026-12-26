@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
+import { commentableLines, fetchBranch, fetchPullRequest, layOutMerge, layOutPullRequest, moveTarget, npxCommand, verifyTarget, verifyTree } from '../pr-reviewer/workspace.mjs';
 import { SessionLedger, sessionReader, toolProblems, REQUIRED_TOOLS } from '../pr-reviewer/sessions.mjs';
 import { createSteps, checkTools, promptOf } from '../pr-reviewer/review.mjs';
 import { SEVERITIES, completeGroups, reviewPullRequest as reviewInStages, MAX_PARALLEL } from '../pr-reviewer/stages.mjs';
@@ -53,6 +53,13 @@ describe('pr-reviewer workspace', () => {
         write(clone, 'src/a.js', 'my work'); const commit = git(origin, 'rev-parse', 'main');
         assert.throws(() => moveTarget({ folder: clone, commit, buildIndex: index }), /is on branch main and has changed files.*src\/a\.js/); assert.equal(fs.readFileSync(path.join(clone, 'src/a.js'), 'utf8'), 'my work');
         write(folder, 'src/a.js', 'left behind'); moveTarget({ folder, commit, buildIndex: index }); assert.equal(fs.readFileSync(path.join(folder, 'src/a.js'), 'utf8'), 'one\ntwo\nthree\n');
+    });
+    test('npx is found on PATH on Windows, also when this process is not node', () => {
+        const files = new Set(['C:\\node\\node.exe', 'C:\\npm\\node_modules\\npm\\bin\\npx-cli.js', 'rel\\node.exe']); const exists = (f) => files.has(f);
+        assert.deepEqual(npxCommand({ platform: 'win32', env: { Path: 'rel;"C:\\node";C:\\npm' }, exists }), [...files].slice(0, 2));
+        assert.throws(() => npxCommand({ platform: 'win32', env: { PATH: 'rel;.' }, exists }), /not found on PATH/);
+        assert.deepEqual(npxCommand({ platform: 'linux' }), ['npx']);
+        if (process.platform === 'win32') assert.match(execFileSync(npxCommand()[0], [npxCommand()[1], '--version'], { encoding: 'utf8' }), /^\d+\./);
     });
     test('one review after another never sees files of the other', () => {
         const a = layOut(1); const b = layOut(2); const c = layOut(1, 'again');
@@ -164,7 +171,7 @@ function fakeMember({ answers, tools = GOOD, outside = REFUSED, ids = null, limi
         if (!r) return { isError: true, content: [{ text: `no record of session ${id}` }] };
         return { content: [{ text: JSON.stringify({ ...r, tool_calls: r.tool_calls.map(({ answer, ...c }) => (answers ? { ...c, answer } : c)) }) }] };
     } };
-    const steps = () => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), readSession: sessionReader(fleetApi), limitMinutes });
+    const steps = (more = {}) => createSteps({ agent, ledger: new SessionLedger(path.join(tmp, 'sessions.log')), readSession: sessionReader(fleetApi), limitMinutes, ...more });
     return { calls, steps };
 }
 const OUTSIDE = { file: '/tmp/x/outside.txt', text: 'only-in-that-file' };
@@ -324,6 +331,11 @@ describe('pr-reviewer stages', () => {
         const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] }; const concerns = [];
         const t = team({ 'pr-part-reviewer': part([], { safety: harm }), 'pr-reviewer': new Error('broken') });
         await assert.rejects(reviewInStages({ steps: t.steps(), request: REQUEST, layout: { ...LAYOUT, out: tmp }, members: ['m1'], parallel, concerns })); assert.deepEqual(concerns, harm.concerns);
+    });
+    test('a concern is known also when the session that found it is rejected', async () => {
+        const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] }; const concerns = [];
+        const t = team({ 'pr-part-reviewer': part([], { safety: harm }) }, { tools: { run_command: 'root' } });
+        await assert.rejects(reviewInStages({ steps: t.steps({ concerns }), request: REQUEST, layout: { ...LAYOUT, out: tmp }, members: ['m1'], parallel, concerns }), /must not have: run_command/); assert.deepEqual(concerns, harm.concerns);
     });
     test('a review that left something out says that it is incomplete', async () => {
         assert.equal((await team({ 'pr-part-reviewer': part([finding()]) }).review()).incomplete, false);
@@ -633,6 +645,18 @@ describe('pr-reviewer service', () => {
         pulls = [pull(1)]; const w = watcher(); await w.round(); const { call } = gh;
         gh.call = async (m, r, url, b) => { if (m === 'POST' && url.endsWith('/reviews')) throw Object.assign(new Error('no'), { status: 404 }); return call(m, r, url, b); };
         answer(w, { review: reviewOf([]) }); await w.finish(); assert.equal(w.state.current, null); assert.equal(w.state.prs[1].again, true);
+    });
+    test('only a key is taken out, not the text after a quoted header', () => {
+        const head = `-----BEGIN RSA ${'PRIVATE'} KEY-----`; const end = `-----END RSA ${'PRIVATE'} KEY-----`;
+        const row = 'MIIEabcdefghijklmnop0123456789+/ABCD';
+        assert.match(hideSecrets(`It quotes ${head} here.\nThe next concern stays.`), /removed\) here\.\nThe next concern stays\./);
+        for (const t of [`${head}\n${row}\n${row}\nQ==\n${end}\nstays`, `${head}\n${row}\n${row}\nstays`, `${head}\\n${row}\\n${row}\\n${end} stays`]) {
+            assert.doesNotMatch(hideSecrets(t), /MIIE/); assert.match(hideSecrets(t), /stays$/); assert.equal(findSecret(hideSecrets(t)), false);
+        }
+    });
+    test('secrets with other names, in JSON and in addresses are seen', () => {
+        for (const s of ['DB_PASSWORD=hunter2hunter2', 'CLIENT_SECRET: "a1b2c3d4e5f6"', '"password": "corr3ct-horse-b"', 'postgres://user:pw@host/db']) { assert.ok(findSecret(s), s); assert.equal(findSecret(hideSecrets(`see ${s} here`)), false); }
+        for (const s of ['password: string', 'https://github.com/o/r', 'the token = readToken()', 'src/a.js:3 user@host']) assert.equal(findSecret(s), false, s);
     });
     test('the check stays grey while an earlier serious finding is open, also when the answer forgets it', async () => {
         pulls = [pull(1)]; const w = watcher(); await w.round();

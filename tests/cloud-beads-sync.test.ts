@@ -29,7 +29,15 @@ import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-s
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { createCloneUseCheck, readCommandLine, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
+import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
 import type { Agent } from '../src/types.js';
+import { getStrategy } from '../src/services/strategy.js';
+import { createLedger } from '../packages/apra-fleet-se/src/supervisor/ledger.mjs';
+import { createSprintController, registerSprintRoutes } from '../packages/apra-fleet-se/src/supervisor/api.mjs';
+import { createHistory } from '../packages/apra-fleet-se/src/supervisor/history.mjs';
+import { createSupervisor } from '../packages/apra-fleet-se/src/supervisor/server.mjs';
+import { acquireSprintLock } from '../packages/apra-fleet-se/fleet-sprint/sprint-lock.mjs';
 
 const SERVER = 'https://cloud.test';
 const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
@@ -195,6 +203,7 @@ function makeSync(over: Record<string, unknown> = {}): CloudBeadsSync {
     now: () => clock,
     listAgents: () => [agent],
     runOnMember: defaultRun,
+    cloneUse: async () => 'free',
     secretValues: () => [],
     stateFile,
     ...over,
@@ -777,6 +786,20 @@ describe('spill files of a truncated export', () => {
     removeSpillFiles([`[OUTPUT TRUNCATED -- full stdout saved to ${path.join(os.homedir(), 'fleet-stdout-0123abcd.txt')}]`], tmp);
   });
 
+  it('a command stopped at its limit leaves no spill file: the error names it', async () => {
+    const script = path.join(tmp, 'big.cjs');
+    fs.writeFileSync(script, "process.stdout.write('x'.repeat(11 * 1024 * 1024)); setTimeout(() => {}, 60000);");
+    const local = { ...agent, workFolder: os.tmpdir(), os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    let spilled = '';
+    const run = beadsMemberRunner((a) => async (...args) => {
+      try { return await getStrategy(a).execCommand(...args); } catch (err: any) { spilled = err.spillFile; throw err; }
+    });
+    await expect(run(local, `node "${script}"`, 30_000, 8_000)).rejects.toThrow('max total time');
+    expect(spilled).toContain('stdout');
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(fs.existsSync(spilled)).toBe(false);
+  }, 30_000);
+
   it('a truncated export is too_large and uploads nothing', async () => {
     exportBody = `[OUTPUT TRUNCATED -- full stdout saved to ${path.join(tmp, 'fleet-stdout-0123abcd.txt')}]\n${issue('foo-a1')}`;
     const sync = makeSync();
@@ -967,5 +990,456 @@ describe('beadsSeq hint path', () => {
       handle.stop();
       setActiveCloudSecretStore(null);
     }
+  });
+});
+
+// ------------------------------------------------------------------ sprints
+
+/** The real check over a temp lock folder, a fake supervisor and a fake registry. */
+function sprints(members: Agent[] = [agent]) {
+  const lockDir = path.join(tmp, 'locks');
+  const state = { members, up: null as null | { sprintId?: string; live: boolean; status?: string | null; childPid?: number | null; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0, commandLine: 'node bin/cli.mjs' as string | null, probes: 0 };
+  const deps: CloneUseDeps = {
+    listAgents: () => state.members, lockDir: () => lockDir, isPidAlive: (pid) => state.alive.has(pid), bootedAt: () => state.booted, now: () => Date.now(),
+    commandLine: async () => { state.probes++; return state.commandLine; },
+    supervisor: () => state.liveness ?? (state.up ? { state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: '', ageMs: 0 } : { state: 'never-started', file: 'x' }),
+    fetch: (async () => { if (state.down) throw new Error('ECONNREFUSED'); return new Response(JSON.stringify({ sprints: state.up })); }) as typeof fetch,
+  };
+  const lock = (name: string, pid = 4242) => { fs.mkdirSync(lockDir, { recursive: true }); fs.writeFileSync(path.join(lockDir, name), String(pid)); return path.join(lockDir, name); };
+  return { state, deps, lock, lockDir, check: createCloneUseCheck(deps) };
+}
+const age = (file: string, ms: number) => fs.utimesSync(file, new Date(Date.now() - ms), new Date(Date.now() - ms));
+const exports_ = () => commands.filter((c) => c === BEADS_COMMANDS.export).length;
+const answered = () => {
+  cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+  writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+};
+
+describe('a clone that a sprint uses', () => {
+  const LOCK = 'feat_x__backlog+oak.lock';
+
+  it.each<[string, (s: CloudBeadsSync) => void]>([
+    ['the periodic pull, a stale_generation answer (detect)', (s) => s.detect()],
+    ['a beads marker (hint)', (s) => { cloud.beadsSeq = 9; s.hint(9); }],
+  ])('%s: no bd command, no report', async (_n, trigger) => {
+    answered();
+    const u = sprints();
+    u.lock(LOCK);
+    const sync = makeSync({ cloneUse: u.check });
+    trigger(sync);
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual([]);
+    expect(cloud.reports).toEqual([]);
+    expect(logs.filter((l) => l.includes('a sprint uses the backlog clone'))).toHaveLength(1);
+    sync.stop();
+  });
+
+  it('a queued setup held by a sprint is not made up for: it runs from its start at the next pull', async () => {
+    const u = sprints();
+    const file = u.lock(LOCK);
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    expect([commands, cloud.reports]).toEqual([[], []]);
+    fs.rmSync(file);
+    await advance(sync, 20 * 60_000);
+    expect([commands, cloud.reports]).toEqual([[], []]);
+    sync.detect();
+    await advance(sync, 10);
+    expect(cloud.reports.map((r) => (r.beads as Record<string, unknown>).state)).toEqual(['checking-tools', 'pulling', 'uploading', 'ready']);
+    sync.stop();
+  });
+
+  it('a sprint that starts between two commands stops the next one', async () => {
+    answered();
+    const u = sprints();
+    const sync = makeSync({
+      cloneUse: u.check,
+      runOnMember: async (a: Agent, command: string) => { const r = await defaultRun(a, command); if (command === BEADS_COMMANDS.pull) u.lock(LOCK); return r; },
+    });
+    sync.detect();
+    await advance(sync, 10);
+    expect(commands).toEqual([BEADS_COMMANDS.version, BEADS_COMMANDS.pull]);
+    sync.stop();
+  });
+
+  it('of two clones only the one in use waits', async () => {
+    const other = { ...agent, id: 'local-2', friendlyName: 'second', workFolder: '/work/second', cloudMember: { id: 'm-two', deviceId: 'dev-1' } } as Agent;
+    cloud.projects = [project(), project({ projectId: 'p2', supervisorMemberId: 'm-two' })];
+    const u = sprints([agent, other]);
+    // The supervisor lists the sprint whose process holds the lock: only its members' clones wait.
+    u.lock(LOCK);
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['backlog', 'oak'] }];
+    const ran: string[] = [];
+    const sync = makeSync({ cloneUse: u.check, listAgents: () => [agent, other], runOnMember: async (a: Agent, command: string) => { ran.push(a.id); return defaultRun(a, command); } });
+    sync.detect();
+    await advance(sync, 10);
+    expect([...new Set(ran)]).toEqual(['local-2']);
+    sync.stop();
+  });
+});
+
+describe('after a sprint', () => {
+  it('nothing is made up for: no command until the next periodic pull, which pulls and exports', async () => {
+    answered();
+    const u = sprints();
+    const file = u.lock('feat_x__backlog+oak.lock');
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    fs.rmSync(file);
+    await advance(sync, 24 * 60 * 60_000);
+    expect(commands).toEqual([]);
+    expect(timers).toEqual([]);
+    sync.detect();
+    await advance(sync, 10);
+    expect(commands).toEqual([BEADS_COMMANDS.version, BEADS_COMMANDS.pull, BEADS_COMMANDS.export, BEADS_COMMANDS.tip]);
+    sync.stop();
+  });
+});
+
+describe('the time limit of an export', () => {
+  it('is a total limit of 60 seconds for the export only; a pull is never cut short', async () => {
+    answered();
+    const limits = new Map<string, number | undefined>();
+    const sync = makeSync({ runOnMember: async (a: Agent, command: string, _t: number, max?: number) => { limits.set(command, max); return defaultRun(a, command); } });
+    sync.detect();
+    await advance(sync, 10);
+    expect(limits.get(BEADS_COMMANDS.export)).toBe(60_000);
+    expect(limits.get(BEADS_COMMANDS.pull)).toBeUndefined();
+    const passed: unknown[][] = [];
+    const run = beadsMemberRunner(() => async (...args: unknown[]) => { passed.push(args.slice(1)); return { code: 0, stdout: '', stderr: '' }; });
+    await run(agent, 'bd export', 1000, 60_000);
+    await run(agent, 'bd dolt pull', 1000);
+    expect(passed).toEqual([[1000, 60_000], [1000]]);
+    // The command says its process id, so that the limit can end it over SSH too.
+    const sent: string[] = [];
+    const wrapped = beadsMemberRunner(() => async (command: string) => { sent.push(command); return { code: 0, stdout: '', stderr: '' }; });
+    await wrapped(agent, 'bd export', 1000, 60_000);
+    await wrapped(agent, 'bd dolt pull', 1000);
+    expect([sent[0].includes('FLEET_PID:'), sent[1].includes('FLEET_PID:')]).toEqual([true, false]);
+  });
+
+  it('the line with the process id is not part of the export', async () => {
+    const local = { ...agent, workFolder: tmp, os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    const run = beadsMemberRunner((a) => getStrategy(a).execCommand.bind(getStrategy(a)));
+    const r = await run(local, 'echo exported', 30_000, 30_000);
+    expect([r.code, r.stdout.trim()]).toEqual([0, 'exported']);
+  });
+});
+
+describe('whether a sprint uses a clone', () => {
+  it('a lock of a live sprint that names any member of the same folder', async () => {
+    const same = { ...agent, id: 'local-9', friendlyName: 'doer one', workFolder: '/work/backlog/' } as Agent;
+    for (const name of ['feat__a__doer_one.lock', 'b__x+local-9.lock', 'b__backlog.lock']) {
+      const u = sprints([agent, same]);
+      fs.rmSync(u.lockDir, { recursive: true, force: true });
+      expect(await u.check(agent)).toBe('free');
+      u.lock(name);
+      expect(await u.check(agent), name).toBe('in-use');
+    }
+    const u = sprints();
+    fs.rmSync(u.lockDir, { recursive: true, force: true });
+    u.lock('b__oak.lock');
+    u.lock('backlog__elm.lock');
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['oak'] }];
+    expect(await u.check(agent)).toBe('free');
+    // A sprint the supervisor does not list (command line) may name this member in its role map only.
+    u.state.up = [];
+    expect(await u.check(agent)).toBe('in-use');
+  });
+
+  it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {
+    const u = sprints();
+    const file = u.lock('b__backlog.lock', 999);
+    expect(await u.check(agent)).toBe('free');
+    u.lock('b__backlog.lock');
+    u.state.booted = Date.now() + 60_000;
+    expect(await u.check(agent)).toBe('free');
+    u.state.booted = 0;
+    fs.writeFileSync(file, '');
+    expect(await u.check(agent)).toBe('unknown');
+    age(file, 2 * LEFT_BEHIND_MS);
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the supervisor: a live sprint with the member; not running is no sprint; unreadable is unknown', async () => {
+    const u = sprints();
+    u.state.up = [{ live: false, status: 'succeeded', members: ['backlog'] }, { live: true, members: ['oak'] }];
+    expect(await u.check(agent)).toBe('free');
+    u.state.up.push({ live: true, members: ['backlog'] });
+    expect(await u.check(agent)).toBe('in-use');
+    u.state.up = [{ live: true }];
+    expect(await u.check(agent)).toBe('unknown');
+    u.state.down = true;
+    expect(await u.check(agent)).toBe('unknown');
+    u.state.liveness = { state: 'down', file: 'x', pid: 1, updatedAt: '', ageMs: 0, reason: 'pid-dead' };
+    expect(await u.check(agent)).toBe('free');
+    const record = path.join(tmp, 'supervisor.json');
+    fs.writeFileSync(record, '{');
+    u.state.liveness = { state: 'unreadable', file: record, reason: 'x' };
+    expect(await u.check(agent)).toBe('unknown');
+    age(record, 2 * LEFT_BEHIND_MS);
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the rows of the real supervisor: no port yet, ended, live, a dead process', async () => {
+    const ledger = createLedger({ filePath: path.join(tmp, 'ledger.json') });
+    await ledger.start();
+    let port: number | undefined;
+    let terminal: object | null = null;
+    const api = createSprintController({
+      ledger, history: { forSprint: () => [] }, spawner: { spawnSprint: () => { throw new Error('not here'); } }, listMembers: () => ({}), getBacklog: () => ({}),
+      resolvePort: () => port, hasTerminalState: () => terminal,
+    });
+    const u = sprints();
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async () => new Response(JSON.stringify(await api.listSprints()))) as typeof fetch });
+    u.state.up = [];
+    await ledger.claim('b', { members: ['backlog'], issueRoots: ['foo-1'], childPid: 4242 });
+    // After a restart of the supervisor: running, listed as not live and without a status.
+    expect((await api.listSprints()).sprints[0]).toMatchObject({ live: false, status: null, childPid: 4242 });
+    expect(await check(agent)).toBe('in-use');
+    port = 9100;
+    expect((await api.listSprints()).sprints[0]).toMatchObject({ live: true });
+    expect(await check(agent)).toBe('in-use');
+    terminal = { status: 'succeeded' };
+    expect(await check(agent)).toBe('free');
+    terminal = null;
+    port = undefined;
+    u.state.alive.clear();
+    expect(await check(agent)).toBe('free');
+    await ledger.release('b');
+    let later = 0;
+    const bounded = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later, fetch: (async () => new Response(JSON.stringify(await api.listSprints()))) as typeof fetch });
+    await ledger.claim('c', { members: ['backlog'], issueRoots: ['foo-2'] });
+    expect(await bounded(agent)).toBe('in-use');
+    later = RESERVATION_ALONE_MS + 1;
+    expect(await bounded(agent)).toBe('free');
+  });
+
+  it('unreadable lock folder or registry: unknown, and nothing runs until it can be told', async () => {
+    answered();
+    const u = sprints();
+    fs.writeFileSync(u.lockDir, 'not a folder');
+    expect(await u.check(agent)).toBe('unknown');
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect();
+    await advance(sync, 60 * 60_000);
+    expect(commands).toEqual([]);
+    fs.rmSync(u.lockDir);
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    expect(exports_()).toBe(1);
+    expect(await createCloneUseCheck({ ...u.deps, listAgents: () => { throw new Error('x'); } })(agent)).toBe('unknown');
+  });
+
+  it.each<[string | null, string]>([
+    ['node bin/cli.mjs --members backlog', 'in-use'],
+    ['apra-fleet workflow fleet-sprint', 'in-use'],
+    [null, 'in-use'],
+    ['C:/Windows/notepad.exe', 'free'],
+  ])('a lock whose live process runs %s: %s', async (commandLine, expected) => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    u.state.commandLine = commandLine;
+    expect(await u.check(agent)).toBe(expected);
+  });
+
+  it('the process of a sprint that the supervisor lists is not looked at', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['backlog'] }];
+    u.state.commandLine = 'C:/Windows/notepad.exe';
+    expect(await u.check(agent)).toBe('in-use');
+    expect(u.state.probes).toBe(0);
+  });
+
+  it('the process of another lock is looked at once in half an hour, and again after it died', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    let later = 0;
+    const check = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later });
+    for (let i = 0; i < 29; i++) { later = i * 60_000; expect(await check(agent)).toBe('in-use'); }
+    expect(u.state.probes).toBe(1);
+    later = 31 * 60_000;
+    await check(agent);
+    expect(u.state.probes).toBe(2);
+    u.state.alive.clear();
+    expect(await check(agent)).toBe('free');
+    u.state.alive.add(4242);
+    await check(agent);
+    expect(u.state.probes).toBe(3);
+  });
+
+  it('the real command line reader: this process, and null for a dead or invalid pid', async () => {
+    expect((await readCommandLine(process.pid))!.toLowerCase()).toContain('node');
+    expect(await readCommandLine(2147483646)).toBeNull();
+    expect(await readCommandLine(-1)).toBeNull();
+  }, 40_000);
+
+  it('one network share in two spellings is one clone', async () => {
+    const one = { ...agent, id: 'l1', friendlyName: 'one', workFolder: '\\\\Nas\\Work\\Shop' } as Agent;
+    const two = { ...agent, id: 'l2', friendlyName: 'two', workFolder: '//nas/work/shop/' } as Agent;
+    const u = sprints([one, two]);
+    u.lock('b__two.lock');
+    expect(await u.check(one)).toBe('in-use');
+  });
+
+  it('a reservation counts, for a day at most when nothing else shows the sprint', async () => {
+    const member = { ...agent, reservedBy: 'run-1' } as Agent;
+    const u = sprints([member]);
+    let later = 0;
+    const check = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later });
+    expect(await check(member)).toBe('in-use');
+    later = RESERVATION_ALONE_MS + 1;
+    expect(await check(member)).toBe('free');
+    member.reservedBy = 'run-2';
+    expect(await check(member)).toBe('in-use');
+  });
+});
+
+describe('a reservation that the supervisor does not list', () => {
+  const oak = { ...agent, id: 'local-oak', friendlyName: 'oak', workFolder: '/work/oak', reservedBy: 'run-1' } as Agent;
+  const other = { ...agent, id: 'local-elm', friendlyName: 'elm', workFolder: '/work/elm', unreservable: true } as Agent;
+  const backlog = { ...agent, unreservable: true } as Agent;
+
+  it('holds its member and the backlog clone, no other', async () => {
+    const u = sprints([backlog, oak, other]);
+    u.state.up = [];
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async (url: string) => new Response(JSON.stringify(url.endsWith('/api/health') ? { backlogMember: { name: 'backlog' } } : { sprints: [] }))) as unknown as typeof fetch });
+    expect(await check(oak)).toBe('in-use');
+    expect(await check(backlog)).toBe('in-use');
+    expect(await check(other)).toBe('free');
+  });
+});
+
+describe('the backlog member of the supervisor, which no sprint names', () => {
+  /** The real launch, ledger, routes and engine lock; only the spawned process and bd are fakes. */
+  async function supervised(unreservable: boolean) {
+    const oak = { ...agent, id: 'local-oak', friendlyName: 'oak', workFolder: '/work/oak', cloudMember: undefined } as Agent;
+    const u = sprints([{ ...agent, unreservable } as Agent, oak]);
+    const ledger = createLedger({ filePath: path.join(tmp, 'ledger.json') });
+    await ledger.start();
+    const history = createHistory({ filePath: path.join(tmp, 'history.jsonl') });
+    await history.start();
+    const backlogMember = { get: () => ({ status: 'ready', reason: null, member: { name: 'backlog' } }) };
+    const ended = new Set<string>();
+    const spawned: { pid: number; branch: string; members: string; roleMap: Record<string, string[]> }[] = [];
+    let pid = 5000;
+    const api = createSprintController({
+      ledger, history, backlogMember, getBacklog: () => ({}),
+      listMembers: () => ({ members: [{ name: 'backlog', unreservable: true }, { name: 'oak' }, { name: 'elm' }] }),
+      spawner: {
+        spawnSprint: async (o: any) => { spawned.push({ ...o, pid: ++pid }); return { pid, logPath: 'x' }; },
+        getLiveEntry: () => ({ port: 9100 }),
+      },
+      hasTerminalState: (id: string) => (ended.has(id) ? { status: 'succeeded' } : null),
+    });
+    const supervisor = createSupervisor({ backlogMember, logger: { log() {}, warn() {}, error() {} } });
+    registerSprintRoutes(supervisor, api);
+    u.state.up = [];
+    const fetchImpl = (async (url: string) => {
+      const res = { statusCode: 0, body: '', headersSent: false, writeHead(st: number) { this.statusCode = st; this.headersSent = true; }, setHeader() {}, end(b: string) { this.body = b; } };
+      await supervisor.handleRequest({ method: 'GET', url: new URL(url).pathname, headers: { host: '127.0.0.1:8787' }, on() { return this; } }, res);
+      return new Response(res.body, { status: res.statusCode });
+    }) as unknown as typeof fetch;
+    const check = createCloneUseCheck({ ...u.deps, fetch: fetchImpl });
+    const launch = async (member: string, issue: string) => {
+      const r = await api.launch({ issue, members: [member], branch: `feat/${issue}`, base: 'main' });
+      const child = spawned.at(-1)!;
+      u.state.alive.add(child.pid);
+      const lock = acquireSprintLock({ branch: child.branch, members: child.members.split(','), pid: child.pid, lockDir: u.lockDir });
+      return {
+        child,
+        end: async () => { lock.release(); ended.add(r.sprintId); u.state.alive.delete(child.pid); await ledger.release(r.sprintId); },
+      };
+    };
+    return { check, launch };
+  }
+
+  it.each([true, false])('sprint live: no bd command in its clone for any trigger; one ends while another runs: none; the last ends: the next pull (flag %s)', async (unreservable) => {
+    answered();
+    const { check, launch } = await supervised(unreservable);
+    const a = await launch('oak', 'foo-1');
+    // As the engine gets it: the backlog member in the role map, not in --members.
+    expect([a.child.roleMap.backlog, a.child.members]).toEqual([['backlog'], 'oak']);
+    const sync = makeSync({ cloneUse: check });
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    cloud.beadsSeq = 9;
+    sync.hint(9);
+    await advance(sync, 5 * 60_000);
+    expect(commands).toEqual([]);
+    const b = await launch('elm', 'foo-2');
+    await a.end();
+    sync.detect();
+    await advance(sync, 30 * 60_000);
+    expect(commands).toEqual([]);
+    await b.end();
+    await advance(sync, 30 * 60_000);
+    expect(commands).toEqual([]);
+    sync.detect();
+    await advance(sync, 10);
+    expect(exports_()).toBe(1);
+    expect(timers).toEqual([]);
+    sync.stop();
+  });
+
+});
+
+describe('the supervisor\'s health answer, for a sprint that does not name the clone', () => {
+  it.each<[string, () => Response, string]>([
+    ['can not be read', () => new Response('x', { status: 500 }), 'in-use'],
+    ['names no backlog member yet', () => new Response(JSON.stringify({ backlogMember: { name: null } })), 'in-use'],
+    ['names this clone', () => new Response(JSON.stringify({ backlogMember: { name: 'backlog' } })), 'in-use'],
+    ['names another', () => new Response(JSON.stringify({ backlogMember: { name: 'oak' } })), 'free'],
+    ['has no backlog member field', () => new Response('{}'), 'free'],
+  ])('%s: %s', async (_n, health, expected) => {
+    const u = sprints();
+    u.lock('b__elm.lock');
+    u.state.up = [];
+    const rows = [{ sprintId: 's1', live: true, childPid: 4242, members: ['elm'] }];
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async (url: string) => (url.endsWith('/api/health') ? health() : new Response(JSON.stringify({ sprints: rows })))) as unknown as typeof fetch });
+    expect(await check(agent)).toBe(expected);
+  });
+});
+
+describe('an export stopped at its limit', () => {
+  it('is recognised from what the real runner says when it stops a command', async () => {
+    answered();
+    const local = { ...agent, workFolder: os.tmpdir(), os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    const run = beadsMemberRunner((a) => getStrategy(a).execCommand.bind(getStrategy(a)));
+    const sync = makeSync({
+      // A real command that outlasts a real limit stands in for the export.
+      runOnMember: async (a: Agent, command: string) => (command === BEADS_COMMANDS.export ? run(local, 'sleep 20', 30_000, 1_000) : defaultRun(a, command)),
+    });
+    sync.detect();
+    await advance(sync, 10);
+    expect(logs.filter((l) => l.includes('did not finish within 60 seconds and was stopped'))).toHaveLength(1);
+    sync.stop();
+  }, 30_000);
+
+
+  it('is logged once a time and tried again after pauses that double, not every minute', async () => {
+    answered();
+    const stoppedAt: number[] = [];
+    let slow = true;
+    const sync = makeSync({
+      runOnMember: async (a: Agent, command: string) => {
+        if (command === BEADS_COMMANDS.export && slow) { commands.push(command); stoppedAt.push(clock); throw new Error('Command exceeded max total time of 60000ms'); }
+        return defaultRun(a, command);
+      },
+    });
+    // Asked every minute: no timer of its own tries again.
+    const periodic = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { sync.detect(); await advance(sync, 60_000); } };
+    await periodic(120);
+    expect(stoppedAt.map((t, i) => (i ? Math.round((t - stoppedAt[i - 1]) / 60_000) : 0)).slice(1, 4)).toEqual([5, 10, 20]);
+    expect(stoppedAt.length).toBeLessThan(8);
+    expect(logs.filter((l) => l.includes('did not finish within 60 seconds and was stopped'))).toHaveLength(stoppedAt.length);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'upload_failed' });
+    slow = false;
+    await periodic(6 * 60);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'ready' });
+    sync.stop();
   });
 });

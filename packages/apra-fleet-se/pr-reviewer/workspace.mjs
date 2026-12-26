@@ -164,6 +164,20 @@ export function layOutPullRequest({ repo, target, head, out }) {
 }
 
 /**
+ * How to start npx. On Windows it is a script that only a shell can start, so node runs its program. Both are
+ * looked up on PATH: in the packaged fleet this process is not node. Folders that are not absolute are left out.
+ */
+export function npxCommand({ platform = process.platform, env = process.env, exists = fs.existsSync } = {}) {
+    if (platform !== 'win32') return ['npx'];
+    const list = env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] ?? '';
+    const folders = list.split(';').map((f) => f.trim().replace(/^"(.*)"$/, '$1')).filter((f) => /^(?:[a-z]:[\\/]|\\\\)/i.test(f));
+    const find = (...name) => folders.map((f) => path.win32.join(f, ...name)).find((f) => exists(f));
+    const found = [find('node.exe'), find('node_modules', 'npm', 'bin', 'npx-cli.js')];
+    if (!found.every(Boolean)) throw new WorkspaceError('node and npm were not found on PATH; the code index needs them');
+    return found;
+}
+
+/**
  * What merging would do today: a trial merge in git's object store. No branch and no work folder changes.
  * @returns {null | { behind: number, conflicts: string[], merged: string, targetChanges: string, targetCommits: string }}
  *   null when the pull request already contains the whole target branch

@@ -26,7 +26,7 @@ const show = (data) => Object.entries(data).map(([k, v]) => `${k}:\n${typeof v =
 /** A prompt from our own words and folders, and what the pull request and other sessions wrote, marked as data. */
 export const promptOf = (task, places, material) => `${task}\n\n${show(places)}\n\n${wrapUntrustedBlock('the pull request and earlier steps of its review', show(material))}`;
 
-export function createSteps({ agent, ledger, readSession, limitMinutes, log = () => {}, now = Date.now, tier = 'premium' }) {
+export function createSteps({ agent, ledger, readSession, limitMinutes, log = () => {}, now = Date.now, tier = 'premium', concerns = [] }) {
     const start = now();
     const sessions = [];
     const secondsLeft = () => Math.floor(limitMinutes * 60 - (now() - start) / 1000);
@@ -60,15 +60,20 @@ export function createSteps({ agent, ledger, readSession, limitMinutes, log = ()
                 wrapUp, { label: `${label} (wrap-up)`, resume: id });
             if (ids.some((x) => x !== id)) throw new SessionError(`${label}: the wrap-up went to another session`);
         }
-        if (!ids.length) ledger.add(undefined, label);
-        for (const id of ids) ledger.add(id, label);
-        // Usually one. When a session was lost, the engine's repair answers from another new one: check them all.
         let session;
-        for (const id of ids) {
-            session = await readSession(member, id, answers);
-            assertNewSession(session, begunAt, label);
-            const used = forbiddenCalls(session);
-            if (used.length) throw new SessionError(`${label}: the member can use tools that a reviewer must not have: ${used.join(', ')}`);
+        try {
+            if (!ids.length) ledger.add(undefined, label);
+            for (const id of ids) ledger.add(id, label);
+            // Usually one. When a session was lost, the engine's repair answers from another new one: check them all.
+            for (const id of ids) {
+                session = await readSession(member, id, answers);
+                assertNewSession(session, begunAt, label);
+                const used = forbiddenCalls(session);
+                if (used.length) throw new SessionError(`${label}: the member can use tools that a reviewer must not have: ${used.join(', ')}`);
+            }
+        } catch (err) {
+            concerns.push(...(result?.safety?.concerns ?? [])); // the answer is not used, but people should look at what it warned of
+            throw err;
         }
         const minutes = Number(((now() - begunAt) / 60000).toFixed(1));
         sessions.push({ label, member, id: ids.at(-1), model, minutes, cutShort, tools: toolSummary(session) });

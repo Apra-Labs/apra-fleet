@@ -4,11 +4,14 @@
  * state row and run file (schema fleet-sprint-view/1) out. No file, no
  * request, no timer: cloud-sprint-sync.ts does those.
  *
- * What never leaves this module: prompts, replies, notes, command text,
- * command output, log lines, error messages, pause texts, item descriptions,
- * folders. Texts that do leave (names, item titles, questions for a person)
- * go through cleanText. Which single item of a streak is worked on is never
- * told: see itemRows.
+ * What never leaves this module: prompts, command text, command output, log
+ * lines, error messages, pause texts, item descriptions, folders, and the
+ * replies and notes of every step but one. The exception is the final review:
+ * its notes, its reopen reasons, the titles of the items it asks for and its
+ * merge assessment leave in the run file (see finalReviewOf), never in the
+ * state row. Every text that leaves (those, names, item titles, questions for
+ * a person) goes through cleanText. Which single item of a streak is worked on
+ * is never told: see itemRows.
  *
  * A field the engine does not record is left out or null ("not recorded").
  */
@@ -22,6 +25,11 @@ export const MAX_RUN_RAW_BYTES = 8 * 1024 * 1024;
 export const MAX_LIST = 5000;
 export const MAX_TITLE = 300;
 export const MAX_REASON = 900;
+export const MAX_FINAL_NOTES = 8000;
+export const MAX_FINAL_TEXT = 500;
+export const MAX_FINAL_LIST = 50;
+/** The most of one text that is looked at. */
+const MAX_SCANNED = 20_000;
 const MAX_NAME = 200;
 const REDACTED = '[redacted]';
 /** Shorter secret values are not replaced by value (they would mangle ordinary text). */
@@ -58,10 +66,20 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function prepareClean(secretValues: readonly string[], user: string | null): CleanContext {
   return {
     // Once for all texts: working out the forms again for each title takes long on a large backlog.
-    secrets: knownSecretForms(secretValues.filter((s) => typeof s === 'string' && s.length >= MIN_SECRET_LENGTH)),
+    secrets: knownSecretForms(secretValues.flatMap(lineEndVariants)),
     user: user && user.length >= 3 ? user : null,
     done: new Map(),
   };
+}
+
+const withLf = (s: string) => s.replace(/\r\n?/g, '\n');
+
+/** A secret as a text may quote it: with either line ends, and without the line breaks around it. */
+function lineEndVariants(secret: string): string[] {
+  if (typeof secret !== 'string') return [];
+  const lf = withLf(secret);
+  const all = [secret, lf, lf.replace(/\n/g, '\r\n'), lf.trim(), lf.trim().replace(/\n/g, '\r\n')];
+  return [...new Set(all)].filter((s) => s.length >= MIN_SECRET_LENGTH);
 }
 
 /** Cuts between two characters, never inside a surrogate pair. */
@@ -77,16 +95,38 @@ export function cut(s: string, max: number): string {
  * passwords, e-mail addresses, home folders, the OS user's name and private
  * addresses are replaced; control characters become spaces; then it is cut.
  */
-export function cleanText(v: unknown, ctx: CleanContext, max: number): string | null {
+export function cleanText(v: unknown, ctx: CleanContext, max: number, opts: CleanOptions = {}): string | null {
   if (typeof v !== 'string' || v.length === 0) return null;
-  const key = `${max}|${v}`;
+  const key = `${max}|${opts.lines ? 'l' : ''}${opts.paths ? 'p' : ''}|${v}`;
   const known = ctx.done.get(key);
   if (known !== undefined) return known;
   if (ctx.done.size >= 20_000) ctx.done.clear();
-  const out = cleaned(v, ctx, max);
+  const out = cleaned(v, ctx, max, opts);
   ctx.done.set(key, out);
   return out;
 }
+
+export interface CleanOptions {
+  /** Keeps line breaks (\n); every other control character still becomes a space. */
+  lines?: boolean;
+  /** Also replaces absolute paths outside the home folders (drive letters, network shares, system roots). */
+  paths?: boolean;
+}
+
+/** A folder name in a path; a name with spaces (at most four words) counts when a separator follows it. */
+const PATH_NAME = '[^\\\\/\\s"\'`<>|:*?,;()\\[\\]{}]+';
+const PATH_FOLDERS = `(?:${PATH_NAME}(?: ${PATH_NAME}){0,3}[\\\\/]+)*`;
+/** After a drive or a share, the last name goes on over words that start a capital (C:\\Users\\Jane Doe); a file name with an extension ends it. */
+const LAST_WORDS = `(?:(?<!\\.[A-Za-z0-9]{1,5})(?: [A-Z0-9]${PATH_NAME.slice(0, -1)}*)){0,3}`;
+const LOCAL_PATH = new RegExp(
+  // C:\..., \\server\share\..., /c/... (Git Bash), /opt/..., ~/..., $HOME/... and %VAR%\...; a repository path (src/a.ts) and a route (/api/x) stay.
+  // A file: URL goes whole, and so does a drive or share path with the words of its last name.
+  `(?<![A-Za-z])file:/{2,}(?:[A-Za-z]:[\\\\/]*)?${PATH_FOLDERS}(?:${PATH_NAME})?`
+  + `|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+|(?<![\\\\\\w])\\\\\\\\(?=\\w))${PATH_FOLDERS}(?:${PATH_NAME}${LAST_WORDS})?`
+  + `|(?:(?<![\\w.:/-])(?:/[A-Za-z])?/(?:home|Users|root|opt|tmp|var|etc|srv|usr|mnt|media|private|Volumes|data|workspaces?|builds?|runner|Library|Applications|app|__w|nix|code|projects)/|(?<![\\w.:/-])/[a-z]/(?=[^/\\s])|(?<![\\w/])~[\\\\/]+|(?:%[A-Za-z_]+%|\\$\\{?HOME\\}?)[\\\\/]+)`
+  + `${PATH_FOLDERS}(?:${PATH_NAME})?`,
+  'g',
+);
 
 /** From this length on, "..." at the end is taken for a cut and not for the writer's own. */
 const CUT_TEXT_MIN = 200;
@@ -103,6 +143,15 @@ function replaceSecrets(text: string, forms: string[]): string {
       if (text.startsWith(f.slice(0, n), end - n)) { hits.push([end - n, end]); break; }
     }
   }
+  // A secret of one line that the writer broke over lines: looked for without the breaks.
+  if (text.includes('\n')) {
+    const at: number[] = [];
+    for (let i = 0; i < text.length; i++) if (text[i] !== '\n') at.push(i);
+    const flat = text.replace(/\n/g, '');
+    for (const f of forms) {
+      for (let i = flat.indexOf(f); i >= 0; i = flat.indexOf(f, i + 1)) hits.push([at[i], at[i + f.length - 1] + 1]);
+    }
+  }
   if (hits.length === 0) return text;
   // By place, so that a short secret inside a longer one never leaves the rest of the longer.
   hits.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
@@ -116,13 +165,18 @@ function replaceSecrets(text: string, forms: string[]): string {
   return out + text.slice(from);
 }
 
-function cleaned(v: string, ctx: CleanContext, max: number): string | null {
-  // Far over any limit: the tail can never be sent, so it is not scanned.
-  let s = replaceSecrets(v.length > 20_000 ? v.slice(0, 20_000) : v, ctx.secrets);
+function cleaned(v: string, ctx: CleanContext, max: number, opts: CleanOptions): string | null {
+  // Far over any limit: the tail can never be sent, so it is not scanned. The
+  // multi-line texts have their secrets replaced in the whole text first.
+  // Secrets and text are compared with the same line ends.
+  let s = opts.lines
+    ? replaceSecrets(withLf(v), ctx.secrets).slice(0, MAX_SCANNED)
+    : replaceSecrets(withLf(v.length > MAX_SCANNED ? v.slice(0, MAX_SCANNED) : v), ctx.secrets);
   // The engine cuts long texts at 400 characters. The last word may be the
   // beginning of a secret or of a token that is not recognised any more.
   if (s.length >= CUT_TEXT_MIN && s.endsWith('...') && !s.endsWith(`${REDACTED}...`)) s = s.replace(/\S+$/, '...');
   s = redactTokenShapes(s, REDACTED);
+  if (opts.paths) s = s.replace(LOCAL_PATH, '[path]');
   s = s
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, REDACTED)
     .replace(/([a-z][a-z0-9+.-]{0,20}:\/\/)[^\s/@]{1,500}@/gi, `$1${REDACTED}@`)
@@ -133,7 +187,8 @@ function cleaned(v: string, ctx: CleanContext, max: number): string | null {
     .replace(/\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254)\.\d{1,3}(?:\.\d{1,3})?\b/g, '[address]')
     .replace(/\bf[cd][0-9a-f]{2}:[0-9a-f:]{2,}/gi, '[address]');
   if (ctx.user) s = s.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRe(ctx.user)}(?![A-Za-z0-9])`, 'gi'), '[user]');
-  s = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim();
+  const controls = opts.lines ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g : /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+  s = s.replace(controls, ' ').trim();
   return s ? cut(s, max) : null;
 }
 
@@ -194,6 +249,7 @@ export interface RunContent {
   steps: RunStep[];
   items: RunItem[];
   activity: RunActivity[];
+  finalReview?: RunFinalReview;
   questions: { id: string; item: string | null; question: string; options: string[]; recommendation: string | null; raisedAt: string; answer: string | null }[];
   problems: { step: string | null; at: string; kind: string; text: string }[];
   details: {
@@ -207,7 +263,65 @@ export interface RunContent {
   };
 }
 
-/** What a finished prompt's reply says, reduced to words of a fixed list and item ids: the only thing kept of a reply. */
+export type MergeAssessmentKey = 'value' | 'risk' | 'defaultPathChanges' | 'blastRadius' | 'upgradeImpact' | 'proof' | 'recommendation' | 'reason';
+
+/** What the final review of a run said, cleaned. */
+export interface RunFinalReview {
+  /** The engine's verdict; null when the sprint ended before there was one. */
+  result: 'approved' | 'failed' | null;
+  at: string;
+  notes: string | null;
+  reopened: { item: string | null; reason: string }[];
+  newItems: { title: string; priority: number | null }[];
+  mergeAssessment?: Partial<Record<MergeAssessmentKey, string>>;
+  /** The engine made the verdict without an answer of a reviewer. */
+  made?: 'engine';
+  /** A fixed sentence: why the engine failed a sprint that the reviewer passed, or that no result was decided. */
+  forced?: string;
+  truncated?: true;
+}
+
+/** The engine's record of its final verdict (extension "finalReview"): codes only. */
+const FORCED_SENTENCES: Record<string, string> = {
+  deploy: 'The engine marked the sprint failed because the last deployment did not succeed',
+  'verify-block': 'The engine marked the sprint failed because a needed verification could not run',
+  'carry-over': 'The engine marked the sprint failed because work at or above the goal priority was carried over',
+  'verify-carry-over': 'The engine marked the sprint failed because items still waiting for verification were carried over',
+  'red-build': 'The engine marked the sprint failed because the integration test was skipped after a failing build',
+  'open-work': 'The engine marked the sprint failed because work at or above the goal priority is still open',
+};
+export const FORCED_OTHER = 'The engine marked the sprint failed although the final review passed it';
+/** The reviewer answered, the sprint ended, and the engine never recorded a final verdict. */
+export const FORCED_UNDECIDED = 'The sprint ended before the result of the final review was decided';
+
+/** Why a sprint ended without a pull request (extension "publishPr", or the run's result). */
+export const PR_SKIPPED_SENTENCES: Readonly<Record<string, string>> = Object.freeze({
+  host: "The repository's host cannot open a pull request",
+  remote: "The repository's remote could not be read, so no pull request was opened",
+  push: 'The branch could not be pushed, so no pull request was opened',
+  'no-service': 'No service to open a pull request was available',
+  'no-credential': 'No credential to open a pull request is deployed',
+  auth: "The pull request was not opened because signing in to the repository's host failed",
+  response: "The repository's host gave an answer that could not be confirmed as a pull request",
+  'create-failed': 'Opening the pull request failed, so whether one exists is not known',
+});
+export const PR_SKIPPED_OTHER = 'Whether a pull request was opened is not known';
+/** The codes after which it is certain that the publish step opened no pull request; after any other one may exist. */
+const PR_NOT_OPENED: ReadonlySet<string> = new Set(['host', 'remote', 'push', 'no-service', 'no-credential', 'auth']);
+
+/** The texts of a final review's reply, uncleaned: held in memory only. */
+export interface FinalReply {
+  verdict: 'PASS' | 'FAIL';
+  notes: string | null;
+  reopened: { id: string; reason: string }[];
+  newItems: { title: string; priority: number | null }[];
+  assessment: Partial<Record<MergeAssessmentKey, string>>;
+}
+
+/**
+ * What a finished prompt's reply says, reduced to words of a fixed list and
+ * item ids. Only the final review's reply also keeps texts (`final`).
+ */
 export interface ReplyFacts {
   role: string | null;
   outcome: string;
@@ -217,6 +331,7 @@ export interface ReplyFacts {
   sentBack: string[];
   reasons: RunReason[];
   length: number;
+  final?: FinalReply;
 }
 
 /** Everything the two pieces are built from. */
@@ -334,27 +449,84 @@ function roleOf(kind: string, label: string, facts: ReplyFacts | undefined, plan
 }
 
 /**
- * The facts of one reply. A reply that is not one of the known shapes is
- * "done". Only words of a fixed list, counts and ids of items are taken, and
- * each reason is a fixed sentence: the reply's own sentences (notes, findings,
- * details) are answer text and stay on the device.
+ * What one verdict or status word of a reply means; null for a word that is not
+ * known (every word of the engine's contracts is). `kind` is the step the reply
+ * belongs to: PASS approves in the final review and is "done" in a test step.
+ * `step` is the step result the word decides, when it decides one.
  */
-export function replyFacts(output: string): ReplyFacts {
+export function replyWord(word: unknown, kind: string | null): { outcome: string; step: RunStep['result'] } | null {
+  switch (word) {
+    case 'APPROVED': return { outcome: 'approved', step: 'approved' };
+    case 'CHANGES_NEEDED': return { outcome: 'sent_back', step: 'sent_back' };
+    case 'NEEDS-DECISION': return { outcome: 'needs_answer', step: null };
+    case 'BLOCKED': return { outcome: 'blocked', step: null };
+    case 'INCONCLUSIVE': return { outcome: 'part_not_run', step: 'part_not_run' };
+    case 'PASS': return kind === 'final-review' ? { outcome: 'approved', step: 'approved' } : { outcome: 'done', step: 'done' };
+    case 'FAIL':
+    case 'FAILED': return { outcome: 'failed', step: 'failed' };
+    case 'OK':
+    case 'VERIFY': return { outcome: 'done', step: null };
+    // The words of a CI check, which is no step of its own: they decide no step.
+    case 'green': return { outcome: 'done', step: null };
+    case 'red': return { outcome: 'failed', step: null };
+    case 'pending':
+    case 'not_configured': return { outcome: 'part_not_run', step: null };
+    default: return null;
+  }
+}
+
+const PRIORITY_WORD_RE = /^\s*[Pp]?([0-4])\s*$/;
+const MERGE_KEYS: readonly [string, MergeAssessmentKey][] = [
+  ['value', 'value'], ['risk', 'risk'], ['default_path_changes', 'defaultPathChanges'], ['blast_radius', 'blastRadius'],
+  ['upgrade_impact', 'upgradeImpact'], ['proof', 'proof'], ['recommendation', 'recommendation'], ['reason', 'reason'],
+];
+const RECOMMENDATIONS = new Set(['merge', 'merge_after_proof', 'do_not_merge']);
+
+/** The final review's own answer (the engine's "finalVerdict" contract). */
+function finalReplyOf(r: Obj): FinalReply {
+  const assessment: FinalReply['assessment'] = {};
+  const ma = obj(r.merge_assessment);
+  for (const [from, to] of MERGE_KEYS) {
+    const v = str(ma[from]);
+    if (v && v.trim() && (to !== 'recommendation' || RECOMMENDATIONS.has(v))) assessment[to] = v;
+  }
+  return {
+    verdict: r.verdict as 'PASS' | 'FAIL',
+    notes: str(r.notes),
+    reopened: objs(r.reopenIds).flatMap((x) => (str(x.id) ? [{ id: String(x.id), reason: str(x.reason) ?? '' }] : [])),
+    newItems: objs(r.newTasks).flatMap((x) => {
+      const m = PRIORITY_WORD_RE.exec(String(x.priority));
+      return str(x.title) ? [{ title: String(x.title), priority: m ? Number(m[1]) : null }] : [];
+    }),
+    assessment,
+  };
+}
+
+/**
+ * The facts of one reply of the step `kind`. A reply that is not one of the
+ * known shapes is "done". Only words of a fixed list, counts and ids of items
+ * are taken, and each reason is a fixed sentence: the reply's own sentences
+ * (notes, findings, details) are answer text and stay on the device. The
+ * final review is the one exception: its texts are kept, for finalReviewOf.
+ */
+export function replyFacts(output: string, kind: string | null = null): ReplyFacts {
   const out: ReplyFacts = { role: null, outcome: 'done', step: null, sentBack: [], reasons: [], length: output.length };
   let r: Obj;
   try { r = obj(JSON.parse(output)); } catch { return out; }
   if (typeof r.verdict === 'string' && (Array.isArray(r.findings) || Array.isArray(r.taskAssignments))) out.role = 'plan-reviewer';
   else if (Array.isArray(r.taskIds) || Array.isArray(r.featureIds)) out.role = 'planner';
-  const word = r.verdict ?? r.status;
-  if (word === 'APPROVED') { out.outcome = 'approved'; out.step = 'approved'; }
-  else if (word === 'CHANGES_NEEDED') { out.outcome = 'sent_back'; out.step = 'sent_back'; }
-  else if (word === 'NEEDS-DECISION') out.outcome = 'needs_answer';
-  else if (word === 'BLOCKED') out.outcome = 'blocked';
-  else if (word === 'INCONCLUSIVE') { out.outcome = 'part_not_run'; out.step = 'part_not_run'; }
-  else if (r.deployed === false || r.passed === false) { out.outcome = 'failed'; out.step = 'failed'; }
-  else if (r.deployed === true || r.passed === true) out.step = 'done';
-  out.sentBack = strings(r.reopenIds);
+  const word = replyWord(r.verdict ?? r.status, kind);
+  // A test report that says it did not pass is never "done", whatever its word says.
+  const notPassed = r.deployed === false || r.passed === false;
+  if (word) { out.outcome = word.outcome; out.step = word.step; }
+  if (!word || word.outcome === 'done') {
+    if (notPassed) { out.outcome = 'failed'; out.step = 'failed'; }
+    else if (r.deployed === true || r.passed === true) out.step = 'done';
+  }
+  // A review names plain ids, the final review {id, reason} rows.
+  out.sentBack = list(r.reopenIds).map((x) => str(isObj(x) ? x.id : x)).filter((x): x is string => x !== null);
   out.reasons = reasonsOf(r, out);
+  if (kind === 'final-review' && (r.verdict === 'PASS' || r.verdict === 'FAIL') && r.passed === undefined) out.final = finalReplyOf(r);
   return out;
 }
 
@@ -470,7 +642,7 @@ function tokensOf(u: Obj): RunActivity['tokens'] {
 /** A label without its repair or resume mark: the rows of one prompt share it. It can hold prompt text and is never sent. */
 const baseLabel = (l: string) => l.replace(/ \[schema repair \d+\/\d+\]$/, '').replace(/ \(resume[^)]*\)$/, '');
 
-function activityRows(input: SprintInput, b: Built, over: boolean): RunActivity[] {
+function activityRows(input: SprintInput, b: Built, over: boolean, final: FinalOutcome | null): RunActivity[] {
   const nameOf = new Map(b.beads.map((x) => [String(x.id), str(obj(x.metadata).streak)]));
   const known = new Set(nameOf.keys());
   const rows: { row: RunActivity; key: string }[] = [];
@@ -499,7 +671,10 @@ function activityRows(input: SprintInput, b: Built, over: boolean): RunActivity[
         startedAt,
         ms: waiting ? null : count(a.duration),
         ok,
-        outcome: waiting ? null : ok ? facts?.outcome ?? 'done' : 'failed',
+        // The final review shows what the engine made of it, not only what the reviewer said.
+        outcome: waiting ? null : !ok ? 'failed'
+          : p.kind === 'final-review' && facts?.final ? (a === final?.activity ? final.result : null)
+            : facts?.outcome ?? 'done',
         asked: 1,
         costUsd: cost,
         tokens: tokensOf(obj(a.usage)),
@@ -525,19 +700,132 @@ function activityRows(input: SprintInput, b: Built, over: boolean): RunActivity[
   return rows.slice(-MAX_LIST).map((r) => r.row);
 }
 
-const REVIEW_STEPS = new Set(['plan', 'replan', 'review', 're-review', 'final-review']);
+/** The steps whose result is an answer: without one that was read there is none. */
+const ANSWER_STEPS = new Set(['plan', 'replan', 'review', 're-review', 'final-review', 'integ-test', 'regression-test', 'deploy']);
 
-function stepRows(b: Built, input: SprintInput): RunStep[] {
-  return b.phases.slice(-MAX_LIST).map((p) => {
+interface FinalOutcome {
+  /** The newest final review step. */
+  phase: Phase;
+  /** The activity that answered, when its reply was read. */
+  activity: Obj | null;
+  reply: FinalReply | null;
+  /** What the engine made of it; null while that is not known. */
+  result: RunFinalReview['result'] | null;
+  made: boolean;
+  forced: string | null;
+  at: string | null;
+  /** The engine recorded its verdict: the final review returned. */
+  recorded: boolean;
+}
+
+/**
+ * The newest final review of the run and the verdict the engine ended with,
+ * which its gates can turn against the reviewer's. The engine records it
+ * (extension "finalReview"); without that record it is the ended run's verdict.
+ */
+function finalOutcomeOf(input: SprintInput, b: Built, over: boolean): FinalOutcome | null {
+  const phase = [...b.phases].reverse().find((p) => p.kind === 'final-review');
+  if (!phase) return null;
+  const activity = [...phase.events].reverse().find((a) => a.type === 'agent' && !!input.replies.get(String(a.id))?.final) ?? null;
+  const reply = activity ? input.replies.get(String(activity.id))?.final ?? null : null;
+  const record = obj(obj(input.run.extensions).finalReview);
+  const recorded = record.verdict === 'PASS' || record.verdict === 'FAIL' ? record.verdict : null;
+  const ended = over ? obj(obj(input.run.extensions).terminal).verdict ?? obj(input.run.result).verdict : null;
+  // Only the engine decides: a reviewer's PASS alone says nothing about the gates that follow it.
+  const verdict = recorded ?? (ended === 'PASS' || ended === 'FAIL' ? ended : null);
+  const made = record.made === 'engine';
+  const forced = verdict === 'FAIL' && !made && (typeof record.forcedBy === 'string' || reply?.verdict === 'PASS')
+    ? FORCED_SENTENCES[String(record.forcedBy)] ?? FORCED_OTHER
+    : verdict === null && over && reply ? FORCED_UNDECIDED : null;
+  const startMs = activity ? Date.parse(iso(activity.startTime) ?? '') : NaN;
+  const answeredAt = iso(startMs + (count(activity?.duration) ?? 0));
+  return {
+    phase, activity, reply, made, forced, recorded: recorded !== null,
+    result: verdict === null ? null : verdict === 'PASS' ? 'approved' : 'failed',
+    at: (made ? null : answeredAt) ?? iso(record.at) ?? phase.endedAt ?? phase.startedAt,
+  };
+}
+
+/** The run file's `finalReview`, or undefined while the engine's verdict or the reviewer's answer is not known. */
+function finalReviewOf(input: SprintInput, f: FinalOutcome | null, known: ReadonlySet<string>): RunFinalReview | undefined {
+  if (!f?.at || (!f.result && !f.forced) || (!f.made && !f.reply)) return undefined;
+  if (f.made && f.result) return { result: f.result, at: f.at, notes: null, reopened: [], newItems: [], made: 'engine' };
+  const reply = f.reply!;
+  let truncated = false;
+  const text = (v: string, max: number, lines = false): string | null => {
+    const s = cleanText(v, input.clean, MAX_SCANNED, { lines, paths: true });
+    if (v.length > MAX_SCANNED || (s !== null && s.length > max)) truncated = true;
+    return s === null ? null : cut(s, max);
+  };
+  const some = <T>(rows: T[]): T[] => {
+    if (rows.length > MAX_FINAL_LIST) truncated = true;
+    return rows.slice(0, MAX_FINAL_LIST);
+  };
+  const assessment: NonNullable<RunFinalReview['mergeAssessment']> = {};
+  for (const [, key] of MERGE_KEYS) {
+    const v = reply.assessment[key];
+    // The reviewer's recommendation is never rewritten. It is left out when it
+    // does not belong to the result: the engine forced the failure, or the
+    // reviewer failed the sprint and still recommended merging it.
+    if (key === 'recommendation' && (f.forced || (f.result === 'failed' && v === 'merge'))) continue;
+    if (v !== undefined) assessment[key] = key === 'recommendation' ? v : text(v, MAX_FINAL_TEXT) ?? undefined;
+  }
+  const out: RunFinalReview = {
+    result: f.result,
+    at: f.at,
+    notes: reply.notes === null ? null : text(reply.notes, MAX_FINAL_NOTES, true),
+    reopened: some(reply.reopened).map((x) => ({ item: known.has(x.id) ? x.id : null, reason: text(x.reason, MAX_FINAL_TEXT) ?? '' })),
+    newItems: some(reply.newItems).flatMap((x) => {
+      const title = text(x.title, MAX_FINAL_TEXT);
+      return title === null ? [] : [{ title, priority: x.priority }];
+    }),
+    ...(Object.keys(assessment).length > 0 ? { mergeAssessment: assessment } : {}),
+    ...(f.forced ? { forced: f.forced } : {}),
+  };
+  return truncated ? { ...out, truncated: true } : out;
+}
+
+/**
+ * Why the run ended its publish step without a confirmed pull request: the
+ * sentence and whether it is certain that none was opened, or null when it
+ * opened or updated one, or nothing says that it did not.
+ */
+function prSkippedOf(run: Obj): { text: string; none: boolean } | null {
+  const result = obj(run.result);
+  const reason = obj(result.prSkipped).reason;
+  const code = str(obj(obj(run.extensions).publishPr).skipped)
+    ?? (result.pushed === false ? 'push' : typeof reason === 'string' ? (reason === 'auth-failure' ? 'auth' : reason === 'pr-response-unmapped' ? 'response' : 'other') : null);
+  return code === null ? null : { text: PR_SKIPPED_SENTENCES[code] ?? PR_SKIPPED_OTHER, none: PR_NOT_OPENED.has(code) };
+}
+
+function stepRows(b: Built, input: SprintInput, final: FinalOutcome | null, over: boolean): RunStep[] {
+  const skipped = prSkippedOf(input.run);
+  // A run that ended in the publish step (a failed create, an abort) records no `pushed`.
+  const unpublished = over && obj(input.run.result).pushed !== true;
+  // A catch-up review splits the final review's phase: the part before it has no prompt and is no step.
+  const split = (p: Built['phases'][number], i: number): boolean => p.kind === 'final-review' && !!p.endedAt
+    && !p.events.some((a) => a.type === 'agent' || a.success === false) && b.phases.slice(i + 1).some((q) => q.kind === p.kind);
+  return b.phases.filter((p, i) => !split(p, i)).slice(-MAX_LIST).map((p) => {
     let result: RunStep['result'] = null;
     if (p.endedAt) {
       const agents = p.events.filter((a) => a.type === 'agent' && a.duration !== undefined);
       const last = agents[agents.length - 1];
-      const facts = [...agents].reverse().map((a) => input.replies.get(String(a.id))).find((f) => f?.step);
+      // In the final review only the final reviewer's own answer counts, not a catch-up review's.
+      const facts = [...agents].reverse().map((a) => input.replies.get(String(a.id))).find((f) => f?.step && (p.kind !== 'final-review' || f.final));
       if (last && last.success !== true) result = 'failed';
-      else if (facts?.step) result = facts.step;
-      // A review whose verdict was not read says nothing rather than "done".
-      else result = REVIEW_STEPS.has(p.kind) && agents.length ? null : 'done';
+      // What the final reviewer answered is not the sprint's result: that is the engine's, below.
+      else if (facts?.step) result = p.kind === 'final-review' ? null : facts.step;
+      else result = ANSWER_STEPS.has(p.kind) ? null : 'done';
+      // A prompt that is still open may yet object.
+      const open = p.events.some((a) => a.type === 'agent' && a.duration === undefined);
+      if (open && ANSWER_STEPS.has(p.kind) && (result === 'done' || result === 'approved')) result = null;
+      // The engine's own record, or the final reviewer's answer; an ended run's verdict alone is neither.
+      if (p === final?.phase && final.result && (final.recorded || final.activity)) result = final.result;
+      else if (p === final?.phase && final.forced === FORCED_UNDECIDED) result = null;
+      if (p.kind === 'publish-pr' && result === 'done') {
+        if (skipped) result = skipped.none ? 'part_not_run' : null;
+        else if (unpublished) result = null;
+      }
     }
     return { id: p.id, kind: p.kind, cycle: p.cycle, round: p.round, startedAt: p.startedAt, endedAt: p.endedAt, result };
   });
@@ -564,12 +852,17 @@ function questionRows(input: SprintInput): RunContent['questions'] {
 
 function problemRows(input: SprintInput, b: Built): RunContent['problems'] {
   const out: RunContent['problems'] = [];
-  for (const p of b.phases) for (const a of p.events) {
+  const skipped = prSkippedOf(input.run);
+  for (const p of b.phases) {
+    // First of its step: the console shows the first problem of a step as its reason.
+    if (skipped && p.kind === 'publish-pr' && p.endedAt) out.push({ step: p.id, at: p.endedAt, kind: 'pull_request', text: skipped.text });
+    for (const a of p.events) {
     if (a.success !== false || a.failSoft === true || a.cancelled === true) continue;
     if (a.type !== 'agent' && a.type !== 'command') continue;
     const at = iso(Number(a.startTime) + (count(a.duration) ?? 0)) ?? p.startedAt;
     const member = cleanText(a.member, input.clean, MAX_NAME);
     out.push({ step: p.id, at, kind: a.type === 'agent' ? 'prompt' : 'command', text: `A ${a.type === 'agent' ? 'prompt' : 'command'} failed${member ? ` on ${member}` : ''}` });
+    }
   }
   return out.slice(-MAX_LIST);
 }
@@ -627,7 +920,7 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
 
   const decisions = obj(ext.decisions);
   // The newest review of a running sprint decides what is marked as sent back.
-  const lastReview = [...phases].reverse().flatMap((p) => [...p.events].reverse()).map((a) => input.replies.get(String(a.id))).find((f) => f?.step === 'approved' || f?.step === 'sent_back');
+  const lastReview = [...phases].reverse().flatMap((p) => [...p.events].reverse()).map((a) => input.replies.get(String(a.id))).find((f) => f?.step === 'approved' || f?.step === 'sent_back' || f?.final);
   const items = itemRows(input, b, {
     sentBack: new Set(lastReview?.sentBack ?? []),
     needsAnswer: new Set(over ? [] : objs(decisions.pending).map((d) => String(d.beadId))),
@@ -636,6 +929,8 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
   const counting = items.filter((i) => i.counts);
   const counts = { done: counting.filter((i) => i.state === 'done').length, total: counting.length };
   const questions = questionRows(input);
+  const final = finalOutcomeOf(input, b, over);
+  const finalReview = finalReviewOf(input, final, new Set(beads.map((x) => String(x.id))));
   const args = obj(ext['sprint-args']);
   const terminal = obj(ext.terminal);
   const result = obj(run.result);
@@ -682,9 +977,10 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
       viewId: input.viewId,
       truncated: false,
       counts,
-      steps: stepRows(b, input),
+      steps: stepRows(b, input, final, over),
       items,
-      activity: activityRows(input, b, over),
+      activity: activityRows(input, b, over, final),
+      ...(finalReview ? { finalReview } : {}),
       questions,
       problems: problemRows(input, b),
       details: detailsOf(input, reason),
@@ -693,10 +989,10 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
 }
 
 /** The finished prompts of a run whose reply can be read. */
-export function finishedPrompts(run: Obj): { id: string; output: string | null }[] {
-  return phasesOf(run).flatMap((p) => p.events)
+export function finishedPrompts(run: Obj): { id: string; kind: string; output: string | null }[] {
+  return phasesOf(run).flatMap((p) => p.events
     .filter((a) => a.type === 'agent' && a.success === true && str(a.id))
-    .map((a) => ({ id: String(a.id), output: typeof a.output === 'string' ? a.output : null }));
+    .map((a) => ({ id: String(a.id), kind: p.kind, output: typeof a.output === 'string' ? a.output : null })));
 }
 
 export interface PackedRun { gz: Buffer; contentHash: string; checksumSha256: string }
@@ -706,7 +1002,10 @@ export function contentHashOf(run: RunContent): string {
   return createHash('sha256').update(JSON.stringify(run)).digest('hex');
 }
 
-/** The gzipped run file within both limits: the oldest reasons go first, then `truncated` says so. null: too large without any reason. */
+/**
+ * The gzipped run file within both limits: the oldest reasons go first, then
+ * `truncated` says so; `finalReview` goes last. null: too large without both.
+ */
 export function packRun(content: RunContent, seq: number, writtenAt: string, maxGzip = MAX_RUN_GZIP_BYTES): PackedRun | null {
   let run = content;
   for (;;) {
@@ -716,7 +1015,12 @@ export function packRun(content: RunContent, seq: number, writtenAt: string, max
       if (gz.length <= maxGzip) return { gz, contentHash: contentHashOf(run), checksumSha256: createHash('sha256').update(gz).digest('base64') };
     }
     const withReasons = run.activity.map((a, i) => (a.reasons.length ? i : -1)).filter((i) => i >= 0);
-    if (withReasons.length === 0) return null;
+    if (withReasons.length === 0) {
+      if (!run.finalReview) return null;
+      const { finalReview: _dropped, ...rest } = run;
+      run = { ...rest, truncated: true };
+      continue;
+    }
     const drop = new Set(withReasons.slice(0, Math.ceil(withReasons.length / 2)));
     run = { ...run, truncated: true, activity: run.activity.map((a, i) => (drop.has(i) ? { ...a, reasons: [] } : a)) };
   }
