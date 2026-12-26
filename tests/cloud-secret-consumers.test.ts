@@ -109,6 +109,24 @@ describe('tools that take a cloud secret', () => {
     expect(r).not.toContain(MARK);
   });
 
+  it('a cloud secret that cannot be used now has its own code; one this member may not use keeps the old one; "not found" also names the console', async () => {
+    const { executeCommand } = await import('../src/tools/execute-command.js');
+    const { provisionVcsAuth } = await import('../src/tools/provision-vcs-auth.js');
+    const { registerMember } = await import('../src/tools/register-member.js');
+    const m = makeTestAgent({ friendlyName: 'cmd-box' }); addAgent(m);
+    const code = async (): Promise<unknown> => ((await executeCommand({ member_id: m.id, command: `echo {{secret.${NAME}}}` } as any)) as any).structuredContent?.code;
+    store.applyManifest([{ id: 'x', name: NAME, kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: Date.now(), networkPolicy: 'allow', deviceLinked: true, members: [] } as never]);
+    expect(await code()).toBe('E-SECRET-UNAVAILABLE');
+    const reg = await registerMember({ friendly_name: 'new-box', member_type: 'remote', host: 'h', username: 'u', auth_type: 'password', password: `{{secret.${NAME}}}`, work_folder: '/w' } as any);
+    expect(JSON.stringify(reg)).toContain('E-SECRET-UNAVAILABLE');
+    cloud('v', { deviceLinked: false });
+    expect(await code()).toBe('E-SECRET-MEMBER-NOT-ALLOWED');
+    const missing = async (): Promise<string> => JSON.stringify(await provisionVcsAuth({ member_id: m.id, provider: 'github', github_mode: 'pat', token: '{{secret.no_such_name}}', non_interactive: true } as any));
+    expect(await missing()).toContain('cloud console');
+    setActiveCloudSecretStore(null);
+    expect(await missing()).toContain('not found. Run credential_store_set first.');
+  });
+
   it('refused by its members list: nothing is delivered and nothing is noted', async () => {
     const { provisionAuth } = await import('../src/tools/provision-auth.js');
     const m = makeTestAgent({ friendlyName: 'llm-box' }); addAgent(m);

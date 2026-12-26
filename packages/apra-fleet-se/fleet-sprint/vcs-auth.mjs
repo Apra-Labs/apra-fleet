@@ -2010,7 +2010,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
     async function labelledHelperMemberId(member, label) {
         try {
             const rec = await readMemberRecord(member, fleetApi);
-            const entry = rec && Array.isArray(rec.vcsCredentials) ? rec.vcsCredentials.find((e) => e && e.label === label) : null;
+            const entry = rec && Array.isArray(rec.vcsCredentials) ? rec.vcsCredentials.find((e) => e && e.label === label && !e.removalPending) : null;
             if (entry && entry.memberScoped === true && typeof rec.id === 'string') return rec.id;
         } catch {
             // No record: the shared legacy helper path.

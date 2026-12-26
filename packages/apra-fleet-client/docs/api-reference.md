@@ -457,7 +457,7 @@ A live secret is registered from the CLI only (`apra-fleet secret --live`).
 mint is a failed call whose text carries `E-LIVE-SECRET`, the name and the reason.
 Every `{{secret.NAME}}` refusal is an MCP error (`isError`) with `structuredContent.reason`
 `secret_refused` and a stable `code` (`E-SECRET-NOT-FOUND`, `E-SECRET-EXPIRED`,
-`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
+`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-UNAVAILABLE`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
 `commandFailureOf()` returns it as `{ reason, message, code }` and `FleetWorkflow.command()`
 throws a `CommandError` whose `details` carry both.
 Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,

@@ -393,9 +393,10 @@
  *   'preflight_auth_expired' | 'preflight_auth_missing' | 'secret_refused' (a
  *   {{secret.NAME}} was refused and nothing ran; see `code`). A secret refusal is also an
  *   MCP error result (result.isError) whose text starts with "[FAIL] <code>: ".
- * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
+ * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-UNAVAILABLE' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
  *   Present with reason 'secret_refused': the secret is missing, expired (persistent or
- *   session), not shared with this member, its deny policy met a network tool, a raw
+ *   session), not shared with this member, a cloud secret that cannot be used now (the message says
+ *   what fixes it), its deny policy met a network tool, a raw
  *   sec:// handle was passed, or a live secret's helper failed.
  * @property {'secret_delivery_unavailable'} [storedEnvNotDelivered] - Present when the
  *   command ran WITHOUT the member's stored credential env vars because no
